@@ -204,7 +204,7 @@ test('shows the completed state with export actions after running a mock to comp
   await expect(page.locator('.stage')).toHaveClass(/stage--completed/);
   await expect(page.getByRole('button', { name: 'Export', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Run summary' })).toBeVisible();
-  await expect(page.locator('.summary-grid')).toBeVisible();
+  await expect(page.locator('.stage')).toContainText('committed steps');
 });
 
 test('synchronizes activity selection with the transcript and stage', async ({ page }) => {

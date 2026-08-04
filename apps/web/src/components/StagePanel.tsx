@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
-import { Check, Download, Gavel, Plus, Quote, Scissors, X } from 'lucide-react';
+import { Download, Gavel, Plus } from 'lucide-react';
 import type { ReactNode } from 'react';
-import type { Delegate, InspectorTab, Invocation, ProceduralState, ResolutionStep, Run, ScenarioSummary, TraceEvent } from '../types.js';
+import type { Delegate, InspectorTab, Invocation, ProceduralState, ResolutionStep, Run, TraceEvent } from '../types.js';
 import { compactId, title } from '../lib.js';
 import { EmptyState, StatusDot } from './primitives.js';
 
@@ -24,7 +24,6 @@ export type StageVariant =
 
 export type StagePanelProps = {
   run?: Run | undefined;
-  scenario?: ScenarioSummary | undefined;
   state?: ProceduralState | undefined;
   delegates: Delegate[];
   invocations?: Invocation[] | undefined;
@@ -33,7 +32,6 @@ export type StagePanelProps = {
   selectedStep?: ResolutionStep | undefined;
   events: TraceEvent[];
   pending?: string | undefined;
-  onSelectDelegate: (id: string) => void;
   onReadInTranscript: (eventId: string) => void;
   onInspectTab: (tab: InspectorTab) => void;
   onExport: () => void;
@@ -145,36 +143,9 @@ function plural(count: number, singular: string, other: string): string {
   return `${count} ${count === 1 ? singular : other}`;
 }
 
-function formatClock(seconds: number | undefined): string {
-  if (seconds === undefined || !Number.isFinite(seconds)) return '—';
-  const total = Math.max(0, Math.round(seconds));
-  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
-}
-
-function formatDuration(startIso: string, endIso: string): string {
-  const start = new Date(startIso).getTime();
-  const end = new Date(endIso).getTime();
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return '—';
-  return formatClock(Math.round((end - start) / 1000));
-}
-
 function delegateCountry(delegates: Delegate[], id: string | null | undefined): string {
   if (!id) return '—';
   return delegates.find((delegate) => delegate.id === id)?.country ?? id;
-}
-
-/** `vote.cast` content is `"{Country} votes {choice}."` — choice is yes/no, else invalid. */
-function extractVote(content: string): 'yes' | 'no' | 'invalid' {
-  const match = /votes\s+(\w+)/i.exec(content);
-  const choice = match?.[1]?.toLowerCase();
-  if (choice === 'yes' || choice === 'no') return choice;
-  return 'invalid';
-}
-
-function speechExcerpt(content: string, maxLines = 6): string {
-  const lines = content.split('\n');
-  if (lines.length <= maxLines) return content;
-  return lines.slice(0, maxLines).join('\n');
 }
 
 export function StagePanel({
@@ -187,17 +158,13 @@ export function StagePanel({
   selectedStep,
   events,
   pending,
-  onSelectDelegate,
   onReadInTranscript,
   onInspectTab,
   onExport,
   onCreateRun,
 }: StagePanelProps) {
   const inv = useMemo(() => {
-    const prepResearchRunning = new Set<string>();
-    const prepFinalizeRunning = new Set<string>();
     const motionSettled = new Set<string>();
-    let motionRetries = 0;
     const floorRequested = new Set<string>();
     const listenDone = new Set<string>();
     const listenRunning = new Set<string>();
@@ -206,15 +173,8 @@ export function StagePanel({
     for (const item of invocations ?? []) {
       if (item.status === 'failed') failedCount += 1;
       switch (item.reason) {
-        case 'preparation_research':
-          if (item.status === 'running') prepResearchRunning.add(item.delegate_id);
-          break;
-        case 'preparation_finalize':
-          if (item.status === 'running') prepFinalizeRunning.add(item.delegate_id);
-          break;
         case 'motion_intent':
           if (item.status === 'validated') motionSettled.add(item.delegate_id);
-          else if (item.status === 'format_failure') motionRetries += 1;
           break;
         case 'floor_intent':
           if (item.status === 'validated') floorRequested.add(item.delegate_id);
@@ -226,50 +186,35 @@ export function StagePanel({
           break;
       }
     }
-    return { prepResearchRunning, prepFinalizeRunning, motionSettled, motionRetries, floorRequested, listenDone, listenRunning, listenFailed, failedCount };
+    return { motionSettled, floorRequested, listenDone, listenRunning, listenFailed, failedCount };
   }, [invocations]);
 
   const ev = useMemo(() => {
-    const motionSubmitted: TraceEvent[] = [];
-    const rejectedMotionIds = new Set<string>();
-    const votes = new Map<string, TraceEvent>();
     let speechEvent: TraceEvent | undefined;
-    let cutoffAfterSpeech = false;
     let ballotResultEvent: TraceEvent | undefined;
     let compactEvent: TraceEvent | undefined;
     let speechCount = 0;
     let motionCount = 0;
     for (const event of events) {
       if (event.type === 'motion.submitted') {
-        motionSubmitted.push(event);
         motionCount += 1;
-      } else if (event.type === 'chair.motion_rejected') {
-        const motionId = event.payload?.motionId;
-        if (typeof motionId === 'string') rejectedMotionIds.add(motionId);
-      } else if (event.type === 'vote.cast' && event.actorId) {
-        votes.set(event.actorId, event);
       } else if (event.type === 'speech.delivered') {
         speechEvent = event;
         speechCount += 1;
-        cutoffAfterSpeech = false;
-      } else if (event.type === 'chair.speech_cutoff' && speechEvent) {
-        cutoffAfterSpeech = true;
       } else if (event.type === 'chair.ballot_result') {
         ballotResultEvent = event;
       } else if (event.type === 'session.compacted') {
         compactEvent = event;
       }
     }
-    return { motionSubmitted, rejectedMotionIds, votes, speechEvent, cutoffAfterSpeech, ballotResultEvent, compactEvent, speechCount, motionCount };
+    return { speechEvent, ballotResultEvent, compactEvent, speechCount, motionCount };
   }, [events]);
 
   if (!run) {
     return (
       <section className="stage stage--empty" aria-label="No active committee">
-        <div className="stage__body">
-          <EmptyState icon={<Gavel size={22} />} title="No active committee" text="Create or open a run from the Runs page." />
-          <button type="button" className="btn btn--primary" onClick={onCreateRun}><Plus size={15} />Create a run</button>
-        </div>
+        <EmptyState icon={<Gavel size={22} />} title="No active committee" text="Create or open a run from the Runs page." />
+        <button type="button" className="btn btn--primary" onClick={onCreateRun}><Plus size={15} />Create a run</button>
       </section>
     );
   }
@@ -291,12 +236,10 @@ export function StagePanel({
   const step = historicalStep ?? run.stepSeq;
   const motion = state?.selectedMotion;
   const speakerSeconds = motion?.speakerSeconds;
-  const wordBudget = speakerSeconds !== undefined ? Math.round((speakerSeconds / 60) * run.config.limits.speechRate) : undefined;
   const speakerId = state?.currentSpeaker ?? state?.priorSpeaker ?? undefined;
   const speakerCountry = speakerId ? delegateCountry(delegates, speakerId) : '—';
 
   let explanation: string | undefined;
-  let body: ReactNode = null;
   let actions: ReactNode = null;
   let meta: string[] = [];
 
@@ -306,32 +249,6 @@ export function StagePanel({
       const preparedCount = delegates.filter((delegate) => prepared.includes(delegate.id)).length;
       const count = delegates.length;
       explanation = `${preparedCount} of ${count} ${count === 1 ? 'delegate' : 'delegates'} ${count === 1 ? 'has' : 'have'} completed preparation.`;
-      body = (
-        <div className="prep-rows">
-          {delegates.map((delegate) => {
-            const done = prepared.includes(delegate.id);
-            const active = omniscient && (inv.prepResearchRunning.has(delegate.id) || inv.prepFinalizeRunning.has(delegate.id));
-            let status = done ? 'Complete' : 'Pending';
-            if (!done && omniscient) {
-              if (inv.prepFinalizeRunning.has(delegate.id)) status = 'Finalizing';
-              else if (inv.prepResearchRunning.has(delegate.id)) status = 'Researching';
-            }
-            const continuations = state?.preparationContinuations?.[delegate.id] ?? 0;
-            const reads = state?.preparationSourceReads?.[delegate.id] ?? 0;
-            return (
-              <div className="prep-row" key={delegate.id}>
-                <span className="prep-row__name">
-                  <i className={`${done ? 'is-done' : ''}${active ? ' is-active' : ''}`} aria-hidden="true" />
-                  {delegate.country}
-                </span>
-                <span className="prep-row__status">{status}</span>
-                <span className="prep-row__counts">{continuations} continuations</span>
-                <span className="prep-row__bank">{reads} source reads</span>
-              </div>
-            );
-          })}
-        </div>
-      );
       meta = [`Step ${step}`];
       break;
     }
@@ -340,11 +257,6 @@ export function StagePanel({
       explanation = omniscient
         ? `${settled} of ${delegates.length} delegates settled · proposals remain hidden until the window commits.`
         : 'Motion attempts remain hidden until the window commits.';
-      body = omniscient ? (
-        <div className="settle-line">
-          <span className="mono">{settled} settled · {inv.motionRetries} retries</span>
-        </div>
-      ) : null;
       meta = [`Step ${step}`];
       break;
     }
@@ -352,28 +264,6 @@ export function StagePanel({
       explanation = motion
         ? `Voting order is committed. ${motion.speakerSeconds}s speaker slots · ${motion.totalSeconds}s caucus.`
         : 'Voting order is committed.';
-      body =
-        ev.motionSubmitted.length === 0 ? (
-          <p className="motion-row__sub">No motions were submitted.</p>
-        ) : (
-          <div className="motion-rows">
-            {ev.motionSubmitted.map((event) => {
-              const motionId = typeof event.payload?.motionId === 'string' ? event.payload.motionId : undefined;
-              const invalid = motionId !== undefined && ev.rejectedMotionIds.has(motionId);
-              const inForce = motionId !== undefined && motion?.id === motionId;
-              return (
-                <div className={`motion-row${invalid ? ' is-invalid' : ''}`} key={event.id}>
-                  <span aria-hidden="true">{inForce ? <Check size={15} /> : null}</span>
-                  <div>
-                    <div className="motion-row__topic">{event.content}</div>
-                    <div className="motion-row__sub">{delegateCountry(delegates, event.actorId)} · <span className="mono">{event.type}</span></div>
-                  </div>
-                  <span className="motion-row__ruling">{inForce ? 'In force' : invalid ? 'Rejected' : ''}</span>
-                </div>
-              );
-            })}
-          </div>
-        );
       meta = [];
       if (motion?.speakerSeconds !== undefined) meta.push(`${motion.speakerSeconds}s slots`);
       if (motion?.totalSeconds !== undefined) meta.push(`${motion.totalSeconds}s caucus`);
@@ -384,45 +274,13 @@ export function StagePanel({
       explanation = motion
         ? `${motion.totalSeconds}s moderated caucus · ${motion.speakerSeconds}s per speaker · majority vote`
         : 'Majority vote';
-      const closed = ev.ballotResultEvent !== undefined;
-      const resultFailed = ev.ballotResultEvent !== undefined && /fails/i.test(ev.ballotResultEvent.content);
-      body = (
-        <>
-          <div className="ballot-rows">
-            {delegates.map((delegate) => {
-              const voteEvent = ev.votes.get(delegate.id);
-              const choice = voteEvent ? extractVote(voteEvent.content) : undefined;
-              let pillClass = 'vote-pill--awaiting';
-              let label = 'Awaiting';
-              if (choice === 'yes') {
-                pillClass = 'vote-pill--yes';
-                label = 'Yes';
-              } else if (choice === 'no') {
-                pillClass = 'vote-pill--no';
-                label = 'No';
-              } else if (choice === 'invalid') {
-                pillClass = 'vote-pill--invalid';
-                label = 'Invalid';
-              } else if (closed) {
-                pillClass = 'vote-pill--empty';
-                label = '—';
-              }
-              return (
-                <button type="button" className="ballot-row" key={delegate.id} style={{ textAlign: 'left' }} onClick={() => onSelectDelegate(delegate.id)}>
-                  <span className="ballot-row__name">{delegate.country}</span>
-                  <span className={`vote-pill ${pillClass}`}>{label}</span>
-                </button>
-              );
-            })}
-          </div>
-          {ev.ballotResultEvent ? (
-            <div className={`ballot-result ballot-result--${resultFailed ? 'failed' : 'passed'}`}>
-              {resultFailed ? <X size={15} /> : <Check size={15} />}
-              {ev.ballotResultEvent.content}
-            </div>
-          ) : null}
-        </>
-      );
+      const resultEvent = ev.ballotResultEvent;
+      const resultFailed = resultEvent !== undefined && /fails/i.test(resultEvent.content);
+      if (resultEvent) {
+        explanation = resultFailed
+          ? `Ballot failed: ${resultEvent.content}`
+          : `Ballot passed: ${resultEvent.content}`;
+      }
       meta = [];
       if (motion?.totalSeconds !== undefined) meta.push(`${motion.totalSeconds}s caucus`);
       meta.push(`Step ${step}`);
@@ -440,13 +298,6 @@ export function StagePanel({
         speakerSeconds !== undefined
           ? `The Chair recognized the delegate for a ${speakerSeconds}s speech slot.`
           : 'The Chair recognized the delegate for a speech slot.';
-      body = (
-        <div className="slot-facts">
-          {speakerSeconds !== undefined ? <b>{speakerSeconds}s slot</b> : null}
-          {wordBudget !== undefined ? <b>target {wordBudget} words</b> : null}
-          <b>Step {step}</b>
-        </div>
-      );
       meta = [`Step ${step}`];
       break;
     }
@@ -454,39 +305,14 @@ export function StagePanel({
       const speechEvent = ev.speechEvent;
       const speechText = speechEvent?.content;
       const isLong = speechText !== undefined && speechText.length > 600;
-      const excerpt = isLong && speechText !== undefined ? speechExcerpt(speechText) : speechText;
-      const excerptTruncated = excerpt !== undefined && speechText !== undefined && excerpt !== speechText;
-      const listeners = Math.max(0, delegates.length - 1);
-      body = (
-        <>
-          {speechText ? (
-            <div className={`speech-quote${ev.cutoffAfterSpeech ? ' speech-quote--cutoff' : ''}`}>
-              <p className={isLong ? 'speech-excerpt' : undefined}>
-                <Quote size={14} aria-hidden="true" style={{ verticalAlign: '-2px', marginRight: '0.4em' }} />
-                {excerpt}
-                {excerptTruncated ? '…' : ''}
-              </p>
-              {isLong && speechEvent ? (
-                <button type="button" className="btn btn--sm" onClick={() => onReadInTranscript(speechEvent.id)}>Read in transcript</button>
-              ) : null}
-            </div>
-          ) : null}
-          {ev.cutoffAfterSpeech ? (
-            <span className="speech-annot">
-              <Scissors size={14} aria-hidden="true" />
-              {speakerSeconds !== undefined ? `Speech cut off at the ${speakerSeconds}s limit` : 'Speech cut off at the time limit'}
-            </span>
-          ) : null}
-          <div className="slot-facts">
-            <b>{formatClock(state?.caucusRemaining)}</b> remaining
-          </div>
-          <p>
-            {omniscient
-              ? `Listening follows for ${plural(listeners, 'delegate', 'delegates')}.`
-              : 'Listening follows.'}
-          </p>
-        </>
-      );
+      explanation = isLong ? 'The delegate is delivering the speech.' : undefined;
+      if (isLong && speechEvent) {
+        actions = (
+          <button type="button" className="btn btn--sm" onClick={() => onReadInTranscript(speechEvent.id)}>
+            Read in transcript
+          </button>
+        );
+      }
       meta = [`Step ${step}`];
       break;
     }
@@ -495,32 +321,6 @@ export function StagePanel({
       explanation = omniscient
         ? `${inv.listenDone.size} of ${totalListeners} ${totalListeners === 1 ? 'delegate' : 'delegates'} complete.`
         : 'The listener batch is running.';
-      body = omniscient ? (
-        <div className="listener-rows">
-          {delegates
-            .filter((delegate) => delegate.id !== speakerId)
-            .map((delegate) => {
-              let stateClass = '';
-              let label = 'Pending';
-              if (inv.listenFailed.has(delegate.id)) {
-                stateClass = 'is-failed';
-                label = 'Failed';
-              } else if (inv.listenRunning.has(delegate.id)) {
-                stateClass = 'is-running';
-                label = 'Processing';
-              } else if (inv.listenDone.has(delegate.id)) {
-                stateClass = 'is-done';
-                label = 'Complete';
-              }
-              return (
-                <div className="listener-row" key={delegate.id}>
-                  <span className="listener-row__name">{delegate.country}</span>
-                  <span className={`listener-row__state ${stateClass}`}>{label}</span>
-                </div>
-              );
-            })}
-        </div>
-      ) : null;
       meta = [`Step ${step}`];
       break;
     }
@@ -562,14 +362,6 @@ export function StagePanel({
       const motionCount = ev.motionCount;
       const failedCount = omniscient ? inv.failedCount : 0;
       explanation = `${plural(run.stepSeq, 'committed step', 'committed steps')} · ${plural(speechCount, 'speech', 'speeches')} · ${plural(motionCount, 'motion', 'motions')} · ${plural(failedCount, 'unresolved error', 'unresolved errors')}`;
-      body = (
-        <div className="summary-grid">
-          <div className="summary-item"><b>{formatDuration(run.createdAt, run.updatedAt)}</b><span>Duration</span></div>
-          <div className="summary-item"><b>{run.stepSeq}</b><span>Committed steps</span></div>
-          <div className="summary-item"><b>{speechCount}</b><span>Public speeches</span></div>
-          <div className="summary-item"><b>{failedCount}</b><span>Warnings/errors</span></div>
-        </div>
-      );
       actions = (
         <>
           <button type="button" className="btn" onClick={onExport}><Download size={15} />Export trace</button>
@@ -606,20 +398,16 @@ export function StagePanel({
   }
 
   return (
-    <section className={`stage stage--${variant}`} aria-labelledby="stage-title">
-      <div className="stage__top">
-        <div>
-          <span className="stage__eyebrow"><StatusDot status={run.status} />{EYEBROW[variant]}</span>
-          <h2 className="stage__headline" id="stage-title">{stageHeadline(variant, run, motion, speakerCountry)}</h2>
-          {explanation ? <p className="stage__explanation">{explanation}</p> : null}
+    <section className={`stage stage--${variant}`} aria-label="Run status">
+      <span className="stage__eyebrow"><StatusDot status={run.status} />{EYEBROW[variant]}</span>
+      <h2 className="stage__headline" id="stage-title">{stageHeadline(variant, run, motion, speakerCountry)}</h2>
+      {explanation ? <p className="stage__explanation">{explanation}</p> : null}
+      <span className="stage__spacer" aria-hidden="true" />
+      {meta.length > 0 ? (
+        <div className="stage__meta">
+          {meta.map((item, index) => <span key={index}>{item}</span>)}
         </div>
-        {meta.length > 0 ? (
-          <div className="stage__meta">
-            {meta.map((item, index) => <span key={index}>{item}</span>)}
-          </div>
-        ) : null}
-      </div>
-      {body ? <div className="stage__body">{body}</div> : null}
+      ) : null}
       {actions ? <div className="stage__actions">{actions}</div> : null}
     </section>
   );

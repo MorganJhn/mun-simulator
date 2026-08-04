@@ -136,10 +136,6 @@ export function App() {
   const [createSheetOpen, setCreateSheetOpen] = useState(false);
   const [notice, setNotice] = useState<string | undefined>();
   const [viewportWide, setViewportWide] = useState(window.innerWidth >= 1600);
-  const canvasRef = useRef<HTMLDivElement>(null);
-  const stageRef = useRef<HTMLElement>(null);
-  const [stageHeight, setStageHeight] = useState<number | undefined>();
-  const stageCustomRef = useRef(false);
   const [hasNew, setHasNew] = useState(false);
   const lastEventCount = useRef(0);
 
@@ -213,53 +209,6 @@ export function App() {
     for (const eventType of eventTypes) stream.addEventListener(eventType, invalidate);
     return () => { for (const eventType of eventTypes) stream.removeEventListener(eventType, invalidate); stream.close(); };
   }, [runId]);
-
-  // Stage intrinsic height measurement (auto) + user drag (custom).
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const measure = () => {
-      if (stageCustomRef.current) return;
-      const stage = stageRef.current;
-      if (!stage) return;
-      const cap = Math.min(360, canvas.clientHeight * 0.42);
-      setStageHeight(Math.round(Math.min(Math.max(stage.scrollHeight, 136), cap)));
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(canvas);
-    return () => observer.disconnect();
-  }, [runId, viewPhase, live, inspectorPinned, inspectorWidth]);
-
-  const startStageDrag = (event: React.PointerEvent) => {
-    event.preventDefault();
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    stageCustomRef.current = true;
-    const cap = Math.min(360, canvas.clientHeight * 0.42);
-    const apply = (clientY: number) => {
-      const height = clientY - canvas.getBoundingClientRect().top;
-      setStageHeight(Math.round(Math.min(Math.max(height, 136), cap)));
-    };
-    apply(event.clientY);
-    const onMove = (move: PointerEvent) => apply(move.clientY);
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-  };
-
-  const resetStageSplit = () => {
-    stageCustomRef.current = false;
-    const stage = stageRef.current;
-    const canvas = canvasRef.current;
-    if (stage && canvas) {
-      const cap = Math.min(360, canvas.clientHeight * 0.42);
-      setStageHeight(Math.round(Math.min(Math.max(stage.scrollHeight, 136), cap)));
-    }
-  };
 
   const startRailDrag = (event: React.PointerEvent) => {
     event.preventDefault();
@@ -441,7 +390,6 @@ export function App() {
   });
 
   const pinned = inspectorPinned && viewportWide;
-  const canvasStyle = { '--stage-h': `${stageHeight ?? 280}px` } as CSSProperties;
 
   const createForm = (
     <CreateRunSheet
@@ -555,10 +503,9 @@ export function App() {
                   />
                 </div>
               )}
-              <div className={`canvas${traceOpen ? '' : ' trace-collapsed'}`} ref={canvasRef} style={canvasStyle}>
+              <div className={`canvas${traceOpen ? '' : ' trace-collapsed'}`}>
                 <StagePanel
                   run={activeRun}
-                  scenario={scenario}
                   state={currentState}
                   delegates={roster}
                   invocations={omniscient ? invocations.data : undefined}
@@ -567,7 +514,6 @@ export function App() {
                   selectedStep={selectedStep}
                   events={transcript}
                   pending={pending}
-                  onSelectDelegate={selectDelegate}
                   onReadInTranscript={(eventId) => {
                     const step = stepFromId(eventId);
                     setHistoricalStep(step >= latestStep ? undefined : Math.max(1, step));
@@ -577,14 +523,15 @@ export function App() {
                   onExport={() => { if (runId) void runCommand(runId, 'export'); }}
                   onCreateRun={() => navigate('runs')}
                 />
-                <div className="stage__resizer" aria-hidden="true" title="Drag to resize stage · double-click to reset" onPointerDown={startStageDrag} onDoubleClick={resetStageSplit} />
-                {omniscient ? (
-                  <TraceDetailsPanel traces={traces.data ?? []} delegates={roster} scopeStep={displayedStep} latestStep={latestStep} open={traceOpen} onOpenChange={setTraceOpen} />
-                ) : (
-                  <div className="canvas-placeholder">
-                    <span>Trace details appear here in the omniscient view.</span>
-                  </div>
-                )}
+                {activeRun ? (
+                  omniscient ? (
+                    <TraceDetailsPanel traces={traces.data ?? []} delegates={roster} scopeStep={displayedStep} latestStep={latestStep} open={traceOpen} onOpenChange={setTraceOpen} />
+                  ) : (
+                    <div className="canvas-placeholder">
+                      <span>Trace details appear here in the omniscient view.</span>
+                    </div>
+                  )
+                ) : null}
               </div>
               {pinned && inspectorOpen ? (
                 <InspectorDrawer

@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+
+# Environment and local runtime data
+.env
+.env.*
+!.env.example
+var/
+
+# Build and test output
+dist/
+apps/*/dist/
+test-results/
+playwright-report/
+output/
+coverage/
+
+# Logs and editor files
+*.log
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

@@ -1,0 +1,2 @@
+documents:
+  - { id: smoke-source, title: Smoke source, publisher: MUN Harness, published_date: 2024-12-31, source_url: local:harness/smoke-source, origin: harness, retrieved_date: 2026-08-03, knowledge_date: 2024-12-31, sha256: 97a0679026e2d84ba26bc3bac2c1f73e28e684b490af33a3331c3142ab3295bb, local_path: documents/smoke-source.md, document_type: guide }

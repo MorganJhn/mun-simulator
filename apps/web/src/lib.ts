@@ -1,0 +1,81 @@
+import type { DraftSettings, EventFilter, ProceduralState, TraceEvent } from './types.js';
+
+export const settingsStorageKey = 'mun-harness:run-defaults';
+
+export const fallbackDraft = (): DraftSettings => ({
+  provider: {
+    endpoint: 'https://opencode.ai/zen/go/v1',
+    model: 'deepseek-v4-flash',
+    reasoningEffort: 'high',
+    timeoutSeconds: 120,
+    opportunityTimeoutSeconds: 480,
+    concurrency: 5,
+  },
+  limits: {
+    preparationContinuations: 16,
+    sourceReads: 12,
+    bankCodePoints: 16000,
+    notebookCodePoints: 8000,
+    conferenceContinuations: 8,
+    speechRate: 130,
+  },
+});
+
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers = { 'Content-Type': 'application/json', ...(init?.headers as Record<string, string> | undefined) };
+  const response = await fetch(path, { ...init, headers });
+  if (!response.ok) {
+    const raw = await response.text();
+    let message = raw || `Request failed with status ${response.status}.`;
+    try {
+      const parsed = JSON.parse(raw) as { error?: { message?: string } };
+      message = parsed.error?.message ?? message;
+    } catch {
+      // The server can return plain text before the JSON error handler starts.
+    }
+    throw new Error(message);
+  }
+  return response.json() as Promise<T>;
+}
+
+export function title(value: string | undefined): string {
+  return value?.replaceAll('_', ' ') ?? '—';
+}
+
+export function compactId(value: string): string {
+  if (value.length <= 18) return value;
+  return `${value.slice(0, 11)}…${value.slice(-5)}`;
+}
+
+export function formatTime(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '—';
+  return new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(date);
+}
+
+export function formatDate(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '—';
+  return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(date);
+}
+
+export function stepFromId(id: string): number {
+  return Number(id.slice(-6));
+}
+
+export function eventMatchesFilter(event: TraceEvent, filter: EventFilter): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'public') return event.visibility === 'public';
+  if (filter === 'procedure') return event.visibility === 'system' || event.type.startsWith('chair.') || event.type.startsWith('motion.');
+  if (filter === 'agent') return event.visibility === 'delegate_private' || event.actorId !== null;
+  return /(failed|rejected|absence|error|invalid)/i.test(`${event.type} ${event.content}`);
+}
+
+export function currentSpeakerName(state: ProceduralState | undefined, delegates: Array<{ id: string; country: string }> | undefined): string {
+  if (!state?.currentSpeaker) return '—';
+  return delegates?.find((delegate) => delegate.id === state.currentSpeaker)?.country ?? state.currentSpeaker;
+}
+
+export function copyText(value: string): Promise<void> {
+  return navigator.clipboard.writeText(value);
+}

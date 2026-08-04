@@ -1,0 +1,17 @@
+schema_version: 1
+id: smoke-paros
+title: Smoke PAROS
+committee:
+  name: United Nations General Assembly First Committee
+  short_name: UNGA First Committee
+agenda: Preventing an arms race in outer space
+knowledge_cutoff: 2024-12-31
+default_seed: smoke-v0
+roster: [China, France, United States]
+procedure:
+  allowed_motion: moderated_caucus
+  allow_points_of_information: false
+  fallback_caucus:
+    topic: Transparency and verification measures for reducing threats in outer space
+    total_duration_seconds: 300
+    speaker_time_seconds: 60

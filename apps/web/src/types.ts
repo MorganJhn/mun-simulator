@@ -1,0 +1,180 @@
+export type ProviderConfig = {
+  endpoint: string;
+  model: string;
+  reasoningEffort: string;
+  timeoutSeconds: number;
+  opportunityTimeoutSeconds: number;
+  concurrency: number;
+};
+
+export type Limits = {
+  preparationContinuations: number;
+  sourceReads: number;
+  bankCodePoints: number;
+  notebookCodePoints: number;
+  conferenceContinuations: number;
+  speechRate: number;
+};
+
+export type RunConfig = {
+  scenarioId: string;
+  seed: string;
+  mode: 'mock' | 'provider';
+  mockProfile: 'happy_path' | 'no_action' | 'fault_injection';
+  rosterSize: number;
+  provider: ProviderConfig;
+  limits: Limits;
+};
+
+export type Run = {
+  id: string;
+  status: string;
+  phase: string;
+  stepSeq: number;
+  seed: string;
+  mode: 'mock' | 'provider';
+  config: RunConfig;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type TraceEvent = {
+  id: string;
+  stepId: string;
+  type: string;
+  content: string;
+  visibility: 'public' | 'delegate_private' | 'system' | 'debug';
+  actorId: string | null;
+  payload: Record<string, unknown>;
+  eventSeq: number;
+  publicSeq: number | null;
+  createdAt: string;
+};
+
+export type ScenarioSummary = {
+  id: string;
+  name: string;
+  committee: string;
+  agenda: string;
+  delegates: number;
+};
+
+export type ContextReading = {
+  id: string;
+  delegateId: string;
+  invocationId: string;
+  estimatedTokens: number;
+  level: string;
+  estimated: number | boolean;
+  createdAt: string;
+};
+
+export type Delegate = {
+  id: string;
+  country: string;
+  rosterPosition: number;
+  speakingCount: number;
+};
+
+export type Invocation = {
+  id: string;
+  delegate_id: string;
+  reason: string;
+  status: string;
+  stage: string;
+  payload_json?: string;
+  created_at: string;
+};
+
+export type ProviderMessage = {
+  id: string;
+  invocation_id: string | null;
+  role: string;
+  normalized_content: string;
+  raw_request_json: string | null;
+  raw_response_json: string | null;
+  created_at: string;
+};
+
+export type ToolCallRecord = {
+  id: string;
+  invocationId: string;
+  providerCallId: string;
+  name: string;
+  argumentsJson: string;
+  resultJson: string;
+  status: string;
+  createdAt: string;
+};
+
+export type Memory = {
+  revision: number;
+  content: string;
+  codePoints: number;
+  hash: string;
+};
+
+export type DelegateDebug = {
+  delegate: Delegate;
+  research: Memory;
+  notebook: Memory;
+};
+
+export type RuntimeSettings = {
+  provider: ProviderConfig & { id: 'opencode-go-v1'; apiKeyConfigured: boolean };
+  runtime: { host: string; port: number };
+};
+
+export type DraftSettings = { provider: ProviderConfig; limits: Limits };
+
+export type ResolutionStep = {
+  id: string;
+  stepSeq: number;
+  type: string;
+  status: string;
+  summary: string;
+  createdAt: string;
+  completedAt: string;
+};
+
+export type IntegrityReport = { ok: boolean; checks: Record<string, boolean> };
+
+export type ExportArtifact = {
+  id: string;
+  path: string;
+  contentHash: string;
+  createdAt: string;
+};
+
+export type ProceduralState = {
+  prepared?: string[];
+  preparationContinuations?: Record<string, number>;
+  preparationFinalizations?: Record<string, number>;
+  preparationSourceReads?: Record<string, number>;
+  motionIds?: string[];
+  orderedMotionIds?: string[];
+  motionCursor?: number;
+  selectedMotion?: {
+    id: string;
+    totalSeconds: number;
+    speakerSeconds: number;
+    topic: string;
+    fallback: boolean;
+  };
+  caucusRemaining?: number;
+  priorSpeaker?: string | null;
+  currentSpeaker?: string | null;
+  pendingPoint?: {
+    eventId: string;
+    delegateId: string;
+    target: string;
+    pointType: string;
+    content: string;
+  };
+  [key: string]: unknown;
+};
+
+export type InspectorTab = 'state' | 'delegates' | 'context' | 'calls';
+export type EventFilter = 'all' | 'public' | 'procedure' | 'agent' | 'errors';
+export type Page = 'runs' | 'workspace' | 'settings';
+export type MobilePanel = 'none' | 'events' | 'inspector';

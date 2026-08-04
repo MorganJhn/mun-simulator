@@ -1,0 +1,104 @@
+import { Type, type Static } from '@sinclair/typebox';
+
+export const RunStatus = Type.Union([
+  Type.Literal('created'), Type.Literal('running'), Type.Literal('pausing'),
+  Type.Literal('paused'), Type.Literal('completed'), Type.Literal('failed')
+]);
+export const ProceduralPhase = Type.Union([
+  Type.Literal('preparation'), Type.Literal('preparation_finalization'), Type.Literal('conference_reset'),
+  Type.Literal('motion_window'), Type.Literal('motion_validation'), Type.Literal('motion_ballot'),
+  Type.Literal('caucus_open'), Type.Literal('floor_window'), Type.Literal('speaker_recognition'),
+  Type.Literal('speech'), Type.Literal('listener_batch'), Type.Literal('formal_point_window'), Type.Literal('point_response'), Type.Literal('caucus_closed'), Type.Literal('run_complete')
+]);
+export type RunStatus = Static<typeof RunStatus>;
+export type ProceduralPhase = Static<typeof ProceduralPhase>;
+export type Visibility = 'public' | 'delegate_private' | 'system' | 'debug';
+export type MockProfile = 'happy_path' | 'no_action' | 'fault_injection';
+export type InvocationReason = 'preparation_research' | 'preparation_finalize' | 'motion_intent' | 'procedural_vote' | 'floor_intent' | 'recognized_speech' | 'listen_to_utterance' | 'formal_point' | 'answer_directed_point';
+export interface RunConfig { scenarioId: string; seed: string; mode: 'mock' | 'provider'; mockProfile: MockProfile; rosterSize: number; provider: { endpoint:string; model: string; reasoningEffort: string; timeoutSeconds: number; opportunityTimeoutSeconds:number; concurrency: number }; limits: { preparationContinuations: number; sourceReads: number; bankCodePoints: number; notebookCodePoints: number; conferenceContinuations: number; speechRate: number }; }
+export interface MotionInput { motionType: 'moderated_caucus'; topic: string; totalDurationSeconds: number; speakerTimeSeconds: number; }
+export interface TraceEvent { id: string; stepId: string; eventSeq: number; publicSeq: number | null; visibility: Visibility; type: string; actorId: string | null; content: string; payload: Record<string, unknown>; createdAt: string; }
+export interface RunView { id: string; status: RunStatus; phase: ProceduralPhase; stepSeq: number; seed: string; mode: 'mock' | 'provider'; config: RunConfig; createdAt: string; updatedAt: string; }
+export interface DelegateView { id: string; country: string; rosterPosition: number; speakingCount: number; }
+const ProviderOverridesSchema = Type.Object({
+  endpoint: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })),
+  model: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
+  reasoningEffort: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+  timeoutSeconds: Type.Optional(Type.Integer({ minimum: 1, maximum: 600 })),
+  opportunityTimeoutSeconds: Type.Optional(Type.Integer({ minimum: 1, maximum: 3600 })),
+  concurrency: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 }))
+}, { additionalProperties: false });
+const LimitOverridesSchema = Type.Object({
+  preparationContinuations: Type.Optional(Type.Integer({ minimum: 0, maximum: 64 })),
+  sourceReads: Type.Optional(Type.Integer({ minimum: 0, maximum: 64 })),
+  bankCodePoints: Type.Optional(Type.Integer({ minimum: 1, maximum: 64000 })),
+  notebookCodePoints: Type.Optional(Type.Integer({ minimum: 1, maximum: 32000 })),
+  conferenceContinuations: Type.Optional(Type.Integer({ minimum: 1, maximum: 32 })),
+  speechRate: Type.Optional(Type.Integer({ minimum: 1, maximum: 400 }))
+}, { additionalProperties: false });
+export const CreateRunSchema = Type.Object({
+  scenarioId: Type.String({ minLength: 1, maxLength: 128 }),
+  seed: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+  mode: Type.Optional(Type.Union([Type.Literal('mock'), Type.Literal('provider')])),
+  mockProfile: Type.Optional(Type.Union([Type.Literal('happy_path'), Type.Literal('no_action'), Type.Literal('fault_injection')])),
+  model: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
+  reasoningEffort: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+  provider: Type.Optional(ProviderOverridesSchema),
+  limits: Type.Optional(LimitOverridesSchema)
+}, { additionalProperties: false });
+export const ProviderProbeSchema = Type.Object({
+  mode: Type.Optional(Type.Union([Type.Literal('mock'), Type.Literal('provider')])), mockProfile: Type.Optional(Type.Union([Type.Literal('happy_path'), Type.Literal('no_action'), Type.Literal('fault_injection')])), endpoint: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })), model: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })), reasoningEffort: Type.Optional(Type.String({ minLength: 1, maxLength: 64 }))
+}, { additionalProperties: false });
+export const CommandSchema = Type.Object({ commandId: Type.String({ minLength: 1, maxLength: 128 }), type: Type.Union([Type.Literal('advance_one_step'), Type.Literal('run_to_pause'), Type.Literal('pause'), Type.Literal('resume'), Type.Literal('export')]) }, { additionalProperties: false });
+export const TOOL_NAMES = ['search_sources', 'read_source', 'read_research_bank', 'write_research_bank', 'end_preparation', 'read_conference_notes', 'write_conference_notes', 'read_transcript', 'inspect_current_state', 'raise_motion', 'request_floor', 'give_speech', 'raise_point', 'answer_point', 'cast_vote', 'end_turn'] as const;
+export type ToolName = typeof TOOL_NAMES[number];
+const OpaqueId = () => Type.String({ minLength: 1, maxLength: 128 });
+export const RunIdParamsSchema = Type.Object({ runId: OpaqueId() }, { additionalProperties: false });
+export const DelegateParamsSchema = Type.Object({ runId: OpaqueId(), delegateId: OpaqueId() }, { additionalProperties: false });
+export const ExportParamsSchema = Type.Object({ runId: OpaqueId(), '*': Type.String({ minLength: 1, maxLength: 1024 }) }, { additionalProperties: false });
+export const StateQuerySchema = Type.Object({ stepSeq: Type.Optional(Type.String({ pattern: '^[1-9][0-9]*$' })) }, { additionalProperties: false });
+export const ProviderParamsSchema = Type.Object({ providerId: OpaqueId() }, { additionalProperties: false });
+export const RunConfigSchema = Type.Object({
+  scenarioId: Type.String({ minLength: 1, maxLength: 128 }), seed: Type.String({ minLength: 1, maxLength: 128 }), mode: Type.Union([Type.Literal('mock'), Type.Literal('provider')]), mockProfile: Type.Union([Type.Literal('happy_path'), Type.Literal('no_action'), Type.Literal('fault_injection')]), rosterSize: Type.Integer({ minimum: 1 }),
+  provider: Type.Object({ endpoint: Type.String(), model: Type.String(), reasoningEffort: Type.String(), timeoutSeconds: Type.Integer(), opportunityTimeoutSeconds: Type.Integer(), concurrency: Type.Integer() }),
+  limits: Type.Object({ preparationContinuations: Type.Integer(), sourceReads: Type.Integer(), bankCodePoints: Type.Integer(), notebookCodePoints: Type.Integer(), conferenceContinuations: Type.Integer(), speechRate: Type.Integer() })
+}, { additionalProperties: false });
+export const RuntimeSettingsSchema = Type.Object({
+  provider: Type.Object({
+    id: Type.Literal('opencode-go-v1'),
+    apiKeyConfigured: Type.Boolean(),
+    endpoint: Type.String({ minLength: 1, maxLength: 2048 }),
+    model: Type.String({ minLength: 1, maxLength: 256 }),
+    reasoningEffort: Type.String({ minLength: 1, maxLength: 64 }),
+    timeoutSeconds: Type.Integer({ minimum: 1, maximum: 600 }),
+    opportunityTimeoutSeconds: Type.Integer({ minimum: 1, maximum: 3600 }),
+    concurrency: Type.Integer({ minimum: 1, maximum: 50 })
+  }, { additionalProperties: false }),
+  runtime: Type.Object({
+    host: Type.String({ minLength: 1 }),
+    port: Type.Integer({ minimum: 1, maximum: 65535 })
+  }, { additionalProperties: false })
+}, { additionalProperties: false });
+export const RunViewSchema = Type.Object({ id: OpaqueId(), status: RunStatus, phase: ProceduralPhase, stepSeq: Type.Integer({ minimum: 0 }), seed: Type.String({ minLength: 1, maxLength: 128 }), mode: Type.Union([Type.Literal('mock'), Type.Literal('provider')]), config: RunConfigSchema, createdAt: Type.String(), updatedAt: Type.String() }, { additionalProperties: false });
+export const ToolCallViewSchema = Type.Object({ id: OpaqueId(), invocationId: OpaqueId(), providerCallId: OpaqueId(), name: Type.String({ minLength: 1 }), argumentsJson: Type.String(), resultJson: Type.String(), status: Type.String({ minLength: 1 }), createdAt: Type.String() }, { additionalProperties: false });
+export const ErrorResponseSchema = Type.Object({ error: Type.Object({ code: Type.String({ minLength: 1 }), message: Type.String({ minLength: 1 }), request_id: Type.String({ minLength: 1 }), details: Type.Object({}, { additionalProperties: true }) }, { additionalProperties: false }) }, { additionalProperties: false });
+export const ToolSchemas = {
+  search_sources: Type.Object({ query: Type.String({ minLength: 1, maxLength: 500 }), max_results: Type.Integer({ minimum: 1, maximum: 8 }) }, { additionalProperties: false }),
+  read_source: Type.Object({ source_id: OpaqueId(), chunk_index: Type.Integer({ minimum: 0 }) }, { additionalProperties: false }),
+  read_research_bank: Type.Object({ revision: Type.Literal('latest') }, { additionalProperties: false }),
+  write_research_bank: Type.Object({ content: Type.String({ minLength: 0, maxLength: 16000 }), expected_revision: Type.Integer({ minimum: 0 }) }, { additionalProperties: false }),
+  end_preparation: Type.Object({ outcome: Type.Literal('complete') }, { additionalProperties: false }),
+  read_conference_notes: Type.Object({ revision: Type.Literal('latest') }, { additionalProperties: false }),
+  write_conference_notes: Type.Object({ content: Type.String({ minLength: 0, maxLength: 8000 }), expected_revision: Type.Integer({ minimum: 0 }) }, { additionalProperties: false }),
+  read_transcript: Type.Object({ anchor_event_id: OpaqueId(), max_events: Type.Integer({ minimum: 1, maximum: 50 }) }, { additionalProperties: false }),
+  inspect_current_state: Type.Object({ scope: Type.Literal('current') }, { additionalProperties: false }),
+  raise_motion: Type.Object({ opportunity_id: OpaqueId(), motion_type: Type.Literal('moderated_caucus'), topic: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 900 }), speaker_time_seconds: Type.Integer({ minimum: 15, maximum: 120 }) }, { additionalProperties: false }),
+  request_floor: Type.Object({ opportunity_id: OpaqueId() }, { additionalProperties: false }),
+  give_speech: Type.Object({ opportunity_id: OpaqueId(), text: Type.String({ minLength: 1, maxLength: 12000 }) }, { additionalProperties: false }),
+  raise_point: Type.Object({ opportunity_id: OpaqueId(), point_type: Type.Union([Type.Literal('order'), Type.Literal('personal_privilege'), Type.Literal('parliamentary_inquiry'), Type.Literal('information')]), target: Type.String({ minLength: 1, maxLength: 128 }), content: Type.String({ minLength: 1, maxLength: 1000 }) }, { additionalProperties: false }),
+  answer_point: Type.Object({ opportunity_id: OpaqueId(), point_event_id: OpaqueId(), text: Type.String({ minLength: 1, maxLength: 4000 }) }, { additionalProperties: false }),
+  cast_vote: Type.Object({ opportunity_id: OpaqueId(), ballot_id: OpaqueId(), choice: Type.Union([Type.Literal('yes'), Type.Literal('no'), Type.Literal('abstain')]) }, { additionalProperties: false }),
+  end_turn: Type.Object({ opportunity_id: OpaqueId(), outcome: Type.Union([Type.Literal('observation_complete'), Type.Literal('no_action')]) }, { additionalProperties: false })
+} as const;
+export type ToolCallInput = { id: string; name: ToolName; arguments: Record<string, unknown> };
+export type ToolResult = { ok: true; data: Record<string, unknown> } | { ok: false; error: { code: 'invalid_arguments'|'tool_unavailable'|'opportunity_mismatch'|'procedure_invalid'|'revision_conflict'|'content_too_large'|'budget_exhausted'|'duplicate_tool_call'|'duplicate_mutation'|'speech_too_long'|'anchor_not_visible'|'mandatory_action_required'|'provider_failure'; message: string; retryable: boolean } };

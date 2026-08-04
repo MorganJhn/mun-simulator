@@ -1,0 +1,48 @@
+{
+  "name": "mun-agent-harness",
+  "private": true,
+  "type": "module",
+  "bin": { "mun-harness": "apps/cli/bin.mjs" },
+  "packageManager": "pnpm@10.15.0",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:integration": "vitest run -c vitest.integration.config.ts",
+    "test:e2e": "playwright test --pass-with-no-tests",
+    "build": "tsc -p tsconfig.build.json && vite build --config apps/web/vite.config.ts",
+    "db:migrate": "tsx apps/cli/src/index.ts db:migrate",
+    "scenario:validate": "tsx apps/cli/src/index.ts scenario:validate",
+    "mock:smoke": "tsx apps/cli/src/index.ts run:smoke"
+    ,"dev:api": "tsx apps/api/src/index.ts"
+    ,"dev:web": "vite --config apps/web/vite.config.ts"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.32.0",
+    "@playwright/test": "^1.54.1",
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^22.15.30",
+    "@types/react": "^19.1.8",
+    "@types/react-dom": "^19.1.6",
+    "@typescript-eslint/eslint-plugin": "^8.38.0",
+    "@typescript-eslint/parser": "^8.38.0",
+    "@vitejs/plugin-react": "^4.6.0",
+    "eslint": "^9.32.0",
+    "typescript": "^5.8.3",
+    "tsx": "^4.20.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.2.4"
+  },
+  "dependencies": {
+    "@fastify/cors": "^11.0.1",
+    "@sinclair/typebox": "^0.34.33",
+    "@tanstack/react-query": "^5.82.0",
+    "better-sqlite3": "^11.10.0",
+    "fastify": "^5.4.0",
+    "lucide-react": "^0.525.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "yaml": "^2.8.0"
+  }
+}

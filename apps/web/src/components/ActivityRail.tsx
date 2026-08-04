@@ -14,7 +14,6 @@ import {
   Search,
   Users,
   Vote,
-  Wrench,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { EventFilter, InvocationTrace, ResolutionStep, TraceEvent } from '../types.js';
@@ -218,14 +217,15 @@ export function ActivityRail({
 
   const stepTypeBySeq = useMemo(() => new Map(steps.map((step) => [step.stepSeq, step.type])), [steps]);
 
-  // Invocation traces keyed by delegate: each card shows the reasoning and tool
-  // calls of the delegate that produced its event (omniscient view only).
-  const tracesByActor = useMemo(() => {
+  // Invocation traces keyed by step and delegate: each card shows the trace
+  // counts of the delegate at that step (omniscient view only).
+  const tracesByStepActor = useMemo(() => {
     const map = new Map<string, InvocationTrace[]>();
     for (const trace of traces) {
-      const list = map.get(trace.delegateId);
+      const key = `${trace.stepSeq ?? 'staged'}|${trace.delegateId}`;
+      const list = map.get(key);
       if (list) list.push(trace);
-      else map.set(trace.delegateId, [trace]);
+      else map.set(key, [trace]);
     }
     return map;
   }, [traces]);
@@ -438,11 +438,12 @@ export function ActivityRail({
               );
             }
             const active = row.index === focusIndex;
-            const actorTraces = tracesByActor.get(row.event.actorId ?? '') ?? [];
+            const traceHint = omniscient
+              ? traceHintFor(tracesByStepActor.get(`${stepFromId(row.event.stepId)}|${row.event.actorId ?? ''}`) ?? [])
+              : undefined;
             return (
-              <li key={row.key} className={`activity-card${active ? ' is-selected' : ''}`}>
-                <EventRow event={row.event} index={row.index} focusIndex={focusIndex} onFocusIndex={setFocusIndex} onSelectStep={onSelectStep} />
-                {omniscient ? <CardTraceBody traces={actorTraces} /> : null}
+              <li key={row.key}>
+                <EventRow event={row.event} index={row.index} focusIndex={focusIndex} onFocusIndex={setFocusIndex} onSelectStep={onSelectStep} traceHint={traceHint} />
               </li>
             );
           })}
@@ -452,12 +453,13 @@ export function ActivityRail({
   );
 }
 
-function EventRow({ event, index, focusIndex, onFocusIndex, onSelectStep }: {
+function EventRow({ event, index, focusIndex, onFocusIndex, onSelectStep, traceHint }: {
   event: TraceEvent;
   index: number;
   focusIndex: number;
   onFocusIndex: (index: number) => void;
   onSelectStep: (step: number) => void;
+  traceHint: string | undefined;
 }) {
   const { Icon, mod } = iconSpec(event.type);
   const actor = actorLabel(event.actorId);
@@ -501,7 +503,7 @@ function EventRow({ event, index, focusIndex, onFocusIndex, onSelectStep }: {
           <span className="ev-label">{label}</span>
         </span>
         <span className="ev-line2">{line2}</span>
-        <span className="ev-line3">{`${event.type}${facts ? ` · ${facts}` : ''}`}</span>
+        <span className="ev-line3">{`${event.type}${facts ? ` · ${facts}` : ''}${traceHint ? ` · ${traceHint}` : ''}`}</span>
       </span>
       <span className="ev-side">
         <span>{formatTime(event.createdAt)}</span>
@@ -511,70 +513,23 @@ function EventRow({ event, index, focusIndex, onFocusIndex, onSelectStep }: {
   );
 }
 
-/** First non-empty line of a reasoning block, trimmed for the disclosure header. */
-function reasoningHeadline(reasoning: string): string {
-  const first = reasoning.split('\n').find((line) => line.trim() !== '') ?? reasoning;
-  const trimmed = first.trim();
-  return trimmed.length > 110 ? `${trimmed.slice(0, 110)}…` : trimmed;
-}
-
 /**
- * Trace body under a delegate card (omniscient view only): the delegate's tool
- * calls as chips and its provider reasoning in a disclosure. Cards of
- * procedure events carry no traces and render nothing.
+ * Compact one-line trace summary for a card (omniscient view): the delegate's
+ * tool calls and reasoning blocks. The full details live in the trace details
+ * panel above the transcript, not in the rail cards.
  */
-function CardTraceBody({ traces }: { traces: InvocationTrace[] }) {
-  const tools = useMemo(() => {
-    const seen = new Map<string, { name: string; status: string; count: number }>();
-    for (const trace of traces) {
-      for (const call of trace.toolCalls) {
-        const existing = seen.get(call.name);
-        if (existing) {
-          existing.count += 1;
-          if (existing.status === 'validated' && call.status !== 'validated') existing.status = call.status;
-        } else {
-          seen.set(call.name, { name: call.name, status: call.status, count: 1 });
-        }
-      }
+function traceHintFor(traces: InvocationTrace[]): string | undefined {
+  let tools = 0;
+  let reasoning = 0;
+  for (const trace of traces) {
+    tools += trace.toolCalls.length;
+    for (const message of trace.messages) {
+      if (message.reasoning !== null) reasoning += 1;
     }
-    return [...seen.values()];
-  }, [traces]);
-
-  const reasoning = useMemo(() => {
-    const chunks: string[] = [];
-    for (const trace of traces) {
-      for (const message of trace.messages) {
-        if (message.reasoning) chunks.push(message.reasoning);
-      }
-    }
-    return chunks.join('\n\n');
-  }, [traces]);
-
-  if (tools.length === 0 && reasoning === '') return null;
-  return (
-    <div className="event-row__traces">
-      {tools.length > 0 ? (
-        <div className="event-row__tools">
-          <Wrench size={13} aria-hidden="true" />
-          {tools.slice(0, 5).map((tool) => (
-            <span
-              key={tool.name}
-              className={`tool-chip${tool.status === 'failed' ? ' tool-chip--failed' : ''}`}
-              title={`${tool.count} call${tool.count === 1 ? '' : 's'} · ${tool.status}`}
-            >
-              {tool.name}
-              {tool.count > 1 ? ` ×${tool.count}` : ''}
-            </span>
-          ))}
-          {tools.length > 5 ? <span className="tool-chip tool-chip--more">+{tools.length - 5} more</span> : null}
-        </div>
-      ) : null}
-      {reasoning !== '' ? (
-        <details className="event-row__reasoning">
-          <summary>{reasoningHeadline(reasoning)}</summary>
-          <div className="event-row__reasoning-body">{reasoning}</div>
-        </details>
-      ) : null}
-    </div>
-  );
+  }
+  if (tools === 0 && reasoning === 0) return undefined;
+  const parts: string[] = [];
+  if (tools > 0) parts.push(`${tools} ${tools === 1 ? 'tool' : 'tools'}`);
+  if (reasoning > 0) parts.push(`${reasoning} ${reasoning === 1 ? 'reasoning block' : 'reasoning blocks'}`);
+  return parts.join(' · ');
 }

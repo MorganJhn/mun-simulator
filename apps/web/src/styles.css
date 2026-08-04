@@ -871,83 +871,18 @@ a { color: var(--accent); }
   gap: 8px;
   padding: 9px 10px 9px var(--sp-3);
   border-bottom: 1px solid var(--border-subtle);
+  border-left: 2px solid transparent;
   text-align: left;
   width: 100%;
   background: transparent;
   align-items: start;
 }
 .event-row:hover { background: var(--bg-hover); }
-.event-row.is-selected { background: transparent; }
+.event-row.is-selected { background: var(--bg-selected); border-left-color: var(--accent); }
 .event-row--warning { border-left-color: transparent; }
 .event-row--warning .ev-icon { color: var(--warning); }
 .event-row--error .ev-icon { color: var(--danger); }
 .event-row--phase { border-top: 1px solid var(--border-strong); }
-
-/* The activity card is the row plus its trace body (tool chips, reasoning);
-   the active highlight spans the whole card. */
-.activity-card {
-  border-left: 2px solid transparent;
-}
-.activity-card.is-selected {
-  background: var(--bg-selected);
-  border-left-color: var(--accent);
-}
-
-.event-row__traces {
-  display: grid;
-  gap: 6px;
-  padding: 2px 10px 10px calc(var(--sp-3) + 30px);
-}
-
-.event-row__tools {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  align-items: center;
-  color: var(--text-tertiary);
-}
-
-.tool-chip {
-  font: 11px/1.5 var(--font-mono);
-  padding: 1px 7px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 5px;
-  background: var(--bg-canvas);
-  color: var(--text-secondary);
-  white-space: nowrap;
-}
-.tool-chip--failed {
-  color: var(--danger);
-  border-color: var(--danger-soft);
-  background: var(--danger-soft);
-}
-.tool-chip--more { color: var(--text-tertiary); }
-
-.event-row__reasoning summary {
-  cursor: pointer;
-  font-size: 12px;
-  color: var(--text-tertiary);
-  padding: 2px 4px;
-  border-radius: 4px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.event-row__reasoning summary:hover {
-  background: var(--bg-hover);
-  color: var(--text-secondary);
-}
-.event-row__reasoning[open] summary { color: var(--text-secondary); }
-
-.event-row__reasoning-body {
-  font-size: 12.5px;
-  line-height: 1.55;
-  color: var(--text-tertiary);
-  white-space: pre-wrap;
-  padding: 4px 10px 6px;
-  border-left: 2px solid var(--border-subtle);
-  margin-left: 2px;
-}
 
 .ev-icon {
   display: inline-flex;

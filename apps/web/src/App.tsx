@@ -23,6 +23,7 @@ import type {
   EventFilter,
   InspectorTab,
   Invocation,
+  InvocationTrace,
   Page,
   ProceduralState,
   ProviderConfig,
@@ -153,6 +154,7 @@ export function App() {
   const invocations = useQuery({ queryKey: ['invocations', runId], queryFn: () => request<Invocation[]>(`/api/v1/runs/${runId}/invocations`), enabled: Boolean(runId && omniscient) });
   const calls = useQuery({ queryKey: ['calls', runId], queryFn: () => request<ProviderMessage[]>(`/api/v1/runs/${runId}/provider-calls`), enabled: Boolean(runId && omniscient) });
   const toolCalls = useQuery({ queryKey: ['tool-calls', runId], queryFn: () => request<ToolCallRecord[]>(`/api/v1/runs/${runId}/tool-calls`), enabled: Boolean(runId && omniscient) });
+  const traces = useQuery({ queryKey: ['traces', runId], queryFn: () => request<InvocationTrace[]>(`/api/v1/runs/${runId}/traces`), enabled: Boolean(runId && omniscient) });
 
   const activeRun = run.data ?? selectedRun;
   const roster = delegates.data ?? [];
@@ -605,6 +607,7 @@ export function App() {
                   invocations={invocations.data ?? []}
                   calls={calls.data ?? []}
                   toolCalls={toolCalls.data ?? []}
+                  traces={traces.data ?? []}
                   omniscient={omniscient}
                 />
               ) : null}
@@ -625,12 +628,13 @@ export function App() {
                 selectedDelegateId={selectedDelegate}
                 onDelegate={setDelegateId}
                 delegateDebug={delegateDebug.data}
-                context={context.data ?? []}
-                invocations={invocations.data ?? []}
-                calls={calls.data ?? []}
-                toolCalls={toolCalls.data ?? []}
-                omniscient={omniscient}
-              />
+                  context={context.data ?? []}
+                  invocations={invocations.data ?? []}
+                  calls={calls.data ?? []}
+                  toolCalls={toolCalls.data ?? []}
+                  traces={traces.data ?? []}
+                  omniscient={omniscient}
+                />
             ) : null}
           </>
         ) : null}

@@ -27,6 +27,7 @@ export function buildServer(app: HarnessApplication) {
   server.get('/api/v1/runs/:runId/invocations',{schema:{params:RunIdParamsSchema}},async(request)=>app.listInvocations((request.params as {runId:string}).runId));
   server.get('/api/v1/runs/:runId/provider-calls',{schema:{params:RunIdParamsSchema}},async(request)=>app.listProviderCalls((request.params as {runId:string}).runId));
   server.get('/api/v1/runs/:runId/tool-calls',{schema:{params:RunIdParamsSchema,response:{200:{type:'array',items:ToolCallViewSchema}}}},async(request)=>app.listToolCalls((request.params as {runId:string}).runId));
+  server.get('/api/v1/runs/:runId/traces',{schema:{params:RunIdParamsSchema}},async(request)=>app.traces((request.params as {runId:string}).runId));
   server.get('/api/v1/runs/:runId/context',{schema:{params:RunIdParamsSchema}},async(request)=>app.listContext((request.params as {runId:string}).runId));
   server.get('/api/v1/runs/:runId/integrity',{schema:{params:RunIdParamsSchema}},async(request)=>app.integrity((request.params as {runId:string}).runId));
   server.post('/api/v1/runs/:runId/exports',{schema:{params:RunIdParamsSchema}},async(request,reply)=>{const key=idempotencyKey(request,reply);if(!key)return;const runId=(request.params as {runId:string}).runId;return app.executeCommand(runId,key,'export');});

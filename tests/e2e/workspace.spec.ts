@@ -124,6 +124,12 @@ test('shows API-backed inspector views on a real run', async ({ page }) => {
   await views.getByRole('button', { name: 'Calls' }).click();
   await expect(page.locator('.call-row').first()).toBeVisible();
   await expect(page.getByText(/continuations/).first()).toBeVisible();
+  // Structured trace wiring: parsed def rows present, no provider reasoning on a mock run.
+  await page.locator('.call-row__summary').first().click();
+  await expect(page.locator('.call-row__body')).toBeVisible();
+  await expect(page.locator('.call-row__body')).toContainText('Context estimate');
+  await expect(page.locator('.call-row__body')).toContainText('tokens · normal');
+  await expect(page.locator('.exp-telemetry')).toHaveCount(0);
 });
 
 test('shows the completed state with export actions after running a mock to completion', async ({ page }) => {

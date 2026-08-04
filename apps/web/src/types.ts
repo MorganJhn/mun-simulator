@@ -107,6 +107,60 @@ export type ToolCallRecord = {
   createdAt: string;
 };
 
+export type ParsedUsage = {
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cachedTokens: number | null;
+};
+
+export type ParsedMessage = {
+  role: 'assistant' | 'tool';
+  messageOrder: number;
+  createdAt: string;
+  content: string;
+  toolCallIds: string[];
+  reasoning: string | null;
+  finishReason: string | null;
+  providerRequestId: string | null;
+  model: string | null;
+  usage: ParsedUsage;
+  adapter: string | null;
+};
+
+export type ParsedToolCall = {
+  providerCallId: string;
+  name: string;
+  arguments: unknown;
+  result: unknown;
+  status: string;
+  createdAt: string;
+};
+
+export type InvocationTrace = {
+  invocationId: string;
+  delegateId: string;
+  reason: string;
+  status: string;
+  stage: string;
+  phase: 'preparation' | 'conference' | null;
+  opportunityId: string | null;
+  continuation: number | null;
+  promptTemplateVersion: string | null;
+  allowedToolNames: string[] | null;
+  createdAt: string;
+  messages: ParsedMessage[];
+  toolCalls: ParsedToolCall[];
+  context: { estimatedTokens: number; level: string } | null;
+  summary: {
+    messageCount: number;
+    toolCallCount: number;
+    distinctTools: string[];
+    reasoningChunks: number;
+    validated: boolean;
+    failed: boolean;
+  };
+};
+
 export type Memory = {
   revision: number;
   content: string;

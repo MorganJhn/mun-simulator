@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import { Database, EyeOff, FileJson, Gauge, LayoutDashboard, Pin, PinOff, Radio, Users, Wrench } from 'lucide-react';
-import type { ContextReading, Delegate, DelegateDebug, InspectorTab, Invocation, Memory, ProceduralState, ProviderMessage, Run, ToolCallRecord } from '../types.js';
+import type { ContextReading, Delegate, DelegateDebug, InspectorTab, Invocation, InvocationTrace, Memory, ProceduralState, ProviderMessage, Run, ToolCallRecord } from '../types.js';
 import { Badge, CloseButton, ContextMeter, DefRows, EmptyState, StatusDot } from './primitives.js';
 import type { DefRow } from './primitives.js';
 import { compactId, currentSpeakerName, formatTime, title } from '../lib.js';
@@ -45,25 +45,6 @@ function prettyJson(raw: string): string {
     return JSON.stringify(JSON.parse(raw) as unknown, null, 2);
   } catch {
     return raw;
-  }
-}
-
-function findStringKey(node: unknown, key: string): string | null {
-  if (typeof node !== 'object' || node === null) return null;
-  for (const [k, value] of Object.entries(node)) {
-    if (k === key && typeof value === 'string' && value.length > 0) return value;
-    const nested = findStringKey(value, key);
-    if (nested !== null) return nested;
-  }
-  return null;
-}
-
-function extractReasoning(raw: string | null): string | null {
-  if (!raw || !raw.includes('reasoning_content')) return null;
-  try {
-    return findStringKey(JSON.parse(raw) as unknown, 'reasoning_content');
-  } catch {
-    return null;
   }
 }
 
@@ -112,6 +93,7 @@ export type InspectorDrawerProps = {
   invocations: Invocation[];
   calls: ProviderMessage[];
   toolCalls: ToolCallRecord[];
+  traces: InvocationTrace[];
   omniscient: boolean;
 };
 
@@ -133,6 +115,7 @@ export function InspectorDrawer({
   invocations,
   calls,
   toolCalls,
+  traces,
   omniscient,
 }: InspectorDrawerProps) {
   const [sheet, setSheet] = useState<SheetState | null>(null);
@@ -234,7 +217,7 @@ export function InspectorDrawer({
               ) : tab === 'context' ? (
                 <ContextView context={context} delegates={delegates} />
               ) : (
-                <CallsView invocations={invocations} calls={calls} toolCalls={toolCalls} delegates={delegates} openSheet={openSheet} />
+                <CallsView invocations={invocations} calls={calls} toolCalls={toolCalls} delegates={delegates} traces={traces} openSheet={openSheet} />
               )}
             </section>
           </div>
@@ -609,10 +592,11 @@ type CallsProps = {
   calls: ProviderMessage[];
   toolCalls: ToolCallRecord[];
   delegates: Delegate[];
+  traces: InvocationTrace[];
   openSheet: (title: string, subtitle: string | null, value: string) => void;
 };
 
-function CallsView({ invocations, calls, toolCalls, delegates, openSheet }: CallsProps) {
+function CallsView({ invocations, calls, toolCalls, delegates, traces, openSheet }: CallsProps) {
   if (!invocations.length) {
     return <EmptyState icon={<Radio size={24} />} title="No provider invocations are committed." text="Calls appear once the run executes." />;
   }
@@ -620,7 +604,7 @@ function CallsView({ invocations, calls, toolCalls, delegates, openSheet }: Call
   return (
     <div className="insp-section">
       {sorted.map((invocation) => (
-        <CallRow key={invocation.id} invocation={invocation} calls={calls} toolCalls={toolCalls} delegates={delegates} openSheet={openSheet} />
+        <CallRow key={invocation.id} invocation={invocation} calls={calls} toolCalls={toolCalls} delegates={delegates} traces={traces} openSheet={openSheet} />
       ))}
     </div>
   );
@@ -631,19 +615,22 @@ type CallRowProps = {
   calls: ProviderMessage[];
   toolCalls: ToolCallRecord[];
   delegates: Delegate[];
+  traces: InvocationTrace[];
   openSheet: (title: string, subtitle: string | null, value: string) => void;
 };
 
-function CallRow({ invocation, calls, toolCalls, delegates, openSheet }: CallRowProps) {
+function CallRow({ invocation, calls, toolCalls, delegates, traces, openSheet }: CallRowProps) {
   const [open, setOpen] = useState(false);
   const messages = calls.filter((message) => message.invocation_id === invocation.id);
   const tools = toolCalls.filter((tool) => tool.invocationId === invocation.id);
+  const trace = traces.find((item) => item.invocationId === invocation.id);
   const country = delegates.find((delegate) => delegate.id === invocation.delegate_id)?.country ?? compactId(invocation.delegate_id);
   const dotClass = invocation.status === 'running' ? 'c-running' : invocation.status === 'validated' ? 'c-completed' : 'c-failed';
-  const reasoning = messages
-    .map((message) => extractReasoning(message.raw_response_json))
-    .filter((value): value is string => value !== null)
-    .join('\n\n');
+  const reasoning = trace?.messages.map((message) => message.reasoning).filter((value): value is string => value !== null).join('\n\n') ?? null;
+  const usage = trace?.messages.map((message) => message.usage).find((item) => item.inputTokens !== null || item.outputTokens !== null) ?? null;
+  const firstAssistant = trace?.messages.find((message) => message.role === 'assistant');
+  const model = firstAssistant?.model ?? null;
+  const finishReason = firstAssistant?.finishReason ?? null;
 
   return (
     <div className="call-row">
@@ -663,6 +650,10 @@ function CallRow({ invocation, calls, toolCalls, delegates, openSheet }: CallRow
             { dt: 'Reason', dd: humanReason(invocation.reason) },
             { dt: 'Status', dd: title(invocation.status) },
             { dt: 'Created', dd: formatTime(invocation.created_at) },
+            ...(model !== null ? [{ dt: 'Model', dd: model, mono: true }] : []),
+            ...(finishReason !== null ? [{ dt: 'Finish reason', dd: finishReason }] : []),
+            ...(usage !== null ? [{ dt: 'Tokens', dd: `${usage.inputTokens ?? '?'} in · ${usage.outputTokens ?? '?'} out${usage.cachedTokens !== null && usage.cachedTokens !== undefined ? ` · ${usage.cachedTokens} cached` : ''}`, mono: true }] : []),
+            ...(trace?.context !== null && trace?.context !== undefined ? [{ dt: 'Context estimate', dd: `${trace.context.estimatedTokens.toLocaleString()} tokens · ${trace.context.level}`, mono: true }] : []),
           ]} />
           {tools.map((tool) => (
             <div className="tool-row" key={tool.id}>
@@ -686,10 +677,10 @@ function CallRow({ invocation, calls, toolCalls, delegates, openSheet }: CallRow
             </section>
           ) : null}
           {reasoning ? (
-            <details className="exp-telemetry">
-              <summary className="exp-telemetry__summary">Experimental telemetry<small>Provider-exposed content</small></summary>
+            <details className="exp-telemetry" open={false}>
+              <summary className="exp-telemetry__summary">Provider reasoning<small>Exposed content · {reasoning.split('\n').length} line(s)</small></summary>
               <div className="exp-telemetry__body">
-                <p>Provider-exposed content; not verified motivation.</p>
+                <p>Provider-exposed reasoning; not verified motivation.</p>
                 <pre>{reasoning}</pre>
               </div>
             </details>

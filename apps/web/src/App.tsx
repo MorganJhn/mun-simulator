@@ -41,7 +41,7 @@ import {
   X,
 } from 'lucide-react';
 import { queryClient } from './query.js';
-import { CommitteeFloor } from './components/CommitteeFloor.js';
+import { ActivityBoard, type OrderEntry, type SpeechOutcome } from './components/ActivityBoard.js';
 import { ContextLoadChart, EventRail, PhaseProgress, ProcedureTimeline } from './components/Visualizations.js';
 import {
   compactId,
@@ -268,7 +268,7 @@ function RunsPage({ runs, runsLoading, scenarios, form, onOpen, onResume, onExpo
   );
 }
 
-function ActiveStage({ run, scenario, state, delegates, selectedDelegateId, historicalStep, selectedStep, onSelectDelegate, onCreateRun }: {
+function ActiveStage({ run, scenario, state, delegates, selectedDelegateId, historicalStep, selectedStep, events, onSelectDelegate, onCreateRun }: {
   run?: Run | undefined;
   scenario?: ScenarioSummary | undefined;
   state?: ProceduralState | undefined;
@@ -276,9 +276,31 @@ function ActiveStage({ run, scenario, state, delegates, selectedDelegateId, hist
   selectedDelegateId?: string | undefined;
   historicalStep?: number | undefined;
   selectedStep?: ResolutionStep | undefined;
+  events: TraceEvent[];
   onSelectDelegate: (id: string) => void;
   onCreateRun: () => void;
 }) {
+  const speechData = useMemo(() => {
+    const outcomes: Record<string, SpeechOutcome[]> = {};
+    const order: OrderEntry[] = [];
+    const pendingByDelegate = new Map<string, number>();
+    for (const event of events) {
+      const actor = event.actorId;
+      if (!actor) continue;
+      if (event.type === 'chair.speaker_recognized') {
+        pendingByDelegate.set(actor, order.length);
+        order.push({ delegateId: actor, outcome: 'pending' });
+      } else if (event.type === 'speech.delivered' || event.type === 'chair.procedural_absence' || event.type === 'chair.speech_cutoff') {
+        const index = pendingByDelegate.get(actor);
+        if (index === undefined) continue;
+        const outcome: SpeechOutcome = event.type === 'speech.delivered' ? 'delivered' : event.type === 'chair.speech_cutoff' ? 'cutoff' : 'absent';
+        order[index] = { delegateId: actor, outcome };
+        (outcomes[actor] ??= []).push(outcome);
+        if (event.type !== 'speech.delivered') pendingByDelegate.delete(actor);
+      }
+    }
+    return { outcomes, order };
+  }, [events]);
   if (!run) {
     return <section className="active-stage empty-stage"><div className="empty-state"><Gavel size={26} /><h2>No active committee</h2><p>Create or open a run from the Runs page.</p><button type="button" className="primary-action empty-action" onClick={onCreateRun}><Plus size={15} />Create a run</button></div></section>;
   }
@@ -306,7 +328,7 @@ function ActiveStage({ run, scenario, state, delegates, selectedDelegateId, hist
         <div><span>Speech limit</span><strong>{motion ? `${motion.speakerSeconds}s · ${wordBudget} words` : '—'}</strong></div>
       </div>
       {motion ? <div className="motion-line"><Vote size={16} /><span><small>Selected motion</small><strong>{motion.topic}</strong></span><span>{motion.fallback ? 'Chair fallback' : 'Delegate motion'}</span></div> : null}
-      <CommitteeFloor delegates={delegates} currentSpeakerId={state?.currentSpeaker} phase={phase} selectedDelegateId={selectedDelegateId} onSelect={onSelectDelegate} />
+      <ActivityBoard delegates={delegates.map((delegate) => ({ ...delegate, prepared: state?.prepared?.includes(delegate.id) ?? false }))} currentSpeakerId={state?.currentSpeaker} selectedDelegateId={selectedDelegateId} caucusTotalSeconds={motion?.totalSeconds} caucusRemainingSeconds={state?.caucusRemaining} speechOutcomes={speechData.outcomes} speakingOrder={speechData.order} onSelect={onSelectDelegate} />
     </section>
   );
 }
@@ -376,7 +398,7 @@ function delegateStatus(delegate: Delegate, run: Run | undefined, state: Procedu
   return 'idle';
 }
 
-function Inspector({ tab, run, state, step, delegates, selectedDelegateId, delegateDebug, context, invocations, calls, toolCalls, omniscient, onTab, onDelegate, onMode }: {
+function Inspector({ tab, run, state, step, delegates, selectedDelegateId, delegateDebug, context, invocations, calls, toolCalls, omniscient, collapsed, onSetOpen, onTab, onDelegate, onMode }: {
   tab: InspectorTab;
   run?: Run | undefined;
   state?: ProceduralState | undefined;
@@ -389,6 +411,8 @@ function Inspector({ tab, run, state, step, delegates, selectedDelegateId, deleg
   calls: ProviderMessage[];
   toolCalls: ToolCallRecord[];
   omniscient: boolean;
+  collapsed: boolean;
+  onSetOpen: (open: boolean) => void;
   onTab: (tab: InspectorTab) => void;
   onDelegate: (delegateId: string) => void;
   onMode: (omniscient: boolean) => void;
@@ -398,10 +422,15 @@ function Inspector({ tab, run, state, step, delegates, selectedDelegateId, deleg
   const selectedInvocations = selected ? invocations.filter((item) => item.delegate_id === selected.id) : [];
   const selectedMessages = selected ? calls.filter((call) => selectedInvocations.some((item) => item.id === call.invocation_id)) : [];
   return (
-    <aside className="inspector-panel" aria-label="Inspector">
-      <div className="inspector-tabs" role="tablist" aria-label="Inspector views">
-        {(['state', 'delegates', 'context', 'calls'] as InspectorTab[]).map((item) => <button type="button" role="tab" key={item} aria-selected={tab === item} onClick={() => onTab(item)}>{item === 'state' ? <Gauge size={14} /> : item === 'delegates' ? <Users size={14} /> : item === 'context' ? <Database size={14} /> : <FileJson size={14} />}{title(item)}</button>)}
-      </div>
+    <aside className={`inspector-panel${collapsed ? ' is-collapsed' : ''}`} aria-label="Inspector">
+      <button type="button" className="sidebar-rail" onClick={() => onSetOpen(true)} aria-label="Expand inspector" title="Expand inspector"><PanelRight size={16} /><span>Inspector</span></button>
+      <div className="inspector-content">
+        <div className="inspector-tabbar">
+          <div className="inspector-tabs" role="tablist" aria-label="Inspector views">
+            {(['state', 'delegates', 'context', 'calls'] as InspectorTab[]).map((item) => <button type="button" role="tab" key={item} aria-selected={tab === item} onClick={() => onTab(item)}>{item === 'state' ? <Gauge size={14} /> : item === 'delegates' ? <Users size={14} /> : item === 'context' ? <Database size={14} /> : <FileJson size={14} />}{title(item)}</button>)}
+          </div>
+          <button type="button" className="panel-toggle" onClick={() => onSetOpen(false)} aria-label="Collapse inspector" title="Collapse inspector"><ChevronRight size={15} /></button>
+        </div>
       <div className="inspector-body">
         {tab === 'state' ? (
           <section className="inspector-view" aria-labelledby="state-title">
@@ -441,6 +470,7 @@ function Inspector({ tab, run, state, step, delegates, selectedDelegateId, deleg
         ) : null}
       </div>
       <div className="observer-mode" aria-label="Observer mode"><button type="button" aria-pressed={!omniscient} onClick={() => onMode(false)}><EyeOff size={14} />Public View</button><button type="button" aria-pressed={omniscient} onClick={() => onMode(true)}><Eye size={14} />Omniscient Debug</button></div>
+      </div>
     </aside>
   );
 }
@@ -553,6 +583,8 @@ export function App() {
   const [commandError, setCommandError] = useState<string>();
   const [pending, setPending] = useState<string>();
   const [mobilePanel, setMobilePanel] = useState<MobilePanel>('none');
+  const [sidebarLeftOpen, setSidebarLeftOpen] = useState(true);
+  const [sidebarRightOpen, setSidebarRightOpen] = useState(true);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState('');
   const [showTimes, setShowTimes] = useState(false);
@@ -583,6 +615,11 @@ export function App() {
   const selectedStep = steps.data?.find((item) => item.stepSeq === historicalStep);
   const viewPhase = historicalStep === undefined ? activeRun?.phase : selectedStep?.type;
   const displayedEvents = useMemo(() => events.data?.filter((item) => historicalStep === undefined || stepFromId(item.stepId) <= historicalStep) ?? [], [events.data, historicalStep]);
+  const eventsByStep = useMemo(() => {
+    const counts = new Map<number, number>();
+    for (const item of events.data ?? []) counts.set(stepFromId(item.stepId), (counts.get(stepFromId(item.stepId)) ?? 0) + 1);
+    return counts;
+  }, [events.data]);
   const transcript = displayedEvents.filter((item) => item.visibility === 'public');
 
   const navigate = (next: Page) => {
@@ -727,15 +764,15 @@ export function App() {
         {page === 'workspace' ? (
           <>
             <div className="workspace-toolbar"><div><PhaseProgress phase={activeRun?.phase} /></div><div className="compact-label"><Menu size={14} />Compact controls</div><button type="button" aria-pressed={mobilePanel === 'events'} onClick={() => setMobilePanel(mobilePanel === 'events' ? 'none' : 'events')}><PanelLeft size={15} />Events</button><button type="button" aria-pressed={mobilePanel === 'inspector'} onClick={() => setMobilePanel(mobilePanel === 'inspector' ? 'none' : 'inspector')}><PanelRight size={15} />Inspector</button></div>
-            <section className={`workspace-grid panel-${mobilePanel}`}>
+            <section className={`workspace-grid panel-${mobilePanel}${sidebarLeftOpen ? '' : ' left-collapsed'}${sidebarRightOpen ? '' : ' right-collapsed'}`}>
               {mobilePanel !== 'none' ? <button type="button" className="panel-scrim" aria-label="Close side panel" onClick={() => setMobilePanel('none')} /> : null}
-              <aside className="events-panel" aria-label="Event rail"><div className="panel-heading"><div><span className="kicker">Resolved trace</span><h2>Events</h2></div><span className="step-chip">{displayedEvents.length}</span></div>{events.isLoading ? <LoadingLines rows={6} /> : <EventRail events={displayedEvents} delegates={roster} filter={eventFilter} selectedStep={historicalStep} publicView={!omniscient} onFilter={setEventFilter} onSelect={selectStep} />}</aside>
+              <aside className={`events-panel${sidebarLeftOpen ? '' : ' is-collapsed'}`} aria-label="Event rail"><button type="button" className="sidebar-rail" onClick={() => setSidebarLeftOpen(true)} aria-label="Expand event feed" title="Expand event feed"><PanelLeft size={16} /><span>Events</span></button><div className="events-content"><div className="panel-heading"><div><span className="kicker">Event feed</span><h2>Events</h2><p className="panel-note">Everything that happened, one line per event — newest first. A committed step can contain several events.</p></div><span className="step-chip">{displayedEvents.length}</span><button type="button" className="panel-toggle" onClick={() => setSidebarLeftOpen(false)} aria-label="Collapse event feed" title="Collapse event feed"><ChevronLeft size={15} /></button></div>{events.isLoading ? <LoadingLines rows={6} /> : <EventRail events={displayedEvents} delegates={roster} filter={eventFilter} selectedStep={historicalStep} publicView={!omniscient} onFilter={setEventFilter} onSelect={selectStep} />}</div></aside>
               <section className="committee-workspace">
-                <div className="timeline-panel"><div className="panel-heading"><div><span className="kicker">Observer history</span><h2>Procedure timeline</h2></div>{!live ? <button type="button" onClick={() => setHistoricalStep(undefined)}><Radio size={14} />Return Live</button> : <span className="live-label"><CircleDot size={13} />Live edge</span>}</div>{steps.isLoading ? <LoadingLines rows={1} /> : <ProcedureTimeline steps={steps.data ?? []} selectedStep={historicalStep} currentStep={latestStep} onSelect={selectStep} />}</div>
-                <ActiveStage run={activeRun} scenario={scenario} state={currentState} delegates={roster} selectedDelegateId={selectedDelegate} historicalStep={historicalStep} selectedStep={selectedStep} onSelectDelegate={selectDelegate} onCreateRun={() => navigate('runs')} />
+                <div className="timeline-panel"><div className="panel-heading"><div><span className="kicker">Commit ledger</span><h2>Procedure timeline</h2><p className="panel-note">Chips group by phase — click a phase label to collapse it. Click a chip to scrub; badges mark multi-event steps. Arrow keys navigate.</p></div>{!live ? <button type="button" onClick={() => setHistoricalStep(undefined)}><Radio size={14} />Return Live</button> : <span className="live-label"><CircleDot size={13} />Live edge</span>}</div>{steps.isLoading ? <LoadingLines rows={1} /> : <ProcedureTimeline steps={steps.data ?? []} selectedStep={historicalStep} currentStep={latestStep} eventCounts={eventsByStep} onSelect={selectStep} />}</div>
+                <ActiveStage run={activeRun} scenario={scenario} state={currentState} delegates={roster} selectedDelegateId={selectedDelegate} historicalStep={historicalStep} selectedStep={selectedStep} events={transcript} onSelectDelegate={selectDelegate} onCreateRun={() => navigate('runs')} />
                 <TranscriptPanel events={transcript} delegates={roster} showTimes={showTimes} autoFollow={autoFollow} onShowTimes={setShowTimes} onAutoFollow={setAutoFollow} />
               </section>
-              <Inspector tab={tab} run={activeRun} state={currentState} step={displayedStep} delegates={roster} selectedDelegateId={selectedDelegate} delegateDebug={delegateDebug.data} context={context.data ?? []} invocations={invocations.data ?? []} calls={calls.data ?? []} toolCalls={toolCalls.data ?? []} omniscient={omniscient} onTab={setTab} onDelegate={setDelegateId} onMode={setOmniscient} />
+              <Inspector tab={tab} run={activeRun} state={currentState} step={displayedStep} delegates={roster} selectedDelegateId={selectedDelegate} delegateDebug={delegateDebug.data} context={context.data ?? []} invocations={invocations.data ?? []} calls={calls.data ?? []} toolCalls={toolCalls.data ?? []} omniscient={omniscient} collapsed={!sidebarRightOpen} onSetOpen={setSidebarRightOpen} onTab={setTab} onDelegate={setDelegateId} onMode={setOmniscient} />
             </section>
             <CommandDock run={activeRun} live={live} displayedStep={displayedStep} latestStep={latestStep} pending={pending} onBack={() => setHistoricalStep(Math.max(1, displayedStep - 1))} onForward={() => selectStep(displayedStep + 1)} onLive={() => setHistoricalStep(undefined)} onCommand={command} onPalette={() => setPaletteOpen(true)} />
           </>

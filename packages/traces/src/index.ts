@@ -51,6 +51,8 @@ export type InvocationTrace = {
   reason: string;
   status: string;
   stage: string;
+  /** Committed resolution step that produced this invocation; null while staged. */
+  stepSeq: number | null;
   phase: TracePhase;
   opportunityId: string | null;
   continuation: number | null;
@@ -99,6 +101,7 @@ export type TraceRowInputs = {
     reason: string;
     status: string;
     stage: string;
+    step_seq: number | null;
     payload_json: string | null;
     created_at: string;
   }>;
@@ -331,6 +334,7 @@ export function parseInvocationTrace(
     reason: invocation.reason,
     status: invocation.status,
     stage: invocation.stage,
+    stepSeq: invocation.step_seq,
     phase: phaseRow ?? null,
     opportunityId: payload.opportunityId,
     continuation: payload.continuation,

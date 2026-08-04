@@ -213,7 +213,8 @@ describe('parseInvocationTrace', () => {
         delegate_id: 'del_1',
         reason: 'preparation_research',
         status: 'validated',
-        stage: 'staged',
+        stage: 'committed',
+        step_seq: 3,
         payload_json: JSON.stringify({ opportunityId: 'opp_prepare_1_del_1', continuation: 0, promptTemplateVersion: 'v1', allowedToolNames: ['search_sources', 'read_source'] }),
         created_at: '2026-07-01T00:00:00.000Z',
       },
@@ -226,6 +227,7 @@ describe('parseInvocationTrace', () => {
     const trace = parseRunTraces(baseInputs)[0]!;
     expect(trace.invocationId).toBe('inv_1');
     expect(trace.delegateId).toBe('del_1');
+    expect(trace.stepSeq).toBe(3);
     expect(trace.phase).toBe('preparation');
     expect(trace.opportunityId).toBe('opp_prepare_1_del_1');
     expect(trace.continuation).toBe(0);
@@ -261,6 +263,14 @@ describe('parseInvocationTrace', () => {
     expect(traces.map((trace) => trace.invocationId)).toEqual(['inv_a', 'inv_b']);
     expect(traces[1]!.summary.failed).toBe(true);
     expect(traces[1]!.summary.validated).toBe(false);
+  });
+
+  it('leaves stepSeq null for uncommitted invocations', () => {
+    const inputs: TraceRowInputs = {
+      ...baseInputs,
+      invocations: [{ ...baseInputs.invocations[0]!, stage: 'staged', step_seq: null }],
+    };
+    expect(parseRunTraces(inputs)[0]!.stepSeq).toBeNull();
   });
 
   it('returns a null phase when no session links the invocation', () => {

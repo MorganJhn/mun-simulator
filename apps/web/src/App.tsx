@@ -608,6 +608,7 @@ export function App() {
                   calls={calls.data ?? []}
                   toolCalls={toolCalls.data ?? []}
                   traces={traces.data ?? []}
+                  onStep={selectStep}
                   omniscient={omniscient}
                 />
               ) : null}
@@ -633,6 +634,7 @@ export function App() {
                   calls={calls.data ?? []}
                   toolCalls={toolCalls.data ?? []}
                   traces={traces.data ?? []}
+                  onStep={selectStep}
                   omniscient={omniscient}
                 />
             ) : null}

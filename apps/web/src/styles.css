@@ -1575,6 +1575,8 @@ a { color: var(--accent); }
 .call-row__metrics { display: grid; justify-items: end; gap: 2px; font-family: var(--font-mono); font-size: var(--fs-label); color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
 .call-row__metrics b { color: var(--text-primary); font-weight: 600; }
 .call-row__body { display: grid; gap: var(--sp-2); padding: 0 12px 12px 32px; }
+.call-row__step-jump { display: flex; align-items: center; gap: 10px; padding-top: 2px; }
+.call-row__step-hint { font-size: var(--fs-label); color: var(--text-tertiary); }
 
 .tool-row { display: grid; gap: 4px; }
 .tool-row__head { display: flex; align-items: center; gap: 7px; font-size: var(--fs-body); font-weight: 500; }

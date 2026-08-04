@@ -142,6 +142,7 @@ export type InvocationTrace = {
   reason: string;
   status: string;
   stage: string;
+  stepSeq: number | null;
   phase: 'preparation' | 'conference' | null;
   opportunityId: string | null;
   continuation: number | null;

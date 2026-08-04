@@ -4,4 +4,13 @@ process.env.MUN_DB_PATH ??= 'var/playwright-4412.sqlite';
 process.env.MUN_EXPORT_ROOT ??= 'var/playwright-exports-4412';
 process.env.MUN_LOG_LEVEL ??= 'silent';
 
+// Each e2e boot starts from an empty database: the Runs page audits every row,
+// so an accumulated database floods the API on page load and starves the
+// workspace queries the tests depend on.
+import { rmSync } from 'node:fs';
+const dbPath = process.env.MUN_DB_PATH;
+rmSync(dbPath, { force: true });
+rmSync(`${dbPath}-wal`, { force: true });
+rmSync(`${dbPath}-shm`, { force: true });
+
 await import('./index.js');

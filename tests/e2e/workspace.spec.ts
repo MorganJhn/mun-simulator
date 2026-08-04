@@ -95,6 +95,8 @@ test('separates Public View from Omniscient Debug in queries and DOM', async ({ 
 
 test('advances with Space, runs to pause with Shift+Enter, and pauses with P', async ({ page }) => {
   const run = await createRun(page);
+  // Wait for the workspace to load the run before the keyboard shortcut can act on it.
+  await expect(page.getByRole('button', { name: /Advance Event/ })).toBeVisible();
   await page.keyboard.press(' ');
   await expect(page.locator('.observer-pos')).toContainText('Step 1 of 1');
   await expect(page.getByRole('button', { name: 'Advance Event' })).toBeEnabled();
@@ -130,6 +132,12 @@ test('shows API-backed inspector views on a real run', async ({ page }) => {
   await expect(page.locator('.call-row__body')).toContainText('Context estimate');
   await expect(page.locator('.call-row__body')).toContainText('tokens · normal');
   await expect(page.locator('.exp-telemetry')).toHaveCount(0);
+  // Traces are coupled to their committed step: the row shows the step and can jump the observer to it.
+  await expect(page.locator('.call-row__metrics').first()).toContainText('Step');
+  const jump = page.getByRole('button', { name: /Jump to Step \d+/ });
+  await expect(jump).toBeVisible();
+  await jump.click();
+  await expect(page.locator('.history-banner')).toContainText('HISTORICAL VIEW');
 });
 
 test('shows the completed state with export actions after running a mock to completion', async ({ page }) => {

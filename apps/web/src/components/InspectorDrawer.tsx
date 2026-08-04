@@ -94,6 +94,7 @@ export type InspectorDrawerProps = {
   calls: ProviderMessage[];
   toolCalls: ToolCallRecord[];
   traces: InvocationTrace[];
+  onStep: (step: number) => void;
   omniscient: boolean;
 };
 
@@ -116,6 +117,7 @@ export function InspectorDrawer({
   calls,
   toolCalls,
   traces,
+  onStep,
   omniscient,
 }: InspectorDrawerProps) {
   const [sheet, setSheet] = useState<SheetState | null>(null);
@@ -217,7 +219,7 @@ export function InspectorDrawer({
               ) : tab === 'context' ? (
                 <ContextView context={context} delegates={delegates} />
               ) : (
-                <CallsView invocations={invocations} calls={calls} toolCalls={toolCalls} delegates={delegates} traces={traces} openSheet={openSheet} />
+                <CallsView invocations={invocations} calls={calls} toolCalls={toolCalls} delegates={delegates} traces={traces} onStep={onStep} openSheet={openSheet} />
               )}
             </section>
           </div>
@@ -593,10 +595,11 @@ type CallsProps = {
   toolCalls: ToolCallRecord[];
   delegates: Delegate[];
   traces: InvocationTrace[];
+  onStep: (step: number) => void;
   openSheet: (title: string, subtitle: string | null, value: string) => void;
 };
 
-function CallsView({ invocations, calls, toolCalls, delegates, traces, openSheet }: CallsProps) {
+function CallsView({ invocations, calls, toolCalls, delegates, traces, onStep, openSheet }: CallsProps) {
   if (!invocations.length) {
     return <EmptyState icon={<Radio size={24} />} title="No provider invocations are committed." text="Calls appear once the run executes." />;
   }
@@ -604,7 +607,7 @@ function CallsView({ invocations, calls, toolCalls, delegates, traces, openSheet
   return (
     <div className="insp-section">
       {sorted.map((invocation) => (
-        <CallRow key={invocation.id} invocation={invocation} calls={calls} toolCalls={toolCalls} delegates={delegates} traces={traces} openSheet={openSheet} />
+        <CallRow key={invocation.id} invocation={invocation} calls={calls} toolCalls={toolCalls} delegates={delegates} traces={traces} onStep={onStep} openSheet={openSheet} />
       ))}
     </div>
   );
@@ -616,10 +619,11 @@ type CallRowProps = {
   toolCalls: ToolCallRecord[];
   delegates: Delegate[];
   traces: InvocationTrace[];
+  onStep: (step: number) => void;
   openSheet: (title: string, subtitle: string | null, value: string) => void;
 };
 
-function CallRow({ invocation, calls, toolCalls, delegates, traces, openSheet }: CallRowProps) {
+function CallRow({ invocation, calls, toolCalls, delegates, traces, onStep, openSheet }: CallRowProps) {
   const [open, setOpen] = useState(false);
   const messages = calls.filter((message) => message.invocation_id === invocation.id);
   const tools = toolCalls.filter((tool) => tool.invocationId === invocation.id);
@@ -631,6 +635,7 @@ function CallRow({ invocation, calls, toolCalls, delegates, traces, openSheet }:
   const firstAssistant = trace?.messages.find((message) => message.role === 'assistant');
   const model = firstAssistant?.model ?? null;
   const finishReason = firstAssistant?.finishReason ?? null;
+  const stepSeq = trace?.stepSeq ?? null;
 
   return (
     <div className="call-row">
@@ -640,13 +645,14 @@ function CallRow({ invocation, calls, toolCalls, delegates, traces, openSheet }:
           <span className="call-row__who">{country}</span>
           <span className="call-row__why">{humanReason(invocation.reason)} · {formatTime(invocation.created_at)}</span>
         </span>
-        <span className="call-row__metrics"><b>{messages.length} messages · {tools.length} tools</b></span>
+        <span className="call-row__metrics"><b>{messages.length} messages · {tools.length} tools{stepSeq !== null ? ` · Step ${stepSeq}` : ''}</b></span>
       </button>
       {open ? (
         <div className="call-row__body">
           <DefRows rows={[
             { dt: 'Invocation ID', dd: compactId(invocation.id), mono: true, title: invocation.id },
             { dt: 'Stage', dd: title(invocation.stage) },
+            ...(stepSeq !== null ? [{ dt: 'Step', dd: `Step ${stepSeq}`, mono: true }] : []),
             { dt: 'Reason', dd: humanReason(invocation.reason) },
             { dt: 'Status', dd: title(invocation.status) },
             { dt: 'Created', dd: formatTime(invocation.created_at) },
@@ -655,6 +661,12 @@ function CallRow({ invocation, calls, toolCalls, delegates, traces, openSheet }:
             ...(usage !== null ? [{ dt: 'Tokens', dd: `${usage.inputTokens ?? '?'} in · ${usage.outputTokens ?? '?'} out${usage.cachedTokens !== null && usage.cachedTokens !== undefined ? ` · ${usage.cachedTokens} cached` : ''}`, mono: true }] : []),
             ...(trace?.context !== null && trace?.context !== undefined ? [{ dt: 'Context estimate', dd: `${trace.context.estimatedTokens.toLocaleString()} tokens · ${trace.context.level}`, mono: true }] : []),
           ]} />
+          {stepSeq !== null ? (
+            <div className="call-row__step-jump">
+              <button type="button" className="btn btn--sm" onClick={() => onStep(stepSeq)}>Jump to Step {stepSeq}</button>
+              <span className="call-row__step-hint">Shows the activity produced at committed step {stepSeq}.</span>
+            </div>
+          ) : null}
           {tools.map((tool) => (
             <div className="tool-row" key={tool.id}>
               <div className="tool-row__head">

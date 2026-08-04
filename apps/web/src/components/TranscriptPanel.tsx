@@ -53,6 +53,10 @@ export type TranscriptPanelProps = {
   showAnnotations: boolean;
   autoFollow: boolean;
   live: boolean;
+  /** When true the panel keeps its own selection and never calls onSelectStep. */
+  standalone?: boolean;
+  /** Compact header labels for narrow hosts (inspector drawer). */
+  compact?: boolean;
   selectedStep?: number | undefined;
   onSelectStep: (step: number) => void;
   onShowTimes: (value: boolean) => void;
@@ -126,6 +130,8 @@ export function TranscriptPanel({
   showAnnotations,
   autoFollow,
   live,
+  standalone,
+  compact,
   selectedStep,
   onSelectStep,
   onShowTimes,
@@ -141,13 +147,15 @@ export function TranscriptPanel({
   const [focusedIndex, setFocusedIndex] = useState(0);
   const [flashNew, setFlashNew] = useState(false);
   const [hasNew, setHasNew] = useState(false);
+  const [localStep, setLocalStep] = useState<number | undefined>(undefined);
 
   const selectedEntry = useMemo(() => {
-    if (selectedStep === undefined) return undefined;
+    const effective = standalone ? localStep : selectedStep;
+    if (effective === undefined) return undefined;
     const clicked = clickedRef.current;
-    if (clicked && stepFromId(clicked.stepId) === selectedStep) return clicked;
-    return events.find((event) => stepFromId(event.stepId) === selectedStep);
-  }, [events, selectedStep]);
+    if (clicked && stepFromId(clicked.stepId) === effective) return clicked;
+    return events.find((event) => stepFromId(event.stepId) === effective);
+  }, [events, localStep, selectedStep, standalone]);
 
   // Keep the roving focus index inside the list when entries disappear.
   useEffect(() => {
@@ -187,7 +195,8 @@ export function TranscriptPanel({
   const selectEntry = (event: TraceEvent, index: number) => {
     clickedRef.current = event;
     setFocusedIndex(index);
-    onSelectStep(stepFromId(event.stepId));
+    if (standalone) setLocalStep(stepFromId(event.stepId));
+    else onSelectStep(stepFromId(event.stepId));
   };
 
   // Roving tabindex navigation. The handler lives on the list, so it only runs
@@ -247,16 +256,30 @@ export function TranscriptPanel({
       <header className="transcript__header">
         <h2 id="transcript-title">Transcript</h2>
         <span className="transcript__count">{events.length} entries</span>
-        <button type="button" className="btn btn--ghost" aria-pressed={showTimes} onClick={() => onShowTimes(!showTimes)}>
-          <Clock3 size={14} />Times
+        <button
+          type="button"
+          className="btn btn--ghost"
+          aria-pressed={showTimes}
+          aria-label="Toggle timestamps"
+          title="Toggle timestamps"
+          onClick={() => onShowTimes(!showTimes)}
+        >
+          <Clock3 size={14} />{compact ? null : 'Times'}
         </button>
         {live ? (
-          <button type="button" className="btn btn--ghost" aria-pressed={autoFollow} onClick={() => onAutoFollow(!autoFollow)}>
-            <ArrowDownToLine size={14} />Follow
+          <button
+            type="button"
+            className="btn btn--ghost"
+            aria-pressed={autoFollow}
+            aria-label={autoFollow ? 'Pause following' : 'Follow live'}
+            title={autoFollow ? 'Pause following' : 'Follow live'}
+            onClick={() => onAutoFollow(!autoFollow)}
+          >
+            <ArrowDownToLine size={14} />{compact ? null : 'Follow'}
           </button>
         ) : (
-          <button type="button" className="btn btn--ghost" onClick={onJumpLatest}>
-            <ArrowDownToLine size={14} />Jump to latest
+          <button type="button" className="btn btn--ghost" onClick={onJumpLatest} title="Jump to latest">
+            <ArrowDownToLine size={14} />{compact ? null : 'Jump to latest'}
           </button>
         )}
         <Menu
@@ -282,7 +305,7 @@ export function TranscriptPanel({
             const body = entryBody(event, delegates);
             const actor = actorLabel(event, delegates);
             const step = stepFromId(event.stepId);
-            const selected = selectedStep !== undefined && step === selectedStep;
+            const selected = standalone ? (localStep !== undefined && step === localStep) : (selectedStep !== undefined && step === selectedStep);
             const annot = showAnnotations ? annotationFor(event) : undefined;
             return (
               <article

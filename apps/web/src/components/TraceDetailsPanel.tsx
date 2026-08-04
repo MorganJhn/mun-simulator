@@ -10,6 +10,8 @@ export type TraceDetailsPanelProps = {
   delegates: Delegate[];
   scopeStep: number;
   latestStep: number;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
 };
 
 /** Reason keys arrive as snake_case internal ids; surface a readable short form. */
@@ -30,13 +32,12 @@ function countryFor(delegateId: string, delegates: Delegate[]): string {
 }
 
 /**
- * Expanded trace panel above the transcript (omniscient view): the full
- * invocation traces of the selected step, or of the entire run, with messages,
- * reasoning, token usage, and tool calls. The activity cards show the same
- * traces compressed; this panel is the detail view.
+ * Expanded trace panel under the stage (omniscient view): the full invocation
+ * traces of the selected step, or of the entire run, with messages, reasoning,
+ * token usage, and tool calls. The activity cards carry only count hints; this
+ * panel is the detail view.
  */
-export function TraceDetailsPanel({ traces, delegates, scopeStep, latestStep }: TraceDetailsPanelProps) {
-  const [open, setOpen] = useState(true);
+export function TraceDetailsPanel({ traces, delegates, scopeStep, latestStep, open, onOpenChange }: TraceDetailsPanelProps) {
   const [scope, setScope] = useState<'step' | 'run'>('step');
 
   const scoped = useMemo(() => {
@@ -53,7 +54,7 @@ export function TraceDetailsPanel({ traces, delegates, scopeStep, latestStep }: 
           type="button"
           className="trace-panel__toggle"
           aria-expanded={open}
-          onClick={() => setOpen((value) => !value)}
+          onClick={() => onOpenChange(!open)}
         >
           {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
           <span>Trace details</span>

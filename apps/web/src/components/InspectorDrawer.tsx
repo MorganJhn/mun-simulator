@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
-import { Database, EyeOff, FileJson, Gauge, LayoutDashboard, Pin, PinOff, Radio, Users, Wrench } from 'lucide-react';
-import type { ContextReading, Delegate, DelegateDebug, InspectorTab, Invocation, InvocationTrace, Memory, ProceduralState, ProviderMessage, Run, ToolCallRecord } from '../types.js';
+import { Database, EyeOff, FileJson, Gauge, LayoutDashboard, MessageSquareText, Pin, PinOff, Radio, Users, Wrench } from 'lucide-react';
+import type { ContextReading, Delegate, DelegateDebug, InspectorTab, Invocation, InvocationTrace, Memory, ProceduralState, ProviderMessage, Run, ToolCallRecord, TraceEvent } from '../types.js';
 import { Badge, CloseButton, ContextMeter, DefRows, EmptyState, StatusDot } from './primitives.js';
 import type { DefRow } from './primitives.js';
 import { compactId, currentSpeakerName, formatTime, title } from '../lib.js';
+import { TranscriptPanel } from './TranscriptPanel.js';
 
 const CONTEXT_CEILING = 300000;
 
@@ -26,6 +27,7 @@ const NAV_ITEMS: Array<{ id: InspectorTab; label: string; icon: ReactNode }> = [
   { id: 'delegates', label: 'Delegates', icon: <Users size={16} /> },
   { id: 'context', label: 'Context', icon: <Database size={16} /> },
   { id: 'calls', label: 'Calls', icon: <FileJson size={16} /> },
+  { id: 'transcript', label: 'Transcript', icon: <MessageSquareText size={16} /> },
 ];
 
 function humanReason(reason: string): string {
@@ -96,6 +98,14 @@ export type InspectorDrawerProps = {
   traces: InvocationTrace[];
   onStep: (step: number) => void;
   omniscient: boolean;
+  transcript: TraceEvent[];
+  transcriptLive: boolean;
+  showTimes: boolean;
+  showAnnotations: boolean;
+  autoFollow: boolean;
+  onShowTimes: (value: boolean) => void;
+  onShowAnnotations: (value: boolean) => void;
+  onAutoFollow: (value: boolean) => void;
 };
 
 export function InspectorDrawer({
@@ -119,6 +129,14 @@ export function InspectorDrawer({
   traces,
   onStep,
   omniscient,
+  transcript,
+  transcriptLive,
+  showTimes,
+  showAnnotations,
+  autoFollow,
+  onShowTimes,
+  onShowAnnotations,
+  onAutoFollow,
 }: InspectorDrawerProps) {
   const [sheet, setSheet] = useState<SheetState | null>(null);
   const navRef = useRef<HTMLElement>(null);
@@ -189,7 +207,7 @@ export function InspectorDrawer({
               </button>
             ))}
           </nav>
-          <div className="inspector__view">
+          <div className={`inspector__view${tab === 'transcript' ? ' is-transcript' : ''}`}>
             <section className="inspector-view" aria-labelledby={`insp-nav-${tab}`}>
               {tab === 'overview' ? (
                 <OverviewView
@@ -218,6 +236,23 @@ export function InspectorDrawer({
                 />
               ) : tab === 'context' ? (
                 <ContextView context={context} delegates={delegates} />
+              ) : tab === 'transcript' ? (
+                <TranscriptPanel
+                  events={transcript}
+                  delegates={delegates}
+                  showTimes={showTimes}
+                  showAnnotations={showAnnotations}
+                  autoFollow={autoFollow}
+                  live={transcriptLive}
+                  standalone
+                  compact
+                  selectedStep={undefined}
+                  onSelectStep={() => undefined}
+                  onShowTimes={onShowTimes}
+                  onShowAnnotations={onShowAnnotations}
+                  onAutoFollow={onAutoFollow}
+                  onJumpLatest={() => onAutoFollow(true)}
+                />
               ) : (
                 <CallsView invocations={invocations} calls={calls} toolCalls={toolCalls} delegates={delegates} traces={traces} onStep={onStep} openSheet={openSheet} />
               )}

@@ -8,7 +8,6 @@ import { ContextRail } from './components/ContextRail.js';
 import { ActivityRail } from './components/ActivityRail.js';
 import { StagePanel } from './components/StagePanel.js';
 import { TraceDetailsPanel } from './components/TraceDetailsPanel.js';
-import { TranscriptPanel } from './components/TranscriptPanel.js';
 import { InspectorDrawer } from './components/InspectorDrawer.js';
 import { CommandBar } from './components/CommandBar.js';
 import { CommandPalette } from './components/CommandPalette.js';
@@ -127,6 +126,7 @@ export function App() {
   const [showTimes, setShowTimes] = useState(false);
   const [showAnnotations, setShowAnnotations] = useState(true);
   const [autoFollow, setAutoFollow] = useState(true);
+  const [traceOpen, setTraceOpen] = useState(true);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorPinned, setInspectorPinned] = useState(restoreBoolean(inspectorPinKey, false));
   const [inspectorWidth, setInspectorWidth] = useState(restoreNumber(inspectorWidthKey, 420));
@@ -171,6 +171,10 @@ export function App() {
   const displayedEvents = useMemo(() => events.data ?? [], [events.data]);
   // The transcript is a document: it keeps the historical cutoff and its annotation.
   const transcript = useMemo(() => events.data?.filter((item) => item.visibility === 'public' && (historicalStep === undefined || stepFromId(item.stepId) <= historicalStep)) ?? [], [events.data, historicalStep]);
+
+  // The inspector transcript always shows the newest state, independent of the
+  // historical selection in the activity rail.
+  const transcriptLive = useMemo(() => events.data?.filter((item) => item.visibility === 'public') ?? [], [events.data]);
 
   useEffect(() => {
     if (events.data && events.data.length > lastEventCount.current) {
@@ -551,7 +555,7 @@ export function App() {
                   />
                 </div>
               )}
-              <div className={`canvas${omniscient ? ' has-traces' : ''}`} ref={canvasRef} style={canvasStyle}>
+              <div className={`canvas${traceOpen ? '' : ' trace-collapsed'}`} ref={canvasRef} style={canvasStyle}>
                 <StagePanel
                   run={activeRun}
                   scenario={scenario}
@@ -575,22 +579,12 @@ export function App() {
                 />
                 <div className="stage__resizer" aria-hidden="true" title="Drag to resize stage · double-click to reset" onPointerDown={startStageDrag} onDoubleClick={resetStageSplit} />
                 {omniscient ? (
-                  <TraceDetailsPanel traces={traces.data ?? []} delegates={roster} scopeStep={displayedStep} latestStep={latestStep} />
-                ) : null}
-                <TranscriptPanel
-                  events={transcript}
-                  delegates={roster}
-                  showTimes={showTimes}
-                  showAnnotations={showAnnotations}
-                  autoFollow={autoFollow}
-                  live={live}
-                  selectedStep={historicalStep}
-                  onSelectStep={selectStep}
-                  onShowTimes={setShowTimes}
-                  onShowAnnotations={setShowAnnotations}
-                  onAutoFollow={setAutoFollow}
-                  onJumpLatest={() => { setHistoricalStep(undefined); setAutoFollow(true); }}
-                />
+                  <TraceDetailsPanel traces={traces.data ?? []} delegates={roster} scopeStep={displayedStep} latestStep={latestStep} open={traceOpen} onOpenChange={setTraceOpen} />
+                ) : (
+                  <div className="canvas-placeholder">
+                    <span>Trace details appear here in the omniscient view.</span>
+                  </div>
+                )}
               </div>
               {pinned && inspectorOpen ? (
                 <InspectorDrawer
@@ -614,6 +608,14 @@ export function App() {
                   traces={traces.data ?? []}
                   onStep={selectStep}
                   omniscient={omniscient}
+                  transcript={transcriptLive}
+                  transcriptLive={activeRun?.status === 'running'}
+                  showTimes={showTimes}
+                  showAnnotations={showAnnotations}
+                  autoFollow={autoFollow}
+                  onShowTimes={setShowTimes}
+                  onShowAnnotations={setShowAnnotations}
+                  onAutoFollow={setAutoFollow}
                 />
               ) : null}
             </div>
@@ -640,6 +642,14 @@ export function App() {
                   traces={traces.data ?? []}
                   onStep={selectStep}
                   omniscient={omniscient}
+                  transcript={transcriptLive}
+                  transcriptLive={activeRun?.status === 'running'}
+                  showTimes={showTimes}
+                  showAnnotations={showAnnotations}
+                  autoFollow={autoFollow}
+                  onShowTimes={setShowTimes}
+                  onShowAnnotations={setShowAnnotations}
+                  onAutoFollow={setAutoFollow}
                 />
             ) : null}
           </>

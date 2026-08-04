@@ -1000,12 +1000,21 @@ a { color: var(--accent); }
   position: relative;
   display: grid;
   grid-template-rows: var(--stage-h, 280px) minmax(0, 1fr);
+  align-content: start;
   min-height: 0;
   min-width: 0;
   background: var(--bg-app);
 }
-.canvas.has-traces {
-  grid-template-rows: var(--stage-h, 280px) minmax(0, auto) minmax(0, 1fr);
+.canvas.trace-collapsed {
+  grid-template-rows: var(--stage-h, 280px) auto;
+}
+
+.canvas-placeholder {
+  display: grid;
+  place-items: center;
+  padding: var(--sp-6);
+  color: var(--text-tertiary);
+  font-size: var(--fs-secondary);
 }
 
 /* Stage --------------------------------------------------------------------- */
@@ -1037,7 +1046,6 @@ a { color: var(--accent); }
   display: flex;
   flex-direction: column;
   min-height: 0;
-  max-height: 42vh;
   background: var(--bg-canvas);
   border-bottom: 1px solid var(--border-subtle);
 }
@@ -1607,6 +1615,40 @@ a { color: var(--accent); }
   display: grid;
   gap: var(--sp-5);
   align-content: start;
+}
+/* The transcript tab owns its scrolling: no outer padding/scroll, the entry
+   list scrolls inside the panel. */
+.inspector__view.is-transcript {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+.inspector__view.is-transcript .inspector-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* Compact transcript header inside the 420px drawer. */
+.inspector .transcript__header {
+  gap: 6px;
+  padding: 0 8px;
+}
+.inspector .transcript__header h2 {
+  font-size: 13px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inspector .transcript__count { display: none; }
+.inspector .transcript__header .btn {
+  font-size: 12px;
+  padding: 4px 8px;
+  height: 30px;
+  white-space: nowrap;
 }
 
 .insp-section { display: grid; gap: 10px; }

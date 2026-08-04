@@ -112,7 +112,13 @@ export function TraceDetailsPanel({ traces, delegates, scopeStep, scopeActor, la
 type CardTab = 'details' | 'messages' | 'tools';
 
 function TraceCard({ trace, delegates }: { trace: InvocationTrace; delegates: Delegate[] }) {
-  const [tab, setTab] = useState<CardTab>(trace.messages.length > 0 ? 'messages' : 'details');
+  // Default to the tab with substantive content: reasoning/plain messages win,
+  // else tool calls, else the fact sheet. A trace whose assistant messages are
+  // tool-call-only must not land on an empty-looking Messages tab.
+  const hasSubstantiveMessages = trace.messages.some(
+    (message) => message.role !== 'tool' && (message.reasoning !== null || message.content !== ''),
+  );
+  const [tab, setTab] = useState<CardTab>(hasSubstantiveMessages ? 'messages' : trace.toolCalls.length > 0 ? 'tools' : 'details');
   const firstAssistant = trace.messages.find((message) => message.role === 'assistant');
   const usage = trace.messages.map((message) => message.usage).find((item) => item.inputTokens !== null || item.outputTokens !== null) ?? null;
   const dotClass = trace.status === 'validated' ? 'c-completed' : trace.status === 'running' ? 'c-running' : 'c-failed';
@@ -252,6 +258,9 @@ function TraceCard({ trace, delegates }: { trace: InvocationTrace; delegates: De
                     </span>
                     <pre>{message.content}</pre>
                   </div>
+                ) : null}
+                {message.reasoning === null && message.content === '' ? (
+                  <div className="trace-msg__none">Tool call only — see the Tools tab</div>
                 ) : null}
               </div>
             ))

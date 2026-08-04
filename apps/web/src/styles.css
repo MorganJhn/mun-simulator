@@ -1315,6 +1315,12 @@ a { color: var(--accent); }
 .trace-msg__role--tool { background: var(--bg-subtle); color: var(--text-secondary); }
 .trace-msg__order { font-family: var(--font-mono); font-size: 11px; color: var(--text-tertiary); }
 .trace-msg__finish { margin-left: auto; font-size: 11px; color: var(--text-tertiary); }
+.trace-msg__none {
+  padding: 6px 8px;
+  border-top: 1px dashed var(--border-subtle);
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
 .trace-msg__label {
   display: inline-flex;
   align-items: center;

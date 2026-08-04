@@ -1160,6 +1160,7 @@ a { color: var(--accent); }
   overflow-y: auto;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr));
+  grid-auto-rows: max-content;
   align-items: start;
   gap: 10px;
   padding: 10px 12px;
@@ -1180,12 +1181,71 @@ a { color: var(--accent); }
   border-bottom: 1px solid var(--border-subtle);
   font-size: 13px;
 }
-.trace-card__reason { color: var(--text-tertiary); font-size: 12px; }
+.trace-card__reason {
+  color: var(--text-tertiary);
+  font-size: 12px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .trace-card__meta {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.trace-card__meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   font-size: 11px;
   font-family: var(--font-mono);
   color: var(--text-tertiary);
+}
+.trace-card__meta-step {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.trace-card__tabs {
+  display: flex;
+  gap: 2px;
+  padding: 3px 8px 0;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.trace-card__tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  cursor: pointer;
+}
+.trace-card__tabs button:hover { color: var(--text-primary); }
+.trace-card__tabs button.is-active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+.trace-card__tab-count {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--bg-hover);
+}
+.trace-card__tabs button.is-active .trace-card__tab-count {
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 .trace-card__body {
   padding: 8px 10px;
@@ -1224,27 +1284,6 @@ a { color: var(--accent); }
   color: var(--text-secondary);
 }
 
-.trace-card__section {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  margin-top: 2px;
-  padding-top: 6px;
-  border-top: 1px solid var(--border-subtle);
-}
-.trace-card__section span {
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
-  color: var(--text-tertiary);
-}
-.trace-card__section b {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 400;
-  color: var(--text-tertiary);
-}
 .trace-msg {
   border: 1px solid var(--border-subtle);
   border-radius: 6px;
@@ -1261,6 +1300,9 @@ a { color: var(--accent); }
   flex-wrap: wrap;
 }
 .trace-msg__role {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 10.5px;
   font-weight: 700;
   letter-spacing: 0.06em;
@@ -1274,6 +1316,9 @@ a { color: var(--accent); }
 .trace-msg__order { font-family: var(--font-mono); font-size: 11px; color: var(--text-tertiary); }
 .trace-msg__finish { margin-left: auto; font-size: 11px; color: var(--text-tertiary); }
 .trace-msg__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.05em;
@@ -1294,7 +1339,7 @@ a { color: var(--accent); }
   color: var(--text-secondary);
 }
 .trace-msg__reasoning pre {
-  max-height: 140px;
+  max-height: 240px;
   overflow: auto;
 }
 .trace-msg__content {
@@ -1304,7 +1349,7 @@ a { color: var(--accent); }
   border-top: 1px solid var(--border-subtle);
 }
 .trace-msg__content pre {
-  max-height: 200px;
+  max-height: 260px;
   overflow: auto;
   color: var(--text-primary);
 }
@@ -1325,6 +1370,9 @@ a { color: var(--accent); }
 .trace-tool__head b { color: var(--text-primary); font-weight: 600; }
 .trace-tool__status {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 10.5px;
   font-weight: 600;
 }
@@ -1339,7 +1387,7 @@ a { color: var(--accent); }
 }
 .trace-tool__json {
   margin: 0;
-  max-height: 220px;
+  max-height: 280px;
   overflow: auto;
   font-family: var(--font-mono);
   font-size: 11.5px;

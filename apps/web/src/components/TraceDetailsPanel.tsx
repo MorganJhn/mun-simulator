@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, Wrench } from 'lucide-react';
+import { Bot, Brain, CheckCircle2, ChevronDown, ChevronRight, FileText, Info, Loader2, MessageSquare, User, Wrench, XCircle } from 'lucide-react';
 import type { Delegate, InvocationTrace } from '../types.js';
 import { compactId, title } from '../lib.js';
 import { EmptyState } from './primitives.js';
@@ -94,7 +94,10 @@ export function TraceDetailsPanel({ traces, delegates, scopeStep, latestStep, op
   );
 }
 
+type CardTab = 'details' | 'messages' | 'tools';
+
 function TraceCard({ trace, delegates }: { trace: InvocationTrace; delegates: Delegate[] }) {
+  const [tab, setTab] = useState<CardTab>(trace.messages.length > 0 ? 'messages' : 'details');
   const firstAssistant = trace.messages.find((message) => message.role === 'assistant');
   const usage = trace.messages.map((message) => message.usage).find((item) => item.inputTokens !== null || item.outputTokens !== null) ?? null;
   const dotClass = trace.status === 'validated' ? 'c-completed' : trace.status === 'running' ? 'c-running' : 'c-failed';
@@ -120,81 +123,150 @@ function TraceCard({ trace, delegates }: { trace: InvocationTrace; delegates: De
 
   const messageLabel = trace.messages.length === 1 ? 'message' : 'messages';
   const toolLabel = trace.toolCalls.length === 1 ? 'tool' : 'tools';
+  const toolStatusClass = (status: string) =>
+    status === 'failed' || status === 'format_failure' ? 'failed' : status === 'running' ? 'running' : 'ok';
+  const toolStatusIcon = (status: string) =>
+    status === 'failed' || status === 'format_failure' ? (
+      <XCircle size={12} />
+    ) : status === 'running' ? (
+      <Loader2 size={12} />
+    ) : (
+      <CheckCircle2 size={12} />
+    );
+  const roleIcon = (role: string) => (role === 'assistant' ? <Bot size={11} /> : role === 'tool' ? <Wrench size={11} /> : <User size={11} />);
 
   return (
     <article className="trace-card">
       <div className="trace-card__head">
         <span className={`call-row__dot ${dotClass}`} aria-hidden="true" />
         <b>{countryFor(trace.delegateId, delegates)}</b>
-        <span className="trace-card__reason">{humanReason(trace.reason)}</span>
+        <span className="trace-card__reason" title={humanReason(trace.reason)}>
+          {humanReason(trace.reason)}
+        </span>
         <span className="trace-card__meta">
-          {trace.messages.length} {messageLabel} · {trace.toolCalls.length} {toolLabel}{trace.stepSeq !== null ? ` · Step ${trace.stepSeq}` : ''}
+          {trace.messages.length > 0 ? (
+            <span className="trace-card__meta-item" title={`${trace.messages.length} ${messageLabel}`}>
+              <MessageSquare size={11} />
+              {trace.messages.length}
+            </span>
+          ) : null}
+          {trace.toolCalls.length > 0 ? (
+            <span className="trace-card__meta-item" title={`${trace.toolCalls.length} ${toolLabel}`}>
+              <Wrench size={11} />
+              {trace.toolCalls.length}
+            </span>
+          ) : null}
+          {trace.stepSeq !== null ? <span className="trace-card__meta-step mono">Step {trace.stepSeq}</span> : null}
         </span>
       </div>
-      <div className="trace-card__body">
-        <dl className="trace-facts">
-          {facts.map((fact) => (
-            <div className="trace-fact" key={fact.label} title={fact.title}>
-              <span>{fact.label}</span>
-              <b className={fact.mono === true ? 'mono' : undefined}>{fact.value}</b>
-            </div>
-          ))}
-        </dl>
+      <div className="trace-card__tabs" role="tablist" aria-label="Trace sections">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'details'}
+          className={tab === 'details' ? 'is-active' : undefined}
+          onClick={() => setTab('details')}
+        >
+          <Info size={12} />
+          Details
+        </button>
         {trace.messages.length > 0 ? (
-          <div className="trace-card__section">
-            <span>Messages</span>
-            <b>{trace.messages.length}</b>
-          </div>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'messages'}
+            className={tab === 'messages' ? 'is-active' : undefined}
+            onClick={() => setTab('messages')}
+          >
+            <MessageSquare size={12} />
+            Messages
+            <b className="trace-card__tab-count">{trace.messages.length}</b>
+          </button>
         ) : null}
-        {trace.messages.map((message) => (
-          <div className="trace-msg" key={`${message.role}-${message.messageOrder}`}>
-            <div className="trace-msg__head">
-              <span className={`trace-msg__role trace-msg__role--${message.role}`}>{title(message.role)}</span>
-              <span className="trace-msg__order">#{message.messageOrder}</span>
-              {message.model !== null ? <span className="mono">{message.model}</span> : null}
-              {message.finishReason !== null ? <span className="trace-msg__finish">{message.finishReason}</span> : null}
-            </div>
-            {message.reasoning !== null ? (
-              <div className="trace-msg__reasoning">
-                <span className="trace-msg__label">Reasoning</span>
-                <pre>{message.reasoning}</pre>
-              </div>
-            ) : null}
-            {message.content !== '' ? (
-              <div className="trace-msg__content">
-                <span className="trace-msg__label">Content</span>
-                <pre>{message.content}</pre>
-              </div>
-            ) : null}
-          </div>
-        ))}
         {trace.toolCalls.length > 0 ? (
-          <div className="trace-card__section">
-            <span>Tool calls</span>
-            <b>{trace.toolCalls.length}</b>
-          </div>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'tools'}
+            className={tab === 'tools' ? 'is-active' : undefined}
+            onClick={() => setTab('tools')}
+          >
+            <Wrench size={12} />
+            Tools
+            <b className="trace-card__tab-count">{trace.toolCalls.length}</b>
+          </button>
         ) : null}
-        {trace.toolCalls.map((call) => (
-          <div className="trace-tool" key={call.providerCallId}>
-            <div className="trace-tool__head">
-              <Wrench size={13} />
-              <b>{call.name}</b>
-              <span className={`trace-tool__status trace-tool__status--${call.status === 'failed' || call.status === 'format_failure' ? 'failed' : call.status === 'running' ? 'running' : 'ok'}`}>{title(call.status)}</span>
-            </div>
-            {call.arguments !== undefined && call.arguments !== null ? (
-              <div className="trace-tool__block">
-                <span className="trace-msg__label">Arguments</span>
-                <pre className="trace-tool__json">{json(call.arguments)}</pre>
+      </div>
+      <div className="trace-card__body">
+        {tab === 'details' ? (
+          <dl className="trace-facts">
+            {facts.map((fact) => (
+              <div className="trace-fact" key={fact.label} title={fact.title}>
+                <span>{fact.label}</span>
+                <b className={fact.mono === true ? 'mono' : undefined}>{fact.value}</b>
               </div>
-            ) : null}
-            {call.result !== undefined && call.result !== null ? (
-              <div className="trace-tool__block">
-                <span className="trace-msg__label">Result</span>
-                <pre className="trace-tool__json">{json(call.result)}</pre>
+            ))}
+          </dl>
+        ) : null}
+        {tab === 'messages'
+          ? trace.messages.map((message) => (
+              <div className="trace-msg" key={`${message.role}-${message.messageOrder}`}>
+                <div className="trace-msg__head">
+                  <span className={`trace-msg__role trace-msg__role--${message.role}`}>
+                    {roleIcon(message.role)}
+                    {title(message.role)}
+                  </span>
+                  <span className="trace-msg__order">#{message.messageOrder}</span>
+                  {message.model !== null && message.model !== firstAssistant?.model ? <span className="mono">{message.model}</span> : null}
+                  {message.finishReason !== null ? <span className="trace-msg__finish">{message.finishReason}</span> : null}
+                </div>
+                {message.reasoning !== null ? (
+                  <div className="trace-msg__reasoning">
+                    <span className="trace-msg__label">
+                      <Brain size={11} />
+                      Reasoning
+                    </span>
+                    <pre>{message.reasoning}</pre>
+                  </div>
+                ) : null}
+                {message.content !== '' ? (
+                  <div className="trace-msg__content">
+                    <span className="trace-msg__label">
+                      <FileText size={11} />
+                      Content
+                    </span>
+                    <pre>{message.content}</pre>
+                  </div>
+                ) : null}
               </div>
-            ) : null}
-          </div>
-        ))}
+            ))
+          : null}
+        {tab === 'tools'
+          ? trace.toolCalls.map((call) => (
+              <div className="trace-tool" key={call.providerCallId}>
+                <div className="trace-tool__head">
+                  <Wrench size={13} />
+                  <b>{call.name}</b>
+                  <span className={`trace-tool__status trace-tool__status--${toolStatusClass(call.status)}`}>
+                    {toolStatusIcon(call.status)}
+                    {title(call.status)}
+                  </span>
+                </div>
+                {call.arguments !== undefined && call.arguments !== null ? (
+                  <div className="trace-tool__block">
+                    <span className="trace-msg__label">Arguments</span>
+                    <pre className="trace-tool__json">{json(call.arguments)}</pre>
+                  </div>
+                ) : null}
+                {call.result !== undefined && call.result !== null ? (
+                  <div className="trace-tool__block">
+                    <span className="trace-msg__label">Result</span>
+                    <pre className="trace-tool__json">{json(call.result)}</pre>
+                  </div>
+                ) : null}
+              </div>
+            ))
+          : null}
       </div>
     </article>
   );

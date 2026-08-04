@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
+import { useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
 import { Database, EyeOff, FileJson, Gauge, LayoutDashboard, MessageSquareText, Radio, Users, Wrench } from 'lucide-react';
 import type { ContextReading, Delegate, DelegateDebug, InspectorTab, Invocation, InvocationTrace, Memory, ProceduralState, ProviderMessage, Run, ToolCallRecord, TraceEvent } from '../types.js';
 import { Badge, CloseButton, ContextMeter, DefRows, EmptyState, StatusDot } from './primitives.js';
@@ -21,7 +21,7 @@ const REASON_LABELS: Record<string, string> = {
   answer_directed_point: 'Answer point',
 };
 
-const NAV_ITEMS: Array<{ id: InspectorTab; label: string; icon: ReactNode }> = [
+export const NAV_ITEMS: Array<{ id: InspectorTab; label: string; icon: ReactNode }> = [
   { id: 'overview', label: 'Overview', icon: <LayoutDashboard size={16} /> },
   { id: 'state', label: 'State', icon: <Gauge size={16} /> },
   { id: 'delegates', label: 'Delegates', icon: <Users size={16} /> },
@@ -77,9 +77,7 @@ type SheetState = {
   value: string;
 };
 
-export type InspectorDrawerProps = {
-  docked: boolean;
-  onClose: () => void;
+export type InspectorPanelProps = {
   tab: InspectorTab;
   onTab: (tab: InspectorTab) => void;
   run?: Run | undefined;
@@ -106,9 +104,7 @@ export type InspectorDrawerProps = {
   onAutoFollow: (value: boolean) => void;
 };
 
-export function InspectorDrawer({
-  docked,
-  onClose,
+export function InspectorPanel({
   tab,
   onTab,
   run,
@@ -133,18 +129,8 @@ export function InspectorDrawer({
   onShowTimes,
   onShowAnnotations,
   onAutoFollow,
-}: InspectorDrawerProps) {
+}: InspectorPanelProps) {
   const [sheet, setSheet] = useState<SheetState | null>(null);
-  const navRef = useRef<HTMLElement>(null);
-
-  // Overlay instances take focus on mount; the docked panel never steals focus.
-  useEffect(() => {
-    if (docked) return;
-    const nav = navRef.current;
-    const active = nav?.querySelector<HTMLButtonElement>('.insp-nav__item.is-active');
-    const first = nav?.querySelector<HTMLButtonElement>('.insp-nav__item');
-    (active ?? first)?.focus();
-  }, [docked]);
 
   useEffect(() => {
     if (!sheet) return;
@@ -158,43 +144,11 @@ export function InspectorDrawer({
   const live = step >= (run?.stepSeq ?? 0);
   const openSheet = (sheetTitle: string, subtitle: string | null, value: string) => setSheet({ title: sheetTitle, subtitle, value });
 
-  const handleRootKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
-    if (event.key !== 'Escape') return;
-    event.stopPropagation();
-    if (sheet) setSheet(null);
-    else if (!docked) onClose();
-  };
-
   return (
     <>
-      {!docked ? <div className="drawer-scrim" onClick={onClose} aria-hidden="true" /> : null}
-      <aside
-        className={`inspector${docked ? ' is-docked' : ' is-overlay'}`}
-        aria-label="Inspector"
-        onKeyDown={handleRootKeyDown}
-      >
-        <div className="inspector__header">
-          <h2>Inspect</h2>
-          <span className="inspector__context">Step {step} · {live ? 'Live' : 'Historical'}</span>
-          {!docked ? <CloseButton onClick={onClose} label="Close inspector" /> : null}
-        </div>
-        <div className="inspector__body">
-          <nav className="inspector__nav" ref={navRef} aria-label="Inspector views">
-            {NAV_ITEMS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                id={`insp-nav-${item.id}`}
-                className={`insp-nav__item${tab === item.id ? ' is-active' : ''}`}
-                aria-current={tab === item.id ? 'page' : undefined}
-                onClick={() => onTab(item.id)}
-              >
-                {item.icon}{item.label}
-              </button>
-            ))}
-          </nav>
-          <div className={`inspector__view${tab === 'transcript' ? ' is-transcript' : ''}`}>
-            <section className="inspector-view" aria-labelledby={`insp-nav-${tab}`}>
+      <section className="inspector" aria-label="Inspector" aria-labelledby={`main-tab-${tab}`}>
+        <div className={`inspector__view${tab === 'transcript' ? ' is-transcript' : ''}`}>
+          <section className="inspector-view">
               {tab === 'overview' ? (
                 <OverviewView
                   run={run}
@@ -244,8 +198,7 @@ export function InspectorDrawer({
               )}
             </section>
           </div>
-        </div>
-      </aside>
+      </section>
       {sheet ? (
         <div className="json-sheet" role="dialog" aria-label={sheet.title}>
           <div className="json-sheet__header">

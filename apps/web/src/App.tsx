@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { AlertCircle, CheckCircle2, Gavel, PanelLeft, Plus, Radio, X } from 'lucide-react';
-import type { CSSProperties } from 'react';
+import { AlertCircle, CheckCircle2, Gavel, PanelLeft, Plus, Presentation, Radio, X } from 'lucide-react';
+import type { CSSProperties, ReactNode } from 'react';
 import { queryClient } from './query.js';
 import { AppHeader } from './components/AppHeader.js';
 import { ContextRail } from './components/ContextRail.js';
 import { ActivityRail } from './components/ActivityRail.js';
 import { StagePanel } from './components/StagePanel.js';
 import { TraceDetailsPanel } from './components/TraceDetailsPanel.js';
-import { InspectorDrawer } from './components/InspectorDrawer.js';
+import { InspectorPanel, NAV_ITEMS } from './components/InspectorPanel.js';
 import { CommandBar } from './components/CommandBar.js';
 import { CommandPalette } from './components/CommandPalette.js';
 import { RunsPage } from './components/RunsPage.js';
@@ -38,6 +38,14 @@ import type {
 
 const selectedRunKey = 'mun-harness:selected-run';
 const railWidthKey = 'mun-harness:rail-width';
+
+// The main workspace is a tabbed pane: the stage plus the inspector views.
+type MainTab = 'stage' | InspectorTab;
+
+const MAIN_TABS: Array<{ id: MainTab; label: string; icon: ReactNode }> = [
+  { id: 'stage', label: 'Stage', icon: <Presentation size={16} /> },
+  ...NAV_ITEMS,
+];
 
 function restoreSelectedRun(): Run | undefined {
   try {
@@ -102,7 +110,7 @@ export function App() {
   const [historicalStep, setHistoricalStep] = useState<number | undefined>();
   const [traceActor, setTraceActor] = useState<string | undefined>();
   const [eventFilter, setEventFilter] = useState<EventFilter>('all');
-  const [tab, setTab] = useState<InspectorTab>('overview');
+  const [tab, setTab] = useState<MainTab>('stage');
   const [delegateId, setDelegateId] = useState<string | undefined>();
   const [scenarioId, setScenarioId] = useState('paros-2024');
   const [seed, setSeed] = useState('');
@@ -121,13 +129,11 @@ export function App() {
   const [showAnnotations, setShowAnnotations] = useState(true);
   const [autoFollow, setAutoFollow] = useState(true);
   const [traceOpen, setTraceOpen] = useState(true);
-  const [inspectorOpen, setInspectorOpen] = useState(false);
   const [railWidth, setRailWidth] = useState(restoreNumber(railWidthKey, 288));
   const [activityCollapsed, setActivityCollapsed] = useState(false);
   const [activityOverlay, setActivityOverlay] = useState(false);
   const [createSheetOpen, setCreateSheetOpen] = useState(false);
   const [notice, setNotice] = useState<string | undefined>();
-  const [viewportWide, setViewportWide] = useState(window.innerWidth >= 1280);
   const [hasNew, setHasNew] = useState(false);
   const lastEventCount = useRef(0);
 
@@ -171,12 +177,6 @@ export function App() {
     }
   }, [events.data, live]);
 
-  useEffect(() => {
-    const update = () => setViewportWide(window.innerWidth >= 1280);
-    update();
-    window.addEventListener('resize', update);
-    return () => window.removeEventListener('resize', update);
-  }, []);
   useEffect(() => {
     const sync = () => setPage(pageFromHash());
     window.addEventListener('hashchange', sync);
@@ -232,7 +232,7 @@ export function App() {
     setEventFilter('all');
     setDelegateId(undefined);
     setAutoFollow(true);
-    setInspectorOpen(false);
+    setTab('stage');
     navigate('workspace');
   };
 
@@ -244,12 +244,10 @@ export function App() {
   const selectDelegate = (id: string) => {
     setDelegateId(id);
     setTab('delegates');
-    setInspectorOpen(true);
   };
 
   const openInspector = (target: InspectorTab) => {
     setTab(target);
-    setInspectorOpen(true);
   };
 
   const runCommand = async (targetRunId: string, type: string) => {
@@ -356,7 +354,6 @@ export function App() {
         setPaletteOpen(false);
         if (activityOverlay) { setActivityOverlay(false); return; }
         if (createSheetOpen) { setCreateSheetOpen(false); return; }
-        if (inspectorOpen && !docked) { setInspectorOpen(false); return; }
         setCommandError(undefined);
         return;
       }
@@ -366,16 +363,13 @@ export function App() {
       if (event.key.toLowerCase() === 'p' && live && !pending) { event.preventDefault(); command('pause'); }
       if (event.key.toLowerCase() === 'i') {
         event.preventDefault();
-        if (docked) {
-          setTab('overview');
-        } else {
-          setInspectorOpen((value) => { if (!value) setActivityOverlay(false); return !value; });
-        }
+        // The inspector is always visible as a tab; 'i' jumps to it.
+        setTab((value) => (value === 'stage' ? 'overview' : value));
       }
       if (event.key.toLowerCase() === 'a') {
         event.preventDefault();
         if (window.innerWidth < 1180) {
-          setActivityOverlay((value) => { if (!value) setInspectorOpen(false); return !value; });
+          setActivityOverlay((value) => !value);
         } else {
           setActivityCollapsed((value) => !value);
         }
@@ -385,12 +379,8 @@ export function App() {
     return () => window.removeEventListener('keydown', handle);
   });
 
-  const docked = viewportWide;
-
-  // Shared by the docked (wide) and overlay (narrow) inspector instances.
+  // Shared by the stage and inspector tab panels.
   const inspectorShared = {
-    tab,
-    onTab: setTab,
     run: activeRun,
     state: currentState,
     step: displayedStep,
@@ -527,45 +517,62 @@ export function App() {
                   />
                 </div>
               )}
-              <div className={`canvas${traceOpen ? '' : ' trace-collapsed'}`}>
-                <StagePanel
-                  run={activeRun}
-                  state={currentState}
-                  delegates={roster}
-                  invocations={omniscient ? invocations.data : undefined}
-                  omniscient={omniscient}
-                  historicalStep={historicalStep}
-                  selectedStep={selectedStep}
-                  events={transcript}
-                  pending={pending}
-                  onReadInTranscript={(eventId) => {
-                    const step = stepFromId(eventId);
-                    setHistoricalStep(step >= latestStep ? undefined : Math.max(1, step));
-                    setTraceActor(undefined);
-                    setAutoFollow(false);
-                  }}
-                  onInspectTab={openInspector}
-                  onExport={() => { if (runId) void runCommand(runId, 'export'); }}
-                  onCreateRun={() => navigate('runs')}
-                />
-                {activeRun ? (
-                  omniscient ? (
-                    <TraceDetailsPanel traces={traces.data ?? []} delegates={roster} scopeStep={displayedStep} scopeActor={traceActor} latestStep={latestStep} open={traceOpen} onOpenChange={setTraceOpen} />
-                  ) : (
-                    <div className="canvas-placeholder">
-                      <span>Trace details appear here in the omniscient view.</span>
-                    </div>
-                  )
-                ) : null}
+              <div className="main-pane">
+                <div className="main-pane__bar">
+                  <nav className="main-tabs" aria-label="Workspace views">
+                    {MAIN_TABS.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        id={`main-tab-${item.id}`}
+                        className={`main-tab${tab === item.id ? ' is-active' : ''}`}
+                        aria-current={tab === item.id ? 'page' : undefined}
+                        onClick={() => setTab(item.id)}
+                      >
+                        {item.icon}{item.label}
+                      </button>
+                    ))}
+                  </nav>
+                  {tab !== 'stage' ? <span className="main-pane__context">Step {displayedStep} · {live ? 'Live' : 'Historical'}</span> : null}
+                </div>
+                {tab === 'stage' ? (
+                  <div className={`canvas${traceOpen ? '' : ' trace-collapsed'}`}>
+                    <StagePanel
+                      run={activeRun}
+                      state={currentState}
+                      delegates={roster}
+                      invocations={omniscient ? invocations.data : undefined}
+                      omniscient={omniscient}
+                      historicalStep={historicalStep}
+                      selectedStep={selectedStep}
+                      events={transcript}
+                      pending={pending}
+                      onReadInTranscript={(eventId) => {
+                        const step = stepFromId(eventId);
+                        setHistoricalStep(step >= latestStep ? undefined : Math.max(1, step));
+                        setTraceActor(undefined);
+                        setAutoFollow(false);
+                      }}
+                      onInspectTab={openInspector}
+                      onExport={() => { if (runId) void runCommand(runId, 'export'); }}
+                      onCreateRun={() => navigate('runs')}
+                    />
+                    {activeRun ? (
+                      omniscient ? (
+                        <TraceDetailsPanel traces={traces.data ?? []} delegates={roster} scopeStep={displayedStep} scopeActor={traceActor} latestStep={latestStep} open={traceOpen} onOpenChange={setTraceOpen} />
+                      ) : (
+                        <div className="canvas-placeholder">
+                          <span>Trace details appear here in the omniscient view.</span>
+                        </div>
+                      )
+                    ) : null}
+                  </div>
+                ) : (
+                  <InspectorPanel {...inspectorShared} tab={tab as InspectorTab} onTab={setTab} />
+                )}
               </div>
-              {docked ? (
-                <InspectorDrawer docked {...inspectorShared} onClose={() => setInspectorOpen(false)} />
-              ) : null}
             </div>
             {activityOverlay ? <div className="activity-scrim" aria-hidden="true" onClick={() => setActivityOverlay(false)} /> : null}
-            {inspectorOpen && !docked ? (
-              <InspectorDrawer docked={false} {...inspectorShared} onClose={() => setInspectorOpen(false)} />
-            ) : null}
           </>
         ) : null}
       </main>

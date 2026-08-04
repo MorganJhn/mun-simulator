@@ -42,36 +42,29 @@ test('shows the compact observer at 1024x768 with the activity overlay', async (
   await expect(pane).toBeHidden();
 });
 
-test('docks the inspector into the main UI at wide widths, overlay below', async ({ page }) => {
-  await page.setViewportSize({ width: 1920, height: 1080 });
+test('shows the inspector views as tabs within the main workspace', async ({ page }) => {
   await createRun(page);
-  await expect(page.getByRole('complementary', { name: 'Inspector' })).toBeVisible();
-  await expect(page.locator('.inspector')).toHaveClass(/is-docked/);
+  const views = page.getByLabel('Workspace views');
+  await expect(views.getByRole('button', { name: 'Stage' })).toHaveClass(/is-active/);
+  await expect(views.getByRole('button', { name: 'Overview' })).toBeVisible();
+  await expect(views.getByRole('button', { name: 'State' })).toBeVisible();
+  await expect(views.getByRole('button', { name: 'Delegates' })).toBeVisible();
+  await expect(views.getByRole('button', { name: 'Context' })).toBeVisible();
+  await expect(views.getByRole('button', { name: 'Calls' })).toBeVisible();
+  await expect(views.getByRole('button', { name: 'Transcript' })).toBeVisible();
   await expect(page.locator('.drawer-scrim')).toHaveCount(0);
-  await expect(page.getByLabel('Inspector views').getByRole('button', { name: 'Overview' })).toBeVisible();
+  await views.getByRole('button', { name: 'Delegates' }).click();
+  await expect(views.getByRole('button', { name: 'Delegates' })).toHaveClass(/is-active/);
+  await expect(page.getByLabel('Inspector')).toBeVisible();
+  await expect(page.locator('.drawer-scrim')).toHaveCount(0);
+  await views.getByRole('button', { name: 'Stage' }).click();
+  await expect(page.getByRole('button', { name: /Advance Event/ })).toBeVisible();
   await page.setViewportSize({ width: 1100, height: 900 });
-  await expect(page.locator('.inspector.is-docked')).toHaveCount(0);
-  await expect(page.getByRole('complementary', { name: 'Inspector' })).toHaveCount(0);
-  await page.keyboard.press('i');
-  await expect(page.getByRole('complementary', { name: 'Inspector' })).toBeVisible();
-  await expect(page.locator('.inspector.is-overlay')).toBeVisible();
-  await expect(page.locator('.drawer-scrim')).toHaveCount(1);
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('complementary', { name: 'Inspector' })).toHaveCount(0);
-});
-  await createRun(page);
-  await page.keyboard.press('i');
-  await expect(page.getByRole('complementary', { name: 'Inspector' })).toBeVisible();
-  await page.getByRole('button', { name: 'Pin inspector' }).click();
-  await expect(page.locator('.workspace')).toHaveClass(/workspace--pinned/);
+  await expect(views.getByRole('button', { name: 'Transcript' })).toBeVisible();
+  await views.getByRole('button', { name: 'Calls' }).click();
+  await expect(page.getByLabel('Inspector')).toBeVisible();
   await expect(page.locator('.drawer-scrim')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Pin inspector' }).click();
-  await expect(page.locator('.workspace')).not.toHaveClass(/workspace--pinned/);
-  await expect(page.locator('.drawer-scrim')).toHaveCount(1);
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('complementary', { name: 'Inspector' })).toHaveCount(0);
 });
-
 test('supports historical navigation, disabled execution, and return to live', async ({ page }) => {
   const run = await createRun(page);
   await advance(page, 'advance_one_step', run.id);
@@ -151,13 +144,13 @@ test('separates Public View from Omniscient Debug in queries and DOM', async ({ 
   const privateMarkers = await page.evaluate(() => ['inv_', 'reasoning', 'context_'].filter((marker) => (document.body.textContent ?? '').includes(marker)).length);
   expect(privateMarkers).toBe(0);
   await page.keyboard.press('i');
-  await expect(page.getByRole('complementary', { name: 'Inspector' })).toBeVisible();
-  await page.getByLabel('Inspector views').getByRole('button', { name: 'Delegates' }).click();
+  await expect(page.getByLabel('Inspector')).toBeVisible();
+  await page.getByLabel('Workspace views').getByRole('button', { name: 'Delegates' }).click();
   await expect(page.getByText(/Public View omits/).first()).toBeVisible();
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Omniscient Debug' }).click();
   await page.keyboard.press('i');
-  await page.getByLabel('Inspector views').getByRole('button', { name: 'Delegates' }).click();
+  await page.getByLabel('Workspace views').getByRole('button', { name: 'Delegates' }).click();
   await expect(page.getByText(/Public View omits/)).toHaveCount(0);
 });
 
@@ -184,7 +177,7 @@ test('shows API-backed inspector views on a real run', async ({ page }) => {
   const run = await createRun(page);
   await advance(page, 'run_to_pause', run.id);
   await page.keyboard.press('i');
-  const views = page.getByLabel('Inspector views');
+  const views = page.getByLabel('Workspace views');
   await views.getByRole('button', { name: 'State' }).click();
   await expect(page.getByRole('heading', { name: 'Procedure' })).toBeVisible();
   await views.getByRole('button', { name: 'Delegates' }).click();

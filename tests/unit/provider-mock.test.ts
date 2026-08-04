@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DeterministicMockAdapter } from '../../packages/providers/src/index.js';
+import { DeterministicMockAdapter, serializeMessages } from '../../packages/providers/src/index.js';
 
 describe('deterministic provider adapter',()=>{
   it('returns the same normalized tool call for the same invocation',async()=>{
@@ -15,5 +15,11 @@ describe('deterministic provider adapter',()=>{
     await expect(adapter.complete({...base,delegateId:'del_1',reason:'procedural_vote'})).resolves.toMatchObject({toolCalls:[{name:'cast_vote',arguments:{choice:'abstain'}}]});
     await expect(adapter.complete({...base,delegateId:'del_1',reason:'motion_intent',opportunityId:'fault-timeout'})).rejects.toThrow('Synthetic timeout');
     await expect(adapter.complete({...base,delegateId:'del_1',reason:'motion_intent',opportunityId:'fault-transport'})).rejects.toThrow('Synthetic transport failure');
+  });
+  it('serializes assistant tool_calls and tool_call_id for the strict gateway',()=>{
+    expect(serializeMessages([{role:'user',content:'Hello'}])).toEqual([{role:'user',content:'Hello'}]);
+    expect(serializeMessages([{role:'assistant',content:'',toolCalls:[{id:'call-1',name:'probe_read',arguments:{value:'42'}}]}])).toEqual([{role:'assistant',content:null,tool_calls:[{id:'call-1',type:'function',function:{name:'probe_read',arguments:JSON.stringify({value:'42'})}}]}]);
+    expect(serializeMessages([{role:'tool',toolCallId:'call-1',content:'{"ok":true}'}])).toEqual([{role:'tool',tool_call_id:'call-1',content:'{"ok":true}'}]);
+    expect(serializeMessages([{role:'assistant',content:'Plain text.'}])).toEqual([{role:'assistant',content:'Plain text.'}]);
   });
 });

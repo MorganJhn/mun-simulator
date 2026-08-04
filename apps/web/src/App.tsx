@@ -543,6 +543,7 @@ export function App() {
                     onSelectStep={selectStep}
                     latestStep={latestStep}
                     omniscient={omniscient}
+                    traces={traces.data ?? []}
                     onCollapse={() => setActivityCollapsed(true)}
                     hasNew={hasNew}
                     onJumpLatest={() => { setHasNew(false); const list = document.querySelector('.activity__list'); list?.scrollTo({ top: 0 }); }}

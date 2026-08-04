@@ -14,9 +14,10 @@ import {
   Search,
   Users,
   Vote,
+  Wrench,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import type { EventFilter, ResolutionStep, TraceEvent } from '../types.js';
+import type { EventFilter, InvocationTrace, ResolutionStep, TraceEvent } from '../types.js';
 import { eventMatchesFilter, formatTime, stepFromId, title } from '../lib.js';
 import { EmptyState } from './primitives.js';
 
@@ -29,6 +30,7 @@ export type ActivityRailProps = {
   onSelectStep: (step: number) => void;
   latestStep: number;
   omniscient: boolean;
+  traces: InvocationTrace[];
   onCollapse: () => void;
   hasNew: boolean;
   onJumpLatest: () => void;
@@ -172,6 +174,7 @@ export function ActivityRail({
   selectedStep,
   onSelectStep,
   omniscient,
+  traces,
   onCollapse,
   hasNew,
   onJumpLatest,
@@ -214,6 +217,18 @@ export function ActivityRail({
   }, [events]);
 
   const stepTypeBySeq = useMemo(() => new Map(steps.map((step) => [step.stepSeq, step.type])), [steps]);
+
+  // Invocation traces keyed by delegate: each card shows the reasoning and tool
+  // calls of the delegate that produced its event (omniscient view only).
+  const tracesByActor = useMemo(() => {
+    const map = new Map<string, InvocationTrace[]>();
+    for (const trace of traces) {
+      const list = map.get(trace.delegateId);
+      if (list) list.push(trace);
+      else map.set(trace.delegateId, [trace]);
+    }
+    return map;
+  }, [traces]);
 
   const selectedIndex = useMemo(
     () => (selectedStep === undefined ? -1 : filtered.findIndex((event) => stepFromId(event.stepId) === selectedStep)),
@@ -414,17 +429,23 @@ export function ActivityRail({
         </div>
       ) : (
         <ol className="activity__list" ref={listRef} aria-label="Resolved steps" onKeyDown={handleListKeyDown}>
-          {rows.map((row) =>
-            row.kind === 'divider' ? (
-              <li key={row.key} className="phase-divider">
-                <span>{row.label}</span>
-              </li>
-            ) : (
-              <li key={row.key}>
+          {rows.map((row) => {
+            if (row.kind === 'divider') {
+              return (
+                <li key={row.key} className="phase-divider">
+                  <span>{row.label}</span>
+                </li>
+              );
+            }
+            const active = row.index === focusIndex;
+            const actorTraces = tracesByActor.get(row.event.actorId ?? '') ?? [];
+            return (
+              <li key={row.key} className={`activity-card${active ? ' is-selected' : ''}`}>
                 <EventRow event={row.event} index={row.index} focusIndex={focusIndex} onFocusIndex={setFocusIndex} onSelectStep={onSelectStep} />
+                {omniscient ? <CardTraceBody traces={actorTraces} /> : null}
               </li>
-            ),
-          )}
+            );
+          })}
         </ol>
       )}
     </>
@@ -487,5 +508,73 @@ function EventRow({ event, index, focusIndex, onFocusIndex, onSelectStep }: {
         <span>#{step}</span>
       </span>
     </button>
+  );
+}
+
+/** First non-empty line of a reasoning block, trimmed for the disclosure header. */
+function reasoningHeadline(reasoning: string): string {
+  const first = reasoning.split('\n').find((line) => line.trim() !== '') ?? reasoning;
+  const trimmed = first.trim();
+  return trimmed.length > 110 ? `${trimmed.slice(0, 110)}…` : trimmed;
+}
+
+/**
+ * Trace body under a delegate card (omniscient view only): the delegate's tool
+ * calls as chips and its provider reasoning in a disclosure. Cards of
+ * procedure events carry no traces and render nothing.
+ */
+function CardTraceBody({ traces }: { traces: InvocationTrace[] }) {
+  const tools = useMemo(() => {
+    const seen = new Map<string, { name: string; status: string; count: number }>();
+    for (const trace of traces) {
+      for (const call of trace.toolCalls) {
+        const existing = seen.get(call.name);
+        if (existing) {
+          existing.count += 1;
+          if (existing.status === 'validated' && call.status !== 'validated') existing.status = call.status;
+        } else {
+          seen.set(call.name, { name: call.name, status: call.status, count: 1 });
+        }
+      }
+    }
+    return [...seen.values()];
+  }, [traces]);
+
+  const reasoning = useMemo(() => {
+    const chunks: string[] = [];
+    for (const trace of traces) {
+      for (const message of trace.messages) {
+        if (message.reasoning) chunks.push(message.reasoning);
+      }
+    }
+    return chunks.join('\n\n');
+  }, [traces]);
+
+  if (tools.length === 0 && reasoning === '') return null;
+  return (
+    <div className="event-row__traces">
+      {tools.length > 0 ? (
+        <div className="event-row__tools">
+          <Wrench size={13} aria-hidden="true" />
+          {tools.slice(0, 5).map((tool) => (
+            <span
+              key={tool.name}
+              className={`tool-chip${tool.status === 'failed' ? ' tool-chip--failed' : ''}`}
+              title={`${tool.count} call${tool.count === 1 ? '' : 's'} · ${tool.status}`}
+            >
+              {tool.name}
+              {tool.count > 1 ? ` ×${tool.count}` : ''}
+            </span>
+          ))}
+          {tools.length > 5 ? <span className="tool-chip tool-chip--more">+{tools.length - 5} more</span> : null}
+        </div>
+      ) : null}
+      {reasoning !== '' ? (
+        <details className="event-row__reasoning">
+          <summary>{reasoningHeadline(reasoning)}</summary>
+          <div className="event-row__reasoning-body">{reasoning}</div>
+        </details>
+      ) : null}
+    </div>
   );
 }

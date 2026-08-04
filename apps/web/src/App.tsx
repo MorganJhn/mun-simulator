@@ -7,6 +7,7 @@ import { AppHeader } from './components/AppHeader.js';
 import { ContextRail } from './components/ContextRail.js';
 import { ActivityRail } from './components/ActivityRail.js';
 import { StagePanel } from './components/StagePanel.js';
+import { TraceDetailsPanel } from './components/TraceDetailsPanel.js';
 import { TranscriptPanel } from './components/TranscriptPanel.js';
 import { InspectorDrawer } from './components/InspectorDrawer.js';
 import { CommandBar } from './components/CommandBar.js';
@@ -550,7 +551,7 @@ export function App() {
                   />
                 </div>
               )}
-              <div className="canvas" ref={canvasRef} style={canvasStyle}>
+              <div className={`canvas${omniscient ? ' has-traces' : ''}`} ref={canvasRef} style={canvasStyle}>
                 <StagePanel
                   run={activeRun}
                   scenario={scenario}
@@ -572,6 +573,10 @@ export function App() {
                   onExport={() => { if (runId) void runCommand(runId, 'export'); }}
                   onCreateRun={() => navigate('runs')}
                 />
+                <div className="stage__resizer" aria-hidden="true" title="Drag to resize stage · double-click to reset" onPointerDown={startStageDrag} onDoubleClick={resetStageSplit} />
+                {omniscient ? (
+                  <TraceDetailsPanel traces={traces.data ?? []} delegates={roster} scopeStep={displayedStep} latestStep={latestStep} />
+                ) : null}
                 <TranscriptPanel
                   events={transcript}
                   delegates={roster}
@@ -586,7 +591,6 @@ export function App() {
                   onAutoFollow={setAutoFollow}
                   onJumpLatest={() => { setHistoricalStep(undefined); setAutoFollow(true); }}
                 />
-                <div className="stage__resizer" aria-hidden="true" title="Drag to resize stage · double-click to reset" onPointerDown={startStageDrag} onDoubleClick={resetStageSplit} />
               </div>
               {pinned && inspectorOpen ? (
                 <InspectorDrawer

@@ -37,8 +37,6 @@ import type {
 } from './types.js';
 
 const selectedRunKey = 'mun-harness:selected-run';
-const inspectorPinKey = 'mun-harness:inspector-pinned';
-const inspectorWidthKey = 'mun-harness:inspector-width';
 const railWidthKey = 'mun-harness:rail-width';
 
 function restoreSelectedRun(): Run | undefined {
@@ -64,11 +62,6 @@ function restoreDraft(): DraftSettings | undefined {
 function restoreNumber(key: string, fallback: number): number {
   const value = Number(localStorage.getItem(key));
   return Number.isFinite(value) && value > 0 ? value : fallback;
-}
-
-function restoreBoolean(key: string, fallback: boolean): boolean {
-  const value = localStorage.getItem(key);
-  return value === null ? fallback : value === 'true';
 }
 
 function pageFromHash(): Page {
@@ -129,14 +122,12 @@ export function App() {
   const [autoFollow, setAutoFollow] = useState(true);
   const [traceOpen, setTraceOpen] = useState(true);
   const [inspectorOpen, setInspectorOpen] = useState(false);
-  const [inspectorPinned, setInspectorPinned] = useState(restoreBoolean(inspectorPinKey, false));
-  const [inspectorWidth, setInspectorWidth] = useState(restoreNumber(inspectorWidthKey, 420));
   const [railWidth, setRailWidth] = useState(restoreNumber(railWidthKey, 288));
   const [activityCollapsed, setActivityCollapsed] = useState(false);
   const [activityOverlay, setActivityOverlay] = useState(false);
   const [createSheetOpen, setCreateSheetOpen] = useState(false);
   const [notice, setNotice] = useState<string | undefined>();
-  const [viewportWide, setViewportWide] = useState(window.innerWidth >= 1600);
+  const [viewportWide, setViewportWide] = useState(window.innerWidth >= 1280);
   const [hasNew, setHasNew] = useState(false);
   const lastEventCount = useRef(0);
 
@@ -181,7 +172,7 @@ export function App() {
   }, [events.data, live]);
 
   useEffect(() => {
-    const update = () => setViewportWide(window.innerWidth >= 1600);
+    const update = () => setViewportWide(window.innerWidth >= 1280);
     update();
     window.addEventListener('resize', update);
     return () => window.removeEventListener('resize', update);
@@ -198,8 +189,6 @@ export function App() {
   useEffect(() => { if (selectedRun) sessionStorage.setItem(selectedRunKey, JSON.stringify(selectedRun)); }, [selectedRun]);
   useEffect(() => { if (!delegateId && roster[0]) setDelegateId(roster[0].id); }, [delegateId, roster]);
   useEffect(() => { if (settings.data && !hasSavedDraft) setDraft(draftFromRuntime(settings.data)); }, [hasSavedDraft, settings.data]);
-  useEffect(() => { localStorage.setItem(inspectorPinKey, String(inspectorPinned)); }, [inspectorPinned]);
-  useEffect(() => { localStorage.setItem(inspectorWidthKey, String(inspectorWidth)); }, [inspectorWidth]);
   useEffect(() => { localStorage.setItem(railWidthKey, String(railWidth)); }, [railWidth]);
 
   useEffect(() => {
@@ -367,7 +356,7 @@ export function App() {
         setPaletteOpen(false);
         if (activityOverlay) { setActivityOverlay(false); return; }
         if (createSheetOpen) { setCreateSheetOpen(false); return; }
-        if (inspectorOpen && !pinned) { setInspectorOpen(false); return; }
+        if (inspectorOpen && !docked) { setInspectorOpen(false); return; }
         setCommandError(undefined);
         return;
       }
@@ -377,7 +366,11 @@ export function App() {
       if (event.key.toLowerCase() === 'p' && live && !pending) { event.preventDefault(); command('pause'); }
       if (event.key.toLowerCase() === 'i') {
         event.preventDefault();
-        setInspectorOpen((value) => { if (!value) setActivityOverlay(false); return !value; });
+        if (docked) {
+          setTab('overview');
+        } else {
+          setInspectorOpen((value) => { if (!value) setActivityOverlay(false); return !value; });
+        }
       }
       if (event.key.toLowerCase() === 'a') {
         event.preventDefault();
@@ -392,7 +385,35 @@ export function App() {
     return () => window.removeEventListener('keydown', handle);
   });
 
-  const pinned = inspectorPinned && viewportWide;
+  const docked = viewportWide;
+
+  // Shared by the docked (wide) and overlay (narrow) inspector instances.
+  const inspectorShared = {
+    tab,
+    onTab: setTab,
+    run: activeRun,
+    state: currentState,
+    step: displayedStep,
+    delegates: roster,
+    selectedDelegateId: selectedDelegate,
+    onDelegate: setDelegateId,
+    delegateDebug: delegateDebug.data,
+    context: context.data ?? [],
+    invocations: invocations.data ?? [],
+    calls: calls.data ?? [],
+    toolCalls: toolCalls.data ?? [],
+    traces: traces.data ?? [],
+    onStep: selectStep,
+    omniscient,
+    transcript: transcriptLive,
+    transcriptLive: activeRun?.status === 'running',
+    showTimes,
+    showAnnotations,
+    autoFollow,
+    onShowTimes: setShowTimes,
+    onShowAnnotations: setShowAnnotations,
+    onAutoFollow: setAutoFollow,
+  };
 
   const createForm = (
     <CreateRunSheet
@@ -425,7 +446,7 @@ export function App() {
         omniscient={omniscient}
         onToggleMode={toggleMode}
         onNavigate={navigate}
-        onInspect={() => openInspector(tab)}
+        onInspect={() => openInspector('overview')}
         onMore={(action) => {
           if (action === 'settings') navigate('settings');
           if (action === 'export' && activeRun) void runCommand(activeRun.id, 'export');
@@ -479,7 +500,7 @@ export function App() {
         {page === 'workspace' ? (
           <>
             <div
-              className={`workspace${pinned && inspectorOpen ? ' workspace--pinned' : ''}${activityCollapsed ? ' workspace--focused' : ''}${activityOverlay ? ' workspace--overlay' : ''}`}
+              className={`workspace${activityCollapsed ? ' workspace--focused' : ''}${activityOverlay ? ' workspace--overlay' : ''}`}
               style={{ '--rail-w': `${railWidth}px` } as CSSProperties}
             >
               {activityCollapsed ? (
@@ -537,71 +558,13 @@ export function App() {
                   )
                 ) : null}
               </div>
-              {pinned && inspectorOpen ? (
-                <InspectorDrawer
-                  open={inspectorOpen}
-                  pinned
-                  onClose={() => setInspectorOpen(false)}
-                  onTogglePin={() => setInspectorPinned(false)}
-                  tab={tab}
-                  onTab={setTab}
-                  run={activeRun}
-                  state={currentState}
-                  step={displayedStep}
-                  delegates={roster}
-                  selectedDelegateId={selectedDelegate}
-                  onDelegate={setDelegateId}
-                  delegateDebug={delegateDebug.data}
-                  context={context.data ?? []}
-                  invocations={invocations.data ?? []}
-                  calls={calls.data ?? []}
-                  toolCalls={toolCalls.data ?? []}
-                  traces={traces.data ?? []}
-                  onStep={selectStep}
-                  omniscient={omniscient}
-                  transcript={transcriptLive}
-                  transcriptLive={activeRun?.status === 'running'}
-                  showTimes={showTimes}
-                  showAnnotations={showAnnotations}
-                  autoFollow={autoFollow}
-                  onShowTimes={setShowTimes}
-                  onShowAnnotations={setShowAnnotations}
-                  onAutoFollow={setAutoFollow}
-                />
+              {docked ? (
+                <InspectorDrawer docked {...inspectorShared} onClose={() => setInspectorOpen(false)} />
               ) : null}
             </div>
             {activityOverlay ? <div className="activity-scrim" aria-hidden="true" onClick={() => setActivityOverlay(false)} /> : null}
-            {inspectorOpen && !pinned ? (
-              <InspectorDrawer
-                open={inspectorOpen}
-                pinned={false}
-                onClose={() => setInspectorOpen(false)}
-                onTogglePin={() => setInspectorPinned(true)}
-                tab={tab}
-                onTab={setTab}
-                run={activeRun}
-                state={currentState}
-                step={displayedStep}
-                delegates={roster}
-                selectedDelegateId={selectedDelegate}
-                onDelegate={setDelegateId}
-                delegateDebug={delegateDebug.data}
-                  context={context.data ?? []}
-                  invocations={invocations.data ?? []}
-                  calls={calls.data ?? []}
-                  toolCalls={toolCalls.data ?? []}
-                  traces={traces.data ?? []}
-                  onStep={selectStep}
-                  omniscient={omniscient}
-                  transcript={transcriptLive}
-                  transcriptLive={activeRun?.status === 'running'}
-                  showTimes={showTimes}
-                  showAnnotations={showAnnotations}
-                  autoFollow={autoFollow}
-                  onShowTimes={setShowTimes}
-                  onShowAnnotations={setShowAnnotations}
-                  onAutoFollow={setAutoFollow}
-                />
+            {inspectorOpen && !docked ? (
+              <InspectorDrawer docked={false} {...inspectorShared} onClose={() => setInspectorOpen(false)} />
             ) : null}
           </>
         ) : null}

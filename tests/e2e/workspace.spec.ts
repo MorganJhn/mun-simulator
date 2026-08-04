@@ -42,8 +42,23 @@ test('shows the compact observer at 1024x768 with the activity overlay', async (
   await expect(pane).toBeHidden();
 });
 
-test('opens the inspector overlay and pins it at wide widths', async ({ page }) => {
+test('docks the inspector into the main UI at wide widths, overlay below', async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
+  await createRun(page);
+  await expect(page.getByRole('complementary', { name: 'Inspector' })).toBeVisible();
+  await expect(page.locator('.inspector')).toHaveClass(/is-docked/);
+  await expect(page.locator('.drawer-scrim')).toHaveCount(0);
+  await expect(page.getByLabel('Inspector views').getByRole('button', { name: 'Overview' })).toBeVisible();
+  await page.setViewportSize({ width: 1100, height: 900 });
+  await expect(page.locator('.inspector.is-docked')).toHaveCount(0);
+  await expect(page.getByRole('complementary', { name: 'Inspector' })).toHaveCount(0);
+  await page.keyboard.press('i');
+  await expect(page.getByRole('complementary', { name: 'Inspector' })).toBeVisible();
+  await expect(page.locator('.inspector.is-overlay')).toBeVisible();
+  await expect(page.locator('.drawer-scrim')).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('complementary', { name: 'Inspector' })).toHaveCount(0);
+});
   await createRun(page);
   await page.keyboard.press('i');
   await expect(page.getByRole('complementary', { name: 'Inspector' })).toBeVisible();

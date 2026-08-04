@@ -764,7 +764,6 @@ a { color: var(--accent); }
   overflow: hidden;
 }
 .workspace--focused { grid-template-columns: 48px minmax(0, 1fr); }
-.workspace--pinned { grid-template-columns: var(--rail-w, 288px) minmax(640px, 1fr) var(--insp-w, 420px); }
 
 /* Activity rail -------------------------------------------------------------- */
 
@@ -1527,8 +1526,8 @@ a { color: var(--accent); }
   min-width: 0;
   background: var(--bg-canvas);
 }
-.inspector.is-overlay:not(.is-pinned) { position: fixed; top: 96px; bottom: 64px; right: 0; width: var(--insp-w, 420px); box-shadow: var(--shadow-drawer); z-index: 180; }
-.inspector.is-pinned { border-left: 1px solid var(--border-subtle); min-width: 0; }
+.inspector.is-overlay { position: fixed; top: 96px; bottom: 64px; right: 0; width: var(--insp-w, 420px); box-shadow: var(--shadow-drawer); z-index: 180; }
+.inspector.is-docked { border-left: 1px solid var(--border-subtle); min-width: 0; }
 
 .inspector__header {
   display: flex;
@@ -2145,14 +2144,10 @@ a { color: var(--accent); }
    Responsive
    -------------------------------------------------------------------------- */
 
-/* 1600+ — inspector may pin; canvas keeps >= 640 px */
-@media (min-width: 1600px) {
-  .workspace--pinned .canvas { min-width: 0; }
-}
-
-/* 1180–1599 — overlay drawer */
-@media (max-width: 1599px) {
-  .inspector.is-pinned { border-left: 1px solid var(--border-subtle); }
+/* 1280+ — inspector docks into the workspace as the right column */
+@media (min-width: 1280px) {
+  .workspace { grid-template-columns: var(--rail-w, 288px) minmax(0, 1fr) var(--insp-w, 420px); }
+  .workspace--focused { grid-template-columns: 48px minmax(0, 1fr) var(--insp-w, 420px); }
 }
 
 /* 900–1179 — activity becomes overlay panel */
@@ -2174,8 +2169,7 @@ a { color: var(--accent); }
     z-index: 165;
     background: rgba(16, 24, 40, 0.24);
   }
-  .workspace--pinned { grid-template-columns: minmax(0, 1fr); }
-  .workspace--pinned .inspector.is-pinned { display: none; }
+  .workspace--overlay .inspector.is-docked { display: none; }
   .context-rail__clock .context-rail__clock-extra { display: none; }
   .identity-sub { display: none; }
 }

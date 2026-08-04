@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
-import { Database, EyeOff, FileJson, Gauge, LayoutDashboard, MessageSquareText, Pin, PinOff, Radio, Users, Wrench } from 'lucide-react';
+import { Database, EyeOff, FileJson, Gauge, LayoutDashboard, MessageSquareText, Radio, Users, Wrench } from 'lucide-react';
 import type { ContextReading, Delegate, DelegateDebug, InspectorTab, Invocation, InvocationTrace, Memory, ProceduralState, ProviderMessage, Run, ToolCallRecord, TraceEvent } from '../types.js';
 import { Badge, CloseButton, ContextMeter, DefRows, EmptyState, StatusDot } from './primitives.js';
 import type { DefRow } from './primitives.js';
@@ -78,10 +78,8 @@ type SheetState = {
 };
 
 export type InspectorDrawerProps = {
-  open: boolean;
-  pinned: boolean;
+  docked: boolean;
   onClose: () => void;
-  onTogglePin: () => void;
   tab: InspectorTab;
   onTab: (tab: InspectorTab) => void;
   run?: Run | undefined;
@@ -109,10 +107,8 @@ export type InspectorDrawerProps = {
 };
 
 export function InspectorDrawer({
-  open,
-  pinned,
+  docked,
   onClose,
-  onTogglePin,
   tab,
   onTab,
   run,
@@ -141,13 +137,14 @@ export function InspectorDrawer({
   const [sheet, setSheet] = useState<SheetState | null>(null);
   const navRef = useRef<HTMLElement>(null);
 
+  // Overlay instances take focus on mount; the docked panel never steals focus.
   useEffect(() => {
-    if (!open) return;
+    if (docked) return;
     const nav = navRef.current;
     const active = nav?.querySelector<HTMLButtonElement>('.insp-nav__item.is-active');
     const first = nav?.querySelector<HTMLButtonElement>('.insp-nav__item');
     (active ?? first)?.focus();
-  }, [open]);
+  }, [docked]);
 
   useEffect(() => {
     if (!sheet) return;
@@ -158,8 +155,6 @@ export function InspectorDrawer({
     return () => document.removeEventListener('keydown', onKey);
   }, [sheet]);
 
-  if (!open) return null;
-
   const live = step >= (run?.stepSeq ?? 0);
   const openSheet = (sheetTitle: string, subtitle: string | null, value: string) => setSheet({ title: sheetTitle, subtitle, value });
 
@@ -167,30 +162,21 @@ export function InspectorDrawer({
     if (event.key !== 'Escape') return;
     event.stopPropagation();
     if (sheet) setSheet(null);
-    else onClose();
+    else if (!docked) onClose();
   };
 
   return (
     <>
-      {!pinned ? <div className="drawer-scrim" onClick={onClose} aria-hidden="true" /> : null}
+      {!docked ? <div className="drawer-scrim" onClick={onClose} aria-hidden="true" /> : null}
       <aside
-        className={`inspector is-overlay${pinned ? ' is-pinned' : ''}`}
+        className={`inspector${docked ? ' is-docked' : ' is-overlay'}`}
         aria-label="Inspector"
         onKeyDown={handleRootKeyDown}
       >
         <div className="inspector__header">
           <h2>Inspect</h2>
           <span className="inspector__context">Step {step} · {live ? 'Live' : 'Historical'}</span>
-          <button
-            type="button"
-            className="btn btn--icon"
-            aria-pressed={pinned}
-            title="Pin inspector"
-            onClick={onTogglePin}
-          >
-            {pinned ? <PinOff size={16} /> : <Pin size={16} />}
-          </button>
-          <CloseButton onClick={onClose} label="Close inspector" />
+          {!docked ? <CloseButton onClick={onClose} label="Close inspector" /> : null}
         </div>
         <div className="inspector__body">
           <nav className="inspector__nav" ref={navRef} aria-label="Inspector views">

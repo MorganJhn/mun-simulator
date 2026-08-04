@@ -1,108 +1,177 @@
-import { test, expect, type Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
-async function createRun(page:Page,seed?:string):Promise<{id:string;seed:string}> {
+async function createRun(page: Page, seed = 'e2e-seed'): Promise<{ id: string; seed: string }> {
   await page.goto('/#runs');
-  if(seed)await page.getByLabel('Seed').fill(seed);
-  const created=page.waitForResponse((response)=>response.url().endsWith('/api/v1/runs')&&response.request().method()==='POST'&&response.status()===201);
-  await page.getByRole('button',{name:'Create run'}).click();
-  const response=await created;
+  await page.getByRole('button', { name: 'Create run' }).click();
+  const sheet = page.getByRole('dialog', { name: 'Create run' });
+  await expect(sheet).toBeVisible();
+  await sheet.getByLabel('Seed').fill(seed);
+  const created = page.waitForResponse((response) => response.url().endsWith('/api/v1/runs') && response.request().method() === 'POST' && response.status() === 201);
+  await sheet.getByRole('button', { name: 'Create run' }).click();
+  const response = await created;
   expect(response.ok()).toBe(true);
-  return response.json() as Promise<{id:string;seed:string}>;
+  await expect(page).toHaveURL(/#workspace$/);
+  return response.json() as Promise<{ id: string; seed: string }>;
 }
 
-test('shows the precision observer controls',async({page})=>{
-  await page.goto('/');
-  await expect(page.getByRole('button',{name:'Open MUN Harness workspace'})).toBeVisible();
-  await page.getByRole('button',{name:'Runs'}).click();
-  await expect(page).toHaveURL(/#runs$/);
-  await expect(page.getByRole('heading',{name:'Runs',exact:true})).toBeVisible();
-  await page.getByLabel('Seed').fill('browser-seed');
-  const created=page.waitForResponse((response)=>response.url().endsWith('/api/v1/runs')&&response.request().method()==='POST'&&response.status()===201);
-  await page.getByRole('button',{name:'Create run'}).click();
-  const response=await created;expect(response.ok()).toBe(true);expect(await response.json()).toMatchObject({seed:'browser-seed'});
-  await page.getByRole('button',{name:'Inspector'}).click();
-  await expect(page.getByText('browser-seed',{exact:true})).toBeVisible();
-  await expect(page.getByText('United Nations General Assembly First Committee')).toBeVisible();
-  await expect(page.getByRole('button',{name:'Advance Event'})).toBeEnabled();
-  expect(await page.evaluate(()=>document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+async function advance(page: Page, type: 'advance_one_step' | 'run_to_pause', id: string) {
+  const response = await page.request.post(`/api/v1/runs/${id}/commands`, { headers: { 'Idempotency-Key': `e2e-${type}-${Date.now()}` }, data: { commandId: `e2e-${type}-${Date.now()}`, type } });
+  expect(response.ok()).toBe(true);
+}
+
+test('shows the focused observatory shell at 1440x900 without horizontal overflow', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await createRun(page);
+  await expect(page.getByRole('heading', { name: 'Activity' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Transcript' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Advance Event' })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Public View' })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
-test('saves provider and simulation defaults in Settings',async({page})=>{
-  await page.goto('/');
-  await page.getByRole('button',{name:'Settings'}).click();
-  await expect(page.getByRole('heading',{name:'Settings'})).toBeVisible();
-  await expect(page.getByText(/Provider (ready|key missing)/)).toBeVisible();
-  await page.getByLabel('Provider model').fill('deepseek-v4-flash');
-  await page.getByLabel('Provider concurrency').fill('1');
-  await page.getByRole('button',{name:'Save defaults'}).click();
-  await expect(page.getByText('Defaults saved for new runs.')).toBeVisible();
+test('shows the compact observer at 1024x768 with the activity overlay', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await createRun(page);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.keyboard.press('a');
+  await expect(page.getByRole('heading', { name: 'Activity' })).toBeVisible();
+  const pane = page.locator('.activity-pane');
+  await expect(pane).toBeVisible();
+  expect(await pane.evaluate((el) => Math.round(el.getBoundingClientRect().width))).toBeLessThanOrEqual(320);
+  await page.keyboard.press('Escape');
+  await expect(pane).toBeHidden();
 });
 
-test('supports historical navigation and return to the live run',async({page})=>{
-  const run=await createRun(page);
-  const command=await page.request.post(`/api/v1/runs/${run.id}/commands`,{headers:{'Idempotency-Key':`browser-step-${run.id}`},data:{commandId:`browser-step-${run.id}`,type:'advance_one_step'}});
-  expect(command.status()).toBe(200);
-  const second=await page.request.post(`/api/v1/runs/${run.id}/commands`,{headers:{'Idempotency-Key':`browser-step-2-${run.id}`},data:{commandId:`browser-step-2-${run.id}`,type:'advance_one_step'}});
-  expect(second.status()).toBe(200);
+test('opens the inspector overlay and pins it at wide widths', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await createRun(page);
+  await page.keyboard.press('i');
+  await expect(page.getByRole('complementary', { name: 'Inspector' })).toBeVisible();
+  await page.getByRole('button', { name: 'Pin inspector' }).click();
+  await expect(page.locator('.workspace')).toHaveClass(/workspace--pinned/);
+  await expect(page.locator('.drawer-scrim')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Pin inspector' }).click();
+  await expect(page.locator('.workspace')).not.toHaveClass(/workspace--pinned/);
+  await expect(page.locator('.drawer-scrim')).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('complementary', { name: 'Inspector' })).toHaveCount(0);
+});
+
+test('supports historical navigation, disabled execution, and return to live', async ({ page }) => {
+  const run = await createRun(page);
+  await advance(page, 'advance_one_step', run.id);
+  await advance(page, 'advance_one_step', run.id);
   await page.reload();
-  await expect(page.getByText('STEP 2')).toBeVisible();
-  await page.getByRole('button',{name:/agent/}).click();
-  await page.getByRole('button',{name:/all/}).click();
+  await expect(page.locator('.observer-pos')).toContainText('Step 2 of 2');
   await page.locator('.event-row').last().click();
-  await expect(page.locator('.header-run-status')).toContainText('Historical');
-  await page.getByRole('button',{name:'Return Live'}).click();
-  await page.getByRole('button',{name:'Back'}).click();
-  await expect(page.locator('.header-run-status')).toContainText('Historical');
-  await page.getByRole('button',{name:'Return Live'}).click();
-  await expect(page.locator('.header-run-status')).not.toContainText('Historical');
+  await expect(page.getByText('HISTORICAL VIEW', { exact: false })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Advance Event' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Return Live' }).click();
+  await expect(page.getByText('HISTORICAL VIEW', { exact: false })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Back' }).click();
+  await expect(page.getByText('HISTORICAL VIEW', { exact: false })).toBeVisible();
+  await page.getByRole('button', { name: 'Return Live' }).click();
 });
 
-test('uses the public transcript endpoint and keeps the compact view within the viewport',async({page})=>{
-  await page.setViewportSize({width:1024,height:900});
+test('separates Public View from Omniscient Debug in queries and DOM', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 900 });
   await createRun(page);
-  const publicResponse=page.waitForResponse((response)=>response.url().includes('/transcript')&&response.status()===200);
-  await page.getByRole('button',{name:'Omniscient Debug'}).click();
-  const body=await (await publicResponse).json() as Array<{visibility:string}>;
-  expect(body.every((event)=>event.visibility==='public')).toBe(true);
-  expect(await page.evaluate(()=>document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  const publicResponse = page.waitForResponse((response) => response.url().includes('/transcript') && response.status() === 200);
+  await page.getByRole('button', { name: 'Public View' }).click();
+  const body = await (await publicResponse).json() as Array<{ visibility: string }>;
+  expect(body.every((event) => event.visibility === 'public')).toBe(true);
+  const privateMarkers = await page.evaluate(() => ['inv_', 'reasoning', 'context_'].filter((marker) => (document.body.textContent ?? '').includes(marker)).length);
+  expect(privateMarkers).toBe(0);
+  await page.keyboard.press('i');
+  await expect(page.getByRole('complementary', { name: 'Inspector' })).toBeVisible();
+  await page.getByLabel('Inspector views').getByRole('button', { name: 'Delegates' }).click();
+  await expect(page.getByText(/Public View omits/).first()).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Omniscient Debug' }).click();
+  await page.keyboard.press('i');
+  await page.getByLabel('Inspector views').getByRole('button', { name: 'Delegates' }).click();
+  await expect(page.getByText(/Public View omits/)).toHaveCount(0);
 });
 
-test('shows API-backed inspector views',async({page})=>{
-  await createRun(page);
-  await page.getByRole('button',{name:'Inspector'}).click();
-  await page.getByRole('tab',{name:'Context'}).click();
-  await expect(page.getByRole('heading',{name:'Context load'})).toBeVisible();
-  await page.getByRole('tab',{name:'Delegates'}).click();
-  await expect(page.getByRole('button',{name:/China.*0.*speeches/})).toBeVisible();
-  await page.getByRole('tab',{name:'Calls'}).click();
-  await expect(page.getByText('No provider invocations are committed.')).toBeVisible();
+test('advances with Space, runs to pause with Shift+Enter, and pauses with P', async ({ page }) => {
+  const run = await createRun(page);
+  await page.keyboard.press(' ');
+  await expect(page.locator('.observer-pos')).toContainText('Step 1 of 1');
+  await expect(page.getByRole('button', { name: 'Advance Event' })).toBeEnabled();
+  await page.keyboard.down('Shift');
+  await page.keyboard.press('Enter');
+  await page.keyboard.up('Shift');
+  await expect(page.locator('.observer-pos')).not.toContainText('Step 1 of 1');
+  await expect(page.locator('.observer-pos')).toContainText('Live');
+  await page.keyboard.press('p');
+  await expect(page.locator('.observer-pos')).toContainText('Live');
+  await page.getByRole('button', { name: /Advance Event|Advancing/ }).click();
+  await expect(page.locator('.observer-pos')).toContainText('Live');
+  await advance(page, 'run_to_pause', run.id);
 });
 
-test('shows the factual committee floor and opens delegate detail',async({page})=>{
-  await createRun(page);
-  const floor=page.getByRole('region',{name:'Committee floor'});
-  await expect(floor).toBeVisible();
-  await expect(floor.getByRole('button')).toHaveCount(5);
-  await floor.getByRole('button',{name:/India/}).click();
-  await expect(page.getByRole('tab',{name:'Delegates'})).toHaveAttribute('aria-selected','true');
-  await expect(page.getByRole('heading',{name:'India'})).toBeVisible();
+test('shows API-backed inspector views on a real run', async ({ page }) => {
+  const run = await createRun(page);
+  await advance(page, 'run_to_pause', run.id);
+  await page.keyboard.press('i');
+  const views = page.getByLabel('Inspector views');
+  await views.getByRole('button', { name: 'State' }).click();
+  await expect(page.getByRole('heading', { name: 'Procedure' })).toBeVisible();
+  await views.getByRole('button', { name: 'Delegates' }).click();
+  await expect(page.getByRole('button', { name: /China/ }).first()).toBeVisible();
+  await views.getByRole('button', { name: 'Context' }).click();
+  await expect(page.getByText('Estimated count', { exact: false }).first()).toBeVisible();
+  await views.getByRole('button', { name: 'Calls' }).click();
+  await expect(page.locator('.call-row').first()).toBeVisible();
+  await expect(page.getByText(/continuations/).first()).toBeVisible();
 });
 
-test('opens the command menu from the keyboard and navigates to settings',async({page})=>{
-  await page.goto('/');
-  await page.keyboard.press('Control+k');
-  const dialog=page.getByRole('dialog',{name:'Available actions'});
-  await expect(dialog).toBeVisible();
-  await dialog.getByRole('button',{name:'Open settings'}).click();
-  await expect(page).toHaveURL(/#settings$/);
-  await expect(page.getByRole('heading',{name:'Settings'})).toBeVisible();
+test('shows the completed state with export actions after running a mock to completion', async ({ page }) => {
+  const run = await createRun(page);
+  for (let i = 0; i < 12; i += 1) {
+    await advance(page, 'run_to_pause', run.id);
+    const status = await (await page.request.get(`/api/v1/runs/${run.id}`)).json() as { status: string };
+    if (status.status === 'completed') break;
+  }
+  await page.reload();
+  await expect(page.locator('.stage')).toHaveClass(/stage--completed/);
+  await expect(page.getByRole('button', { name: 'Export', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Run summary' })).toBeVisible();
+  await expect(page.locator('.summary-grid')).toBeVisible();
 });
 
-test('shows responsive event and inspector panel controls',async({page})=>{
-  await page.setViewportSize({width:1024,height:900});
-  await page.goto('/');
-  await expect(page.getByRole('button',{name:'Events'})).toBeVisible();
-  await page.getByRole('button',{name:'Inspector'}).click();
-  await expect(page.getByRole('complementary',{name:'Inspector'})).toBeVisible();
-  expect(await page.evaluate(()=>document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+test('synchronizes activity selection with the transcript and stage', async ({ page }) => {
+  const run = await createRun(page);
+  for (let i = 0; i < 3; i += 1) await advance(page, 'run_to_pause', run.id);
+  await page.reload();
+  await page.locator('.event-row').last().click();
+  await expect(page.locator('.event-row.is-selected').first()).toBeVisible();
+  await expect(page.getByText('HISTORICAL VIEW', { exact: false })).toBeVisible();
+});
+
+test('keeps keyboard shortcuts inert inside text fields', async ({ page }) => {
+  await page.goto('/#runs');
+  await page.getByRole('button', { name: 'Create run' }).click();
+  const input = page.getByLabel('Seed');
+  await input.focus();
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('p');
+  await expect(page).toHaveURL(/#runs$/);
+  await expect(input).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Create run' })).toHaveCount(0);
+});
+
+test('shows the run details drawer with configuration and audit state', async ({ page }) => {
+  await page.goto('/#runs');
+  await page.getByRole('button', { name: 'Create run' }).click();
+  await page.getByRole('dialog', { name: 'Create run' }).getByRole('button', { name: 'Create run' }).click();
+  await page.waitForURL(/#workspace$/);
+  await page.goto('/#runs');
+  await page.getByRole('button', { name: /Details/ }).first().click();
+  await expect(page.getByRole('dialog', { name: 'Run details' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Resolved configuration' })).toBeVisible();
+  await expect(page.getByText('Audit state', { exact: false })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Run details' })).toHaveCount(0);
 });

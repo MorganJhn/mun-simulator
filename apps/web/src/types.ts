@@ -174,7 +174,7 @@ export type ProceduralState = {
   [key: string]: unknown;
 };
 
-export type InspectorTab = 'state' | 'delegates' | 'context' | 'calls';
+export type InspectorTab = 'overview' | 'state' | 'delegates' | 'context' | 'calls';
 export type EventFilter = 'all' | 'public' | 'procedure' | 'agent' | 'errors';
 export type Page = 'runs' | 'workspace' | 'settings';
 export type MobilePanel = 'none' | 'events' | 'inspector';

@@ -87,14 +87,16 @@ describe('provider tool loop',()=>{
     const inputs:ProviderCallInput[]=[];
     const provider:ProviderAdapter={id:'payload-script',async countTokens(){return{tokens:1};},async probe(){return{};},async complete(input):Promise<ProviderCallResult>{inputs.push(input);if(inputs.length===1)return{content:'',toolCalls:[{id:'read-bank',name:'read_research_bank',arguments:{revision:'latest'}}],rawRequest:{},rawResponse:{},usage:{inputTokens:1,outputTokens:1}};return{content:'',toolCalls:[{id:'finish',name:'end_preparation',arguments:{outcome:'complete'}}],rawRequest:{},rawResponse:{},usage:{inputTokens:1,outputTokens:1}};}};
     const engine=new SimulationEngine(store,provider);await engine.advance(run.id);
+    const toolCallId=(item:unknown):string|undefined=>{if(item&&typeof item==='object'&&'toolCallId' in item&&typeof item.toolCallId==='string')return item.toolCallId;return undefined;};const assistantToolIds=(item:unknown):string[]=>{if(!item||typeof item!=='object'||!('toolCalls' in item)||!Array.isArray(item.toolCalls))return[];return item.toolCalls.filter((call):call is {id:string}=>Boolean(call&&typeof call==='object'&&'id' in call&&typeof call.id==='string')).map((call)=>call.id);};
     const messages=store.db.prepare('SELECT role,normalized_content,normalized_payload_json FROM provider_messages WHERE run_id=? ORDER BY created_at,message_order,id').all(run.id) as Array<{role:string;normalized_content:string;normalized_payload_json:string}>;
-    const assistant=messages.find((message)=>message.role==='assistant');const tool=messages.find((message)=>message.role==='tool');
+    // Concurrent invocations interleave rows across sessions, so match by content instead of position.
+    const assistant=messages.find((message)=>message.role==='assistant'&&assistantToolIds(JSON.parse(message.normalized_payload_json)).includes('read-bank'));const tool=messages.find((message)=>message.role==='tool'&&toolCallId(JSON.parse(message.normalized_payload_json))==='read-bank');
     expect(JSON.parse(assistant!.normalized_payload_json)).toMatchObject({role:'assistant',content:'',toolCalls:[{id:'read-bank',name:'read_research_bank',arguments:{revision:'latest'}}]});
     expect(JSON.parse(tool!.normalized_payload_json)).toMatchObject({role:'tool',toolCallId:'read-bank',content:expect.stringContaining('"ok":true')});
-    const session=store.db.prepare('SELECT history_json FROM agent_sessions WHERE run_id=? AND phase=? AND status=?').get(run.id,'preparation','active') as {history_json:string}|undefined;
-    expect(session).toBeDefined();
-    const history=JSON.parse(session!.history_json) as Array<Record<string,unknown>>;
-    const historyAssistant=history.find((item)=>item.role==='assistant');const historyTool=history.find((item)=>item.role==='tool');
+    // Five delegates each hold an active preparation session; pick the one whose history holds the scripted call.
+    const sessions=store.db.prepare("SELECT history_json FROM agent_sessions WHERE run_id=? AND phase='preparation' AND status='active'").all(run.id) as Array<{history_json:string}>;
+    const history=sessions.map((session)=>JSON.parse(session.history_json) as unknown[]).find((entries)=>entries.some((entry)=>entry&&typeof entry==='object'&&'role' in entry&&entry.role==='assistant'&&assistantToolIds(entry).includes('read-bank')))??[];
+    const historyAssistant=history.find((item)=>item&&typeof item==='object'&&'role' in item&&item.role==='assistant');const historyTool=history.find((item)=>toolCallId(item)==='read-bank');
     expect(historyAssistant).toMatchObject({role:'assistant',content:'',toolCalls:[{id:'read-bank',name:'read_research_bank'}]});
     expect(historyTool).toMatchObject({role:'tool',toolCallId:'read-bank'});
     store.close();

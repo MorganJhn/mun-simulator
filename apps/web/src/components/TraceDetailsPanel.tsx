@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Wrench } from 'lucide-react';
 import type { Delegate, InvocationTrace } from '../types.js';
 import { compactId, title } from '../lib.js';
-import { DefRows, EmptyState } from './primitives.js';
+import { EmptyState } from './primitives.js';
 import type { DefRow } from './primitives.js';
 
 export type TraceDetailsPanelProps = {
@@ -131,7 +131,14 @@ function TraceCard({ trace, delegates }: { trace: InvocationTrace; delegates: De
         </span>
       </div>
       <div className="trace-card__body">
-        <DefRows rows={rows} />
+        <dl className="trace-kv">
+          {rows.map((row) => (
+            <div className="trace-kv__item" key={row.dt} title={row.title}>
+              <dt>{row.dt}</dt>
+              <dd className={row.mono === true ? 'mono' : undefined}>{row.dd}</dd>
+            </div>
+          ))}
+        </dl>
         {trace.messages.length > 0 ? (
           <div className="trace-card__section">Messages</div>
         ) : null}

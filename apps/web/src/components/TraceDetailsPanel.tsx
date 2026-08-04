@@ -8,6 +8,7 @@ export type TraceDetailsPanelProps = {
   traces: InvocationTrace[];
   delegates: Delegate[];
   scopeStep: number;
+  scopeActor?: string | undefined;
   latestStep: number;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -36,15 +37,22 @@ function countryFor(delegateId: string, delegates: Delegate[]): string {
  * token usage, and tool calls. The activity cards carry only count hints; this
  * panel is the detail view.
  */
-export function TraceDetailsPanel({ traces, delegates, scopeStep, latestStep, open, onOpenChange }: TraceDetailsPanelProps) {
+
+export function TraceDetailsPanel({ traces, delegates, scopeStep, scopeActor, latestStep, open, onOpenChange }: TraceDetailsPanelProps) {
   const [scope, setScope] = useState<'step' | 'run'>('step');
 
   const scoped = useMemo(() => {
     const ordered = [...traces].sort(
       (a, b) => (a.stepSeq ?? 0) - (b.stepSeq ?? 0) || a.createdAt.localeCompare(b.createdAt),
     );
-    return scope === 'step' ? ordered.filter((trace) => trace.stepSeq === scopeStep) : ordered;
-  }, [scope, scopeStep, traces]);
+    if (scope === 'run') return ordered;
+    return ordered.filter(
+      (trace) => trace.stepSeq === scopeStep && (scopeActor === undefined || trace.delegateId === scopeActor),
+    );
+  }, [scope, scopeStep, scopeActor, traces]);
+
+  const scopeLabel =
+    scope === 'run' ? 'Entire run' : scopeActor !== undefined ? `${countryFor(scopeActor, delegates)} · Step ${scopeStep} of ${latestStep}` : `Step ${scopeStep} of ${latestStep}`;
 
   return (
     <section className="trace-panel" aria-label="Trace details">
@@ -58,8 +66,7 @@ export function TraceDetailsPanel({ traces, delegates, scopeStep, latestStep, op
           {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
           <span>Trace details</span>
           <span className="trace-panel__scope">
-            {scope === 'step' ? `Step ${scopeStep} of ${latestStep}` : 'Entire run'} · {scoped.length}{' '}
-            {scoped.length === 1 ? 'invocation' : 'invocations'}
+            {scopeLabel} · {scoped.length} {scoped.length === 1 ? 'invocation' : 'invocations'}
           </span>
         </button>
         <div className="trace-panel__controls" role="group" aria-label="Trace scope">
@@ -84,7 +91,15 @@ export function TraceDetailsPanel({ traces, delegates, scopeStep, latestStep, op
       {open ? (
         <div className="trace-panel__body">
           {scoped.length === 0 ? (
-            <EmptyState icon={<Wrench size={18} />} title="No provider invocations." text="This step produced no committed provider calls." />
+            <EmptyState
+              icon={<Wrench size={18} />}
+              title={scopeActor !== undefined ? 'No invocations for this delegate.' : 'No provider invocations.'}
+              text={
+                scopeActor !== undefined
+                  ? 'This activity produced no committed provider calls for its delegate.'
+                  : 'This step produced no committed provider calls.'
+              }
+            />
           ) : (
             scoped.map((trace) => <TraceCard key={trace.invocationId} trace={trace} delegates={delegates} />)
           )}

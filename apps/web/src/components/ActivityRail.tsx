@@ -26,7 +26,7 @@ export type ActivityRailProps = {
   filter: EventFilter;
   onFilter: (filter: EventFilter) => void;
   selectedStep?: number | undefined;
-  onSelectStep: (step: number) => void;
+  onSelectStep: (step: number, actorId?: string) => void;
   latestStep: number;
   omniscient: boolean;
   traces: InvocationTrace[];
@@ -458,7 +458,7 @@ function EventRow({ event, index, focusIndex, onFocusIndex, onSelectStep, traceH
   index: number;
   focusIndex: number;
   onFocusIndex: (index: number) => void;
-  onSelectStep: (step: number) => void;
+  onSelectStep: (step: number, actorId?: string) => void;
   traceHint: string | undefined;
 }) {
   const { Icon, mod } = iconSpec(event.type);
@@ -485,7 +485,7 @@ function EventRow({ event, index, focusIndex, onFocusIndex, onSelectStep, traceH
       aria-label={rowLabel(actor, label, line2, step)}
       onClick={() => {
         onFocusIndex(index);
-        onSelectStep(step);
+        onSelectStep(step, event.actorId ?? undefined);
       }}
       onFocus={() => onFocusIndex(index)}
     >

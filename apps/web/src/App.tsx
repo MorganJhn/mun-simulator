@@ -107,6 +107,7 @@ export function App() {
   const [page, setPage] = useState<Page>(pageFromHash);
   const [omniscient, setOmniscient] = useState(true);
   const [historicalStep, setHistoricalStep] = useState<number | undefined>();
+  const [traceActor, setTraceActor] = useState<string | undefined>();
   const [eventFilter, setEventFilter] = useState<EventFilter>('all');
   const [tab, setTab] = useState<InspectorTab>('overview');
   const [delegateId, setDelegateId] = useState<string | undefined>();
@@ -238,6 +239,7 @@ export function App() {
     setRunId(item.id);
     setSelectedRun(item);
     setHistoricalStep(undefined);
+    setTraceActor(undefined);
     setEventFilter('all');
     setDelegateId(undefined);
     setAutoFollow(true);
@@ -245,8 +247,9 @@ export function App() {
     navigate('workspace');
   };
 
-  const selectStep = (step: number) => {
+  const selectStep = (step: number, actorId?: string) => {
     setHistoricalStep(step >= latestStep ? undefined : Math.max(1, step));
+    setTraceActor(actorId);
   };
 
   const selectDelegate = (id: string) => {
@@ -517,6 +520,7 @@ export function App() {
                   onReadInTranscript={(eventId) => {
                     const step = stepFromId(eventId);
                     setHistoricalStep(step >= latestStep ? undefined : Math.max(1, step));
+                    setTraceActor(undefined);
                     setAutoFollow(false);
                   }}
                   onInspectTab={openInspector}
@@ -525,7 +529,7 @@ export function App() {
                 />
                 {activeRun ? (
                   omniscient ? (
-                    <TraceDetailsPanel traces={traces.data ?? []} delegates={roster} scopeStep={displayedStep} latestStep={latestStep} open={traceOpen} onOpenChange={setTraceOpen} />
+                    <TraceDetailsPanel traces={traces.data ?? []} delegates={roster} scopeStep={displayedStep} scopeActor={traceActor} latestStep={latestStep} open={traceOpen} onOpenChange={setTraceOpen} />
                   ) : (
                     <div className="canvas-placeholder">
                       <span>Trace details appear here in the omniscient view.</span>

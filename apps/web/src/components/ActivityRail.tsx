@@ -217,10 +217,46 @@ export function ActivityRail({
     [filtered, selectedStep],
   );
 
+  // Boundary row in historical view: the newest visible event at or before the
+  // historical step. Future events stay in the list; the boundary is scrolled to
+  // the top so they read as scrolled above it.
+  const boundaryIndex = useMemo(
+    () => (selectedStep === undefined ? -1 : filtered.findIndex((event) => stepFromId(event.stepId) <= selectedStep)),
+    [filtered, selectedStep],
+  );
+
   // Keep the roving focus anchored to the selection whenever the visible set or selection changes.
   useEffect(() => {
+    if (selectedStep !== undefined && boundaryIndex >= 0) {
+      setFocusIndex(boundaryIndex);
+      return;
+    }
     setFocusIndex(selectedIndex >= 0 ? selectedIndex : 0);
-  }, [selectedIndex, filter, searchText]);
+  }, [selectedStep, boundaryIndex, selectedIndex, filter, searchText]);
+
+  // Historical navigation scrolls the boundary row to the top of the list;
+  // returning live restores the newest edge. Scrolls only on step transitions:
+  // focus changes must never move the list, or a mousedown on a row would slide
+  // the row away from the cursor and swallow the click.
+  const prevSelectedRef = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    const list = listRef.current;
+    const prev = prevSelectedRef.current;
+    prevSelectedRef.current = selectedStep;
+    if (selectedStep === undefined) {
+      if (prev !== undefined && list && list.scrollTop > 0) list.scrollTo({ top: 0 });
+      return;
+    }
+    if (prev === selectedStep || boundaryIndex < 0) return;
+    const scrollBoundary = () => {
+      const row = listRef.current?.querySelector<HTMLElement>(`[data-row-index="${boundaryIndex}"]`);
+      if (row) row.scrollIntoView({ block: 'start' });
+    };
+    // The boundary row may not be in the rendered window yet (the focus effect
+    // moves the window after this render); retry before the next paint.
+    scrollBoundary();
+    requestAnimationFrame(scrollBoundary);
+  }, [selectedStep, boundaryIndex, filter, searchText]);
 
   // Move DOM focus to the target row after a keyboard navigation step.
   useEffect(() => {

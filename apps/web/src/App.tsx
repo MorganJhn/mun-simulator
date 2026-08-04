@@ -167,8 +167,9 @@ export function App() {
   const live = historicalStep === undefined;
   const selectedStep = steps.data?.find((item) => item.stepSeq === historicalStep);
   const viewPhase = historicalStep === undefined ? activeRun?.phase : selectedStep?.type;
-  const displayedEvents = useMemo(() => events.data?.filter((item) => historicalStep === undefined || stepFromId(item.stepId) <= historicalStep) ?? [], [events.data, historicalStep]);
-  const transcript = displayedEvents.filter((item) => item.visibility === 'public');
+  const displayedEvents = useMemo(() => events.data ?? [], [events.data]);
+  // The transcript is a document: it keeps the historical cutoff and its annotation.
+  const transcript = useMemo(() => events.data?.filter((item) => item.visibility === 'public' && (historicalStep === undefined || stepFromId(item.stepId) <= historicalStep)) ?? [], [events.data, historicalStep]);
 
   useEffect(() => {
     if (events.data && events.data.length > lastEventCount.current) {

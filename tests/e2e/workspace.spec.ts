@@ -73,6 +73,26 @@ test('supports historical navigation, disabled execution, and return to live', a
   await page.getByRole('button', { name: 'Return Live' }).click();
 });
 
+test('keeps future events in the activity list when navigating historically', async ({ page }) => {
+  const run = await createRun(page);
+  for (let i = 0; i < 3; i += 1) await advance(page, 'run_to_pause', run.id);
+  await page.reload();
+  await expect(page.locator('.event-row').first()).toBeVisible();
+  const rowsBefore = await page.locator('.event-row').count();
+  expect(rowsBefore).toBeGreaterThan(4);
+  const newestLabel = await page.locator('.event-row').first().getAttribute('aria-label');
+  await page.locator('.event-row').last().click();
+  await expect(page.getByText('HISTORICAL VIEW', { exact: false })).toBeVisible();
+  // Future events are not hidden: every row stays in the list, with the boundary scrolled to the top.
+  await expect(page.locator('.event-row')).toHaveCount(rowsBefore);
+  await expect(page.locator('.event-row').first()).toHaveAttribute('aria-label', newestLabel ?? '');
+  const scrollTop = await page.locator('.activity__list').evaluate((el) => el.scrollTop);
+  expect(scrollTop).toBeGreaterThan(0);
+  await page.getByRole('button', { name: 'Return Live' }).click();
+  await expect(page.getByText('HISTORICAL VIEW', { exact: false })).toHaveCount(0);
+  expect(await page.locator('.activity__list').evaluate((el) => el.scrollTop)).toBe(0);
+});
+
 test('separates Public View from Omniscient Debug in queries and DOM', async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 900 });
   await createRun(page);

@@ -415,8 +415,6 @@ export function App() {
         return;
       }
       if (isTextInput(event.target) || page !== 'workspace') return;
-      if (event.key === 'ArrowLeft' && displayedStep > 1) { event.preventDefault(); setHistoricalStep(Math.max(1, displayedStep - 1)); }
-      if (event.key === 'ArrowRight' && !live) { event.preventDefault(); selectStep(displayedStep + 1); }
       if (event.key === ' ' && activeRun?.status === 'paused' && live && !pending) { event.preventDefault(); command('advance_one_step'); }
       if (event.key === 'Enter' && event.shiftKey && live && !pending) { event.preventDefault(); command('run_to_pause'); }
       if (event.key.toLowerCase() === 'p' && live && !pending) { event.preventDefault(); command('pause'); }

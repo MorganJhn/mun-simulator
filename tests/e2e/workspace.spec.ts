@@ -83,7 +83,8 @@ test('keeps future events in the activity list when navigating historically', as
   const newestLabel = await page.locator('.event-row').first().getAttribute('aria-label');
   await page.locator('.event-row').last().click();
   await expect(page.getByText('HISTORICAL VIEW', { exact: false })).toBeVisible();
-  // Future events are not hidden: every row stays in the list, with the boundary scrolled to the top.
+  // Future events are not hidden: every row stays in the list. The pane keeps
+  // its scroll position (the clicked card was scrolled into view to click it).
   await expect(page.locator('.event-row')).toHaveCount(rowsBefore);
   await expect(page.locator('.event-row').first()).toHaveAttribute('aria-label', newestLabel ?? '');
   const scrollTop = await page.locator('.activity__list').evaluate((el) => el.scrollTop);
@@ -91,6 +92,38 @@ test('keeps future events in the activity list when navigating historically', as
   await page.getByRole('button', { name: 'Return Live' }).click();
   await expect(page.getByText('HISTORICAL VIEW', { exact: false })).toHaveCount(0);
   expect(await page.locator('.activity__list').evaluate((el) => el.scrollTop)).toBe(0);
+});
+
+test('navigates activity cards vertically with arrows and centers the highlight', async ({ page }) => {
+  const run = await createRun(page);
+  for (let i = 0; i < 3; i += 1) await advance(page, 'run_to_pause', run.id);
+  await page.reload();
+  await expect(page.locator('.event-row').first()).toBeVisible();
+  // Click the oldest card; Playwright scrolls it into view first and leaves DOM focus on it.
+  await page.locator('.event-row').last().click();
+  await expect(page.getByText('HISTORICAL VIEW', { exact: false })).toBeVisible();
+  await expect(page.locator('.event-row.is-selected')).toHaveCount(1);
+  const clickedLabel = await page.locator('.event-row.is-selected').getAttribute('aria-label');
+  const list = page.locator('.activity__list');
+  const scrollBefore = await list.evaluate((el) => el.scrollTop);
+  // ArrowUp onto a fully visible card: the highlight moves one row, the pane does not scroll.
+  await page.keyboard.press('ArrowUp');
+  await expect(page.locator('.event-row.is-selected')).toHaveCount(1);
+  expect(await page.locator('.event-row.is-selected').getAttribute('aria-label')).not.toBe(clickedLabel);
+  expect(await list.evaluate((el) => el.scrollTop)).toBe(scrollBefore);
+  // Home jumps to the newest card, far above the fold: the pane scrolls so the
+  // highlighted card is fully visible again.
+  await page.keyboard.press('Home');
+  await expect(page.locator('.event-row.is-selected')).toHaveCount(1);
+  expect(await list.evaluate((el) => el.scrollTop)).toBeLessThan(scrollBefore);
+  const visible = await page.locator('.event-row.is-selected').evaluate((el) => {
+    const pane = el.closest('.activity__list');
+    if (!pane) return false;
+    const paneRect = pane.getBoundingClientRect();
+    const rect = el.getBoundingClientRect();
+    return rect.top >= paneRect.top && rect.bottom <= paneRect.bottom;
+  });
+  expect(visible).toBe(true);
 });
 
 test('separates Public View from Omniscient Debug in queries and DOM', async ({ page }) => {

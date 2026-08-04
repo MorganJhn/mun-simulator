@@ -109,12 +109,12 @@ export function CommandBar({ run, live, displayedStep, latestStep, pending, onBa
   return (
     <footer className="command-bar" aria-label="Run controls">
       <div className="cmd-zone cmd-zone--left">
-        <Tip label="Previous committed step (Left arrow)">
+        <Tip label="Previous committed step">
           <button type="button" className="btn" onClick={onBack} disabled={displayedStep <= 1 || busy}>
             <ChevronLeft size={16} /><span className="btn__label">Back</span>
           </button>
         </Tip>
-        <Tip label="Next committed step (Right arrow)">
+        <Tip label="Next committed step">
           <button type="button" className="btn" onClick={onForward} disabled={live || displayedStep >= latestStep || busy}>
             <span className="btn__label">Forward</span><ChevronRight size={16} />
           </button>

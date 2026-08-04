@@ -179,6 +179,9 @@ export function ActivityRail({
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchText, setSearchText] = useState('');
   const [focusIndex, setFocusIndex] = useState(0);
+  // True between an interaction in the rail (click / arrow) and the next effect
+  // run, so the anchor effect never overrides a user-driven focus move.
+  const interactionRef = useRef(false);
   const listRef = useRef<HTMLOListElement>(null);
   const searchToggleRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -218,45 +221,68 @@ export function ActivityRail({
   );
 
   // Boundary row in historical view: the newest visible event at or before the
-  // historical step. Future events stay in the list; the boundary is scrolled to
-  // the top so they read as scrolled above it.
+  // historical step. Future events stay in the list; the boundary is the anchor
+  // when the step is selected from outside the rail.
   const boundaryIndex = useMemo(
     () => (selectedStep === undefined ? -1 : filtered.findIndex((event) => stepFromId(event.stepId) <= selectedStep)),
     [filtered, selectedStep],
   );
 
-  // Keep the roving focus anchored to the selection whenever the visible set or selection changes.
-  useEffect(() => {
-    if (selectedStep !== undefined && boundaryIndex >= 0) {
-      setFocusIndex(boundaryIndex);
-      return;
-    }
-    setFocusIndex(selectedIndex >= 0 ? selectedIndex : 0);
-  }, [selectedStep, boundaryIndex, selectedIndex, filter, searchText]);
-
-  // Historical navigation scrolls the boundary row to the top of the list;
-  // returning live restores the newest edge. Scrolls only on step transitions:
-  // focus changes must never move the list, or a mousedown on a row would slide
-  // the row away from the cursor and swallow the click.
+  // The active card is the roving focus: exactly one card is highlighted and it
+  // follows clicks and vertical arrow navigation. The selection anchors to the
+  // step boundary only when the step changes from outside the rail (phase rail,
+  // Jump to Step N, Return Live); rail interactions are left alone.
   const prevSelectedRef = useRef<number | undefined>(undefined);
+  // Set by keyboard navigation and by external step anchors; the scroll effect
+  // moves the pane only for these, never for click-driven focus (a click must
+  // not slide the card away from the cursor).
+  const scrollReasonRef = useRef<'keyboard' | 'anchor' | null>(null);
   useEffect(() => {
-    const list = listRef.current;
     const prev = prevSelectedRef.current;
     prevSelectedRef.current = selectedStep;
-    if (selectedStep === undefined) {
-      if (prev !== undefined && list && list.scrollTop > 0) list.scrollTo({ top: 0 });
+    if (interactionRef.current) {
+      interactionRef.current = false;
       return;
     }
-    if (prev === selectedStep || boundaryIndex < 0) return;
-    const scrollBoundary = () => {
-      const row = listRef.current?.querySelector<HTMLElement>(`[data-row-index="${boundaryIndex}"]`);
-      if (row) row.scrollIntoView({ block: 'start' });
-    };
-    // The boundary row may not be in the rendered window yet (the focus effect
-    // moves the window after this render); retry before the next paint.
-    scrollBoundary();
-    requestAnimationFrame(scrollBoundary);
-  }, [selectedStep, boundaryIndex, filter, searchText]);
+    if (selectedStep === undefined) {
+      // Returning live (via the banner/header, not a rail click) anchors the
+      // active card to the live edge and restores the newest edge at the top;
+      // otherwise keep a valid focus.
+      if (prev !== undefined) {
+        const list = listRef.current;
+        if (list && list.scrollTop > 0) list.scrollTo({ top: 0 });
+        scrollReasonRef.current = 'anchor';
+        setFocusIndex(0);
+      } else if (focusIndex < 0 || focusIndex >= filtered.length) {
+        scrollReasonRef.current = 'anchor';
+        setFocusIndex(0);
+      }
+      return;
+    }
+    const focusEvent = filtered[focusIndex];
+    if (focusEvent && stepFromId(focusEvent.stepId) === selectedStep) return;
+    if (boundaryIndex >= 0) {
+      scrollReasonRef.current = 'anchor';
+      setFocusIndex(boundaryIndex);
+    }
+  }, [selectedStep, boundaryIndex, selectedIndex, filter, searchText, focusIndex, filtered]);
+
+  // Scroll policy: never move the pane while the highlighted card is fully
+  // visible; when it leaves the pane (arrow navigation past the fold, external
+  // step jump), scroll so the card is centered back in view. Click-driven focus
+  // never scrolls.
+  useEffect(() => {
+    if (scrollReasonRef.current === null) return;
+    scrollReasonRef.current = null;
+    const list = listRef.current;
+    if (!list) return;
+    const row = list.querySelector<HTMLElement>(`[data-row-index="${focusIndex}"]`);
+    if (!row) return;
+    const listRect = list.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    if (rowRect.top >= listRect.top && rowRect.bottom <= listRect.bottom) return;
+    list.scrollTop += rowRect.top - listRect.top - (listRect.height - rowRect.height) / 2;
+  }, [focusIndex]);
 
   // Move DOM focus to the target row after a keyboard navigation step.
   useEffect(() => {
@@ -264,10 +290,7 @@ export function ActivityRail({
     const target = pendingFocusRef.current;
     pendingFocusRef.current = null;
     const row = listRef.current?.querySelector<HTMLElement>(`[data-row-index="${target}"]`);
-    if (row) {
-      row.focus();
-      row.scrollIntoView({ block: 'nearest' });
-    }
+    if (row) row.focus();
   }, [focusIndex]);
 
   useEffect(() => {
@@ -295,6 +318,8 @@ export function ActivityRail({
     else if (event.key === 'Home') next = 0;
     else if (event.key === 'End') next = filtered.length - 1;
     if (next !== current) {
+      interactionRef.current = true;
+      scrollReasonRef.current = 'keyboard';
       pendingFocusRef.current = next;
       setFocusIndex(next);
     }
@@ -396,7 +421,7 @@ export function ActivityRail({
               </li>
             ) : (
               <li key={row.key}>
-                <EventRow event={row.event} index={row.index} selectedStep={selectedStep} focusIndex={focusIndex} onFocusIndex={setFocusIndex} onSelectStep={onSelectStep} />
+                <EventRow event={row.event} index={row.index} focusIndex={focusIndex} onFocusIndex={setFocusIndex} onSelectStep={onSelectStep} />
               </li>
             ),
           )}
@@ -406,10 +431,9 @@ export function ActivityRail({
   );
 }
 
-function EventRow({ event, index, selectedStep, focusIndex, onFocusIndex, onSelectStep }: {
+function EventRow({ event, index, focusIndex, onFocusIndex, onSelectStep }: {
   event: TraceEvent;
   index: number;
-  selectedStep: number | undefined;
   focusIndex: number;
   onFocusIndex: (index: number) => void;
   onSelectStep: (step: number) => void;
@@ -424,8 +448,10 @@ function EventRow({ event, index, selectedStep, focusIndex, onFocusIndex, onSele
   }
   const facts = payloadFacts(event.type, event.payload);
   const step = stepFromId(event.stepId);
-  const selected = step === selectedStep;
-  const rowClass = `event-row${selected ? ' is-selected' : ''}${mod ? ` event-row--${mod}` : ''}`;
+  // Only the active card is highlighted - the roving focus - not every card of
+  // the selected step.
+  const active = index === focusIndex;
+  const rowClass = `event-row${active ? ' is-selected' : ''}${mod ? ` event-row--${mod}` : ''}`;
 
   return (
     <button

@@ -3,7 +3,6 @@ import { ChevronDown, ChevronRight, Wrench } from 'lucide-react';
 import type { Delegate, InvocationTrace } from '../types.js';
 import { compactId, title } from '../lib.js';
 import { EmptyState } from './primitives.js';
-import type { DefRow } from './primitives.js';
 
 export type TraceDetailsPanelProps = {
   traces: InvocationTrace[];
@@ -100,25 +99,27 @@ function TraceCard({ trace, delegates }: { trace: InvocationTrace; delegates: De
   const usage = trace.messages.map((message) => message.usage).find((item) => item.inputTokens !== null || item.outputTokens !== null) ?? null;
   const dotClass = trace.status === 'validated' ? 'c-completed' : trace.status === 'running' ? 'c-running' : 'c-failed';
 
-  const rows: DefRow[] = [
-    { dt: 'Delegate', dd: countryFor(trace.delegateId, delegates) },
-    { dt: 'Reason', dd: humanReason(trace.reason) },
-    { dt: 'Stage', dd: title(trace.stage) },
-    ...(trace.stepSeq !== null ? [{ dt: 'Step', dd: `Step ${trace.stepSeq}`, mono: true }] : []),
-    { dt: 'Status', dd: title(trace.status) },
-    ...(trace.phase !== null ? [{ dt: 'Phase', dd: title(trace.phase) }] : []),
-    ...(trace.continuation !== null ? [{ dt: 'Continuation', dd: `#${trace.continuation}`, mono: true }] : []),
-    ...(firstAssistant?.model !== null && firstAssistant?.model !== undefined ? [{ dt: 'Model', dd: firstAssistant.model, mono: true }] : []),
-    ...(firstAssistant?.finishReason !== null && firstAssistant?.finishReason !== undefined ? [{ dt: 'Finish reason', dd: firstAssistant.finishReason }] : []),
-    ...(usage !== null ? [{ dt: 'Tokens', dd: `${usage.inputTokens ?? '?'} in · ${usage.outputTokens ?? '?'} out${usage.cachedTokens !== null && usage.cachedTokens !== undefined ? ` · ${usage.cachedTokens} cached` : ''}`, mono: true }] : []),
-    ...(trace.context !== null && trace.context !== undefined ? [{ dt: 'Context estimate', dd: `${trace.context.estimatedTokens.toLocaleString()} tokens · ${trace.context.level}`, mono: true }] : []),
+  const facts: Array<{ label: string; value: string; mono?: boolean; title?: string }> = [
+    { label: 'Delegate', value: countryFor(trace.delegateId, delegates) },
+    { label: 'Reason', value: humanReason(trace.reason) },
+    ...(trace.stepSeq !== null ? [{ label: 'Step', value: `Step ${trace.stepSeq}`, mono: true }] : []),
+    { label: 'Status', value: title(trace.status) },
+    ...(trace.phase !== null ? [{ label: 'Phase', value: title(trace.phase) }] : []),
+    ...(trace.continuation !== null ? [{ label: 'Continuation', value: `#${trace.continuation}`, mono: true }] : []),
+    ...(firstAssistant?.model !== null && firstAssistant?.model !== undefined ? [{ label: 'Model', value: firstAssistant.model, mono: true }] : []),
+    ...(firstAssistant?.finishReason !== null && firstAssistant?.finishReason !== undefined ? [{ label: 'Finish reason', value: firstAssistant.finishReason }] : []),
+    ...(usage !== null ? [{ label: 'Tokens', value: `${usage.inputTokens ?? '?'} in · ${usage.outputTokens ?? '?'} out${usage.cachedTokens !== null && usage.cachedTokens !== undefined ? ` · ${usage.cachedTokens} cached` : ''}`, mono: true }] : []),
+    ...(trace.context !== null && trace.context !== undefined ? [{ label: 'Context', value: `${trace.context.estimatedTokens.toLocaleString()} tokens · ${trace.context.level}`, mono: true }] : []),
     ...(firstAssistant?.providerRequestId !== null && firstAssistant?.providerRequestId !== undefined
-      ? [{ dt: 'Provider request', dd: compactId(firstAssistant.providerRequestId), mono: true, title: firstAssistant.providerRequestId }]
+      ? [{ label: 'Provider request', value: compactId(firstAssistant.providerRequestId), mono: true, title: firstAssistant.providerRequestId }]
       : []),
-    ...(firstAssistant?.adapter !== null && firstAssistant?.adapter !== undefined ? [{ dt: 'Adapter', dd: firstAssistant.adapter, mono: true }] : []),
-    ...(trace.promptTemplateVersion !== null && trace.promptTemplateVersion !== undefined ? [{ dt: 'Prompt template', dd: trace.promptTemplateVersion, mono: true }] : []),
-    { dt: 'Invocation', dd: compactId(trace.invocationId), mono: true, title: trace.invocationId },
+    ...(firstAssistant?.adapter !== null && firstAssistant?.adapter !== undefined ? [{ label: 'Adapter', value: firstAssistant.adapter, mono: true }] : []),
+    ...(trace.promptTemplateVersion !== null && trace.promptTemplateVersion !== undefined ? [{ label: 'Prompt template', value: trace.promptTemplateVersion, mono: true }] : []),
+    { label: 'Invocation', value: compactId(trace.invocationId), mono: true, title: trace.invocationId },
   ];
+
+  const messageLabel = trace.messages.length === 1 ? 'message' : 'messages';
+  const toolLabel = trace.toolCalls.length === 1 ? 'tool' : 'tools';
 
   return (
     <article className="trace-card">
@@ -127,57 +128,70 @@ function TraceCard({ trace, delegates }: { trace: InvocationTrace; delegates: De
         <b>{countryFor(trace.delegateId, delegates)}</b>
         <span className="trace-card__reason">{humanReason(trace.reason)}</span>
         <span className="trace-card__meta">
-          {trace.messages.length} messages · {trace.toolCalls.length} tools{trace.stepSeq !== null ? ` · Step ${trace.stepSeq}` : ''}
+          {trace.messages.length} {messageLabel} · {trace.toolCalls.length} {toolLabel}{trace.stepSeq !== null ? ` · Step ${trace.stepSeq}` : ''}
         </span>
       </div>
       <div className="trace-card__body">
-        <dl className="trace-kv">
-          {rows.map((row) => (
-            <div className="trace-kv__item" key={row.dt} title={row.title}>
-              <dt>{row.dt}</dt>
-              <dd className={row.mono === true ? 'mono' : undefined}>{row.dd}</dd>
+        <dl className="trace-facts">
+          {facts.map((fact) => (
+            <div className="trace-fact" key={fact.label} title={fact.title}>
+              <span>{fact.label}</span>
+              <b className={fact.mono === true ? 'mono' : undefined}>{fact.value}</b>
             </div>
           ))}
         </dl>
         {trace.messages.length > 0 ? (
-          <div className="trace-card__section">Messages</div>
+          <div className="trace-card__section">
+            <span>Messages</span>
+            <b>{trace.messages.length}</b>
+          </div>
         ) : null}
         {trace.messages.map((message) => (
           <div className="trace-msg" key={`${message.role}-${message.messageOrder}`}>
             <div className="trace-msg__head">
-              <b>{title(message.role)}</b>
+              <span className={`trace-msg__role trace-msg__role--${message.role}`}>{title(message.role)}</span>
               <span className="trace-msg__order">#{message.messageOrder}</span>
               {message.model !== null ? <span className="mono">{message.model}</span> : null}
-              {message.finishReason !== null ? <span>{message.finishReason}</span> : null}
+              {message.finishReason !== null ? <span className="trace-msg__finish">{message.finishReason}</span> : null}
             </div>
             {message.reasoning !== null ? (
               <div className="trace-msg__reasoning">
-                <b>Reasoning</b>
+                <span className="trace-msg__label">Reasoning</span>
                 <pre>{message.reasoning}</pre>
               </div>
             ) : null}
             {message.content !== '' ? (
               <div className="trace-msg__content">
+                <span className="trace-msg__label">Content</span>
                 <pre>{message.content}</pre>
               </div>
             ) : null}
           </div>
         ))}
         {trace.toolCalls.length > 0 ? (
-          <div className="trace-card__section">Tool calls</div>
+          <div className="trace-card__section">
+            <span>Tool calls</span>
+            <b>{trace.toolCalls.length}</b>
+          </div>
         ) : null}
         {trace.toolCalls.map((call) => (
           <div className="trace-tool" key={call.providerCallId}>
             <div className="trace-tool__head">
               <Wrench size={13} />
               <b>{call.name}</b>
-              <span>{title(call.status)}</span>
+              <span className={`trace-tool__status trace-tool__status--${call.status === 'failed' || call.status === 'format_failure' ? 'failed' : call.status === 'running' ? 'running' : 'ok'}`}>{title(call.status)}</span>
             </div>
             {call.arguments !== undefined && call.arguments !== null ? (
-              <pre className="trace-tool__json">{json(call.arguments)}</pre>
+              <div className="trace-tool__block">
+                <span className="trace-msg__label">Arguments</span>
+                <pre className="trace-tool__json">{json(call.arguments)}</pre>
+              </div>
             ) : null}
             {call.result !== undefined && call.result !== null ? (
-              <pre className="trace-tool__json">{json(call.result)}</pre>
+              <div className="trace-tool__block">
+                <span className="trace-msg__label">Result</span>
+                <pre className="trace-tool__json">{json(call.result)}</pre>
+              </div>
             ) : null}
           </div>
         ))}

@@ -1192,43 +1192,58 @@ a { color: var(--accent); }
   display: grid;
   gap: 8px;
 }
-.trace-kv {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px 16px;
-  align-items: baseline;
+
+/* Two-column fact sheet: uppercase micro-label over a value. */
+.trace-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px 12px;
 }
-.trace-kv__item {
-  display: inline-flex;
-  gap: 6px;
-  align-items: baseline;
+.trace-fact {
+  display: grid;
+  gap: 1px;
   min-width: 0;
 }
-.trace-kv__item dt {
-  font-size: 11px;
+.trace-fact span {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
   color: var(--text-tertiary);
-  white-space: nowrap;
 }
-.trace-kv__item dd {
+.trace-fact b {
   font-size: 12px;
   font-weight: 500;
   color: var(--text-primary);
-  min-width: 0;
   overflow-wrap: anywhere;
 }
-.trace-kv__item dd.mono {
+.trace-fact b.mono {
   font-family: var(--font-mono);
-  font-weight: 400;
   font-size: 11px;
+  font-weight: 400;
   color: var(--text-secondary);
 }
+
 .trace-card__section {
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-top: 2px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+.trace-card__section span {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
   text-transform: uppercase;
   color: var(--text-tertiary);
-  margin-top: 4px;
+}
+.trace-card__section b {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-tertiary);
 }
 .trace-msg {
   border: 1px solid var(--border-subtle);
@@ -1243,19 +1258,33 @@ a { color: var(--accent); }
   background: var(--bg-subtle);
   font-size: 12px;
   color: var(--text-secondary);
+  flex-wrap: wrap;
 }
+.trace-msg__role {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 1px 7px;
+  border-radius: 4px;
+}
+.trace-msg__role--assistant { background: var(--accent-soft); color: var(--accent); }
+.trace-msg__role--user { background: var(--bg-hover); color: var(--text-secondary); }
+.trace-msg__role--tool { background: var(--bg-subtle); color: var(--text-secondary); }
 .trace-msg__order { font-family: var(--font-mono); font-size: 11px; color: var(--text-tertiary); }
+.trace-msg__finish { margin-left: auto; font-size: 11px; color: var(--text-tertiary); }
+.trace-msg__label {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+}
 .trace-msg__reasoning {
   padding: 6px 8px;
   border-top: 1px dashed var(--border-subtle);
   display: grid;
   gap: 4px;
-}
-.trace-msg__reasoning b {
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--text-tertiary);
 }
 .trace-msg__reasoning pre, .trace-msg__content pre, .trace-tool__json {
   white-space: pre-wrap;
@@ -1268,11 +1297,17 @@ a { color: var(--accent); }
   max-height: 140px;
   overflow: auto;
 }
+.trace-msg__content {
+  padding: 6px 8px;
+  display: grid;
+  gap: 4px;
+  border-top: 1px solid var(--border-subtle);
+}
 .trace-msg__content pre {
   max-height: 200px;
   overflow: auto;
+  color: var(--text-primary);
 }
-.trace-msg__content { padding: 6px 8px; }
 .trace-tool {
   border: 1px solid var(--border-subtle);
   border-radius: 6px;
@@ -1287,8 +1322,23 @@ a { color: var(--accent); }
   font-size: 12px;
   color: var(--text-secondary);
 }
-.trace-tool__json {
+.trace-tool__head b { color: var(--text-primary); font-weight: 600; }
+.trace-tool__status {
+  margin-left: auto;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.trace-tool__status--ok { color: var(--success); }
+.trace-tool__status--failed { color: var(--danger); }
+.trace-tool__status--running { color: var(--accent); }
+.trace-tool__block {
   padding: 6px 8px;
+  display: grid;
+  gap: 4px;
+  border-top: 1px dashed var(--border-subtle);
+}
+.trace-tool__json {
+  margin: 0;
   max-height: 220px;
   overflow: auto;
   font-family: var(--font-mono);

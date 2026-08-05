@@ -46,7 +46,7 @@ describe('known defects (frozen as expected failures)', () => {
     store.close();
   });
 
-  it.fails('a late staged write from an abandoned attempt is swept into the next commit', async () => {
+  it('a late staged write from an abandoned attempt is not swept into the next commit', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-defect-late-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
@@ -59,10 +59,13 @@ describe('known defects (frozen as expected failures)', () => {
     store.db
       .prepare('INSERT INTO provider_messages(id,run_id,session_id,invocation_id,message_order,role,normalized_content,normalized_payload_json,raw_request_json,raw_response_json,staged,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
       .run('late-write', run.id, session.id, null, 0, 'assistant', 'late write from abandoned attempt', '{"role":"assistant","content":"late write from abandoned attempt"}', '{}', '{}', 1, new Date().toISOString());
-    // Step 2 commits and sweeps staged=1 by run id — including the orphan.
+    // Step 2 commits with an attempt-scoped sweep; the orphan (no attempt
+    // link) must NOT be swept into the session history.
     await app.advanceOneStep(run.id);
     const history = store.activeSessionInfo(run.id, delegate.id, 'preparation')!.history;
     expect(history.some((message) => message.content === 'late write from abandoned attempt')).toBe(false);
+    const orphan = store.db.prepare('SELECT staged FROM provider_messages WHERE id=?').get('late-write') as { staged: number };
+    expect(orphan.staged).toBe(1);
     store.close();
   });
 });

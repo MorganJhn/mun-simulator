@@ -58,8 +58,9 @@ describe('runtime event spine', () => {
       expect(phaseIndex).toBeLessThan(block.length - 1);
     }
     for (const item of events) {
-      expect(item.authority).toBe(item.event_type.startsWith('proceeding.') ? 'authoritative' : 'observational');
-      expect(item.channel).toBe(item.event_type.startsWith('proceeding.') ? 'proceeding' : 'control');
+      expect(item.authority).toBe(item.event_type.startsWith('proceeding.') || item.event_type === 'step_attempt.committed' ? 'authoritative' : 'observational');
+      if (item.event_type.startsWith('proceeding.')) expect(item.channel).toBe('proceeding');
+      else if (item.event_type.startsWith('control.') || item.event_type === 'run.status_changed') expect(item.channel).toBe('control');
     }
     // Stream sequence is contiguous and starts at 1.
     expect(events.map((item) => item.stream_seq)).toEqual(events.map((_, index) => index + 1));
@@ -133,9 +134,10 @@ describe('runtime event spine', () => {
     // Connect after seq 1: every later event must appear exactly once, in order.
     const resumed = await readSse(1, latest - 1);
     expect(resumed.map((item) => item.id)).toEqual(Array.from({ length: latest - 1 }, (_, index) => index + 2));
-    const distinct = new Set(resumed.map((item) => item.event));
-    expect(distinct.size).toBe(resumed.length);
-    expect(resumed.map((item) => item.event)).toContain('proceeding.step_committed');
+    const names = new Set(resumed.map((item) => item.event));
+    expect(names).toContain('proceeding.step_committed');
+    expect(names).toContain('step_attempt.started');
+    expect(names).toContain('activity.scheduled');
     await server.close();
     app.store.close();
   });

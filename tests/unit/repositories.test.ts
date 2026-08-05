@@ -180,10 +180,10 @@ describe('DeterministicIdGenerator', () => {
   it('follows the revision id formats', () => {
     const ids = new DeterministicIdGenerator();
     expect(ids.stepAttemptId('run_abcdef1234567890', 7, 3)).toBe('sat_34567890_0000000007_3');
-    expect(ids.activityId('run_abcdef1234567890', 4)).toBe('act_34567890_000004');
+    expect(ids.activityId('run_abcdef1234567890', 7, 3, 4)).toBe('act_34567890_0000000007_e3_000004');
     expect(ids.runtimeEventId('run_abcdef1234567890', 42)).toBe('rte_34567890_000000000042');
     expect(ids.streamMomentId('run_abcdef1234567890', 'activity', 'act_34567890_000004')).toMatch(/^smo_34567890_activity_/);
-    expect(ids.traceNodeId('act_34567890_000004', 2)).toBe(`trn_${'act_34567890_000004'.slice(-8)}_000002`);
+    expect(ids.traceNodeId('act_34567890_0000000007_e3_000004', 2)).toBe('trn_act_34567890_0000000007_e3_000004_000002');
   });
 });
 

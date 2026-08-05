@@ -26,5 +26,6 @@ export interface ResolutionPlan {
   phaseBefore: ProceduralPhase;
   resolutionType: string;
   commitPolicy: CommitPolicy;
+  workerEpoch: number;
   activities: PlannedActivity[];
 }

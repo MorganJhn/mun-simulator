@@ -46,8 +46,8 @@ export class DeterministicIdGenerator implements IdGenerator {
   stepAttemptId(runId: string, intendedStepSeq: number, workerEpoch: number): string {
     return `sat_${this.short(runId)}_${String(intendedStepSeq).padStart(10, '0')}_${workerEpoch}`;
   }
-  activityId(runId: string, ordinal: number): string { return `act_${this.short(runId)}_${String(ordinal).padStart(6, '0')}`; }
-  traceNodeId(activityId: string, ordinal: number): string { return `trn_${this.short(activityId)}_${String(ordinal).padStart(6, '0')}`; }
+  activityId(runId: string, intendedStepSeq: number, workerEpoch: number, ordinal: number): string { return `act_${this.short(runId)}_${String(intendedStepSeq).padStart(10, '0')}_e${workerEpoch}_${String(ordinal).padStart(6, '0')}`; }
+  traceNodeId(activityId: string, ordinal: number): string { return `trn_${activityId}_${String(ordinal).padStart(6, '0')}`; }
   runtimeEventId(runId: string, streamSeq: number): string { return `rte_${this.short(runId)}_${String(streamSeq).padStart(12, '0')}`; }
   streamMomentId(runId: string, kind: string, sourceId: string): string { return `smo_${this.short(runId)}_${kind}_${this.short(sourceId)}`; }
 }
@@ -289,9 +289,10 @@ export class SqliteActivityRepository implements ActivityRepository {
     const row = this.db.prepare('SELECT * FROM activities WHERE id=?').get(activityId) as Record<string, unknown> | undefined;
     return row ? this.mapRow(row) : undefined;
   }
-  updateStatus(input: { activityId: string; status: ActivityStatus; completedAt: string | null; endedStreamSeq?: number | null; outcomeType?: string | null; outcomeRef?: string | null; summary?: string | null }): void {
+  updateStatus(input: { activityId: string; status: ActivityStatus; completedAt: string | null; startedStreamSeq?: number | null; endedStreamSeq?: number | null; outcomeType?: string | null; outcomeRef?: string | null; summary?: string | null }): void {
     const sets = ['status=?', 'completed_at=?'];
     const values: Array<string | number | null> = [input.status, input.completedAt];
+    if (input.startedStreamSeq !== undefined) { sets.push('started_stream_seq=?'); values.push(input.startedStreamSeq); }
     if (input.endedStreamSeq !== undefined) { sets.push('ended_stream_seq=?'); values.push(input.endedStreamSeq); }
     if (input.outcomeType !== undefined) { sets.push('outcome_type=?'); values.push(input.outcomeType); }
     if (input.outcomeRef !== undefined) { sets.push('outcome_ref=?'); values.push(input.outcomeRef); }

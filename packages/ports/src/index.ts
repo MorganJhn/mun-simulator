@@ -24,7 +24,7 @@ export interface Clock {
 /** Deterministic id allocation (§7) — never derived from completion order. */
 export interface IdGenerator {
   stepAttemptId(runId: string, intendedStepSeq: number, workerEpoch: number): string;
-  activityId(runId: string, ordinal: number): string;
+  activityId(runId: string, intendedStepSeq: number, workerEpoch: number, ordinal: number): string;
   traceNodeId(activityId: string, ordinal: number): string;
   runtimeEventId(runId: string, streamSeq: number): string;
   streamMomentId(runId: string, kind: string, sourceId: string): string;
@@ -126,6 +126,7 @@ export interface ActivityRepository {
     activityId: string;
     status: ActivityStatus;
     completedAt: string | null;
+    startedStreamSeq?: number | null;
     endedStreamSeq?: number | null;
     outcomeType?: string | null;
     outcomeRef?: string | null;

@@ -138,7 +138,10 @@ describe('control plane', () => {
     const abandoned = app.store.db.prepare('SELECT status FROM step_attempts WHERE id=?').get(attempt.id) as { status: string };
     expect(abandoned.status).toBe('abandoned');
     const control = app.controlView(run.id);
-    expect(control).toMatchObject({ workerOwner: null, workerEpoch: 0, activeAttemptId: null, desiredState: 'paused' });
+    // The worker_epoch is fencing-token history and survives recovery (Phase 8);
+    // ownership is cleared but the epoch is not reset.
+    expect(control).toMatchObject({ workerOwner: null, activeAttemptId: null, desiredState: 'paused' });
+    expect(control.workerEpoch).toBeGreaterThan(0);
     app.store.close();
   });
 

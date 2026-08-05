@@ -102,7 +102,10 @@ export class ControlService {
         // §16.4: recovery first — abandon dead attempts, clear stale worker
         // fields. Full snapshot verification is the RecoveryService (Phase 8);
         // committed state is always the current state, so no restore needed.
+        // Recovery is not a run command: leave the run paused so the
+        // coordinator does not re-acquire the lease and resume executing.
         this.recover(runId);
+        this.repo.update(runId, { desiredState: 'paused', pauseAfterStep: false });
         this.spine.controlRequested(runId, 'control.resume_requested', requestId);
         break;
       }
@@ -139,6 +142,9 @@ export class ControlService {
         this.store.db.prepare("UPDATE step_attempts SET status='abandoned',finished_at=? WHERE id=?").run(new Date().toISOString(), activeId);
         this.store.db.prepare("UPDATE activities SET status='abandoned' WHERE run_id=? AND step_attempt_id=?").run(runId, activeId);
         this.store.db.prepare("UPDATE invocations SET status='abandoned' WHERE run_id=? AND step_attempt_id=? AND status!='committed'").run(runId, activeId);
+        // §18: preserved abandoned records — the attempt's staged transport
+        // rows are marked abandoned, never deleted (inspectable, not authoritative).
+        this.store.abandonAttemptRecords(runId, activeId);
         this.spine.emit({
           runId,
           eventType: 'step_attempt.abandoned',
@@ -152,8 +158,11 @@ export class ControlService {
         });
       }
     }
-    // Clear stale worker ownership + active attempt (§16.4 resume).
+    // Clear stale worker ownership + active attempt (§16.4 resume). The
+    // worker_epoch is fencing-token HISTORY (incremented per acquisition);
+    // resetting it to 0 would let the next acquisition reuse an epoch still
+    // held by an abandoned attempt, violating the attempt epoch uniqueness.
     this.repo.update(runId, { activeAttemptId: null });
-    this.repo.setWorker(runId, null, 0, null, null);
+    this.repo.setWorker(runId, null, current?.workerEpoch ?? 0, null, null);
   }
 }

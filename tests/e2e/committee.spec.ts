@@ -71,8 +71,12 @@ test.describe('committee stream (instructions-v5.md §6-13)', () => {
     await advance(page, 'run_to_pause', run.id);
     await page.reload();
     await expect(page.locator('.moment-card').first()).toBeVisible({ timeout: 20000 });
-    await page.locator('.committee-stream__scroll').evaluate((el) => { el.scrollTop = 0; });
+    // Disengage follow-latest (the user scrolls away): the jump button appears.
+    // (A late SSE catch-up batch can otherwise re-trigger the live-edge
+    // auto-scroll and fight the manual scroll position.)
+    await page.locator('.committee-stream__follow').click();
     await expect(page.getByText(/Jump to latest/)).toBeVisible({ timeout: 10000 });
+    await page.locator('.committee-stream__scroll').evaluate((el) => { el.scrollTop = 0; });
     await advance(page, 'run_to_pause', run.id);
     await expect(page.getByText(/Jump to latest \(\d+\)/)).toBeVisible({ timeout: 20000 });
     await page.getByText(/Jump to latest \(\d+\)/).click();

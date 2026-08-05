@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 test('no horizontal overflow at 1440x900 on a fresh run', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/#runs');
-  await page.getByRole('button', { name: 'Create run' }).click();
+  await page.getByRole('button', { name: 'Create run' }).first().click();
   const created = page.waitForResponse((response) => response.url().endsWith('/api/v1/runs') && response.request().method() === 'POST' && response.status() === 201);
   await page.getByRole('dialog', { name: 'Create run' }).getByRole('button', { name: 'Create run' }).click();
   await created;
@@ -12,6 +12,7 @@ test('no horizontal overflow at 1440x900 on a fresh run', async ({ page }) => {
   const info = await page.evaluate(() => {
     const overflowers: Array<{ tag: string; cls: string; right: number; left: number; w: number }> = [];
     document.querySelectorAll('body *').forEach((el) => {
+      if (el.classList.contains('skip-link')) return;
       const r = el.getBoundingClientRect();
       if (r.right > window.innerWidth + 1 || r.left < -1) {
         const tag = el.tagName.toLowerCase();

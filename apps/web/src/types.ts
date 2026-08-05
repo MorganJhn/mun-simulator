@@ -232,4 +232,12 @@ export type ProceduralState = {
 export type InspectorTab = 'overview' | 'state' | 'delegates' | 'context' | 'calls' | 'transcript';
 export type EventFilter = 'all' | 'public' | 'procedure' | 'agent' | 'errors';
 export type Page = 'runs' | 'workspace' | 'settings';
-export type MobilePanel = 'none' | 'events' | 'inspector';
+
+/** The four workspace destinations (Sol directive §2.2). */
+export type WorkspaceDest = 'committee' | 'delegates' | 'transcript' | 'diagnostics';
+
+/** Local children of the Diagnostics destination. */
+export type DiagTab = 'state' | 'context' | 'calls' | 'integrity';
+
+/** Activity rail display policy per destination. */
+export type ActivityState = 'pinned' | 'hidden';

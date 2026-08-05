@@ -1,6 +1,6 @@
-import { Activity, Download, EllipsisVertical, Eye, EyeOff, FileCog, PanelRight, Settings2, ShieldCheck } from 'lucide-react';
-import { Badge, Menu, StatusDot, Tip } from './primitives.js';
-import { title } from '../lib.js';
+import { Activity, Command, Download, EllipsisVertical, FileCog, Settings2, ShieldCheck } from 'lucide-react';
+import { Badge, Menu, SegmentedControl, StatusIndicator, Tip } from './primitives.js';
+import { toRunSummary } from '../present.js';
 import type { Page, Run, ScenarioSummary } from '../types.js';
 
 export type AppHeaderProps = {
@@ -8,14 +8,16 @@ export type AppHeaderProps = {
   onNavigate: (page: Page) => void;
   run?: Run | undefined;
   scenario?: ScenarioSummary | undefined;
+  rosterSize?: number | undefined;
   omniscient: boolean;
   onToggleMode: () => void;
-  onInspect: () => void;
+  onPalette: () => void;
   onMore: (action: 'export' | 'integrity' | 'config' | 'settings') => void;
 };
 
-/** 56 px application header: brand, routes, run identity, global status, mode, utilities. */
-export function AppHeader({ page, onNavigate, run, scenario, omniscient, onToggleMode, onInspect, onMore }: AppHeaderProps) {
+/** 56 px application header (directive §5.1). */
+export function AppHeader({ page, onNavigate, run, scenario, rosterSize, omniscient, onToggleMode, onPalette, onMore }: AppHeaderProps) {
+  const summary = toRunSummary(run, scenario?.name, rosterSize);
   return (
     <header className="app-header">
       <a className="skip-link" href="#main-content">Skip to main content</a>
@@ -36,36 +38,40 @@ export function AppHeader({ page, onNavigate, run, scenario, omniscient, onToggl
       <div className="app-header__identity">
         {scenario ? (
           <Tip label={`${scenario.committee} — ${scenario.agenda}`}>
-            <span className="identity-line">{scenario.committee}</span>
-            <span className="identity-sub">{scenario.agenda}</span>
+            <span className="identity-stack">
+              <span className="identity-line">{scenario.committee}</span>
+              <span className="identity-sub">{scenario.agenda}</span>
+            </span>
           </Tip>
         ) : null}
       </div>
 
       <div className="app-header__utilities">
-        <span className="status-cluster">
-          <StatusDot status={run?.status} />
-          <span>{title(run?.status)}</span>
-          {run ? (
-            <span className="status-cluster__provider">
-              <Badge kind={run.mode === 'provider' ? 'provider' : 'mock'}>{run.mode === 'provider' ? 'Provider' : 'Mock'}</Badge>
-            </span>
-          ) : null}
-          {run ? <span className="mono">Step {run.stepSeq}</span> : null}
-        </span>
+        {run ? (
+          <StatusIndicator
+            tone={summary?.statusTone ?? 'neutral'}
+            label={summary?.statusLabel}
+            detail={run ? <span className="status-cluster__provider"><Badge kind={run.mode === 'provider' ? 'provider' : 'mock'}>{run.mode === 'provider' ? 'Provider' : 'Mock'}</Badge></span> : undefined}
+          />
+        ) : null}
 
-        <div className="seg" role="group" aria-label="Observer mode">
-          <button type="button" className={`seg__btn${!omniscient ? ' is-active' : ''}`} aria-pressed={!omniscient} onClick={onToggleMode}>
-            <EyeOff size={16} />Public View
-          </button>
-          <button type="button" className={`seg__btn seg__btn--debug${omniscient ? ' is-active' : ''}`} aria-pressed={omniscient} onClick={onToggleMode}>
-            <Eye size={16} />Omniscient Debug
-          </button>
-        </div>
+        <SegmentedControl
+          ariaLabel="Observer mode"
+          value={omniscient ? 'debug' : 'public'}
+          onChange={(value) => {
+            if ((value === 'debug') !== omniscient) onToggleMode();
+          }}
+          options={[
+            { value: 'public', label: 'Public View' },
+            { value: 'debug', label: 'Omniscient Debug' },
+          ]}
+        />
 
-        <button type="button" className="btn btn--icon" aria-label="Inspect" title="Inspect" onClick={onInspect}>
-          <PanelRight size={16} />
-        </button>
+        <Tip label="Command palette (Ctrl+K)">
+          <button type="button" className="btn btn--icon" aria-label="Open command palette" onClick={onPalette}>
+            <Command size={16} />
+          </button>
+        </Tip>
 
         <Menu
           label="More"

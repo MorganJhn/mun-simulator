@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 
 async function createRun(page: Page): Promise<void> {
   await page.goto('/#runs');
-  await page.getByRole('button', { name: 'Create run' }).click();
+  await page.getByRole('button', { name: 'Create run' }).first().click();
   const created = page.waitForResponse((response) => response.url().endsWith('/api/v1/runs') && response.request().method() === 'POST' && response.status() === 201);
   await page.getByRole('dialog', { name: 'Create run' }).getByRole('button', { name: 'Create run' }).click();
   await created;
@@ -41,25 +41,27 @@ test('captures the production desktop surfaces at 1440x900', async ({ page }) =>
   const id = await selectedRunId(page);
   await runUntil(page, id, (status) => status === 'completed');
   await page.reload();
-  await expect(page.locator('.stage')).toHaveClass(/stage--completed/);
+  await expect(page.locator('.committee__eyebrow')).toHaveText('Complete');
+  await expect(page.locator('.committee__headline')).toHaveText('Moderated caucus concluded');
   await page.screenshot({ path: 'output/playwright/workspace-desktop.png' });
-  await page.keyboard.press('i');
-  await expect(page.getByRole('complementary', { name: 'Inspector' })).toBeVisible();
-  await page.screenshot({ path: 'output/playwright/inspector-desktop.png' });
-  await page.getByLabel('Inspector views').getByRole('button', { name: 'Delegates' }).click();
-  await expect(page.locator('.delegate-detail')).toBeVisible();
-  await page.screenshot({ path: 'output/playwright/inspector-delegates.png' });
+  const views = page.getByLabel('Workspace views');
+  await views.getByRole('button', { name: 'Delegates' }).click();
+  await expect(page.locator('.delegate-row').first()).toBeVisible();
+  await page.screenshot({ path: 'output/playwright/delegates-desktop.png' });
+  await views.getByRole('button', { name: 'Diagnostics' }).click();
+  await expect(page.getByLabel('Diagnostics sections').getByRole('button', { name: 'Calls' })).toBeVisible();
+  await page.screenshot({ path: 'output/playwright/diagnostics-desktop.png' });
 });
 
 test('captures the compact observer at 1024x768', async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 768 });
   await createRun(page);
-  await expect(page.locator('.stage')).toBeVisible();
+  await expect(page.locator('.committee__surface')).toBeVisible();
   await page.screenshot({ path: 'output/playwright/workspace-compact.png' });
-  await page.keyboard.press('i');
-  await expect(page.getByRole('complementary', { name: 'Inspector' })).toBeVisible();
+  await page.keyboard.press('a');
+  await expect(page.getByRole('dialog', { name: 'Activity' })).toBeVisible();
   await page.waitForTimeout(250);
-  await page.screenshot({ path: 'output/playwright/workspace-compact-inspector.png' });
+  await page.screenshot({ path: 'output/playwright/workspace-compact-activity.png' });
 });
 
 test('captures the historical view and public view', async ({ page }) => {
@@ -69,10 +71,11 @@ test('captures the historical view and public view', async ({ page }) => {
   await runUntil(page, id, (status) => status === 'completed');
   await page.reload();
   await page.locator('.event-row').nth(5).click();
-  await expect(page.getByText('HISTORICAL VIEW', { exact: false })).toBeVisible();
+  await expect(page.locator('.ws-step')).toContainText('Historical');
+  await expect(page.getByRole('button', { name: 'Return live' })).toBeVisible();
   await page.screenshot({ path: 'output/playwright/workspace-historical.png' });
-  await page.getByRole('button', { name: 'Return Live' }).click();
+  await page.getByRole('button', { name: 'Return live' }).click();
   await page.getByRole('button', { name: 'Public View' }).click();
-  await expect(page.getByRole('button', { name: 'Public View' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Public View' })).toHaveClass(/is-active/);
   await page.screenshot({ path: 'output/playwright/workspace-public-view.png' });
 });

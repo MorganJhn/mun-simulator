@@ -1,32 +1,35 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { AlertCircle, CheckCircle2, Gavel, PanelLeft, Plus, Presentation, Radio, X } from 'lucide-react';
-import type { CSSProperties, ReactNode } from 'react';
+import { AlertCircle, CheckCircle2, X } from 'lucide-react';
+import type { CSSProperties } from 'react';
 import { queryClient } from './query.js';
 import { AppHeader } from './components/AppHeader.js';
-import { ContextRail } from './components/ContextRail.js';
+import { WorkspaceStrip } from './components/WorkspaceStrip.js';
+import type { RailAlert } from './components/WorkspaceStrip.js';
 import { ActivityRail } from './components/ActivityRail.js';
-import { StagePanel } from './components/StagePanel.js';
-import { TraceDetailsPanel } from './components/TraceDetailsPanel.js';
-import { InspectorPanel, NAV_ITEMS } from './components/InspectorPanel.js';
+import { CommitteePanel } from './components/CommitteePanel.js';
+import { DelegatesPanel } from './components/DelegatesPanel.js';
+import { TranscriptDestination } from './components/TranscriptDestination.js';
+import { DiagnosticsPanel } from './components/DiagnosticsPanel.js';
 import { CommandBar } from './components/CommandBar.js';
 import { CommandPalette } from './components/CommandPalette.js';
 import { RunsPage } from './components/RunsPage.js';
 import { CreateRunSheet } from './components/CreateRunSheet.js';
 import { SettingsPage } from './components/SettingsPage.js';
-import { compactId, fallbackDraft, request, settingsStorageKey, stepFromId } from './lib.js';
+import { SideSheet } from './components/primitives.js';
+import { fallbackDraft, request, settingsStorageKey, stepFromId } from './lib.js';
+import { clockText, contextPct } from './present.js';
 import type {
   ContextReading,
   Delegate,
   DelegateDebug,
+  DiagTab,
   DraftSettings,
   EventFilter,
-  InspectorTab,
   Invocation,
   InvocationTrace,
   Page,
   ProceduralState,
-  ProviderConfig,
   ProviderMessage,
   ResolutionStep,
   Run,
@@ -34,18 +37,20 @@ import type {
   ScenarioSummary,
   ToolCallRecord,
   TraceEvent,
+  WorkspaceDest,
 } from './types.js';
 
 const selectedRunKey = 'mun-harness:selected-run';
 const railWidthKey = 'mun-harness:rail-width';
+const activityStateKey = 'mun-harness:activity-state';
+const destKey = 'mun-harness:dest';
 
-// The main workspace is a tabbed pane: the stage plus the inspector views.
-type MainTab = 'stage' | InspectorTab;
-
-const MAIN_TABS: Array<{ id: MainTab; label: string; icon: ReactNode }> = [
-  { id: 'stage', label: 'Stage', icon: <Presentation size={16} /> },
-  ...NAV_ITEMS,
-];
+const DEFAULT_ACTIVITY: Record<WorkspaceDest, 'pinned' | 'hidden'> = {
+  committee: 'pinned',
+  delegates: 'hidden',
+  transcript: 'hidden',
+  diagnostics: 'hidden',
+};
 
 function restoreSelectedRun(): Run | undefined {
   try {
@@ -70,6 +75,20 @@ function restoreDraft(): DraftSettings | undefined {
 function restoreNumber(key: string, fallback: number): number {
   const value = Number(localStorage.getItem(key));
   return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+function restoreDest(): WorkspaceDest {
+  const value = localStorage.getItem(destKey);
+  return value === 'delegates' || value === 'transcript' || value === 'diagnostics' ? value : 'committee';
+}
+
+function restoreActivityState(): Record<WorkspaceDest, 'pinned' | 'hidden'> {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(activityStateKey) ?? '{}') as Partial<Record<WorkspaceDest, 'pinned' | 'hidden'>>;
+    return { ...DEFAULT_ACTIVITY, ...parsed };
+  } catch {
+    return { ...DEFAULT_ACTIVITY };
+  }
 }
 
 function pageFromHash(): Page {
@@ -98,8 +117,7 @@ function isTextInput(target: EventTarget | null): boolean {
   return target.matches('input, textarea, select, [contenteditable="true"]');
 }
 
-type RailAlert = { kind: 'warning' | 'error' | 'info'; label: string; onClick?: () => void };
-
+/** An activity error/call alert appears in the virtual list header area of the strip. */
 export function App() {
   const savedDraft = useMemo(restoreDraft, []);
   const restoredRun = useMemo(restoreSelectedRun, []);
@@ -110,7 +128,8 @@ export function App() {
   const [historicalStep, setHistoricalStep] = useState<number | undefined>();
   const [traceActor, setTraceActor] = useState<string | undefined>();
   const [eventFilter, setEventFilter] = useState<EventFilter>('all');
-  const [tab, setTab] = useState<MainTab>('stage');
+  const [dest, setDest] = useState<WorkspaceDest>(restoreDest);
+  const [diagTab, setDiagTab] = useState<DiagTab>('state');
   const [delegateId, setDelegateId] = useState<string | undefined>();
   const [scenarioId, setScenarioId] = useState('paros-2024');
   const [seed, setSeed] = useState('');
@@ -128,14 +147,21 @@ export function App() {
   const [showTimes, setShowTimes] = useState(false);
   const [showAnnotations, setShowAnnotations] = useState(true);
   const [autoFollow, setAutoFollow] = useState(true);
-  const [traceOpen, setTraceOpen] = useState(true);
-  const [railWidth, setRailWidth] = useState(restoreNumber(railWidthKey, 288));
-  const [activityCollapsed, setActivityCollapsed] = useState(false);
   const [activityOverlay, setActivityOverlay] = useState(false);
+  const [activityState, setActivityState] = useState<Record<WorkspaceDest, 'pinned' | 'hidden'>>(restoreActivityState);
+  const [railWidth, setRailWidth] = useState(restoreNumber(railWidthKey, 320));
   const [createSheetOpen, setCreateSheetOpen] = useState(false);
   const [notice, setNotice] = useState<string | undefined>();
   const [hasNew, setHasNew] = useState(false);
+  const [wide, setWide] = useState(() => window.matchMedia('(min-width: 1180px)').matches);
   const lastEventCount = useRef(0);
+
+  useEffect(() => {
+    const media = window.matchMedia('(min-width: 1180px)');
+    const onChange = () => setWide(media.matches);
+    media.addEventListener('change', onChange);
+    return () => media.removeEventListener('change', onChange);
+  }, []);
 
   const runs = useQuery({ queryKey: ['runs'], queryFn: () => request<Run[]>('/api/v1/runs') });
   const scenarios = useQuery({ queryKey: ['scenarios'], queryFn: () => request<ScenarioSummary[]>('/api/v1/scenarios') });
@@ -155,20 +181,15 @@ export function App() {
   const roster = delegates.data ?? [];
   const selectedDelegate = delegateId ?? roster[0]?.id;
   const scenario = scenarios.data?.find((item) => item.id === activeRun?.config.scenarioId);
-  const delegateDebug = useQuery({ queryKey: ['delegate-debug', runId, selectedDelegate], queryFn: () => request<DelegateDebug>(`/api/v1/runs/${runId}/delegates/${selectedDelegate}/debug`), enabled: Boolean(runId && selectedDelegate && omniscient && tab === 'delegates') });
+  const delegateDebug = useQuery({ queryKey: ['delegate-debug', runId, selectedDelegate], queryFn: () => request<DelegateDebug>(`/api/v1/runs/${runId}/delegates/${selectedDelegate}/debug`), enabled: Boolean(runId && selectedDelegate && omniscient && dest === 'delegates') });
   const currentState = state.data;
   const latestStep = activeRun?.stepSeq ?? 0;
   const displayedStep = historicalStep ?? latestStep;
   const live = historicalStep === undefined;
   const selectedStep = steps.data?.find((item) => item.stepSeq === historicalStep);
-  const viewPhase = historicalStep === undefined ? activeRun?.phase : selectedStep?.type;
   const displayedEvents = useMemo(() => events.data ?? [], [events.data]);
-  // The transcript is a document: it keeps the historical cutoff and its annotation.
-  const transcript = useMemo(() => events.data?.filter((item) => item.visibility === 'public' && (historicalStep === undefined || stepFromId(item.stepId) <= historicalStep)) ?? [], [events.data, historicalStep]);
-
-  // The inspector transcript always shows the newest state, independent of the
-  // historical selection in the activity rail.
-  const transcriptLive = useMemo(() => events.data?.filter((item) => item.visibility === 'public') ?? [], [events.data]);
+  // The transcript is a document: chronologically complete so the destination can mark future entries in historical mode (directive §10.6, §14.3).
+  const transcript = useMemo(() => displayedEvents.filter((item) => item.visibility === 'public'), [displayedEvents]);
 
   useEffect(() => {
     if (events.data && events.data.length > lastEventCount.current) {
@@ -190,6 +211,8 @@ export function App() {
   useEffect(() => { if (!delegateId && roster[0]) setDelegateId(roster[0].id); }, [delegateId, roster]);
   useEffect(() => { if (settings.data && !hasSavedDraft) setDraft(draftFromRuntime(settings.data)); }, [hasSavedDraft, settings.data]);
   useEffect(() => { localStorage.setItem(railWidthKey, String(railWidth)); }, [railWidth]);
+  useEffect(() => { localStorage.setItem(destKey, dest); }, [dest]);
+  useEffect(() => { localStorage.setItem(activityStateKey, JSON.stringify(activityState)); }, [activityState]);
 
   useEffect(() => {
     if (!runId) return;
@@ -206,7 +229,7 @@ export function App() {
     if (!pane) return;
     const rect = pane.getBoundingClientRect();
     const apply = (clientX: number) => {
-      setRailWidth(Math.round(Math.min(Math.max(clientX - rect.left, 256), 344)));
+      setRailWidth(Math.round(Math.min(Math.max(clientX - rect.left, 264), 344)));
     };
     apply(event.clientX);
     const onMove = (move: PointerEvent) => apply(move.clientX);
@@ -232,22 +255,14 @@ export function App() {
     setEventFilter('all');
     setDelegateId(undefined);
     setAutoFollow(true);
-    setTab('stage');
+    setDiagTab('state');
+    setDest('committee');
     navigate('workspace');
   };
 
   const selectStep = (step: number, actorId?: string) => {
     setHistoricalStep(step >= latestStep ? undefined : Math.max(1, step));
     setTraceActor(actorId);
-  };
-
-  const selectDelegate = (id: string) => {
-    setDelegateId(id);
-    setTab('delegates');
-  };
-
-  const openInspector = (target: InspectorTab) => {
-    setTab(target);
   };
 
   const runCommand = async (targetRunId: string, type: string) => {
@@ -321,31 +336,39 @@ export function App() {
   const toggleMode = () => {
     setOmniscient((value) => {
       const next = !value;
-      setNotice(next ? 'Omniscient Debug is active. Only queries and display changed — the simulation itself is unaffected.' : 'Public View is active. Private delegate data and provider telemetry are not requested.');
+      setNotice(next ? 'Omniscient Debug is active. Only queries and display changed—the simulation itself is unaffected.' : 'Public View is active. Private delegate data and provider telemetry are not requested.');
       return next;
     });
     window.setTimeout(() => setNotice(undefined), 4000);
   };
 
+  const goCalls = () => { setDest('diagnostics'); setDiagTab('calls'); };
+  const goState = () => { setDest('diagnostics'); setDiagTab('state'); };
+
   const alerts = useMemo<RailAlert[]>(() => {
     const result: RailAlert[] = [];
     if (pending === 'pause') result.push({ kind: 'info', label: 'Pause requested' });
-    if (activeRun?.status === 'failed') result.push({ kind: 'error', label: 'Run failed', onClick: () => openInspector('calls') });
+    if (activeRun?.status === 'failed') result.push({ kind: 'error', label: 'Run failed', onClick: goCalls });
     if (omniscient && context.data) {
-      const warned = context.data.filter((reading) => reading.level === 'warning' || reading.level === 'compact' || reading.level === 'hard_stop').at(-1);
+      const warned = [...context.data].filter((reading) => ['warning', 'compact', 'hard_stop'].includes(reading.level)).at(-1);
       if (warned) {
-        const country = roster.find((item) => item.id === warned.delegateId)?.country ?? compactId(warned.delegateId);
-        const pct = Math.round((warned.estimatedTokens / 300000) * 100);
-        result.push({ kind: 'warning', label: `Context ${pct}% · ${country}`, onClick: () => openInspector('context') });
+        const country = roster.find((item) => item.id === warned.delegateId)?.country ?? warned.delegateId;
+        const pct = Math.round(contextPct(warned.estimatedTokens) * 10) / 10;
+        result.push({ kind: 'warning', label: `Context ${pct}% · ${country}`, onClick: goCalls });
       }
     }
     if (omniscient && invocations.data?.some((item) => item.status === 'failed')) {
       const count = invocations.data.filter((item) => item.status === 'failed').length;
-      result.push({ kind: 'error', label: `${count} failed invocation${count === 1 ? '' : 's'}`, onClick: () => openInspector('calls') });
+      result.push({ kind: 'error', label: `${count} failed invocation${count === 1 ? '' : 's'}`, onClick: goCalls });
     }
     return result;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pending, activeRun?.status, omniscient, context.data, invocations.data, roster]);
+
+  const activityPinned = dest === 'committee' && activityState.committee === 'pinned' && wide;
+
+  const openActivity = () => setActivityOverlay(true);
+  const closeActivity = () => setActivityOverlay(false);
 
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
@@ -361,49 +384,12 @@ export function App() {
       if (event.key === ' ' && activeRun?.status === 'paused' && live && !pending) { event.preventDefault(); command('advance_one_step'); }
       if (event.key === 'Enter' && event.shiftKey && live && !pending) { event.preventDefault(); command('run_to_pause'); }
       if (event.key.toLowerCase() === 'p' && live && !pending) { event.preventDefault(); command('pause'); }
-      if (event.key.toLowerCase() === 'i') {
-        event.preventDefault();
-        // The inspector is always visible as a tab; 'i' jumps to it.
-        setTab((value) => (value === 'stage' ? 'overview' : value));
-      }
-      if (event.key.toLowerCase() === 'a') {
-        event.preventDefault();
-        if (window.innerWidth < 1180) {
-          setActivityOverlay((value) => !value);
-        } else {
-          setActivityCollapsed((value) => !value);
-        }
-      }
+      if (event.key.toLowerCase() === 'i') { event.preventDefault(); setDest('committee'); }
+      if (event.key.toLowerCase() === 'a') { event.preventDefault(); openActivity(); }
     };
     window.addEventListener('keydown', handle);
     return () => window.removeEventListener('keydown', handle);
   });
-
-  // Shared by the stage and inspector tab panels.
-  const inspectorShared = {
-    run: activeRun,
-    state: currentState,
-    step: displayedStep,
-    delegates: roster,
-    selectedDelegateId: selectedDelegate,
-    onDelegate: setDelegateId,
-    delegateDebug: delegateDebug.data,
-    context: context.data ?? [],
-    invocations: invocations.data ?? [],
-    calls: calls.data ?? [],
-    toolCalls: toolCalls.data ?? [],
-    traces: traces.data ?? [],
-    onStep: selectStep,
-    omniscient,
-    transcript: transcriptLive,
-    transcriptLive: activeRun?.status === 'running',
-    showTimes,
-    showAnnotations,
-    autoFollow,
-    onShowTimes: setShowTimes,
-    onShowAnnotations: setShowAnnotations,
-    onAutoFollow: setAutoFollow,
-  };
 
   const createForm = (
     <CreateRunSheet
@@ -416,6 +402,7 @@ export function App() {
       mockProfile={mockProfile}
       draft={draft}
       providerReady={settings.data?.provider.apiKeyConfigured}
+      runtime={settings.data}
       pending={pending === 'create'}
       error={createError}
       onScenario={setScenarioId}
@@ -427,39 +414,95 @@ export function App() {
     />
   );
 
+  const activity = (
+    <ActivityRail
+      events={displayedEvents}
+      steps={steps.data ?? []}
+      filter={eventFilter}
+      onFilter={setEventFilter}
+      selectedStep={historicalStep}
+      onSelectStep={selectStep}
+      latestStep={latestStep}
+      omniscient={omniscient}
+      traces={traces.data ?? []}
+      onCollapse={() => {
+        setActivityState((current) => ({ ...current, committee: 'hidden' }));
+        closeActivity();
+      }}
+      hasNew={hasNew}
+      onJumpLatest={() => { setHasNew(false); const list = document.querySelector('.activity__list'); list?.scrollTo({ top: 0 }); }}
+    />
+  );
+
+  const committeeShared = {
+    run: activeRun,
+    state: currentState,
+    delegates: roster,
+    events: displayedEvents,
+    traces: traces.data ?? [],
+    invocations: invocations.data ?? [],
+    selectedStep,
+    historicalStep,
+    live,
+    displayedStep,
+    latestStep,
+    omniscient,
+    pending,
+    onReadInTranscript: (eventId: string) => {
+      const step = stepFromId(eventId);
+      setHistoricalStep(step >= latestStep ? undefined : Math.max(1, step));
+      setTraceActor(undefined);
+      setAutoFollow(false);
+      setDest('transcript');
+    },
+    onOpenEvent: (step: number) => selectStep(step),
+    onInspectCalls: goCalls,
+    onInspectState: goState,
+    onExport: () => { if (runId) void runCommand(runId, 'export'); },
+    onCreateRun: () => navigate('runs'),
+  };
+
   return (
-    <div className="app-shell">
+    <div className={`app-shell${page === 'workspace' ? ' app-shell--workspace' : ''}`}>
       <AppHeader
         page={page}
+        onNavigate={navigate}
         run={activeRun}
         scenario={scenario}
+        rosterSize={activeRun?.config.rosterSize}
         omniscient={omniscient}
         onToggleMode={toggleMode}
-        onNavigate={navigate}
-        onInspect={() => openInspector('overview')}
+        onPalette={() => setPaletteOpen(true)}
         onMore={(action) => {
           if (action === 'settings') navigate('settings');
           if (action === 'export' && activeRun) void runCommand(activeRun.id, 'export');
-          if (action === 'integrity') openInspector('state');
+          if (action === 'integrity') { setDest('diagnostics'); setDiagTab('integrity'); }
           if (action === 'config') navigate('runs');
         }}
       />
-      <ContextRail
-        run={activeRun}
-        state={currentState}
-        live={live}
-        displayedStep={displayedStep}
-        latestStep={latestStep}
-        alerts={alerts}
-        onPhaseClick={() => {
-          setEventFilter('all');
-          const list = document.querySelector('.activity__list');
-          list?.scrollTo({ top: 0 });
-        }}
-      />
-      <main id="main-content" className={page === 'workspace' ? 'workspace-main' : 'route-main'}>
+      {page === 'workspace' ? (
+        <WorkspaceStrip
+          dest={dest}
+          onDest={(next) => { setDest(next); if (next !== 'committee' && dest === 'committee') setTraceActor(undefined); }}
+          phase={activeRun?.phase}
+          clock={clockText(activeRun, currentState)}
+          step={displayedStep}
+          latestStep={latestStep}
+          live={live}
+          alerts={alerts}
+          activityPinned={activityPinned}
+          onToggleActivity={() => {
+            if (dest === 'committee' && wide) {
+              setActivityState((current) => ({ ...current, committee: activityState.committee === 'pinned' ? 'hidden' : 'pinned' }));
+            } else {
+              openActivity();
+            }
+          }}
+        />
+      ) : null}
+      <main id="main-content" className={page === 'workspace' ? 'route-main ws-route' : 'route-page'}>
         {page === 'runs' ? (
-          <>
+          <div className="route-page__inner">
             <RunsPage
               runs={runs.data ?? []}
               runsLoading={runs.isLoading}
@@ -471,109 +514,94 @@ export function App() {
               onSettings={() => navigate('settings')}
             />
             {createForm}
-          </>
+          </div>
         ) : null}
         {page === 'settings' ? (
-          <SettingsPage
-            settings={settings.data}
-            draft={draft}
-            notice={settingsNotice}
-            probeResult={probeResult}
-            pending={pending}
-            onProvider={(name, value) => setDraft((current) => ({ ...current, provider: { ...current.provider, [name]: value } }))}
-            onLimit={(name, value) => setDraft((current) => ({ ...current, limits: { ...current.limits, [name]: value } }))}
-            onSave={saveDefaults}
-            onReset={resetDefaults}
-            onProbe={() => void probeProvider()}
-          />
+          <div className="route-page__inner">
+            <SettingsPage
+              settings={settings.data}
+              draft={draft}
+              notice={settingsNotice}
+              probeResult={probeResult}
+              pending={pending}
+              onProvider={(name, value) => setDraft((current) => ({ ...current, provider: { ...current.provider, [name]: value } }))}
+              onLimit={(name, value) => setDraft((current) => ({ ...current, limits: { ...current.limits, [name]: value } }))}
+              onSave={saveDefaults}
+              onReset={resetDefaults}
+              onProbe={() => void probeProvider()}
+            />
+          </div>
         ) : null}
         {page === 'workspace' ? (
-          <>
-            <div
-              className={`workspace${activityCollapsed ? ' workspace--focused' : ''}${activityOverlay ? ' workspace--overlay' : ''}`}
-              style={{ '--rail-w': `${railWidth}px` } as CSSProperties}
-            >
-              {activityCollapsed ? (
-                <div className="focus-rail">
-                  <button type="button" className="btn btn--icon" aria-label="Expand activity" title="Expand activity" onClick={() => setActivityCollapsed(false)}><PanelLeft size={16} /></button>
-                  <span className="focus-rail__label">Activity</span>
-                </div>
-              ) : (
-                <div className="activity-pane">
-                  <div className="activity-pane__resizer" aria-hidden="true" onPointerDown={startRailDrag} title="Resize activity rail" />
-                  <ActivityRail
-                    events={displayedEvents}
-                    steps={steps.data ?? []}
-                    filter={eventFilter}
-                    onFilter={setEventFilter}
-                    selectedStep={historicalStep}
-                    onSelectStep={selectStep}
-                    latestStep={latestStep}
-                    omniscient={omniscient}
-                    traces={traces.data ?? []}
-                    onCollapse={() => setActivityCollapsed(true)}
-                    hasNew={hasNew}
-                    onJumpLatest={() => { setHasNew(false); const list = document.querySelector('.activity__list'); list?.scrollTo({ top: 0 }); }}
-                  />
-                </div>
-              )}
-              <div className="main-pane">
-                <div className="main-pane__bar">
-                  <nav className="main-tabs" aria-label="Workspace views">
-                    {MAIN_TABS.map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        id={`main-tab-${item.id}`}
-                        className={`main-tab${tab === item.id ? ' is-active' : ''}`}
-                        aria-current={tab === item.id ? 'page' : undefined}
-                        onClick={() => setTab(item.id)}
-                      >
-                        {item.icon}{item.label}
-                      </button>
-                    ))}
-                  </nav>
-                  {tab !== 'stage' ? <span className="main-pane__context">Step {displayedStep} · {live ? 'Live' : 'Historical'}</span> : null}
-                </div>
-                {tab === 'stage' ? (
-                  <div className={`canvas${traceOpen ? '' : ' trace-collapsed'}`}>
-                    <StagePanel
-                      run={activeRun}
-                      state={currentState}
-                      delegates={roster}
-                      invocations={omniscient ? invocations.data : undefined}
-                      omniscient={omniscient}
-                      historicalStep={historicalStep}
-                      selectedStep={selectedStep}
-                      events={transcript}
-                      pending={pending}
-                      onReadInTranscript={(eventId) => {
-                        const step = stepFromId(eventId);
-                        setHistoricalStep(step >= latestStep ? undefined : Math.max(1, step));
-                        setTraceActor(undefined);
-                        setAutoFollow(false);
-                      }}
-                      onInspectTab={openInspector}
-                      onExport={() => { if (runId) void runCommand(runId, 'export'); }}
-                      onCreateRun={() => navigate('runs')}
-                    />
-                    {activeRun ? (
-                      omniscient ? (
-                        <TraceDetailsPanel traces={traces.data ?? []} delegates={roster} scopeStep={displayedStep} scopeActor={traceActor} latestStep={latestStep} open={traceOpen} onOpenChange={setTraceOpen} />
-                      ) : (
-                        <div className="canvas-placeholder">
-                          <span>Trace details appear here in the omniscient view.</span>
-                        </div>
-                      )
-                    ) : null}
-                  </div>
-                ) : (
-                  <InspectorPanel {...inspectorShared} tab={tab as InspectorTab} onTab={setTab} />
-                )}
+          <div className={`ws-main${activityPinned ? ' ws-main--with-rail' : ''}`} style={{ '--rail-w': `${railWidth}px` } as CSSProperties}>
+            {activityPinned ? (
+              <div className="activity-slot">
+                <div
+                  className="activity-pane__resizer"
+                  aria-hidden="true"
+                  onPointerDown={startRailDrag}
+                  title="Resize activity rail"
+                />
+                {activity}
               </div>
+            ) : null}
+            <div className="dest-slot">
+              {dest === 'committee' ? <CommitteePanel {...committeeShared} /> : null}
+              {dest === 'delegates' ? (
+                <DelegatesPanel
+                  delegates={roster}
+                  selectedId={selectedDelegate}
+                  onSelect={(id: string) => setDelegateId(id)}
+                  run={activeRun}
+                  state={currentState}
+                  invocations={invocations.data ?? []}
+                  delegateDebug={delegateDebug.data}
+                  context={context.data ?? []}
+                  omniscient={omniscient}
+                  onInspectCalls={(id: string) => { setDelegateId(id); goCalls(); }}
+                />
+              ) : null}
+              {dest === 'transcript' ? (
+                <TranscriptDestination
+                  events={transcript}
+                  delegates={roster}
+                  showTimes={showTimes}
+                  showAnnotations={showAnnotations}
+                  autoFollow={autoFollow}
+                  live={live}
+                  selectedStep={historicalStep}
+                  onSelectStep={(step: number) => selectStep(step)}
+                  onShowTimes={setShowTimes}
+                  onShowAnnotations={setShowAnnotations}
+                  onAutoFollow={setAutoFollow}
+                  onJumpLatest={() => { setAutoFollow(true); setHistoricalStep(undefined); }}
+                />
+              ) : null}
+              {dest === 'diagnostics' ? (
+                <DiagnosticsPanel
+                  tab={diagTab}
+                  onTab={setDiagTab}
+                  run={activeRun}
+                  state={currentState}
+                  delegates={roster}
+                  context={context.data ?? []}
+                  invocations={invocations.data ?? []}
+                  traces={traces.data ?? []}
+                  calls={calls.data ?? []}
+                  toolCalls={toolCalls.data ?? []}
+                  events={displayedEvents}
+                  steps={steps.data ?? []}
+                  historicalStep={historicalStep}
+                  selectedStep={selectedStep}
+                  live={live}
+                  displayedStep={displayedStep}
+                  omniscient={omniscient}
+                  onStep={(step: number) => selectStep(step)}
+                  onSelectDelegate={(id: string) => { setDelegateId(id); setDest('delegates'); }}
+                />
+              ) : null}
             </div>
-            {activityOverlay ? <div className="activity-scrim" aria-hidden="true" onClick={() => setActivityOverlay(false)} /> : null}
-          </>
+          </div>
         ) : null}
       </main>
       {page === 'workspace' ? (
@@ -585,13 +613,25 @@ export function App() {
           pending={pending}
           onBack={() => setHistoricalStep(Math.max(1, displayedStep - 1))}
           onForward={() => selectStep(displayedStep + 1)}
-          onLive={() => setHistoricalStep(undefined)}
+          onLive={() => { setHistoricalStep(undefined); setAutoFollow(true); }}
           onCommand={command}
-          onPalette={() => setPaletteOpen(true)}
           onExport={() => { if (runId) void runCommand(runId, 'export'); }}
-          onInspectError={() => openInspector('calls')}
-          onInspect={() => openInspector('overview')}
+          onInspectError={goCalls}
+          onViewSummary={() => setDest('committee')}
         />
+      ) : null}
+      {!activityPinned && page === 'workspace' ? (
+        <SideSheet
+          open={activityOverlay}
+          onClose={closeActivity}
+          title="Activity"
+          width={320}
+          maxWidth={320}
+          level={1}
+          footer={undefined}
+        >
+          {activity}
+        </SideSheet>
       ) : null}
       {notice ? <div className="notice-toast" role="status"><CheckCircle2 size={16} />{notice}</div> : null}
       {commandError ? (
@@ -600,16 +640,21 @@ export function App() {
       <CommandPalette
         open={paletteOpen}
         query={paletteQuery}
-        run={activeRun}
-        live={live}
         onQuery={setPaletteQuery}
         onClose={() => { setPaletteOpen(false); setPaletteQuery(''); }}
+        run={activeRun}
+        live={live}
         onCommand={command}
         onNavigate={navigate}
-        onReturnLive={() => setHistoricalStep(undefined)}
+        onReturnLive={() => { setHistoricalStep(undefined); setAutoFollow(true); }}
+        onBack={() => setHistoricalStep(Math.max(1, displayedStep - 1))}
         onMode={setOmniscient}
+        onDest={setDest}
+        onDiagTab={setDiagTab}
       />
       <div className="live-region" aria-live="polite">Run status: {activeRun?.status ?? 'No run'}. Committed step {latestStep}.</div>
     </div>
   );
 }
+
+export type { RailAlert };

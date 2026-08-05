@@ -1,0 +1,298 @@
+/* ---------------------------------------------------------------------------
+ * Settings page (AGENT ST) — owner file. Scoped to .settings-* only.
+ * Base grammar (fields, buttons, section, surface) lives in styles.css.
+ * --------------------------------------------------------------------------- */
+
+.settings-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+}
+
+/* Two-column layout: 216px section nav + 720-880px form column. */
+.settings-layout {
+  display: grid;
+  grid-template-columns: 216px minmax(0, 880px);
+  gap: var(--sp-8);
+  align-items: start;
+}
+
+/* ---- Section navigation (anchor scroll) ---- */
+.settings-nav {
+  position: sticky;
+  top: var(--sp-2);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-nav a {
+  display: block;
+  padding: 8px 12px;
+  border-radius: var(--r-s);
+  font-size: var(--fs-body);
+  font-weight: 500;
+  color: var(--text-secondary);
+  text-decoration: none;
+}
+
+.settings-nav a:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.settings-nav a:focus-visible {
+  outline: 2px solid var(--accent-focus);
+  outline-offset: 1px;
+}
+
+.settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+
+/* ---- Sections anchor targets ---- */
+.settings-section {
+  scroll-margin-top: var(--sp-6);
+}
+
+/* ---- Provider banner (warning) ---- */
+.settings-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--r-m);
+  border: 1px solid var(--border-default);
+  font-size: var(--fs-body);
+}
+
+.settings-banner svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.settings-banner strong {
+  font-weight: 600;
+}
+
+.settings-banner p {
+  margin: 2px 0 0;
+  color: var(--text-secondary);
+}
+
+.settings-banner--warning {
+  background: var(--warning-soft);
+  border-color: var(--warning);
+  color: var(--warning);
+}
+
+.settings-banner--warning p {
+  color: var(--warning);
+}
+
+/* ---- Provider two-column grid ---- */
+.settings-provider-grid {
+  margin-top: var(--sp-2);
+}
+
+/* ---- Generic scoped field (label + unit suffix + range meta) ----
+ * Numeric fields reuse the base .field grammar for input/select styling;
+ * this file only adds the unit-suffix control and metadata rows. */
+.settings-field__label {
+  font-size: var(--fs-label);
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.settings-field__control {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.settings-field__control input[type="number"] {
+  width: 100%;
+  padding-right: 46px;
+}
+
+.settings-field__control .settings-field__unit {
+  position: absolute;
+  right: 10px;
+  pointer-events: none;
+  font-size: var(--fs-label);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  max-width: 80px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.settings-field__meta {
+  font-size: var(--fs-label);
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-field__helper {
+  font-size: var(--fs-label);
+  color: var(--text-tertiary);
+  font-weight: 400;
+}
+
+.settings-field__error {
+  font-size: var(--fs-label);
+  color: var(--danger);
+  font-weight: 500;
+}
+
+.settings-field input[aria-invalid="true"],
+.settings-field input[aria-invalid="true"]:focus {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 3px var(--danger-soft);
+}
+
+/* ---- Simulation limits: two-column grid grouped by purpose ---- */
+.settings-limits-grid {
+  margin-top: var(--sp-2);
+}
+
+.settings-limits__group {
+  grid-column: 1 / -1;
+  margin: var(--sp-2) 0 0;
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--fs-label);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+}
+
+.settings-limits__group:first-child {
+  border-top: none;
+  padding-top: 0;
+  margin-top: 0;
+}
+
+/* ---- Probe result rows ---- */
+.settings-probe {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  margin-top: var(--sp-3);
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-m);
+  background: var(--surface-subtle);
+}
+
+.settings-probe__row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-body);
+  font-weight: 500;
+}
+
+.settings-probe__row svg {
+  flex: none;
+}
+
+.settings-probe__row.is-ok { color: var(--success); }
+.settings-probe__row.is-bad { color: var(--danger); }
+
+/* ---- Runtime: read-only surface ---- */
+.settings-runtime {
+  padding: var(--sp-4) var(--sp-5);
+}
+
+.settings-runtime__note {
+  margin-top: var(--sp-4);
+  padding-top: var(--sp-4);
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* ---- Sticky unsaved-changes bar ---- */
+.settings-savebar {
+  position: sticky;
+  bottom: var(--sp-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  padding: var(--sp-4) var(--sp-5);
+  margin-top: var(--sp-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-m);
+  background: var(--surface);
+  box-shadow: 0 -1px 0 rgba(17, 24, 39, 0.04), 0 8px 24px rgba(17, 24, 39, 0.08);
+}
+
+.settings-savebar__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: var(--fs-body);
+}
+
+.settings-savebar__dirty {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.settings-savebar__clean {
+  color: var(--text-tertiary);
+}
+
+.settings-savebar__notice {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--success);
+  font-weight: 500;
+}
+
+.settings-savebar__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex: none;
+}
+
+/* ---- Responsive: below 900px nav becomes horizontal selector ---- */
+@media (max-width: 899px) {
+  .settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sp-5);
+  }
+
+  .settings-nav {
+    position: static;
+    flex-direction: row;
+    align-items: center;
+    overflow-x: auto;
+    gap: var(--sp-1);
+    padding-bottom: 2px;
+  }
+
+  .settings-nav a {
+    flex: none;
+    white-space: nowrap;
+  }
+
+  .settings-savebar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .settings-savebar__actions {
+    justify-content: flex-end;
+  }
+}

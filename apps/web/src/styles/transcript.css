@@ -1,0 +1,349 @@
+/* ---------------------------------------------------------------------------
+ * Transcript destination — the authoritative readable public record.
+ * Owned by TranscriptDestination.tsx. Scoped to `.transcript-dest`.
+ * ------------------------------------------------------------------------- */
+
+.transcript-dest {
+  position: relative;
+}
+
+/* Sticky local header ---------------------------------------------------- */
+.transcript__header {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-4) 0 var(--sp-4);
+  margin-bottom: var(--sp-2);
+  background: var(--canvas);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.transcript__heading {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-3);
+}
+
+.transcript__heading h2 {
+  margin: 0;
+  font-size: var(--fs-section);
+  font-weight: 650;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+}
+
+.transcript__count {
+  font-size: var(--fs-label);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.transcript__toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.transcript__search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 220px;
+  flex: 0 1 320px;
+}
+
+.transcript__search-icon {
+  position: absolute;
+  left: var(--sp-3);
+  color: var(--text-tertiary);
+  pointer-events: none;
+}
+
+.transcript__search-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 var(--sp-6);
+  font-size: var(--fs-body);
+  color: var(--text-primary);
+  background: var(--surface);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-s);
+  outline: none;
+}
+
+.transcript__search-input:focus-visible {
+  border-color: var(--accent-focus);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.transcript__search-input::placeholder {
+  color: var(--text-tertiary);
+}
+
+/* Entry list ------------------------------------------------------------- */
+.transcript__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* Roving-focus entry grid (desktop):
+   seq | actor·type | content (max reading width) | time */
+.tx-entry {
+  display: grid;
+  grid-template-columns: 52px minmax(150px, 180px) minmax(0, 1fr) 96px;
+  column-gap: var(--sp-4);
+  align-items: start;
+  padding: var(--sp-3) var(--sp-2);
+  border-radius: var(--r-m);
+  border: 1px solid transparent;
+  cursor: pointer;
+  outline: none;
+}
+
+.tx-entry:hover {
+  background: var(--surface-hover);
+}
+
+.tx-entry:focus-visible {
+  border-color: var(--accent-focus);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.tx-entry.is-selected {
+  background: var(--surface-selected);
+  border-color: var(--accent-soft);
+}
+
+.tx-entry.is-highlight {
+  background: var(--warning-soft);
+  border-color: var(--warning);
+}
+
+.tx-entry.is-future {
+  opacity: 0.62;
+}
+
+.tx-entry.is-future .tx-content::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: var(--sp-2);
+  border-radius: 50%;
+  background: var(--text-disabled);
+  vertical-align: 1px;
+}
+
+/* Newest flash */
+.tx-entry.is-new .tx-content__text {
+  animation: tx-flash 200ms ease-out;
+}
+
+@keyframes tx-flash {
+  0% {
+    background: var(--accent-soft);
+  }
+  100% {
+    background: transparent;
+  }
+}
+
+/* Columns ---------------------------------------------------------------- */
+.tx-seq {
+  font-family: var(--font-mono);
+  font-size: var(--fs-label);
+  color: var(--text-tertiary);
+  padding-top: 2px;
+  user-select: none;
+}
+
+.tx-actor {
+  font-size: var(--fs-body);
+  font-weight: 550;
+  color: var(--text-secondary);
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
+.tx-content {
+  max-width: 660px;
+  min-width: 0;
+}
+
+.tx-content__head {
+  font-size: var(--fs-body);
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 2px;
+}
+
+/* Variants --------------------------------------------------------------- */
+
+/* Speech: full text at reading size with generous line height. */
+.tx-entry--speech .tx-content__text {
+  font-size: 15.5px;
+  line-height: 1.6;
+  color: var(--text-primary);
+  overflow-wrap: break-word;
+  white-space: pre-wrap;
+}
+
+/* Chair actions: concise procedural statement. */
+.tx-entry--chair .tx-content__text {
+  font-size: var(--fs-body);
+  color: var(--text-secondary);
+}
+
+/* Motion: topic + parameters compact block. */
+.tx-entry--motion .tx-content {
+  font-size: var(--fs-body);
+  color: var(--text-secondary);
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--surface-subtle);
+  border-left: 3px solid var(--border-strong);
+  border-radius: 0 var(--r-s) var(--r-s) 0;
+}
+
+/* Ballot: motion reference + vote totals + result. */
+.tx-entry--ballot .tx-content__text {
+  font-size: var(--fs-body);
+  color: var(--text-secondary);
+}
+
+/* Caucus open/close: phase transition marker. */
+.tx-entry--caucus .tx-content {
+  font-size: var(--fs-body);
+  font-weight: 550;
+  color: var(--accent);
+}
+
+.tx-entry--caucus .tx-content__text {
+  color: var(--text-secondary);
+  font-weight: 400;
+}
+
+/* Cutoff / correction: annotation attached to the entry. */
+.tx-entry--cutoff .tx-content__text {
+  font-size: var(--fs-body);
+  color: var(--warning);
+}
+
+/* Compact procedural repeats (absence / recognition) — tighter spacing,
+   never omitted. */
+.tx-entry--absence .tx-content,
+.tx-entry--recognition .tx-content {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.tx-entry--absence .tx-content__head,
+.tx-entry--recognition .tx-content__head {
+  margin-bottom: 0;
+  font-weight: 600;
+}
+
+.tx-entry--absence .tx-content__text,
+.tx-entry--recognition .tx-content__text {
+  font-size: var(--fs-body);
+  color: var(--text-secondary);
+}
+
+.tx-entry--absence.is-selected,
+.tx-entry--absence:focus-visible {
+  background: var(--warning-soft);
+}
+
+/* Annotations ------------------------------------------------------------- */
+.tx-annot {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin-top: var(--sp-2);
+  font-size: var(--fs-label);
+  color: var(--text-tertiary);
+}
+
+.tx-annot--warning {
+  color: var(--warning);
+}
+
+/* Search hit highlight ---------------------------------------------------- */
+.tx-hit {
+  background: var(--warning-soft);
+  color: inherit;
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px var(--warning);
+  padding: 0 1px;
+}
+
+/* New-entries float ------------------------------------------------------- */
+.tx-float {
+  position: sticky;
+  bottom: var(--sp-3);
+  display: flex;
+  justify-content: center;
+  margin-top: var(--sp-3);
+  z-index: 6;
+  pointer-events: none;
+}
+
+.tx-follow {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: var(--sp-2) var(--sp-4);
+  font-size: var(--fs-body);
+  font-weight: 550;
+  color: #fff;
+  background: var(--accent);
+  border: none;
+  border-radius: 999px;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(17, 24, 39, 0.18);
+}
+
+.tx-follow:hover {
+  background: var(--accent-hover);
+}
+
+.tx-follow:focus-visible {
+  outline: 2px solid var(--accent-focus);
+  outline-offset: 2px;
+}
+
+/* Responsive: metadata stacks above content below ~900px ----------------- */
+@media (max-width: 899px) {
+  .tx-entry {
+    grid-template-columns: 44px minmax(0, 1fr);
+    grid-template-areas:
+      'seq actor'
+      'seq content';
+  }
+
+  .tx-seq {
+    grid-area: seq;
+  }
+
+  .tx-actor {
+    grid-area: actor;
+  }
+
+  .tx-content {
+    grid-area: content;
+  }
+
+  .tx-time {
+    display: none;
+  }
+
+  .transcript__toolbar {
+    gap: var(--sp-2);
+  }
+}

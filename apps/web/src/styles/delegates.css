@@ -1,0 +1,377 @@
+/* ==========================================================================
+   Delegates destination — roster + detail (Sol directive §11).
+   Scoped to .delegates; composes shared primitives from styles.css.
+   ========================================================================== */
+
+.delegates {
+  /* Root fills the destination slot; panes scroll internally. */
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+
+.delegates__body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: var(--sp-6);
+  padding: var(--sp-6) var(--sp-8);
+}
+
+/* ---------------------------------------------------------------------------
+   Roster pane (300-340px)
+   --------------------------------------------------------------------------- */
+
+.delegates__roster {
+  flex: 0 0 320px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  overflow-y: auto;
+  padding-right: var(--sp-3);
+  border-right: 1px solid var(--border-subtle);
+}
+
+.delegates__filter input {
+  width: 100%;
+  height: var(--field-h);
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-s);
+  background: var(--surface);
+  color: var(--text-primary);
+  font-size: var(--fs-body);
+}
+
+.delegates__filter input::placeholder { color: var(--text-tertiary); }
+.delegates__filter input:focus-visible { outline: 2px solid var(--accent-focus); outline-offset: 1px; }
+
+.delegates__roster-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+}
+
+.delegate-row {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  align-items: flex-start;
+  width: 100%;
+  text-align: left;
+  padding: var(--sp-3) var(--sp-3) var(--sp-3) var(--sp-4);
+  border-radius: var(--r-s);
+  color: var(--text-primary);
+}
+
+.delegate-row:hover { background: var(--surface-hover); }
+
+.delegate-row.is-selected {
+  background: var(--accent-soft);
+}
+
+/* Leading accent bar on the selected row. */
+.delegate-row.is-selected::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.delegate-row__seat {
+  position: absolute;
+  left: var(--sp-2);
+  top: var(--sp-3);
+  font-size: var(--fs-label);
+  color: var(--text-tertiary);
+}
+
+.delegate-row.is-selected .delegate-row__seat { color: var(--accent); }
+
+.delegate-row__main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding-left: 28px;
+}
+
+.delegate-row__name {
+  font-weight: 600;
+  font-size: var(--fs-body);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.delegate-row__activity {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 28px;
+  font-size: var(--fs-label);
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.delegate-row__dot {
+  width: 2px;
+  height: 2px;
+  border-radius: 50%;
+  background: var(--text-disabled);
+}
+
+.delegate-row__warn {
+  position: absolute;
+  right: var(--sp-3);
+  top: var(--sp-3);
+  color: var(--warning);
+  flex: none;
+}
+
+/* ---------------------------------------------------------------------------
+   Detail pane
+   --------------------------------------------------------------------------- */
+
+.delegates__detail {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  overflow-y: auto;
+  padding-bottom: var(--sp-8);
+}
+
+.delegates__back {
+  align-self: flex-start;
+  height: var(--ctrl-h-sm);
+  padding: 0 10px;
+  font-size: var(--fs-label);
+  font-weight: 600;
+}
+
+.delegates__head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.delegates__head-title {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+}
+
+.delegates__head-title h2 {
+  font-size: var(--fs-page);
+  font-weight: 650;
+  line-height: var(--lh-tight);
+  color: var(--text-primary);
+}
+
+.delegates__support {
+  font-size: var(--fs-body);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.delegates__metrics {
+  display: flex;
+  gap: var(--sp-8);
+  flex-wrap: wrap;
+  padding: var(--sp-3) 0;
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.delegates__privacy { padding: var(--sp-2); }
+
+.delegates__tabbody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-5);
+  min-height: 0;
+}
+
+.delegates__tabbody > .section { gap: var(--sp-3); }
+
+.delegates__outcomes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.delegates__outcome {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-s);
+  background: var(--surface);
+  font-size: var(--fs-body);
+}
+
+.delegates__transcript-link {
+  font-size: var(--fs-body);
+  color: var(--text-secondary);
+}
+
+/* ---------------------------------------------------------------------------
+   Memory documents (rendered / raw)
+   --------------------------------------------------------------------------- */
+
+.delegates__memories {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+}
+
+.delegates__memory-meta {
+  font-size: var(--fs-label);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.delegates__memory-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+}
+
+.delegates__memory-body {
+  min-width: 0;
+}
+
+/* Reading column: 720-840px max so long documents stay readable. */
+.delegates__readcol {
+  max-width: 840px;
+}
+
+.delegates__memory-raw {
+  max-width: 840px;
+  padding: var(--sp-4);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-m);
+  background: var(--surface-subtle);
+  overflow: auto;
+  font-size: var(--fs-label);
+  line-height: var(--lh-body);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-primary);
+}
+
+/* ---------------------------------------------------------------------------
+   Context tab
+   --------------------------------------------------------------------------- */
+
+.delegates__context {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-1);
+}
+
+.delegates__context-line {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  font-size: var(--fs-body);
+}
+
+.delegates__context-est {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.delegates__context-updated {
+  color: var(--text-tertiary);
+  font-size: var(--fs-label);
+}
+
+.delegates__context-note {
+  font-size: var(--fs-label);
+  color: var(--text-tertiary);
+}
+
+/* ---------------------------------------------------------------------------
+   Calls tab
+   --------------------------------------------------------------------------- */
+
+.delegates__calls {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.delegates__call {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-s);
+  background: var(--surface);
+}
+
+.delegates__call-reason {
+  font-weight: 500;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.delegates__call-stage {
+  margin-left: auto;
+  font-size: var(--fs-label);
+  color: var(--text-tertiary);
+}
+
+/* ---------------------------------------------------------------------------
+   Responsive: below 900px, drill-in full-width detail.
+   --------------------------------------------------------------------------- */
+
+@media (max-width: 899px) {
+  .delegates__body {
+    padding: var(--sp-5);
+    gap: 0;
+  }
+
+  .delegates__roster {
+    flex: 1 1 auto;
+    border-right: none;
+    padding-right: 0;
+  }
+
+  .delegates__roster.is-collapsed { display: none; }
+  .delegates__detail.is-collapsed { display: none; }
+
+  .delegates__detail {
+    flex: 1 1 auto;
+  }
+
+  .delegates__head-title h2 { font-size: var(--fs-section); }
+  .delegates__metrics { gap: var(--sp-5); }
+}
+
+@media (max-width: 719px) {
+  .delegates__body { padding: var(--sp-4); }
+}

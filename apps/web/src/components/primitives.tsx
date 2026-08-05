@@ -1,33 +1,229 @@
-import { useEffect, useId, useRef, useState } from 'react';
-import { ChevronDown, X } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject } from 'react';
+import {
+  Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardCopy, Copy,
+  Download, FileSearch, Search, WrapText, X,
+} from 'lucide-react';
+import { copyText } from '../lib.js';
+
+// ---------------------------------------------------------------------------
+// Status / badges
+// ---------------------------------------------------------------------------
+
+export type StatusTone = 'neutral' | 'active' | 'success' | 'warning' | 'danger' | 'debug';
 
 /** Status dot with operational color. */
 export function StatusDot({ status }: { status: string | undefined }) {
   return <span className={`status-dot status-dot--${status ?? 'idle'}`} aria-hidden="true" />;
 }
 
-/** Soft categorical badge. */
-export function Badge({ kind, children }: { kind: 'provider' | 'mock' | 'public' | 'debug'; children: ReactNode }) {
-  return <span className={`badge badge--${kind}`}>{children}</span>;
-}
-
-/** Small uppercase eyebrow label. */
-export function Kicker({ children }: { children: ReactNode }) {
-  return <span className="kicker">{children}</span>;
-}
-
-/** Accessible hover/focus tooltip. */
-export function Tip({ label, down = false, align = 'center', children }: { label: string; down?: boolean; align?: 'center' | 'right'; children: ReactNode }) {
-  const id = useId();
-  const alignClass = align === 'right' ? ' tip--right' : '';
+/** Semantic status: dot + label (one stylistic grammar everywhere). */
+export function StatusIndicator({ tone = 'neutral', label, detail }: { tone?: StatusTone | undefined; label?: string | undefined; detail?: ReactNode | undefined }) {
   return (
-    <span className={`tip${down ? ' tip--down' : ''}${alignClass}`}>
-      <span aria-describedby={id}>{children}</span>
-      <span className="tip__bubble" id={id} role="tooltip">{label}</span>
+    <span className="status-ind">
+      <span className={`status-ind__dot status-ind__dot--${tone}`} aria-hidden="true" />
+      {label ? <span className="status-ind__label">{label}</span> : null}
+      {detail ? <span className="status-ind__detail">{detail}</span> : null}
     </span>
   );
 }
+
+/** Soft categorical badge (mode / visibility emphasis). */
+export function Badge({ kind, tone, children }: { kind: 'provider' | 'mock' | 'public' | 'debug'; tone?: StatusTone; children: ReactNode }) {
+  const toneClass = tone ? ` badge--tone-${tone}` : '';
+  return <span className={`badge badge--${kind}${toneClass}`}>{children}</span>;
+}
+
+// ---------------------------------------------------------------------------
+// Section / Surface / PageHeader
+// ---------------------------------------------------------------------------
+
+/** Spacing-and-typography section; no border box by default. */
+export function Section({ title, description, trailing, children }: { title?: ReactNode; description?: ReactNode; trailing?: ReactNode; children: ReactNode }) {
+  return (
+    <section className="section">
+      {title !== undefined || trailing !== undefined ? (
+        <header className="section__head">
+          <div className="section__titles">
+            {title !== undefined ? <h3 className="section__title">{title}</h3> : null}
+            {description !== undefined ? <p className="section__desc">{description}</p> : null}
+          </div>
+          {trailing !== undefined ? <div className="section__trailing">{trailing}</div> : null}
+        </header>
+      ) : null}
+      {children}
+    </section>
+  );
+}
+
+/** Bounded content block (scenario preview, call detail, code viewer, warnings). */
+export function Surface({ className, children }: { className?: string; children: ReactNode }) {
+  return <div className={`surface${className ? ` ${className}` : ''}`}>{children}</div>;
+}
+
+/** Document-route page header (Runs and Settings only). */
+export function PageHeader({ eyebrow, title, description, actions }: { eyebrow?: string; title: string; description?: string; actions?: ReactNode }) {
+  return (
+    <header className="page-header">
+      <div className="page-header__titles">
+        {eyebrow ? <span className="page-header__eyebrow">{eyebrow}</span> : null}
+        <h1>{title}</h1>
+        {description ? <p>{description}</p> : null}
+      </div>
+      {actions ? <div className="page-header__actions">{actions}</div> : null}
+    </header>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// DefinitionList
+// ---------------------------------------------------------------------------
+
+export type DefItem = {
+  term: ReactNode;
+  detail: ReactNode;
+  mono?: boolean;
+  copy?: string;
+  wide?: boolean;
+};
+
+/** Aligned label/value rows; dividers between groups, not every row. */
+export function DefinitionList({ items, variant = 'standard', columns = 1 }: { items: DefItem[]; variant?: 'standard' | 'compact'; columns?: 1 | 2 }) {
+  return (
+    <dl className={`definition-list definition-list--${variant}${columns === 2 ? ' definition-list--cols' : ''}`}>
+      {items.map((item, index) => (
+        <div className="definition-list__row" key={index}>
+          <dt>{item.term}</dt>
+          <dd>
+            {item.mono ? <span className="mono">{item.detail}</span> : item.detail}
+            {item.copy ? (
+              <button
+                type="button"
+                className="copy-btn"
+                aria-label={`Copy ${String(item.term)}`}
+                title="Copy"
+                onClick={() => void copyText(item.copy as string).catch(() => undefined)}
+              >
+                <Copy size={12} />
+              </button>
+            ) : null}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Metric
+// ---------------------------------------------------------------------------
+
+/** One factual number + label; use at most four in a group. */
+export function Metric({ label, value, tone }: { label: string; value: ReactNode; tone?: StatusTone }) {
+  const toneClass = tone ? ` metric--${tone}` : '';
+  return (
+    <div className={`metric${toneClass}`}>
+      <span className="metric__label">{label}</span>
+      <span className="metric__value">{value}</span>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// SegmentedControl / Tabs / Toolbar
+// ---------------------------------------------------------------------------
+
+export function SegmentedControl<T extends string>({ options, value, onChange, ariaLabel }: {
+  options: Array<{ value: T; label: ReactNode; icon?: ReactNode }>;
+  value: T;
+  onChange: (value: T) => void;
+  ariaLabel: string;
+}) {
+  return (
+    <div className="seg" role="group" aria-label={ariaLabel}>
+      {options.map((option) => (
+        <button
+          type="button"
+          key={option.value}
+          className={`seg__btn${value === option.value ? ' is-active' : ''}`}
+          aria-pressed={value === option.value}
+          onClick={() => onChange(option.value)}
+        >
+          {option.icon}{option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export type LocalTab = { id: string; label: ReactNode; count?: number };
+
+/** Sibling-content tabs within one object/destination. */
+export function Tabs({ tabs, active, onChange, ariaLabel }: {
+  tabs: LocalTab[];
+  active: string;
+  onChange: (id: string) => void;
+  ariaLabel: string;
+}) {
+  return (
+    <nav className="local-tabs" aria-label={ariaLabel}>
+      {tabs.map((tab) => (
+        <button
+          type="button"
+          key={tab.id}
+          className={`local-tab${active === tab.id ? ' is-active' : ''}`}
+          aria-current={active === tab.id ? 'page' : undefined}
+          onClick={() => onChange(tab.id)}
+        >
+          {tab.label}
+          {tab.count !== undefined ? <span className="local-tab__count">{tab.count}</span> : null}
+        </button>
+      ))}
+    </nav>
+  );
+}
+
+export function Toolbar({ children, right }: { children?: ReactNode; right?: ReactNode }) {
+  return (
+    <div className="toolbar">
+      <div className="toolbar__left">{children}</div>
+      {right !== undefined ? <div className="toolbar__right">{right}</div> : null}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// EmptyState
+// ---------------------------------------------------------------------------
+
+/** Empty state that says what is absent, whether that is expected, and the next step. */
+export function EmptyState({ icon, title, text, action }: { icon?: ReactNode; title: string; text?: string; action?: ReactNode }) {
+  return (
+    <div className="empty">
+      {icon ? <div className="empty__icon">{icon}</div> : null}
+      <h3>{title}</h3>
+      {text ? <p>{text}</p> : null}
+      {action ? <div className="empty__action">{action}</div> : null}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Loading skeletons
+// ---------------------------------------------------------------------------
+
+/** Geometry-matched loading rows. */
+export function SkeletonRows({ rows = 5, narrow = false }: { rows?: number; narrow?: boolean }) {
+  return (
+    <div className="skeleton" aria-label="Loading">
+      {Array.from({ length: rows }, (_, index) => <span key={index} className={`skeleton__row${narrow ? ' skeleton__row--narrow' : ''}`} />)}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Menu / Tip
+// ---------------------------------------------------------------------------
 
 export type MenuItem = {
   label: string;
@@ -81,12 +277,12 @@ export function Menu({ label, items, align = 'right', icon }: {
               type="button"
               role="menuitem"
               key={`${item.label}-${index}`}
-              className="menu__item"
+              className={`menu__item${item.danger ? ' menu__item--danger' : ''}`}
               disabled={item.disabled}
               onClick={() => { setOpen(false); item.onClick(); }}
             >
               {item.icon ?? null}{item.label}
-              {item.hint ? <kbd style={{ marginLeft: 'auto', fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--text-tertiary)' }}>{item.hint}</kbd> : null}
+              {item.hint ? <kbd style={{ marginLeft: 'auto', fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-tertiary)' }}>{item.hint}</kbd> : null}
             </button>
           ))}
         </div>
@@ -95,65 +291,361 @@ export function Menu({ label, items, align = 'right', icon }: {
   );
 }
 
-/** Empty state block. */
-export function EmptyState({ icon, title, text }: { icon?: ReactNode; title: string; text?: string }) {
+/** Accessible hover/focus tooltip. */
+export function Tip({ label, down = false, align = 'center', children }: { label: string; down?: boolean; align?: 'center' | 'right'; children: ReactNode }) {
+  const id = useId();
+  const alignClass = align === 'right' ? ' tip--right' : '';
   return (
-    <div className="empty">
-      {icon ?? null}
-      <h3>{title}</h3>
-      {text ? <p>{text}</p> : null}
-    </div>
+    <span className={`tip${down ? ' tip--down' : ''}${alignClass}`}>
+      <span aria-describedby={id}>{children}</span>
+      <span className="tip__bubble" id={id} role="tooltip">{label}</span>
+    </span>
   );
 }
 
-/** Geometry-matched loading rows. */
-export function SkeletonRows({ rows = 5, narrow = false }: { rows?: number; narrow?: boolean }) {
-  return (
-    <div className="skeleton" aria-label="Loading">
-      {Array.from({ length: rows }, (_, index) => <span key={index} className={`skeleton__row${narrow ? ' skeleton__row--narrow' : ''}`} />)}
-    </div>
-  );
-}
-
-export type DefRow = {
-  dt: string;
-  dd: ReactNode;
-  mono?: boolean;
-  title?: string;
-};
-
-/** Definition list with aligned label/value rows. */
-export function DefRows({ rows }: { rows: DefRow[] }) {
-  return (
-    <dl className="def-rows">
-      {rows.map((row) => (
-        <div className="def-row" key={row.dt}>
-          <dt>{row.dt}</dt>
-          <dd className={row.mono ? 'mono' : undefined} title={row.title}>{row.dd}</dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
-
-/** Context utilization meter with 70/80/90 threshold ticks. */
-export function ContextMeter({ pct, level }: { pct: number; level: string }) {
-  const fillClass = level === 'hard_stop' ? 'meter__fill--stop' : level === 'compact' ? 'meter__fill--compact' : level === 'warning' ? 'meter__fill--watch' : '';
-  return (
-    <div className="meter" role="img" aria-label={`Context utilization ${Math.round(pct)} percent`}>
-      <div className="meter__track">
-        <span className={`meter__fill ${fillClass}`} style={{ width: `${Math.min(100, Math.max(0, pct))}%` }} />
-        <span className="meter__ticks" aria-hidden="true">
-          <span className="meter__tick meter__tick--70" /><span className="meter__tick meter__tick--80" /><span className="meter__tick meter__tick--90" />
-        </span>
-      </div>
-    </div>
-  );
-}
-
-/** Close icon button (shared by drawers). */
+/** Close icon button (shared by drawers/dialogs). */
 export function CloseButton({ onClick, label = 'Close' }: { onClick: () => void; label?: string }) {
   return (
     <button type="button" className="btn btn--icon" aria-label={label} onClick={onClick}><X size={16} /></button>
   );
 }
+
+// ---------------------------------------------------------------------------
+// UtilizationBar
+// ---------------------------------------------------------------------------
+
+export function UtilizationBar({ pct, level, ceilingLabel, max = 100 }: {
+  pct: number;
+  level: string;
+  ceilingLabel?: string;
+  max?: number;
+}) {
+  const fillClass = level === 'hard_stop' ? 'util__fill--stop' : level === 'compact' ? 'util__fill--compact' : level === 'warning' ? 'util__fill--watch' : '';
+  const clamped = Math.min(max, Math.max(0, pct));
+  return (
+    <div className="util" role="img" aria-label={`Context utilization ${clamped.toFixed(1)} percent`}>
+      <div className="util__track">
+        <span className={`util__fill ${fillClass}`} style={{ width: `${clamped}%` }} />
+        <span className="util__ticks" aria-hidden="true">
+          <span className="util__tick util__tick--70" /><span className="util__tick util__tick--80" /><span className="util__tick util__tick--90" />
+        </span>
+      </div>
+      {ceilingLabel ? <span className="util__cap">{ceilingLabel}</span> : null}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// VirtualList (fixed row height)
+// ---------------------------------------------------------------------------
+
+export function VirtualList<T>({ rows, rowHeight, overscan = 8, renderRow, empty }: {
+  rows: T[];
+  rowHeight: number;
+  overscan?: number;
+  renderRow: (row: T, index: number) => ReactNode;
+  empty?: ReactNode;
+}) {
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportH, setViewportH] = useState(0);
+
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) setViewportH(entry.contentRect.height);
+    });
+    observer.observe(el);
+    setViewportH(el.clientHeight);
+    return () => observer.disconnect();
+  }, []);
+
+  const total = rows.length * rowHeight;
+  const start = Math.max(0, Math.floor(scrollTop / rowHeight) - overscan);
+  const end = Math.min(rows.length, Math.ceil((scrollTop + viewportH) / rowHeight) + overscan);
+  const visible = rows.slice(start, end);
+
+  if (rows.length === 0) {
+    return <div className="virtual-list" ref={viewportRef}>{empty}</div>;
+  }
+
+  const handleScroll = () => {
+    const el = viewportRef.current;
+    if (el) setScrollTop(el.scrollTop);
+  };
+
+  return (
+    <div className="virtual-list" ref={viewportRef} onScroll={handleScroll} style={{ overflowY: 'auto' }}>
+      <div style={{ height: total, position: 'relative' }}>
+        {visible.map((row, offset) => (
+          <div key={offset} style={{ position: 'absolute', top: (start + offset) * rowHeight, left: 0, right: 0, height: rowHeight }}>
+            {renderRow(row, start + offset)}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Modal primitives: SideSheet / Dialog / CodeViewer
+// ---------------------------------------------------------------------------
+
+function useModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const restoreRef = useRef<HTMLElement | null>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    if (!open) return;
+    restoreRef.current = document.activeElement as HTMLElement | null;
+    const root = document.getElementById('root');
+    const previousOverflow = root?.style.overflow ?? '';
+    if (root) root.style.overflow = 'hidden';
+    const close = onCloseRef.current;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        close();
+      }
+      if (event.key === 'Tab') {
+        const panel = panelRef.current;
+        if (!panel) return;
+        const focusables = Array.from(panel.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')).filter((el) => !el.hasAttribute('disabled'));
+        if (focusables.length === 0) return;
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('keydown', onKey, true);
+      if (root) root.style.overflow = previousOverflow;
+      restoreRef.current?.focus();
+    };
+  }, [open]);
+
+  return { panelRef };
+}
+
+/** Shared right-side sheet (Run details, Create run, Activity overlay, raw data). */
+export function SideSheet({ open, onClose, title, subtitle, width = 520, maxWidth = 640, footer, children, level = 1 }: {
+  open: boolean;
+  onClose: () => void;
+  title: ReactNode;
+  subtitle?: ReactNode;
+  width?: number;
+  maxWidth?: number;
+  footer?: ReactNode;
+  children: ReactNode;
+  level?: 1 | 2;
+}) {
+  const { panelRef } = useModal({ open, onClose });
+  if (!open) return null;
+  const style: CSSProperties = { width: `min(${maxWidth}px, ${width}px, 94vw)` };
+  return (
+    <>
+      <div className="sheet-scrim" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }} />
+      <section
+        ref={panelRef}
+        className={`side-sheet side-sheet--lvl${level}`}
+        role="dialog"
+        aria-modal="true"
+        aria-label={typeof title === 'string' ? title : undefined}
+        style={style}
+      >
+        <header className="side-sheet__header">
+          <div className="side-sheet__titles">
+            <h2>{title}</h2>
+            {subtitle ? <div className="side-sheet__subtitle">{subtitle}</div> : null}
+          </div>
+          <CloseButton onClick={onClose} label="Close" />
+        </header>
+        <div className="side-sheet__body">{children}</div>
+        {footer ? <footer className="side-sheet__footer">{footer}</footer> : null}
+      </section>
+    </>
+  );
+}
+
+/** Centered dialog (command palette, confirmations, small decisions). */
+export function Dialog({ open, onClose, label, width = 600, children }: {
+  open: boolean;
+  onClose: () => void;
+  label: string;
+  width?: number;
+  children: ReactNode;
+}) {
+  const { panelRef } = useModal({ open, onClose });
+  if (!open) return null;
+  return (
+    <>
+      <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }} />
+      <section ref={panelRef} className="dialog" role="dialog" aria-modal="true" aria-label={label} style={{ width: `min(${width}px, 92vw)` }}>
+        {children}
+      </section>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// CodeViewer (single shared raw-data surface)
+// ---------------------------------------------------------------------------
+
+const JSON_RE = /("(?:\\.|[^"\\])*")(\s*:)?|\b(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\b|\b(true|false|null)\b/g;
+
+/** Build highlighted React spans from a JSON string (safe: no innerHTML). */
+function highlightJson(source: string): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  let last = 0;
+  let match: RegExpExecArray | null;
+  let key = 0;
+  JSON_RE.lastIndex = 0;
+  while ((match = JSON_RE.exec(source)) !== null) {
+    if (match.index > last) nodes.push(source.slice(last, match.index));
+    if (match[3] !== undefined) {
+      nodes.push(<span key={key++} className="jx-jnum">{match[3]}</span>);
+    } else if (match[4] !== undefined) {
+      nodes.push(<span key={key++} className={`jx-${match[4] === 'null' ? 'jnull' : 'jbool'}`}>{match[4]}</span>);
+    } else if (match[2] !== undefined) {
+      nodes.push(<span key={key++} className="jx-jkey">{match[1]}</span>);
+      nodes.push(<span key={key++} className="jx-jpunct">:</span>);
+    } else {
+      nodes.push(<span key={key++} className="jx-jstr">{match[1]}</span>);
+    }
+    last = match.index + match[0].length;
+  }
+  if (last < source.length) nodes.push(source.slice(last));
+  return nodes;
+}
+
+export function CodeViewer({ open, onClose, title, kind, value }: {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  kind?: string;
+  value: string;
+}) {
+  const { panelRef } = useModal({ open, onClose });
+  const [wrap, setWrap] = useState(true);
+  const [formatted, setFormatted] = useState(true);
+  const [query, setQuery] = useState('');
+  const [matchCount, setMatchCount] = useState(0);
+  const [current, setCurrent] = useState(0);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  const text = useMemo(() => {
+    if (!formatted) return value;
+    try {
+      return JSON.stringify(JSON.parse(value) as unknown, null, 2);
+    } catch {
+      return value;
+    }
+  }, [value, formatted]);
+
+  const display = query.trim() === '' ? text : text.split(query).join(`\u0001${query}\u0001`);
+  const segments = query.trim() === '' ? [text] : text.split(query);
+
+  useEffect(() => {
+    if (!open) return;
+    setQuery(''); setCurrent(0); setMatchCount(0);
+  }, [open, value]);
+
+  const runSearch = (delta: number) => {
+    const body = bodyRef.current;
+    if (!body) return;
+    const marks = Array.from(body.querySelectorAll('mark'));
+    if (marks.length === 0) {
+      setMatchCount(0);
+      return;
+    }
+    setMatchCount(marks.length);
+    const next = (current + delta + marks.length) % marks.length;
+    marks[next]?.scrollIntoView({ block: 'center' });
+    setCurrent(next);
+  };
+
+  if (!open) return null;
+  const wrapChecked = wrap ? 'is-on' : '';
+
+  return (
+    <>
+      <div className="modal-backdrop modal-backdrop--code" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }} />
+      <section ref={panelRef} className="code-sheet" role="dialog" aria-modal="true" aria-label={title} style={{ width: 'min(840px, 92vw)' }}>
+        <header className="code-sheet__header">
+          <div className="code-sheet__titles">
+            <h2>{title}</h2>
+            {kind ? <span className="code-sheet__kind mono">{kind}</span> : null}
+          </div>
+          <div className="code-sheet__tools">
+            <div className="code-search">
+              <Search size={14} />
+              <input
+                ref={searchRef}
+                value={query}
+                onChange={(event) => { setQuery(event.target.value); setCurrent(0); }}
+                onKeyDown={(event: ReactKeyboardEvent<HTMLInputElement>) => {
+                  if (event.key === 'Enter') { event.preventDefault(); runSearch(1); }
+                }}
+                placeholder="Search"
+                aria-label="Search in code"
+              />
+              {query !== '' && matchCount > 0 ? <span className="code-search__count">{current + 1}/{matchCount}</span> : null}
+              <button type="button" className="btn btn--icon" aria-label="Previous match" onClick={() => runSearch(-1)} disabled={query === ''}><ChevronLeft size={14} /></button>
+              <button type="button" className="btn btn--icon" aria-label="Next match" onClick={() => runSearch(1)} disabled={query === ''}><ChevronRight size={14} /></button>
+            </div>
+            <button type="button" className={`btn btn--icon is-on${formatted ? '' : ''}`} aria-label="Open search" title="Search" onClick={() => searchRef.current?.focus()}><FileSearch size={15} /></button>
+            <button type="button" className={`btn btn--icon${wrapChecked}`} aria-pressed={wrap} aria-label={wrap ? 'Wrap off' : 'Wrap on'} title="Toggle wrap" onClick={() => setWrap((value) => !value)}><WrapText size={15} /></button>
+            <button type="button" className="btn btn--icon" aria-label="Copy code" title="Copy" onClick={() => void copyText(text).catch(() => undefined)}><ClipboardCopy size={15} /></button>
+            <button type="button" className="btn btn--icon" aria-label="Download code" title="Download" onClick={() => {
+              const blob = new Blob([text], { type: 'application/json' });
+              const url = URL.createObjectURL(blob);
+              const link = document.createElement('a');
+              link.href = url;
+              link.download = `${title.replace(/\s+/g, '-').toLowerCase()}.json`;
+              link.click();
+              URL.revokeObjectURL(url);
+            }}><Download size={15} /></button>
+            <label className="code-format" title={formatted ? 'Show raw' : 'Format'}>
+              <input type="checkbox" checked={formatted} onChange={(event) => setFormatted(event.target.checked)} aria-label="Format JSON" />
+              <Check size={13} />
+            </label>
+            <CloseButton onClick={onClose} />
+          </div>
+        </header>
+        <div className="code-sheet__body" ref={bodyRef}>
+          {text.trim() === '' ? (
+            <div className="code-sheet__empty">
+              <EmptyState icon={<FileSearch size={20} />} title="No payload was recorded" text={`This ${title.toLowerCase()} has no content.`} />
+            </div>
+          ) : (
+            <pre className={`code-sheet__pre${wrap ? ' is-wrap' : ''}`} aria-label="Code">
+              {segments.map((segment, index) => (
+                <span key={index}>
+                  {highlightJson(segment)}
+                  {index < segments.length - 1 ? <mark className="code-hit">{query.trim()}</mark> : null}
+                </span>
+              ))}
+            </pre>
+          )}
+        </div>
+        <footer className="code-sheet__footer">
+          <span className="code-sheet__meta mono">{display.length.toLocaleString()} chars</span>
+          <span className="code-sheet__meta">JSON</span>
+        </footer>
+      </section>
+    </>
+  );
+}
+
+export type { CSSProperties };

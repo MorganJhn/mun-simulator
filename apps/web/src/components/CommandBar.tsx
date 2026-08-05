@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, Command, Download, Pause, Play, Radio, RotateCcw } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, FileSearch, Pause, Play, Radio, RotateCcw } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Tip } from './primitives.js';
 import type { Run } from '../types.js';
@@ -13,131 +13,124 @@ export type CommandBarProps = {
   onForward: () => void;
   onLive: () => void;
   onCommand: (type: string) => void;
-  onPalette: () => void;
   onExport: () => void;
   onInspectError: () => void;
-  onInspect?: () => void;
+  onViewSummary: () => void;
 };
 
-export function CommandBar({ run, live, displayedStep, latestStep, pending, onBack, onForward, onLive, onCommand, onPalette, onExport, onInspectError, onInspect }: CommandBarProps) {
+/** 64 px command bar (directive §5.6). */
+export function CommandBar({
+  run,
+  live,
+  displayedStep,
+  latestStep,
+  pending,
+  onBack,
+  onForward,
+  onLive,
+  onCommand,
+  onExport,
+  onInspectError,
+  onViewSummary,
+}: CommandBarProps) {
   const status = run?.status;
   const historical = !live;
   const busy = Boolean(pending);
-  const fillPct = latestStep === 0 ? 0 : (displayedStep / latestStep) * 100;
 
-  /** Historical mode disables execution controls; the zone-level Tip explains why. */
-  const wrapTip = (label: string, node: ReactNode): ReactNode => (historical ? node : <Tip label={label}>{node}</Tip>);
+  /** Historical mode disables execution controls; the Tip explains why. */
+  const execute = (type: string) => (busy ? undefined : () => onCommand(type));
 
-  const paletteButton = (
-    <Tip label="Command palette (Ctrl+K)" align="right">
-      <button type="button" className="btn btn--icon" aria-label="Open command palette" onClick={onPalette}>
-        <Command size={16} />
-      </button>
-    </Tip>
-  );
+  const navZone = (() => {
+    if (historical) {
+      return (
+        <div className="cmd-zone cmd-zone--left">
+          <button type="button" className="btn btn--ghost" aria-label="Back one committed step" onClick={onBack}><ChevronLeft size={16} /></button>
+          <button type="button" className="btn btn--ghost" aria-label="Forward one committed step" onClick={onForward}><ChevronRight size={16} /></button>
+          <button type="button" className={`btn${busy ? ' btn--pending' : ''}`} aria-label="Return live" onClick={onLive}><Radio size={16} />Return live</button>
+        </div>
+      );
+    }
+    if (latestStep > 1) {
+      return (
+        <div className="cmd-zone cmd-zone--left">
+          <button type="button" className="btn btn--ghost" aria-label="Back one committed step" onClick={onBack}><ChevronLeft size={16} /></button>
+          <button type="button" className="btn btn--ghost" aria-label="Forward one committed step" onClick={onForward}><ChevronRight size={16} /></button>
+        </div>
+      );
+    }
+    return <div className="cmd-zone cmd-zone--left"><span className="historical-note">Live edge</span></div>;
+  })();
 
-  let commands: ReactNode;
+  let center: ReactNode;
+  if (pending === 'pause') {
+    center = <span className="cmd-pending">Pausing - finishing the active atomic resolution unit before stopping.</span>;
+  } else if (pending) {
+    center = <span className="cmd-pending">Command in progress…</span>;
+  } else if (historical) {
+    center = <span className="observer-pos is-historical">Historical - Step {displayedStep} of {latestStep}</span>;
+  } else {
+    center = <span className="observer-pos">Step {displayedStep} of {latestStep} · Live</span>;
+  }
+
+  let execZone: ReactNode;
   if (status === 'completed') {
-    commands = (
-      <span className="cmd-zone">
-        <Tip label="Export run artifacts" align="right">
-          <button type="button" className="btn" onClick={onExport}><Download size={16} /><span className="btn__label">Export</span></button>
-        </Tip>
-        {onInspect ? (
-          <Tip label="Open the run summary" align="right">
-            <button type="button" className="btn" onClick={onInspect}><span className="btn__label">Inspect</span></button>
-          </Tip>
-        ) : null}
-        {paletteButton}
-      </span>
+    execZone = (
+      <div className="cmd-zone cmd-zone--right">
+        <span className="historical-note">Run complete</span>
+        <button type="button" className="btn" onClick={onViewSummary}><FileSearch size={16} />View summary</button>
+        <button type="button" className="btn" onClick={() => run && onExport()}><Download size={16} />Export</button>
+      </div>
     );
   } else if (status === 'failed') {
-    const resume = wrapTip('Prepare the run for further commands', (
-      <button type="button" className="btn btn--primary" onClick={() => onCommand('resume')} disabled={busy || historical}>
-        <RotateCcw size={16} /><span className="btn__label">Resume</span>
-      </button>
-    ));
-    const inspectError = (
-      <Tip label="Open the failure details" align="right">
-        <button type="button" className="btn" onClick={onInspectError}><span className="btn__label">Inspect error</span></button>
-      </Tip>
+    execZone = (
+      <div className="cmd-zone cmd-zone--right">
+        <button type="button" className="btn" onClick={onInspectError}><FileSearch size={16} />Inspect error</button>
+        <button type="button" className={`btn${busy ? ' btn--pending' : ''}`} onClick={() => run && execute('resume')?.()}> <RotateCcw size={16} />Resume</button>
+        <button type="button" className="btn" onClick={() => run && onExport()}><Download size={16} />Export</button>
+      </div>
     );
-    commands = (
-      <span className="cmd-zone">
-        {historical ? <Tip label="Return to the live edge to run the simulation."><span className="cmd-zone">{resume}</span></Tip> : resume}
-        {inspectError}
-        {paletteButton}
-      </span>
-    );
-  } else if (status === 'paused' || status === 'running') {
-    const advanceDisabled = historical || busy || status !== 'paused';
-    const runToPauseDisabled = historical || busy || status !== 'paused';
-    const showPause = status === 'running' || busy;
-    const pauseDisabled = !run || busy;
-    const advance = wrapTip('Resolve one committed step (Space)', (
-      <button type="button" className={`btn btn--fixed${status === 'paused' ? ' btn--primary' : ''}`} onClick={() => onCommand('advance_one_step')} disabled={advanceDisabled}>
-        <ChevronRight size={16} /><span className="btn__label btn__label--advance">{pending === 'advance_one_step' ? 'Advancing…' : 'Advance Event'}</span>
-      </button>
-    ));
-    const runToPause = wrapTip('Continue until the next pause (Shift+Enter)', (
-      <button type="button" className="btn btn--fixed" onClick={() => onCommand('run_to_pause')} disabled={runToPauseDisabled}>
-        <Play size={15} /><span className="btn__label">{pending === 'run_to_pause' ? 'Running…' : 'Run to Pause'}</span>
-      </button>
-    ));
-    const pause = wrapTip('Request cooperative pause (P)', (
-      <button type="button" className="btn" onClick={() => onCommand('pause')} disabled={pauseDisabled}>
-        <Pause size={15} /><span className="btn__label">{pending === 'pause' ? 'Pause requested' : 'Pause'}</span>
-      </button>
-    ));
-    const execZone = (
-      <span className="cmd-zone">
-        {advance}
-        {runToPause}
-        {showPause ? pause : null}
-      </span>
-    );
-    commands = (
-      <span className="cmd-zone">
-        {historical ? <Tip label="Return to the live edge to run the simulation.">{execZone}</Tip> : execZone}
-        {paletteButton}
-      </span>
+  } else if (status === 'paused' || status === 'running' || status === 'pausing') {
+    const isRunning = status === 'running' || status === 'pausing';
+    const advance = execute('advance_one_step');
+    const runToPause = execute('run_to_pause');
+    execZone = (
+      <div className="cmd-zone cmd-zone--right">
+        {historical ? (
+          <Tip label="Execution controls are unavailable while viewing committed history.">
+            <span style={{ display: 'inline-flex', gap: 8 }}>
+              <button type="button" className="btn btn--primary btn--fixed is-disabled" disabled><Play size={16} />Advance event</button>
+              <button type="button" className="btn btn--fixed is-disabled" disabled>Run to pause</button>
+              <button type="button" className="btn is-disabled" disabled><Pause size={16} />Pause</button>
+            </span>
+          </Tip>
+        ) : (
+          <>
+            <button type="button" className={`btn btn--primary btn--fixed${busy ? ' btn--pending' : ''}`} onClick={advance} disabled={busy || isRunning}><Play size={16} />Advance event</button>
+            <button type="button" className={`btn btn--fixed${busy ? ' btn--pending' : ''}`} onClick={runToPause} disabled={busy || isRunning}>Run to pause</button>
+            {isRunning ? (
+              <button type="button" className={`btn${busy ? ' btn--pending' : ''}`} onClick={execute('pause')} disabled={busy}><Pause size={16} />Pause</button>
+            ) : (
+              <Tip label="Request a cooperative pause; the engine finishes the active unit first.">
+                <button type="button" className={`btn${busy ? ' btn--pending' : ''}`} onClick={execute('pause')} disabled={busy}><Pause size={16} />Pause</button>
+              </Tip>
+            )}
+          </>
+        )}
+      </div>
     );
   } else {
-    commands = <span className="cmd-zone">{paletteButton}</span>;
+    execZone = (
+      <div className="cmd-zone cmd-zone--right">
+        <span className="historical-note">Commit a step to enable controls</span>
+      </div>
+    );
   }
 
   return (
     <footer className="command-bar" aria-label="Run controls">
-      <div className="cmd-zone cmd-zone--left">
-        <Tip label="Previous committed step">
-          <button type="button" className="btn" onClick={onBack} disabled={displayedStep <= 1 || busy}>
-            <ChevronLeft size={16} /><span className="btn__label">Back</span>
-          </button>
-        </Tip>
-        <Tip label="Next committed step">
-          <button type="button" className="btn" onClick={onForward} disabled={live || displayedStep >= latestStep || busy}>
-            <span className="btn__label">Forward</span><ChevronRight size={16} />
-          </button>
-        </Tip>
-        {!live ? (
-          <Tip label="Return to the live edge">
-            <button type="button" className="btn" onClick={onLive} disabled={busy}>
-              <Radio size={16} /><span className="btn__label">Return Live</span>
-            </button>
-          </Tip>
-        ) : null}
-      </div>
-      <div className="cmd-zone cmd-zone--center">
-        <div className="observer-pos">
-          <span className="mono">Step {displayedStep} of {latestStep}</span>
-          <span aria-hidden="true">·</span>
-          <span>{live ? 'Live' : 'Historical'}</span>
-          <span className="pos-track"><span className="pos-track__fill" style={{ width: `${fillPct}%` }} /></span>
-        </div>
-      </div>
-      <div className="cmd-zone cmd-zone--right">
-        {commands}
-      </div>
+      {navZone}
+      <div className="cmd-zone cmd-zone--center">{center}</div>
+      {execZone}
     </footer>
   );
 }

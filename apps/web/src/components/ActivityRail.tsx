@@ -20,6 +20,13 @@ import type { EventFilter, InvocationTrace, ResolutionStep, TraceEvent } from '.
 import { eventMatchesFilter, formatTime, stepFromId, title } from '../lib.js';
 import { EmptyState } from './primitives.js';
 
+/** Compact clock for the rail's side column title tooltip (contract §6.3). */
+function railTime(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '—';
+  return new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' }).format(date);
+}
+
 export type ActivityRailProps = {
   events: TraceEvent[];
   steps: ResolutionStep[];
@@ -506,8 +513,7 @@ function EventRow({ event, index, focusIndex, onFocusIndex, onSelectStep, traceH
         <span className="ev-line3">{`${event.type}${facts ? ` · ${facts}` : ''}${traceHint ? ` · ${traceHint}` : ''}`}</span>
       </span>
       <span className="ev-side">
-        <span>{formatTime(event.createdAt)}</span>
-        <span>#{step}</span>
+        <span title={formatTime(event.createdAt)}>#{step}</span>
       </span>
     </button>
   );

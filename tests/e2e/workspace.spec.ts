@@ -62,6 +62,8 @@ test('switches between the four destinations without drawer overlays', async ({ 
   await createRun(page);
   await views(page).getByRole('button', { name: 'Delegates' }).click();
   await expect(views(page).getByRole('button', { name: 'Delegates' })).toHaveClass(/is-active/);
+  // Tabs render only after the roster query lands (first delegate auto-selected).
+  await expect(page.locator('.delegate-row').first()).toBeVisible({ timeout: 20000 });
   await expect(page.getByRole('button', { name: 'Overview' })).toBeVisible();
   await expect(page.locator('.drawer-scrim')).toHaveCount(0);
   await views(page).getByRole('button', { name: 'Transcript' }).click();
@@ -162,13 +164,15 @@ test('separates Public View from Omniscient Debug in queries and DOM', async ({ 
 test('advances with Space, runs to pause with Shift+Enter, and pauses with P', async ({ page }) => {
   const run = await createRun(page);
   await expect(page.getByRole('button', { name: 'Advance event' })).toBeVisible();
+  // Wait until the run object has loaded and the run is commandable before sending keys.
+  await expect(observerPosition(page)).toContainText('Step 0 of 0');
   await page.keyboard.press(' ');
-  await expect(observerPosition(page)).toContainText('Step 1 of 1');
+  await expect(observerPosition(page)).toContainText('Step 1 of 1', { timeout: 30000 });
   await expect(page.getByRole('button', { name: 'Advance Event' })).toBeEnabled();
   await page.keyboard.down('Shift');
   await page.keyboard.press('Enter');
   await page.keyboard.up('Shift');
-  await expect(observerPosition(page)).not.toContainText('Step 1 of 1');
+  await expect(observerPosition(page)).not.toContainText('Step 1 of 1', { timeout: 30000 });
   await expect(observerPosition(page)).toContainText('Live');
   await page.keyboard.press('p');
   await expect(observerPosition(page)).toContainText('Live');

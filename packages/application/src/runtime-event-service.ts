@@ -1,0 +1,64 @@
+/**
+ * Runtime event service (revision directive §5.1): appends lifecycle events
+ * to the durable store and fans them out in-process. The store is the source
+ * of truth; publication is an optimization (§10.2).
+ */
+import type { LivePublisher, RuntimeEventStore } from '../../ports/src/index.js';
+import type { ControlEventType, NewRuntimeEvent, RuntimeEvent } from '../../domain/src/runtime-event.js';
+
+export class RuntimeEventService {
+  /** Per-run watermark of events already fanned out in this process. */
+  private readonly published = new Map<string, number>();
+
+  constructor(readonly store: RuntimeEventStore, private readonly publisher: LivePublisher) {}
+
+  latestSeq(runId: string): number { return this.store.latestSequence(runId); }
+
+  emit(input: NewRuntimeEvent): RuntimeEvent {
+    const event = this.store.append(input);
+    this.publish(event);
+    return event;
+  }
+
+  emitMany(inputs: NewRuntimeEvent[]): RuntimeEvent[] {
+    const events = this.store.appendMany(inputs);
+    for (const event of events) this.publish(event);
+    return events;
+  }
+
+  /** Publish stored events that this process has not fanned out yet. */
+  drain(runId: string): void {
+    const watermark = this.published.get(runId) ?? this.store.latestSequence(runId);
+    for (const event of this.store.list(runId, watermark, 1000)) this.publish(event);
+  }
+
+  runStatusChanged(runId: string, from: string, to: string): RuntimeEvent {
+    return this.emit({
+      runId,
+      eventType: 'run.status_changed',
+      authority: 'observational',
+      visibility: 'system',
+      channel: 'control',
+      status: to,
+      summary: `Run status changed from ${from} to ${to}.`,
+      payload: { from, to },
+    });
+  }
+
+  controlRequested(runId: string, eventType: ControlEventType, requestId: string): RuntimeEvent {
+    return this.emit({
+      runId,
+      eventType,
+      authority: 'observational',
+      visibility: 'system',
+      channel: 'control',
+      summary: `${eventType} accepted.`,
+      payload: { action: eventType.replace(/^control\./, ''), requestId },
+    });
+  }
+
+  private publish(event: RuntimeEvent): void {
+    this.publisher.publish(event);
+    this.published.set(event.runId, event.streamSeq);
+  }
+}

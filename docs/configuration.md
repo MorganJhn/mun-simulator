@@ -30,11 +30,17 @@ result in `runs.config_json`. A later environment change never alters a run.
 | roster size | scenario roster | at least 3 delegates | changes experiment |
 | seed | scenario default seed | 1–128 characters when supplied | changes experiment |
 | recall ceiling | 300,000 tokens | fixed v0 ceiling; warnings at 70/80/90% | changes experiment |
-| observer pause | procedure boundaries | fixed v0 boundary set | observation only |
+| execution mode | `manual` / `boundary` / `continuous` | control intent (`run_control.execution_mode`) | changes run pacing |
 
 Each run stores its resolved configuration in `runs.config_json`. Environment
 changes affect later runs only. The Precision Workspace and export trace show
 the resolved per-run configuration.
+
+Run pacing is not a configuration value: control actions
+(`play_next`, `pause_after_step`, `start_auto`, `stop_now`, `resume`) set
+`run_control.desired_state`/`execution_mode` and are applied by the
+coordinator at the next boundary. `resume` recovers and pauses; it never
+silently continues a run.
 
 ## Settings page
 

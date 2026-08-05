@@ -225,7 +225,8 @@ export function App() {
         scheduleInvalidate(['steps', runId]);
         scheduleInvalidate(['step-detail', runId]);
         scheduleInvalidate(['events', runId]);
-        // v1 dual-write sources that the legacy adapter derives cards from.
+        // Committed v1 records the stream card model reads (Phase 9: the
+        // dual-write period is over; these stay as the audit source).
         scheduleInvalidate(['invocations', runId]);
         scheduleInvalidate(['tool-calls', runId]);
         scheduleInvalidate(['context', runId]);
@@ -477,7 +478,6 @@ export function App() {
             steps={steps.data ?? []}
             invocations={invocations.data ?? []}
             toolCalls={toolCalls.data ?? []}
-            traces={traces.data ?? []}
             context={context.data ?? []}
             delegateDebug={delegateDebug.data}
             pending={pending}

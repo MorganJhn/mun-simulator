@@ -21,9 +21,20 @@ Use the web **Settings** page to view API-key readiness, test the provider, and
 save provider and simulation defaults for new runs. The API key stays in the
 API server environment and never enters the browser.
 
-The SQLite database is authoritative. Export files are deterministic views of its committed steps. Run `pnpm db:migrate` before using a persistent database. The `integrity` CLI command validates SQLite checks and committed step continuity.
+The SQLite database is authoritative. Runs execute through a durable runtime
+event spine; committed steps, step attempts, activities, and their persisted
+trace trees are stored per run. Export files are deterministic audit views
+(`schema_version: 2`) of the committed records. Run `pnpm db:migrate` before
+using a persistent database. The `integrity` CLI command validates SQLite
+checks and committed step continuity, and `pnpm stream:verify` verifies the
+latest run's stream projection in a temporary copy.
 
-The first build ends after one moderated caucus. It does not model drafting, amendments, substantive votes, or remote access.
+Run control uses short-lived control intents and fenced worker leases.
+Recovery preserves failed and cancelled attempts as inspectable but
+non-authoritative records — it never deletes them.
+
+The first build ends after one moderated caucus. It does not model drafting,
+amendments, substantive votes, or remote access.
 
 The CLI uses the same application layer as the API:
 
@@ -33,6 +44,7 @@ pnpm tsx apps/cli/src/index.ts run create --scenario paros-2024 --mode mock --pr
 pnpm tsx apps/cli/src/index.ts run to-pause <run-id>
 pnpm tsx apps/cli/src/index.ts run export <run-id>
 pnpm tsx apps/cli/src/index.ts db integrity <run-id>
+pnpm tsx apps/cli/src/index.ts verify
 ```
 
 Read [architecture](docs/architecture.md), [operations](docs/operations.md),

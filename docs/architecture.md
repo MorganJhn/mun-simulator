@@ -1,14 +1,124 @@
 # Architecture
 
-The application layer owns commands and queries. It calls the deterministic
-engine and persistence ports. Fastify, CLI, and React do not contain
-parliamentary rules. SQLite stores every committed procedural step and remains
-the only resume source. Exports only read committed SQLite records.
+## Layers
 
-The engine treats tool calls as actions. It validates every complete batch
-before it accepts an action. Provider requests occur outside transactions.
-Parallel windows use `Promise.all`, then commit their ordered results as one
-observer step.
+The application layer (`packages/application`) owns orchestration: commands,
+the coordinator, control intents, the activity executor, the stream
+projector, and queries. It contains **no direct SQL** — every read and write
+goes through `HarnessDatabase` (the persistence gateway, `packages/persistence`)
+or the revision repositories beside it. The engine (`packages/engine`) reduces
+provider results into resolution effects. Fastify, the CLI, and React contain
+no parliamentary rules. SQLite is the only resume source; exports only read
+committed records.
+
+## Continuous runtime event spine
+
+Every observable occurrence is appended to a durable, monotonically ordered
+spine (`runtime_events`) with a `stream_seq` unique per run. Events carry an
+`authority` (`authoritative` for committed-step output, `observational` for
+in-flight activity/trace progress), a `visibility`, a `channel`, and a
+structured payload. The spine is append-only: allocations happen inside one
+transaction so sequences stay contiguous. SSE live streams and the stream
+projection both consume the spine; `Last-Event-ID` resumes without missing or
+duplicating events.
+
+## Stream moments as projections
+
+`stream_moments` is a materialized projection of the spine, rebuilt by
+`CommitteeStreamProjector`. A moment has a stable id, a `first_stream_seq` /
+`last_stream_seq` range, a `revision` (one moment updates in place instead of
+emitting new rows), a `hierarchy_level` (`primary`, `secondary`, `ambient`,
+`technical`), a visibility, and kind-specific metadata. Steps project as
+`step_boundary` moments carrying the attempt id and stream range; activity
+moments carry the activity id. Moments are authoritative ordering anchors for
+the UI; they are always derived and can be rebuilt (`rebuildProjection`).
+
+## Activities versus invocations
+
+An **invocation** is a legacy transport record: one provider call window
+(request, tool calls, messages) keyed by the old v1 chain. An **activity** is
+the first-class entity: it belongs to a step attempt, has a type, trigger,
+status, outcome, summary, and a stream range, and it owns a persisted trace
+tree. The system never treats an invocation id as an activity id; invocations
+carry their owning `activity_id` where they are still exposed for audit and
+comparison (v1 endpoints remain for the comparison period, §30.17).
+
+## Trace-node persistence
+
+Each activity owns a flat, persisted tree (`activity_trace_nodes`): nodes have
+stable ids, an explicit `parent_node_id`, an ordinal, a `node_type`
+(`trigger`, `provider_call`, `tool_call`, `artifact`, …), a revision, status,
+label, and input/output JSON refs. The frontend loads the tree from
+`/api/v2/.../trace` and renders it recursively — it never infers hierarchy
+from raw provider or tool tables.
+
+## Step attempts versus committed steps
+
+A **step attempt** is a fenced worker run over one resolution step: it records
+its intended `step_seq`, phase-before, resolution type, worker owner and
+epoch, stream range, and failure JSON. Only a successful attempt **commits** a
+`resolution_steps` row, which carries the attempt link, state-before/after
+hashes, effects, and the stream range. Failed, cancelled, and abandoned
+attempts are preserved and inspectable but never authoritative.
+
+## Coordinator and control semantics
+
+The `RunCoordinator` runs per-run loops that acquire a lease, execute the next
+attempt, and commit. Control actions (`play_next`, `pause_after_step`,
+`start_auto`, `stop_now`, `resume`) are short transactions written to
+`run_control` (`desired_state`, `execution_mode`, `control_revision`); the
+coordinator observes them at the next boundary. `resume` recovers (abandons a
+dead worker's attempt, preserving its records) and leaves `desired_state =
+paused` — it never silently re-enters execution.
+
+## Worker fencing
+
+Leases live on `run_control`: `worker_owner`, `worker_epoch`,
+`lease_expires_at`, `heartbeat_at`. Acquisition compares and bumps the epoch;
+heartbeats extend the lease only while the owner and epoch still match. Every
+attempt insert carries the epoch, and commit/abandon updates verify the epoch
+(fencing tokens) — a stale worker's commit is rejected even if its lease has
+not expired. Recovery never resets the epoch, so abandoned attempts cannot
+collide with later attempts on `(run_id, intended_step_seq, worker_epoch)`.
+
+## Crash recovery
+
+On `resume`, the control service finds the active attempt: if its worker no
+longer holds a live lease, it abandons the attempt and its activities,
+invocations, and staged transport records (`record_state = 'abandoned'` —
+records are marked, never deleted), then pauses. The committed state is
+untouched; execution resumes from the newest committed snapshot with a fresh
+attempt.
+
+## Authoritative versus observational data
+
+Committed-step output (resolution steps, effects, public proceedings) is
+**authoritative** and immutable. In-flight activity progress, trace-node
+updates, and transport records are **observational**: they carry
+`record_state` (`staged` → `committed` at commit, or `abandoned` on
+recovery). A cancelled or abandoned attempt's records remain inspectable but
+are explicitly non-authoritative, including in audit exports.
+
+## Visibility enforcement
+
+Runtime events carry a visibility (`public`, `delegate_private`, `system`,
+`internal`) at emission. The public transcript is derived only from committed
+`public` events; private and system events never enter it. The web workspace
+is omniscient for operators; the audit export marks record-level
+authoritative state rather than relying on table membership.
+
+## Projection rebuild
+
+`pnpm stream:verify` and `app.rebuildProjection(runId)` replay the full spine
+through the projector into `stream_moments` (versioned by
+`projection_version`). A rebuild is idempotent and produces the same moments;
+the CLI `verify` command additionally checks event continuity, activity
+rooting, step/attempt links, projection equivalence, and integrity in a
+temporary copy of the database.
+
+## Determinism
 
 `run_seed:purpose:step_seq` feeds SHA-256 and xoshiro128** for every
-procedural draw. The store retains the seed material and result in the trace.
+procedural draw; the store retains the seed material and result in the trace.
+Reduction uses provider completion order only to settle parallel work, never
+to order committed effects.

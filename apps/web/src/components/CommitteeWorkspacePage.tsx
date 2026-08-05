@@ -38,7 +38,6 @@ export type CommitteeWorkspacePageProps = {
   steps: ResolutionStep[];
   invocations: Invocation[];
   toolCalls: ToolCallRecord[];
-  traces: InvocationTrace[];
   context: ContextReading[];
   delegateDebug?: DelegateDebug | undefined;
   pending?: string | undefined;
@@ -82,7 +81,7 @@ function EmptyInspectorState() {
  * (live vs historical, spec §5-8) and the responsive rail/sheet rules.
  */
 export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
-  const { run, state, delegates, moments, events, steps, invocations, toolCalls, traces, context, delegateDebug, pending, selection, onSelectionChange, onCommand, onOpenRunDetails } = props;
+  const { run, state, delegates, moments, events, steps, invocations, toolCalls, context, delegateDebug, pending, selection, onSelectionChange, onCommand, onOpenRunDetails } = props;
 
   const desktop = useMediaQuery(DESKTOP_QUERY);
   const compact = useMediaQuery(COMPACT_QUERY);

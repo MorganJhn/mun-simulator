@@ -1,15 +1,16 @@
 /**
- * v2 stream adapter (backend revision §21.1).
+ * v2 stream adapter (backend revision §21.1, Phase 9).
  *
  * The web reads the stream from /api/v2 (moments + live SSE patching); the
- * legacy card grouping (committeeMoments.model) stays the rendering layer.
- * During the dual-write period (§21.2) the adapter feeds it the FULL v1
- * event set — the projection covers only a subset of v1 public/system types
- * (recognitions, caucus transitions and the like have no moment), so
- * filtering to referenced events would drop cards and step sections the
- * stream must keep showing. Server moments remain the identity anchor for
- * live cache patches; ordering within a step is the v1 commit order, which
- * equals the runtime stream order (both are appended in commit sequence).
+ * card grouping (committeeMoments.model) stays the rendering layer. The
+ * dual-write period (§21.2) is over: the projection covers only a subset of
+ * the committed record types (recognitions, caucus transitions and the like
+ * have no moment), so the card model consumes the COMMITTED v1 records
+ * (trace_events, invocations, tool_calls) as its audit source — the v1
+ * endpoints remain for that purpose (§30.17) — while server moments remain
+ * the identity anchor for live cache patches and activity selection.
+ * Ordering within a step is the commit order, which equals the runtime
+ * stream order (both are appended in commit sequence).
  */
 import type { Delegate, Invocation, ResolutionStep, StreamMoment, ToolCallRecord, TraceEvent } from './types.js';
 import { buildCommitteeMoments, type MomentStepVm } from './committeeMoments.model.js';

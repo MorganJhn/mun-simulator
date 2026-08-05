@@ -60,10 +60,7 @@ export class ControlService {
   }
 
   isNaturalBoundary(runId: string): boolean {
-    const row = this.store.db
-      .prepare('SELECT type FROM resolution_steps WHERE run_id=? ORDER BY step_seq DESC LIMIT 1')
-      .get(runId) as { type: string } | undefined;
-    return NATURAL_BOUNDARY_STEPS.has(row?.type ?? '');
+    return NATURAL_BOUNDARY_STEPS.has(this.store.lastStepType(runId) ?? '');
   }
 
   /** §16.4: apply a control action; short transaction, no lease, no waiting. */
@@ -116,7 +113,7 @@ export class ControlService {
   pauseRunStatus(runId: string): void {
     const run = this.store.getRun(runId);
     if (!run || run.status === 'paused' || run.status === 'completed' || run.status === 'failed') return;
-    this.store.db.prepare("UPDATE runs SET status='paused',updated_at=? WHERE id=?").run(new Date().toISOString(), runId);
+    this.store.markRunPaused(runId);
     this.spine.runStatusChanged(runId, run.status, 'paused');
   }
 
@@ -124,7 +121,7 @@ export class ControlService {
   runStatusRunning(runId: string): void {
     const run = this.store.getRun(runId);
     if (!run || run.status === 'running') return;
-    this.store.db.prepare("UPDATE runs SET status='running',updated_at=? WHERE id=?").run(new Date().toISOString(), runId);
+    this.store.markRunRunning(runId);
     this.spine.runStatusChanged(runId, run.status, 'running');
   }
 
@@ -132,16 +129,14 @@ export class ControlService {
     const current = this.repo.get(runId);
     const activeId = current?.activeAttemptId ?? null;
     if (activeId && current) {
-      const attempt = this.store.db
-        .prepare('SELECT status,worker_owner FROM step_attempts WHERE id=?')
-        .get(activeId) as { status: string; worker_owner: string } | undefined;
+      const attempt = this.store.attemptStatus(activeId);
       const leaseAlive =
         current.workerOwner !== null && current.leaseExpiresAt !== null && Date.parse(current.leaseExpiresAt) > Date.now();
       if (attempt && attempt.status === 'running' && (!leaseAlive || current.workerOwner !== attempt.worker_owner)) {
         // Dead worker: abandon the attempt and its staged activities (§16.4, §18).
-        this.store.db.prepare("UPDATE step_attempts SET status='abandoned',finished_at=? WHERE id=?").run(new Date().toISOString(), activeId);
-        this.store.db.prepare("UPDATE activities SET status='abandoned' WHERE run_id=? AND step_attempt_id=?").run(runId, activeId);
-        this.store.db.prepare("UPDATE invocations SET status='abandoned' WHERE run_id=? AND step_attempt_id=? AND status!='committed'").run(runId, activeId);
+        this.store.abandonAttempt(activeId, new Date().toISOString());
+        this.store.abandonAttemptActivities(runId, activeId);
+        this.store.abandonAttemptInvocations(runId, activeId);
         // §18: preserved abandoned records — the attempt's staged transport
         // rows are marked abandoned, never deleted (inspectable, not authoritative).
         this.store.abandonAttemptRecords(runId, activeId);

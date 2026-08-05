@@ -2,20 +2,77 @@
 
 Use Node 22 or later and pnpm 10.
 
+## Local checks
+
 Run `pnpm db:migrate`, `pnpm scenario:validate`, and `pnpm mock:smoke` for a
-credential-free local check. Start the API with `pnpm tsx apps/api/src/index.ts`
-and the web client with `pnpm --dir apps/web vite`.
+credential-free local check. Run `pnpm stream:verify` to verify the latest
+completed run's stream projection and integrity in a temporary copy of the
+database (exit code 5 when a check fails). Start the API with
+`pnpm tsx apps/api/src/index.ts` and the web client with `pnpm --dir apps/web vite`.
+
+## Provider setup
 
 Set `OPENCODE_GO_API_KEY` only to enable OpenCode Go. Set
-`MUN_PROVIDER_ENDPOINT` for a non-default provider endpoint. Run
-`pnpm tsx apps/cli/src/index.ts provider probe --provider opencode-go` before a provider run.
-The adapter redacts authorization values from stored request material.
+`MUN_PROVIDER_ENDPOINT` for a non-default provider endpoint (HTTPS, or HTTP
+only on localhost). Run
+`pnpm tsx apps/cli/src/index.ts provider probe --provider opencode-go` before
+a provider run. The adapter redacts authorization values from stored request
+material; audit exports strip raw request/response bodies entirely.
 
-Back up the SQLite database while the API is stopped or with SQLite backup
-tools. Run `mun-harness db check <run-id>` to check foreign keys, quick check, and step
-continuity. Resume discards staged provider records and starts from the newest
-committed snapshot.
+## Coordinator workers
 
-The harness supports only a fixed local corpus. Scenario manifests reject
-unsafe paths, duplicate IDs, changed hashes, late knowledge dates, and
-non-HTTPS external sources. No run performs web research.
+Each run gets one coordinator loop when a control action wakes it. The loop
+acquires the worker lease, executes the next step attempt through the
+activity executor, commits the attempt atomically, and returns to the control
+state. `start_auto` runs until a natural boundary or pause; `play_next`
+advances exactly one step; `stop_now` cancels open activities and halts.
+
+## Leases and heartbeats
+
+Leases are per-run rows on `run_control` (`worker_owner`, `worker_epoch`,
+`lease_expires_at`, `heartbeat_at`). Acquisition bumps the epoch; the
+coordinator heartbeats periodically and the lease expires after a TTL. A
+worker that lost its epoch (or whose lease expired) is fenced: its commits
+are rejected even if it still runs.
+
+## Recovering a run
+
+Use the control endpoint or the web workspace's Resume action. Recovery
+abandons any attempt whose worker no longer holds a live lease, preserves its
+records as `record_state = 'abandoned'`, and leaves the run paused at the
+newest committed snapshot. The run then continues from that snapshot with a
+fresh attempt. Recovery never deletes records and never resets worker epochs.
+
+## Inspecting abandoned attempts
+
+Select the step that failed (Step inspector shows its attempt, stream range,
+activities, effects, and state hashes) or the preserved activity (Activity
+inspector loads its persisted trace tree). The audit export includes
+step_attempt, activity, and activity_trace_node records with an explicit
+`authoritative` flag — abandoned and cancelled attempts appear but are marked
+non-authoritative. The v1 raw endpoints (`/api/v1/runs/:id/invocations`,
+`provider-calls`, `tool-calls`, `traces`, `context`) remain available for
+comparison and debugging.
+
+## Rebuilding the stream projection
+
+Run `pnpm tsx apps/cli/src/index.ts verify` (temporary-copy verification) or
+call the application `rebuildProjection(runId)` — used automatically by
+`stream:verify` — to replay the whole spine into `stream_moments`. Rebuilds
+are idempotent and versioned by `projection_version`.
+
+## Verifying integrity
+
+`pnpm tsx apps/cli/src/index.ts db integrity <run-id>` checks foreign keys,
+quick checks, committed step continuity, and snapshot hashes. The web
+Diagnostics page runs the same checks. A run whose committed steps or
+snapshots changed fails the check.
+
+## Remote binding restrictions
+
+The API binds to `127.0.0.1` (`MUN_HOST`, `MUN_PORT`) by default. Provider
+endpoints must be HTTPS, or HTTP only on localhost; a non-loopback HTTP
+provider endpoint is rejected. Scenario manifests reject unsafe paths,
+duplicate IDs, changed hashes, late knowledge dates, and non-HTTPS external
+sources — no run performs web research. Back up the SQLite database while the
+API is stopped or with SQLite backup tools.

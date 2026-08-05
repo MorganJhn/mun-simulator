@@ -1,19 +1,15 @@
 import type {
-  ContextReading,
   Delegate,
   Invocation,
-  InvocationTrace,
   ProceduralState,
   ResolutionStep,
   Run,
   RunLifecycleState,
   RunSnapshot,
-  TraceEvent,
   ViewCursor,
 } from './types.js';
 import { eventLabel, nextStepLabel, phaseLabel } from './present.js';
-import { buildActivityTrace, invocationStep } from './committeeWorkspace.model.js';
-import type { ActivityTraceVm } from './committeeWorkspace.model.js';
+import { invocationStep } from './committeeWorkspace.model.js';
 
 // ---------------------------------------------------------------------------
 // Corrective spec Part II/§59: explicit selectors for temporal semantics.
@@ -152,19 +148,3 @@ export function deriveRunSnapshot(  run: Run | undefined,
   };
 }
 
-/** Spec §59: the selected activity's trace VM (built once, shared by page/inspector). */
-export function selectSelectedActivityTrace(
-  activity: Invocation,
-  traces: InvocationTrace[],
-  context: ContextReading[],
-  publicEvents: TraceEvent[],
-  steps: ResolutionStep[],
-): ActivityTraceVm {
-  return buildActivityTrace(
-    activity,
-    traces.find((item) => item.invocationId === activity.id),
-    context.find((item) => item.invocationId === activity.id),
-    publicEvents,
-    steps,
-  );
-}

@@ -75,7 +75,7 @@ export function DelegateInspector({ delegate, run, state, invocations, toolCalls
             <button
               type="button"
               className="delegate-op"
-              onClick={() => onSelectActivity(latest.id)}
+              onClick={() => onSelectActivity(latest.activity_id ?? latest.id)}
             >
               <span className="delegate-op__label">{humanReason(latest.reason)}</span>
               <span className="delegate-op__meta">
@@ -107,7 +107,7 @@ export function DelegateInspector({ delegate, run, state, invocations, toolCalls
             <ul className="delegate-activities">
               {mine.slice(-5).reverse().map((item) => (
                 <li key={item.id}>
-                  <button type="button" className="delegate-activity" onClick={() => onSelectActivity(item.id)}>
+                  <button type="button" className="delegate-activity" onClick={() => onSelectActivity(item.activity_id ?? item.id)}>
                     <span className="delegate-activity__label">{ambientLabel(item.reason)}</span>
                     <StatusIndicator tone={statusTone(item.status)} label={title(item.status)} />
                   </button>

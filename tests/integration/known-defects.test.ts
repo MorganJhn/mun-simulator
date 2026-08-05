@@ -57,19 +57,19 @@ describe('known defects (frozen as expected failures)', () => {
     const run = await app.createRun({ scenarioId: 'smoke-paros' });
     await app.advanceOneStep(run.id); // step 1 commits (del_1 preparation).
     // A failed parallel branch writes its provider message AFTER the commit
-    // transaction ran (late completion). It remains staged=1.
+    // transaction ran (late completion). It remains record_state='staged'.
     const delegate = store.delegates(run.id)[0]!;
     const session = store.activeSessionInfo(run.id, delegate.id, 'preparation')!;
     store.db
-      .prepare('INSERT INTO provider_messages(id,run_id,session_id,invocation_id,message_order,role,normalized_content,normalized_payload_json,raw_request_json,raw_response_json,staged,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
-      .run('late-write', run.id, session.id, null, 0, 'assistant', 'late write from abandoned attempt', '{"role":"assistant","content":"late write from abandoned attempt"}', '{}', '{}', 1, new Date().toISOString());
+      .prepare("INSERT INTO provider_messages(id,run_id,session_id,invocation_id,message_order,role,normalized_content,normalized_payload_json,raw_request_json,raw_response_json,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run('late-write', run.id, session.id, null, 0, 'assistant', 'late write from abandoned attempt', '{"role":"assistant","content":"late write from abandoned attempt"}', '{}', '{}', 'staged', new Date().toISOString());
     // Step 2 commits with an attempt-scoped sweep; the orphan (no attempt
     // link) must NOT be swept into the session history.
     await app.advanceOneStep(run.id);
     const history = store.activeSessionInfo(run.id, delegate.id, 'preparation')!.history;
     expect(history.some((message) => message.content === 'late write from abandoned attempt')).toBe(false);
-    const orphan = store.db.prepare('SELECT staged FROM provider_messages WHERE id=?').get('late-write') as { staged: number };
-    expect(orphan.staged).toBe(1);
+    const orphan = store.db.prepare("SELECT record_state AS recordState FROM provider_messages WHERE id=?").get('late-write') as { recordState: string };
+    expect(orphan.recordState).toBe('staged');
     store.close();
   });
 });

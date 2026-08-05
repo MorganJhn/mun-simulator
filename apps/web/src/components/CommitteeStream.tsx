@@ -160,11 +160,10 @@ function durationText(bundle: MomentOperationBundle): string | undefined {
 // ---------------------------------------------------------------------------
 
 /** Speech record card: the strongest stream element. */
-function SpeechRecordCard({ event, delegates, run, invocations, live, selected, onSelect, onSelectDelegate }: {
+function SpeechRecordCard({ event, delegates, run, live, selected, onSelect, onSelectDelegate }: {
   event: TraceEvent;
   delegates: Delegate[];
   run: Run | undefined;
-  invocations: Invocation[];
   live: boolean;
   selected: boolean;
   onSelect: () => void;
@@ -173,15 +172,6 @@ function SpeechRecordCard({ event, delegates, run, invocations, live, selected, 
   const delegate = delegates.find((item) => item.id === event.actorId);
   const country = delegate?.country ?? 'Chair';
   const isLive = live && run?.phase === 'speech';
-  const duration = useMemo(() => {
-    const activity = invocations.find((item) => item.delegate_id === event.actorId && item.reason === 'recognized_speech');
-    if (!activity) return undefined;
-    const start = Date.parse(activity.created_at);
-    const end = Date.parse(event.createdAt);
-    if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return undefined;
-    const seconds = Math.floor((end - start) / 1000);
-    return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
-  }, [event, invocations]);
   return (
     <article
       className={`stream-speech${selected ? ' is-selected' : ''}${isLive ? ' stream-speech--live' : ''}`}
@@ -196,8 +186,7 @@ function SpeechRecordCard({ event, delegates, run, invocations, live, selected, 
           ) : (
             <span className="stream-speech__tag stream-speech__tag--done">Speech delivered</span>
           )}
-          {duration ? <span className="stream-speech__duration mono">{duration}</span> : null}
-          <Menu
+                    <Menu
             label="More"
             icon={<ChevronDown size={13} />}
             items={[
@@ -452,7 +441,6 @@ function MomentCardContent({ moment, run, live, invocations, delegates, density,
           event={event}
           delegates={delegates}
           run={run}
-          invocations={invocations}
           live={live}
           selected={selectedEventId === event.id}
           onSelect={() => onSelectCard(card)}

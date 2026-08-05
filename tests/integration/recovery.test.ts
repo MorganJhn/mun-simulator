@@ -72,13 +72,13 @@ describe('recovery after process restart', () => {
     // Wait until the in-flight invocation is staged (inserted before the call).
     let stagedInvocations = 0;
     for (let index = 0; index < 200; index += 1) {
-      stagedInvocations = (store1.db.prepare("SELECT COUNT(*) AS n FROM invocations WHERE run_id=? AND stage='staged'").get(run.id) as { n: number }).n;
+      stagedInvocations = (store1.db.prepare("SELECT COUNT(*) AS n FROM invocations WHERE run_id=? AND status='running'").get(run.id) as { n: number }).n;
       if (stagedInvocations > 0) break;
       await new Promise((resolveTick) => setTimeout(resolveTick, 10));
     }
     expect(stagedInvocations).toBeGreaterThan(0);
     // A provider call result was recorded for the attempt but not committed.
-    const invocationRow = store1.db.prepare("SELECT id FROM invocations WHERE run_id=? AND stage='staged' LIMIT 1").get(run.id) as { id: string };
+    const invocationRow = store1.db.prepare("SELECT id FROM invocations WHERE run_id=? AND status='running' LIMIT 1").get(run.id) as { id: string };
     store1.db.prepare('INSERT INTO tool_calls(id,run_id,invocation_id,provider_call_id,name,arguments_json,result_json,status,idempotency_hash,step_attempt_id,activity_id,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)')
       .run('tool_midflight', run.id, invocationRow.id, 'call_midflight', 'write_research_bank', '{}', '{}', 'validated', 'call_midflight', active, null, 'staged', new Date().toISOString());
     await Promise.race([

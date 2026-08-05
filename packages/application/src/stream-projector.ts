@@ -122,14 +122,12 @@ export class CommitteeStreamProjector {
 
   private stepSeqOfAttempt(runId: string, attemptId: string | undefined): number | null {
     if (!attemptId) return null;
-    const row = this.store.db.prepare('SELECT intended_step_seq FROM step_attempts WHERE id=? AND run_id=?').get(attemptId, runId) as { intended_step_seq: number } | undefined;
-    return row?.intended_step_seq ?? null;
+    return this.store.attemptStepSeq(attemptId, runId) ?? null;
   }
 
   private stepSeqOfStep(runId: string, stepId: string | undefined): number | null {
     if (!stepId) return null;
-    const row = this.store.db.prepare('SELECT step_seq FROM resolution_steps WHERE id=? AND run_id=?').get(stepId, runId) as { step_seq: number } | undefined;
-    return row?.step_seq ?? null;
+    return this.store.stepSeqById(runId, stepId) ?? null;
   }
 
   /** §11.1 activity lifecycle. Listeners project into one cluster moment. */
@@ -316,12 +314,12 @@ export class CommitteeStreamProjector {
     const momentId = this.id(event.runId, 'step', stepId);
     const existing = this.moments.get(momentId);
     if (existing && existing.lastStreamSeq >= event.streamSeq) return {};
-    const attemptRow = this.store.db.prepare('SELECT step_attempt_id FROM activities WHERE run_id=? AND committed_step_id=? LIMIT 1').get(event.runId, stepId) as { step_attempt_id: string } | undefined;
-    const activityCount = (this.store.db.prepare('SELECT COUNT(*) n FROM activities WHERE run_id=? AND committed_step_id=?').get(event.runId, stepId) as { n: number }).n;
+    const attemptId = this.store.attemptIdForCommittedStep(event.runId, stepId);
+    const activityCount = this.store.countActivitiesForStep(event.runId, stepId);
     const metadata = {
       stepId,
       stepSeq: payload.stepSeq ?? 0,
-      attemptId: attemptRow?.step_attempt_id ?? null,
+      attemptId,
       phaseBefore: payload.phaseBefore ?? '',
       phaseAfter: payload.phaseAfter ?? '',
       firstStreamSeq: payload.firstStreamSeq ?? event.streamSeq,
@@ -345,7 +343,7 @@ export class CommitteeStreamProjector {
       hierarchyLevel: 'secondary',
       visibility: 'system',
       ...(event.committedStepId ? { committedStepId: stepId } : {}),
-      ...(attemptRow ? { stepAttemptId: attemptRow.step_attempt_id } : {}),
+      ...(attemptId ? { stepAttemptId: attemptId } : {}),
       status: 'completed',
       title: `Step ${metadata.stepSeq}`,
       summary: `${metadata.phaseBefore} → ${metadata.phaseAfter}`,

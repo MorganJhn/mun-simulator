@@ -234,3 +234,109 @@ an 830 px center at 1600 is hit exactly by the wide band.
   step N of M · Historical activity [Return to final state]" for terminal
   runs; "Viewing step N · Live run is currently at step M [Return live]" for
   live runs.
+
+---
+
+# v6 iteration — Moment-based proceedings stream (instructions-v5.md)
+
+The next iteration (`instructions-v5.md`, replacement master spec) rebuilds the
+center stream as a moment-based proceedings timeline. This section records how
+the literal spec maps onto engine reality and what was adjusted. Baseline for
+this iteration: the v5 corrective UI (report `mun-harness-ui-report-v5.pdf`).
+
+## C1 — Stream is a derived view model
+`CommitteeStream` renders `MomentStepVm[]` produced by
+`buildCommitteeMoments(events, invocations, toolCalls, steps, delegates,
+traces, omniscient)` (`apps/web/src/committeeMoments.model.ts`). Raw events
+are never rendered directly; the only top-level units are step sections and
+moment cards. Levels: A = public floor cards (speech/motion/point/procedure),
+B = operation bundles with aggregated facts, C = concurrent clusters, D =
+technical notices. Tool rows exist only inside full-detail mode.
+
+## C2 — Tool-call aggregation (§10)
+`summarizeToolCalls` collapses repeated work into one fact per category,
+derived only from recorded payloads: `N source queries · M results found`
+(from `data.results` lengths), `N source reads`, `N context lookups`,
+`notes/research bank updated N times · X code points added` (sum of
+`data.codePoints`), and the terminal outcome ("Speech submitted for the
+record"). Repeated identical tool calls are never listed individually except
+in full-detail mode.
+
+## C3 — Moment anatomy (§11)
+A moment card = header (kind icon + headline + local chip + clock) + public
+cards + operation bundles + optional concurrent cluster + optional outcome
+block. Speech moments attach the speaker's own `recognized_speech` bundle
+("drafted a speech"); motion moments attach `motion_intent`; point/ruling
+moments attach `formal_point`/`answer_directed_point`; vote moments attach
+`procedural_vote` bundles. Consecutive same-type chair events group into one
+moment (`N delegations recognized`, `N votes cast`, `N motions submitted`).
+Ballot steps compose `chair.ballot_opened` → `vote.cast`×N → result
+("The motion passes." from `chair.ballot_result`).
+
+## C4 — Cross-step listener clustering (§7.3) — engine adjustment
+The engine commits listeners in the batch step AFTER the speech step. To keep
+the §6.1 story ("While China was speaking …"), listener bundles of the
+following step move into the preceding speech moment as a concurrent cluster
+("While {delegate} was speaking"), keeping their own execution timestamps.
+The emptied source step keeps its `listener_batch.completed` technical notice
+and its summary is recomputed (listeners never count as "delegations
+prepared"). Live rows spin with a single subtle spinner + elapsed ticker;
+completed rows show a static dot (§8 — one spinner style, no animations
+beyond the existing dot-pulse).
+
+## C5 — Private/public semantics are local (§9.1)
+The repeated full-width `PRIVATE EXECUTION` / `COMMITTED RECORD` bands are
+gone (`.stream-sub` removed). Each bundle carries `Private operation` +
+`Executed 11:26:30–11:26:59 · Result committed 11:27:19` (or the honest
+sub-set); moment cards carry a `Public record` / `Private operation` /
+`System notice` chip. Commit times derive from public events / step
+`completedAt` only (unchanged A23 rules).
+
+## C6 — Step headers summarize and collapse (§12)
+`STEP N · PHASE — outcome summary` with a collapse toggle. Summary = result
+title first (e.g. "The motion passes. · 4 votes cast"), then composed facts.
+Steps with content only in private bundles still render (prep steps).
+Collapse state is page state (`expandedSteps`/`collapsedSteps`), reset per
+run; the step containing the selected activity auto-expands.
+
+## C7 — Completed-run default opening (§12.3, §24.1)
+`defaultOpenStep` opens a terminal run at the LAST step containing public
+floor cards (never the earliest preparation step), with all earlier steps
+collapsed; live runs open at the current step. Rationale: the final
+`run.completed` event is `visibility: system`, so "latest substantive" =
+last step with public anchors (e.g. step 38 in the smoke run, not 39).
+
+## C8 — Density control (§9.2)
+`story` = public cards + outcomes + technical notices (no bundles/clusters);
+`story-plus-activity` (default, omniscient) adds bundles with facts +
+clusters; `full-detail` additionally renders individual tool rows under their
+bundle. Public View forces `story` and hides the control. Tool Inspect still
+focuses the matching trace node (unchanged A21 mechanics).
+
+## C9 — Terminal state refinement (§16.2)
+Play-by-play control shows `Run completed · N steps · MM:SS elapsed` plus
+`Rewind to step` (step picker → scrolls the stream to that step header) and
+`Export record` (the existing `export` command). Disabled controls stay small;
+no popover confirmation (unchanged A18).
+
+## C10 — Roster dedup (§16.3)
+The completed state line is `Completed · 3 speeches`; the separate speech
+count chip is hidden in terminal state so counts never appear twice.
+
+## C11 — Stream header (§18)
+`Committee stream` title, moment count (`N moments · chronological`), density
+control (omniscient), search/jump, `Follow latest: on/off`, historical banner
+copy unchanged (A25). "Follow latest" never implies pausing execution.
+
+## C12 — Selection rules unchanged (§23)
+Bundle / spinner / tool clicks → activity trace; public cards → related trace
+in omniscient (speech/motion) else the public-event detail; delegate identity
+→ delegate inspector. Chair procedure cards are not clickable (no trace/event
+detail exists for them) — matches §14.1 only for events that have content.
+
+## C13 — What was dropped
+- `.stream-sub` bands, `.stream-ambient` rows, `selectGroupedStepEvents`,
+  `StepGroupVm`, `countStepGroupRows`, `flattenGroups` (corrective §11/§30-34
+  row model) — replaced by the moments model. Trace tree, historical cursor,
+  Public View gating, responsive overlay/rail behavior are unchanged.
+- Individual tool calls as default top-level rows (§25 prohibitions).

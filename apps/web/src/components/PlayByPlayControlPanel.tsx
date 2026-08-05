@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { PauseCircle, Play, Square, Zap } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Download, PauseCircle, Play, RotateCcw, Square, Zap } from 'lucide-react';
 import type { Delegate, Invocation, ProceduralState, ResolutionStep, Run } from '../types.js';
 import { formatClock } from '../lib.js';
 import { deriveRunSnapshot, selectControlEnablement } from '../committeeWorkspace.selectors.js';
@@ -14,8 +14,9 @@ export type PlayByPlayControlPanelProps = {
   steps: ResolutionStep[];
   invocations: Invocation[];
   pending?: string | undefined;
-  onCommand: (type: 'advance_one_step' | 'run_to_pause' | 'pause') => void;
+  onCommand: (type: 'advance_one_step' | 'run_to_pause' | 'pause' | 'export') => void;
   onOpenRunDetails?: (() => void) | undefined;
+  onRewind?: ((step: number) => void) | undefined;
 };
 
 /** Elapsed time of the step currently executing, from the first recorded
@@ -50,7 +51,7 @@ function StepElapsed({ run, invocations }: { run: Run; invocations: Invocation[]
  * (contract A3/A18); the product contract therefore allows immediate stop
  * without a confirmation popover (spec §24.3 exception).
  */
-export function PlayByPlayControlPanel({ run, state, delegates, steps, invocations, pending, onCommand, onOpenRunDetails }: PlayByPlayControlPanelProps) {
+export function PlayByPlayControlPanel({ run, state, delegates, steps, invocations, pending, onCommand, onOpenRunDetails, onRewind }: PlayByPlayControlPanelProps) {
   const snapshot = deriveRunSnapshot(run, state, delegates, steps, invocations, pending);
   const lifecycle = snapshot.lifecycleState;
   const enablement = selectControlEnablement(lifecycle, snapshot.nextStep !== null);
@@ -160,9 +161,81 @@ export function PlayByPlayControlPanel({ run, state, delegates, steps, invocatio
       </div>
 
       {lifecycle === 'completed' || lifecycle === 'failed' ? (
-        <p className="pbp__note">The run has reached its terminal state.</p>
+        <div className="pbp__terminal">
+          <p className="pbp__terminal-summary">
+            Run {lifecycle === 'completed' ? 'completed' : 'failed'} · {snapshot.currentStep ?? 0} steps · {runElapsed(run)}
+          </p>
+          <div className="pbp__terminal-actions">
+            {onRewind ? <TerminalRewind steps={steps} onRewind={onRewind} /> : null}
+            <Tip label="Export the run record (events, snapshots, messages, tool calls)">
+              <button type="button" className="btn btn--ghost btn--sm" onClick={() => onCommand('export')}>
+                <Download size={13} />Export record
+              </button>
+            </Tip>
+          </div>
+        </div>
       ) : null}
     </section>
+  );
+}
+
+/** Elapsed wall time of a run: created → last update (or now while live). */
+function runElapsed(run: Run | undefined): string {
+  if (!run) return '—';
+  const start = Date.parse(run.createdAt);
+  const end = Date.parse(run.updatedAt);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return '—';
+  const seconds = Math.max(0, Math.floor((end - start) / 1000));
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  return minutes >= 60
+    ? `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')}:${String(rest).padStart(2, '0')}`
+    : `${minutes}:${String(rest).padStart(2, '0')}`;
+}
+
+/** Compact step picker for rewinding the stream view (§16.2). */
+function TerminalRewind({ steps, onRewind }: { steps: ResolutionStep[]; onRewind: (step: number) => void }) {
+  const [open, setOpen] = useState(false);
+  const anchorRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (event: MouseEvent) => {
+      if (anchorRef.current && !anchorRef.current.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [open]);
+  const stepNumbers = [...steps.map((step) => step.stepSeq)].sort((a, b) => a - b);
+  return (
+    <div className="pbp__rewind" ref={anchorRef}>
+      <button
+        type="button"
+        className="btn btn--ghost btn--sm"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <RotateCcw size={13} />Rewind to step
+      </button>
+      {open ? (
+        <div className="pbp__rewind-panel" role="listbox" aria-label="Rewind to step">
+          {stepNumbers.map((step) => (
+            <button
+              key={step}
+              type="button"
+              role="option"
+              className="pbp__rewind-item"
+              onClick={() => {
+                onRewind(step);
+                setOpen(false);
+              }}
+            >
+              Step {step}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
   );
 }
 

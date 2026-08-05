@@ -11,7 +11,7 @@ import type {
 import { ambientLabel, ambientPastLabel, opportunityWindow, stepPhaseGroup } from './present.js';
 
 // ---------------------------------------------------------------------------
-// Unified committee stream (corrective spec Part II/§30-34)
+// Shared stream helpers (moments model builds on these)
 // ---------------------------------------------------------------------------
 
 export type AmbientRow = {
@@ -39,27 +39,6 @@ export type ToolRow = {
   status: 'running' | 'success' | 'error';
   createdAt: string;
   summary?: string | undefined;
-};
-
-/** Repetitive sibling tool calls share one name group (spec §33). */
-export type ToolGroupVm = {
-  name: string;
-  rows: ToolRow[];
-};
-
-/** One private operation plus the tool calls it caused (spec §30.2/30.3). */
-export type PrivateGroupVm = {
-  ambient: AmbientRow;
-  toolGroups: ToolGroupVm[];
-};
-
-/** One committed step of the committee record (spec §11, §34). */
-export type StepGroupVm = {
-  step: number;
-  phaseLabel: string;
-  privateGroups: PrivateGroupVm[];
-  orphanTools: ToolGroupVm[];
-  committedEvents: TraceEvent[];
 };
 
 /** Map invocation statuses to stream row statuses. */
@@ -166,153 +145,7 @@ export function toolSummaryFor(resultJson: string, toolName: string): string | u
   return TERMINAL_SUMMARIES[toolName];
 }
 
-/**
- * Group committed events, private operations and their tool calls by step
- * (corrective spec §11). The stream is ordered by committed step; within a
- * step, private execution precedes the committed record. Omniscient-only
- * rows are gated here; public events arrive already filtered upstream.
- */
-export function selectGroupedStepEvents(
-  events: TraceEvent[],
-  invocations: Invocation[],
-  toolCalls: ToolCallRecord[],
-  steps: ResolutionStep[],
-  delegates: Delegate[],
-  traces: InvocationTrace[],
-  omniscient: boolean,
-): StepGroupVm[] {
-  const phaseByStep = new Map<number, string>();
-  for (const step of steps) phaseByStep.set(step.stepSeq, stepPhaseGroup(step.type));
-
-  const invocationById = new Map<string, Invocation>();
-  for (const invocation of invocations) invocationById.set(invocation.id, invocation);
-
-  const eventRows = new Map<number, TraceEvent[]>();
-  for (const event of events) {
-    const step = stepFromEventId(event.stepId);
-    const list = eventRows.get(step) ?? [];
-    list.push(event);
-    eventRows.set(step, list);
-  }
-  for (const list of eventRows.values()) list.sort((a, b) => a.eventSeq - b.eventSeq);
-
-  const ambientRows = new Map<number, AmbientRow[]>();
-  if (omniscient) {
-    const publicEvents = events.filter((item) => item.visibility === 'public');
-    for (const invocation of invocations) {
-      const step = invocationStep(invocation);
-      const delegate = delegateById(delegates, invocation.delegate_id);
-      const completedAt = completedAtFor(invocation, traces);
-      const committedAt = commitTimeFor(invocation, publicEvents, steps);
-      const timing: EventTiming = { startedAt: invocation.created_at };
-      if (completedAt !== undefined) timing.completedAt = completedAt;
-      if (committedAt !== undefined) timing.committedAt = committedAt;
-      ambientRows.set(step, [
-        ...(ambientRows.get(step) ?? []),
-        {
-          kind: 'ambient',
-          id: `amb-${invocation.id}`,
-          step,
-          activityId: invocation.id,
-          delegateId: invocation.delegate_id,
-          country: delegate?.country ?? invocation.delegate_id,
-          label: ambientLabel(invocation.reason),
-          pastLabel: ambientPastLabel(invocation.reason),
-          status: invocationRowStatus(invocation.status),
-          timing,
-        },
-      ]);
-    }
-    for (const list of ambientRows.values()) list.sort((a, b) => (a.timing.startedAt ?? '').localeCompare(b.timing.startedAt ?? ''));
-  }
-
-  const toolRows = new Map<number, ToolRow[]>();
-  if (omniscient) {
-    for (const call of toolCalls) {
-      const invocation = invocationById.get(call.invocationId);
-      const step = invocation ? invocationStep(invocation) : 0;
-      const delegate = delegateById(delegates, invocation?.delegate_id);
-      toolRows.set(step, [
-        ...(toolRows.get(step) ?? []),
-        {
-          kind: 'tool',
-          id: `tool-${call.id}`,
-          step,
-          activityId: call.invocationId,
-          delegateId: delegate?.id,
-          country: delegate?.country,
-          toolName: call.name,
-          toolCallId: call.providerCallId,
-          status: toolRowStatus(call.status),
-          createdAt: call.createdAt,
-          summary: toolSummaryFor(call.resultJson, call.name),
-        },
-      ]);
-    }
-    for (const list of toolRows.values()) list.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  }
-
-  const stepNumbers = new Set([...eventRows.keys(), ...ambientRows.keys(), ...toolRows.keys()]);
-  const groups: StepGroupVm[] = [];
-  for (const step of [...stepNumbers].sort((a, b) => a - b)) {
-    const privateGroups: PrivateGroupVm[] = [];
-    const orphanTools: ToolGroupVm[] = [];
-    if (omniscient) {
-      const stepTools = toolRows.get(step) ?? [];
-      for (const ambient of ambientRows.get(step) ?? []) {
-        const owned = stepTools.filter((row) => row.activityId === ambient.activityId);
-        const toolGroups = groupTools(owned);
-        privateGroups.push({ ambient, toolGroups });
-      }
-      const ownedIds = new Set(privateGroups.flatMap((group) => group.toolGroups.flatMap((toolGroup) => toolGroup.rows.map((row) => row.id))));
-      orphanTools.push(...groupTools(stepTools.filter((row) => !ownedIds.has(row.id))));
-    }
-    groups.push({
-      step,
-      phaseLabel: phaseByStep.get(step) ?? 'SESSION',
-      privateGroups,
-      orphanTools,
-      committedEvents: eventRows.get(step) ?? [],
-    });
-  }
-  return groups;
-}
-
-/** Group consecutive sibling calls by tool name (spec §33). */
-function groupTools(rows: ToolRow[]): ToolGroupVm[] {
-  const groups: ToolGroupVm[] = [];
-  for (const row of rows) {
-    const last = groups.at(-1);
-    if (last && last.name === row.toolName) {
-      last.rows.push(row);
-    } else {
-      groups.push({ name: row.toolName, rows: [row] });
-    }
-  }
-  return groups;
-}
-
-/** Total rendered rows across all step groups (for the header count). */
-export function countStepGroupRows(groups: StepGroupVm[]): number {
-  let count = 0;
-  for (const group of groups) {
-    count += 1; // step header
-    const hasPrivate = group.privateGroups.length > 0 || group.orphanTools.length > 0;
-    if (hasPrivate) {
-      count += 1; // PRIVATE EXECUTION subheader
-      if (group.committedEvents.length > 0) count += 1; // COMMITTED RECORD subheader
-    }
-    for (const privateGroup of group.privateGroups) {
-      count += 1; // ambient row
-      count += privateGroup.toolGroups.reduce((total, toolGroup) => total + toolGroup.rows.length, 0);
-    }
-    count += group.orphanTools.reduce((total, toolGroup) => total + toolGroup.rows.length, 0);
-    count += group.committedEvents.length;
-  }
-  return count;
-}
-
-/** The activity (invocation) behind a stream event, when one exists (§A15). */
+/** The activity (invocation) behind a stream event, when one exists. */
 export function activityForEvent(
   event: TraceEvent,
   invocations: Invocation[],

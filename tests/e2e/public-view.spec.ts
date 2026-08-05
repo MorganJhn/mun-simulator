@@ -9,10 +9,10 @@ test.describe('Public View gating (corrective §16, §47-49)', () => {
     await commitUntilPublicEvents(page, run.id);
     await page.reload();
     await page.setViewportSize({ width: 1600, height: 1000 });
-    await expect(page.locator('.stream-ambient').first()).toBeVisible({ timeout: 20000 });
+    await expect(page.locator('.stream-bundle').first()).toBeVisible({ timeout: 20000 });
     await page.getByRole('button', { name: 'Public View' }).click();
     await expect(page.getByText('Public View is active. Private execution traces are hidden.')).toBeVisible();
-    await expect(page.locator('.stream-ambient')).toHaveCount(0);
+    await expect(page.locator('.stream-bundle')).toHaveCount(0);
     await expect(page.locator('.stream-slot--tool')).toHaveCount(0);
     // The right column collapses unless a public event is selected.
     await expect(page.locator('.workspace-col--right')).toHaveCount(0);

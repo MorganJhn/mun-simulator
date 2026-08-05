@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { SearchX, X } from 'lucide-react';
 import type { ContextReading, Delegate, DelegateDebug, Invocation, InvocationTrace, ProceduralState, ResolutionStep, Run, ToolCallRecord, TraceEvent, ViewCursor } from '../types.js';
-import { selectGroupedStepEvents } from '../committeeWorkspace.model.js';
 import type { TraceNodeVm } from '../committeeWorkspace.model.js';
+import { buildCommitteeMoments, countMoments, defaultOpenStep } from '../committeeMoments.model.js';
+import type { StreamDisplayMode } from '../committeeMoments.model.js';
 import { selectActivityIsHistorical, selectSelectedActivityTrace, selectShouldCollapseLeftRail, selectVisibleStreamEvents } from '../committeeWorkspace.selectors.js';
 import { defaultExpanded } from './ActivityTraceInspector.js';
 import { PlayByPlayControlPanel } from './PlayByPlayControlPanel.js';
@@ -38,7 +39,7 @@ export type CommitteeWorkspacePageProps = {
   traceError: boolean;
   selection: InspectorSelection;
   onSelectionChange: (selection: InspectorSelection) => void;
-  onCommand: (type: 'advance_one_step' | 'run_to_pause' | 'pause') => void;
+  onCommand: (type: 'advance_one_step' | 'run_to_pause' | 'pause' | 'export') => void;
   onOpenRunDetails?: (() => void) | undefined;
 };
 
@@ -88,17 +89,77 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const [followLatest, setFollowLatest] = useState(true);
   const [controlsOpen, setControlsOpen] = useState(false);
   const [cursor, setCursor] = useState<ViewCursor>({ mode: 'live' });
+  const [density, setDensity] = useState<StreamDisplayMode>('story-plus-activity');
+  const [expandedSteps, setExpandedSteps] = useState<Set<number>>(new Set());
+  const [collapsedSteps, setCollapsedSteps] = useState<Set<number>>(new Set());
+  const [jumpRequest, setJumpRequest] = useState<{ step: number; nonce: number } | undefined>(undefined);
   const previousActivityRef = useRef<string | undefined>(undefined);
   const pendingFocusRef = useRef<string | undefined>(undefined);
 
   const visibleEvents = useMemo(() => selectVisibleStreamEvents(events, omniscient), [events, omniscient]);
-  const groups = useMemo(
-    () => selectGroupedStepEvents(visibleEvents, invocations, toolCalls, steps, delegates, traces, omniscient),
+  const stepsVm = useMemo(
+    () => buildCommitteeMoments(visibleEvents, invocations, toolCalls, steps, delegates, traces, omniscient),
     [visibleEvents, invocations, toolCalls, steps, delegates, traces, omniscient],
   );
   const publicEvents = useMemo(() => visibleEvents.filter((item) => item.visibility === 'public'), [visibleEvents]);
+  const momentCount = useMemo(() => countMoments(stepsVm), [stepsVm]);
 
   const terminal = run?.status === 'completed' || run?.status === 'failed';
+
+  // Step collapse defaults (§12.3): completed runs open at the latest
+  // substantive moment; live runs open at the current step.
+  const defaultStep = useMemo(
+    () => defaultOpenStep(stepsVm, run?.stepSeq ?? 0, terminal),
+    [stepsVm, run?.stepSeq, terminal],
+  );
+  const selectedStep = useMemo(() => {
+    if (selection.kind === 'activity') {
+      const invocation = invocations.find((item) => item.id === selection.activityId);
+      if (invocation) return invocationStep(invocation);
+    }
+    return undefined;
+  }, [selection, invocations]);
+  const effectiveExpandedSteps = useMemo(() => {
+    // §12.3 collapse-by-default applies to completed runs only; live/paused
+    // runs keep every step visible (explicit user collapses still win).
+    if (!terminal) {
+      const expanded = new Set(stepsVm.map((stepVm) => stepVm.step));
+      for (const step of collapsedSteps) expanded.delete(step);
+      for (const step of expandedSteps) expanded.add(step);
+      return expanded;
+    }
+    const expanded = new Set(expandedSteps);
+    if (expanded.size === 0 && !collapsedSteps.has(defaultStep)) expanded.add(defaultStep);
+    if (selectedStep !== undefined && !collapsedSteps.has(selectedStep)) expanded.add(selectedStep);
+    return expanded;
+  }, [stepsVm, terminal, expandedSteps, collapsedSteps, defaultStep, selectedStep]);
+
+  const toggleStep = (step: number) => {
+    const currentlyExpanded = effectiveExpandedSteps.has(step);
+    if (currentlyExpanded) {
+      setCollapsedSteps((current) => new Set(current).add(step));
+      setExpandedSteps((current) => {
+        const next = new Set(current);
+        next.delete(step);
+        return next;
+      });
+    } else {
+      setExpandedSteps((current) => new Set(current).add(step));
+      setCollapsedSteps((current) => {
+        const next = new Set(current);
+        next.delete(step);
+        return next;
+      });
+    }
+  };
+
+  // Step expansion state belongs to one run view; reset when the run changes.
+  const runId = run?.id;
+  useEffect(() => {
+    setExpandedSteps(new Set());
+    setCollapsedSteps(new Set());
+    setDensity('story-plus-activity');
+  }, [runId]);
 
   // Reset trace expansion state when the selected activity changes; preserve
   // it across live refetches of the same activity (§A15).
@@ -261,7 +322,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
 
   const controls = (
     <div className="workspace-controls-stack">
-      <PlayByPlayControlPanel run={run} state={state} delegates={delegates} steps={steps} invocations={invocations} pending={pending} onCommand={onCommand} onOpenRunDetails={onOpenRunDetails} />
+      <PlayByPlayControlPanel run={run} state={state} delegates={delegates} steps={steps} invocations={invocations} pending={pending} onCommand={onCommand} onOpenRunDetails={onOpenRunDetails} onRewind={(step) => { setJumpRequest({ step, nonce: Date.now() }); }} />
       <DelegateRoster delegates={delegates} run={run} state={state} invocations={invocations} omniscient={omniscient} selectedId={selection.kind === 'delegate' ? selection.delegateId : undefined} onSelect={selectDelegate} />
     </div>
   );
@@ -280,13 +341,17 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
       <div className="workspace-col workspace-col--center">
         <CommitteeStream
           run={run}
-          groups={groups}
+          stepsVm={stepsVm}
           events={visibleEvents}
           invocations={invocations}
           delegates={delegates}
           live={run?.status === 'running' || run?.status === 'paused'}
           omniscient={omniscient}
           followLatest={followLatest}
+          density={omniscient ? density : 'story'}
+          onDensityChange={setDensity}
+          expandedSteps={effectiveExpandedSteps}
+          onToggleStep={toggleStep}
           selectedActivityId={selection.kind === 'activity' ? selection.activityId : undefined}
           selectedEventId={selection.kind === 'public_event' ? selection.eventId : undefined}
           historicalBanner={historicalBanner}
@@ -295,6 +360,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
           onSelectPublicEvent={selectPublicEvent}
           onSelectDelegate={selectDelegate}
           onOpenControls={() => { setControlsOpen(true); closeInspector(); }}
+          jumpRequest={jumpRequest}
         />
       </div>
       {desktop && !publicRightHidden ? (

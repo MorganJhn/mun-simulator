@@ -32,7 +32,7 @@ test.describe('shell (corrective §4, §12-15)', () => {
     expect(headerH).toBe(68);
     // Activity selection renders as a 440 px overlay sheet below 1322, and the
     // left rail collapses below 1180 while the inspector is open (§14).
-    await page.locator('.stream-ambient').first().click();
+    await page.locator('.stream-bundle').first().click();
     const sheet = page.locator('.side-sheet');
     await expect(sheet).toBeVisible();
     expect(await sheet.evaluate((el) => Math.round(el.getBoundingClientRect().width))).toBe(440);
@@ -119,5 +119,23 @@ test.describe('play-by-play (corrective §22-25)', () => {
     for (let i = 0; i < 4; i += 1) await expect(buttons.nth(i)).toBeDisabled();
     await expect(page.locator('.pbp__value').nth(1)).toHaveText('No further step');
     await expect(page.locator('.header-status')).toHaveText('COMPLETED');
+  });
+
+  test('a completed run shows a compact terminal summary with Rewind and Export', async ({ page }) => {
+    const run = await createRun(page);
+    await completeRun(page, run.id);
+    await page.reload();
+    await expect(page.locator('.pbp__terminal-summary')).toContainText(/Run completed · \d+ steps · \d+:\d+/);
+    const rewind = page.getByRole('button', { name: 'Rewind to step' });
+    await expect(rewind).toBeVisible();
+    await rewind.click();
+    await expect(page.getByRole('listbox', { name: 'Rewind to step' })).toBeVisible();
+    await expect(page.getByRole('option', { name: 'Step 1', exact: true })).toBeVisible();
+    await page.getByRole('option', { name: 'Step 1', exact: true }).click();
+    await expect(page.locator('.stream-step-section[data-step="1"] .is-flash')).toHaveCount(1);
+    // Export record issues the export command; an artifact lands on disk.
+    await page.getByRole('button', { name: 'Export record' }).click();
+    const exports = (await (await page.request.get(`/api/v1/runs/${run.id}/exports`)).json()) as unknown[];
+    expect(exports.length).toBeGreaterThan(0);
   });
 });

@@ -1,14 +1,13 @@
 import { useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, Ref } from 'react';
 import { CornerDownLeft, Search, X } from 'lucide-react';
-import type { FlatRow } from './CommitteeStream.js';
-import { eventLabel } from '../present.js';
+import type { MomentFlatRow } from './CommitteeStream.js';
 import '../styles/workspace.css';
 
 export type StreamSearchJumpHandle = { focusInput: () => void };
 
 export type StreamSearchJumpProps = {
-  flat: FlatRow[];
+  flat: MomentFlatRow[];
   onJump: (rowKey: string) => void;
   onJumpLatest: () => void;
   onJumpSelected: () => void;
@@ -16,23 +15,29 @@ export type StreamSearchJumpProps = {
   ref?: Ref<StreamSearchJumpHandle> | undefined;
 };
 
-/** Searchable text for one flat row (spec §28: search across stream summaries). */
-function rowText(row: FlatRow): string {
+/** Searchable text for one flat row: events, delegates, tools, moments. */
+function rowText(row: MomentFlatRow): string {
   switch (row.kind) {
     case 'step-header':
       return `Step ${row.step}`;
-    case 'ambient':
-      return `${row.ambient.country} ${row.ambient.label} ${row.ambient.pastLabel}`;
+    case 'moment':
+      return '';
+    case 'card':
+      return `${row.card.label} ${row.card.event.content ?? ''} ${row.card.event.type}`;
+    case 'bundle':
+      return `${row.bundle.country} ${row.bundle.presentLabel} ${row.bundle.pastLabel} ${row.bundle.summaryFacts.join(' ')}`;
     case 'tool':
-      return `${row.row.toolName} ${row.row.summary ?? ''} ${row.row.country ?? ''}`;
-    case 'event':
-      return `${eventLabel(row.event.type)} ${row.event.content ?? ''} ${row.event.type}`;
+      return `${row.row.toolName} ${row.row.summary ?? ''}`;
+    case 'ambient':
+      return `${row.row.country} ${row.row.label} ${row.row.pastLabel}`;
+    case 'result':
+      return '';
     default:
       return '';
   }
 }
 
-type Match = { row: FlatRow; key: string; score: number };
+type Match = { row: MomentFlatRow; key: string; score: number };
 
 /**
  * Compact search/jump control beside the entry count (spec §28):
@@ -70,7 +75,7 @@ export function StreamSearchJump({ flat, onJump, onJumpLatest, onJumpSelected, h
 
   const stepJump = /^#?(\d{1,3})$/.exec(query.trim());
   const eventIdJump = /^evt_/.test(query.trim()) || /_step_\d{6}/.test(query.trim())
-    ? flat.find((row): row is Extract<FlatRow, { kind: 'event' }> => row.kind === 'event' && row.event.id.includes(query.trim()))
+    ? flat.find((row): row is Extract<MomentFlatRow, { kind: 'card' }> => row.kind === 'card' && row.card.event.id.includes(query.trim()))
     : undefined;
 
   useEffect(() => {
@@ -193,7 +198,7 @@ export function StreamSearchJump({ flat, onJump, onJumpLatest, onJumpSelected, h
                       onClick={() => jumpTo(eventIdJump.key)}
                     >
                       <span className="stream-search__item-main">Jump to event</span>
-                      <span className="stream-search__item-meta mono">{eventIdJump.event.id}</span>
+                      <span className="stream-search__item-meta mono">{eventIdJump.card.event.id}</span>
                     </button>
                   </li>
                 ) : null}
@@ -223,16 +228,20 @@ export function StreamSearchJump({ flat, onJump, onJumpLatest, onJumpSelected, h
   );
 }
 
-function searchTitle(row: FlatRow): string {
+function searchTitle(row: MomentFlatRow): string {
   switch (row.kind) {
     case 'ambient':
-      return `${row.ambient.country} — ${row.ambient.label}`;
+      return `${row.row.country} — ${row.row.label}`;
     case 'tool':
       return `${row.row.toolName}`;
-    case 'event':
-      return `${eventLabel(row.event.type)}`;
+    case 'card':
+      return `${row.card.label}`;
+    case 'bundle':
+      return `${row.bundle.country} — ${row.bundle.pastLabel}`;
     case 'step-header':
       return `Step ${row.step}`;
+    case 'moment':
+    case 'result':
     default:
       return '';
   }

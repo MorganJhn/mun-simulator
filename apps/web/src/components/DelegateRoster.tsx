@@ -142,7 +142,9 @@ function RosterRow({ delegate, run, state, invocations, selectedId, onSelect }: 
               {elapsed ? <span className="delegate-row__elapsed mono">{elapsed}</span> : null}
             </span>
           )}
-          <span className="delegate-row__speeches">{item.speechCount} {item.speechCount === 1 ? 'speech' : 'speeches'}</span>
+          {item.lifecycle === 'completed' || item.lifecycle === 'failed' ? null : (
+            <span className="delegate-row__speeches">{item.speechCount} {item.speechCount === 1 ? 'speech' : 'speeches'}</span>
+          )}
         </span>
       </span>
     </button>

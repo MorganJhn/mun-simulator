@@ -1,7 +1,9 @@
+import { useEffect, useMemo, useState } from 'react';
 import { PauseCircle, Play, Square, Zap } from 'lucide-react';
 import type { Delegate, Invocation, ProceduralState, ResolutionStep, Run } from '../types.js';
-import { currentSpeakerName } from '../lib.js';
-import { eventLabel, nextStepLabel, statusTone } from '../present.js';
+import { formatClock } from '../lib.js';
+import { deriveRunSnapshot, selectControlEnablement } from '../committeeWorkspace.selectors.js';
+import { invocationStep } from '../committeeWorkspace.model.js';
 import { StatusIndicator, Tip } from './primitives.js';
 import '../styles/workspace.css';
 
@@ -16,27 +18,67 @@ export type PlayByPlayControlPanelProps = {
   onOpenRunDetails?: (() => void) | undefined;
 };
 
+/** Elapsed time of the step currently executing, from the first recorded
+ * invocation in that step (real backend data; no fabricated timers). */
+function StepElapsed({ run, invocations }: { run: Run; invocations: Invocation[] }) {
+  const [now, setNow] = useState(() => Date.now());
+  const start = useMemo(() => {
+    const step = (run.stepSeq ?? 0) + 1;
+    const candidates = invocations
+      .filter((item) => invocationStep(item) === step && item.status === 'running')
+      .map((item) => Date.parse(item.created_at))
+      .filter(Number.isFinite);
+    return candidates.length > 0 ? Math.min(...candidates) : undefined;
+  }, [run.stepSeq, invocations]);
+  useEffect(() => {
+    if (start === undefined) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [start]);
+  if (start === undefined) return null;
+  const seconds = Math.max(0, Math.floor((now - start) / 1000));
+  const label = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  return <span className="pbp__elapsed mono" aria-label={`${label} elapsed`}>{label}</span>;
+}
+
 /**
- * Left play-by-play console (§12-13, §A4-A5): current/next step, execution
- * context, and the four execution controls. Auto-run is not supported by the
- * engine (no continuous-execution command), so it renders disabled (§A2).
+ * Left play-by-play console (corrective spec §22-25): a current-to-next
+ * orchestration sequence, execution context, and the four execution
+ * controls with the §25 enablement matrix. Auto-run stays disabled: the
+ * engine has no continuous-execution command (contract A2/B5). Stop maps
+ * to the engine's pause command, which lets the current step settle
+ * (contract A3/A18); the product contract therefore allows immediate stop
+ * without a confirmation popover (spec §24.3 exception).
  */
 export function PlayByPlayControlPanel({ run, state, delegates, steps, invocations, pending, onCommand, onOpenRunDetails }: PlayByPlayControlPanelProps) {
-  const terminal = !run || run.status === 'completed' || run.status === 'failed';
-  const busy = pending !== undefined;
-  const canRun = !terminal && !busy;
-  const currentStep = steps.at(-1);
-  const currentStepLabel = currentStep ? eventLabel(currentStep.type) : 'No step committed yet';
-  const currentStepStatus = run?.status === 'completed' ? 'Finished' : run?.status === 'failed' ? 'Failed' : busy ? 'Running' : run ? 'Finished' : '—';
-  const nextLabel = nextStepLabel(run);
-  const speaker = currentSpeakerName(state, delegates);
-  // Active = delegates participating in the latest committed opportunity (§A5).
-  const latestStep = run?.stepSeq ?? 0;
-  const activeCount = new Set(invocations.filter((item) => item.step_seq === latestStep).map((item) => item.delegate_id)).size;
-  const modeLabel = run?.mode === 'provider' ? 'Provider' : 'Mock';
-  const stopping = pending === 'pause';
-  const pausing = pending === 'run_to_pause';
-  const runningStep = pending === 'advance_one_step';
+  const snapshot = deriveRunSnapshot(run, state, delegates, steps, invocations, pending);
+  const lifecycle = snapshot.lifecycleState;
+  const enablement = selectControlEnablement(lifecycle, snapshot.nextStep !== null);
+  const modeLabel = run ? (run.mode === 'provider' ? 'Provider' : 'Mock') : '—';
+  const modeDetail = run ? (run.seed ? `· ${run.seed}` : '') : '';
+  const speaker = snapshot.currentSpeakerId ?? 'None';
+
+  const currentStatus = (() => {
+    switch (lifecycle) {
+      case 'completed':
+        return 'Finished';
+      case 'failed':
+        return 'Failed';
+      case 'pause_queued':
+        return 'Pause queued — current step continues';
+      case 'stopping':
+        return 'Stopping…';
+      case 'running':
+        return 'Running';
+      case 'paused':
+        return 'Paused';
+      case 'idle':
+        return 'Awaiting first step';
+      default:
+        return '—';
+    }
+  })();
+  const nextStatus = snapshot.nextStepLabel === null || snapshot.nextStep === null ? 'No further step' : 'Queued';
 
   return (
     <section className="pbp" aria-label="Play-by-play control">
@@ -46,73 +88,67 @@ export function PlayByPlayControlPanel({ run, state, delegates, steps, invocatio
           {onOpenRunDetails ? (
             <button type="button" className="btn btn--ghost btn--sm" onClick={onOpenRunDetails}>Run details</button>
           ) : null}
-          <span className="pbp__mode mono">{modeLabel} · Play-by-Play</span>
         </div>
       </header>
 
-      <div className="pbp__grid">
-        <div className="pbp__block">
-          <span className="pbp__label">Current Step</span>
-          <span className="pbp__value">{currentStepLabel}</span>
-          <StatusIndicator tone={statusTone(run?.status ?? 'idle')} label={currentStepStatus} />
-        </div>
-        <div className="pbp__block">
-          <span className="pbp__label">Next Step</span>
-          <span className="pbp__value">{nextLabel}</span>
-          <StatusIndicator tone={terminal ? 'neutral' : 'active'} label={terminal ? 'No further step' : run?.status === 'failed' ? 'Unavailable' : 'Queued'} />
-        </div>
-        <div className="pbp__block">
-          <span className="pbp__label">Execution Mode</span>
-          <span className="pbp__value">{modeLabel}</span>
-          <span className="pbp__detail">{run?.seed ? `seed ${run.seed}` : 'no run selected'}</span>
-        </div>
-        <div className="pbp__block">
-          <span className="pbp__label">Current Speaker</span>
-          <span className="pbp__value">{speaker}</span>
-          <span className="pbp__detail">{state?.currentSpeaker ? (run?.phase === 'speech' ? 'Speaking' : 'Recognized') : '—'}</span>
-        </div>
-        <div className="pbp__block pbp__block--wide">
-          <span className="pbp__label">Active Delegates</span>
-          <span className="pbp__value">
-            {activeCount} of {delegates.length} active
+      <div className="pbp__sequence">
+        <div className="pbp__block pbp__block--current">
+          <span className="pbp__label">CURRENT</span>
+          <span className="pbp__value">{snapshot.currentStepLabel}</span>
+          <span className="pbp__status">
+            <StatusIndicator tone={statusToneFor(lifecycle)} label={currentStatus} />
+            {lifecycle === 'running' && run ? <StepElapsed run={run} invocations={invocations} /> : null}
           </span>
-          <span className="pbp__detail">{latestStep === 0 ? 'no opportunity committed yet' : `opportunity at step ${latestStep}`}</span>
         </div>
+        <span className="pbp__connector" aria-hidden="true">↓</span>
+        <div className="pbp__block pbp__block--next">
+          <span className="pbp__label">NEXT</span>
+          <span className="pbp__value">{snapshot.nextStep === null ? snapshot.nextStepLabel ?? 'No further step' : `Step ${snapshot.nextStep} · ${snapshot.nextStepLabel ?? '—'}`}</span>
+          <span className="pbp__status">
+            <StatusIndicator tone={snapshot.nextStep === null ? 'neutral' : lifecycle === 'failed' ? 'danger' : 'active'} label={nextStatus} />
+          </span>
+        </div>
+      </div>
+
+      <div className="pbp__context">
+        <span className="pbp__context-item"><span className="pbp__context-label">MODE</span><b>{modeLabel}</b>{modeDetail ? <span className="pbp__context-detail mono">{modeDetail}</span> : null}</span>
+        <span className="pbp__context-item"><span className="pbp__context-label">Current speaker</span><b>{speaker}</b></span>
+        <span className="pbp__context-item"><span className="pbp__context-label">Active delegates</span><b>{snapshot.activeDelegateCount} of {snapshot.totalDelegateCount}</b></span>
       </div>
 
       <div className="pbp__controls" aria-label="Execution controls">
         <Tip label="Finish the current step, then stop before the next pause boundary (Shift+Enter)">
           <button
             type="button"
-            className="btn pbp__btn"
-            disabled={!canRun}
-            aria-pressed={pausing}
+            className={`btn pbp__btn${snapshot.pauseQueued ? ' is-queued' : ''}`}
+            disabled={!enablement.pauseAfterStep && !snapshot.pauseQueued}
+            aria-pressed={snapshot.pauseQueued}
             onClick={() => onCommand('run_to_pause')}
           >
             <PauseCircle size={15} />
-            {pausing ? 'Pause queued…' : 'Pause after step'}
+            {snapshot.pauseQueued ? 'Pause queued' : 'Pause after current step'}
           </button>
         </Tip>
         <Tip label="Execute exactly one next step, then stay paused (Space)">
           <button
             type="button"
             className="btn pbp__btn pbp__btn--primary"
-            disabled={!canRun}
+            disabled={!enablement.runNextStep}
             onClick={() => onCommand('advance_one_step')}
           >
             <Play size={15} />
-            {runningStep ? 'Running…' : 'Run next step'}
+            Run next step
           </button>
         </Tip>
-        <Tip label="Request an immediate stop; the engine applies it at the next safe boundary (P)">
+        <Tip label="Request a stop; the engine pauses at the next safe boundary (P)">
           <button
             type="button"
-            className="btn pbp__btn"
-            disabled={run?.status !== 'running' || busy}
+            className="btn pbp__btn pbp__btn--stop"
+            disabled={!enablement.stopNow}
             onClick={() => onCommand('pause')}
           >
             <Square size={14} />
-            {stopping ? 'Stopping…' : 'Stop now'}
+            {lifecycle === 'stopping' ? 'Stopping…' : 'Stop now'}
           </button>
         </Tip>
         <Tip label="Auto-run requires runtime support and is unavailable for this run">
@@ -122,9 +158,29 @@ export function PlayByPlayControlPanel({ run, state, delegates, steps, invocatio
           </button>
         </Tip>
       </div>
-      {run?.status === 'running' && !busy ? (
-        <p className="pbp__note">The run is executing a step. Controls resume when it settles.</p>
+
+      {lifecycle === 'completed' || lifecycle === 'failed' ? (
+        <p className="pbp__note">The run has reached its terminal state.</p>
       ) : null}
     </section>
   );
+}
+
+function statusToneFor(lifecycle: string): 'success' | 'danger' | 'active' | 'warning' | 'neutral' {
+  switch (lifecycle) {
+    case 'completed':
+      return 'success';
+    case 'failed':
+      return 'danger';
+    case 'pause_queued':
+      return 'warning';
+    case 'running':
+    case 'stopping':
+      return 'active';
+    case 'paused':
+    case 'idle':
+      return 'neutral';
+    default:
+      return 'neutral';
+  }
 }

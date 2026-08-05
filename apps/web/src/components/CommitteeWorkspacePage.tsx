@@ -1,21 +1,25 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { SearchX, X } from 'lucide-react';
-import type { ContextReading, Delegate, DelegateDebug, Invocation, InvocationTrace, ProceduralState, ResolutionStep, Run, ToolCallRecord, TraceEvent } from '../types.js';
-import { buildStreamRows } from '../committeeWorkspace.model.js';
+import type { ContextReading, Delegate, DelegateDebug, Invocation, InvocationTrace, ProceduralState, ResolutionStep, Run, ToolCallRecord, TraceEvent, ViewCursor } from '../types.js';
+import { selectGroupedStepEvents } from '../committeeWorkspace.model.js';
 import type { TraceNodeVm } from '../committeeWorkspace.model.js';
+import { selectActivityIsHistorical, selectSelectedActivityTrace, selectShouldCollapseLeftRail, selectVisibleStreamEvents } from '../committeeWorkspace.selectors.js';
 import { defaultExpanded } from './ActivityTraceInspector.js';
 import { PlayByPlayControlPanel } from './PlayByPlayControlPanel.js';
 import { DelegateRoster } from './DelegateRoster.js';
 import { CommitteeStream } from './CommitteeStream.js';
 import { ActivityTraceInspector } from './ActivityTraceInspector.js';
 import { DelegateInspector } from './DelegateInspector.js';
+import { PublicEventInspector } from './PublicEventInspector.js';
 import { SideSheet } from './primitives.js';
 import { queryClient } from '../query.js';
+import { invocationStep } from '../committeeWorkspace.model.js';
 import '../styles/workspace.css';
 
 export type InspectorSelection =
   | { kind: 'activity'; activityId: string }
   | { kind: 'delegate'; delegateId: string }
+  | { kind: 'public_event'; eventId: string }
   | { kind: 'none' };
 
 export type CommitteeWorkspacePageProps = {
@@ -31,14 +35,16 @@ export type CommitteeWorkspacePageProps = {
   delegateDebug?: DelegateDebug | undefined;
   omniscient: boolean;
   pending?: string | undefined;
+  traceError: boolean;
   selection: InspectorSelection;
   onSelectionChange: (selection: InspectorSelection) => void;
   onCommand: (type: 'advance_one_step' | 'run_to_pause' | 'pause') => void;
   onOpenRunDetails?: (() => void) | undefined;
 };
 
-const DESKTOP_QUERY = '(min-width: 1180px)';
-const NARROW_QUERY = '(max-width: 899px)';
+const DESKTOP_QUERY = '(min-width: 1322px)';
+const COMPACT_QUERY = '(max-width: 1179px)';
+const NARROW_QUERY = '(max-width: 959px)';
 
 function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
@@ -51,7 +57,7 @@ function useMediaQuery(query: string): boolean {
   return matches;
 }
 
-/** Empty inspector state (§17). */
+/** Empty inspector state (omniscient only; Public View never keeps a blank column). */
 function EmptyInspectorState() {
   return (
     <div className="inspector inspector--empty">
@@ -64,52 +70,38 @@ function EmptyInspectorState() {
   );
 }
 
-/** Public View activity placeholder: no private data is requested (§22.1). */
-function PrivateTraceUnavailable({ onClose, overlay }: { onClose: () => void; overlay: boolean }) {
-  return (
-    <section className="inspector" aria-label="Activity trace inspector">
-      {!overlay ? (
-        <header className="inspector__header">
-          <span className="inspector__eyebrow">SELECTED ACTIVITY TRACE</span>
-          <button type="button" className="btn btn--icon" aria-label="Close inspector" onClick={onClose}><X size={16} /></button>
-        </header>
-      ) : null}
-      <div className="inspector__body">
-        <p className="inspector__private-note">Private execution traces are unavailable in Public View.</p>
-      </div>
-    </section>
-  );
-}
-
 /**
- * The three-column Committee workspace (§2, §6): play-by-play + roster | unified
- * stream | activity trace inspector. Responsive per §24: overlay inspector
- * below 1180 px; left column becomes a sheet below 900 px.
+ * The three-column Committee workspace (corrective spec §12-16): play-by-play
+ * + roster | step-grouped stream | contextual trace. Owns the view cursor
+ * (live vs historical, spec §5-8) and the responsive rail/sheet rules.
  */
 export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
-  const { run, state, delegates, events, steps, invocations, toolCalls, traces, context, delegateDebug, omniscient, pending, selection, onSelectionChange, onCommand, onOpenRunDetails } = props;
+  const { run, state, delegates, events, steps, invocations, toolCalls, traces, context, delegateDebug, omniscient, pending, traceError, selection, onSelectionChange, onCommand, onOpenRunDetails } = props;
 
   const desktop = useMediaQuery(DESKTOP_QUERY);
+  const compact = useMediaQuery(COMPACT_QUERY);
   const narrow = useMediaQuery(NARROW_QUERY);
 
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(new Set());
   const [focusToolCallId, setFocusToolCallId] = useState<string | undefined>(undefined);
-  const [streamPaused, setStreamPaused] = useState(false);
-  const [autoFollow, setAutoFollow] = useState(true);
+  const [followLatest, setFollowLatest] = useState(true);
   const [controlsOpen, setControlsOpen] = useState(false);
+  const [cursor, setCursor] = useState<ViewCursor>({ mode: 'live' });
   const previousActivityRef = useRef<string | undefined>(undefined);
   const pendingFocusRef = useRef<string | undefined>(undefined);
 
-  const rows = useMemo(
-    () => buildStreamRows(events, invocations, toolCalls, steps, delegates, omniscient),
-    [events, invocations, toolCalls, steps, delegates, omniscient],
+  const visibleEvents = useMemo(() => selectVisibleStreamEvents(events, omniscient), [events, omniscient]);
+  const groups = useMemo(
+    () => selectGroupedStepEvents(visibleEvents, invocations, toolCalls, steps, delegates, traces, omniscient),
+    [visibleEvents, invocations, toolCalls, steps, delegates, traces, omniscient],
   );
+  const publicEvents = useMemo(() => visibleEvents.filter((item) => item.visibility === 'public'), [visibleEvents]);
 
-  const publicEvents = useMemo(() => events.filter((item) => item.visibility === 'public'), [events]);
+  const terminal = run?.status === 'completed' || run?.status === 'failed';
 
   // Reset trace expansion state when the selected activity changes; preserve
-  // it across live refetches of the same activity (§19, §A15).
+  // it across live refetches of the same activity (§A15).
   useEffect(() => {
     if (selection.kind !== 'activity') return;
     if (previousActivityRef.current === selection.activityId) return;
@@ -120,14 +112,35 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
     pendingFocusRef.current = undefined;
   }, [selection]);
 
+  // Public View: close private activity selection immediately (spec §16, §48).
+  useEffect(() => {
+    if (omniscient) return;
+    if (selection.kind === 'activity') onSelectionChange({ kind: 'none' });
+  }, [omniscient, selection, onSelectionChange]);
+
   const selectActivity = (activityId: string, focusToolCallId?: string) => {
+    const invocation = invocations.find((item) => item.id === activityId);
+    const step = invocation ? invocationStep(invocation) : 0;
+    const currentStep = run?.stepSeq ?? 0;
+    if (terminal || step < currentStep) {
+      setCursor({ mode: 'historical', step, activityId });
+    } else {
+      setCursor({ mode: 'live' });
+    }
     pendingFocusRef.current = focusToolCallId;
     onSelectionChange({ kind: 'activity', activityId });
     setFocusToolCallId(focusToolCallId);
+    setControlsOpen(false);
+  };
+
+  const selectPublicEvent = (eventId: string) => {
+    onSelectionChange({ kind: 'public_event', eventId });
+    setControlsOpen(false);
   };
 
   const selectDelegate = (delegateId: string) => {
     onSelectionChange({ kind: 'delegate', delegateId });
+    setControlsOpen(false);
   };
 
   const closeInspector = () => {
@@ -135,10 +148,21 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
     setFocusToolCallId(undefined);
   };
 
+  const returnToLive = () => setCursor({ mode: 'live' });
+
+  // Escape closes the inspector on desktop (spec §60).
+  useEffect(() => {
+    const handle = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (selection.kind !== 'none') closeInspector();
+    };
+    window.addEventListener('keydown', handle);
+    return () => window.removeEventListener('keydown', handle);
+  });
+
   const toggleNode = (node: TraceNodeVm) => {
     const nodeId = node.id;
     if (expandedIds.has(nodeId)) {
-      // User-collapsed: remember it so defaults do not re-expand it.
       setExpandedIds((current) => {
         const next = new Set(current);
         next.delete(nodeId);
@@ -155,7 +179,6 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
       });
       return;
     }
-    // Untouched node: flip its default.
     if (defaultExpanded(node)) {
       setCollapsedIds((current) => new Set(current).add(nodeId));
     } else {
@@ -165,26 +188,42 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
 
   const activeInvocation = selection.kind === 'activity' ? invocations.find((item) => item.id === selection.activityId) : undefined;
   const selectedDelegate = selection.kind === 'delegate' ? delegates.find((item) => item.id === selection.delegateId) : undefined;
+  const selectedPublicEvent = selection.kind === 'public_event' ? publicEvents.find((item) => item.id === selection.eventId) : undefined;
+  const selectedTrace = useMemo(
+    () => (activeInvocation ? selectSelectedActivityTrace(activeInvocation, traces, context, publicEvents, steps) : undefined),
+    [activeInvocation, traces, context, publicEvents, steps],
+  );
 
   const retryTrace = () => {
     if (run) void queryClient.invalidateQueries({ queryKey: ['traces', run.id] });
   };
 
   const overlay = !desktop && selection.kind !== 'none';
+  const inspectorOpen = selection.kind !== 'none';
+  const leftCollapsed = selectShouldCollapseLeftRail(compact, inspectorOpen);
+  const publicRightHidden = !omniscient && selection.kind !== 'public_event' && selection.kind !== 'delegate';
+
+  const historicalBanner = (() => {
+    if (cursor.mode !== 'historical') return undefined;
+    const currentStep = run?.stepSeq ?? cursor.step;
+    if (terminal) {
+      return { text: `Viewing step ${cursor.step} of ${currentStep} · Historical activity`, actionLabel: 'Return to final state', onReturn: returnToLive };
+    }
+    return { text: `Viewing step ${cursor.step} · Live run is currently at step ${currentStep}`, actionLabel: 'Return live', onReturn: returnToLive };
+  })();
 
   const inspectorBody = (() => {
-    if (selection.kind === 'activity' && !omniscient) {
-      return <PrivateTraceUnavailable onClose={closeInspector} overlay={overlay} />;
-    }
     if (selection.kind === 'activity' && activeInvocation) {
       return (
         <ActivityTraceInspector
           activity={activeInvocation}
+          trace={selectedTrace}
           delegates={delegates}
-          publicEvents={publicEvents}
-          context={context}
-          traces={traces}
           omniscient={omniscient}
+          historical={selectActivityIsHistorical(invocationStep(activeInvocation), run, cursor)}
+          terminal={terminal}
+          loading={traces.length === 0 && activeInvocation.status === 'running'}
+          traceError={traceError}
           expandedIds={expandedIds}
           collapsedIds={collapsedIds}
           focusToolCallId={focusToolCallId}
@@ -214,7 +253,10 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
         />
       );
     }
-    return <EmptyInspectorState />;
+    if (selection.kind === 'public_event' && selectedPublicEvent) {
+      return <PublicEventInspector event={selectedPublicEvent} delegates={delegates} onClose={closeInspector} overlay={overlay} />;
+    }
+    return omniscient ? <EmptyInspectorState /> : null;
   })();
 
   const controls = (
@@ -224,30 +266,38 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
     </div>
   );
 
+  const gridClass = [
+    'workspace-grid',
+    publicRightHidden ? 'workspace-grid--public' : '',
+    leftCollapsed ? 'workspace-grid--left-collapsed' : '',
+  ].filter(Boolean).join(' ');
+
   return (
-    <div className="workspace-grid">
+    <div className={gridClass}>
       <div className="workspace-col workspace-col--left">
         {controls}
       </div>
       <div className="workspace-col workspace-col--center">
         <CommitteeStream
-          rows={rows}
-          events={events}
+          run={run}
+          groups={groups}
+          events={visibleEvents}
           invocations={invocations}
           delegates={delegates}
           live={run?.status === 'running' || run?.status === 'paused'}
           omniscient={omniscient}
-          autoFollow={autoFollow}
-          streamPaused={streamPaused}
+          followLatest={followLatest}
           selectedActivityId={selection.kind === 'activity' ? selection.activityId : undefined}
-          onAutoFollow={setAutoFollow}
-          onStreamPaused={setStreamPaused}
+          selectedEventId={selection.kind === 'public_event' ? selection.eventId : undefined}
+          historicalBanner={historicalBanner}
+          onFollowLatest={setFollowLatest}
           onSelectActivity={selectActivity}
+          onSelectPublicEvent={selectPublicEvent}
           onSelectDelegate={selectDelegate}
-          onOpenControls={() => setControlsOpen(true)}
+          onOpenControls={() => { setControlsOpen(true); closeInspector(); }}
         />
       </div>
-      {desktop ? (
+      {desktop && !publicRightHidden ? (
         <div className="workspace-col workspace-col--right">
           {inspectorBody}
         </div>
@@ -255,17 +305,25 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
 
       {!desktop ? (
         <SideSheet
-          open={selection.kind !== 'none'}
+          open={inspectorOpen}
           onClose={closeInspector}
-          title={selection.kind === 'delegate' ? 'Delegate' : 'Activity trace'}
+          title={
+            selection.kind === 'delegate'
+              ? 'Delegate'
+              : selection.kind === 'public_event'
+                ? 'Public event'
+                : 'Activity trace'
+          }
           subtitle={
             selection.kind === 'delegate'
               ? selectedDelegate?.country
-              : activeInvocation
-                ? delegates.find((item) => item.id === activeInvocation.delegate_id)?.country
-                : undefined
+              : selection.kind === 'activity'
+                ? delegates.find((item) => item.id === activeInvocation?.delegate_id)?.country
+                : selectedPublicEvent
+                  ? delegates.find((item) => item.id === selectedPublicEvent.actorId)?.country
+                  : undefined
           }
-          width={420}
+          width={440}
           maxWidth={520}
           footer={undefined}
         >
@@ -277,7 +335,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
         <SideSheet
           open={controlsOpen}
           onClose={() => setControlsOpen(false)}
-          title="Committee controls"
+          title="Play-by-play controls"
           width={360}
           maxWidth={360}
           footer={undefined}

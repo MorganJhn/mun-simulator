@@ -458,6 +458,23 @@ export function ambientLabel(reason: string): string {
   return AMBIENT_LABELS[reason] ?? humanReason(reason);
 }
 
+/** Past-tense operation label for completed/committed rows (spec §32). */
+export const AMBIENT_PAST_LABELS: Record<string, string> = {
+  preparation_research: 'consulted research bank',
+  preparation_finalize: 'finalized preparation',
+  motion_intent: 'prepared a motion',
+  procedural_vote: 'cast a procedural vote',
+  floor_intent: 'requested the floor',
+  recognized_speech: 'drafted a speech',
+  listen_to_utterance: 'wrote conference notes',
+  formal_point: 'considered a formal point',
+  answer_directed_point: 'drafted a response',
+};
+
+export function ambientPastLabel(reason: string): string {
+  return AMBIENT_PAST_LABELS[reason] ?? ambientLabel(reason);
+}
+
 /** Opportunity ids look like `opp_<window>_<step>_<delegate>` (§A9). */
 export function opportunityWindow(opportunityId: string | null | undefined): string {
   const prefix = opportunityId?.split('_')[1];

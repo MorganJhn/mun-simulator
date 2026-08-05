@@ -230,6 +230,71 @@ export type ProceduralState = {
   [key: string]: unknown;
 };
 
+// ---------------------------------------------------------------------------
+// Corrective implementation spec (instructions(2).md) Part II: temporal model
+// ---------------------------------------------------------------------------
+
+/** Run lifecycle state (spec §4). Backend exposes running|paused|completed|
+ * failed only; the derived state is computed in committeeWorkspace.selectors. */
+export type RunLifecycleState =
+  | 'idle'
+  | 'running'
+  | 'pause_queued'
+  | 'paused'
+  | 'stopping'
+  | 'stopped'
+  | 'completed'
+  | 'failed';
+
+/** View cursor (spec §5): what the user is inspecting, distinct from run state. */
+export type ViewCursor =
+  | { mode: 'live' }
+  | { mode: 'historical'; step: number; activityId?: string };
+
+/** Split timing (spec §9): execution time vs commit time are never conflated. */
+export interface EventTiming {
+  startedAt?: string;
+  completedAt?: string;
+  committedAt?: string;
+  durationMs?: number;
+}
+
+/** Stream event class (spec §53). */
+export type StreamEventClass =
+  | 'public_record'
+  | 'private_operation'
+  | 'tool_summary'
+  | 'system_marker'
+  | 'step_header';
+
+/** Run snapshot for the play-by-play control panel (spec §51). */
+export interface RunSnapshot {
+  currentStep: number | null;
+  finalStep: number | null;
+  currentStepLabel: string;
+  nextStep: number | null;
+  nextStepLabel: string | null;
+  currentSpeakerId: string | null;
+  activeDelegateCount: number;
+  totalDelegateCount: number;
+  lifecycleState: RunLifecycleState;
+  playMode: 'manual' | 'auto';
+  pauseQueued: boolean;
+}
+
+/** Delegate roster row model (spec §52). */
+export interface DelegateRosterItem {
+  id: string;
+  countryName: string;
+  flagCode?: string;
+  lifecycle: 'active' | 'completed' | 'failed';
+  activityLabel?: string;
+  activityId?: string;
+  activityStartedAt?: string;
+  speechCount: number;
+  isCurrentSpeaker: boolean;
+}
+
 export type InspectorTab = 'overview' | 'state' | 'delegates' | 'context' | 'calls' | 'transcript';
 export type EventFilter = 'all' | 'public' | 'procedure' | 'agent' | 'errors';
 export type Page = 'runs' | 'workspace' | 'settings' | 'diagnostics';

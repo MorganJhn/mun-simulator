@@ -246,13 +246,22 @@ export function App() {
   };
 
   const toggleMode = () => {
-    setOmniscient((value) => {
-      const next = !value;
-      setNotice(next ? 'Omniscient Debug is active.' : 'Public View is active.');
-      return next;
-    });
-    window.setTimeout(() => setNotice(undefined), 4000);
+    const next = !omniscient;
+    setOmniscient(next);
+    if (next) {
+      setNotice('Omniscient Debug is active.');
+      window.setTimeout(() => setNotice(undefined), 4000);
+    }
   };
+
+  // Public View: clear private activity selection and show one toast (spec §16, §48).
+  useEffect(() => {
+    if (omniscient) return;
+    setSelection((current) => (current.kind === 'activity' ? { kind: 'none' } : current));
+    setNotice('Public View is active. Private execution traces are hidden.');
+    const timer = window.setTimeout(() => setNotice(undefined), 4000);
+    return () => window.clearTimeout(timer);
+  }, [omniscient]);
 
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
@@ -387,6 +396,7 @@ export function App() {
             delegateDebug={delegateDebug.data}
             omniscient={omniscient}
             pending={pending}
+            traceError={traces.isError}
             selection={selection}
             onSelectionChange={setSelection}
             onCommand={command}

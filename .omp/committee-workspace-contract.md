@@ -1,9 +1,13 @@
-# Committee Workspace — implementation contract (spec: mun-agent-harness-ui-v2-implementation-spec.md)
+# Committee Workspace — implementation contract
 
-Status: authoritative adjustments for the coding agent. The spec was drafted by
-GPT Sol from discussions + the v3 UI report, without codebase access. Every
-line below maps a spec requirement to the actual engine/API and records what
-was adjusted, added, or dropped. Spec sections are cited.
+Status: authoritative adjustments for the coding agent. Specs: the corrective
+"Committee Workspace Corrective Implementation Specification"
+(`instructions(2).md`) supersedes `mun-agent-harness-ui-v2-implementation-spec.md`
+for the Committee workspace; the corrective spec is implemented literally, and
+where it conflicts with the earlier spec or with engine reality, this contract
+records what was adjusted, added, or dropped, with corrective-spec sections
+cited. The v4 UI report (`mun-harness-ui-report-v4.pdf`) is the baseline the
+corrective spec was written against.
 
 ## Verified alignment (no change needed)
 
@@ -145,3 +149,88 @@ empty state and unavailable/private states use §17/§22.1/§25.4 copy.
 - `prefers-reduced-motion`: animated dots → static "Running" label; no insertion transitions (§23.2).
 - Tokens: §5 canonical names added as aliases in styles.css; workspace.css uses only canonical tokens.
 - **A17 — Breakpoint arithmetic.** The spec's §24.1 wide band (≥1440, left 408 / right 396) collides with §6's center minimum of 700 px: 408 + 700 + 396 = 1504 > 1440, so a 700 px center is impossible at 1440 and the three-column grid overflows the viewport. Implemented: the wide band starts at 1504 px (center ≥ 700 always); 1440 uses the standard band (340 / flexible center / 360). The standard band's center is `minmax(0, 1fr)` so 1180 (340 + 360 + 480 available) never overflows. Verified by the no-overflow suite at 1920/1600/1440/1280/1100/960.
+## Corrective amendments (instructions(2).md)
+
+The corrective spec's own breakpoints are arithmetically impossible at their
+stated bounds (its §12 wide band 336+680+432 = 1448 > 1440; its §13 standard
+band 300+620+400 = 1320 > 1180). Implemented bands below; the spec's target of
+an 830 px center at 1600 is hit exactly by the wide band.
+
+- **B1 — Breakpoint arithmetic (corrective §12–14).** Wide ≥1450 → `336px
+  minmax(680px,1fr) 432px` (center at 1600 = 830 px, the spec's target).
+  Standard 1322–1449 → `300px minmax(620px,1fr) 400px` (center ≥ 620 always).
+  1180–1321 → inspector overlay sheet (440 px, min(92vw, 560)); grid
+  `300px minmax(0,1fr)`. 960–1179 → same overlay, and the left rail collapses
+  while the inspector is open (`selectShouldCollapseLeftRail`: viewport < 1180
+  && inspector open). < 960 → single column; left controls live in the
+  "Play-by-play controls" drawer; only one drawer open at a time. The v3
+  contract's A17 bands (1504/1180–1503/900–1179) are superseded by B1.
+- **B2 — Backend lifecycle mapping (corrective §20–25).** The engine exposes
+  only `running | paused | completed | failed` run statuses (plus `abandoned`
+  invocations); `stopped` is never displayed. Derived lifecycle
+  (`RunLifecycleState`): pending `advance_one_step` → `running`;
+  `run_to_pause` → `pause_queued`; `pause` → `stopping`; `paused` with zero
+  committed steps → `idle` (a fresh run is created paused at phase
+  `preparation`); otherwise `paused`. `completed`/`failed` are terminal; no
+  timers or live labels render in terminal states.
+- **B3 — pause_queued / stopping derive from the pending command only.** The
+  engine applies `requestPause` synchronously (status flips to `paused`
+  immediately, no interrupt, no emitted event). The transient states therefore
+  come from the local pending-command cache, not from any event or status.
+- **B4 — No pause system event.** The engine emits no pause/stop event; the
+  PBP status block shows the transition (state chip + status line), which
+  satisfies the corrective spec's pause-visibility rule without fabricating an
+  event in the stream.
+- **B5 — Auto-run stays disabled.** The engine has no continuous-execution
+  command (`run_to_pause` stops at the next natural boundary; `resume` is a
+  reset). Per the corrective spec's escape clause, Auto-run renders as a
+  disabled fourth button with its tooltip; the §25 matrix's auto-run rows are
+  not observable.
+- **B6 — Failed-run recovery.** A `failed` run shows the terminal state;
+  "Run next step" is disabled. Recovery is offered in the Run details sheet
+  (its existing resume action), per corrective §24.3's exception.
+- **B7 — Stop semantics (corrective §24.3).** Stop maps to the engine `pause`
+  command; immediate stop while running is allowed (no confirm popover) — the
+  engine's own synchronous-lease 409 is surfaced as an error toast. Same
+  behavior as v3 A3, now justified by the corrective exception clause.
+- **B8 — Narrow-only "Play-by-play controls" trigger.** The corrective §27.2
+  ban on a "Committee controls" trigger applies to desktop widths where the
+  PBP is permanently visible. Below 960 the left rail is hidden, so the stream
+  header shows the "Play-by-play controls" trigger (opens the PBP drawer),
+  which §27.2's intent permits.
+
+## Corrective contract additions (A18–A25)
+
+- **A18 — Stop has no system event** (see B4): the stream shows no stop row;
+  the PBP block reflects the state transition.
+- **A19 — Idle/stopped mapping** (see B2): a never-started run renders
+  "Ready" (idle); `stopped` is never rendered.
+- **A20 — Narrow controls trigger** (see B8): visible only below 960; hidden
+  on desktop via high-specificity CSS (`.committee-stream__header
+  .committee-stream__controls-btn`) because the bundled `.btn` rule would
+  otherwise win the cascade.
+- **A21 — Tool-group collapse.** Ambient rows with > 2 tool rows render the
+  first two plus an inline "+N more {tool} calls" toggle; expanding inserts the
+  remaining rows in place (no jump). Selecting any tool row opens the exact
+  node in the trace inspector.
+- **A22 — Reasoning compression (corrective §39/§55).** Reasoning prose is
+  never split into fabricated child steps. A single node holds a ≤180-char
+  excerpt plus the full text behind "View raw" (CodeViewer); structured
+  reasoning steps (when a provider emits them) still render as real
+  `reasoning_step` nodes.
+- **A23 — Commit-time derivation.** A step group's "Committed" time = the
+  earliest public event of the same actor+step (for speech) else the step's
+  `completedAt` when the step is resolved; undefined when neither exists.
+  Preparation work that was never committed shows "Executed T" without a
+  commit time — never fabricated.
+- **A24 — Public-event detail.** The PublicEventInspector renders only the
+  committed public event's own content + meta (motion text / speech
+  transcript / vote details); it never pulls private trace data.
+- **A25 — View cursor.** The historical cursor is page-local state
+  (`{mode:'live'} | {mode:'historical'; step; activityId?}`); selecting an
+  activity from an earlier step (or any earlier step of a completed run) moves
+  the cursor and shows the banner. "Return to final state"/"Return live"
+  restores the cursor only — the selection persists. Banner copy: "Viewing
+  step N of M · Historical activity [Return to final state]" for terminal
+  runs; "Viewing step N · Live run is currently at step M [Return live]" for
+  live runs.

@@ -1,40 +1,45 @@
 import { expect, test } from '@playwright/test';
 import { advance, completeRun, createRun, openMore, pbpButtons } from './helpers.js';
 
-test.describe('shell (spec §4, §24)', () => {
+test.describe('shell (corrective §4, §12-15)', () => {
   test('pins the three-column grid at 1600 and keeps shell heights', async ({ page }) => {
     await page.setViewportSize({ width: 1600, height: 1000 });
     await createRun(page);
     await expect(page.locator('.nav-link', { hasText: 'Workspace' })).toHaveClass(/is-active/);
     const grid = await page.locator('.workspace-grid').evaluate((el) => getComputedStyle(el).gridTemplateColumns);
-    expect(grid.split(' ')[0]).toBe('408px');
-    expect(grid.split(' ')[2]).toBe('396px');
+    expect(grid.split(' ')[0]).toBe('336px');
+    expect(grid.split(' ')[2]).toBe('432px');
     const center = await page.locator('.workspace-col--center').evaluate((el) => Math.round(el.getBoundingClientRect().width));
-    expect(center).toBeGreaterThanOrEqual(700);
+    expect(center).toBeGreaterThanOrEqual(680);
     const headerH = await page.locator('.app-header').evaluate((el) => Math.round(el.getBoundingClientRect().height));
     expect(headerH).toBe(76);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
 
-  test('keeps 340/360 columns at 1440 and 300 + overlay inspector at 1100', async ({ page }) => {
+  test('keeps 300/400 columns at 1440 and 300 + 440 px overlay inspector at 1100', async ({ page }) => {
     const run = await createRun(page);
     await advance(page, 'run_to_pause', run.id);
     await page.reload();
     await page.setViewportSize({ width: 1440, height: 900 });
     let grid = await page.locator('.workspace-grid').evaluate((el) => getComputedStyle(el).gridTemplateColumns);
-    expect(grid.split(' ')[0]).toBe('340px');
-    expect(grid.split(' ')[2]).toBe('360px');
+    expect(grid.split(' ')[0]).toBe('300px');
+    expect(grid.split(' ')[2]).toBe('400px');
     await page.setViewportSize({ width: 1100, height: 900 });
     grid = await page.locator('.workspace-grid').evaluate((el) => getComputedStyle(el).gridTemplateColumns);
     expect(grid.split(' ')[0]).toBe('300px');
     expect(await page.locator('.workspace-col--right').count()).toBe(0);
     const headerH = await page.locator('.app-header').evaluate((el) => Math.round(el.getBoundingClientRect().height));
     expect(headerH).toBe(68);
-    // Activity selection renders as a 420 px overlay sheet below 1180.
+    // Activity selection renders as a 440 px overlay sheet below 1322, and the
+    // left rail collapses below 1180 while the inspector is open (§14).
     await page.locator('.stream-ambient').first().click();
     const sheet = page.locator('.side-sheet');
     await expect(sheet).toBeVisible();
-    expect(await sheet.evaluate((el) => Math.round(el.getBoundingClientRect().width))).toBe(420);
+    expect(await sheet.evaluate((el) => Math.round(el.getBoundingClientRect().width))).toBe(440);
+    await expect(page.locator('.workspace-col--left')).toBeHidden();
+    await page.keyboard.press('Escape');
+    await expect(sheet).toBeHidden();
+    await expect(page.locator('.workspace-col--left')).toBeVisible();
   });
 
   test('never wraps the app header at any supported width', async ({ page }) => {
@@ -68,19 +73,19 @@ test.describe('shell (spec §4, §24)', () => {
   });
 });
 
-test.describe('play-by-play (spec §12, §13)', () => {
+test.describe('play-by-play (corrective §22-25)', () => {
   test('shows the paused-state matrix with honest disabled states', async ({ page }) => {
     await createRun(page);
     const buttons = pbpButtons(page);
     await expect(buttons).toHaveCount(4);
-    await expect(buttons.nth(0)).toHaveText('Pause after step');
+    await expect(buttons.nth(0)).toHaveText('Pause after current step');
     await expect(buttons.nth(1)).toHaveText('Run next step');
     await expect(buttons.nth(2)).toHaveText('Stop now');
     await expect(buttons.nth(3)).toHaveText('Auto-run');
-    // Paused: Pause/Next enabled (run_to_pause is the queue mechanism, §A4),
-    // Stop disabled (the mock never exposes a running step, §A3), Auto
-    // disabled (no runtime support, §A2).
-    await expect(buttons.nth(0)).toBeEnabled();
+    // Paused/idle: Run next enabled; Pause/Stop disabled (the mock never
+    // exposes a running step, §25 matrix, contract B3); Auto always disabled
+    // (no runtime support, contract B5).
+    await expect(buttons.nth(0)).toBeDisabled();
     await expect(buttons.nth(1)).toBeEnabled();
     await expect(buttons.nth(2)).toBeDisabled();
     await expect(buttons.nth(3)).toBeDisabled();
@@ -97,9 +102,9 @@ test.describe('play-by-play (spec §12, §13)', () => {
     expect(step.stepSeq).toBe(1);
   });
 
-  test('Pause after step queues and stops at a pause boundary', async ({ page }) => {
+  test('run_to_pause queues and stops at a pause boundary', async ({ page }) => {
     const run = await createRun(page);
-    await page.getByRole('button', { name: 'Pause after step' }).click();
+    await advance(page, 'run_to_pause', run.id);
     await expect(page.locator('.pbp__value').first()).not.toHaveText('No step committed yet', { timeout: 20000 });
     await expect(page.locator('.header-status')).toHaveText('PAUSED');
     const step = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as { stepSeq: number };

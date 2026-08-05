@@ -1,22 +1,26 @@
 import { expect, test, type Page } from '@playwright/test';
 import { advance, commitUntilPublicEvents, createRun } from './helpers.js';
 
-test.describe('Public View gating (spec §22)', () => {
+test.describe('Public View gating (corrective §16, §47-49)', () => {
   const PRIVATE_PATTERNS = /\/runs\/[^/]+\/(context|invocations|provider-calls|tool-calls|traces)(\?|$)/;
 
-  test('hides ambient and tool rows and shows the private-trace explanation', async ({ page }) => {
+  test('hides private rows, shows the toast, and opens the public-event detail', async ({ page }) => {
     const run = await createRun(page);
     await commitUntilPublicEvents(page, run.id);
     await page.reload();
+    await page.setViewportSize({ width: 1600, height: 1000 });
     await expect(page.locator('.stream-ambient').first()).toBeVisible({ timeout: 20000 });
     await page.getByRole('button', { name: 'Public View' }).click();
+    await expect(page.getByText('Public View is active. Private execution traces are hidden.')).toBeVisible();
     await expect(page.locator('.stream-ambient')).toHaveCount(0);
-    await expect(page.locator('.stream-tool')).toHaveCount(0);
-    // Public floor events remain.
-    await expect(page.locator('.stream-motion, .stream-speech, .stream-chair').first()).toBeVisible();
-    // Selecting a public activity explains that the trace is private.
-    await page.locator('.stream-speech, .stream-motion').first().click();
-    await expect(page.getByText('Private execution traces are unavailable in Public View.')).toBeVisible();
+    await expect(page.locator('.stream-slot--tool')).toHaveCount(0);
+    // The right column collapses unless a public event is selected.
+    await expect(page.locator('.workspace-col--right')).toHaveCount(0);
+    // Public floor events remain and open the public-event detail.
+    await expect(page.locator('.stream-motion, .stream-speech, .stream-public').first()).toBeVisible();
+    await page.locator('.stream-motion').first().click();
+    await expect(page.locator('.inspector__eyebrow')).toHaveText('SELECTED PUBLIC EVENT');
+    await expect(page.locator('.workspace-col--right')).toHaveCount(1);
   });
 
   test('stops requesting private endpoints after switching to Public View', async ({ page }) => {

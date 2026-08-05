@@ -1,11 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import {
   ArrowRightCircle,
   Brain,
   Database,
   FileText,
-  Landmark,
   Loader2,
   OctagonAlert,
   RefreshCw,
@@ -14,22 +13,25 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import type { ContextReading, Delegate, Invocation, InvocationTrace, TraceEvent } from '../types.js';
-import { formatTime } from '../lib.js';
-import { durationLabel, statusTone } from '../present.js';
+import type { Delegate, Invocation } from '../types.js';
+import { formatClock, formatTime } from '../lib.js';
+import { durationLabel, statusTone, title } from '../present.js';
 import type { ActivityTraceVm, TraceNodeVm, TracePreviewVm } from '../committeeWorkspace.model.js';
-import { buildActivityTrace } from '../committeeWorkspace.model.js';
 import { CodeViewer, StatusIndicator } from './primitives.js';
 import { FlagAvatar } from './CommitteeStream.js';
 import '../styles/workspace.css';
 
 export type ActivityTraceInspectorProps = {
   activity: Invocation;
+  trace: ActivityTraceVm | undefined;
   delegates: Delegate[];
-  publicEvents: TraceEvent[];
-  context: ContextReading[];
-  traces: InvocationTrace[];
   omniscient: boolean;
+  /** The activity belongs to a prior step (spec §36). */
+  historical: boolean;
+  /** The run itself is completed or failed (spec §7). */
+  terminal: boolean;
+  loading: boolean;
+  traceError: boolean;
   expandedIds: Set<string>;
   collapsedIds: Set<string>;
   focusToolCallId: string | undefined;
@@ -40,25 +42,38 @@ export type ActivityTraceInspectorProps = {
   overlay?: boolean;
 };
 
-/** Default expansion (§19.1): root, reasoning cycle, draft, output, running path. */
+/** Default expansion (spec §41): root, running, error, focused ancestry. */
 export function defaultExpanded(node: TraceNodeVm, focusToolCallId?: string | undefined): boolean {
-  if (node.kind === 'root' || node.kind === 'reasoning_cycle' || node.kind === 'draft' || node.kind === 'output') return true;
-  if (node.status === 'running') return true;
-  if (focusToolCallId !== undefined && (node.id === `tool-${focusToolCallId}` || node.id === `draft-${focusToolCallId}`)) return true;
+  if (node.kind === 'root' || node.kind === 'output') return true;
+  if (node.status === 'running' || node.status === 'error') return true;
+  if (focusToolCallId !== undefined && (node.id === `tool-${focusToolCallId}` || node.id === `artifact-${focusToolCallId}`)) return true;
   return false;
 }
 
-/** Right-column inspector: SELECTED ACTIVITY TRACE + summary + recursive tree (§17-19). */
-export function ActivityTraceInspector({ activity, delegates, publicEvents, context, traces, omniscient, expandedIds, collapsedIds, focusToolCallId, onToggle, onClose, onSelectDelegate, onRetry, overlay = false }: ActivityTraceInspectorProps) {
+/** Right-column inspector: sticky title + summary + recursive tree (spec §35-41). */
+export function ActivityTraceInspector({ activity, trace, delegates, omniscient, historical, terminal, loading, traceError, expandedIds, collapsedIds, focusToolCallId, onToggle, onClose, onSelectDelegate, onRetry, overlay = false }: ActivityTraceInspectorProps) {
   const delegate = delegates.find((item) => item.id === activity.delegate_id);
   const country = delegate?.country ?? activity.delegate_id;
-  const reading = context.find((item) => item.invocationId === activity.id);
-  const trace = traces.find((item) => item.invocationId === activity.id);
-  const built = useMemo<ActivityTraceVm | undefined>(() => buildActivityTrace(activity, trace, reading, publicEvents), [activity, trace, reading, publicEvents]);
+  const [viewer, setViewer] = useState<{ title: string; value: string; kind?: string } | undefined>(undefined);
 
-  const [viewer, setViewer] = useState<{ title: string; value: string } | undefined>(undefined);
+  const statusLabel = (() => {
+    const base = trace ? title(trace.status) : title(activity.status);
+    if (trace) return `${base} · Step ${trace.step}`;
+    return base;
+  })();
+  const historicLabel = historical ? 'Historical activity' : terminal ? 'Completed activity' : undefined;
 
-  const loading = traces.length === 0 && activity.status === 'running';
+  const timingLine = useMemo(() => {
+    if (!trace) return undefined;
+    if (trace.status === 'running') {
+      return `Started ${formatTime(trace.startedAt)}`;
+    }
+    const duration = durationLabel(trace.startedAt, trace.finishedAt);
+    if (trace.committedAt && trace.committedAt >= trace.startedAt) {
+      return `Executed ${formatClock(trace.startedAt)} · Committed ${formatClock(trace.committedAt)} · Duration ${duration}`;
+    }
+    return `Executed ${formatClock(trace.startedAt)} · Duration ${duration}`;
+  }, [trace]);
 
   return (
     <section className="inspector" aria-label="Activity trace inspector">
@@ -73,30 +88,36 @@ export function ActivityTraceInspector({ activity, delegates, publicEvents, cont
         <FlagAvatar country={country} size={28} />
         <div className="inspector__summary-main">
           <span className="inspector__country">{country}</span>
-          <span className="inspector__title">{built?.title ?? activity.reason}</span>
+          <span className="inspector__title">{trace?.title ?? activity.reason}</span>
         </div>
-        <StatusIndicator tone={statusTone(activity.status)} label={built?.status ?? activity.status} />
+        <div className="inspector__summary-status">
+          {historicLabel ? <span className="inspector__historic">{historicLabel}</span> : null}
+          <StatusIndicator tone={statusTone(activity.status)} label={statusLabel} />
+        </div>
       </div>
-      <p className="inspector__meta mono">
-        Started {formatTime(activity.created_at)} · {durationLabel(activity.created_at, built?.finishedAt)} elapsed
-      </p>
+      {timingLine ? <p className="inspector__meta mono">{timingLine}</p> : null}
 
-      {built ? (
+      {trace ? (
         <TraceTree
-          node={built.root}
+          node={trace.root}
           depth={0}
           ancestorContinuation={[]}
           expandedIds={expandedIds}
           collapsedIds={collapsedIds}
           focusToolCallId={focusToolCallId}
           onToggle={onToggle}
-          onOpenViewer={(title, value) => setViewer({ title, value })}
+          onOpenViewer={(titleValue, value, kind) => setViewer({ title: titleValue, value, ...(kind !== undefined ? { kind } : {}) })}
         />
       ) : loading ? (
         <div className="inspector__skeleton" aria-label="Loading trace">
           {[0, 1, 2, 2, 3].map((indent, index) => (
             <span key={index} className="inspector__skeleton-line" style={{ marginLeft: indent * 20 }} />
           ))}
+        </div>
+      ) : traceError ? (
+        <div className="inspector__unavailable">
+          <p>Trace could not be loaded.</p>
+          <button type="button" className="btn btn--ghost btn--sm" onClick={onRetry}><RefreshCw size={13} />Retry</button>
         </div>
       ) : (
         <div className="inspector__unavailable">
@@ -105,35 +126,34 @@ export function ActivityTraceInspector({ activity, delegates, publicEvents, cont
         </div>
       )}
 
-      {!omniscient ? (
-        <p className="inspector__private-note">Private execution traces are unavailable in Public View.</p>
-      ) : null}
-
       <CodeViewer
         open={viewer !== undefined}
         onClose={() => setViewer(undefined)}
         title={viewer?.title ?? 'Payload'}
-        kind="json"
+        kind={viewer?.kind ?? 'json'}
         value={viewer?.value ?? ''}
       />
     </section>
   );
 }
 
-/** One recursive trace node with connector gutter (§18). */
-function TraceTreeNodeInner({ node, depth, ancestorContinuation, expandedIds, collapsedIds, focusToolCallId, onToggle, onOpenViewer }: {
+/** One recursive trace node with connector gutter (spec §37). */
+function TraceTreeNodeInner({ node, depth, ancestorContinuation, expandedIds, collapsedIds, focusToolCallId, activeNodeId, onActivate, onToggle, onOpenViewer }: {
   node: TraceNodeVm;
   depth: number;
   ancestorContinuation: boolean[];
   expandedIds: Set<string>;
   collapsedIds: Set<string>;
   focusToolCallId: string | undefined;
+  activeNodeId: string | undefined;
+  onActivate: (id: string) => void;
   onToggle: (node: TraceNodeVm) => void;
-  onOpenViewer: (title: string, value: string) => void;
+  onOpenViewer: (title: string, value: string, kind?: string) => void;
 }) {
   const hasChildren = node.children.length > 0;
+  const hasRaw = node.raw !== undefined;
   const expanded = expandedIds.has(node.id) ? true : collapsedIds.has(node.id) ? false : defaultExpanded(node, focusToolCallId);
-  const focused = focusToolCallId !== undefined && (node.id === `tool-${focusToolCallId}` || node.id === `draft-${focusToolCallId}`);
+  const focused = focusToolCallId !== undefined && (node.id === `tool-${focusToolCallId}` || node.id === `artifact-${focusToolCallId}`);
   const rowRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -154,17 +174,21 @@ function TraceTreeNodeInner({ node, depth, ancestorContinuation, expandedIds, co
         ref={rowRef}
         role="treeitem"
         aria-level={depth + 1}
-        aria-expanded={hasChildren ? expanded : undefined}
+        aria-expanded={hasChildren || hasRaw ? expanded : undefined}
         aria-selected={focused || undefined}
         id={node.id}
-        className={`trace-node__row${focused ? ' is-focused' : ''}`}
+        data-trace-row={node.id}
+        tabIndex={activeNodeId === node.id ? 0 : -1}
+        className={`trace-node__row${focused ? ' is-focused' : ''}${activeNodeId === node.id ? ' is-active' : ''}`}
         style={{ paddingLeft: depth * 20 }}
+        onClick={() => onActivate(node.id)}
+        onFocus={() => onActivate(node.id)}
         onKeyDown={(event) => {
-          if (event.key === 'ArrowRight' && hasChildren && !expanded) {
+          if (event.key === 'ArrowRight' && (hasChildren || hasRaw) && !expanded) {
             event.preventDefault();
             onToggle(node);
           }
-          if (event.key === 'ArrowLeft' && hasChildren && expanded) {
+          if (event.key === 'ArrowLeft' && (hasChildren || hasRaw) && expanded) {
             event.preventDefault();
             onToggle(node);
           }
@@ -172,12 +196,15 @@ function TraceTreeNodeInner({ node, depth, ancestorContinuation, expandedIds, co
       >
         {lines}
         {depth > 0 ? <span className="trace-line trace-line--h" style={{ left: (depth - 1) * 20 + 8 }} /> : null}
-        {hasChildren ? (
+        {hasChildren || hasRaw ? (
           <button
             type="button"
             className="trace-node__toggle"
             aria-label={expanded ? 'Collapse trace node' : 'Expand trace node'}
-            onClick={() => onToggle(node)}
+            onClick={(event) => {
+              event.stopPropagation();
+              onToggle(node);
+            }}
           >
             <span className={`trace-node__chevron${expanded ? ' is-open' : ''}`} aria-hidden="true" />
           </button>
@@ -188,14 +215,20 @@ function TraceTreeNodeInner({ node, depth, ancestorContinuation, expandedIds, co
         <div className="trace-node__content">
           <div className="trace-node__primary">
             <span className={`trace-node__label trace-node__label--${node.kind}`}>{node.label}</span>
-            {node.finishedAt ? <span className="trace-node__duration mono">{durationLabel(node.startedAt, node.finishedAt, node.durationMs)}</span> : null}
+            {node.finishedAt && node.finishedAt !== node.startedAt ? <span className="trace-node__duration mono">{durationLabel(node.startedAt, node.finishedAt, node.durationMs)}</span> : null}
             <TraceStatus status={node.status} />
           </div>
           {node.summary ? <div className="trace-node__summary">{node.summary}</div> : null}
+          {node.kind === 'reasoning' && node.children.length === 0 && !node.raw ? (
+            <p className="trace-node__unavailable">No structured reasoning trace was recorded.</p>
+          ) : null}
+          {expanded && node.raw ? <pre className="trace-node__raw">{node.raw}</pre> : null}
           {expanded && node.inputPreview ? <TracePreview title="Input" preview={node.inputPreview} onOpenViewer={onOpenViewer} /> : null}
           {expanded && node.outputPreview ? <TracePreview title="Output" preview={node.outputPreview} onOpenViewer={onOpenViewer} /> : null}
-          {expanded && node.kind === 'reasoning_cycle' && node.children.length === 0 ? (
-            <p className="trace-node__unavailable">No reasoning trace was emitted for this activity.</p>
+          {node.raw ? (
+            <button type="button" className="btn btn--ghost btn--sm trace-node__raw-btn" onClick={(event) => { event.stopPropagation(); onOpenViewer(`${node.label} — raw reasoning`, node.raw ?? '', 'text'); }}>
+              View raw
+            </button>
           ) : null}
         </div>
       </div>
@@ -210,6 +243,8 @@ function TraceTreeNodeInner({ node, depth, ancestorContinuation, expandedIds, co
               expandedIds={expandedIds}
               collapsedIds={collapsedIds}
               focusToolCallId={focusToolCallId}
+              activeNodeId={activeNodeId}
+              onActivate={onActivate}
               onToggle={onToggle}
               onOpenViewer={onOpenViewer}
             />
@@ -228,10 +263,40 @@ export function TraceTree({ node, depth, ancestorContinuation, expandedIds, coll
   collapsedIds: Set<string>;
   focusToolCallId: string | undefined;
   onToggle: (node: TraceNodeVm) => void;
-  onOpenViewer: (title: string, value: string) => void;
+  onOpenViewer: (title: string, value: string, kind?: string) => void;
 }) {
+  const [activeNodeId, setActiveNodeId] = useState<string | undefined>(undefined);
+
+  const visible = useMemo(
+    () => visibleNodeIds(node, expandedIds, collapsedIds, focusToolCallId),
+    [node, expandedIds, collapsedIds, focusToolCallId],
+  );
+
+  const moveActive = (delta: number) => {
+    const current = activeNodeId !== undefined ? visible.indexOf(activeNodeId) : 0;
+    const next = Math.min(visible.length - 1, Math.max(0, current + delta));
+    const id = visible[next];
+    if (id === undefined) return;
+    setActiveNodeId(id);
+    document.querySelector<HTMLElement>(`[data-trace-row="${CSS.escape(id)}"]`)?.focus();
+  };
+
   return (
-    <div className="trace-tree" role="tree" aria-label="Activity execution trace">
+    <div
+      className="trace-tree"
+      role="tree"
+      aria-label="Activity execution trace"
+      onKeyDown={(event: ReactKeyboardEvent<HTMLDivElement>) => {
+        if (event.key === 'ArrowDown') {
+          event.preventDefault();
+          moveActive(1);
+        }
+        if (event.key === 'ArrowUp') {
+          event.preventDefault();
+          moveActive(-1);
+        }
+      }}
+    >
       <TraceTreeNodeInner
         node={node}
         depth={depth}
@@ -239,6 +304,8 @@ export function TraceTree({ node, depth, ancestorContinuation, expandedIds, coll
         expandedIds={expandedIds}
         collapsedIds={collapsedIds}
         focusToolCallId={focusToolCallId}
+        activeNodeId={activeNodeId}
+        onActivate={setActiveNodeId}
         onToggle={onToggle}
         onOpenViewer={onOpenViewer}
       />
@@ -246,29 +313,36 @@ export function TraceTree({ node, depth, ancestorContinuation, expandedIds, coll
   );
 }
 
-/** Node-kind icon with the spec's semantic colors (§18.5). */
+/** Depth-first ids of visible tree nodes under the current expansion state. */
+function visibleNodeIds(node: TraceNodeVm, expandedIds: Set<string>, collapsedIds: Set<string>, focusToolCallId: string | undefined): string[] {
+  const expanded = expandedIds.has(node.id) ? true : collapsedIds.has(node.id) ? false : defaultExpanded(node, focusToolCallId);
+  const ids = [node.id];
+  if (expanded) {
+    for (const child of node.children) ids.push(...visibleNodeIds(child, expandedIds, collapsedIds, focusToolCallId));
+  }
+  return ids;
+}
+
+/** Node-kind icon with semantic colors (spec §38). */
 export function TraceNodeIcon({ kind, status }: { kind: TraceNodeVm['kind']; status: TraceNodeVm['status'] }) {
   switch (kind) {
     case 'root':
-      return <Workflow size={14} className="trace-icon trace-icon--purple" aria-hidden="true" />;
+      return <Workflow size={14} className="trace-icon trace-icon--root" aria-hidden="true" />;
     case 'trigger':
-      return <Zap size={13} className="trace-icon trace-icon--blue" aria-hidden="true" />;
+      return <Zap size={13} className="trace-icon trace-icon--trigger" aria-hidden="true" />;
     case 'context':
-      return <Database size={13} className="trace-icon trace-icon--blue" aria-hidden="true" />;
-    case 'reasoning_cycle':
-      return <Brain size={13} className="trace-icon trace-icon--purple" aria-hidden="true" />;
+      return <Database size={13} className="trace-icon trace-icon--context" aria-hidden="true" />;
+    case 'reasoning':
     case 'reasoning_step':
-      return <span className="trace-icon trace-icon--dot trace-icon--purple" aria-hidden="true" />;
-    case 'tool_call':
-      return <Wrench size={13} className="trace-icon trace-icon--green" aria-hidden="true" />;
-    case 'draft':
-      return <FileText size={13} className="trace-icon trace-icon--purple" aria-hidden="true" />;
+      return <Brain size={13} className="trace-icon trace-icon--reasoning" aria-hidden="true" />;
+    case 'tool':
+      return <Wrench size={13} className="trace-icon trace-icon--tool" aria-hidden="true" />;
+    case 'artifact':
+      return <FileText size={13} className="trace-icon trace-icon--artifact" aria-hidden="true" />;
     case 'output':
-      return <ArrowRightCircle size={13} className="trace-icon trace-icon--blue" aria-hidden="true" />;
+      return <ArrowRightCircle size={13} className="trace-icon trace-icon--output" aria-hidden="true" />;
     case 'error':
-      return <OctagonAlert size={13} className="trace-icon trace-icon--red" aria-hidden="true" />;
-    case 'system':
-      return <Landmark size={13} className="trace-icon trace-icon--gray" aria-hidden="true" />;
+      return <OctagonAlert size={13} className="trace-icon trace-icon--error" aria-hidden="true" />;
   }
 }
 
@@ -278,8 +352,8 @@ export function TraceStatus({ status }: { status: TraceNodeVm['status'] }) {
   return <span className={`trace-status trace-status--${status}`}>{status}</span>;
 }
 
-/** Compact input/output preview (§19.2). */
-function TracePreview({ title, preview, onOpenViewer }: { title: string; preview: TracePreviewVm; onOpenViewer: (title: string, value: string) => void }) {
+/** Compact input/output preview (spec §40: payloads on demand only). */
+function TracePreview({ title, preview, onOpenViewer }: { title: string; preview: TracePreviewVm; onOpenViewer: (title: string, value: string, kind?: string) => void }) {
   const text = preview.text ?? '';
   const snippet = text.length > 220 ? `${text.slice(0, 220)}…` : text;
   const hasViewer = preview.openActionLabel !== undefined && text.length > 0;
@@ -298,12 +372,10 @@ function TracePreview({ title, preview, onOpenViewer }: { title: string; preview
         <span className="trace-preview__empty">No payload recorded.</span>
       )}
       {hasViewer ? (
-        <button type="button" className="btn btn--ghost btn--sm" onClick={() => onOpenViewer(preview.resourceId ?? 'Payload', text)}>
+        <button type="button" className="btn btn--ghost btn--sm" onClick={() => onOpenViewer(preview.openActionLabel ?? title, text, preview.format === 'json' ? 'json' : 'text')}>
           {preview.openActionLabel}
         </button>
       ) : null}
     </div>
   );
 }
-
-export type { TraceNodeVm };

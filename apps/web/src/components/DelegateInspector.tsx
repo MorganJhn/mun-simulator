@@ -27,6 +27,7 @@ export type DelegateInspectorProps = {
 /** Delegate mode: identity + state, operation, actions, notes, utilization (§21). */
 export function DelegateInspector({ delegate, run, state, invocations, toolCalls, context, delegateDebug, events, omniscient, onSelectActivity, onClose, overlay = false }: DelegateInspectorProps) {
   const status = delegateStatus(delegate, run, state, invocations);
+  const terminal = run?.status === 'completed' || run?.status === 'failed';
 
   const mine = useMemo(() => invocations.filter((item) => item.delegate_id === delegate.id), [invocations, delegate.id]);
   const latest = mine.at(-1);
@@ -70,7 +71,7 @@ export function DelegateInspector({ delegate, run, state, invocations, toolCalls
           <DefinitionList items={items} variant="compact" />
         </Section>
 
-        {latest ? (
+        {!terminal && latest ? (
           <Section title="Current operation">
             <button
               type="button"
@@ -84,6 +85,9 @@ export function DelegateInspector({ delegate, run, state, invocations, toolCalls
               </span>
             </button>
           </Section>
+        ) : null}
+        {terminal && mine.length > 0 ? (
+          <p className="inspector__muted">Delegate final state: {title(status)}. All activities are historical.</p>
         ) : null}
 
         {ownEvents.length > 0 ? (

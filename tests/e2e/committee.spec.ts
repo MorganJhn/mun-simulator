@@ -1,26 +1,27 @@
 import { expect, test } from '@playwright/test';
-import { advance, commitUntilPublicEvents, createRun, pbpButtons } from './helpers.js';
+import { advance, commitUntilPublicEvents, completeRun, createRun } from './helpers.js';
 
-test.describe('committee stream (spec §10, §15-16)', () => {
-  test('renders phase separators in order and ambient/tool rows in omniscient mode', async ({ page }) => {
+test.describe('committee stream (corrective §10, §28-32)', () => {
+  test('renders step groups in order with subheaders and ambient/tool rows in omniscient mode', async ({ page }) => {
     const run = await createRun(page);
     await advance(page, 'run_to_pause', run.id);
     await page.reload();
-    await expect(page.locator('.stream-phase').first()).toBeVisible({ timeout: 20000 });
-    const labels = await page.locator('.stream-phase__label').allTextContents();
-    expect(labels[0]).toBe('PREPARATION');
+    await expect(page.locator('.stream-step').first()).toBeVisible({ timeout: 20000 });
+    const labels = await page.locator('.stream-step__label').allTextContents();
+    expect(labels[0]).toBe('STEP 1 · PREPARATION');
+    // Each committed group carries PRIVATE EXECUTION / COMMITTED RECORD.
+    await expect(page.locator('.stream-sub--private').first()).toBeVisible();
+    await expect(page.locator('.stream-sub:not(.stream-sub--private)').first()).toBeVisible();
     await expect(page.locator('.stream-ambient').first()).toBeVisible();
-    await expect(page.locator('.stream-tool').first()).toBeVisible();
-    await expect(page.locator('.stream-system').first()).toBeVisible();
-    // Chair procedure rows appear once the conference opens; system rows are
-    // present during preparation and are not selectable.
+    await expect(page.locator('.stream-slot--tool').first()).toBeVisible();
+    // System rows are present during preparation and are not selectable.
     await expect(page.locator('.stream-system').first()).toBeVisible();
   });
 
   test('shows the empty state before the first step', async ({ page }) => {
     await createRun(page);
     await expect(page.getByText('No committee events have been committed yet.')).toBeVisible();
-    await expect(page.getByText('Start the next step to begin the proceeding.')).toBeVisible();
+    await expect(page.getByText('Start the first step from Play-by-Play Control.')).toBeVisible();
   });
 
   test('shows a motion event once the motion window commits and keeps auto-follow live', async ({ page }) => {
@@ -35,6 +36,7 @@ test.describe('committee stream (spec §10, §15-16)', () => {
     const run = await createRun(page);
     await commitUntilPublicEvents(page, run.id);
     await page.reload();
+    await page.setViewportSize({ width: 1600, height: 1000 });
     await expect(page.locator('.stream-ambient').first()).toBeVisible({ timeout: 20000 });
     // Ambient row click opens the activity trace.
     await page.locator('.stream-ambient').first().click();
@@ -66,11 +68,60 @@ test.describe('committee stream (spec §10, §15-16)', () => {
   });
 });
 
-test.describe('activity trace inspector (spec §17-20)', () => {
-  test('builds a nested tree with trigger, context, reasoning, draft and output', async ({ page }) => {
+test.describe('historical view cursor (corrective §33-34)', () => {
+  test('selecting a prior-step activity shows the banner; Return live restores the cursor', async ({ page }) => {
+    const run = await createRun(page);
+    await advance(page, 'run_to_pause', run.id);
+    await advance(page, 'run_to_pause', run.id);
+    await page.reload();
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await expect(page.locator('.stream-ambient').first()).toBeVisible({ timeout: 20000 });
+    // Select an activity from an early step while the run is live.
+    await page.locator('.stream-ambient').first().click();
+    await expect(page.locator('.stream-historical')).toContainText(/Viewing step \d+ · Live run is currently at step \d+/);
+    await expect(page.locator('.stream-historical')).toContainText('Return live');
+    await expect(page.locator('.inspector__historic')).toHaveText('Historical activity');
+    // No live timers while inspecting history.
+    await expect(page.locator('.inspector__meta')).not.toContainText('Running');
+    // Return live removes the banner but keeps the selection.
+    await page.locator('.stream-historical').getByRole('button', { name: 'Return live' }).click();
+    await expect(page.locator('.stream-historical')).toHaveCount(0);
+    await expect(page.locator('.stream-slot__inspecting')).toContainText('Inspecting');
+  });
+
+  test('a completed run labels the final step Completed activity with no live timers', async ({ page }) => {
+    const run = await createRun(page);
+    await completeRun(page, run.id);
+    await page.reload();
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await expect(page.locator('.stream-ambient').first()).toBeVisible({ timeout: 20000 });
+    const runInfo = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as { stepSeq: number };
+    // The last activity may belong to the final step or an earlier one; the
+    // chip and banner must agree with the selected step (spec §34).
+    await page.locator('.stream-ambient').last().click();
+    const summaryStatus = await page.locator('.inspector__summary-status').textContent();
+    const stepNum = Number((summaryStatus ?? '').match(/Step (\d+)/)?.[1] ?? NaN);
+    expect(Number.isFinite(stepNum)).toBe(true);
+    if (stepNum === runInfo.stepSeq) {
+      await expect(page.locator('.stream-historical')).toHaveCount(0);
+      await expect(page.locator('.inspector__historic')).toHaveText('Completed activity');
+    } else {
+      await expect(page.locator('.stream-historical')).toContainText(/Viewing step \d+ of \d+/);
+      await expect(page.locator('.inspector__historic')).toHaveText('Historical activity');
+    }
+    // Terminal runs never show live roster states or live timers.
+    const rosterStates = await page.locator('.delegate-row').allTextContents();
+    for (const state of rosterStates) expect(state).toMatch(/Completed|Failed/);
+    await expect(page.locator('.stream-slot__inspecting')).toContainText('Inspecting');
+  });
+});
+
+test.describe('activity trace inspector (corrective §35-42)', () => {
+  test('builds a nested tree with trigger, context, reasoning, tools and output', async ({ page }) => {
     const run = await createRun(page);
     await advance(page, 'run_to_pause', run.id);
     await page.reload();
+    await page.setViewportSize({ width: 1600, height: 1000 });
     await expect(page.locator('.stream-ambient').first()).toBeVisible({ timeout: 20000 });
     await page.locator('.stream-ambient').first().click();
     await expect(page.locator('.trace-node__row').first()).toBeVisible();
@@ -79,9 +130,9 @@ test.describe('activity trace inspector (spec §17-20)', () => {
     expect(labels.some((label) => label.startsWith('Trigger:'))).toBe(true);
     expect(labels.some((label) => label.startsWith('Context'))).toBe(true);
     expect(labels.some((label) => label.startsWith('Reasoning cycle'))).toBe(true);
-    // The mock emits no reasoning, so the cycle renders the §11.1 copy.
-    expect(await page.getByText('No reasoning trace was emitted for this activity.').count()).toBeGreaterThanOrEqual(1);
-    expect(labels.some((label) => /Draft|output/i.test(label))).toBe(true);
+    expect(labels.some((label) => /Artifact|output/i.test(label))).toBe(true);
+    // The mock emits no reasoning; the compressed cycle shows the §39 copy.
+    await expect(page.getByText('No structured reasoning trace was recorded.')).toBeVisible();
     // Connector lines are present on nested rows.
     expect(await page.locator('.trace-node__row .trace-line--v').count()).toBeGreaterThan(0);
     expect(await page.locator('.trace-node__row').first().getAttribute('aria-level')).not.toBeNull();
@@ -90,20 +141,21 @@ test.describe('activity trace inspector (spec §17-20)', () => {
     await expect(page.locator('.trace-node__row').first()).toHaveAttribute('role', 'treeitem');
   });
 
-  test('a tool Details click auto-expands and focuses the matching trace node', async ({ page }) => {
+  test('a tool Inspect click auto-expands and focuses the matching trace node', async ({ page }) => {
     const run = await createRun(page);
     await advance(page, 'run_to_pause', run.id);
     await advance(page, 'run_to_pause', run.id);
     await page.reload();
-    await expect(page.locator('.stream-tool').first()).toBeVisible({ timeout: 20000 });
-    const toolName = await page.locator('.stream-tool .stream-tool__name').first().textContent();
-    await page.locator('.stream-tool').first().getByRole('button', { name: 'Details' }).click();
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await expect(page.locator('.stream-slot--tool').first()).toBeVisible({ timeout: 20000 });
+    const toolName = await page.locator('.stream-slot--tool .stream-tool__name').first().textContent();
+    await page.locator('.stream-slot--tool').first().getByRole('button', { name: 'Inspect' }).click();
     await expect(page.locator('.trace-node__row.is-focused')).toBeVisible({ timeout: 10000 });
-    // Write calls surface as "Draft: …" nodes; reads keep the tool name.
+    // Read calls keep the tool name; write calls surface as "Artifact: …" nodes.
     const focusedLabel = await page.locator('.trace-node__row.is-focused .trace-node__label').textContent();
-    expect(focusedLabel === null || focusedLabel.startsWith('Draft:') || focusedLabel.includes(toolName ?? '')).toBe(true);
+    expect(focusedLabel === null || focusedLabel.startsWith('Artifact:') || focusedLabel.includes(toolName ?? '')).toBe(true);
     await expect(page.locator('.trace-node__row.is-focused')).toHaveAttribute('aria-selected', 'true');
-    // The focused node shows its compact input/output preview inline (§19.2).
+    // The focused node shows its compact input/output preview inline.
     await expect(page.locator('.trace-node__row.is-focused .trace-preview').first()).toBeVisible();
   });
 
@@ -114,8 +166,7 @@ test.describe('activity trace inspector (spec §17-20)', () => {
     await expect(page.locator('.stream-ambient').first()).toBeVisible({ timeout: 20000 });
     await page.locator('.stream-ambient').first().click();
     const before = await page.locator('.trace-node__row').count();
-    // Collapse the root (the mock emits no reasoning children, so the cycle
-    // has no toggle), then refetch and verify the state survives.
+    // Collapse the root, then refetch and verify the state survives.
     await page.locator('.trace-node__row').first().getByRole('button', { name: 'Collapse trace node' }).click();
     const collapsedBefore = await page.locator('.trace-node__row').count();
     expect(collapsedBefore).toBe(1);
@@ -123,35 +174,43 @@ test.describe('activity trace inspector (spec §17-20)', () => {
     await expect(page.locator('.trace-node__row')).toHaveCount(collapsedBefore, { timeout: 20000 });
   });
 
-  test('a selected speech row shows the private-trace placeholder in Public View', async ({ page }) => {
+  test('a selected public event shows the public-event detail in Public View', async ({ page }) => {
     const run = await createRun(page);
     await commitUntilPublicEvents(page, run.id);
     await page.reload();
+    await page.setViewportSize({ width: 1600, height: 1000 });
     await expect(page.locator('.stream-motion').first()).toBeVisible({ timeout: 20000 });
     await page.getByRole('button', { name: 'Public View' }).click();
+    await expect(page.getByText('Public View is active. Private execution traces are hidden.')).toBeVisible();
     await expect(page.locator('.stream-ambient')).toHaveCount(0);
-    await expect(page.locator('.stream-tool')).toHaveCount(0);
+    await expect(page.locator('.stream-slot--tool')).toHaveCount(0);
     await page.locator('.stream-motion').first().click();
-    await expect(page.getByText('Private execution traces are unavailable in Public View.')).toBeVisible();
+    await expect(page.locator('.inspector__eyebrow')).toHaveText('SELECTED PUBLIC EVENT');
+    await expect(page.locator('.inspector__title')).toContainText(/motion|Motion/i);
     await page.getByRole('button', { name: 'Omniscient Debug' }).click();
     await expect(page.locator('.stream-ambient').first()).toBeVisible();
   });
 });
 
-test.describe('delegate roster and inspector (spec §14, §21)', () => {
-  test('roster lists delegates with speeches and a speaking indicator', async ({ page }) => {
+test.describe('delegate roster and inspector (corrective §26, §21)', () => {
+  test('roster lists delegates with honest domain state lines', async ({ page }) => {
     const run = await createRun(page);
     await commitUntilPublicEvents(page, run.id);
     await page.reload();
     await expect(page.locator('.delegate-row').first()).toBeVisible({ timeout: 20000 });
     expect(await page.locator('.delegate-row').count()).toBeGreaterThanOrEqual(3);
-    await expect(page.locator('.delegate-row').first().getByText(/speech|Speaking|Live/i).first()).toBeVisible();
+    // Domain verbs only: no generic "Live" labels.
+    const states = await page.locator('.delegate-row').allTextContents();
+    for (const state of states) {
+      expect(state).toMatch(/Waiting for recognition|Preparing|Speaking|Recognized|Drafting|Casting|Completed|Failed/);
+    }
   });
 
   test('delegate identity opens the delegate inspector, not the trace', async ({ page }) => {
     const run = await createRun(page);
     await advance(page, 'run_to_pause', run.id);
     await page.reload();
+    await page.setViewportSize({ width: 1600, height: 1000 });
     await expect(page.locator('.stream-ambient .delegate-identity').first()).toBeVisible({ timeout: 20000 });
     await page.locator('.stream-ambient .delegate-identity').first().click();
     await expect(page.locator('.inspector__country').first()).toBeVisible();
@@ -166,6 +225,7 @@ test.describe('delegate roster and inspector (spec §14, §21)', () => {
   test('a roster row selects the delegate', async ({ page }) => {
     const run = await createRun(page);
     await page.reload();
+    await page.setViewportSize({ width: 1600, height: 1000 });
     await expect(page.locator('.delegate-row').first()).toBeVisible({ timeout: 20000 });
     await page.locator('.delegate-row').first().click();
     await expect(page.locator('.delegate-row').first()).toHaveClass(/is-selected/);
@@ -173,14 +233,14 @@ test.describe('delegate roster and inspector (spec §14, §21)', () => {
   });
 });
 
-test.describe('workspace responsive behavior (spec §24)', () => {
-  test('left column becomes a Committee controls sheet below 900 px', async ({ page }) => {
+test.describe('workspace responsive behavior (corrective §12-15)', () => {
+  test('left column becomes a Play-by-play controls sheet below 960 px', async ({ page }) => {
     await page.setViewportSize({ width: 860, height: 900 });
     await createRun(page);
-    await expect(page.getByRole('button', { name: /Committee controls/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Play-by-play controls/ })).toBeVisible();
     await expect(page.locator('.workspace-col--left')).toBeHidden();
-    await page.getByRole('button', { name: /Committee controls/ }).click();
-    const sheet = page.getByRole('dialog', { name: 'Committee controls' });
+    await page.getByRole('button', { name: /Play-by-play controls/ }).click();
+    const sheet = page.getByRole('dialog', { name: 'Play-by-play controls' });
     await expect(sheet).toBeVisible();
     await expect(sheet.locator('.pbp')).toBeVisible();
     await expect(sheet.locator('.roster')).toBeVisible();

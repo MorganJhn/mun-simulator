@@ -83,8 +83,9 @@ test.describe('accessibility (spec §23)', () => {
     const run = await createRun(page);
     await advance(page, 'run_to_pause', run.id);
     await page.reload();
-    await expect(page.locator('.stream-slot.is-focusable').first()).toBeVisible({ timeout: 20000 });
-    await page.locator('.stream-slot.is-focusable').first().focus();
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await expect(page.locator('.stream-slot[tabindex="0"]').first()).toBeVisible({ timeout: 20000 });
+    await page.locator('.stream-slot[tabindex="0"]').first().focus();
     await page.keyboard.press('Enter');
     await expect(page.locator('.inspector__eyebrow')).toHaveText('SELECTED ACTIVITY TRACE', { timeout: 10000 });
   });

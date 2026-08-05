@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MUN Agent Harness — Committee Workspace UI Report v7</title>
+<style>
+  :root {
+    --ink: #16202e;
+    --muted: #5b6b7f;
+    --rule: #d8dfe8;
+    --accent: #1d5fd6;
+    --accent-soft: #eaf1fd;
+    --chip: #eef2f7;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: "Helvetica Neue", Helvetica, Arial, system-ui, sans-serif;
+    color: var(--ink);
+    font-size: 10pt;
+    line-height: 1.5;
+    background: #ffffff;
+  }
+  .screen {
+    page-break-after: always;
+    padding: 13mm 15mm 8mm;
+  }
+  .screen:last-child { page-break-after: auto; }
+
+  /* ---------- cover ---------- */
+  .cover { display: flex; flex-direction: column; }
+  .cover .brand {
+    display: inline-flex; align-items: center; gap: 8px;
+    font-weight: 700; letter-spacing: 0.08em; font-size: 11pt;
+  }
+  .cover .brand-mark {
+    width: 22px; height: 22px; border-radius: 5px; background: var(--accent);
+    color: #fff; display: inline-flex; align-items: center; justify-content: center;
+    font-size: 12pt;
+  }
+  .cover h1 { font-size: 25pt; line-height: 1.15; margin: 20mm 0 4mm; letter-spacing: -0.01em; }
+  .cover h1 .accent { color: var(--accent); }
+  .cover .subtitle {
+    font-size: 12.5pt; color: var(--muted); max-width: 152mm; margin-bottom: 9mm;
+  }
+  .cover .meta {
+    border: 1px solid var(--rule); border-radius: 10px; padding: 5mm 7mm;
+    font-size: 9.5pt;
+  }
+  .cover .meta table { border-collapse: collapse; width: 100%; }
+  .cover .meta td { padding: 2mm 3mm 2mm 0; vertical-align: top; }
+  .cover .meta td:first-child { color: var(--muted); width: 32mm; white-space: nowrap; }
+  .cover .toc { margin-top: 8mm; }
+  .cover .toc h2 { font-size: 11pt; text-transform: uppercase; letter-spacing: 0.1em; color: var(--muted); margin-bottom: 3mm; }
+  .cover .toc ol { margin: 0; padding-left: 6mm; }
+  .cover .toc li { margin-bottom: 2.2mm; }
+
+  /* ---------- screen layout ---------- */
+  .kicker {
+    display: inline-block; font-size: 8.5pt; font-weight: 700;
+    letter-spacing: 0.12em; color: var(--accent); text-transform: uppercase;
+    background: var(--accent-soft); border-radius: 999px; padding: 1.4mm 4mm;
+    margin-bottom: 2.5mm;
+  }
+  .screen-head h2 { font-size: 16pt; margin: 0 0 1mm; letter-spacing: -0.01em; }
+  .screen-head .context { color: var(--muted); font-size: 9.5pt; margin: 0 0 4mm; }
+  .spread { display: flex; gap: 7mm; align-items: flex-start; }
+  .spread .left { flex: 0 0 47%; min-width: 0; }
+  .spread .right { flex: 1; min-width: 0; }
+  .spread .block { margin-bottom: 4mm; }
+  figure { margin: 0 0 3mm; }
+  figure img {
+    width: 100%; border: 1px solid var(--rule); border-radius: 8px; display: block;
+  }
+  figcaption { font-size: 8.6pt; color: var(--muted); margin-top: 1.8mm; line-height: 1.45; }
+  figcaption code, .facts code {
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 8.3pt;
+    background: var(--chip); padding: 0.3mm 1.3mm; border-radius: 3px;
+  }
+  .block { break-inside: avoid; }
+  h3 {
+    font-size: 10pt; text-transform: uppercase; letter-spacing: 0.09em;
+    color: var(--muted); margin: 0 0 2.2mm; padding-bottom: 1.5mm;
+    border-bottom: 1px solid var(--rule);
+  }
+  .block p { margin: 0 0 3mm; text-align: justify; }
+  .block p:last-child { margin-bottom: 0; }
+  .intent { background: var(--accent-soft); border-radius: 8px; padding: 3.5mm 4.5mm; }
+  .intent h3 { color: var(--accent); border-color: rgba(29, 95, 214, 0.25); }
+  .intent p { text-align: left; }
+  .facts ul { margin: 0; padding-left: 4.5mm; }
+  .facts li { margin-bottom: 1.6mm; }
+
+  /* ---------- closing ---------- */
+  .closing h2 { font-size: 17pt; margin: 0 0 5mm; }
+  .closing h3 { margin-top: 5mm; }
+  .closing p { text-align: justify; }
+  .closing table { border-collapse: collapse; width: 100%; font-size: 9.5pt; margin-top: 3mm; }
+  .closing td, .closing th { border: 1px solid var(--rule); padding: 2.2mm 3mm; text-align: left; vertical-align: top; }
+  .closing th { background: var(--chip); font-weight: 700; }
+</style>
+</head>
+<body>
+
+<!-- ================= COVER ================= -->
+<div class="screen cover">
+  <div class="brand"><span class="brand-mark">M</span>MUN AGENT HARNESS</div>
+  <h1>Committee Workspace<br><span class="accent">UI Report — v7</span></h1>
+  <p class="subtitle">A narrative walkthrough of the moment-based proceedings stream after the Public&nbsp;View removal (v6.1): what each screen shows, what it is trying to do, and why it is shaped the way it is.</p>
+
+  <div class="meta">
+    <table>
+      <tr><td>Build</td><td>Commit <code>086c348</code> (v6.1, on top of <code>844dd57</code> v6)</td></tr>
+      <tr><td>Iteration</td><td>Public View / Omniscient toggle deleted; the workspace is always omniscient (contract C14)</td></tr>
+      <tr><td>Fixture</td><td>Completed provider run <code>run_9ce0db7eebef4b1691cc4407b421c961</code> — smoke-paros, 39 steps, 31 step sections, 55 moments</td></tr>
+      <tr><td>Capture</td><td>Live dev servers (API 4310 / web 4311), Chromium at 1600→960 px; vision-verified screenshots</td></tr>
+      <tr><td>Gates</td><td><code>pnpm typecheck</code> clean · <code>pnpm lint</code> clean · full e2e suite 39/39 · overflow matrix 1920→960 clean</td></tr>
+    </table>
+  </div>
+
+  <div class="toc">
+    <h2>Screens</h2>
+    <ol>
+      <li>The completed run, at rest — 1600 px landing</li>
+      <li>Moment anatomy — a speech, its private operation, and the trace</li>
+      <li>Full detail — density as an unconditional reading mode</li>
+      <li>1440 px — three panes, inspector in place</li>
+      <li>1280 px — the inspector yields width, not presence</li>
+      <li>1100 px — the trace becomes a sheet over the stream</li>
+      <li>960 px — the workspace as a document</li>
+      <li>Verification &amp; provenance</li>
+    </ol>
+  </div>
+</div>
+
+<!-- ================= SCREEN 1 ================= -->
+<div class="screen">
+  <div class="screen-head">
+    <span class="kicker">Screen 1 · 1600 px</span>
+    <h2>The completed run, at rest</h2>
+    <p class="context">Default landing on the smoke-paros run: 39 steps finished, 55 moments derived, exactly one step open.</p>
+  </div>
+  <div class="spread">
+    <div class="left">
+      <figure>
+        <img src="shots-v7/01-workspace-wide.webp" alt="Workspace landing at 1600px">
+        <figcaption>Header: <code>COMPLETED</code> status, <code>Provider</code> badge, no observer-mode control. Left: Play-by-Play Control with terminal summary <code>Run completed · 39 steps · 28:10</code>, <code>Rewind to step</code>, <code>Export record</code>, roster. Center: <code>55 moments · chronological</code>, collapsed step sections, density control. Right: empty inspector teaching both selection paths.</figcaption>
+      </figure>
+      <div class="block">
+        <h3>What you are looking at</h3>
+        <p>A finished committee run presented as a <em>proceedings record</em>, not a terminal log. The center column is a stream of 31 step sections — each a foldable chapter of moments — and the left rail has stopped pretending to control anything: the run controls are disabled, and the rail instead offers a terminal summary, a <code>Rewind to step</code> listbox, and <code>Export record</code>. The roster shows each delegation's completed speech count. The right column is empty and says so, naming the two things you can select.</p>
+      </div>
+      <div class="block facts">
+        <h3>Verified facts</h3>
+        <ul>
+          <li>Stream header: <code>55 moments · chronological</code>; density active: <code>Story + activity</code>; no <code>Public View</code> string anywhere (v6.1 removal confirmed)</li>
+          <li>Terminal summary: <code>Run completed · 39 steps · 28:10</code> with <code>Rewind to step</code> + <code>Export record</code> (contract C9)</li>
+          <li>Roster: China 3 speeches, France 2, United States 3 — count chips shown only for the finished run's record (C10)</li>
+        </ul>
+      </div>
+    </div>
+    <div class="right">
+      <div class="block intent">
+        <h3>Design intent &amp; justification</h3>
+        <p><strong>Read-only is a deliberate state, not an accident.</strong> The four run buttons remain visible but disabled: the state machine that produced this run is still legible through its controls, which answers "what would have happened here" without offering a dead action. The terminal summary replaces them as the rail's center of gravity — the first thing a reviewer wants from a finished run is the shape of it (39 steps, 28:10).</p>
+        <p><strong>Collapse-by-default is a reading decision.</strong> A completed run must not dump 55 moments onto the reader (spec §12.3). We open exactly one step — the latest substantive one, where the run actually ended — and leave the rest as scannable headlines. Every step header is itself a summary ("Motion rejected · 2 motions submitted"), so the collapsed view is still the story of the run.</p>
+        <p><strong>The empty inspector teaches.</strong> Its two-line guidance ("Select an activity to inspect its execution trace / Select a delegate name or flag") is the cheapest possible onboarding: the two clickable surfaces of the whole workspace are named before the user needs them.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ================= SCREEN 2 ================= -->
+<div class="screen">
+  <div class="screen-head">
+    <span class="kicker">Screen 2 · 1600 px</span>
+    <h2>Moment anatomy — a speech, its private operation, and the trace</h2>
+    <p class="context">Step 36 expanded: the public record of China's speech, the private operation that produced it, the delegates who worked in parallel, and the execution trace.</p>
+  </div>
+  <div class="spread">
+    <div class="left">
+      <figure>
+        <img src="shots-v7/02-workspace-trace.webp" alt="Speech moment with bundle, cluster and trace at 1600px">
+        <figcaption>Public card <code>Speech delivered</code> (chip <code>PUBLIC RECORD</code>, clock, identity, elapsed 1:24, transcript); private bundle <code>drafted a speech</code> (chip <code>PRIVATE OPERATION</code>, <code>Executed 11:44:30–11:44:35 · Result committed 11:44:35</code>, status <code>completed</code>, <code>Inspect</code>); cluster <code>WHILE CHINA WAS SPEAKING</code> — five note-writing rows with done dots; right: <code>SELECTED ACTIVITY TRACE</code> — <code>HISTORICAL ACTIVITY</code>, root → trigger → context → reasoning → <code>give_speech</code>.</figcaption>
+      </figure>
+      <div class="block">
+        <h3>What you are looking at</h3>
+        <p>The core of the v6 rebuild: <em>moments</em>, a derived view model over the raw execution ledger (contract C1). One step reads top-to-bottom as proceedings: first the public utterance — what the committee actually produced — then the private deliberation that produced it, then the ambient work that happened meanwhile, and (on the right) the mechanical trace of that one deliberation. Nothing here renders raw events, invocations, or tool calls directly.</p>
+      </div>
+      <div class="block facts">
+        <h3>Verified facts</h3>
+        <ul>
+          <li>Cluster rows: France ×2 / United States ×3 "wrote conference notes" — 5 done dots, 0 spinners on the completed run</li>
+          <li>Bundle facts: <code>Speech submitted for the record</code>; timing meta present; <code>INSPECTING</code> chip marks the selected slot</li>
+          <li>Trace: <code>SUCCESS · Step 36</code>, <code>Executed 11:44:30 · Committed 11:44:35 · Duration 00:05</code>, 6 trace nodes incl. <code>give_speech</code></li>
+        </ul>
+      </div>
+    </div>
+    <div class="right">
+      <div class="block intent">
+        <h3>Design intent &amp; justification</h3>
+        <p><strong>The public record leads.</strong> A committee's product is its utterances; execution internals exist only to explain them. So the speech card is the anchor of the moment, and the private bundle sits directly beneath its public consequence — the pair reads as one beat: <em>China drafted a speech; the speech was delivered</em>.</p>
+        <p><strong>Timing is local and honest.</strong> The bundle carries <code>Executed 11:44:30–11:44:35 · Result committed 11:44:35</code> — an execution window and a commit instant (spec §9.1), phrased differently per state: paused runs say "Awaiting commit", terminal runs state both facts. The stream never fabricates a number it does not have.</p>
+        <p><strong>The cluster is concurrent, not sequential.</strong> The engine commits listener work one step <em>after</em> the speech step, so we re-anchor those bundles into the moment they actually accompanied, under <code>WHILE CHINA WAS SPEAKING</code> (C4) — keeping their true execution timestamps. The rows show static dots, not spinners: a spinner appears only while something is genuinely running, so a completed run never pretends to be live.</p>
+        <p><strong>The trace is reachable, not imposed.</strong> <code>Inspect</code> on the bundle opens the right column; the inspector itself re-uses the pre-existing trace tree (root, trigger, context read, reasoning cycle, tool) so the deep diagnosis layer stayed familiar.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ================= SCREEN 3 ================= -->
+<div class="screen">
+  <div class="screen-head">
+    <span class="kicker">Screen 3 · 1600 px</span>
+    <h2>Full detail — density as an unconditional reading mode</h2>
+    <p class="context">The same moment at the deepest density: the raw tool call surfaces beneath its bundle.</p>
+  </div>
+  <div class="spread">
+    <div class="left">
+      <figure>
+        <img src="shots-v7/03-workspace-full-detail.webp" alt="Full detail density at 1600px">
+        <figcaption>Density control active on <code>Full detail</code>. The bundle now shows <code>1 tool call</code>; beneath it a raw tool row: <code>give_speech</code> → <code>Speech submitted for the record</code> → <code>success</code> → <code>Inspect</code>. Trace panel unchanged.</figcaption>
+      </figure>
+      <div class="block">
+        <h3>What you are looking at</h3>
+        <p>Three densities, one stream: <code>Story</code> (public cards only), <code>Story + activity</code> (the default: public cards + one summarized line of private causation per operation), and <code>Full detail</code> (raw tool rows beneath their bundles). Here the bundle has grown a <code>1 tool call</code> counter and a leaf row — <code>give_speech</code> — appears below it, with the same fact the bundle summarized, plus <code>Inspect</code>.</p>
+      </div>
+      <div class="block facts">
+        <h3>Verified facts</h3>
+        <ul>
+          <li>Tool row rendered: <code>11:44:35 · give_speech · Speech submitted for the record · success · Inspect</code></li>
+          <li>Bundle tool count appears only at Full detail; cluster and trace unaffected by density</li>
+          <li>Density persists across the run; selection and density are independent state</li>
+        </ul>
+      </div>
+    </div>
+    <div class="right">
+      <div class="block intent">
+        <h3>Design intent &amp; justification</h3>
+        <p><strong>Density is a reading mode, and it is always available.</strong> This is the visible consequence of v6.1: the density control is no longer gated by an observer mode (C8, C14). The old Public View asked the user to choose <em>which reality</em> to look at; density asks how <em>deeply</em> to read the same reality. One control, one axis, no data hidden — private content is always derived, always rendered at some level.</p>
+        <p><strong>Tool rows are leaves, not citizens.</strong> Spec §25 forbids raw tool calls as top-level rows; the moment model honors that by making the tool row exist only inside Full detail, only under its bundle (C13). The <code>1 tool call</code> counter is the depth hint: the user can see there is more without being shown it. Full detail is for auditing a delegate's behavior — the level where the harness itself is the subject — and it stays one click away, never the default.</p>
+        <p><strong>Why the default is middle, not full.</strong> The default must be readable by someone reviewing a committee, not someone debugging a model. Story alone hides causation (what produced the speech?); full detail buries the proceedings in machinery. Middle density is the point where the record and its explanation are both visible.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ================= SCREEN 4 ================= -->
+<div class="screen">
+  <div class="screen-head">
+    <span class="kicker">Screen 4 · 1440 px</span>
+    <h2>Three panes, inspector in place</h2>
+    <p class="context">The full desktop composition holds: control rail, stream, and the open trace side-by-side.</p>
+  </div>
+  <div class="spread">
+    <div class="left">
+      <figure>
+        <img src="shots-v7/04-workspace-1440.webp" alt="Workspace at 1440px">
+        <figcaption>All three columns visible; stream header with density control; step 36 expanded with speech card, bundle, cluster; trace in the right column; rail with terminal summary.</figcaption>
+      </figure>
+      <div class="block">
+        <h3>What you are looking at</h3>
+        <p>The same session at 1440 px: the left rail keeps its full width, the stream is the flexible middle, and the activity trace stays pinned in the right column while the user scrolls the record. The density control and search/jump remain in the stream header.</p>
+      </div>
+      <div class="block facts">
+        <h3>Verified facts</h3>
+        <ul>
+          <li>Density control visible and active (<code>Story + activity</code>); trace open with <code>Viewing step 36 of 39 · Historical activity</code></li>
+          <li>Overflow matrix clean at 1440 (e2e no-overflow spec, full suite 39/39)</li>
+        </ul>
+      </div>
+    </div>
+    <div class="right">
+      <div class="block intent">
+        <h3>Design intent &amp; justification</h3>
+        <p><strong>The inspector stays in place as long as it can.</strong> While the trace is open, the user's question is "how did this moment come about?" — and the answer lives beside the question: the selected bundle stays visible in the stream while its trace sits next to it. Overlaying at this width would hide half the record to show the trace; there is room for both, so we show both.</p>
+        <p><strong>The stream is the fixed point.</strong> Rail widths are fixed (336/300 px) and the center column absorbs the remaining width. The proceedings are the primary artifact; the chrome around them yields space first, never the stream. This ordering — stream first, inspector second, rail last — is the invariant behind every breakpoint in this report.</p>
+        <p><strong>Nothing new appears at 1440.</strong> No controls hide, no modes change, no content is dropped. The breakpoint work is purely spatial; the reading experience is identical to 1600, which is exactly the point of a desktop range: the user should never be able to tell, from behavior, which width they are on.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ================= SCREEN 5 ================= -->
+<div class="screen">
+  <div class="screen-head">
+    <span class="kicker">Screen 5 · 1280 px</span>
+    <h2>The inspector yields width, not presence</h2>
+    <p class="context">At 1280 the composition is identical — only the right column is narrower.</p>
+  </div>
+  <div class="spread">
+    <div class="left">
+      <figure>
+        <img src="shots-v7/05-workspace-1280.webp" alt="Workspace at 1280px">
+        <figcaption>Three columns retained; right column narrower with wrapped trace text; density control still visible; roster chips visible on the rail.</figcaption>
+      </figure>
+      <div class="block">
+        <h3>What you are looking at</h3>
+        <p>The same three-pane layout compressed by 160 px. The trace panel narrows first; its text wraps rather than truncates; the rail and stream keep their widths. Density, search, and the step-36 content are all present.</p>
+      </div>
+      <div class="block facts">
+        <h3>Verified facts</h3>
+        <ul>
+          <li>Stream header <code>55 moments · chronological</code>; roster chips China 3 / France 2 / US 3 visible</li>
+          <li>No overflow, no clipping at 1280 (no-overflow spec)</li>
+        </ul>
+      </div>
+    </div>
+    <div class="right">
+      <div class="block intent">
+        <h3>Design intent &amp; justification</h3>
+        <p><strong>Compression order is a design decision.</strong> When width is scarce, the trace column gives up space first because it is the only column whose content is <em>re-fetchable</em>: close it and reopen it anywhere. The rail gives up nothing because play-by-play control is positional — rewind/export/follow must sit where the user's eye already is. The stream gives up nothing because it is the artifact.</p>
+        <p><strong>Wrapping over truncation.</strong> Trace descriptions wrap; they are prose, and prose that is cut off teaches nothing. The ellipsis on the longest line is the exception, and it sits on the most verbose node, not the structure.</p>
+        <p><strong>The threshold philosophy.</strong> Rather than a cascade of bespoke layouts, the design has exactly two transitions: (a) the inspector stops being a column and becomes a sheet, and (b) the rail stops being a column and becomes a drawer. Between those two events, the app is one layout with one behavior — fewer states to learn, fewer states to test, fewer states to break.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ================= SCREEN 6 ================= -->
+<div class="screen">
+  <div class="screen-head">
+    <span class="kicker">Screen 6 · 1100 px</span>
+    <h2>The trace becomes a sheet over the stream</h2>
+    <p class="context">Below the desktop threshold the inspector leaves the grid and floats as a 440 px side sheet.</p>
+  </div>
+  <div class="spread">
+    <div class="left">
+      <figure>
+        <img src="shots-v7/06-workspace-1100-overlay.webp" alt="Side sheet overlay at 1100px">
+        <figcaption>Right column removed; selecting a bundle opens <code>Activity trace</code> as a side sheet over a scrimmed stream; left rail still in place. Sheet body: root → trigger → context → reasoning → <code>give_speech</code> trace with <code>View raw</code>.</figcaption>
+      </figure>
+      <div class="block">
+        <h3>What you are looking at</h3>
+        <p>The rail survives at 1100; the inspector does not. Selecting a bundle still works exactly as before — the same trace, the same nodes — but it renders in a 440 px sheet that slides over the stream, with a scrim behind it. Closing the sheet returns the stream untouched.</p>
+      </div>
+      <div class="block facts">
+        <h3>Verified facts</h3>
+        <ul>
+          <li>Sheet header <code>Activity trace</code> (China); scrim present; rail visible; right column absent</li>
+          <li>Trace content identical to the column form: <code>Root: drafting a speech</code>, <code>Trigger: Speech opportunity</code>, <code>give_speech</code> nodes</li>
+          <li>Overflow clean at 1100; sheet closes via header button and returns the stream state</li>
+        </ul>
+      </div>
+    </div>
+    <div class="right">
+      <div class="block intent">
+        <h3>Design intent &amp; justification</h3>
+        <p><strong>Why the sheet, not a smaller column.</strong> A permanent right column at 1100 leaves roughly 350 px of stream — unusable for a speech transcript. The sheet is the alternative that preserves the stream at full width: the reader's context (the record) stays the stage, and the trace is a temporary layer on top of it. The scrim is not decoration; it says "this layer is modal-ish" and it isolates the sheet from the scroll behavior of the stream.</p>
+        <p><strong>Why the rail survives while the inspector does not.</strong> Play-by-play control is the <em>primary</em> function of the left rail, and at 1100 the user is likely on a laptop where the run controls must stay reachable — rewind, export, follow-latest. The inspector, by contrast, is secondary until invoked. So the breakpoint order is: inspector → sheet first, rail → drawer only below the compact band. Depth of function matches width of the viewport.</p>
+        <p><strong>Selection is preserved across the transition.</strong> The same <code>Inspect</code> affordance, the same <code>INSPECTING</code> marker, the same trace tree — only the container changes. The user does not re-learn the workspace when the window narrows.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ================= SCREEN 7 ================= -->
+<div class="screen">
+  <div class="screen-head">
+    <span class="kicker">Screen 7 · 960 px</span>
+    <h2>The workspace as a document</h2>
+    <p class="context">The compact band: rail + stream, inspector on demand, density still available.</p>
+  </div>
+  <div class="spread">
+    <div class="left">
+      <figure>
+        <img src="shots-v7/07-workspace-960.webp" alt="Workspace at 960px">
+        <figcaption>Two columns: the control rail at full width and the stream filling the rest. Density control present in the stream header; step 36 content open; no right column, no overflow.</figcaption>
+      </figure>
+      <div class="block">
+        <h3>What you are looking at</h3>
+        <p>At 960 the workspace is two columns: the play-by-play rail (300 px) and the stream. The inspector is gone from the grid entirely — it exists only as the on-demand sheet. The density control, search/jump, and step content are all unchanged.</p>
+      </div>
+      <div class="block facts">
+        <h3>Verified facts</h3>
+        <ul>
+          <li>Two columns at 960 with density visible; opening a selection renders the sheet (as in Screen 6)</li>
+          <li>Overflow matrix clean at 960 — the e2e suite checks 1920, 1600, 1440, 1280, 1100, 960 with zero overflowers</li>
+        </ul>
+      </div>
+    </div>
+    <div class="right">
+      <div class="block intent">
+        <h3>Design intent &amp; justification</h3>
+        <p><strong>Reading beats controlling at the compact end.</strong> A 960 px window is a document viewport; the stream is the document. The rail survives because rewind/export are still the user's verbs, but nothing else gets a permanent seat.</p>
+        <p><strong>Density stays because it is orthogonal to width.</strong> "How deeply do I read this record?" is a question about attention, not about pixels — a 960 px reader may want Full detail as much as a 1600 px one. The control is small, cheap, and always visible in the stream header; removing it at any width would be a false economy.</p>
+        <p><strong>Below this band, the rail becomes a drawer.</strong> The boundary at ≤959 px is the last transition: the control rail stops being a column and floats as a drawer, so no viewport size ever loses access to run control — it only ever loses the column's permanence. That completes the two-transition ladder (inspector → sheet, rail → drawer), which is the whole responsive story of the workspace.</p>
+        <p><strong>Why 960 is the floor for the "document" layout.</strong> Below it, a 300 px rail plus a readable stream no longer fits even one column of prose at a usable measure; the drawer reclaims that space. The exact boundary is conventional laptop width — deliberately boring, deliberately predictable.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ================= CLOSING ================= -->
+<div class="screen closing">
+  <span class="kicker">Closing</span>
+  <h2>Verification &amp; provenance</h2>
+
+  <h3>What changed since the v6 report</h3>
+  <p>Screen 3 of the previous report showed <em>Public View</em>; it now shows <em>Full detail</em>. That swap is the whole story of v6.1: the observer-mode toggle is deleted (contract C14), the header carries no mode control, and the density segmented control is unconditional. Every screenshot in this report was taken against the committed v6.1 build (<code>086c348</code>) with the same completed provider run, so the only differences between this report and its predecessor are the ones the removal was supposed to produce: no gating anywhere, no hidden columns, no "available in Omniscient Debug" empty states.</p>
+
+  <h3>How each screenshot was produced</h3>
+  <table>
+    <tr><th>Screen</th><th>Viewport</th><th>Fixture state</th></tr>
+    <tr><td>1 — Landing</td><td>1600 × 1000</td><td>Story + activity, completed run, step 38 open by default, nothing selected</td></tr>
+    <tr><td>2 — Moment anatomy</td><td>1600 × 1000</td><td>Step 36 expanded, bundle inspected → trace column</td></tr>
+    <tr><td>3 — Full detail</td><td>1600 × 1000</td><td>Density = Full detail, tool row visible under bundle</td></tr>
+    <tr><td>4 — 1440</td><td>1440 × 900</td><td>Same session, inspector in place</td></tr>
+    <tr><td>5 — 1280</td><td>1280 × 900</td><td>Same session, narrower right column</td></tr>
+    <tr><td>6 — 1100 sheet</td><td>1100 × 900</td><td>Inspector re-opened → side sheet over scrim</td></tr>
+    <tr><td>7 — 960</td><td>960 × 900</td><td>Sheet closed → two-column document layout</td></tr>
+  </table>
+
+  <h3>Gates</h3>
+  <p>All gates ran against the final commit: <code>pnpm typecheck</code> clean, <code>pnpm lint</code> clean, full Playwright suite <b>39/39</b> (the three Public View tests were deleted with the feature — the suite count moved 42 → 39), and the overflow matrix at 1920 / 1600 / 1440 / 1280 / 1100 / 960 reports zero horizontal overflowers at every width. Every screenshot above was additionally inspected by a vision model for content correctness (verbatim text, chip states, spinner/dot honesty) before it entered this report.</p>
+
+  <h3>Record</h3>
+  <p>The authoritative record of design adjustments is the committee workspace contract, <code>.omp/committee-workspace-contract.md</code> — C1–C13 cover the v6 moment model; C14 records the Public View removal and exactly what was kept (the <code>/transcript</code> API route as an e2e probe, and the public-event inspector for cards without a related activity, e.g. <code>vote.cast</code>). Screenshots and this report live in <code>.omp/ui-report/</code>; the PDF is mirrored to the user's Downloads folder.</p>
+</div>
+
+</body>
+</html>

@@ -426,6 +426,9 @@ export class SqliteStreamMomentRepository implements StreamMomentRepository {
   listForRun(runId: string): StreamMoment[] {
     return (this.db.prepare('SELECT * FROM stream_moments WHERE run_id=? ORDER BY first_stream_seq,last_stream_seq,id').all(runId) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
   }
+  listAfter(runId: string, afterStreamSeq: number, limit: number): StreamMoment[] {
+    return (this.db.prepare('SELECT * FROM stream_moments WHERE run_id=? AND last_stream_seq>? ORDER BY first_stream_seq,last_stream_seq,id LIMIT ?').all(runId, afterStreamSeq, limit) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
+  }
   deleteForRun(runId: string): void {
     this.db.prepare('DELETE FROM stream_moments WHERE run_id=?').run(runId);
   }

@@ -173,6 +173,8 @@ export interface StreamMomentRepository {
   get(momentId: string): StreamMoment | undefined;
   /** Chronological moments for a run, newest last. */
   listForRun(runId: string): StreamMoment[];
+  /** Moments whose last stream sequence is beyond `after`, oldest first (§20.1). */
+  listAfter(runId: string, afterStreamSeq: number, limit: number): StreamMoment[];
   deleteForRun(runId: string): void;
   getProjectionState(runId: string, projectorName: string): { projectionVersion: number; lastStreamSeq: number } | undefined;
   setProjectionState(runId: string, projectorName: string, projectionVersion: number, lastStreamSeq: number): void;

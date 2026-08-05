@@ -42,4 +42,6 @@ else if(command==='run'&&args[0]==='pause')output(await app.requestPause(args[1]
 else if(command==='run'&&args[0]==='resume')output(await app.resumeRun(args[1]??''));
 else if(command==='run'&&args[0]==='inspect'){const runId=args[1]??'';output({run:app.getRun(runId),state:app.getState(runId),events:store.events(runId),integrity:app.integrity(runId)});}
 else if(command==='run'&&args[0]==='export')output(app.createExports(args[1]??'',flag('--output')===undefined?undefined:resolve(flag('--output')!)));
-else {console.error('Usage: serve | db migrate | db check <run-id> | scenario list | scenario validate <scenario-path> | provider probe --provider opencode-go | run create --scenario <id> --mode mock|provider --profile <profile> --seed <seed> | run step <run-id> | run to-pause <run-id> | run pause <run-id> | run resume <run-id> | run inspect <run-id> | run export <run-id>');process.exitCode=2;}
+else if(command==='stream'&&args[0]==='rebuild')output(await app.rebuildProjection(args[1]??''));
+else if(command==='stream'&&args[0]==='moments')output(app.streamSnapshot(args[1]??'',0,200));
+else {console.error('Usage: serve | db migrate | db check <run-id> | scenario list | scenario validate <scenario-path> | provider probe --provider opencode-go | run create --scenario <id> --mode mock|provider --profile <profile> --seed <seed> | run step <run-id> | run to-pause <run-id> | run pause <run-id> | run resume <run-id> | run inspect <run-id> | run export <run-id> | stream rebuild <run-id> | stream moments <run-id>');process.exitCode=2;}

@@ -1,0 +1,382 @@
+/**
+ * Committee stream projector (revision directive §11).
+ *
+ * Consumes runtime events in order and materializes them into stable
+ * `stream_moments`. Every moment update bumps revision by exactly one;
+ * applying an event is idempotent per stream sequence, so replaying an
+ * event already folded into a moment is a no-op.
+ */
+import { HarnessDatabase, SqliteStreamMomentRepository, DeterministicIdGenerator } from '../../persistence/src/index.js';
+import type { RuntimeEvent } from '../../domain/src/runtime-event.js';
+import type { StreamMoment, StreamMomentHierarchyLevel, StreamMomentKind, StreamMomentStatus } from '../../domain/src/stream-moment.js';
+import type { RuntimeEventService } from './runtime-event-service.js';
+
+const PROJECTOR_NAME = 'committee-stream-v1';
+const PROJECTION_VERSION = 1;
+
+export interface MomentDelta {
+  /** Moment created by this event. */
+  created?: string;
+  /** Moment updated by this event. */
+  updated?: string;
+}
+
+interface ClusterMetadata {
+  triggerRef: string;
+  activityType: string;
+  stepAttemptId: string;
+  listenerActivityIds: string[];
+  listenerActorIds: string[];
+  completedCount: number;
+  failedCount: number;
+  runningCount: number;
+}
+
+export class CommitteeStreamProjector {
+  private readonly moments: SqliteStreamMomentRepository;
+  private readonly ids = new DeterministicIdGenerator();
+
+  constructor(private readonly store: HarnessDatabase, private readonly spine: RuntimeEventService) {
+    this.moments = new SqliteStreamMomentRepository(store.db);
+  }
+
+  latestProjectedSeq(runId: string): number {
+    return this.moments.getProjectionState(runId, PROJECTOR_NAME)?.lastStreamSeq ?? 0;
+  }
+
+  /** Read one materialized moment (for SSE payloads). */
+  moment(momentId: string): StreamMoment | undefined { return this.moments.get(momentId); }
+
+  /** Apply every stored event up to `upto` (inclusive) that is not projected yet. */
+  syncTo(runId: string, upto: number): number {
+    const from = this.latestProjectedSeq(runId) + 1;
+    if (from > upto) return 0;
+    const events = this.spine.store.list(runId, from - 1, upto - from + 1);
+    let applied = 0;
+    this.store.transaction(() => {
+      for (const event of events) {
+        this.apply(event);
+        this.moments.setProjectionState(runId, PROJECTOR_NAME, PROJECTION_VERSION, event.streamSeq);
+        applied += 1;
+      }
+    });
+    return applied;
+  }
+
+  /** Apply one event (used by the live SSE handler) and report what it changed. */
+  applyForSse(event: RuntimeEvent): MomentDelta {
+    const delta = this.apply(event);
+    const projected = this.latestProjectedSeq(event.runId);
+    if (event.streamSeq > projected) this.moments.setProjectionState(event.runId, PROJECTOR_NAME, PROJECTION_VERSION, event.streamSeq);
+    return delta;
+  }
+
+  /** §11.3: wipe the projection for one run and replay the whole stream. */
+  rebuild(runId: string): { appliedEvents: number; lastStreamSeq: number; projectionVersion: number } {
+    this.moments.deleteForRun(runId);
+    this.moments.setProjectionState(runId, PROJECTOR_NAME, PROJECTION_VERSION, 0);
+    const latest = this.spine.latestSeq(runId);
+    const applied = this.syncTo(runId, latest);
+    this.spine.emit({
+      runId,
+      eventType: 'technical.projection_rebuilt',
+      authority: 'observational',
+      visibility: 'system',
+      channel: 'technical',
+      status: 'completed',
+      summary: `Stream projection rebuilt for ${runId}.`,
+      payload: { moments: applied, latestStreamSeq: latest, projectionVersion: PROJECTION_VERSION },
+    });
+    return { appliedEvents: applied, lastStreamSeq: latest, projectionVersion: PROJECTION_VERSION };
+  }
+
+  private apply(event: RuntimeEvent): MomentDelta {
+    switch (event.eventType) {
+      case 'activity.scheduled': return this.activityMoment(event, 'scheduled');
+      case 'activity.started': return this.activityMoment(event, 'running');
+      case 'activity.completed': return this.activityMoment(event, 'completed');
+      case 'activity.failed': return this.activityMoment(event, 'failed');
+      case 'activity.cancelled':
+      case 'activity.abandoned': return this.activityMoment(event, 'cancelled');
+      case 'proceeding.public_event_committed': return this.publicProceeding(event);
+      case 'proceeding.step_committed': return this.stepBoundary(event);
+      case 'run.status_changed': return this.controlNotice(event);
+      case 'control.play_next_requested':
+      case 'control.auto_start_requested':
+      case 'control.pause_after_step_requested':
+      case 'control.stop_now_requested':
+      case 'control.resume_requested': return this.controlNotice(event);
+      case 'step_attempt.started': return this.attemptNotice(event, 'running');
+      case 'step_attempt.committed': return this.attemptNotice(event, 'completed');
+      case 'step_attempt.failed': return this.attemptNotice(event, 'failed');
+      case 'step_attempt.cancelled':
+      case 'step_attempt.abandoned': return this.attemptNotice(event, 'cancelled');
+      default: return {};
+    }
+  }
+
+  private id(runId: string, kind: string, source: string): string {
+    return this.ids.streamMomentId(runId, kind, source);
+  }
+
+  /** §11.1 activity lifecycle. Listeners project into one cluster moment. */
+  private activityMoment(event: RuntimeEvent, status: StreamMomentStatus): MomentDelta {
+    if (!event.activityId) return {};
+    const payload = event.payload as { activityType?: string; actorId?: string | null; triggerRef?: string; triggerType?: string; ordinal?: number };
+    const activityType = payload.activityType ?? 'activity';
+    if (activityType === 'listen_to_speech') return this.listenerCluster(event, status);
+    const momentId = this.id(event.runId, 'activity', event.activityId);
+    const existing = this.moments.get(momentId);
+    if (existing && existing.lastStreamSeq >= event.streamSeq) return {};
+    if (existing) {
+      const updated = this.withRevision(existing, {
+        status,
+        lastStreamSeq: event.streamSeq,
+        ...(status === 'completed' || status === 'failed' || status === 'cancelled' ? { completedAt: event.occurredAt } : {}),
+        ...(event.summary ? { summary: event.summary } : {}),
+      });
+      this.moments.upsert(updated);
+      return { updated: momentId };
+    }
+    const moment: StreamMoment = {
+      id: momentId,
+      runId: event.runId,
+      firstStreamSeq: event.streamSeq,
+      lastStreamSeq: event.streamSeq,
+      revision: 1,
+      projectionVersion: PROJECTION_VERSION,
+      kind: 'activity',
+      hierarchyLevel: this.hierarchyFor(activityType, payload.actorId ?? null),
+      visibility: event.visibility,
+      activityId: event.activityId,
+      ...(event.stepAttemptId ? { stepAttemptId: event.stepAttemptId } : {}),
+      ...(event.actorId ? { actorId: event.actorId } : {}),
+      status,
+      title: activityType,
+      ...(event.summary ? { summary: event.summary } : {}),
+      metadata: {
+        activityType,
+        triggerType: payload.triggerType ?? null,
+        ...(payload.triggerRef ? { triggerRef: payload.triggerRef } : {}),
+        ...(payload.ordinal !== undefined ? { ordinal: payload.ordinal } : {}),
+      },
+      startedAt: event.occurredAt,
+      ...(status === 'completed' || status === 'failed' || status === 'cancelled' ? { completedAt: event.occurredAt } : {}),
+    };
+    this.moments.upsert(moment);
+    return { created: momentId };
+  }
+
+  /** §11.1 listener cluster: one moment per (run, attempt, trigger, type). */
+  private listenerCluster(event: RuntimeEvent, status: StreamMomentStatus): MomentDelta {
+    const payload = event.payload as { activityType?: string; triggerRef?: string; actorId?: string | null };
+    const triggerRef = payload.triggerRef ?? '';
+    const attemptId = event.stepAttemptId ?? '';
+    const momentId = this.id(event.runId, 'listener_cluster', `${attemptId}:${triggerRef}`);
+    const existing = this.moments.get(momentId);
+    if (existing && existing.lastStreamSeq >= event.streamSeq) return {};
+    const metadata = existing ? (existing.metadata as unknown as ClusterMetadata) : { triggerRef, activityType: payload.activityType ?? 'listen_to_speech', stepAttemptId: attemptId, listenerActivityIds: [] as string[], listenerActorIds: [] as string[], completedCount: 0, failedCount: 0, runningCount: 0 };
+    if (event.activityId && !metadata.listenerActivityIds.includes(event.activityId)) metadata.listenerActivityIds.push(event.activityId);
+    if (event.actorId && !metadata.listenerActorIds.includes(event.actorId)) metadata.listenerActorIds.push(event.actorId);
+    if (status === 'completed') metadata.completedCount += 1;
+    else if (status === 'failed' || status === 'cancelled') metadata.failedCount += 1;
+    else if (status === 'running') metadata.runningCount += 1;
+    const clusterStatus: StreamMomentStatus = metadata.runningCount > 0 ? 'running' : metadata.failedCount > 0 ? 'failed' : 'completed';
+    if (existing) {
+      const updated = this.withRevision(existing, {
+        status: clusterStatus,
+        lastStreamSeq: event.streamSeq,
+        ...(clusterStatus === 'completed' || clusterStatus === 'failed' ? { completedAt: event.occurredAt } : {}),
+        summary: `${metadata.listenerActivityIds.length} listener(s)`,
+      });
+      updated.metadata = metadata as unknown as Record<string, unknown>;
+      this.moments.upsert(updated);
+      return { updated: momentId };
+    }
+    const moment: StreamMoment = {
+      id: momentId,
+      runId: event.runId,
+      firstStreamSeq: event.streamSeq,
+      lastStreamSeq: event.streamSeq,
+      revision: 1,
+      projectionVersion: PROJECTION_VERSION,
+      kind: 'listener_cluster',
+      hierarchyLevel: 'primary',
+      visibility: event.visibility,
+      ...(event.activityId ? { activityId: event.activityId } : {}),
+      ...(event.stepAttemptId ? { stepAttemptId: event.stepAttemptId } : {}),
+      ...(event.actorId ? { actorId: event.actorId } : {}),
+      status: clusterStatus,
+      title: 'Listener cluster',
+      summary: `${metadata.listenerActivityIds.length} listener(s)`,
+      metadata: metadata as unknown as Record<string, unknown>,
+      startedAt: event.occurredAt,
+      ...(clusterStatus === 'completed' || clusterStatus === 'failed' ? { completedAt: event.occurredAt } : {}),
+    };
+    this.moments.upsert(moment);
+    return { created: momentId };
+  }
+
+  /** §11.1 public proceeding: one moment per committed public event. */
+  private publicProceeding(event: RuntimeEvent): MomentDelta {
+    const payload = event.payload as { domainEventId?: string; type?: string };
+    const domainEventId = payload.domainEventId ?? '';
+    const momentId = this.id(event.runId, 'proceeding', domainEventId || event.id);
+    const existing = this.moments.get(momentId);
+    if (existing && existing.lastStreamSeq >= event.streamSeq) return {};
+    if (existing) {
+      const updated = this.withRevision(existing, { lastStreamSeq: event.streamSeq });
+      this.moments.upsert(updated);
+      return { updated: momentId };
+    }
+    const prominent = payload.type === 'speech.delivered';
+    const moment: StreamMoment = {
+      id: momentId,
+      runId: event.runId,
+      firstStreamSeq: event.streamSeq,
+      lastStreamSeq: event.streamSeq,
+      revision: 1,
+      projectionVersion: PROJECTION_VERSION,
+      kind: 'proceeding',
+      hierarchyLevel: prominent ? 'primary' : 'secondary',
+      visibility: 'public',
+      ...(event.committedStepId ? { committedStepId: event.committedStepId } : {}),
+      ...(event.actorId ? { actorId: event.actorId } : {}),
+      status: 'completed',
+      title: event.summary ?? payload.type ?? 'Proceeding',
+      metadata: { type: payload.type ?? null, domainEventId },
+      startedAt: event.occurredAt,
+      completedAt: event.occurredAt,
+    };
+    this.moments.upsert(moment);
+    return { created: momentId };
+  }
+
+  /** §11.1 step commit: one compact step boundary moment. */
+  private stepBoundary(event: RuntimeEvent): MomentDelta {
+    const payload = event.payload as { committedStepId?: string; stepSeq?: number; type?: string; phaseBefore?: string; phaseAfter?: string; firstStreamSeq?: number; lastStreamSeq?: number; stateAfterHash?: string };
+    const stepId = payload.committedStepId ?? '';
+    if (!stepId) return {};
+    const momentId = this.id(event.runId, 'step', stepId);
+    const existing = this.moments.get(momentId);
+    if (existing && existing.lastStreamSeq >= event.streamSeq) return {};
+    const attemptRow = this.store.db.prepare('SELECT step_attempt_id FROM activities WHERE run_id=? AND committed_step_id=? LIMIT 1').get(event.runId, stepId) as { step_attempt_id: string } | undefined;
+    const activityCount = (this.store.db.prepare('SELECT COUNT(*) n FROM activities WHERE run_id=? AND committed_step_id=?').get(event.runId, stepId) as { n: number }).n;
+    const metadata = {
+      stepId,
+      stepSeq: payload.stepSeq ?? 0,
+      attemptId: attemptRow?.step_attempt_id ?? null,
+      phaseBefore: payload.phaseBefore ?? '',
+      phaseAfter: payload.phaseAfter ?? '',
+      firstStreamSeq: payload.firstStreamSeq ?? event.streamSeq,
+      lastStreamSeq: payload.lastStreamSeq ?? event.streamSeq,
+      activityCount,
+    };
+    if (existing) {
+      const updated = this.withRevision(existing, { lastStreamSeq: event.streamSeq });
+      updated.metadata = metadata as unknown as Record<string, unknown>;
+      this.moments.upsert(updated);
+      return { updated: momentId };
+    }
+    const moment: StreamMoment = {
+      id: momentId,
+      runId: event.runId,
+      firstStreamSeq: payload.firstStreamSeq ?? event.streamSeq,
+      lastStreamSeq: payload.lastStreamSeq ?? event.streamSeq,
+      revision: 1,
+      projectionVersion: PROJECTION_VERSION,
+      kind: 'step_boundary',
+      hierarchyLevel: 'secondary',
+      visibility: 'system',
+      ...(event.committedStepId ? { committedStepId: stepId } : {}),
+      ...(attemptRow ? { stepAttemptId: attemptRow.step_attempt_id } : {}),
+      status: 'completed',
+      title: `Step ${metadata.stepSeq}`,
+      summary: `${metadata.phaseBefore} → ${metadata.phaseAfter}`,
+      metadata: metadata as unknown as Record<string, unknown>,
+      startedAt: event.occurredAt,
+      completedAt: event.occurredAt,
+    };
+    this.moments.upsert(moment);
+    return { created: momentId };
+  }
+
+  /** §9.8 control events and status changes: ambient notices. */
+  private controlNotice(event: RuntimeEvent): MomentDelta {
+    const momentId = this.id(event.runId, 'control', event.id);
+    const existing = this.moments.get(momentId);
+    if (existing && existing.lastStreamSeq >= event.streamSeq) return {};
+    const payload = event.payload as { action?: string; requestId?: string; from?: string; to?: string };
+    const title = event.eventType === 'run.status_changed' ? `Run ${payload.to ?? ''}` : `Control: ${payload.action ?? event.eventType.replace(/^control\./, '')}`;
+    const moment: StreamMoment = {
+      id: momentId,
+      runId: event.runId,
+      firstStreamSeq: event.streamSeq,
+      lastStreamSeq: event.streamSeq,
+      revision: 1,
+      projectionVersion: PROJECTION_VERSION,
+      kind: 'control_notice',
+      hierarchyLevel: 'ambient',
+      visibility: 'system',
+      status: 'completed',
+      title,
+      ...(event.summary ? { summary: event.summary } : {}),
+      metadata: payload as Record<string, unknown>,
+      startedAt: event.occurredAt,
+      completedAt: event.occurredAt,
+    };
+    this.moments.upsert(moment);
+    return { created: momentId };
+  }
+
+  /** §9.1 step attempt lifecycle: technical notices. */
+  private attemptNotice(event: RuntimeEvent, status: StreamMomentStatus): MomentDelta {
+    const attemptId = event.stepAttemptId ?? '';
+    if (!attemptId) return {};
+    const momentId = this.id(event.runId, 'attempt', attemptId);
+    const existing = this.moments.get(momentId);
+    if (existing && existing.lastStreamSeq >= event.streamSeq) return {};
+    if (existing) {
+      const updated = this.withRevision(existing, {
+        status,
+        lastStreamSeq: event.streamSeq,
+        ...(status === 'completed' || status === 'failed' || status === 'cancelled' ? { completedAt: event.occurredAt } : {}),
+        ...(event.summary ? { summary: event.summary } : {}),
+      });
+      this.moments.upsert(updated);
+      return { updated: momentId };
+    }
+    const payload = event.payload as { intendedStepSeq?: number; resolutionType?: string; workerEpoch?: number };
+    const moment: StreamMoment = {
+      id: momentId,
+      runId: event.runId,
+      firstStreamSeq: event.streamSeq,
+      lastStreamSeq: event.streamSeq,
+      revision: 1,
+      projectionVersion: PROJECTION_VERSION,
+      kind: 'technical_notice',
+      hierarchyLevel: 'technical',
+      visibility: 'system',
+      stepAttemptId: attemptId,
+      status,
+      title: `Attempt ${payload.intendedStepSeq ?? ''}`,
+      ...(event.summary ? { summary: event.summary } : {}),
+      metadata: { attemptId, intendedStepSeq: payload.intendedStepSeq ?? null, resolutionType: payload.resolutionType ?? null, workerEpoch: payload.workerEpoch ?? null },
+      startedAt: event.occurredAt,
+      ...(status === 'completed' || status === 'failed' || status === 'cancelled' ? { completedAt: event.occurredAt } : {}),
+    };
+    this.moments.upsert(moment);
+    return { created: momentId };
+  }
+
+  private hierarchyFor(activityType: string, actorId: string | null): StreamMomentHierarchyLevel {
+    if (activityType === 'deliver_speech') return 'primary';
+    if (actorId) return 'secondary';
+    return 'ambient';
+  }
+
+  /** §11.2: every update increments revision by exactly one. */
+  private withRevision(moment: StreamMoment, patch: Partial<Pick<StreamMoment, 'status' | 'lastStreamSeq' | 'completedAt' | 'summary'>>): StreamMoment {
+    return { ...moment, ...patch, revision: moment.revision + 1 };
+  }
+}

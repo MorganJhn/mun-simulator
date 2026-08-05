@@ -14,6 +14,9 @@ export class RuntimeEventService {
 
   latestSeq(runId: string): number { return this.store.latestSequence(runId); }
 
+  /** Subscribe to every event fanned out in this process (§10.2). */
+  subscribe(listener: (event: RuntimeEvent) => void): () => void { return this.publisher.on(listener); }
+
   emit(input: NewRuntimeEvent): RuntimeEvent {
     const event = this.store.append(input);
     this.publish(event);

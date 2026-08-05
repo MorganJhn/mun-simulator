@@ -1,0 +1,35 @@
+{
+  "happy_path": {
+    "scenarioId": "smoke-paros",
+    "seed": "baseline",
+    "finalStatus": "paused",
+    "finalPhase": "preparation",
+    "finalStepSeq": 0,
+    "steps": [],
+    "events": [],
+    "publicEvents": [],
+    "stateHash": null
+  },
+  "no_action": {
+    "scenarioId": "smoke-paros",
+    "seed": "baseline",
+    "finalStatus": "paused",
+    "finalPhase": "preparation",
+    "finalStepSeq": 0,
+    "steps": [],
+    "events": [],
+    "publicEvents": [],
+    "stateHash": null
+  },
+  "fault_injection": {
+    "scenarioId": "smoke-paros",
+    "seed": "baseline",
+    "finalStatus": "paused",
+    "finalPhase": "preparation",
+    "finalStepSeq": 0,
+    "steps": [],
+    "events": [],
+    "publicEvents": [],
+    "stateHash": null
+  }
+}

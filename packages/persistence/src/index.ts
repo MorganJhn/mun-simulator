@@ -4,19 +4,10 @@ import { dirname, relative, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { DelegateView, ProceduralPhase, RunConfig, RunStatus, RunView, TraceEvent, Visibility } from '../../contracts/src/index.js';
 import type { Scenario } from '../../scenario/src/index.js';
+import type { CommitEffects } from '../../domain/src/resolution-outcome.js';
 
 export type Sqlite = InstanceType<typeof Database>;
-export type CommitEffects = {
-  memoryWrites?: Array<{kind:'research'|'notebook';delegateId:string;content:string;codePoints:number}>;
-  motions?: Array<{id:string;delegateId:string;topic:string;totalSeconds:number;speakerSeconds:number;valid:boolean;ruling:string}>;
-  ballots?: Array<{id:string;motionId:string|null;requiredYes:number;yesCount:number;passed:boolean;votes:Array<{id:string;delegateId:string;choice:string;valid:boolean}>}>;
-  randomDraws?: Array<{id:string;purpose:string;algorithm:string;seed:string;candidates:string[];result:string}>;
-  speakingCountIncrements?: string[];
-  cursorAdvances?: Array<{delegateId:string;publicSeq:number}>;
-  archivePreparationSessions?: boolean;
-  startConferenceSessions?: string[];
-  compactSessions?: Array<{delegateId:string;brief:string}>;
-};
+export type { CommitEffects } from '../../domain/src/resolution-outcome.js';
 const now = (): string => new Date().toISOString();
 const stable = (value: unknown): string => JSON.stringify(value, Object.keys(value as object).sort());
 
@@ -29,17 +20,26 @@ export class HarnessDatabase {
     this.db.pragma('journal_mode = WAL'); this.db.pragma('foreign_keys = ON'); this.db.pragma('synchronous = NORMAL'); this.db.pragma('busy_timeout = 5000');
     this.applyMigrations();
   }
-  private applyThirdMigration(): void { const third = this.db.prepare('SELECT 1 FROM schema_migrations WHERE version=3').get() as {1:number}|undefined; if(!third) this.db.transaction(()=>{ this.db.exec(readFileSync(new URL('../../../migrations/003_add_message_payload.sql',import.meta.url),'utf8')); this.db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES(3, ?)').run(now()); })(); }
-  private applyFourthMigration(): void { const fourth = this.db.prepare('SELECT 1 FROM schema_migrations WHERE version=4').get() as {1:number}|undefined; if(!fourth) this.db.transaction(()=>{ this.db.exec(readFileSync(new URL('../../../migrations/004_link_invocations_to_steps.sql',import.meta.url),'utf8')); this.db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES(4, ?)').run(now()); })(); }
+  private readonly migrationFiles: Record<number, string> = {
+    1: '001_initial.sql',
+    2: '002_create_run_requests.sql',
+    3: '003_add_message_payload.sql',
+    4: '004_link_invocations_to_steps.sql',
+    5: '005_add_runtime_stream.sql',
+    6: '006_add_attempt_activity_links.sql',
+    7: '007_add_run_control_and_worker_fencing.sql',
+    8: '008_add_stream_projection.sql',
+  };
   private applyMigrations(): void {
     this.db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
-    const applied=this.db.prepare('SELECT 1 FROM schema_migrations WHERE version=1').get() as {1:number}|undefined;
-    if(!applied)this.db.transaction(()=>{this.db.exec(readFileSync(new URL('../../../migrations/001_initial.sql',import.meta.url),'utf8'));this.db.prepare('INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(1, ?)').run(now());})();
-    this.applySecondMigration();
-    this.applyThirdMigration();
-    this.applyFourthMigration();
+    for (const version of Object.keys(this.migrationFiles).map(Number).sort((a, b) => a - b)) {
+      const applied = this.db.prepare('SELECT 1 FROM schema_migrations WHERE version=?').get(version) as { 1: number } | undefined;
+      if (!applied) this.db.transaction(() => {
+        this.db.exec(readFileSync(new URL(`../../../migrations/${this.migrationFiles[version]}`, import.meta.url), 'utf8'));
+        this.db.prepare('INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(?, ?)').run(version, now());
+      })();
+    }
   }
-  private applySecondMigration():void{const second=this.db.prepare('SELECT 1 FROM schema_migrations WHERE version=2').get() as {1:number}|undefined;if(!second)this.db.transaction(()=>{this.db.exec(readFileSync(new URL('../../../migrations/002_create_run_requests.sql',import.meta.url),'utf8'));this.db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES(2, ?)').run(now());})();}
   close(): void { this.db.close(); }
   transaction<T>(work: () => T): T { return this.db.transaction(work)(); }
   createRun(input: { id: string; snapshotId: string; scenario: unknown; mode: 'mock' | 'provider'; seed: string; config: RunConfig; countries: string[]; state: unknown }): RunView {
@@ -48,6 +48,8 @@ export class HarnessDatabase {
       const hash = createHash('sha256').update(stable(input.scenario)).digest('hex');
       this.db.prepare('INSERT INTO scenario_snapshots VALUES (?, ?, ?, ?, ?)').run(input.snapshotId, input.config.scenarioId, JSON.stringify(input.scenario), hash, timestamp);
       this.db.prepare('INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, ?, ?)').run(input.id, input.snapshotId, input.mode, input.seed, 'paused', 'preparation', JSON.stringify(input.config), JSON.stringify(input.state), timestamp, timestamp);
+      this.db.prepare('INSERT OR IGNORE INTO run_stream_sequences(run_id,next_stream_seq) VALUES(?,0)').run(input.id);
+      this.db.prepare('INSERT OR IGNORE INTO run_control(run_id,desired_state,execution_mode,remaining_step_budget,pause_after_step,stop_requested,control_revision,worker_owner,worker_epoch,lease_expires_at,heartbeat_at,active_attempt_id,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(input.id, 'paused', 'manual', null, 0, 0, 0, null, 0, null, null, null, timestamp);
       const addDelegate = this.db.prepare('INSERT INTO run_delegates VALUES (?, ?, ?, ?, 0)');
       const addMemory = this.db.prepare('INSERT INTO research_revisions(run_id,delegate_id,revision,content,code_points,hash,parent_revision,committed_step_seq) VALUES(?,?,?,?,?,?,NULL,NULL)');
       for (const [index, country] of input.countries.entries()) { const baseId = `del_${index + 1}`; const id=(this.db.prepare('SELECT 1 FROM run_delegates WHERE id=?').get(baseId)===undefined)?baseId:`${input.id}_${baseId}`; addDelegate.run(id, input.id, country, index + 1); addMemory.run(input.id, id, 0, '', 0, createHash('sha256').update('').digest('hex')); }
@@ -61,7 +63,7 @@ export class HarnessDatabase {
   scenario(runId:string):Scenario { const row=this.db.prepare('SELECT scenario_snapshots.content_json FROM runs JOIN scenario_snapshots ON scenario_snapshots.id=runs.scenario_snapshot_id WHERE runs.id=?').get(runId) as {content_json:string}|undefined;if(!row)throw new Error('Run scenario not found');return JSON.parse(row.content_json) as Scenario; }
   delegates(runId: string): DelegateView[] { return (this.db.prepare('SELECT id,country,roster_position,speaking_count FROM run_delegates WHERE run_id=? ORDER BY roster_position').all(runId) as Record<string, unknown>[]).map((row) => ({ id: row.id as string, country: row.country as string, rosterPosition: row.roster_position as number, speakingCount: row.speaking_count as number })); }
   commitStep(runId: string, type: string, summary: string, next: { status?: RunStatus; phase: ProceduralPhase; state: unknown; events: Array<Omit<TraceEvent, 'id' | 'stepId' | 'eventSeq' | 'publicSeq' | 'createdAt'>>; effects?: CommitEffects }): { stepId: string; stepSeq: number } {
-    return this.transaction(() => { const run = this.getRun(runId); if (!run) throw new Error('Run not found'); const stepSeq = run.stepSeq + 1; const stepId = `${runId}_step_${String(stepSeq).padStart(6, '0')}`; const timestamp = now(); const effects=next.effects??{}; this.db.prepare('INSERT INTO resolution_steps VALUES(?,?,?,?,?,?,?,?)').run(stepId,runId,stepSeq,type,'committed',summary,timestamp,timestamp); let eventSeq = (this.db.prepare('SELECT COALESCE(MAX(event_seq),0) n FROM trace_events WHERE run_id=?').get(runId) as {n:number}).n; let publicSeq = (this.db.prepare('SELECT COALESCE(MAX(public_seq),0) n FROM trace_events WHERE run_id=?').get(runId) as {n:number}).n; const insert = this.db.prepare('INSERT INTO trace_events VALUES(?,?,?,?,?,?,?,?,?,?,?)'); for (const event of next.events) { eventSeq += 1; const publicValue = event.visibility === 'public' ? ++publicSeq : null; insert.run(`${runId}_evt_${String(eventSeq).padStart(6,'0')}`,runId,stepId,eventSeq,publicValue,event.visibility,event.type,event.actorId,event.content,JSON.stringify(event.payload),timestamp); }
+    return this.transaction(() => { const run = this.getRun(runId); if (!run) throw new Error('Run not found'); const stepSeq = run.stepSeq + 1; const stepId = `${runId}_step_${String(stepSeq).padStart(6, '0')}`; const timestamp = now(); const effects=next.effects??{}; this.db.prepare('INSERT INTO resolution_steps(id,run_id,step_seq,type,status,summary,created_at,completed_at) VALUES(?,?,?,?,?,?,?,?)').run(stepId,runId,stepSeq,type,'committed',summary,timestamp,timestamp); let eventSeq = (this.db.prepare('SELECT COALESCE(MAX(event_seq),0) n FROM trace_events WHERE run_id=?').get(runId) as {n:number}).n; let publicSeq = (this.db.prepare('SELECT COALESCE(MAX(public_seq),0) n FROM trace_events WHERE run_id=?').get(runId) as {n:number}).n; const insert = this.db.prepare('INSERT INTO trace_events VALUES(?,?,?,?,?,?,?,?,?,?,?)'); for (const event of next.events) { eventSeq += 1; const publicValue = event.visibility === 'public' ? ++publicSeq : null; insert.run(`${runId}_evt_${String(eventSeq).padStart(6,'0')}`,runId,stepId,eventSeq,publicValue,event.visibility,event.type,event.actorId,event.content,JSON.stringify(event.payload),timestamp); }
       for(const memory of effects.memoryWrites??[]){const table=memory.kind==='research'?'research_revisions':'notebook_revisions';const row=this.db.prepare(`SELECT COALESCE(MAX(revision),-1) revision FROM ${table} WHERE run_id=? AND delegate_id=?`).get(runId,memory.delegateId) as {revision:number};const revision=row.revision+1;this.db.prepare(`INSERT INTO ${table}(run_id,delegate_id,revision,content,code_points,hash,parent_revision,committed_step_seq) VALUES(?,?,?,?,?,?,?,?)`).run(runId,memory.delegateId,revision,memory.content,memory.codePoints,createHash('sha256').update(memory.content).digest('hex'),revision-1,stepSeq);}
       for(const motion of effects.motions??[])this.db.prepare('INSERT INTO motions VALUES(?,?,?,?,?,?,?,?,?)').run(motion.id,runId,motion.delegateId,motion.topic,motion.totalSeconds,motion.speakerSeconds,motion.valid?1:0,motion.ruling,stepSeq);
       for(const ballot of effects.ballots??[]){this.db.prepare('INSERT INTO ballots VALUES(?,?,?,?,?,?,?)').run(ballot.id,runId,ballot.motionId,ballot.requiredYes,ballot.yesCount,ballot.passed?1:0,stepSeq);for(const vote of ballot.votes)this.db.prepare('INSERT INTO votes VALUES(?,?,?,?,?)').run(vote.id,ballot.id,vote.delegateId,vote.choice,vote.valid?1:0);}
@@ -94,3 +96,18 @@ export class HarnessDatabase {
   completeCommand(commandId: string, result: unknown): void { this.db.prepare("UPDATE application_commands SET status='completed',result_json=?,completed_at=? WHERE id=?").run(JSON.stringify(result),now(),commandId); }
   abandonStaged(runId: string): void { this.transaction(()=>{const staged=this.db.prepare("SELECT id FROM invocations WHERE run_id=? AND stage='staged' AND status!='committed'").all(runId) as {id:string}[];for(const item of staged)this.db.prepare('DELETE FROM tool_calls WHERE invocation_id=?').run(item.id);this.db.prepare("UPDATE invocations SET status='abandoned' WHERE run_id=? AND stage='staged' AND status!='committed'").run(runId);this.db.prepare('DELETE FROM provider_messages WHERE run_id=? AND staged=1').run(runId);this.db.prepare('DELETE FROM context_telemetry WHERE run_id=? AND staged=1').run(runId);}); }
 }
+
+export {
+  DefaultClock,
+  DeterministicIdGenerator,
+  NodeLivePublisher,
+  SqliteActivityRepository,
+  SqliteRunControlRepository,
+  SqliteRunRepository,
+  SqliteRuntimeEventStore,
+  SqliteStepAttemptRepository,
+  SqliteStreamMomentRepository,
+  SqliteTraceRepository,
+  SqliteWorkerLeaseRepository,
+} from './repositories.js';
+export type { Sqlite as SqliteConnection } from './repositories.js';

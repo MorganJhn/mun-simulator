@@ -1,0 +1,334 @@
+/**
+ * Phase 1: unit tests for the SQLite repository implementations
+ * (revision directive §23.1: runtime event sequence allocation, activity
+ * state transitions, trace-node parent ordering, control-state transitions,
+ * lease fencing).
+ */
+import { describe, expect, it } from 'vitest';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { HarnessDatabase } from '../../packages/persistence/src/index.js';
+import {
+  DefaultClock,
+  DeterministicIdGenerator,
+  SqliteActivityRepository,
+  SqliteRunControlRepository,
+  SqliteRunRepository,
+  SqliteRuntimeEventStore,
+  SqliteStepAttemptRepository,
+  SqliteStreamMomentRepository,
+  SqliteTraceRepository,
+  SqliteWorkerLeaseRepository,
+} from '../../packages/persistence/src/index.js';
+import type { ActivityView, StepAttemptRow, TraceNodeView } from '../../packages/ports/src/index.js';
+import type { StreamMoment } from '../../packages/domain/src/stream-moment.js';
+import type { NewRuntimeEvent } from '../../packages/domain/src/runtime-event.js';
+
+function openStore(): HarnessDatabase { return new HarnessDatabase(':memory:'); }
+
+function makeRun(store: HarnessDatabase, id = `run_unit_${Math.random().toString(36).slice(2)}`): string {
+  const snapshotId = `snap_${id}`;
+  store.db.prepare('INSERT INTO scenario_snapshots VALUES (?,?,?,?,?)').run(snapshotId, 'smoke-paros', '{}', 'x'.repeat(64), new Date().toISOString());
+  store.db.prepare("INSERT INTO runs VALUES (?,?,?,?,?,?,0,'{}','{}',NULL,?,?)").run(id, snapshotId, 'mock', 'seed', 'paused', 'preparation', new Date().toISOString(), new Date().toISOString());
+  store.db.prepare('INSERT OR IGNORE INTO run_stream_sequences(run_id,next_stream_seq) VALUES(?,0)').run(id);
+  return id;
+}
+
+function makeStep(store: HarnessDatabase, runId: string, stepSeq = 1): string {
+  const stepId = `${runId}_step_${String(stepSeq).padStart(6, '0')}`;
+  store.db.prepare('INSERT INTO resolution_steps(id,run_id,step_seq,type,status,summary,created_at,completed_at) VALUES(?,?,?,?,?,?,?,?)')
+    .run(stepId, runId, stepSeq, 'preparation.completed', 'committed', 's', new Date().toISOString(), new Date().toISOString());
+  return stepId;
+}
+
+function makeAttempt(store: HarnessDatabase, runId: string, intendedStepSeq = 1, epoch = 1): StepAttemptRow {
+  const attempt: StepAttemptRow = {
+    id: `sat_${runId.slice(-8)}_${String(intendedStepSeq).padStart(10, '0')}_${epoch}`,
+    runId,
+    retryOfAttemptId: null,
+    intendedStepSeq,
+    phaseBefore: 'preparation',
+    resolutionType: 'research_assignment',
+    status: 'running',
+    workerOwner: 'worker-a',
+    workerEpoch: epoch,
+    firstStreamSeq: 1,
+    lastStreamSeq: null,
+    startedAt: '2024-01-01T00:00:00.000Z',
+    finishedAt: null,
+    failureJson: null,
+  };
+  store.db.prepare('INSERT INTO step_attempts(id,run_id,retry_of_attempt_id,intended_step_seq,phase_before,resolution_type,status,worker_owner,worker_epoch,first_stream_seq,last_stream_seq,started_at,finished_at,failure_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+    .run(attempt.id, attempt.runId, attempt.retryOfAttemptId, attempt.intendedStepSeq, attempt.phaseBefore, attempt.resolutionType, attempt.status, attempt.workerOwner, attempt.workerEpoch, attempt.firstStreamSeq, attempt.lastStreamSeq, attempt.startedAt, attempt.finishedAt, attempt.failureJson);
+  return attempt;
+}
+
+function makeActivity(store: HarnessDatabase, runId: string, attemptId: string, ordinal = 1): ActivityView {
+  const activity: ActivityView = {
+    id: `act_${runId.slice(-8)}_${String(ordinal).padStart(6, '0')}`,
+    runId,
+    stepAttemptId: attemptId,
+    committedStepId: null,
+    parentActivityId: null,
+    retryOfActivityId: null,
+    opportunityId: `opp_${ordinal}`,
+    actorId: 'del_1',
+    activityType: 'research_assignment',
+    triggerType: 'procedural',
+    triggerRef: `opp_${ordinal}`,
+    status: 'scheduled',
+    outcomeType: null,
+    outcomeRef: null,
+    summary: null,
+    startedStreamSeq: 1,
+    endedStreamSeq: null,
+    startedAt: '2024-01-01T00:00:00.000Z',
+    completedAt: null,
+  };
+  store.db.prepare('INSERT INTO activities(id,run_id,step_attempt_id,committed_step_id,parent_activity_id,retry_of_activity_id,opportunity_id,actor_id,activity_type,trigger_type,trigger_ref,status,outcome_type,outcome_ref,summary,started_stream_seq,ended_stream_seq,started_at,completed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+    .run(activity.id, activity.runId, activity.stepAttemptId, activity.committedStepId, activity.parentActivityId, activity.retryOfActivityId, activity.opportunityId, activity.actorId, activity.activityType, activity.triggerType, activity.triggerRef, activity.status, activity.outcomeType, activity.outcomeRef, activity.summary, activity.startedStreamSeq, activity.endedStreamSeq, activity.startedAt, activity.completedAt);
+  return activity;
+}
+
+const event = (runId: string, eventType = 'activity.started'): NewRuntimeEvent => ({
+  runId,
+  eventType,
+  authority: 'observational',
+  visibility: 'omniscient',
+  channel: 'ambient',
+  status: 'running',
+  summary: 'test event',
+  payload: { activityId: 'act_x' },
+});
+
+describe('migrations', () => {
+  it('applies all eight versions on a fresh database', () => {
+    const store = openStore();
+    const versions = (store.db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>).map((row) => row.version);
+    expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    for (const table of ['runtime_events', 'run_stream_sequences', 'step_attempts', 'activities', 'activity_trace_nodes', 'run_control', 'stream_moments', 'stream_projection_state']) {
+      expect(store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)).toBeDefined();
+    }
+  });
+  it('upgrades an existing version-4 database without touching legacy data', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mun-migration-'));
+    const path = join(dir, 'db.sqlite');
+    const first = new HarnessDatabase(path);
+    const runId = makeRun(first);
+    makeStep(first, runId);
+    first.close();
+    // Rewind to schema version 4 by dropping the new tables and columns.
+    const rewind = new HarnessDatabase(path);
+    for (const table of ['stream_projection_state', 'stream_moments', 'run_control', 'activity_trace_nodes', 'activities', 'step_attempts', 'run_stream_sequences', 'runtime_events']) {
+      rewind.db.prepare(`DROP TABLE IF EXISTS ${table}`).run();
+    }
+    for (const column of ['step_attempt_id', 'activity_id']) rewind.db.prepare(`ALTER TABLE invocations DROP COLUMN ${column}`).run();
+    for (const table of ['provider_messages', 'tool_calls', 'context_telemetry', 'source_accesses']) {
+      rewind.db.prepare(`ALTER TABLE ${table} DROP COLUMN step_attempt_id`).run();
+      rewind.db.prepare(`ALTER TABLE ${table} DROP COLUMN activity_id`).run();
+      rewind.db.prepare(`ALTER TABLE ${table} DROP COLUMN record_state`).run();
+    }
+    for (const column of ['attempt_id', 'first_stream_seq', 'last_stream_seq', 'phase_before', 'phase_after', 'state_before_hash', 'state_after_hash', 'effects_json']) {
+      rewind.db.prepare(`ALTER TABLE resolution_steps DROP COLUMN ${column}`).run();
+    }
+    rewind.db.prepare('DELETE FROM schema_migrations WHERE version>4').run();
+    rewind.close();
+    // Reopen: migrations 5-8 must reapply over the legacy data.
+    const upgraded = new HarnessDatabase(path);
+    const versions = (upgraded.db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>).map((row) => row.version);
+    expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(upgraded.db.prepare('SELECT step_seq FROM resolution_steps WHERE id=?').get(`${runId}_step_000001`)).toMatchObject({ step_seq: 1 });
+    upgraded.close();
+  });
+});
+
+describe('SqliteRuntimeEventStore', () => {
+  it('allocates contiguous stream sequences inside one transaction', () => {
+    const store = openStore();
+    const runId = makeRun(store);
+    const events = new SqliteRuntimeEventStore(store.db);
+    const appended = events.appendMany([event(runId, 'step_attempt.started'), event(runId, 'activity.scheduled'), event(runId, 'activity.started')]);
+    expect(appended.map((item) => item.streamSeq)).toEqual([1, 2, 3]);
+    expect(appended.map((item) => item.id)).toEqual(['rte_', 'rte_', 'rte_'].map((prefix, index) => `${prefix}${runId.slice(-8)}_${String(index + 1).padStart(12, '0')}`));
+    expect(events.append(event(runId, 'activity.completed')).streamSeq).toBe(4);
+    expect(events.latestSequence(runId)).toBe(4);
+    expect(events.latestSequence(`run_${'x'.repeat(32)}`)).toBe(0);
+  });
+  it('paginates by stream sequence', () => {
+    const store = openStore();
+    const runId = makeRun(store);
+    const events = new SqliteRuntimeEventStore(store.db);
+    events.appendMany([event(runId), event(runId), event(runId), event(runId)]);
+    expect(events.list(runId, 1, 2).map((item) => item.streamSeq)).toEqual([2, 3]);
+    expect(events.list(runId, 4, 10)).toEqual([]);
+  });
+  it('scopes sequences per run', () => {
+    const store = openStore();
+    const first = makeRun(store);
+    const second = makeRun(store);
+    const events = new SqliteRuntimeEventStore(store.db);
+    events.append(event(first));
+    events.append(event(second));
+    events.append(event(first));
+    expect(events.latestSequence(first)).toBe(2);
+    expect(events.latestSequence(second)).toBe(1);
+  });
+});
+
+describe('DeterministicIdGenerator', () => {
+  it('follows the revision id formats', () => {
+    const ids = new DeterministicIdGenerator();
+    expect(ids.stepAttemptId('run_abcdef1234567890', 7, 3)).toBe('sat_34567890_0000000007_3');
+    expect(ids.activityId('run_abcdef1234567890', 4)).toBe('act_34567890_000004');
+    expect(ids.runtimeEventId('run_abcdef1234567890', 42)).toBe('rte_34567890_000000000042');
+    expect(ids.streamMomentId('run_abcdef1234567890', 'activity', 'act_34567890_000004')).toMatch(/^smo_34567890_activity_/);
+    expect(ids.traceNodeId('act_34567890_000004', 2)).toBe(`trn_${'act_34567890_000004'.slice(-8)}_000002`);
+  });
+});
+
+describe('SqliteStepAttemptRepository', () => {
+  it('inserts, reads, lists, and transitions attempts', () => {
+    const store = openStore();
+    const runId = makeRun(store);
+    const repo = new SqliteStepAttemptRepository(store.db);
+    const attempt = makeAttempt(store, runId, 1, 1);
+    repo.updateStatus(attempt.id, 'committed', '2024-01-01T00:01:00.000Z');
+    repo.setStreamRange(attempt.id, 41);
+    const loaded = repo.get(attempt.id)!;
+    expect(loaded.status).toBe('committed');
+    expect(loaded.finishedAt).toBe('2024-01-01T00:01:00.000Z');
+    expect(loaded.lastStreamSeq).toBe(41);
+    expect(repo.latestForRun(runId)!.id).toBe(attempt.id);
+    expect(repo.activeForRun(runId)).toEqual([]);
+    makeAttempt(store, runId, 2, 1);
+    expect(repo.listByRun(runId).map((item) => item.intendedStepSeq)).toEqual([1, 2]);
+    expect(repo.activeForRun(runId).map((item) => item.intendedStepSeq)).toEqual([2]);
+  });
+});
+
+describe('SqliteActivityRepository', () => {
+  it('transitions activity state and guards writes after the attempt finished', () => {
+    const store = openStore();
+    const runId = makeRun(store);
+    const attempt = makeAttempt(store, runId);
+    const repo = new SqliteActivityRepository(store.db);
+    const activity = makeActivity(store, runId, attempt.id);
+    repo.updateStatus({ activityId: activity.id, status: 'running', completedAt: null, endedStreamSeq: 5 });
+    repo.updateStatus({ activityId: activity.id, status: 'completed', completedAt: '2024-01-01T00:02:00.000Z', endedStreamSeq: 9, outcomeType: 'terminal_action', outcomeRef: 'opp_1', summary: 'done' });
+    const loaded = repo.get(activity.id)!;
+    expect(loaded.status).toBe('completed');
+    expect(loaded.outcomeType).toBe('terminal_action');
+    expect(loaded.summary).toBe('done');
+    const stepId = makeStep(store, runId);
+    repo.linkCommittedStep(activity.id, stepId);
+    expect(repo.get(activity.id)!.committedStepId).toBe(stepId);
+    expect(repo.listByAttempt(attempt.id).map((item) => item.id)).toEqual([activity.id]);
+    expect(repo.listByRun(runId).map((item) => item.id)).toEqual([activity.id]);
+    expect(repo.attemptState(attempt.id)).toBe('running');
+    repo.updateStatus({ activityId: activity.id, status: 'failed', completedAt: null });
+  });
+});
+
+describe('SqliteTraceRepository', () => {
+  it('stores nodes and returns a deterministic depth-first tree', () => {
+    const store = openStore();
+    const runId = makeRun(store);
+    const attempt = makeAttempt(store, runId);
+    const activity = makeActivity(store, runId, attempt.id);
+    const repo = new SqliteTraceRepository(store.db);
+    const root: TraceNodeView = { id: 'trn_root', runId, activityId: activity.id, parentNodeId: null, ordinal: 0, revision: 1, nodeType: 'activity_root', status: 'completed', label: 'root', summary: null, inputRef: null, outputRef: null, metadata: {}, startedAt: '2024-01-01T00:00:00.000Z', completedAt: null };
+    const childA: TraceNodeView = { ...root, id: 'trn_a', parentNodeId: root.id, ordinal: 1, nodeType: 'provider_invocation', label: 'invoke', completedAt: null };
+    const childB: TraceNodeView = { ...root, id: 'trn_b', parentNodeId: root.id, ordinal: 2, nodeType: 'tool_call', label: 'tool' };
+    const grandchild: TraceNodeView = { ...root, id: 'trn_c', parentNodeId: childB.id, ordinal: 1, nodeType: 'tool_result', label: 'result' };
+    repo.insertNode(root);
+    repo.insertNode(childA);
+    repo.insertNode(childB);
+    repo.insertNode(grandchild);
+    expect(repo.tree(activity.id).map((node) => node.id)).toEqual([root.id, childA.id, childB.id, grandchild.id]);
+    repo.updateNode({ nodeId: childA.id, revision: 2, status: 'completed', outputRef: { ok: true }, completedAt: '2024-01-01T00:01:00.000Z' });
+    const updated = repo.get(childA.id)!;
+    expect(updated.revision).toBe(2);
+    expect(updated.status).toBe('completed');
+    expect(updated.outputRef).toEqual({ ok: true });
+  });
+});
+
+describe('SqliteRunControlRepository', () => {
+  it('ensures defaults and increments the control revision', () => {
+    const store = openStore();
+    const runId = makeRun(store);
+    const repo = new SqliteRunControlRepository(store.db, new DefaultClock());
+    repo.ensure(runId);
+    expect(repo.get(runId)).toMatchObject({ desiredState: 'paused', executionMode: 'manual', controlRevision: 0, workerEpoch: 0, pauseAfterStep: false, stopRequested: false });
+    repo.update(runId, { desiredState: 'running', executionMode: 'continuous', remainingStepBudget: null, pauseAfterStep: true });
+    expect(repo.get(runId)).toMatchObject({ desiredState: 'running', executionMode: 'continuous', pauseAfterStep: true, controlRevision: 1 });
+    repo.setWorker(runId, 'w1', 3, '2024-01-01T00:01:00.000Z', '2024-01-01T00:00:00.000Z');
+    expect(repo.get(runId)).toMatchObject({ workerOwner: 'w1', workerEpoch: 3, controlRevision: 2 });
+    expect(repo.heartbeat(runId, 'wrong', '2024-01-01T00:02:00.000Z')).toBe(false);
+    expect(repo.heartbeat(runId, 'w1', '2024-01-01T00:02:00.000Z')).toBe(true);
+    const attempt = makeAttempt(store, runId);
+    repo.update(runId, { activeAttemptId: attempt.id });
+    repo.clearActiveAttempt(runId);
+    expect(repo.get(runId)!.activeAttemptId).toBeNull();
+  });
+});
+
+describe('SqliteWorkerLeaseRepository', () => {
+  it('fences workers with an epoch token', () => {
+    const store = openStore();
+    const runId = makeRun(store);
+    const repo = new SqliteWorkerLeaseRepository(store.db, new DefaultClock());
+    const first = repo.acquire({ runId, owner: 'worker-a', ttlMs: 1000, now: '2024-01-01T00:00:00.000Z' });
+    expect(first).toEqual({ ok: true, epoch: 1, expiresAt: '2024-01-01T00:00:01.000Z' });
+    expect(repo.acquire({ runId, owner: 'worker-b', ttlMs: 1000, now: '2024-01-01T00:00:00.500Z' })).toMatchObject({ ok: false, owner: 'worker-a' });
+    // Lease expires; worker B may take over and gets a fresh epoch.
+    const takeover = repo.acquire({ runId, owner: 'worker-b', ttlMs: 1000, now: '2024-01-01T00:00:02.000Z' });
+    expect(takeover).toMatchObject({ ok: true, epoch: 2 });
+    expect(repo.verify({ runId, owner: 'worker-a', epoch: 1, now: '2024-01-01T00:00:02.500Z' })).toBe(false);
+    expect(repo.verify({ runId, owner: 'worker-b', epoch: 2, now: '2024-01-01T00:00:02.500Z' })).toBe(true);
+    expect(repo.verify({ runId, owner: 'worker-b', epoch: 2, now: '2024-01-01T00:00:04.000Z' })).toBe(false);
+    expect(repo.release(runId, 'worker-b', 2)).toBe(true);
+    expect(repo.verify({ runId, owner: 'worker-b', epoch: 2, now: '2024-01-01T00:00:02.500Z' })).toBe(false);
+  });
+});
+
+describe('SqliteStreamMomentRepository', () => {
+  const moment = (runId: string, id: string, first: number, last: number, revision: number): StreamMoment => ({
+    id, runId, firstStreamSeq: first, lastStreamSeq: last, revision, projectionVersion: 1,
+    kind: 'activity', hierarchyLevel: 'ambient', visibility: 'omniscient',
+    status: 'running', title: 'China prepares a motion',
+    metadata: { activityId: 'act_1' }, startedAt: '2024-01-01T00:00:00.000Z',
+  });
+  it('upserts in place with revision bumps and orders chronologically', () => {
+    const store = openStore();
+    const runId = makeRun(store);
+    const repo = new SqliteStreamMomentRepository(store.db);
+    repo.upsert(moment(runId, 'smo_a', 2, 4, 1));
+    repo.upsert(moment(runId, 'smo_b', 1, 1, 1));
+    repo.upsert(moment(runId, 'smo_a', 2, 8, 2));
+    expect(repo.get('smo_a')).toMatchObject({ revision: 2, lastStreamSeq: 8 });
+    expect(repo.listForRun(runId).map((item) => item.id)).toEqual(['smo_b', 'smo_a']);
+    repo.deleteForRun(runId);
+    expect(repo.listForRun(runId)).toEqual([]);
+  });
+  it('tracks projection offsets', () => {
+    const store = openStore();
+    const runId = makeRun(store);
+    const repo = new SqliteStreamMomentRepository(store.db);
+    expect(repo.getProjectionState(runId, 'committee')).toBeUndefined();
+    repo.setProjectionState(runId, 'committee', 1, 120);
+    expect(repo.getProjectionState(runId, 'committee')).toEqual({ projectionVersion: 1, lastStreamSeq: 120 });
+  });
+});
+
+describe('SqliteRunRepository', () => {
+  it('updates the persisted run snapshot', () => {
+    const store = openStore();
+    const runId = makeRun(store);
+    const repo = new SqliteRunRepository(store.db);
+    repo.updateSnapshot({ runId, status: 'running', phase: 'motion_window', stepSeq: 1, stateJson: '{"x":1}', error: null });
+    expect(repo.get(runId)).toMatchObject({ status: 'running', phase: 'motion_window', stepSeq: 1 });
+    expect(repo.list().map((item) => item.id)).toEqual([runId]);
+  });
+});

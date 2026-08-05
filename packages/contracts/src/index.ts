@@ -2,7 +2,7 @@ import { Type, type Static } from '@sinclair/typebox';
 
 export const RunStatus = Type.Union([
   Type.Literal('created'), Type.Literal('running'), Type.Literal('pausing'),
-  Type.Literal('paused'), Type.Literal('completed'), Type.Literal('failed')
+  Type.Literal('stopping'), Type.Literal('paused'), Type.Literal('completed'), Type.Literal('failed')
 ]);
 export const ProceduralPhase = Type.Union([
   Type.Literal('preparation'), Type.Literal('preparation_finalization'), Type.Literal('conference_reset'),
@@ -102,3 +102,72 @@ export const ToolSchemas = {
 } as const;
 export type ToolCallInput = { id: string; name: ToolName; arguments: Record<string, unknown> };
 export type ToolResult = { ok: true; data: Record<string, unknown> } | { ok: false; error: { code: 'invalid_arguments'|'tool_unavailable'|'opportunity_mismatch'|'procedure_invalid'|'revision_conflict'|'content_too_large'|'budget_exhausted'|'duplicate_tool_call'|'duplicate_mutation'|'speech_too_long'|'anchor_not_visible'|'mandatory_action_required'|'provider_failure'; message: string; retryable: boolean } };
+
+// Revision domain contracts (revision directive §8): re-exported from domain.
+export type {
+  ActivityEventPayload,
+  ActivityEventType,
+  ArtifactEventPayload,
+  ArtifactEventType,
+  ControlEventPayload,
+  ControlEventType,
+  NewRuntimeEvent,
+  ProceedingEventPayload,
+  ProceedingEventType,
+  ProviderEventPayload,
+  ProviderEventType,
+  RuntimeEvent,
+  RuntimeEventAuthority,
+  RuntimeEventBase,
+  RuntimeEventChannel,
+  RuntimeEventFamily,
+  RuntimeEventPayload,
+  RuntimeEventVisibility,
+  StepAttemptEventPayload,
+  StepAttemptEventType,
+  TechnicalEventPayload,
+  TechnicalEventType,
+  ToolEventPayload,
+  ToolEventType,
+  TraceNodeEventPayload,
+  TraceNodeEventType,
+} from '../../domain/src/runtime-event.js';
+export type {
+  ListenerClusterMetadata,
+  StreamMoment,
+  StreamMomentHierarchyLevel,
+  StreamMomentKind,
+  StreamMomentStatus,
+  StepBoundaryMetadata,
+} from '../../domain/src/stream-moment.js';
+export type {
+  ActivityOutcomeType,
+  ActivityStatus,
+  ActivityType,
+  ActivityView,
+  ListenerClusterKey,
+  TraceNodeStatus,
+  TraceNodeType,
+  TraceNodeView,
+} from '../../domain/src/activity.js';
+export type {
+  CommitPolicy,
+  PlannedActivity,
+  ResolutionPlan,
+} from '../../domain/src/resolution-plan.js';
+export type {
+  ActivityOutcome,
+  CommitEffects,
+  PendingMemoryWrite,
+  ProposedStepCommit,
+  ProposedTraceEvent,
+  ResolutionResult,
+  StructuredFailure,
+} from '../../domain/src/resolution-outcome.js';
+export type {
+  ControlAction,
+  ExtendedRunStatus,
+  RunControlView,
+  RunDesiredState,
+  RunExecutionMode,
+} from '../../domain/src/run-control.js';

@@ -1,122 +1,122 @@
-/* Committee destination (Sol directive §8). Scoped entirely under `.committee`
+/* Committee destination (Sol directive §9). Scoped entirely under `.committee`
    unless a shared primitive class is used. Layout only — metrics, spacing and
    typography of shared primitives are defined in styles.css, not duplicated. */
 
 .committee__inner {
-  max-width: 880px;
-  margin: 0 auto;
+  width: 100%;
   display: flex;
   flex-direction: column;
-  gap: var(--sp-8);
+  gap: var(--sp-6);
   padding-bottom: var(--sp-8);
 }
 
-/* -- Committee header (§8.3) -- */
-.committee__head {
+/* -- Committee page header (§9.1) -- */
+.committee__header {
   display: flex;
-  align-items: flex-start;
-  flex-wrap: wrap;
-  gap: var(--sp-4) var(--sp-8);
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--sp-6);
 }
-.committee__head-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-2); }
+.committee__header-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .committee__eyebrow {
-  color: var(--accent);
+  color: var(--text-muted);
   font-size: var(--fs-label);
-  font-weight: 700;
+  font-weight: 650;
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
 .committee__headline {
-  font-size: 26px;
-  line-height: 1.25;
-  font-weight: 700;
-  color: var(--text-primary);
+  font-size: var(--fs-display);
+  line-height: var(--lh-tight);
+  font-weight: 650;
+  color: var(--text);
+  max-width: 720px;
+  overflow-wrap: break-word;
 }
-.committee__support { color: var(--text-secondary); font-size: var(--fs-body); line-height: var(--lh-body); max-width: 60ch; }
-.committee__head-right { flex: none; display: flex; align-items: center; }
-.committee__clock {
+.committee__summary { color: var(--text-secondary); font-size: var(--fs-body); line-height: var(--lh-body); max-width: 720px; }
+.committee__header-side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: var(--sp-3); }
+.committee__position {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   font-size: var(--fs-label);
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   white-space: nowrap;
   background: var(--surface-subtle);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--line-subtle);
   border-radius: 999px;
   padding: 4px 10px;
 }
-.committee__actions { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); }
+.committee__actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); flex: none; }
 
-/* -- Latest public record excerpt -- */
-.committee__excerpt {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--r-m);
-  background: var(--surface-subtle);
-  padding: var(--sp-4) var(--sp-5);
-}
-.committee__excerpt-label {
-  font-size: var(--fs-label);
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--text-tertiary);
-}
-.committee__excerpt-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); }
-.committee__excerpt-open {
+/* -- Content grids (§9.2 / §9.3 / §9.4) -- */
+.committee__grid { display: grid; grid-template-columns: 2fr 1fr; gap: var(--sp-5); align-items: start; }
+.committee__panel { min-width: 0; display: flex; flex-direction: column; }
+.committee__full { grid-column: 1 / -1; min-width: 0; }
+.committee__records { display: flex; flex-direction: column; gap: var(--sp-4); }
+
+.committee__metrics { display: flex; flex-wrap: wrap; gap: var(--sp-6) var(--sp-8); align-items: flex-start; }
+.committee__artifacts { color: var(--text-secondary); }
+
+/* -- Result / notes -- */
+.committee__result { font-size: var(--fs-body); line-height: var(--lh-body); color: var(--text); white-space: pre-wrap; }
+.committee__result--block { border: 1px solid var(--line); border-radius: var(--r-panel); padding: var(--sp-4); background: var(--surface); }
+.committee__note { font-size: var(--fs-label); line-height: 1.5; color: var(--text-muted); }
+.committee__block-label { font-size: var(--fs-label); font-weight: 600; color: var(--text-muted); letter-spacing: 0.03em; text-transform: uppercase; }
+
+/* -- Tertiary text action (paused "Open step N", §9.3) -- */
+.committee__tertiary {
   border: none;
   background: transparent;
   color: var(--accent);
-  font-size: var(--fs-label);
+  font-size: var(--fs-body);
   font-weight: 500;
   padding: 2px 4px;
   border-radius: var(--r-s);
   cursor: pointer;
 }
-.committee__excerpt-open:hover { text-decoration: underline; }
-.committee__excerpt-open:focus-visible { outline: 2px solid var(--accent-focus); outline-offset: 2px; }
+.committee__tertiary:hover { text-decoration: underline; }
+.committee__tertiary:focus-visible { outline: 2px solid var(--accent-focus); outline-offset: 2px; }
 
-/* -- Body -- */
-.committee__body { display: flex; flex-direction: column; gap: var(--sp-8); }
-.committee__block { margin-top: 0; }
-
-.committee__metrics { display: flex; flex-wrap: wrap; gap: var(--sp-6) var(--sp-8); align-items: flex-start; }
-.committee__metric-btn { background: transparent; border: none; padding: 0; cursor: pointer; text-align: left; border-radius: var(--r-s); }
-.committee__metric-btn:hover .metric__value { color: var(--accent); text-decoration: underline; }
-.committee__metric-btn:focus-visible { outline: 2px solid var(--accent-focus); outline-offset: 2px; }
-
-.committee__rows { display: flex; flex-direction: column; }
-.committee__row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-4); padding: 7px 0; }
-.committee__row + .committee__row { border-top: 1px solid var(--border-subtle); }
-.committee__row-term { font-size: var(--fs-body); color: var(--text-primary); }
-
-.committee__result { font-size: var(--fs-body); line-height: var(--lh-body); color: var(--text-primary); }
-.committee__note { font-size: var(--fs-label); line-height: 1.5; color: var(--text-tertiary); }
-.committee__note--danger { color: var(--danger); }
-.committee__tertiary { font-size: var(--fs-label); line-height: 1.5; color: var(--text-tertiary); font-style: italic; }
-.committee__block-label { font-size: var(--fs-label); font-weight: 600; color: var(--text-tertiary); letter-spacing: 0.03em; text-transform: uppercase; }
-
-/* -- Speech (§8.4 Speech): speaker name 26-32px, speech text 15-16px -- */
+/* -- Speech (live §9.4) -- */
 .committee__speech { display: flex; flex-direction: column; gap: var(--sp-3); }
-.committee__speech-text { font-size: var(--fs-reading); line-height: var(--lh-reading); color: var(--text-primary); white-space: pre-wrap; }
-.committee__speech-text--source { color: var(--text-secondary); font-size: var(--fs-body); }
-.committee__speech-actions { display: flex; }
+.committee__speech-text { font-size: var(--fs-body); line-height: var(--lh-body); color: var(--text); white-space: pre-wrap; max-height: 420px; overflow-y: auto; }
+.committee__speech-text--source { color: var(--text-secondary); }
 .committee__inline-action { margin-left: var(--sp-2); }
-.committee__rawkey { font-size: var(--fs-label); color: var(--text-tertiary); display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; }
+
+/* -- Active motion / ballot (§9.4) -- */
+.committee__motion-topic { font-size: var(--fs-body); line-height: var(--lh-body); color: var(--text); font-weight: 600; margin-bottom: var(--sp-3); overflow-wrap: anywhere; }
+
+/* -- Public entry (flat record) -- */
+.public-entry { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; }
+.public-entry__head { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--sp-3); }
+.public-entry__type { font-weight: 600; font-size: var(--fs-body); color: var(--text); }
+.public-entry__actor { font-size: var(--fs-body); color: var(--text-secondary); }
+.public-entry__step { font-size: var(--fs-label); color: var(--text-muted); font-variant-numeric: tabular-nums; margin-left: auto; }
+.public-entry__text { font-size: var(--fs-body); line-height: var(--lh-body); color: var(--text-secondary); white-space: pre-wrap; }
+.public-entry--speech .public-entry__speech { font-size: var(--fs-body); line-height: var(--lh-body); color: var(--text); white-space: pre-wrap; }
+
+/* -- Historical record (§9.5) -- */
+.event-metadata {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.event-metadata__field { padding: var(--sp-3) 0; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.event-metadata__label { font-size: var(--fs-label); font-weight: 600; color: var(--text-muted); letter-spacing: 0.04em; text-transform: uppercase; }
+.event-metadata__value { font-size: var(--fs-body); color: var(--text); min-width: 0; overflow-wrap: anywhere; }
+.event-metadata__key { color: var(--text-muted); font-size: var(--fs-label); }
+
+.committee__evidence { display: flex; flex-direction: column; gap: var(--sp-2); }
+.committee__evidence-key { font-size: var(--fs-label); color: var(--text-muted); display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; }
+.committee__evidence-text { font-size: var(--fs-body); line-height: var(--lh-body); color: var(--text); white-space: pre-wrap; }
+.committee__evidence-payload { margin: 0; font-family: var(--font-mono); font-size: var(--fs-mono); line-height: 1.6; color: var(--text-secondary); white-space: pre-wrap; }
 .committee__rawkey-id { color: var(--text-disabled); }
 
-/* -- Public entry (excerpt, completion, selected event, speech) -- */
-.public-entry { display: flex; flex-direction: column; gap: var(--sp-2); }
-.public-entry__head { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--sp-3); }
-.public-entry__type { font-weight: 600; font-size: var(--fs-body); color: var(--text-primary); }
-.public-entry__actor { font-size: var(--fs-body); color: var(--text-secondary); }
-.public-entry__step { font-size: var(--fs-label); color: var(--text-tertiary); font-variant-numeric: tabular-nums; margin-left: auto; }
-.public-entry__text { font-size: var(--fs-body); line-height: var(--lh-body); color: var(--text-secondary); }
-.public-entry--speech .public-entry__speech { font-size: var(--fs-reading); line-height: var(--lh-reading); color: var(--text-primary); white-space: pre-wrap; }
-
-@media (max-width: 719px) {
-  .committee__head { flex-direction: column; }
-  .committee__actions { width: 100%; }
+/* -- Responsive (directive §16.3 / §16.4) -- */
+@media (max-width: 1199px) {
+  .committee__grid { grid-template-columns: minmax(0, 1fr); }
+  .event-metadata { grid-template-columns: minmax(0, 1fr); }
+  .committee__header { flex-direction: column; align-items: stretch; }
+  .committee__header-side { flex-direction: row; align-items: center; justify-content: space-between; width: 100%; }
 }

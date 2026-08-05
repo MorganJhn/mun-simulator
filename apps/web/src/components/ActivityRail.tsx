@@ -40,6 +40,8 @@ export type ActivityRailProps = {
   onCollapse: () => void;
   hasNew: boolean;
   onJumpLatest: () => void;
+  /** 'rail' = pinned column with its own header; 'overlay' = inside the Activity side sheet (single title). */
+  variant?: 'rail' | 'overlay';
 };
 
 /** Human-readable labels for internal event types (contract §16). */
@@ -184,6 +186,7 @@ export function ActivityRail({
   onCollapse,
   hasNew,
   onJumpLatest,
+  variant = 'rail',
 }: ActivityRailProps) {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchText, setSearchText] = useState('');
@@ -373,39 +376,27 @@ export function ActivityRail({
 
   return (
     <>
-      <div className="activity-rail">
-        <h2>Activity</h2>
-        <button
-          type="button"
-          className="btn btn--icon"
-          aria-label="Search activity"
-          aria-expanded={searchOpen}
-          aria-controls={searchId}
-          ref={searchToggleRef}
-          onClick={() => setSearchOpen((open) => !open)}
-        >
-          <Search size={16} />
-        </button>
-        <button type="button" className="btn btn--icon" aria-label="Collapse activity" onClick={onCollapse}>
-          <PanelLeft size={16} />
-        </button>
-      </div>
-      <div className="activity__filters" role="group" aria-label="Filter events">
-        {tabs.map((tab) => (
+      {variant === 'rail' ? (
+        <div className="activity-rail">
+          <h2>Activity</h2>
           <button
             type="button"
-            key={tab.key}
-            className={`filter-tab${filter === tab.key ? ' is-active' : ''}`}
-            aria-pressed={filter === tab.key}
-            onClick={() => onFilter(tab.key)}
+            className="btn btn--icon"
+            aria-label="Search activity"
+            aria-expanded={searchOpen}
+            aria-controls={searchId}
+            ref={searchToggleRef}
+            onClick={() => setSearchOpen((open) => !open)}
           >
-            {tab.label}
-            <span className="filter-tab__count">{counts[tab.key]}</span>
+            <Search size={16} />
           </button>
-        ))}
-      </div>
-      {searchOpen ? (
-        <div className="activity__search is-open">
+          <button type="button" className="btn btn--icon" aria-label="Collapse activity" onClick={onCollapse}>
+            <PanelLeft size={16} />
+          </button>
+        </div>
+      ) : null}
+      {variant === 'overlay' || searchOpen ? (
+        <div className={`activity__search${searchOpen ? ' is-open' : ''}`}>
           <input
             id={searchId}
             ref={searchInputRef}
@@ -420,6 +411,20 @@ export function ActivityRail({
           />
         </div>
       ) : null}
+      <div className="activity__filters" role="group" aria-label="Filter events">
+        {tabs.map((tab) => (
+          <button
+            type="button"
+            key={tab.key}
+            className={`filter-tab${filter === tab.key ? ' is-active' : ''}`}
+            aria-pressed={filter === tab.key}
+            onClick={() => onFilter(tab.key)}
+          >
+            {tab.label}
+            <span className="filter-tab__count">{counts[tab.key]}</span>
+          </button>
+        ))}
+      </div>
       {hasNew ? (
         <button type="button" className="new-live-btn" onClick={onJumpLatest}>
           New live step

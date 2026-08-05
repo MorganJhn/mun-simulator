@@ -4,17 +4,18 @@ import { AlertCircle, CheckCircle2, X } from 'lucide-react';
 import type { CSSProperties } from 'react';
 import { queryClient } from './query.js';
 import { AppHeader } from './components/AppHeader.js';
-import { WorkspaceStrip } from './components/WorkspaceStrip.js';
-import type { RailAlert } from './components/WorkspaceStrip.js';
+import { WorkspaceBar } from './components/WorkspaceBar.js';
+import type { RailAlert } from './components/WorkspaceBar.js';
 import { ActivityRail } from './components/ActivityRail.js';
 import { CommitteePanel } from './components/CommitteePanel.js';
 import { DelegatesPanel } from './components/DelegatesPanel.js';
 import { TranscriptDestination } from './components/TranscriptDestination.js';
 import { DiagnosticsPanel } from './components/DiagnosticsPanel.js';
-import { CommandBar } from './components/CommandBar.js';
+import { CommandDock } from './components/CommandDock.js';
 import { CommandPalette } from './components/CommandPalette.js';
 import { RunsPage } from './components/RunsPage.js';
 import { CreateRunSheet } from './components/CreateRunSheet.js';
+import { RunDetailsSheet } from './components/RunDetailsSheet.js';
 import { SettingsPage } from './components/SettingsPage.js';
 import { SideSheet } from './components/primitives.js';
 import { fallbackDraft, request, settingsStorageKey, stepFromId } from './lib.js';
@@ -51,6 +52,9 @@ const DEFAULT_ACTIVITY: Record<WorkspaceDest, 'pinned' | 'hidden'> = {
   transcript: 'hidden',
   diagnostics: 'hidden',
 };
+
+/** Rail is pinned only at wide widths (directive §5.3, §16.2). */
+const WIDE_QUERY = '(min-width: 1440px)';
 
 function restoreSelectedRun(): Run | undefined {
   try {
@@ -137,6 +141,7 @@ export function App() {
   const [mockProfile, setMockProfile] = useState<'happy_path' | 'no_action' | 'fault_injection'>('happy_path');
   const [draft, setDraft] = useState<DraftSettings>(savedDraft ?? fallbackDraft);
   const [hasSavedDraft, setHasSavedDraft] = useState(Boolean(savedDraft));
+  const [savedBaseline, setSavedBaseline] = useState<DraftSettings | undefined>(savedDraft);
   const [settingsNotice, setSettingsNotice] = useState<string | undefined>();
   const [probeResult, setProbeResult] = useState<Record<string, unknown> | undefined>();
   const [createError, setCreateError] = useState<string | undefined>();
@@ -149,15 +154,16 @@ export function App() {
   const [autoFollow, setAutoFollow] = useState(true);
   const [activityOverlay, setActivityOverlay] = useState(false);
   const [activityState, setActivityState] = useState<Record<WorkspaceDest, 'pinned' | 'hidden'>>(restoreActivityState);
-  const [railWidth, setRailWidth] = useState(restoreNumber(railWidthKey, 320));
+  const [railWidth, setRailWidth] = useState(restoreNumber(railWidthKey, 304));
   const [createSheetOpen, setCreateSheetOpen] = useState(false);
+  const [detailsRun, setDetailsRun] = useState<Run | undefined>();
   const [notice, setNotice] = useState<string | undefined>();
   const [hasNew, setHasNew] = useState(false);
-  const [wide, setWide] = useState(() => window.matchMedia('(min-width: 1180px)').matches);
+  const [wide, setWide] = useState(() => window.matchMedia(WIDE_QUERY).matches);
   const lastEventCount = useRef(0);
 
   useEffect(() => {
-    const media = window.matchMedia('(min-width: 1180px)');
+    const media = window.matchMedia(WIDE_QUERY);
     const onChange = () => setWide(media.matches);
     media.addEventListener('change', onChange);
     return () => media.removeEventListener('change', onChange);
@@ -188,7 +194,7 @@ export function App() {
   const live = historicalStep === undefined;
   const selectedStep = steps.data?.find((item) => item.stepSeq === historicalStep);
   const displayedEvents = useMemo(() => events.data ?? [], [events.data]);
-  // The transcript is a document: chronologically complete so the destination can mark future entries in historical mode (directive §10.6, §14.3).
+  // The transcript is a document: chronologically complete so the destination can mark future entries in historical mode.
   const transcript = useMemo(() => displayedEvents.filter((item) => item.visibility === 'public'), [displayedEvents]);
 
   useEffect(() => {
@@ -307,12 +313,14 @@ export function App() {
   const saveDefaults = () => {
     localStorage.setItem(settingsStorageKey, JSON.stringify(draft));
     setHasSavedDraft(true);
+    setSavedBaseline(draft);
     setSettingsNotice('Defaults saved for new runs.');
   };
 
   const resetDefaults = () => {
     localStorage.removeItem(settingsStorageKey);
     setHasSavedDraft(false);
+    setSavedBaseline(undefined);
     setDraft(settings.data ? draftFromRuntime(settings.data) : fallbackDraft());
     setSettingsNotice('Server defaults restored.');
   };
@@ -336,7 +344,7 @@ export function App() {
   const toggleMode = () => {
     setOmniscient((value) => {
       const next = !value;
-      setNotice(next ? 'Omniscient Debug is active. Only queries and display changed—the simulation itself is unaffected.' : 'Public View is active. Private delegate data and provider telemetry are not requested.');
+      setNotice(next ? 'Omniscient Debug is active.' : 'Public View is active.');
       return next;
     });
     window.setTimeout(() => setNotice(undefined), 4000);
@@ -370,6 +378,14 @@ export function App() {
   const openActivity = () => setActivityOverlay(true);
   const closeActivity = () => setActivityOverlay(false);
 
+  const toggleActivity = () => {
+    if (dest === 'committee' && wide) {
+      setActivityState((current) => ({ ...current, committee: activityState.committee === 'pinned' ? 'hidden' : 'pinned' }));
+    } else {
+      openActivity();
+    }
+  };
+
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); setPaletteOpen(true); return; }
@@ -385,7 +401,7 @@ export function App() {
       if (event.key === 'Enter' && event.shiftKey && live && !pending) { event.preventDefault(); command('run_to_pause'); }
       if (event.key.toLowerCase() === 'p' && live && !pending) { event.preventDefault(); command('pause'); }
       if (event.key.toLowerCase() === 'i') { event.preventDefault(); setDest('committee'); }
-      if (event.key.toLowerCase() === 'a') { event.preventDefault(); openActivity(); }
+      if (event.key.toLowerCase() === 'a') { event.preventDefault(); toggleActivity(); }
     };
     window.addEventListener('keydown', handle);
     return () => window.removeEventListener('keydown', handle);
@@ -414,23 +430,27 @@ export function App() {
     />
   );
 
+  const activityRailProps = {
+    events: displayedEvents,
+    steps: steps.data ?? [],
+    filter: eventFilter,
+    onFilter: setEventFilter,
+    selectedStep: historicalStep,
+    onSelectStep: selectStep,
+    latestStep,
+    omniscient,
+    traces: traces.data ?? [],
+    onCollapse: () => {
+      setActivityState((current) => ({ ...current, committee: 'hidden' }));
+      closeActivity();
+    },
+    hasNew,
+    onJumpLatest: () => { setHasNew(false); const list = document.querySelector('.activity__list'); list?.scrollTo({ top: 0 }); },
+  };
+
   const activity = (
     <ActivityRail
-      events={displayedEvents}
-      steps={steps.data ?? []}
-      filter={eventFilter}
-      onFilter={setEventFilter}
-      selectedStep={historicalStep}
-      onSelectStep={selectStep}
-      latestStep={latestStep}
-      omniscient={omniscient}
-      traces={traces.data ?? []}
-      onCollapse={() => {
-        setActivityState((current) => ({ ...current, committee: 'hidden' }));
-        closeActivity();
-      }}
-      hasNew={hasNew}
-      onJumpLatest={() => { setHasNew(false); const list = document.querySelector('.activity__list'); list?.scrollTo({ top: 0 }); }}
+      {...activityRailProps}
     />
   );
 
@@ -456,9 +476,11 @@ export function App() {
       setDest('transcript');
     },
     onOpenEvent: (step: number) => selectStep(step),
+    onOpenRunDetails: () => setDetailsRun(activeRun),
+    onViewTranscript: () => setDest('transcript'),
+    onExport: () => { if (runId) void runCommand(runId, 'export'); },
     onInspectCalls: goCalls,
     onInspectState: goState,
-    onExport: () => { if (runId) void runCommand(runId, 'export'); },
     onCreateRun: () => navigate('runs'),
   };
 
@@ -481,7 +503,7 @@ export function App() {
         }}
       />
       {page === 'workspace' ? (
-        <WorkspaceStrip
+        <WorkspaceBar
           dest={dest}
           onDest={(next) => { setDest(next); if (next !== 'committee' && dest === 'committee') setTraceActor(undefined); }}
           phase={activeRun?.phase}
@@ -491,13 +513,7 @@ export function App() {
           live={live}
           alerts={alerts}
           activityPinned={activityPinned}
-          onToggleActivity={() => {
-            if (dest === 'committee' && wide) {
-              setActivityState((current) => ({ ...current, committee: activityState.committee === 'pinned' ? 'hidden' : 'pinned' }));
-            } else {
-              openActivity();
-            }
-          }}
+          onToggleActivity={toggleActivity}
         />
       ) : null}
       <main id="main-content" className={page === 'workspace' ? 'route-main ws-route' : 'route-page'}>
@@ -521,6 +537,7 @@ export function App() {
             <SettingsPage
               settings={settings.data}
               draft={draft}
+              dirty={draftIsDirty(draft, savedBaseline, settings.data)}
               notice={settingsNotice}
               probeResult={probeResult}
               pending={pending}
@@ -557,8 +574,14 @@ export function App() {
                   invocations={invocations.data ?? []}
                   delegateDebug={delegateDebug.data}
                   context={context.data ?? []}
+                  events={transcript}
                   omniscient={omniscient}
                   onInspectCalls={(id: string) => { setDelegateId(id); goCalls(); }}
+                  onOpenTranscript={(step?: number) => {
+                    setAutoFollow(false);
+                    if (step !== undefined) setHistoricalStep(step >= latestStep ? undefined : Math.max(1, step));
+                    setDest('transcript');
+                  }}
                 />
               ) : null}
               {dest === 'transcript' ? (
@@ -605,7 +628,7 @@ export function App() {
         ) : null}
       </main>
       {page === 'workspace' ? (
-        <CommandBar
+        <CommandDock
           run={activeRun}
           live={live}
           displayedStep={displayedStep}
@@ -615,9 +638,7 @@ export function App() {
           onForward={() => selectStep(displayedStep + 1)}
           onLive={() => { setHistoricalStep(undefined); setAutoFollow(true); }}
           onCommand={command}
-          onExport={() => { if (runId) void runCommand(runId, 'export'); }}
           onInspectError={goCalls}
-          onViewSummary={() => setDest('committee')}
         />
       ) : null}
       {!activityPinned && page === 'workspace' ? (
@@ -625,14 +646,27 @@ export function App() {
           open={activityOverlay}
           onClose={closeActivity}
           title="Activity"
-          width={320}
-          maxWidth={320}
+          width={344}
+          maxWidth={344}
           level={1}
           footer={undefined}
         >
-          {activity}
+          <div className="activity-overlay-body">
+            <ActivityRail
+              {...activityRailProps}
+              variant="overlay"
+            />
+          </div>
         </SideSheet>
       ) : null}
+      <RunDetailsSheet
+        open={detailsRun !== undefined}
+        run={detailsRun}
+        onClose={() => setDetailsRun(undefined)}
+        onOpen={selectRun}
+        onResume={(item) => void runCommand(item.id, 'resume')}
+        onExport={(item) => void runCommand(item.id, 'export')}
+      />
       {notice ? <div className="notice-toast" role="status"><CheckCircle2 size={16} />{notice}</div> : null}
       {commandError ? (
         <div className="cmd-error" role="alert"><AlertCircle size={16} /><span>{commandError}</span><button type="button" onClick={() => setCommandError(undefined)} aria-label="Dismiss error"><X size={15} /></button></div>
@@ -655,6 +689,13 @@ export function App() {
       <div className="live-region" aria-live="polite">Run status: {activeRun?.status ?? 'No run'}. Committed step {latestStep}.</div>
     </div>
   );
+}
+
+/** Dirty = draft differs from the baseline (saved defaults, else server runtime). */
+function draftIsDirty(draft: DraftSettings, saved: DraftSettings | undefined, runtime: RuntimeSettings | undefined): boolean {
+  const baseline = saved ?? (runtime ? draftFromRuntime(runtime) : undefined);
+  if (!baseline) return false;
+  return JSON.stringify(draft) !== JSON.stringify(baseline);
 }
 
 export type { RailAlert };

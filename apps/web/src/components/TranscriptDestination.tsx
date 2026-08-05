@@ -1,11 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import {
-  ArrowDown,
   ArrowDownToLine,
   Clipboard,
   Clock3,
-  Copy,
   EllipsisVertical,
   MessageSquareText,
   MicOff,
@@ -15,8 +13,8 @@ import {
 } from 'lucide-react';
 import type { Delegate, TraceEvent } from '../types.js';
 import { copyText, formatTime, stepFromId } from '../lib.js';
-import { actorLabel as displayActor, eventLabel, title } from '../present.js';
-import { EmptyState, Menu } from './primitives.js';
+import { actorLabel as displayActor, eventLabel } from '../present.js';
+import { EmptyState, Menu, Toolbar } from './primitives.js';
 import '../styles/transcript.css';
 
 export type TranscriptDestinationProps = {
@@ -44,8 +42,6 @@ type EntryVariant =
   | 'caucus'
   | 'cutoff'
   | 'default';
-
-type EntryBody = { head?: string; text: string };
 
 /** Readable actor for a public transcript row: prefer country, else the short form. */
 function entryActor(event: TraceEvent, delegates: Delegate[]): string {
@@ -105,49 +101,48 @@ function entryVariant(type: string): EntryVariant {
   }
 }
 
-function entryBody(event: TraceEvent, delegates: Delegate[]): EntryBody {
+/** Body line of a transcript entry; the title comes from eventLabel (§11.2). */
+function entryBody(event: TraceEvent): string {
   const content = event.content ?? '';
   switch (event.type) {
     case 'speech.delivered':
-      return { text: event.content };
+      return content;
     case 'chair.speech_cutoff':
-      return { text: cutoffLine(content) };
+      return cutoffLine(content);
     case 'chair.procedural_absence':
-      return { text: 'Delegate marked absent' };
+    case 'speech.absent':
+      // Absence is carried by the annotation/status line, not a second body line.
+      return '';
     case 'motion.submitted':
-      return { head: `Motion — ${entryActor(event, delegates)}`, text: content };
+      return content;
     case 'vote.cast':
-      return { head: 'Vote cast', text: voteWord(content) };
-    case 'chair.ballot_result':
-      return { head: 'Ballot result', text: content };
+      return voteWord(content);
     case 'chair.ballot_opened':
-      return { head: 'Ballot opened', text: content };
+    case 'chair.ballot_result':
     case 'chair.speaker_recognized':
-      return { head: `Speaker recognized — ${entryActor(event, delegates)}`, text: content };
     case 'chair.caucus_opened':
-      return { head: 'Caucus opened', text: content };
     case 'chair.caucus_closed':
-      return { head: 'Caucus closed', text: content };
     case 'run.completed':
-      return { head: 'Run completed', text: content };
+      return content;
     default:
-      return { head: eventLabel(event.type) ?? title(event.type), text: content };
+      return content;
   }
 }
 
 /** Procedural annotation appended under an entry when annotations are shown. */
-function annotationFor(event: TraceEvent): { icon: ReactNode; note: string; warning: boolean } {
+function annotationFor(event: TraceEvent): { icon: ReactNode; note: string; warning: boolean } | undefined {
   switch (event.type) {
     case 'chair.speech_cutoff':
       return { icon: <Scissors size={12} />, note: 'Chair cutoff recorded', warning: true };
     case 'chair.procedural_absence':
+    case 'speech.absent':
       return { icon: <MicOff size={12} />, note: 'Delegate marked absent', warning: true };
     case 'chair.motion_rejected':
       return { icon: <TriangleAlert size={12} />, note: 'Motion ruled out of order', warning: true };
     case 'motion.no_action':
       return { icon: <TriangleAlert size={12} />, note: 'No action taken on motion', warning: true };
     default:
-      return { icon: <TriangleAlert size={12} />, note: `Step ${stepFromId(event.stepId)}`, warning: false };
+      return undefined;
   }
 }
 
@@ -157,7 +152,7 @@ function highlight(text: string, term: string): ReactNode {
   if (!q) return text;
   const parts = text.split(new RegExp(`(${q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'ig'));
   return parts.map((part, i) =>
-    part.toLowerCase() === q.toLowerCase() ? <mark className="tx-hit" key={i}>{part}</mark> : part,
+    part.toLowerCase() === q.toLowerCase() ? <mark className="transcript-hit" key={i}>{part}</mark> : part,
   );
 }
 
@@ -175,23 +170,28 @@ export function TranscriptDestination({
   onAutoFollow,
   onJumpLatest,
 }: TranscriptDestinationProps) {
-  const listRef = useRef<HTMLDivElement>(null);
+  const regionRef = useRef<HTMLElement>(null);
   const entryRefs = useRef<(HTMLElement | null)[]>([]);
   const prevLengthRef = useRef(events.length);
   const suppressScrollRef = useRef(false);
+  const programmaticScrollRef = useRef(false);
 
   const [focusedIndex, setFocusedIndex] = useState(0);
   const [flashNew, setFlashNew] = useState(false);
-  const [hasNew, setHasNew] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [highlightIndex, setHighlightIndex] = useState<number | undefined>(undefined);
 
-  const selectedIndex = useMemo<number | undefined>(() => {
+  // The cursor entry is the newest committed entry at-or-before the selected
+  // step (same boundary the activity rail anchors on); everything after it is
+  // a "future" entry (§11.3).
+  const cursorIndex = useMemo<number | undefined>(() => {
     if (selectedStep === undefined) return undefined;
-    return events.findIndex((event) => stepFromId(event.stepId) === selectedStep);
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      const event = events[i];
+      if (event && stepFromId(event.stepId) <= selectedStep) return i;
+    }
+    return undefined;
   }, [events, selectedStep]);
-
-  const selectedEntry = selectedIndex !== undefined && selectedIndex >= 0 ? events[selectedIndex] : undefined;
 
   const foundIndices = useMemo<number[]>(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -208,43 +208,52 @@ export function TranscriptDestination({
     setFocusedIndex((prev) => Math.min(prev, events.length - 1));
   }, [events.length]);
 
-  // Scroll the selected entry into view when it changes externally.
+  // Scroll the cursor entry into view when it changes externally (rail, dock).
   useEffect(() => {
-    if (selectedIndex === undefined || autoFollow) return;
+    if (cursorIndex === undefined || (live && autoFollow)) return;
     if (suppressScrollRef.current) {
       suppressScrollRef.current = false;
       return;
     }
-    entryRefs.current[selectedIndex]?.scrollIntoView({ block: 'nearest' });
-  }, [selectedIndex, autoFollow]);
+    entryRefs.current[cursorIndex]?.scrollIntoView({ block: 'nearest' });
+  }, [cursorIndex, live, autoFollow]);
 
-  // Track growth once: flash the newest entry while following, else raise the float.
+  // Track growth once: flash the newest entry while following at the live edge.
   useEffect(() => {
     const prev = prevLengthRef.current;
     prevLengthRef.current = events.length;
     if (events.length <= prev) return;
-    if (autoFollow) {
+    if (autoFollow && live) {
       setFlashNew(true);
       const timer = window.setTimeout(() => setFlashNew(false), 200);
       return () => window.clearTimeout(timer);
     }
-    setHasNew(true);
-  }, [autoFollow, events.length]);
+  }, [autoFollow, events.length, live]);
 
   // Follow the live edge: stick to the bottom on growth and when follow is enabled.
+  // Instant scroll so the completion scroll event arrives at the final position;
+  // the handler re-arms the suppression flag there (the timer is only a fallback
+  // for the already-at-bottom case, where no scroll event fires).
   useEffect(() => {
-    if (!autoFollow) return;
-    setHasNew(false);
-    const el = listRef.current;
+    if (!autoFollow || !live) return;
+    const el = regionRef.current;
     if (!el) return;
-    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-  }, [autoFollow, events.length]);
+    programmaticScrollRef.current = true;
+    const timer = window.setTimeout(() => { programmaticScrollRef.current = false; }, 300);
+    el.scrollTo({ top: el.scrollHeight, behavior: 'auto' });
+    return () => window.clearTimeout(timer);
+  }, [autoFollow, events.length, live]);
 
-  const handleListScroll = () => {
-    const el = listRef.current;
+  // Manual upward scroll disables Follow (§11.4); ignore programmatic scrolling.
+  const handleRegionScroll = () => {
+    const el = regionRef.current;
     if (!el) return;
-    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 8;
-    if (atBottom) setHasNew(false);
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+    if (programmaticScrollRef.current) {
+      if (atBottom) programmaticScrollRef.current = false;
+      return;
+    }
+    if (!atBottom && autoFollow && live) onAutoFollow(false);
   };
 
   const selectEntry = (event: TraceEvent, index: number) => {
@@ -298,28 +307,28 @@ export function TranscriptDestination({
   };
 
   const entryLine = (event: TraceEvent): string => {
-    const body = entryBody(event, delegates);
-    const seq = String(event.publicSeq ?? event.eventSeq).padStart(2, '0');
-    const prefix = body.head ? `${body.head}: ` : '';
-    return `${seq} ${entryActor(event, delegates)} — ${prefix}${body.text}`;
+    const actor = entryActor(event, delegates);
+    const label = eventLabel(event.type);
+    const body = entryBody(event);
+    const seq = String(event.publicSeq ?? event.eventSeq);
+    return `#${seq} ${actor} — ${label}${body ? `: ${body}` : ''}`;
   };
 
-  const copyVisible = () => {
+  const copyTranscript = () => {
     if (events.length === 0) return;
     void copyText(events.map(entryLine).join('\n\n')).catch(() => undefined);
   };
 
-  const copySelected = () => {
-    if (!selectedEntry) return;
-    void copyText(entryLine(selectedEntry)).catch(() => undefined);
-  };
-
   const q = searchTerm.trim();
   const historical = !live;
-  const selectedIdx = selectedIndex !== undefined ? selectedIndex : -1;
 
   return (
-    <section className="dest-scroll transcript-dest" aria-labelledby="transcript-title">
+    <section
+      className="dest-scroll transcript-dest"
+      aria-labelledby="transcript-title"
+      ref={regionRef}
+      onScroll={handleRegionScroll}
+    >
       <header className="transcript__header">
         <div className="transcript__heading">
           <h2 id="transcript-title">Transcript</h2>
@@ -327,7 +336,7 @@ export function TranscriptDestination({
             {events.length} public entries · chronological
           </span>
         </div>
-        <div className="transcript__toolbar">
+        <Toolbar>
           <div className="transcript__search" role="search">
             <Search size={14} className="transcript__search-icon" />
             <input
@@ -385,15 +394,12 @@ export function TranscriptDestination({
             label="More"
             icon={<EllipsisVertical size={14} />}
             items={[
-              { label: 'Copy visible transcript', icon: <Clipboard size={14} />, disabled: events.length === 0, onClick: copyVisible },
-              { label: 'Copy selected entry', icon: <Copy size={14} />, disabled: selectedEntry === undefined, onClick: copySelected },
-              { label: showAnnotations ? 'Hide annotations' : 'Show annotations', onClick: () => onShowAnnotations(!showAnnotations) },
-              { label: showTimes ? 'Hide timestamps' : 'Show timestamps', onClick: () => onShowTimes(!showTimes) },
+              { label: 'Copy transcript', icon: <Clipboard size={14} />, disabled: events.length === 0, onClick: copyTranscript },
             ]}
           />
-        </div>
+        </Toolbar>
       </header>
-      <div className="transcript__list" ref={listRef} onScroll={handleListScroll} onKeyDown={handleListKeyDown}>
+      <div className="transcript__list" onKeyDown={handleListKeyDown}>
         {events.length === 0 ? (
           <EmptyState
             icon={<MessageSquareText size={20} />}
@@ -402,60 +408,72 @@ export function TranscriptDestination({
           />
         ) : (
           events.map((event, index) => {
-            const body = entryBody(event, delegates);
             const actor = entryActor(event, delegates);
-            const variant = entryVariant(event.type);
+            const label = eventLabel(event.type);
+            const body = entryBody(event);
             const step = stepFromId(event.stepId);
-            const compact = variant === 'absence' || variant === 'recognition';
-            const selected = index === selectedIdx;
+            const variant = entryVariant(event.type);
             const annot = showAnnotations ? annotationFor(event) : undefined;
-            const past = historical && selectedStep !== undefined && step > selectedStep;
-            const contentText = body.text ?? '';
-            const headText = body.head ?? '';
+            const cursor = cursorIndex !== undefined && index === cursorIndex;
+            const future = cursorIndex !== undefined && index > cursorIndex;
+            const emphasis = variant === 'speech' || variant === 'motion' || annot?.warning === true;
+            const rowClass = [
+              'transcript-row',
+              emphasis ? 'transcript-row--emphasis' : '',
+              annot?.warning ? 'transcript-row--warning' : '',
+              cursor ? 'is-cursor' : '',
+              future ? 'is-future' : '',
+              flashNew && index === events.length - 1 ? 'is-new' : '',
+              highlightIndex === index ? 'is-highlight' : '',
+            ]
+              .filter(Boolean)
+              .join(' ');
             return (
               <article
                 key={event.id}
                 role="button"
                 tabIndex={focusedIndex === index ? 0 : -1}
-                aria-label={`Step ${step}: ${actor} — ${headText || eventLabel(event.type) || title(event.type)}`}
-                className={`tx-entry tx-entry--${variant}${selected ? ' is-selected' : ''}${compact ? ' is-compact' : ''}${flashNew && index === events.length - 1 ? ' is-new' : ''}${past ? ' is-future' : ''}${highlightIndex === index ? ' is-highlight' : ''}`}
+                aria-label={`Step ${step}: ${actor} — ${label}`}
+                className={rowClass}
                 onClick={() => selectEntry(event, index)}
                 ref={(el) => {
                   entryRefs.current[index] = el;
                 }}
               >
-                <span className="tx-seq">{String(event.publicSeq ?? event.eventSeq).padStart(2, '0')}</span>
-                <span className="tx-actor">{q ? highlight(actor, q) : actor}</span>
-                <div className="tx-content">
-                  {body.head ? (
-                    <div className="tx-content__head">{q ? highlight(headText, q) : headText}</div>
-                  ) : null}
-                  {contentText ? (
-                    <div className="tx-content__text">
-                      {q ? highlight(contentText, q) : contentText}
-                    </div>
+                <span className="transcript-row__seq">#{event.publicSeq ?? event.eventSeq}</span>
+                <span className="transcript-row__actor">{q ? highlight(actor, q) : actor}</span>
+                <div className="transcript-row__content">
+                  <div className="transcript-row__title">
+                    {future ? <span className="transcript-row__future">Future</span> : null}
+                    {q ? highlight(label, q) : label}
+                  </div>
+                  {body ? (
+                    <div className="transcript-row__text">{q ? highlight(body, q) : body}</div>
                   ) : null}
                   {annot ? (
-                    <div className={`tx-annot${annot.warning ? ' tx-annot--warning' : ''}`} title={event.type}>
+                    <div
+                      className={`transcript-row__annot${annot.warning ? ' transcript-row__annot--warning' : ''}`}
+                      title={event.type}
+                    >
                       {annot.icon}
                       {annot.note}
                     </div>
                   ) : null}
+                  {showTimes ? (
+                    <div className="transcript-row__meta">
+                      Step {step} · {formatTime(event.createdAt)}
+                    </div>
+                  ) : null}
                 </div>
-                {showTimes ? (
-                  <time className="tx-time" dateTime={event.createdAt}>
-                    {formatTime(event.createdAt)}
-                  </time>
-                ) : null}
               </article>
             );
           })
         )}
       </div>
-      {hasNew ? (
-        <div className="tx-float">
-          <button type="button" className="tx-follow" onClick={() => { setHasNew(false); onAutoFollow(true); }}>
-            <ArrowDown size={14} />New entries
+      {live && !autoFollow ? (
+        <div className="transcript__float">
+          <button type="button" className="btn btn--sm transcript__jump" onClick={onJumpLatest}>
+            <ArrowDownToLine size={14} />Jump to latest
           </button>
         </div>
       ) : null}

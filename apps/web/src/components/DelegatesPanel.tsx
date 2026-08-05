@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, ChevronLeft, Copy, Database, EyeOff, Users } from 'lucide-react';
+import { Copy, Database, Users } from 'lucide-react';
 import type {
   ContextReading,
   Delegate,
@@ -8,6 +8,7 @@ import type {
   Memory,
   ProceduralState,
   Run,
+  TraceEvent,
 } from '../types.js';
 import {
   CONTEXT_CEILING,
@@ -15,18 +16,20 @@ import {
   delegateStatus,
   humanReason,
   pctLabel,
-  prettyJson,
   renderMarkdown,
   statusTone,
   title,
 } from '../present.js';
-import { copyText } from '../lib.js';
+import { copyText, stepFromId } from '../lib.js';
 import {
+  CodeViewer,
   DefinitionList,
   EmptyState,
+  InlineNotice,
   Metric,
   Section,
   SegmentedControl,
+  SideSheet,
   StatusIndicator,
   Surface,
   Tabs,
@@ -45,21 +48,17 @@ export type DelegatesPanelProps = {
   invocations: Invocation[];
   delegateDebug?: DelegateDebug | undefined;
   context: ContextReading[];
+  /** Public transcript entries (visibility === 'public'), in chronological order. */
+  events: TraceEvent[];
   omniscient: boolean;
   onInspectCalls: (delegateId: string) => void;
+  onOpenTranscript?: ((step?: number) => void) | undefined;
 };
 
-const NARROW_QUERY = '(max-width: 899px)';
-/** Context levels that surface a roster warning icon. */
+/** Below 1200 px the roster becomes a 280px side-sheet overlay (directive §10.1). */
+const NARROW_QUERY = '(max-width: 1199px)';
+/** Context levels that surface a warning tone on context metrics. */
 const WARNING_LEVELS: Record<string, true> = { warning: true, compact: true, hard_stop: true };
-
-/** Step suffix when an id carries one (six trailing digits), else undefined. */
-function stepFromInvocationId(id: string): number | undefined {
-  const match = /(\d{6})$/.exec(id);
-  if (!match?.[1]) return undefined;
-  const value = Number(match[1]);
-  return value > 0 ? value : undefined;
-}
 
 function latestReadingFor(delegateId: string, readings: ContextReading[]): ContextReading | undefined {
   let latest: ContextReading | undefined;
@@ -70,19 +69,19 @@ function latestReadingFor(delegateId: string, readings: ContextReading[]): Conte
   return latest;
 }
 
-/** One roster row: seat, country, factual status, activity line, warning icon. */
+/** One roster row: seat, country, factual status, activity line (directive §10.2). */
 function DelegateRow({
   delegate,
   status,
   calls,
-  warning,
+  omniscient,
   selected,
   onSelect,
 }: {
   delegate: Delegate;
   status: string;
   calls: number;
-  warning: boolean;
+  omniscient: boolean;
   selected: boolean;
   onSelect: (id: string) => void;
 }) {
@@ -97,28 +96,67 @@ function DelegateRow({
       <span className="delegate-row__main">
         <span className="delegate-row__name">{delegate.country}</span>
         <StatusIndicator tone={statusTone(status)} label={status} />
+        <span className="delegate-row__activity">
+          {delegate.speakingCount} {delegate.speakingCount === 1 ? 'speech' : 'speeches'}
+          {omniscient ? ` · ${calls} ${calls === 1 ? 'call' : 'calls'}` : ''}
+        </span>
       </span>
-      <span className="delegate-row__activity">
-        <span>{delegate.speakingCount} {delegate.speakingCount === 1 ? 'speech' : 'speeches'}</span>
-        <span className="delegate-row__dot" aria-hidden="true" />
-        <span>{calls} {calls === 1 ? 'call' : 'calls'}</span>
-      </span>
-      {warning ? (
-        <AlertTriangle
-          size={14}
-          className="delegate-row__warn"
-          aria-label="Context warning"
-          aria-hidden="false"
-          role="img"
-        />
-      ) : null}
     </button>
   );
 }
 
-/** A research/notebook document with Rendered/Raw segmented read modes. */
+/** Filter + delegate list, shared by the desktop pane and the narrow overlay. */
+function RosterPane({
+  rows,
+  query,
+  onQuery,
+  selectedId,
+  omniscient,
+  onSelect,
+}: {
+  rows: Array<{ delegate: Delegate; status: string; calls: number }>;
+  query: string;
+  onQuery: (value: string) => void;
+  selectedId: string | undefined;
+  omniscient: boolean;
+  onSelect: (id: string) => void;
+}) {
+  return (
+    <>
+      <div className="delegates__filter">
+        <input
+          type="search"
+          value={query}
+          onChange={(event) => onQuery(event.target.value)}
+          placeholder="Filter by country or delegate"
+          aria-label="Filter delegates"
+        />
+      </div>
+      <div className="delegates__roster-list">
+        {rows.length === 0 ? (
+          <EmptyState title="No delegates match" text="Try a broader search, or pick a country from the roster." />
+        ) : (
+          rows.map(({ delegate, status, calls }) => (
+            <DelegateRow
+              key={delegate.id}
+              delegate={delegate}
+              status={status}
+              calls={calls}
+              omniscient={omniscient}
+              selected={delegate.id === selectedId}
+              onSelect={onSelect}
+            />
+          ))
+        )}
+      </div>
+    </>
+  );
+}
+
+/** A research/notebook document; Raw opens the shared CodeViewer (directive §10.5). */
 function MemoryDoc({ label, memory, emptyText }: { label: 'Research bank' | 'Conference notebook'; memory: Memory; emptyText: string }) {
   const [raw, setRaw] = useState<'rendered' | 'raw'>('rendered');
+  const [viewerOpen, setViewerOpen] = useState(false);
   const isEmpty = memory.content.trim() === '';
   const emptyTitle = label === 'Conference notebook' ? 'Conference notebook is empty' : 'Research bank is empty';
 
@@ -139,7 +177,10 @@ function MemoryDoc({ label, memory, emptyText }: { label: 'Research bank' | 'Con
             { value: 'raw' as const, label: 'Raw' },
           ]}
           value={raw}
-          onChange={setRaw}
+          onChange={(mode) => {
+            setRaw(mode);
+            if (mode === 'raw' && !isEmpty) setViewerOpen(true);
+          }}
         />
         <button
           type="button"
@@ -154,11 +195,23 @@ function MemoryDoc({ label, memory, emptyText }: { label: 'Research bank' | 'Con
         {isEmpty ? (
           <EmptyState icon={<Database size={20} />} title={emptyTitle} text={emptyText} />
         ) : raw === 'raw' ? (
-          <pre className="delegates__memory-raw mono">{prettyJson(memory.content)}</pre>
+          <div className="delegates__memory-raw-note">
+            <span>Raw document content is shown in the code viewer.</span>
+            <button type="button" className="btn btn--ghost btn--sm" onClick={() => setViewerOpen(true)}>
+              Open raw document
+            </button>
+          </div>
         ) : (
           <div className="delegates__readcol">{renderMarkdown(memory.content)}</div>
         )}
       </div>
+      <CodeViewer
+        open={viewerOpen}
+        onClose={() => setViewerOpen(false)}
+        title={label}
+        kind="markdown"
+        value={memory.content}
+      />
     </Section>
   );
 }
@@ -172,16 +225,18 @@ export function DelegatesPanel({
   invocations,
   delegateDebug,
   context,
+  events,
   omniscient,
   onInspectCalls,
+  onOpenTranscript,
 }: DelegatesPanelProps) {
   const [query, setQuery] = useState('');
   const [narrow, setNarrow] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia(NARROW_QUERY).matches : false,
   );
-  const [driveIn, setDriveIn] = useState(false);
+  const [rosterOpen, setRosterOpen] = useState(false);
 
-  // Track the responsive breakpoint so narrow mode can drill in full-width.
+  // Track the responsive breakpoint so the roster moves into the overlay below 1200 px.
   useEffect(() => {
     const matchMedia = window.matchMedia(NARROW_QUERY);
     const onChange = (event: MediaQueryListEvent) => setNarrow(event.matches);
@@ -190,11 +245,10 @@ export function DelegatesPanel({
     return () => matchMedia.removeEventListener('change', onChange);
   }, []);
   useEffect(() => {
-    setDriveIn(false);
+    setRosterOpen(false);
   }, [narrow]);
 
   const selected = delegates.find((delegate) => delegate.id === selectedId);
-  const showDetail = !narrow || (selected !== undefined && driveIn);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -205,15 +259,11 @@ export function DelegatesPanel({
     );
   }, [delegates, query]);
 
-  const rosterRows = filtered.map((delegate) => {
-    const reading = latestReadingFor(delegate.id, context);
-    return {
-      delegate,
-      status: delegateStatus(delegate, run, state, invocations),
-      calls: invocations.filter((item) => item.delegate_id === delegate.id).length,
-      warning: reading ? WARNING_LEVELS[reading.level] === true : false,
-    };
-  });
+  const rosterRows = filtered.map((delegate) => ({
+    delegate,
+    status: delegateStatus(delegate, run, state, invocations),
+    calls: invocations.filter((item) => item.delegate_id === delegate.id).length,
+  }));
 
   // Selected-delegate detail data (computed once per selection when shown).
   const detail = useMemo(() => {
@@ -222,10 +272,12 @@ export function DelegatesPanel({
     const reading = latestReadingFor(selected.id, context);
     const status = delegateStatus(selected, run, state, invocations);
     const last = mine.at(-1);
-    const step = last ? stepFromInvocationId(last.id) : undefined;
+    const own = events.filter((item) => item.actorId === selected.id);
+    const lastEvent = own.at(-1);
+    const step = lastEvent ? stepFromId(lastEvent.id) : undefined;
     const tokens = reading?.estimatedTokens ?? 0;
-    return { mine, reading, status, last, step, tokens };
-  }, [selected, invocations, context, run, state]);
+    return { mine, reading, status, last, step, tokens, publicActions: own.length };
+  }, [selected, invocations, context, run, state, events]);
 
   const overviewItems: DefItem[] = (() => {
     if (!selected || !detail) return [];
@@ -234,124 +286,120 @@ export function DelegatesPanel({
       { term: 'Seat', detail: String(selected.rosterPosition).padStart(2, '0'), mono: true },
       { term: 'Status', detail: detail.status },
       { term: 'Speaking count', detail: selected.speakingCount, mono: true },
-      { term: 'Context state', detail: detail.reading ? title(detail.reading.level) : '—' },
     ];
-    if (detail.last) {
+    if (omniscient) {
       items.push({
-        term: 'Last committed action',
-        detail: `${humanReason(detail.last.reason)} · ${title(detail.last.status)}`,
+        term: 'Context state',
+        detail: detail.reading ? title(detail.reading.level) : '—',
       });
+      if (detail.last) {
+        items.push({
+          term: 'Last committed action',
+          detail: `${humanReason(detail.last.reason)} · ${title(detail.last.status)}`,
+        });
+      }
     }
     return items;
   })();
 
-  const recentCalls = detail ? detail.mine.slice(-2) : [];
+  const recentCalls = omniscient && detail ? detail.mine.slice(-2) : [];
 
-  const baseTabs: LocalTab[] = omniscient
+  // Public View shows Overview only; private tabs are removed entirely (directive §10.4).
+  const tabs: LocalTab[] = omniscient
     ? [
         { id: 'overview', label: 'Overview' },
         { id: 'memory', label: 'Memory' },
         { id: 'context', label: 'Context' },
+        { id: 'calls', label: 'Calls', count: detail ? detail.mine.length : 0 },
       ]
     : [{ id: 'overview', label: 'Overview' }];
-  const tabs: LocalTab[] = detail
-    ? [...baseTabs, { id: 'calls', label: 'Calls', count: detail.mine.length }]
-    : baseTabs;
   const [tab, setTab] = useState('overview');
 
-  // Keep tab in-range when visibility switches tabs between Omniscient and Public.
+  // Keep tab in-range when visibility switches between Omniscient and Public.
   useEffect(() => {
     const valid = omniscient
       ? tab === 'overview' || tab === 'memory' || tab === 'context' || tab === 'calls'
-      : tab === 'overview' || tab === 'calls';
+      : tab === 'overview';
     if (!valid) setTab('overview');
   }, [omniscient, tab]);
 
-  return (
-    <section className="dest-scroll delegates" aria-label="Delegates">
-      <div className="delegates__body">
-        <aside
-          className={`delegates__roster${!showDetail ? '' : ' is-collapsed'}`}
-          aria-label="Delegate roster"
-        >
-          <div className="delegates__filter">
-            <input
-              type="search"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Filter by country or delegate"
-              aria-label="Filter delegates"
-            />
-          </div>
-          <div className="delegates__roster-list">
-            {rosterRows.length === 0 ? (
-              <EmptyState title="No delegates match" text="Try a broader search, or pick a country from the roster." />
-            ) : (
-              rosterRows.map(({ delegate, status, calls, warning }) => (
-                <DelegateRow
-                  key={delegate.id}
-                  delegate={delegate}
-                  status={status}
-                  calls={calls}
-                  warning={warning}
-                  selected={delegate.id === selectedId}
-                  onSelect={(id) => {
-                    if (narrow) setDriveIn(true);
-                    onSelect(id);
-                  }}
-                />
-              ))
-            )}
-          </div>
-        </aside>
+  const selectDelegate = (id: string) => {
+    setRosterOpen(false);
+    onSelect(id);
+  };
 
-        <div className={`delegates__detail${showDetail ? '' : ' is-collapsed'}`} aria-live="polite">
+  const metrics =
+    selected && detail ? (
+      omniscient ? (
+        <>
+          <Metric label="Speeches" value={selected.speakingCount} />
+          <Metric label="Calls" value={detail.mine.length} />
+          <Metric
+            label="Context tokens"
+            value={detail.reading ? `${detail.tokens.toLocaleString()} / ${CONTEXT_CEILING.toLocaleString()}` : '—'}
+            {...(detail.reading && WARNING_LEVELS[detail.reading.level] === true ? { tone: 'warning' as const } : {})}
+          />
+          <Metric
+            label="Utilization"
+            value={detail.reading ? pctLabel(contextPct(detail.tokens)) : '—'}
+            {...(detail.reading && WARNING_LEVELS[detail.reading.level] === true ? { tone: 'warning' as const } : {})}
+          />
+        </>
+      ) : (
+        <>
+          <Metric label="Speeches" value={selected.speakingCount} />
+          <Metric label="Public actions" value={detail.publicActions} />
+          <Metric label="Status" value={detail.status} />
+        </>
+      )
+    ) : null;
+
+  return (
+    <section className="delegates" aria-label="Delegates">
+      <div className="delegates-layout">
+        {!narrow ? (
+          <aside className="delegates__roster" aria-label="Delegate roster">
+            <RosterPane
+              rows={rosterRows}
+              query={query}
+              onQuery={setQuery}
+              selectedId={selectedId}
+              omniscient={omniscient}
+              onSelect={onSelect}
+            />
+          </aside>
+        ) : null}
+        <div className="delegates__detail" aria-live="polite">
+          {narrow ? (
+            <div className="delegates__roster-bar">
+              <button type="button" className="btn btn--sm" onClick={() => setRosterOpen(true)}>
+                <Users size={14} />
+                Delegates
+              </button>
+              {selected ? (
+                <span className="delegates__roster-selection">
+                  {selected.country} · Seat {String(selected.rosterPosition).padStart(2, '0')}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
           {selected && detail ? (
             <>
-              {narrow ? (
-                <button
-                  type="button"
-                  className="btn btn--ghost delegates__back"
-                  onClick={() => setDriveIn(false)}
-                >
-                  <ChevronLeft size={15} />
-                  Back to delegates
-                </button>
-              ) : null}
               <header className="delegates__head">
-                <div className="delegates__head-title">
+                <div className="delegates__head-line">
                   <h2>{selected.country}</h2>
                   <StatusIndicator tone={statusTone(detail.status)} label={detail.status} />
+                  <span className="delegates__seat mono">
+                    Seat {String(selected.rosterPosition).padStart(2, '0')}
+                  </span>
                 </div>
-                <p className="delegates__support">
-                  Seat {String(selected.rosterPosition).padStart(2, '0')} · {detail.status}
-                  {detail.step !== undefined ? ` · last active at Step ${detail.step}` : ''}
-                </p>
+                <div className="metric-strip">{metrics}</div>
               </header>
 
-              <div className="delegates__metrics">
-                <Metric label="Speeches" value={selected.speakingCount} />
-                <Metric label="Calls" value={detail.mine.length} />
-                <Metric
-                  label="Context"
-                  value={detail.reading ? `${detail.tokens.toLocaleString()} / ${CONTEXT_CEILING.toLocaleString()}` : '—'}
-                  {...(detail.reading && WARNING_LEVELS[detail.reading.level] === true ? { tone: 'warning' as const } : {})}
-                />
-                <Metric
-                  label="Utilization"
-                  value={detail.reading ? pctLabel(contextPct(detail.tokens)) : '—'}
-                  {...(detail.reading && WARNING_LEVELS[detail.reading.level] === true ? { tone: 'warning' as const } : {})}
-                />
-              </div>
-
               {!omniscient ? (
-                <Surface className="delegates__privacy">
-                  <EmptyState
-                    icon={<EyeOff size={20} />}
-                    title="Private delegate data is hidden in Public View"
-                    text="Research bank, conference notebook, and context telemetry are available in Omniscient Debug."
-                  />
-                </Surface>
+                <InlineNotice title="Public View">
+                  Private memory, context telemetry, and provider calls are not loaded in this mode.
+                </InlineNotice>
               ) : null}
 
               <Tabs tabs={tabs} active={tab} onChange={setTab} ariaLabel="Delegate sections" />
@@ -372,9 +420,18 @@ export function DelegatesPanel({
                         </ul>
                       </Section>
                     ) : null}
-                    {detail.step !== undefined ? (
+                    {detail.step !== undefined && onOpenTranscript ? (
                       <p className="delegates__transcript-link">
-                        Related transcript entry at Step {detail.step}.
+                        <a
+                          href="#transcript"
+                          onClick={(event) => {
+                            event.preventDefault();
+                            onOpenTranscript(detail.step);
+                          }}
+                        >
+                          View transcript entry
+                        </a>{' '}
+                        at Step {detail.step}.
                       </p>
                     ) : null}
                   </Section>
@@ -429,7 +486,7 @@ export function DelegatesPanel({
                   </Surface>
                 ) : null}
 
-                {tab === 'calls' ? (
+                {omniscient && tab === 'calls' ? (
                   <Section
                     title="Calls"
                     description="Provider invocations for this delegate."
@@ -471,12 +528,28 @@ export function DelegatesPanel({
               <EmptyState
                 icon={<Users size={24} />}
                 title="Select a delegate"
-                text="Choose a delegate from the roster to inspect their activity, memory, and calls."
+                text={
+                  omniscient
+                    ? 'Choose a delegate from the roster to inspect their activity, memory, and calls.'
+                    : 'Choose a delegate from the roster to inspect their activity and public record.'
+                }
               />
             </div>
           )}
         </div>
       </div>
+      {narrow ? (
+        <SideSheet open={rosterOpen} onClose={() => setRosterOpen(false)} title="Delegates" width={280} maxWidth={280}>
+          <RosterPane
+            rows={rosterRows}
+            query={query}
+            onQuery={setQuery}
+            selectedId={selectedId}
+            omniscient={omniscient}
+            onSelect={selectDelegate}
+          />
+        </SideSheet>
+      ) : null}
     </section>
   );
 }

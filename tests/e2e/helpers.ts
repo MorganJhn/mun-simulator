@@ -1,0 +1,57 @@
+import { expect, type Page } from '@playwright/test';
+
+/** Create a mock run via the sheet; returns after landing on the workspace. */
+export async function createRun(page: Page, seed = 'e2e-seed'): Promise<{ id: string; seed: string }> {
+  await page.goto('/#runs');
+  await page.getByRole('button', { name: 'Create run' }).first().click();
+  const sheet = page.getByRole('dialog', { name: 'Create run' });
+  await expect(sheet).toBeVisible();
+  await sheet.getByRole('textbox', { name: 'Seed' }).fill(seed);
+  const created = page.waitForResponse((response) => response.url().endsWith('/api/v1/runs') && response.request().method() === 'POST' && response.status() === 201);
+  await sheet.getByRole('button', { name: 'Create run' }).click();
+  const response = await created;
+  expect(response.ok()).toBe(true);
+  await expect(page).toHaveURL(/#workspace$/);
+  return response.json() as Promise<{ id: string; seed: string }>;
+}
+
+/** Send an observer command over the API. */
+export async function advance(page: Page, type: 'advance_one_step' | 'run_to_pause', id: string): Promise<void> {
+  const response = await page.request.post(`/api/v1/runs/${id}/commands`, {
+    headers: { 'Idempotency-Key': `e2e-${type}-${Date.now()}-${Math.random()}` },
+    data: { commandId: `e2e-${type}-${Date.now()}-${Math.random()}`, type },
+  });
+  expect(response.ok()).toBe(true);
+}
+
+/** Wait for the run to reach a terminal state, driving it with run_to_pause. */
+export async function completeRun(page: Page, id: string): Promise<void> {
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    const run = (await (await page.request.get(`/api/v1/runs/${id}`)).json()) as { status: string };
+    if (run.status === 'completed' || run.status === 'failed') return;
+    await advance(page, 'run_to_pause', id);
+    await page.waitForTimeout(800);
+  }
+  throw new Error('run did not complete');
+}
+
+/** Advance single steps until the public transcript has entries (the mock
+ *  scenario's preparation phase spans ~12 steps; the first public event is
+ *  the motion window at step 13). */
+export async function commitUntilPublicEvents(page: Page, id: string, max = 22): Promise<void> {
+  for (let attempt = 0; attempt < max; attempt += 1) {
+    const transcript = (await (await page.request.get(`/api/v1/runs/${id}/transcript`)).json()) as unknown[];
+    if (transcript.length > 0) return;
+    await advance(page, 'advance_one_step', id);
+    await page.waitForTimeout(500);
+  }
+  throw new Error('no public events committed');
+}
+
+export function views(page: Page) {
+  return page.getByLabel('Workspace views');
+}
+
+export function observerPosition(page: Page) {
+  return page.locator('.ws-step');
+}

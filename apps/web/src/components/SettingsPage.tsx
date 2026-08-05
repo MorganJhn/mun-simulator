@@ -1,12 +1,13 @@
-import { Fragment, useRef } from 'react';
-import { AlertTriangle, Check, Radio, RotateCcw, Save, X } from 'lucide-react';
-import { DefinitionList, PageHeader, Section, StatusIndicator, Surface } from './primitives.js';
+import { Fragment, useEffect, useRef, useState } from 'react';
+import { Check, Radio, RotateCcw, Save, X } from 'lucide-react';
+import { DefinitionList, InlineNotice, PageHeader, SectionHeader, StatusIndicator, Tip } from './primitives.js';
 import type { DraftSettings, Limits, ProviderConfig, RuntimeSettings } from '../types.js';
 import '../styles/settings.css';
 
 export type SettingsPageProps = {
   settings?: RuntimeSettings | undefined;
   draft: DraftSettings;
+  dirty: boolean;
   notice?: string | undefined;
   probeResult?: Record<string, unknown> | undefined;
   pending?: string | undefined;
@@ -17,11 +18,23 @@ export type SettingsPageProps = {
   onProbe: () => void;
 };
 
+/** How long the inline "saved" status stays visible before fading (§13.4). */
+const SAVE_NOTICE_MS = 5000;
+
 const REASONING_OPTIONS = [
   { value: 'high', label: 'High' },
   { value: 'medium', label: 'Medium' },
   { value: 'low', label: 'Low' },
 ];
+
+const NAV_SECTIONS = [
+  { id: 'provider-settings', label: 'Provider' },
+  { id: 'simulation-settings', label: 'Simulation limits' },
+  { id: 'runtime-settings', label: 'Runtime' },
+];
+
+const DEFAULT_SECTION_ID = 'provider-settings';
+const LAST_SECTION_ID = 'runtime-settings';
 
 type LimitField = {
   key: keyof Limits;
@@ -136,16 +149,47 @@ function ProbeRow({ ok, label }: { ok: boolean; label: string }) {
   );
 }
 
-export function SettingsPage({ settings, draft, notice, probeResult, pending, onProvider, onLimit, onSave, onReset, onProbe }: SettingsPageProps) {
+export function SettingsPage({ settings, draft, dirty, notice, probeResult, pending, onProvider, onLimit, onSave, onReset, onProbe }: SettingsPageProps) {
   const configured = settings?.provider.apiKeyConfigured;
 
-  const snapshotRef = useRef<string>(JSON.stringify(draft));
-  const dirty = JSON.stringify(draft) !== snapshotRef.current;
+  const [activeSection, setActiveSection] = useState<string>(DEFAULT_SECTION_ID);
+  const [noticeVisible, setNoticeVisible] = useState(false);
+  const noticeTimer = useRef<number | undefined>(undefined);
 
-  const handleSave = () => {
-    onSave();
-    snapshotRef.current = JSON.stringify(draft);
-  };
+  // Scroll-spy: keep the nav's active link on the section currently under it.
+  // Element scroll events do not reach a window listener, so attach to the
+  // route scroll container directly (it is stable for the settings route).
+  useEffect(() => {
+    const scroller = document.querySelector('.route-page') ?? window;
+    const onScroll = () => {
+      let current = DEFAULT_SECTION_ID;
+      for (const item of NAV_SECTIONS) {
+        const el = document.getElementById(item.id);
+        if (el && el.getBoundingClientRect().top <= 88) current = item.id;
+      }
+      // The last section is short, so it never crosses the threshold;
+      // pin it once the scrollport can go no further.
+      if (scroller instanceof HTMLElement && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4) {
+        current = LAST_SECTION_ID;
+      }
+      setActiveSection((prev) => (prev === current ? prev : current));
+    };
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    onScroll();
+    return () => scroller.removeEventListener('scroll', onScroll);
+  }, []);
+
+  // The inline saved-status lives no longer than 5 s (§13.4); App may clear it sooner.
+  useEffect(() => {
+    window.clearTimeout(noticeTimer.current);
+    if (!notice || dirty) {
+      setNoticeVisible(false);
+      return;
+    }
+    setNoticeVisible(true);
+    noticeTimer.current = window.setTimeout(() => setNoticeVisible(false), SAVE_NOTICE_MS);
+    return () => window.clearTimeout(noticeTimer.current);
+  }, [notice, dirty]);
 
   const providerProbe = probeResult ? (
     <div className="settings-probe" role="status" aria-label="Connection probe results">
@@ -154,6 +198,17 @@ export function SettingsPage({ settings, draft, notice, probeResult, pending, on
       <ProbeRow ok={probeResult.strictSchema === true} label="Strict schema" />
     </div>
   ) : null;
+
+  const testConnection = (
+    <button type="button" className="btn" onClick={onProbe} disabled={pending === 'probe' || !configured}>
+      <Radio size={14} />{pending === 'probe' ? 'Testing\u2026' : 'Test connection'}
+    </button>
+  );
+
+  // §13.3: while the key is unavailable the button stays disabled with a tooltip.
+  const providerTrailing = configured ? testConnection : (
+    <Tip label="Provider key unavailable — provider runs cannot start until the API process receives the required credential.">{testConnection}</Tip>
+  );
 
   return (
     <section className="settings-page" aria-labelledby="settings-title">
@@ -165,97 +220,94 @@ export function SettingsPage({ settings, draft, notice, probeResult, pending, on
 
       <div className="settings-layout">
         <nav className="settings-nav" aria-label="Settings sections">
-          <a href="#provider-settings">Provider</a>
-          <a href="#simulation-settings">Simulation limits</a>
-          <a href="#runtime-settings">Runtime</a>
+          {NAV_SECTIONS.map((item) => (
+            <button
+              type="button"
+              key={item.id}
+              className={activeSection === item.id ? 'is-active' : undefined}
+              aria-current={activeSection === item.id ? 'true' : undefined}
+              onClick={() => {
+                setActiveSection(item.id);
+                document.getElementById(item.id)?.scrollIntoView({ block: 'start' });
+              }}
+            >
+              {item.label}
+            </button>
+          ))}
         </nav>
 
         <div className="settings-form" aria-label="Settings form">
           <section id="provider-settings" className="settings-section">
-            <Section
-              title="Provider"
-              description="Connection and model defaults for provider-backed runs."
-              trailing={
-                <button type="button" className="btn" onClick={onProbe} disabled={pending === 'probe' || !configured}>
-                  <Radio size={14} />{pending === 'probe' ? 'Testing\u2026' : 'Test connection'}
-                </button>
-              }
-            >
-              {configured === false ? (
-                <div className="settings-banner settings-banner--warning" role="status">
-                  <AlertTriangle size={16} />
-                  <div>
-                    <strong>Provider key unavailable</strong>
-                    <p>Provider runs cannot start until the API process has the required credential.</p>
-                  </div>
-                </div>
-              ) : null}
+            <SectionHeader title="Provider" detail="Connection and model defaults for provider-backed runs." trailing={providerTrailing} />
 
-              <div className="field-grid settings-provider-grid">
-                <TextField label="Endpoint" wide value={draft.provider.endpoint} onChange={(value) => onProvider('endpoint', value)} ariaLabel="Provider endpoint" />
-                <TextField label="Model" value={draft.provider.model} onChange={(value) => onProvider('model', value)} ariaLabel="Provider model" />
-                <SelectField label="Reasoning" value={draft.provider.reasoningEffort} options={REASONING_OPTIONS} onChange={(value) => onProvider('reasoningEffort', value)} ariaLabel="Reasoning effort" />
-                <NumericField label="Call timeout" value={draft.provider.timeoutSeconds} min={1} max={600} unit="seconds" onChange={(value) => onProvider('timeoutSeconds', value)} ariaLabel="Provider timeout seconds" />
-                <NumericField label="Opportunity timeout" value={draft.provider.opportunityTimeoutSeconds} min={1} max={3600} unit="seconds" onChange={(value) => onProvider('opportunityTimeoutSeconds', value)} ariaLabel="Opportunity timeout seconds" />
-                <NumericField label="Concurrency" value={draft.provider.concurrency} min={1} max={50} unit="parallel calls" onChange={(value) => onProvider('concurrency', value)} ariaLabel="Provider concurrency" />
-              </div>
+            {configured === false ? (
+              <InlineNotice tone="warning" title="Provider key unavailable">
+                Provider runs cannot start until the API process receives the required credential.
+              </InlineNotice>
+            ) : null}
 
-              {providerProbe}
-            </Section>
+            <div className="field-grid settings-provider-grid">
+              <TextField label="Endpoint" wide value={draft.provider.endpoint} onChange={(value) => onProvider('endpoint', value)} ariaLabel="Provider endpoint" />
+              <TextField label="Model" value={draft.provider.model} onChange={(value) => onProvider('model', value)} ariaLabel="Provider model" />
+              <SelectField label="Reasoning" value={draft.provider.reasoningEffort} options={REASONING_OPTIONS} onChange={(value) => onProvider('reasoningEffort', value)} ariaLabel="Reasoning effort" />
+              <NumericField label="Call timeout" value={draft.provider.timeoutSeconds} min={1} max={600} unit="seconds" onChange={(value) => onProvider('timeoutSeconds', value)} ariaLabel="Provider timeout seconds" />
+              <NumericField label="Opportunity timeout" value={draft.provider.opportunityTimeoutSeconds} min={1} max={3600} unit="seconds" onChange={(value) => onProvider('opportunityTimeoutSeconds', value)} ariaLabel="Opportunity timeout seconds" />
+              <NumericField label="Concurrency" value={draft.provider.concurrency} min={1} max={50} unit="parallel calls" onChange={(value) => onProvider('concurrency', value)} ariaLabel="Provider concurrency" />
+            </div>
+
+            {providerProbe}
           </section>
 
           <section id="simulation-settings" className="settings-section">
-            <Section title="Simulation limits" description="Per-run execution bounds stored with each new run.">
-              <div className="field-grid settings-limits-grid">
-                {LIMIT_GROUPS.map((group) => (
-                  <Fragment key={group.id}>
-                    <h4 className="settings-limits__group" aria-hidden="true">{group.label}</h4>
-                    {group.fields.map((field) => (
-                      <LimitFieldRow key={field.key} field={field} value={draft.limits[field.key]} onChange={onLimit} />
-                    ))}
-                  </Fragment>
-                ))}
-              </div>
-            </Section>
+            <SectionHeader title="Simulation limits" detail="Per-run execution bounds stored with each new run." />
+
+            <div className="field-grid settings-limits-grid">
+              {LIMIT_GROUPS.map((group) => (
+                <Fragment key={group.id}>
+                  <h4 className="settings-limits__group" aria-hidden="true">{group.label}</h4>
+                  {group.fields.map((field) => (
+                    <LimitFieldRow key={field.key} field={field} value={draft.limits[field.key]} onChange={onLimit} />
+                  ))}
+                </Fragment>
+              ))}
+            </div>
           </section>
 
           <section id="runtime-settings" className="settings-section">
-            <Section title="Runtime" description="Read-only values reported by the API server process.">
-              <Surface className="settings-runtime">
-                <DefinitionList
-                  items={[
-                    { term: 'API address', detail: settings ? `${settings.runtime.host}:${settings.runtime.port}` : '\u2014', mono: true },
-                    { term: 'Provider adapter', detail: settings?.provider.id ?? '\u2014', mono: true },
-                    { term: 'Credential status', detail: configured ? 'Environment variable ready' : 'Credential missing in API process' },
-                    { term: 'Endpoint origin', detail: settings?.provider.endpoint ?? '\u2014', mono: true },
-                  ]}
-                />
-                <div className="settings-runtime__note">
-                  {configured ? (
-                    <StatusIndicator tone="success" label="Provider ready" />
-                  ) : (
-                    <StatusIndicator tone="warning" label="Restart required" detail="The API process needs the required credential before provider runs can start." />
-                  )}
-                </div>
-              </Surface>
-            </Section>
-          </section>
+            <SectionHeader title="Runtime" detail="Read-only values reported by the API server process." />
 
-          <div className="settings-savebar" role="region" aria-label="Save settings">
-            <div className="settings-savebar__status">
-              {!dirty && notice ? (
-                <span className="settings-savebar__notice" role="status"><Check size={14} />{notice}</span>
-              ) : dirty ? (
-                <span className="settings-savebar__dirty">Unsaved changes</span>
+            <DefinitionList
+              items={[
+                { term: 'API address', detail: settings ? `${settings.runtime.host}:${settings.runtime.port}` : '\u2014', mono: true },
+                { term: 'Provider adapter', detail: settings?.provider.id ?? '\u2014', mono: true },
+                { term: 'Credential status', detail: configured ? 'Environment variable ready' : 'Credential missing in API process' },
+                { term: 'Endpoint origin', detail: settings?.provider.endpoint ?? '\u2014', mono: true },
+              ]}
+            />
+            <div className="settings-runtime__note">
+              {configured ? (
+                <StatusIndicator tone="success" label="Provider ready" />
               ) : (
-                <span className="settings-savebar__clean">All changes apply to future runs only.</span>
+                <StatusIndicator tone="warning" label="Restart required" detail="The API process needs the required credential before provider runs can start." />
               )}
             </div>
-            <div className="settings-savebar__actions">
-              <button type="button" className="btn" onClick={onReset} disabled={!dirty}><RotateCcw size={14} />Discard</button>
-              <button type="button" className="btn btn--primary" onClick={handleSave} disabled={!dirty}><Save size={14} />Save defaults</button>
+          </section>
+
+          {dirty ? (
+            <div className="settings-savebar" role="region" aria-label="Save settings">
+              <div className="settings-savebar__status">
+                <span className="settings-savebar__dirty">Unsaved changes apply to future runs only.</span>
+              </div>
+              <div className="settings-savebar__actions">
+                <button type="button" className="btn" onClick={onReset}><RotateCcw size={14} />Discard</button>
+                <button type="button" className="btn btn--primary" onClick={onSave}><Save size={14} />Save defaults</button>
+              </div>
             </div>
-          </div>
+          ) : null}
+
+          {notice && !dirty && noticeVisible ? (
+            <p className="settings-save-success" role="status"><Check size={14} />{notice}</p>
+          ) : null}
         </div>
       </div>
     </section>

@@ -39,6 +39,7 @@ type PaletteCommand = {
   run: () => void;
 };
 
+/** 620 px command palette (directive §14). */
 export function CommandPalette({
   open, query, onQuery, onClose, run, live,
   onCommand, onNavigate, onReturnLive, onBack, onMode, onDest, onDiagTab,
@@ -127,7 +128,6 @@ export function CommandPalette({
         enabled: hasRun, run: () => onCommand('export'),
       },
     ];
-    void onMode;
     return result;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [run, live, hasRun]);
@@ -162,9 +162,22 @@ export function CommandPalette({
     node?.scrollIntoView({ block: 'nearest' });
   };
 
+  const jumpToEdge = (edge: 'first' | 'last') => {
+    const enabled = filtered.filter((command) => command.enabled);
+    if (enabled.length === 0) return;
+    const target = enabled[edge === 'first' ? 0 : enabled.length - 1]!;
+    setSelected(filtered.indexOf(target));
+    const list = listRef.current;
+    const node = list?.querySelector<HTMLButtonElement>(`[data-palette-index="${filtered.indexOf(target)}"]`);
+    node?.focus();
+    node?.scrollIntoView({ block: 'nearest' });
+  };
+
   const onKeyDown = (event: React.KeyboardEvent) => {
     if (event.key === 'ArrowDown') { event.preventDefault(); within(1); }
     else if (event.key === 'ArrowUp') { event.preventDefault(); within(-1); }
+    else if (event.key === 'Home') { event.preventDefault(); jumpToEdge('first'); }
+    else if (event.key === 'End') { event.preventDefault(); jumpToEdge('last'); }
     else if (event.key === 'Enter') {
       const target = filtered[selected];
       if (target && target.enabled) { event.preventDefault(); target.run(); onQuery(''); onClose(); }
@@ -172,7 +185,7 @@ export function CommandPalette({
   };
 
   return (
-    <Dialog open={open} onClose={() => { onQuery(''); onClose(); }} label="Command palette" width={600}>
+    <Dialog open={open} onClose={() => { onQuery(''); onClose(); }} label="Command palette" width={620} className="dialog--palette">
       <div className="command-palette" onKeyDown={onKeyDown}>
         <div className="palette-input">
           <Search size={17} />
@@ -184,6 +197,7 @@ export function CommandPalette({
             onChange={(event) => { onQuery(event.target.value); setSelected(0); }}
             placeholder="Search commands and views"
           />
+          <span className="palette-hint">Esc</span>
         </div>
         <div className="palette-list" ref={listRef}>
           {grouped.length === 0 ? (
@@ -209,7 +223,7 @@ export function CommandPalette({
                       {command.icon}
                       <span>{command.label}</span>
                       {command.hint ? <kbd>{command.hint}</kbd> : null}
-                      {command.note && !command.enabled ? <span className="palette-note">{command.note}</span> : null}
+                      {command.note ? <span className="palette-note">{command.note}</span> : null}
                     </button>
                   );
                 })}

@@ -1,6 +1,7 @@
 /* ---------------------------------------------------------------------------
  * Settings page (AGENT ST) — owner file. Scoped to .settings-* only.
- * Base grammar (fields, buttons, section, surface) lives in styles.css.
+ * Base grammar (fields, buttons, inline-notice, subsection, definition-list)
+ * lives in styles.css.
  * --------------------------------------------------------------------------- */
 
 .settings-page {
@@ -9,15 +10,18 @@
   gap: var(--sp-6);
 }
 
-/* Two-column layout: 216px section nav + 720-880px form column. */
+/* ---- Layout (directive §13.1) ----
+ * 180px nav + 760px content column, ≥1200. Left-aligned to the main content
+ * grid; never centered inside the viewport. */
 .settings-layout {
   display: grid;
-  grid-template-columns: 216px minmax(0, 880px);
-  gap: var(--sp-8);
+  grid-template-columns: 180px minmax(0, 760px);
+  gap: 28px;
   align-items: start;
+  max-width: 1040px;
 }
 
-/* ---- Section navigation (anchor scroll) ---- */
+/* ---- Section navigation (anchor scroll): text links, active left rule, no card ---- */
 .settings-nav {
   position: sticky;
   top: var(--sp-2);
@@ -26,74 +30,55 @@
   gap: 2px;
 }
 
-.settings-nav a {
+.settings-nav button {
   display: block;
-  padding: 8px 12px;
-  border-radius: var(--r-s);
+  width: 100%;
+  padding: 6px 12px;
+  border: none;
+  border-left: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  font: inherit;
   font-size: var(--fs-body);
   font-weight: 500;
+  text-align: left;
   color: var(--text-secondary);
-  text-decoration: none;
+  cursor: pointer;
 }
 
-.settings-nav a:hover {
-  background: var(--surface-hover);
-  color: var(--text-primary);
+.settings-nav button:hover {
+  color: var(--text);
 }
 
-.settings-nav a:focus-visible {
+.settings-nav button:focus-visible {
   outline: 2px solid var(--accent-focus);
-  outline-offset: 1px;
+  outline-offset: -2px;
+  border-radius: var(--r-s);
+}
+
+.settings-nav button.is-active {
+  border-left-color: var(--accent);
+  color: var(--accent);
 }
 
 .settings-form {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-8);
   min-width: 0;
 }
 
-/* ---- Sections anchor targets ---- */
+/* ---- Sections: section heading + horizontal rule between sections (§13.2) ---- */
 .settings-section {
   scroll-margin-top: var(--sp-6);
 }
 
-/* ---- Provider banner (warning) ---- */
-.settings-banner {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: var(--r-m);
-  border: 1px solid var(--border-default);
-  font-size: var(--fs-body);
+.settings-section + .settings-section {
+  margin-top: var(--sp-8);
+  padding-top: var(--sp-8);
+  border-top: 1px solid var(--line-subtle);
 }
 
-.settings-banner svg {
-  flex: none;
-  margin-top: 2px;
-}
-
-.settings-banner strong {
-  font-weight: 600;
-}
-
-.settings-banner p {
-  margin: 2px 0 0;
-  color: var(--text-secondary);
-}
-
-.settings-banner--warning {
-  background: var(--warning-soft);
-  border-color: var(--warning);
-  color: var(--warning);
-}
-
-.settings-banner--warning p {
-  color: var(--warning);
-}
-
-/* ---- Provider two-column grid ---- */
+/* ---- Provider: field grid below the heading ---- */
 .settings-provider-grid {
   margin-top: var(--sp-2);
 }
@@ -103,7 +88,7 @@
  * this file only adds the unit-suffix control and metadata rows. */
 .settings-field__label {
   font-size: var(--fs-label);
-  font-weight: 500;
+  font-weight: 600;
   color: var(--text-secondary);
 }
 
@@ -123,23 +108,25 @@
   right: 10px;
   pointer-events: none;
   font-size: var(--fs-label);
-  color: var(--text-tertiary);
+  color: var(--text-muted);
   white-space: nowrap;
   max-width: 80px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+/* Range/helper text below fields: 11px muted (§13.2). */
 .settings-field__meta {
   font-size: var(--fs-label);
-  color: var(--text-tertiary);
+  font-weight: 400;
+  color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
 
 .settings-field__helper {
   font-size: var(--fs-label);
-  color: var(--text-tertiary);
   font-weight: 400;
+  color: var(--text-muted);
 }
 
 .settings-field__error {
@@ -163,12 +150,12 @@
   grid-column: 1 / -1;
   margin: var(--sp-2) 0 0;
   padding-top: var(--sp-3);
-  border-top: 1px solid var(--border-subtle);
+  border-top: 1px solid var(--line-subtle);
   font-size: var(--fs-label);
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
-  color: var(--text-tertiary);
+  color: var(--text-muted);
 }
 
 .settings-limits__group:first-child {
@@ -184,7 +171,7 @@
   gap: var(--sp-4);
   margin-top: var(--sp-3);
   padding: 10px 12px;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--line-subtle);
   border-radius: var(--r-m);
   background: var(--surface-subtle);
 }
@@ -204,59 +191,40 @@
 .settings-probe__row.is-ok { color: var(--success); }
 .settings-probe__row.is-bad { color: var(--danger); }
 
-/* ---- Runtime: read-only surface ---- */
-.settings-runtime {
-  padding: var(--sp-4) var(--sp-5);
-}
-
+/* ---- Runtime: read-only definition list + status note ---- */
 .settings-runtime__note {
   margin-top: var(--sp-4);
   padding-top: var(--sp-4);
-  border-top: 1px solid var(--border-subtle);
+  border-top: 1px solid var(--line-subtle);
 }
 
-/* ---- Sticky unsaved-changes bar ---- */
+/* ---- Sticky unsaved-changes bar (§13.4) ----
+ * Rendered only while dirty; sticks to the bottom of the content column,
+ * not the viewport. Discard/Save are never shown disabled. */
 .settings-savebar {
   position: sticky;
   bottom: var(--sp-2);
+  z-index: 10;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-4);
-  padding: var(--sp-4) var(--sp-5);
-  margin-top: var(--sp-2);
-  border: 1px solid var(--border-default);
+  margin-top: var(--sp-6);
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--line);
   border-radius: var(--r-m);
   background: var(--surface);
   box-shadow: 0 -1px 0 rgba(17, 24, 39, 0.04), 0 8px 24px rgba(17, 24, 39, 0.08);
 }
 
 .settings-savebar__status {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
   min-width: 0;
   font-size: var(--fs-body);
 }
 
 .settings-savebar__dirty {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 600;
-  color: var(--accent);
-}
-
-.settings-savebar__clean {
-  color: var(--text-tertiary);
-}
-
-.settings-savebar__notice {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--success);
   font-weight: 500;
+  color: var(--text-secondary);
 }
 
 .settings-savebar__actions {
@@ -266,8 +234,20 @@
   flex: none;
 }
 
-/* ---- Responsive: below 900px nav becomes horizontal selector ---- */
-@media (max-width: 899px) {
+/* ---- Inline saved status after saving (≤5 s, §13.4) ---- */
+.settings-save-success {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: var(--sp-4) 0 0;
+  font-size: var(--fs-body);
+  font-weight: 500;
+  color: var(--success);
+}
+
+/* ---- Responsive ---- */
+/* Below 1200: nav becomes a horizontal row above the content. */
+@media (max-width: 1199px) {
   .settings-layout {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--sp-5);
@@ -282,9 +262,17 @@
     padding-bottom: 2px;
   }
 
-  .settings-nav a {
+  .settings-nav button {
     flex: none;
+    width: auto;
     white-space: nowrap;
+    border-left: none;
+    border-bottom: 2px solid transparent;
+    padding: 6px 10px;
+  }
+
+  .settings-nav button.is-active {
+    border-bottom-color: var(--accent);
   }
 
   .settings-savebar {
@@ -294,5 +282,21 @@
 
   .settings-savebar__actions {
     justify-content: flex-end;
+  }
+}
+
+/* Single-column field grids once two fields can no longer stay ≥280 px wide.
+ * The content column is up to 1040 px below 1200 (nav moves above), so two
+ * fields still fit ≥280 px each down to a 636 px viewport; this overrides the
+ * shell's blanket single-column .field-grid rule at 1199 for this layout. */
+@media (min-width: 636px) {
+  .settings-layout .field-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 635px) {
+  .settings-layout .field-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

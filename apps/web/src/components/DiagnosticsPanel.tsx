@@ -1,8 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import {
-  AlertTriangle, ArrowRight, ChevronLeft, ChevronRight, Database, FileJson, Radio, ShieldCheck, X,
-} from 'lucide-react';
+import { AlertTriangle, ArrowRight, ChevronRight, Copy, Database, FileJson, Radio, ShieldCheck } from 'lucide-react';
 import {
   CONTEXT_CEILING,
   contextPct,
@@ -12,7 +10,7 @@ import {
   statusTone,
   title,
 } from '../present.js';
-import { compactId, formatTime, request } from '../lib.js';
+import { compactId, copyText, formatTime, request } from '../lib.js';
 import type {
   ContextReading,
   Delegate,
@@ -31,18 +29,21 @@ import type {
 import {
   CloseButton,
   CodeViewer,
+  DataTable,
   DefinitionList,
   EmptyState,
   Metric,
   Section,
+  SectionHeader,
+  SideSheet,
   SkeletonRows,
   StatusIndicator,
   Surface,
   Tabs,
-  Toolbar,
   UtilizationBar,
   VirtualList,
   type DefItem,
+  type TableColumn,
 } from './primitives.js';
 import '../styles/diagnostics.css';
 
@@ -85,6 +86,18 @@ const LEVEL_TONE: Record<string, 'warning' | 'danger' | 'neutral'> = {
   warning: 'warning',
 };
 
+/** Matches a CSS media query and re-renders on changes. */
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const media = window.matchMedia(query);
+    const onChange = () => setMatches(media.matches);
+    media.addEventListener('change', onChange);
+    return () => media.removeEventListener('change', onChange);
+  }, [query]);
+  return matches;
+}
+
 /** Human label for a delegate id, falling back to a compact internal id. */
 function delegateName(id: string, delegates: Delegate[]): string {
   return delegates.find((delegate) => delegate.id === id)?.country ?? compactId(id);
@@ -97,7 +110,7 @@ export function DiagnosticsPanel(props: DiagnosticsPanelProps) {
     setViewer({ open: true, title, value, ...(kind !== undefined ? { kind } : {}) });
 
   return (
-    <section className="dest-scroll diagnostics" aria-label="Diagnostics">
+    <section className={`dest-scroll diagnostics${tab === 'calls' ? ' diagnostics--calls' : ''}`} aria-label="Diagnostics">
       <Tabs tabs={DIAG_TABS} active={tab} onChange={(id) => onTab(id as DiagTab)} ariaLabel="Diagnostics sections" />
       {tab === 'state' ? (
         <StateTab
@@ -126,7 +139,6 @@ export function DiagnosticsPanel(props: DiagnosticsPanelProps) {
           delegates={props.delegates}
           traces={props.traces}
           calls={props.calls}
-          toolCalls={props.toolCalls}
           omniscient={props.omniscient}
           onStep={props.onStep}
           openViewer={openViewer}
@@ -200,6 +212,21 @@ function StateTab(props: {
 }) {
   const { run, state, delegates, events, context, historicalStep, displayedStep } = props;
 
+  const latestByDelegate = useMemo(() => {
+    const map = new Map<string, ContextReading>();
+    for (const reading of context) map.set(reading.delegateId, reading);
+    return map;
+  }, [context]);
+  const latestReadings = [...latestByDelegate.values()];
+  const nearWarning = latestReadings.filter((reading) => reading.level !== 'normal').length;
+  const compactions = latestReadings.filter(
+    (reading) => reading.level === 'compact' || reading.level === 'hard_stop',
+  ).length;
+  const proceduralWarnings = events.filter((event) =>
+    /(rejected|absence|cutoff|failed|invalid)/i.test(`${event.type} ${event.content}`),
+  ).length;
+  const totalWarnings = nearWarning + proceduralWarnings;
+
   const runItems: DefItem[] = [
     {
       term: 'Status',
@@ -235,11 +262,20 @@ function StateTab(props: {
 
   const motionItems: DefItem[] = [];
   if (state?.selectedMotion) {
-    motionItems.push({ term: 'Motion ID', detail: compactId(state.selectedMotion.id), mono: true, copy: state.selectedMotion.id });
-    motionItems.push({ term: 'Topic', detail: state.selectedMotion.topic || '—' });
+    motionItems.push({
+      term: 'Motion ID',
+      detail: compactId(state.selectedMotion.id),
+      mono: true,
+      copy: state.selectedMotion.id,
+    });
+    motionItems.push({ term: 'Topic', detail: <span className="diag-topic">{state.selectedMotion.topic || '—'}</span>, wide: true });
     motionItems.push({ term: 'Total time', detail: `${state.selectedMotion.totalSeconds} s`, mono: true });
     motionItems.push({ term: 'Speaker time', detail: `${state.selectedMotion.speakerSeconds} s`, mono: true });
-    motionItems.push({ term: 'Chair fallback', detail: state.selectedMotion.fallback ? 'Yes (deterministic)' : 'No', mono: true });
+    motionItems.push({
+      term: 'Chair fallback',
+      detail: state.selectedMotion.fallback ? 'Yes (deterministic)' : 'No',
+      mono: true,
+    });
   }
   if (state?.orderedMotionIds?.length || state?.motionIds?.length) {
     const ids = state.orderedMotionIds?.length ? state.orderedMotionIds : state.motionIds;
@@ -286,67 +322,75 @@ function StateTab(props: {
     },
   ];
 
-  const warningItems: DefItem[] = [];
-  const nearWarning = context.filter((reading) => reading.level !== 'normal').length;
-  const compactions = context.filter((reading) => reading.level === 'compact' || reading.level === 'hard_stop').length;
-  const proceduralWarnings = events.filter((event) =>
-    /(rejected|absence|cutoff|failed|invalid)/i.test(`${event.type} ${event.content}`),
-  ).length;
-  warningItems.push({
-    term: 'Sessions near warning',
-    detail: <span className={nearWarning > 0 ? 'diag-warn-text' : undefined}>{nearWarning}</span>,
-    mono: true,
-  });
-  warningItems.push({
-    term: 'Compactions',
-    detail: <span className={compactions > 0 ? 'diag-warn-text' : undefined}>{compactions}</span>,
-    mono: true,
-  });
-  warningItems.push({
-    term: 'Procedural warnings',
-    detail: <span className={proceduralWarnings > 0 ? 'diag-danger-text' : undefined}>{proceduralWarnings}</span>,
-    mono: true,
-  });
+  const warningItems: DefItem[] = [
+    {
+      term: 'Sessions near warning',
+      detail: <span className={nearWarning > 0 ? 'diag-warn-text' : undefined}>{nearWarning}</span>,
+      mono: true,
+    },
+    {
+      term: 'Compactions',
+      detail: <span className={compactions > 0 ? 'diag-warn-text' : undefined}>{compactions}</span>,
+      mono: true,
+    },
+    {
+      term: 'Procedural warnings',
+      detail: <span className={proceduralWarnings > 0 ? 'diag-danger-text' : undefined}>{proceduralWarnings}</span>,
+      mono: true,
+    },
+  ];
 
   const pending = state?.pendingPoint;
 
   return (
     <div className="diag-state">
-      <div className="diag-groups">
-        <Surface className="diag-group">
-          <h3 className="diag-group__title">Run</h3>
+      <div className="metric-strip diag-status-strip">
+        <Metric
+          label="Status"
+          value={run ? <StatusIndicator tone={statusTone(run.status)} label={title(run.status)} /> : '—'}
+        />
+        <Metric label="Operational state" value={run?.status ?? '—'} />
+        <Metric label="Committed step" value={run?.stepSeq ?? '—'} />
+        <Metric label="Execution mode" value={run?.mode ? title(run.mode) : '—'} />
+        <Metric label="Warnings" value={totalWarnings} {...(totalWarnings > 0 ? { tone: 'warning' } : {})} />
+      </div>
+
+      <div className="diag-state__grid">
+        <Surface className="diag-panel">
+          <SectionHeader title="Run state" />
           <DefinitionList items={runItems} />
         </Surface>
-        <Surface className="diag-group">
-          <h3 className="diag-group__title">Procedure</h3>
+        <Surface className="diag-panel">
+          <SectionHeader title="Procedure" />
           <DefinitionList items={procedureItems} />
         </Surface>
         {motionItems.length > 0 ? (
-          <Surface className="diag-group">
-            <h3 className="diag-group__title">Active motion / ballot</h3>
-            <DefinitionList items={motionItems} />
+          <Surface className="diag-panel diag-panel--wide">
+            <SectionHeader title="Active motion / ballot" />
+            <DefinitionList items={motionItems} columns={2} />
           </Surface>
         ) : null}
-        <Surface className="diag-group">
-          <h3 className="diag-group__title">Speaker &amp; caucus</h3>
+        <Surface className="diag-panel">
+          <SectionHeader title="Speaker &amp; caucus" />
           <DefinitionList items={speakerItems} />
         </Surface>
-        <Surface className="diag-group">
-          <h3 className="diag-group__title">Deterministic selection</h3>
-          <DefinitionList items={selectionItems} />
-        </Surface>
-        <Surface className="diag-group">
-          <h3 className="diag-group__title">Warnings / failures</h3>
-          <DefinitionList items={warningItems} />
-          {pending ? <PendingPoint pending={pending} delegates={delegates} /> : null}
-        </Surface>
+        {state ? (
+          <Surface className="diag-panel">
+            <SectionHeader title="Deterministic selection" />
+            <DefinitionList items={selectionItems} />
+          </Surface>
+        ) : null}
+        {totalWarnings > 0 || pending ? (
+          <Surface className="diag-panel diag-panel--wide">
+            <SectionHeader title="Warnings &amp; failures" />
+            <DefinitionList items={warningItems} />
+            {pending ? <PendingPoint pending={pending} delegates={delegates} /> : null}
+          </Surface>
+        ) : null}
       </div>
 
-      <div className="diag-groups__raw">
-        <Section
-          title="Raw state"
-          description="The exact committed procedural state for this view."
-        >
+      <div>
+        <Section title="Raw state" description="The exact committed procedural state for this view.">
           <button
             type="button"
             className="btn btn--sm diag-raw-btn"
@@ -368,10 +412,14 @@ function StateTab(props: {
   );
 }
 
-function PendingPoint(props: { pending: { eventId: string; delegateId: string; target: string; pointType: string; content: string }; delegates: Delegate[] }) {
+function PendingPoint(props: {
+  pending: { eventId: string; delegateId: string; target: string; pointType: string; content: string };
+  delegates: Delegate[];
+}) {
   const { pending, delegates } = props;
   return (
-    <Section title="Pending point">
+    <div className="diag-pending">
+      <SectionHeader title="Pending point" />
       <DefinitionList
         items={[
           { term: 'Point type', detail: title(pending.pointType) },
@@ -380,7 +428,7 @@ function PendingPoint(props: { pending: { eventId: string; delegateId: string; t
           { term: 'Content', detail: pending.content || '—' },
         ]}
       />
-    </Section>
+    </div>
   );
 }
 
@@ -478,6 +526,8 @@ function HistoricalDelta(props: {
 // Context
 // ---------------------------------------------------------------------------
 
+type ContextRow = { delegate: Delegate; reading: ContextReading };
+
 function ContextTab(props: {
   run?: Run | undefined;
   delegates: Delegate[];
@@ -500,7 +550,9 @@ function ContextTab(props: {
   }
 
   if (context.length === 0) {
-    return <EmptyState icon={<Database size={18} />} title="No context readings." text="Context counts appear after the first provider call." />;
+    return (
+      <EmptyState icon={<Database size={18} />} title="No context readings." text="Context counts appear after the first provider call." />
+    );
   }
 
   // Latest reading per delegate plus per-delegate compaction counts derived
@@ -514,21 +566,95 @@ function ContextTab(props: {
     compactionByDelegate.set(id, (compactionByDelegate.get(id) ?? 0) + 1);
   }
 
-  const highest = [...latestByDelegate.values()].sort((a, b) => b.estimatedTokens - a.estimatedTokens)[0];
-  const nearWarning = [...latestByDelegate.values()].filter((reading) => reading.level !== 'normal').length;
+  const latestReadings = [...latestByDelegate.values()];
+  const highest = [...latestReadings].sort((a, b) => b.estimatedTokens - a.estimatedTokens)[0];
+  const nearWarning = latestReadings.filter((reading) => reading.level !== 'normal').length;
   const compactionTotal = context.filter((reading) => reading.level === 'compact' || reading.level === 'hard_stop').length;
   const estimatedCount = context.filter((reading) => Boolean(reading.estimated)).length;
   const highestPct = highest ? contextPct(highest.estimatedTokens) : 0;
 
-  const rows = delegates.flatMap((delegate) => {
+  const rows: ContextRow[] = delegates.flatMap((delegate) => {
     const reading = latestByDelegate.get(delegate.id);
     return reading ? [{ delegate, reading }] : [];
   });
   rows.sort((a, b) => b.reading.estimatedTokens - a.reading.estimatedTokens);
 
+  const columns: TableColumn<ContextRow>[] = [
+    { key: 'delegate', header: 'Delegate', width: 'minmax(160px, 1fr)', render: (row) => row.delegate.country },
+    {
+      key: 'tokens',
+      header: 'Tokens',
+      width: '110px',
+      align: 'right',
+      render: (row) => <span className="mono">{row.reading.estimatedTokens.toLocaleString()}</span>,
+    },
+    {
+      key: 'utilization',
+      header: 'Utilization',
+      width: 'minmax(210px, 1.2fr)',
+      className: ' diag-util-col',
+      render: (row) => {
+        const pct = contextPct(row.reading.estimatedTokens);
+        return (
+          <div className="diag-util-cell">
+            <div className="diag-util-cell__nums">
+              <span className="mono">
+                {row.reading.estimatedTokens.toLocaleString()} / {CONTEXT_CEILING.toLocaleString()}
+              </span>
+              <span className="diag-util-cell__sep" aria-hidden="true">·</span>
+              <span className="diag-util-cell__pct">{pct.toFixed(1)}%</span>
+            </div>
+            <UtilizationBar pct={pct} level={row.reading.level} />
+          </div>
+        );
+      },
+    },
+    {
+      key: 'threshold',
+      header: 'Threshold state',
+      width: '120px',
+      render: (row) => (
+        <span className="diag-tone-cell">
+          <StatusIndicator tone={LEVEL_TONE[row.reading.level] ?? 'neutral'} label={title(row.reading.level)} />
+        </span>
+      ),
+    },
+    {
+      key: 'generation',
+      header: 'Session generation',
+      width: '110px',
+      render: (row) => <span className="mono">{(compactionByDelegate.get(row.delegate.id) ?? 0) + 1}</span>,
+    },
+    {
+      key: 'compactions',
+      header: 'Compactions',
+      width: '90px',
+      render: (row) => <span className="mono">{compactionByDelegate.get(row.delegate.id) ?? 0}</span>,
+    },
+    {
+      key: 'quality',
+      header: 'Count quality',
+      width: '112px',
+      render: (row) => (
+        <span className="diag-count-quality">
+          <StatusIndicator
+            tone={row.reading.estimated ? 'warning' : 'success'}
+            label={row.reading.estimated ? 'Estimated' : 'Exact'}
+          />
+        </span>
+      ),
+    },
+    {
+      key: 'updated',
+      header: 'Last updated',
+      width: '116px',
+      render: (row) => formatTime(row.reading.createdAt),
+    },
+  ];
+
   return (
     <div className="diag-context">
-      <div className="diag-context__summary">
+      <div className="metric-strip diag-context__summary">
         <Metric
           label="Highest utilization"
           value={`${highestPct.toFixed(1)}%`}
@@ -536,76 +662,26 @@ function ContextTab(props: {
         />
         <Metric label="Warnings" value={nearWarning} {...(nearWarning > 0 ? { tone: 'warning' } : {})} />
         <Metric label="Compactions" value={compactionTotal} {...(compactionTotal > 0 ? { tone: 'warning' } : {})} />
-        <Metric label="Estimated" value={`${estimatedCount} of ${context.length} readings`} />
+        <Metric label="Reading coverage" value={`${estimatedCount} / ${context.length} readings`} />
       </div>
 
-      <div className="diag-context__table">
-        <table className="data-table data-table--dense">
-          <thead>
-            <tr>
-              <th>Delegate</th>
-              <th>Tokens</th>
-              <th>Utilization</th>
-              <th>Threshold state</th>
-              <th>Session generation</th>
-              <th>Compactions</th>
-              <th>Count quality</th>
-              <th>Last updated</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map(({ delegate, reading }) => {
-              const pct = contextPct(reading.estimatedTokens);
-              const compactions = compactionByDelegate.get(delegate.id) ?? 0;
-              const warning = reading.level !== 'normal';
-              return (
-                <tr
-                  key={delegate.id}
-                  tabIndex={0}
-                  className={warning ? 'diag-warn-row' : undefined}
-                  onClick={() => onSelectDelegate(delegate.id)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                      event.preventDefault();
-                      onSelectDelegate(delegate.id);
-                    }
-                  }}
-                >
-                  <td>{delegate.country}</td>
-                  <td className="mono">{reading.estimatedTokens.toLocaleString()}</td>
-                  <td>
-                    <div className="diag-util-cell">
-                      <div className="diag-util-cell__nums">
-                        <span className="mono">{reading.estimatedTokens.toLocaleString()} / {CONTEXT_CEILING.toLocaleString()}</span>
-                        <span className="diag-util-cell__pct">{pct.toFixed(1)}%</span>
-                      </div>
-                      <UtilizationBar pct={pct} level={reading.level} />
-                    </div>
-                  </td>
-                  <td>
-                    <span className="diag-tone-cell">
-                      <StatusIndicator tone={LEVEL_TONE[reading.level] ?? 'neutral'} label={title(reading.level)} />
-                    </span>
-                  </td>
-                  <td className="mono">{compactions + 1}</td>
-                  <td className="mono">{compactions}</td>
-                  <td>
-                    <span className="diag-count-quality">
-                      <StatusIndicator tone={reading.estimated ? 'warning' : 'success'} label={reading.estimated ? 'Estimated' : 'Exact'} />
-                    </span>
-                  </td>
-                  <td>{formatTime(reading.createdAt)}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+      <DataTable
+        columns={columns}
+        rows={rows}
+        rowKey={(row) => row.delegate.id}
+        onRowClick={(row) => onSelectDelegate(row.delegate.id)}
+        rowClassName={(row) => (row.reading.level !== 'normal' ? ' diag-warn-row' : undefined)}
+        empty={<EmptyState title="No delegates have context readings." text="Context counts appear after the first provider call." />}
+      />
+
+      <div className="diag-hint-block">
+        <p className="diag-hint">
+          Thresholds: 70% watch · 80% compact · 90% hard stop against a {CONTEXT_CEILING.toLocaleString()}-token ceiling.
+        </p>
+        <p className="diag-hint">
+          Token counts are {estimatedCount === context.length ? 'all estimated' : estimatedCount > 0 ? 'partly estimated' : 'exact'} · click a row to open the delegate.
+        </p>
       </div>
-      <p className="diag-hint">
-        Counts are {estimatedCount === context.length ? 'all estimated' : estimatedCount > 0 ? 'partly estimated' : 'exact'}.
-        Thresholds: 70% watch · 80% compact · 90% hard stop relative to a {CONTEXT_CEILING.toLocaleString()}-token ceiling.
-        Click a row to open the delegate roster.
-      </p>
 
       {compactionEvents.length > 0 ? (
         <Section
@@ -614,31 +690,33 @@ function ContextTab(props: {
         >
           <div className="diag-compactions">
             {compactionEvents.map((event) => {
-                const payload = event.payload as { fromGeneration?: string; briefLength?: number } | undefined;
-                return (
-                  <div className="diag-compaction" key={event.id}>
-                    <span className="diag-compaction__id">
-                      <b>{delegateName(event.actorId ?? '', delegates)}</b>
-                      <span className="diag-sub mono"> · {compactId(event.id)}</span>
-                    </span>
-                    <span className="mono diag-sub" title={payload?.fromGeneration ?? undefined}>
-                      gen {payload?.fromGeneration ? compactId(payload.fromGeneration) : '—'}
-                    </span>
-                    <span className="diag-sub">{payload?.briefLength !== undefined ? `${payload.briefLength} cp brief` : '—'}</span>
-                    <span className="diag-sub">{formatTime(event.createdAt)}</span>
-                    <StatusIndicator tone="success" label="completed" />
-                    <button
-                      type="button"
-                      className="btn btn--sm"
-                      onClick={() => onInspectCalls()}
-                      title={`Show calls for ${delegateName(event.actorId ?? '', delegates)}`}
-                      disabled={!run}
-                    >
-                      View calls
-                    </button>
-                  </div>
-                );
-              })}
+              const payload = event.payload as { fromGeneration?: string; briefLength?: number } | undefined;
+              return (
+                <div className="diag-compaction" key={event.id}>
+                  <span className="diag-compaction__id">
+                    <b>{delegateName(event.actorId ?? '', delegates)}</b>
+                    <span className="diag-sub mono"> · {compactId(event.id)}</span>
+                  </span>
+                  <span className="mono diag-sub" title={payload?.fromGeneration ?? undefined}>
+                    gen {payload?.fromGeneration ? compactId(payload.fromGeneration) : '—'}
+                  </span>
+                  <span className="diag-sub">
+                    {payload?.briefLength !== undefined ? `${payload.briefLength} cp brief` : '—'}
+                  </span>
+                  <span className="diag-sub">{formatTime(event.createdAt)}</span>
+                  <StatusIndicator tone="success" label="completed" />
+                  <button
+                    type="button"
+                    className="btn btn--sm"
+                    onClick={() => onInspectCalls()}
+                    title={`Show calls for ${delegateName(event.actorId ?? '', delegates)}`}
+                    disabled={!run}
+                  >
+                    View calls
+                  </button>
+                </div>
+              );
+            })}
           </div>
         </Section>
       ) : null}
@@ -654,27 +732,21 @@ function CallsTab(props: {
   delegates: Delegate[];
   traces: InvocationTrace[];
   calls: ProviderMessage[];
-  toolCalls: ToolCallRecord[];
   omniscient: boolean;
   onStep: (step: number) => void;
   openViewer: (title: string, kind: string | undefined, value: string) => void;
 }) {
-  const { delegates, traces, calls, toolCalls, omniscient, onStep, openViewer } = props;
+  const { delegates, traces, calls, omniscient, onStep, openViewer } = props;
   const [delegateFilter, setDelegateFilter] = useState('');
   const [reasonFilter, setReasonFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [hasTools, setHasTools] = useState(false);
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | undefined>(undefined);
+  const wide = useMediaQuery('(min-width: 1440px)');
 
-  const reasons = useMemo(
-    () => Array.from(new Set(traces.map((trace) => trace.reason))).sort(),
-    [traces],
-  );
-  const statuses = useMemo(
-    () => Array.from(new Set(traces.map((trace) => trace.status))).sort(),
-    [traces],
-  );
+  const reasons = useMemo(() => Array.from(new Set(traces.map((trace) => trace.reason))).sort(), [traces]);
+  const statuses = useMemo(() => Array.from(new Set(traces.map((trace) => trace.status))).sort(), [traces]);
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -697,12 +769,13 @@ function CallsTab(props: {
   const activeFilterCount =
     (delegateFilter ? 1 : 0) + (reasonFilter ? 1 : 0) + (statusFilter ? 1 : 0) + (hasTools ? 1 : 0) + (query.trim() ? 1 : 0);
 
-  const chips: Array<{ label: string; onClear: () => void }> = [];
-  if (delegateFilter) chips.push({ label: delegateName(delegateFilter, delegates), onClear: () => setDelegateFilter('') });
-  if (reasonFilter) chips.push({ label: humanReason(reasonFilter), onClear: () => setReasonFilter('') });
-  if (statusFilter) chips.push({ label: title(statusFilter), onClear: () => setStatusFilter('') });
-  if (hasTools) chips.push({ label: 'Has tools', onClear: () => setHasTools(false) });
-  if (query.trim()) chips.push({ label: `"${query.trim()}"`, onClear: () => setQuery('') });
+  const clearFilters = () => {
+    setDelegateFilter('');
+    setReasonFilter('');
+    setStatusFilter('');
+    setHasTools(false);
+    setQuery('');
+  };
 
   if (!omniscient) {
     return (
@@ -715,71 +788,73 @@ function CallsTab(props: {
   }
 
   return (
-    <div className={`diag-calls${selected ? ' has-selection' : ''}`}>
-      <div className="diag-calls__list">
-        <Toolbar>
-          <div className="diag-calls__filters">
-            <label>
-              Delegate
-              <select value={delegateFilter} onChange={(event) => setDelegateFilter(event.target.value)} aria-label="Filter by delegate">
-                <option value="">All</option>
-                {delegates.map((delegate) => (
-                  <option key={delegate.id} value={delegate.id}>{delegate.country}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Reason
-              <select value={reasonFilter} onChange={(event) => setReasonFilter(event.target.value)} aria-label="Filter by reason">
-                <option value="">All</option>
-                {reasons.map((reason) => (
-                  <option key={reason} value={reason}>{humanReason(reason)}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Status
-              <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} aria-label="Filter by status">
-                <option value="">All</option>
-                {statuses.map((status) => (
-                  <option key={status} value={status}>{title(status)}</option>
-                ))}
-              </select>
-            </label>
-            <label className="diag-check">
-              <input type="checkbox" checked={hasTools} onChange={(event) => setHasTools(event.target.checked)} />
-              Has tools
-            </label>
+    <div className="calls-layout">
+      <div className="calls-list">
+        <div className="calls-filters">
+          <div className="calls-filters__row">
+            <select
+              value={delegateFilter}
+              onChange={(event) => setDelegateFilter(event.target.value)}
+              aria-label="Filter by delegate"
+              className="calls-filter--delegate"
+            >
+              <option value="">All delegates</option>
+              {delegates.map((delegate) => (
+                <option key={delegate.id} value={delegate.id}>
+                  {delegate.country}
+                </option>
+              ))}
+            </select>
+            <select
+              value={reasonFilter}
+              onChange={(event) => setReasonFilter(event.target.value)}
+              aria-label="Filter by reason"
+              className="calls-filter--reason"
+            >
+              <option value="">All reasons</option>
+              {reasons.map((reason) => (
+                <option key={reason} value={reason}>
+                  {humanReason(reason)}
+                </option>
+              ))}
+            </select>
+            <select
+              value={statusFilter}
+              onChange={(event) => setStatusFilter(event.target.value)}
+              aria-label="Filter by status"
+              className="calls-filter--status"
+            >
+              <option value="">All statuses</option>
+              {statuses.map((status) => (
+                <option key={status} value={status}>
+                  {title(status)}
+                </option>
+              ))}
+            </select>
             <input
               type="text"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder="Search calls…"
               aria-label="Search calls"
+              className="calls-filter--search"
             />
           </div>
-        </Toolbar>
-        {chips.length > 0 ? (
-          <div className="diag-chips">
-            {chips.map((chip) => (
-              <span className="diag-chip" key={chip.label}>
-                {chip.label}
-                <button type="button" aria-label={`Clear filter ${chip.label}`} onClick={chip.onClear}><X size={12} /></button>
-              </span>
-            ))}
-            {activeFilterCount > 1 ? (
-              <button
-                type="button"
-                className="btn btn--sm diag-chip"
-                onClick={() => {
-                  setDelegateFilter(''); setReasonFilter(''); setStatusFilter(''); setHasTools(false); setQuery('');
-                }}
-              >
-                Clear all
+          <div className="calls-filters__row calls-filters__row--second">
+            <label className="calls-check">
+              <input type="checkbox" checked={hasTools} onChange={(event) => setHasTools(event.target.checked)} />
+              Has tools
+            </label>
+            {activeFilterCount > 0 ? (
+              <button type="button" className="btn btn--sm" onClick={clearFilters}>
+                Clear filters
               </button>
             ) : null}
+            <span className="calls-filters__count">
+              {filtered.length} of {traces.length} calls
+            </span>
           </div>
-        ) : null}
+        </div>
         {filtered.length === 0 ? (
           <EmptyState
             icon={<Radio size={18} />}
@@ -793,34 +868,51 @@ function CallsTab(props: {
         ) : (
           <VirtualList
             rows={filtered}
-            rowHeight={52}
+            rowHeight={58}
             renderRow={(trace) => {
               const usage = trace.messages
                 .map((message) => message.usage)
                 .find((item) => item.inputTokens !== null || item.outputTokens !== null) ?? null;
+              const country = delegateName(trace.delegateId, delegates);
+              const reason = humanReason(trace.reason);
+              const messageCount = trace.summary.messageCount;
+              const toolCount = trace.summary.toolCallCount;
               return (
                 <button
                   type="button"
-                  className={`diag-call-row${trace.invocationId === selectedId ? ' is-selected' : ''}`}
+                  className={`call-row${trace.invocationId === selectedId ? ' is-selected' : ''}`}
                   onClick={() => setSelectedId(trace.invocationId)}
+                  aria-pressed={trace.invocationId === selectedId}
                 >
-                  <StatusIndicator tone={statusTone(trace.status)} label={title(trace.status)} />
-                  <span className="diag-call-row__who">
-                    <span className="diag-call-row__country">{delegateName(trace.delegateId, delegates)}</span>
-                    <span className="diag-call-row__why">{humanReason(trace.reason)}</span>
+                  <span className="call-row__primary">
+                    <span className="call-row__status" title={title(trace.status)}>
+                      <StatusIndicator tone={statusTone(trace.status)} />
+                    </span>
+                    <span className="call-row__country" title={country}>
+                      {country}
+                    </span>
+                    <span className="call-row__reason" title={reason}>
+                      {reason}
+                    </span>
+                    <span className="call-row__time">{formatTime(trace.createdAt)}</span>
                   </span>
-                  <span className="diag-call-row__meta">
-                    {trace.stepSeq !== null ? <span className="mono">Step {trace.stepSeq}</span> : null}
-                    <span>{formatTime(trace.createdAt)}</span>
-                    <span>{trace.summary.messageCount} msg · {trace.summary.toolCallCount} tools</span>
-                    {usage
-                      ? (
-                        <span className="diag-call-row__tokens mono">
-                          {usage.inputTokens ?? '?'}/{usage.outputTokens ?? '?'} tok
-                          {usage.cachedTokens !== null ? ` · ${usage.cachedTokens} cached` : ''}
-                        </span>
-                      )
-                      : null}
+                  <span className="call-row__secondary">
+                    {trace.stepSeq !== null ? <span>Step {trace.stepSeq}</span> : null}
+                    <span>
+                      {messageCount} {messageCount === 1 ? 'message' : 'messages'}
+                    </span>
+                    <span>
+                      {toolCount} {toolCount === 1 ? 'tool' : 'tools'}
+                    </span>
+                    {usage ? (
+                      <span>
+                        {usage.inputTokens !== null ? usage.inputTokens.toLocaleString() : '?'} in /{' '}
+                        {usage.outputTokens !== null ? usage.outputTokens.toLocaleString() : '?'} out
+                      </span>
+                    ) : null}
+                    {usage?.cachedTokens !== null && usage?.cachedTokens !== undefined ? (
+                      <span>{usage.cachedTokens.toLocaleString()} cached</span>
+                    ) : null}
                   </span>
                 </button>
               );
@@ -829,24 +921,52 @@ function CallsTab(props: {
         )}
       </div>
 
-      {selected ? (
-        <CallDetail
-          key={selected.invocationId}
-          trace={selected}
-          delegates={delegates}
-          calls={calls}
-          onStep={onStep}
-          openViewer={openViewer}
-          onClose={() => setSelectedId(undefined)}
-        />
+      {wide ? (
+        selected ? (
+          <div className="calls-detail">
+            <header className="calls-detail__head">
+              <CallHeading trace={selected} delegates={delegates} />
+              <span className="calls-detail__close">
+                <CloseButton onClick={() => setSelectedId(undefined)} label="Close call detail" />
+              </span>
+            </header>
+            <CallDetailBody
+              key={selected.invocationId}
+              trace={selected}
+              delegates={delegates}
+              calls={calls}
+              onStep={onStep}
+              openViewer={openViewer}
+            />
+          </div>
+        ) : (
+          <div className="calls-detail calls-detail--empty">
+            <EmptyState
+              icon={<FileJson size={18} />}
+              title="Select a call"
+              text="Choose a provider invocation to inspect its summary, messages, tools, and raw payload."
+            />
+          </div>
+        )
       ) : (
-        <div className="diag-calls__detail">
-          <EmptyState
-            icon={<FileJson size={18} />}
-            title="Select a call"
-            text="Choose a provider invocation to inspect its summary, messages, tools, and raw payload."
-          />
-        </div>
+        <SideSheet
+          open={selected !== undefined}
+          onClose={() => setSelectedId(undefined)}
+          title={selected ? <CallHeading trace={selected} delegates={delegates} /> : ''}
+          width={620}
+          maxWidth={620}
+        >
+          {selected ? (
+            <CallDetailBody
+              key={selected.invocationId}
+              trace={selected}
+              delegates={delegates}
+              calls={calls}
+              onStep={onStep}
+              openViewer={openViewer}
+            />
+          ) : null}
+        </SideSheet>
       )}
     </div>
   );
@@ -854,30 +974,65 @@ function CallsTab(props: {
 
 type CallTab = 'summary' | 'messages' | 'tools' | 'raw';
 
-function CallDetail(props: {
+type DisplayMessage = {
+  role: 'assistant' | 'tool' | 'system';
+  messageOrder: number;
+  createdAt: string;
+  content: string;
+  model: string | null;
+  finishReason: string | null;
+  reasoning: string | null;
+};
+
+const DETAIL_TABS = [
+  { id: 'summary', label: 'Summary' },
+  { id: 'messages', label: 'Messages' },
+  { id: 'tools', label: 'Tools' },
+  { id: 'raw', label: 'Raw' },
+];
+
+function CallHeading({ trace, delegates }: { trace: InvocationTrace; delegates: Delegate[] }) {
+  return (
+    <span className="calls-detail__heading">
+      <span className="calls-detail__country">{delegateName(trace.delegateId, delegates)}</span>
+      <span className="calls-detail__sep" aria-hidden="true">·</span>
+      <span className="calls-detail__reason">{humanReason(trace.reason)}</span>
+      {trace.stepSeq !== null ? (
+        <>
+          <span className="calls-detail__sep" aria-hidden="true">·</span>
+          <span className="calls-detail__step">Step {trace.stepSeq}</span>
+        </>
+      ) : null}
+    </span>
+  );
+}
+
+function CallDetailBody(props: {
   trace: InvocationTrace;
   delegates: Delegate[];
   calls: ProviderMessage[];
   onStep: (step: number) => void;
   openViewer: (title: string, kind: string | undefined, value: string) => void;
-  onClose: () => void;
 }) {
-  const { trace, delegates, calls, onStep, openViewer, onClose } = props;
+  const { trace, delegates, calls, onStep, openViewer } = props;
   const [tab, setTab] = useState<CallTab>('summary');
-  const country = delegateName(trace.delegateId, delegates);
 
   const firstAssistant = trace.messages.find((message) => message.role === 'assistant');
   const usage = trace.messages
     .map((message) => message.usage)
     .find((item) => item.inputTokens !== null || item.outputTokens !== null) ?? null;
   const provMessages = useMemo(
-    () => calls.filter((message) => message.invocation_id === trace.invocationId).sort((a, b) => (a.created_at < b.created_at ? -1 : 1)),
+    () => calls
+      .filter((message) => message.invocation_id === trace.invocationId)
+      .sort((a, b) => (a.created_at < b.created_at ? -1 : 1)),
     [calls, trace.invocationId],
   );
   const tools = trace.toolCalls;
 
-  // Pair each parsed message with its raw provider counterpart by role ordinal.
-  const paired = useMemo(() => {
+  // Chronological message list: parsed assistant/tool messages paired with
+  // their raw provider counterpart by role ordinal, plus any provider system
+  // messages that the parsed trace collapsed away.
+  const messages = useMemo(() => {
     const byRole = new Map<string, ProviderMessage[]>();
     for (const message of provMessages) {
       const list = byRole.get(message.role) ?? [];
@@ -885,16 +1040,44 @@ function CallDetail(props: {
       byRole.set(message.role, list);
     }
     const counts = new Map<string, number>();
-    return trace.messages.map((message) => {
+    const parsed: Array<{ message: DisplayMessage; raw: ProviderMessage | undefined }> = trace.messages.map((message) => {
       const ordinal = (counts.get(message.role) ?? 0) + 1;
       counts.set(message.role, ordinal);
       const raw = (byRole.get(message.role) ?? [])[ordinal - 1];
-      return { message, raw };
+      return {
+        message: {
+          role: message.role,
+          messageOrder: message.messageOrder,
+          createdAt: message.createdAt,
+          content: message.content,
+          model: message.model,
+          finishReason: message.finishReason,
+          reasoning: message.reasoning,
+        },
+        raw,
+      };
     });
+    const systems: Array<{ message: DisplayMessage; raw: ProviderMessage | undefined }> = (byRole.get('system') ?? [])
+      .filter((message) => message.normalized_content.trim() !== '')
+      .map((message) => ({
+        message: {
+          role: 'system',
+          messageOrder: -1,
+          createdAt: message.created_at,
+          content: message.normalized_content,
+          model: null,
+          finishReason: null,
+          reasoning: null,
+        },
+        raw: message,
+      }));
+    return [...parsed, ...systems].sort((a, b) =>
+      a.message.createdAt < b.message.createdAt ? -1 : a.message.createdAt > b.message.createdAt ? 1 : a.message.messageOrder - b.message.messageOrder,
+    );
   }, [trace.messages, provMessages]);
 
   const summaryItems: DefItem[] = [
-    { term: 'Invocation', detail: compactId(trace.invocationId), mono: true, copy: trace.invocationId },
+    { term: 'Invocation ID', detail: compactId(trace.invocationId), mono: true, copy: trace.invocationId },
     { term: 'Status', detail: <StatusIndicator tone={statusTone(trace.status)} label={title(trace.status)} /> },
     { term: 'Reason', detail: humanReason(trace.reason) },
     { term: 'Stage', detail: title(trace.stage) },
@@ -903,7 +1086,11 @@ function CallDetail(props: {
     ...(firstAssistant?.finishReason ? [{ term: 'Finish reason', detail: firstAssistant.finishReason }] : []),
     { term: 'Created', detail: formatTime(trace.createdAt), mono: true },
     ...(usage
-      ? [{ term: 'Tokens', detail: `${usage.inputTokens ?? '?'} in · ${usage.outputTokens ?? '?'} out${usage.cachedTokens !== null ? ` · ${usage.cachedTokens} cached` : ''}`, mono: true }]
+      ? [{
+          term: 'Tokens',
+          detail: `${usage.inputTokens ?? '?'} in · ${usage.outputTokens ?? '?'} out${usage.cachedTokens !== null ? ` · ${usage.cachedTokens} cached` : ''}`,
+          mono: true,
+        }]
       : []),
     ...(trace.context
       ? [{ term: 'Context estimate', detail: `${trace.context.estimatedTokens.toLocaleString()} tokens · ${trace.context.level}`, mono: true }]
@@ -930,15 +1117,29 @@ function CallDetail(props: {
         '—'
       ),
     },
-    { term: 'Messages', detail: String(trace.summary.messageCount), mono: true },
-    { term: 'Tools', detail: String(trace.summary.toolCallCount), mono: true },
+    { term: 'Message count', detail: String(trace.summary.messageCount), mono: true },
+    { term: 'Tool count', detail: String(trace.summary.toolCallCount), mono: true },
   ];
 
-  const metaItems: DefItem[] = [
-    { term: 'Invocation', detail: compactId(trace.invocationId), mono: true, copy: trace.invocationId },
+  const rawRequest = provMessages.find((message) => message.raw_request_json) ?? null;
+  const rawResponse = provMessages.find((message) => message.raw_response_json) ?? null;
+  const responseId = useMemo(() => {
+    if (!rawResponse?.raw_response_json) return undefined;
+    try {
+      const parsed = JSON.parse(rawResponse.raw_response_json) as { id?: unknown };
+      return typeof parsed.id === 'string' ? parsed.id : undefined;
+    } catch {
+      return undefined;
+    }
+  }, [rawResponse]);
+
+  const rawItems: DefItem[] = [
+    ...(firstAssistant?.providerRequestId
+      ? [{ term: 'Provider request ID', detail: compactId(firstAssistant.providerRequestId), mono: true, copy: firstAssistant.providerRequestId }]
+      : []),
+    ...(responseId ? [{ term: 'Provider response ID', detail: compactId(responseId), mono: true, copy: responseId }] : []),
     ...(firstAssistant?.model ? [{ term: 'Model', detail: firstAssistant.model, mono: true }] : []),
     ...(firstAssistant?.adapter ? [{ term: 'Adapter', detail: firstAssistant.adapter, mono: true }] : []),
-    ...(firstAssistant?.providerRequestId ? [{ term: 'Provider request', detail: compactId(firstAssistant.providerRequestId), mono: true, copy: firstAssistant.providerRequestId }] : []),
     ...(firstAssistant?.finishReason ? [{ term: 'Finish reason', detail: firstAssistant.finishReason }] : []),
     ...(trace.promptTemplateVersion ? [{ term: 'Prompt template', detail: trace.promptTemplateVersion, mono: true }] : []),
     ...(trace.continuation !== null ? [{ term: 'Continuation', detail: `#${trace.continuation}`, mono: true }] : []),
@@ -947,99 +1148,67 @@ function CallDetail(props: {
   ];
 
   return (
-    <div className="diag-calls__detail">
-      <div className="diag-call-detail__head">
-        <button type="button" className="btn btn--sm diag-call-detail__back" onClick={onClose}>
-          <ChevronLeft size={14} /> Back
-        </button>
-        <h3>{country}</h3>
-        <span className="diag-sub">{humanReason(trace.reason)}</span>
-        {trace.stepSeq !== null ? <span className="diag-sub mono">Step {trace.stepSeq}</span> : null}
-        <span className="diag-call-detail__close"><CloseButton onClick={onClose} label="Close call detail" /></span>
+    <div className="calls-detail__content">
+      <div className="calls-detail__tabs">
+        <Tabs tabs={DETAIL_TABS} active={tab} onChange={(id) => setTab(id as CallTab)} ariaLabel="Call detail sections" />
       </div>
-      <div className="diag-call-detail__tabs">
-        <Tabs
-          tabs={[
-            { id: 'summary', label: 'Summary' },
-            { id: 'messages', label: 'Messages' },
-            { id: 'tools', label: 'Tools' },
-            { id: 'raw', label: 'Raw' },
-          ]}
-          active={tab}
-          onChange={(id) => setTab(id as CallTab)}
-          ariaLabel="Call detail sections"
-        />
-      </div>
-      <div className="diag-call-detail__body">
+      <div className="calls-detail__body">
         {tab === 'summary' ? (
-          <div className="diag-call-detail__section">
-            <DefinitionList items={summaryItems} />
-          </div>
+          <DefinitionList items={summaryItems} />
         ) : tab === 'messages' ? (
-          <div className="diag-call-detail__section">
-            {paired.length === 0 ? (
-              <EmptyState
-                icon={<FileJson size={18} />}
-                title="No messages were recorded."
-                text="This invocation produced no provider message content."
-              />
-            ) : (
-              paired.map(({ message, raw }, index) => (
-                <MessageCard
-                  key={`${message.role}-${index}`}
-                  message={message}
-                  raw={raw}
-                  openViewer={openViewer}
-                />
-              ))
-            )}
-          </div>
+          messages.length === 0 ? (
+            <EmptyState
+              icon={<FileJson size={18} />}
+              title="No messages were recorded."
+              text="This invocation produced no provider message content."
+            />
+          ) : (
+            messages.map(({ message, raw }, index) => (
+              <MessageCard key={`${message.role}-${index}`} message={message} raw={raw} openViewer={openViewer} />
+            ))
+          )
         ) : tab === 'tools' ? (
-          <div className="diag-call-detail__section">
-            {tools.length === 0 ? (
-              <EmptyState
-                icon={<Radio size={18} />}
-                title="No tool calls were made."
-                text="This invocation ran without invoking any tools."
-              />
-            ) : (
-              tools.map((tool, index) => (
-                <ToolCard key={tool.providerCallId || `tool-${index}`} tool={tool} openViewer={openViewer} />
-              ))
-            )}
-          </div>
+          tools.length === 0 ? (
+            <EmptyState
+              icon={<Radio size={18} />}
+              title="No tool calls were made."
+              text="This invocation ran without invoking any tools."
+            />
+          ) : (
+            tools.map((tool, index) => (
+              <ToolCard key={tool.providerCallId || `tool-${index}`} tool={tool} openViewer={openViewer} />
+            ))
+          )
         ) : (
-          <div className="diag-call-detail__section">
-            <DefinitionList items={metaItems} columns={1} />
+          <>
+            <DefinitionList items={rawItems} />
             <Section title="Raw payloads">
-              {provMessages.length === 0 ? (
-                <p className="diag-hint">No raw provider payloads were recorded for this invocation.</p>
+              {rawRequest || rawResponse ? (
+                <div className="diag-msg__raw">
+                  {rawRequest ? (
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      onClick={() => openViewer('Provider request', compactId(rawRequest.id), prettyJson(rawRequest.raw_request_json))}
+                    >
+                      Open request
+                    </button>
+                  ) : null}
+                  {rawResponse ? (
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      onClick={() => openViewer('Provider response', compactId(rawResponse.id), prettyJson(rawResponse.raw_response_json))}
+                    >
+                      Open response
+                    </button>
+                  ) : null}
+                </div>
               ) : (
-                provMessages.map((message) => (
-                  <div className="diag-msg" key={message.id}>
-                    <div className="diag-msg__raw">
-                      <button
-                        type="button"
-                        className="btn btn--sm"
-                        disabled={!message.raw_request_json}
-                        onClick={() => message.raw_request_json && openViewer('Provider request', compactId(message.id), prettyJson(message.raw_request_json))}
-                      >
-                        Raw request
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn--sm"
-                        disabled={!message.raw_response_json}
-                        onClick={() => message.raw_response_json && openViewer('Provider response', compactId(message.id), prettyJson(message.raw_response_json))}
-                      >
-                        Raw response
-                      </button>
-                    </div>
-                  </div>
-                ))
+                <p className="diag-hint">Not recorded</p>
               )}
             </Section>
-          </div>
+          </>
         )}
       </div>
     </div>
@@ -1047,27 +1216,32 @@ function CallDetail(props: {
 }
 
 function MessageCard(props: {
-  message: InvocationTrace['messages'][number];
+  message: DisplayMessage;
   raw: ProviderMessage | undefined;
   openViewer: (title: string, kind: string | undefined, value: string) => void;
 }) {
   const { message, raw, openViewer } = props;
+  const [expanded, setExpanded] = useState(false);
   const [showReasoning, setShowReasoning] = useState(false);
-  const content = message.content || message.reasoning || '';
   const empty = message.content === '';
+  const long = message.content.split('\n').length > 20;
+  const roleClass = ` diag-msg--${message.role}`;
   return (
-    <div className="diag-msg">
+    <div className={`diag-msg${roleClass}`}>
       <div className="diag-msg__head">
         <span className="diag-role">{message.role}</span>
-        <span className="diag-msg__order">#{message.messageOrder}</span>
+        {message.messageOrder >= 0 ? <span className="diag-msg__order">#{message.messageOrder}</span> : null}
         {message.model ? <span className="diag-sub mono">{message.model}</span> : null}
         {message.finishReason ? <span className="diag-sub">{title(message.finishReason)}</span> : null}
         <span className="diag-sub">{formatTime(message.createdAt)}</span>
       </div>
-      {(message.content || message.content === '') ? (
-        <div className={`diag-msg__content${empty ? ' diag-msg__content--empty' : ''}`}>
-          {empty ? '(empty content)' : message.content}
-        </div>
+      <div className={`diag-msg__content${empty ? ' diag-msg__content--empty' : ''}${long && !expanded ? ' is-clamped' : ''}`}>
+        {empty ? '(empty content)' : message.content}
+      </div>
+      {long ? (
+        <button type="button" className="btn btn--sm diag-msg__toggle" onClick={() => setExpanded((value) => !value)}>
+          {expanded ? 'Show less' : 'Show full message'}
+        </button>
       ) : null}
       {message.reasoning ? (
         <div className="diag-reasoning">
@@ -1080,22 +1254,24 @@ function MessageCard(props: {
       ) : null}
       {raw && (raw.raw_request_json || raw.raw_response_json) ? (
         <div className="diag-msg__raw">
-          <button
-            type="button"
-            className="btn btn--sm"
-            disabled={!raw.raw_request_json}
-            onClick={() => raw.raw_request_json && openViewer('Provider request', compactId(raw.id), prettyJson(raw.raw_request_json))}
-          >
-            Raw request
-          </button>
-          <button
-            type="button"
-            className="btn btn--sm"
-            disabled={!raw.raw_response_json}
-            onClick={() => raw.raw_response_json && openViewer('Provider response', compactId(raw.id), prettyJson(raw.raw_response_json))}
-          >
-            Raw response
-          </button>
+          {raw.raw_request_json ? (
+            <button
+              type="button"
+              className="btn btn--sm"
+              onClick={() => openViewer('Provider request', compactId(raw.id), prettyJson(raw.raw_request_json))}
+            >
+              Open request
+            </button>
+          ) : null}
+          {raw.raw_response_json ? (
+            <button
+              type="button"
+              className="btn btn--sm"
+              onClick={() => openViewer('Provider response', compactId(raw.id), prettyJson(raw.raw_response_json))}
+            >
+              Open response
+            </button>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -1135,14 +1311,15 @@ function ToolCard(props: {
         >
           Arguments
         </button>
-        <button
-          type="button"
-          className="btn btn--sm"
-          disabled={tool.result === undefined}
-          onClick={() => tool.result !== undefined && openViewer('Tool result', tool.name, prettyJson(tool.result))}
-        >
-          Result
-        </button>
+        {tool.result !== undefined ? (
+          <button
+            type="button"
+            className="btn btn--sm"
+            onClick={() => openViewer('Tool result', tool.name, prettyJson(tool.result))}
+          >
+            Result
+          </button>
+        ) : null}
       </div>
     </div>
   );
@@ -1166,6 +1343,22 @@ const CHECK_LABELS: Record<string, string> = {
   exportHashes: 'Export hashes verified',
 };
 
+const CHECK_DETAILS: Record<string, string> = {
+  foreignKeys: 'No orphaned rows across tables',
+  quickCheck: 'SQLite quick_check scan is clean',
+  continuousSteps: 'Resolution steps are sequential 1..n',
+  continuousEvents: 'Trace events are sequential 1..n',
+  continuousPublicEvents: 'Public events are sequential 1..n',
+  eventsHaveCommittedStep: 'Every event belongs to a committed step',
+  cursorsWithinTranscript: 'Session cursors stay within the public transcript',
+  snapshotHashes: 'Procedural snapshot hashes verified',
+  sourceHashes: 'Scenario source hashes verified',
+  memoryRevisionHashes: 'Memory revision hashes verified',
+  exportHashes: 'Export archive hashes verified',
+};
+
+type CheckRow = { key: string; label: string; ok: boolean; detail: string };
+
 function IntegrityTab(props: { run?: Run | undefined }) {
   const runId = props.run?.id;
   const report = useQuery({
@@ -1180,70 +1373,119 @@ function IntegrityTab(props: { run?: Run | undefined }) {
   });
 
   if (!runId) {
-    return <EmptyState icon={<ShieldCheck size={18} />} title="Open a run" text="Run integrity checks appear once a run is selected." />;
+    return (
+      <EmptyState icon={<ShieldCheck size={18} />} title="Open a run" text="Run integrity checks appear once a run is selected." />
+    );
   }
 
   if (report.isLoading || exports.isLoading) return <SkeletonRows rows={6} />;
   if (report.isError || exports.isError) {
-    return <EmptyState icon={<AlertTriangle size={18} />} title="Integrity report unavailable" text="The backend could not produce an integrity report for this run." />;
+    return (
+      <EmptyState
+        icon={<AlertTriangle size={18} />}
+        title="Integrity report unavailable"
+        text="The backend could not produce an integrity report for this run."
+      />
+    );
   }
 
   const result = report.data;
   const artifacts = exports.data ?? [];
-  const checkEntries = result ? Object.entries(result.checks) : [];
+  const checkRows: CheckRow[] = result
+    ? Object.entries(result.checks).map(([key, ok]) => ({
+        key,
+        label: CHECK_LABELS[key] ?? title(key),
+        ok,
+        detail: CHECK_DETAILS[key] ?? '',
+      }))
+    : [];
+  const passing = checkRows.filter((row) => row.ok).length;
   const lastAudit = props.run?.updatedAt;
+
+  const checkColumns: TableColumn<CheckRow>[] = [
+    { key: 'check', header: 'Check', width: 'minmax(220px, 1.2fr)', render: (row) => row.label },
+    {
+      key: 'result',
+      header: 'Result',
+      width: '96px',
+      render: (row) => <StatusIndicator tone={row.ok ? 'success' : 'danger'} label={row.ok ? 'Pass' : 'Fail'} />,
+    },
+    { key: 'details', header: 'Details', width: 'minmax(0, 1fr)', render: (row) => row.detail },
+  ];
+
+  const artifactColumns: TableColumn<ExportArtifact>[] = [
+    {
+      key: 'artifact',
+      header: 'Artifact',
+      width: 'minmax(0, 1.4fr)',
+      render: (artifact) => (
+        <span className="mono" title={artifact.path}>
+          {artifact.path}
+        </span>
+      ),
+    },
+    { key: 'updated', header: 'Updated', width: '110px', render: (artifact) => formatTime(artifact.createdAt) },
+    {
+      key: 'hash',
+      header: 'Hash',
+      width: 'minmax(150px, 0.8fr)',
+      render: (artifact) => (
+        <span className="mono" title={artifact.contentHash}>
+          {compactId(artifact.contentHash)}
+        </span>
+      ),
+    },
+    {
+      key: 'action',
+      header: 'Action',
+      width: '76px',
+      render: (artifact) => (
+        <button
+          type="button"
+          className="copy-btn"
+          aria-label={`Copy artifact path ${artifact.path}`}
+          title="Copy path"
+          onClick={() => void copyText(artifact.path).catch(() => undefined)}
+        >
+          <Copy size={12} />
+        </button>
+      ),
+    },
+  ];
 
   return (
     <div className="diag-integrity">
       <div className="diag-integrity__status">
-        <StatusIndicator
-          tone={result?.ok ? 'success' : 'danger'}
-          label={result?.ok ? 'Healthy' : 'Issues found'}
-          detail={`${checkEntries.filter(([, value]) => value).length} of ${checkEntries.length} checks passing`}
-        />
+        <StatusIndicator tone={result?.ok ? 'success' : 'danger'} label={result?.ok ? 'Healthy' : 'Issues found'} />
+        <span className="diag-integrity__sep" aria-hidden="true">·</span>
+        <span className="diag-integrity__count">
+          {passing} of {checkRows.length} checks passing
+        </span>
+        <span className="diag-integrity__sep" aria-hidden="true">·</span>
+        <span className="diag-integrity__audit">Last audit {lastAudit ? formatTime(lastAudit) : '—'}</span>
       </div>
 
-      <Surface>
-        <Section title="Checks">
-          {checkEntries.length === 0 ? (
-            <EmptyState title="No checks were reported." text="The integrity report contains no per-check detail." />
-          ) : (
-            <div className="diag-check-list">
-              {checkEntries.map(([key, value]) => (
-                <div className="diag-check-row" key={key}>
-                  <StatusIndicator tone={value ? 'success' : 'danger'} label={CHECK_LABELS[key] ?? title(key)} />
-                  <span className="diag-check-row__detail mono">{value ? 'pass' : 'fail'}</span>
-                </div>
-              ))}
-            </div>
-          )}
-        </Section>
-      </Surface>
-
-      <Surface>
-        <DefinitionList
-          items={[
-            { term: 'Export artifacts', detail: String(artifacts.length), mono: true },
-            { term: 'Last audit', detail: lastAudit ? formatTime(lastAudit) : '—' },
-          ]}
+      <section>
+        <SectionHeader title="Checks" />
+        <DataTable
+          dense
+          columns={checkColumns}
+          rows={checkRows}
+          rowKey={(row) => row.key}
+          empty={<EmptyState title="No checks were reported." text="The integrity report contains no per-check detail." />}
         />
-        {artifacts.length > 0 ? (
-          <div className="diag-export-list">
-            {artifacts.map((artifact) => (
-              <div className="diag-export" key={artifact.id}>
-                <span className="diag-export__path">{artifact.path}</span>
-                <span className="diag-export__meta">
-                  <span>{formatTime(artifact.createdAt)}</span>
-                  <span className="mono">{compactId(artifact.contentHash)}</span>
-                </span>
-              </div>
-            ))}
-          </div>
-        ) : null}
-        <p className="diag-hint">
-          Use the More menu → Export run to generate a new export archive. Exports are listed here after they are produced.
-        </p>
-      </Surface>
+      </section>
+
+      <section>
+        <SectionHeader title="Export artifacts" />
+        <DataTable
+          dense
+          columns={artifactColumns}
+          rows={artifacts}
+          rowKey={(artifact) => artifact.id}
+          empty={<EmptyState title="No export artifacts." text="Use the More menu → Export run to generate an export archive." />}
+        />
+      </section>
     </div>
   );
 }

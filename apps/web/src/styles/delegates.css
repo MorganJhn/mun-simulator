@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Delegates destination — roster + detail (Sol directive §11).
+   Delegates destination — roster + detail (Sol directive §10, §15).
    Scoped to .delegates; composes shared primitives from styles.css.
    ========================================================================== */
 
@@ -10,44 +10,48 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  padding: 0;
-}
-
-.delegates__body {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  gap: var(--sp-6);
-  padding: var(--sp-6) var(--sp-8);
 }
 
 /* ---------------------------------------------------------------------------
-   Roster pane (300-340px)
+   Layout (directive §10.1): 240px roster + detail; roster becomes a 280px
+   side-sheet overlay below 1200 px.
+   --------------------------------------------------------------------------- */
+
+.delegates-layout {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 100%;
+}
+
+/* ---------------------------------------------------------------------------
+   Roster pane (240px, directive §10.2)
    --------------------------------------------------------------------------- */
 
 .delegates__roster {
-  flex: 0 0 320px;
-  min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: var(--sp-3);
+  border-right: 1px solid var(--line-subtle);
   overflow-y: auto;
-  padding-right: var(--sp-3);
-  border-right: 1px solid var(--border-subtle);
+  padding: var(--sp-6) var(--sp-3) var(--sp-8) var(--sp-6);
 }
 
 .delegates__filter input {
   width: 100%;
-  height: var(--field-h);
+  height: var(--ctrl-h);
   padding: 0 var(--sp-3);
-  border: 1px solid var(--border-default);
+  border: 1px solid var(--line);
   border-radius: var(--r-s);
   background: var(--surface);
-  color: var(--text-primary);
+  color: var(--text);
   font-size: var(--fs-body);
 }
 
-.delegates__filter input::placeholder { color: var(--text-tertiary); }
+.delegates__filter input::placeholder { color: var(--text-muted); }
 .delegates__filter input:focus-visible { outline: 2px solid var(--accent-focus); outline-offset: 1px; }
 
 .delegates__roster-list {
@@ -57,53 +61,47 @@
   min-height: 0;
 }
 
+/* Row: seat column 28px + name/status/activity; min-height 64px. */
 .delegate-row {
   position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  align-items: flex-start;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  column-gap: var(--sp-2);
+  align-items: start;
   width: 100%;
-  text-align: left;
-  padding: var(--sp-3) var(--sp-3) var(--sp-3) var(--sp-4);
+  min-height: 64px;
+  padding: 12px var(--sp-2) 12px 0;
   border-radius: var(--r-s);
-  color: var(--text-primary);
+  text-align: left;
+  color: var(--text);
 }
 
 .delegate-row:hover { background: var(--surface-hover); }
 
-.delegate-row.is-selected {
-  background: var(--accent-soft);
-}
-
-/* Leading accent bar on the selected row. */
+/* Selected row: selected fill + 2px accent left rule. */
+.delegate-row.is-selected { background: var(--surface-selected); }
 .delegate-row.is-selected::before {
   content: "";
   position: absolute;
   left: 0;
-  top: 6px;
-  bottom: 6px;
-  width: 3px;
-  border-radius: 2px;
+  top: 8px;
+  bottom: 8px;
+  width: 2px;
+  border-radius: 1px;
   background: var(--accent);
 }
 
 .delegate-row__seat {
-  position: absolute;
-  left: var(--sp-2);
-  top: var(--sp-3);
-  font-size: var(--fs-label);
-  color: var(--text-tertiary);
+  font-size: var(--fs-mono);
+  color: var(--text-muted);
+  padding-top: 1px;
 }
-
-.delegate-row.is-selected .delegate-row__seat { color: var(--accent); }
 
 .delegate-row__main {
   display: flex;
   flex-direction: column;
   gap: 3px;
   min-width: 0;
-  padding-left: 28px;
 }
 
 .delegate-row__name {
@@ -115,88 +113,87 @@
 }
 
 .delegate-row__activity {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding-left: 28px;
   font-size: var(--fs-label);
-  color: var(--text-tertiary);
+  color: var(--text-muted);
   font-variant-numeric: tabular-nums;
-}
-
-.delegate-row__dot {
-  width: 2px;
-  height: 2px;
-  border-radius: 50%;
-  background: var(--text-disabled);
-}
-
-.delegate-row__warn {
-  position: absolute;
-  right: var(--sp-3);
-  top: var(--sp-3);
-  color: var(--warning);
-  flex: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ---------------------------------------------------------------------------
-   Detail pane
+   Detail pane (24px padding, directive §10.1)
    --------------------------------------------------------------------------- */
 
 .delegates__detail {
-  flex: 1;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: var(--sp-4);
   overflow-y: auto;
-  padding-bottom: var(--sp-8);
+  padding: var(--sp-6) 24px var(--sp-10);
 }
 
-.delegates__back {
-  align-self: flex-start;
-  height: var(--ctrl-h-sm);
-  padding: 0 10px;
-  font-size: var(--fs-label);
-  font-weight: 600;
+.delegates__empty {
+  padding-top: var(--sp-8);
 }
+
+/* Compact roster trigger shown below 1200 px. */
+.delegates__roster-bar {
+  display: none;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.delegates__roster-selection {
+  font-size: var(--fs-body);
+  color: var(--text-secondary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------------------
+   Delegate header (directive §10.3): name + status, Seat right-aligned,
+   then a flat metric strip with vertical rules (shared .metric-strip).
+   --------------------------------------------------------------------------- */
 
 .delegates__head {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-2);
+  gap: var(--sp-4);
 }
 
-.delegates__head-title {
+.delegates__head-line {
   display: flex;
   align-items: center;
   gap: var(--sp-3);
-  flex-wrap: wrap;
+  min-width: 0;
 }
 
-.delegates__head-title h2 {
+.delegates__head-line h2 {
   font-size: var(--fs-page);
   font-weight: 650;
   line-height: var(--lh-tight);
-  color: var(--text-primary);
+  color: var(--text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.delegates__support {
-  font-size: var(--fs-body);
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
+.delegates__seat {
+  margin-left: auto;
+  flex: none;
+  font-size: var(--fs-mono);
+  color: var(--text-muted);
 }
 
-.delegates__metrics {
-  display: flex;
-  gap: var(--sp-8);
-  flex-wrap: wrap;
-  padding: var(--sp-3) 0;
-  border-top: 1px solid var(--border-subtle);
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.delegates__privacy { padding: var(--sp-2); }
+/* ---------------------------------------------------------------------------
+   Tabs and tab body
+   --------------------------------------------------------------------------- */
 
 .delegates__tabbody {
   display: flex;
@@ -219,7 +216,7 @@
   justify-content: space-between;
   gap: var(--sp-3);
   padding: var(--sp-2) var(--sp-3);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--line-subtle);
   border-radius: var(--r-s);
   background: var(--surface);
   font-size: var(--fs-body);
@@ -231,7 +228,7 @@
 }
 
 /* ---------------------------------------------------------------------------
-   Memory documents (rendered / raw)
+   Memory documents (directive §10.5)
    --------------------------------------------------------------------------- */
 
 .delegates__memories {
@@ -241,8 +238,8 @@
 }
 
 .delegates__memory-meta {
-  font-size: var(--fs-label);
-  color: var(--text-tertiary);
+  font-size: var(--fs-mono);
+  color: var(--text-muted);
   white-space: nowrap;
 }
 
@@ -257,23 +254,20 @@
   min-width: 0;
 }
 
-/* Reading column: 720-840px max so long documents stay readable. */
+/* Reading column: max 780px (directive §10.5); body 13.5px/21px and
+   sentence-case headings come from the shared .markdown styles. */
 .delegates__readcol {
-  max-width: 840px;
+  max-width: 780px;
 }
 
-.delegates__memory-raw {
-  max-width: 840px;
-  padding: var(--sp-4);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--r-m);
-  background: var(--surface-subtle);
-  overflow: auto;
-  font-size: var(--fs-label);
-  line-height: var(--lh-body);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  color: var(--text-primary);
+/* Raw mode points at the shared CodeViewer, not an inline textarea. */
+.delegates__memory-raw-note {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  font-size: var(--fs-body);
+  color: var(--text-secondary);
 }
 
 /* ---------------------------------------------------------------------------
@@ -298,17 +292,17 @@
 .delegates__context-est {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: var(--text-primary);
+  color: var(--text);
 }
 
 .delegates__context-updated {
-  color: var(--text-tertiary);
+  color: var(--text-muted);
   font-size: var(--fs-label);
 }
 
 .delegates__context-note {
   font-size: var(--fs-label);
-  color: var(--text-tertiary);
+  color: var(--text-muted);
 }
 
 /* ---------------------------------------------------------------------------
@@ -326,7 +320,7 @@
   align-items: center;
   gap: var(--sp-3);
   padding: var(--sp-2) var(--sp-3);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--line-subtle);
   border-radius: var(--r-s);
   background: var(--surface);
 }
@@ -342,36 +336,25 @@
 .delegates__call-stage {
   margin-left: auto;
   font-size: var(--fs-label);
-  color: var(--text-tertiary);
+  color: var(--text-muted);
 }
 
 /* ---------------------------------------------------------------------------
-   Responsive: below 900px, drill-in full-width detail.
+   Responsive: below 1200 px the roster becomes a 280px side-sheet overlay
+   (directive §10.1); the detail keeps a compact trigger bar.
    --------------------------------------------------------------------------- */
 
-@media (max-width: 899px) {
-  .delegates__body {
-    padding: var(--sp-5);
-    gap: 0;
+@media (max-width: 1199px) {
+  .delegates-layout {
+    grid-template-columns: minmax(0, 1fr);
   }
 
-  .delegates__roster {
-    flex: 1 1 auto;
-    border-right: none;
-    padding-right: 0;
+  .delegates__roster { display: none; }
+
+  .delegates__roster-bar {
+    display: flex;
+    margin-bottom: var(--sp-3);
   }
 
-  .delegates__roster.is-collapsed { display: none; }
-  .delegates__detail.is-collapsed { display: none; }
-
-  .delegates__detail {
-    flex: 1 1 auto;
-  }
-
-  .delegates__head-title h2 { font-size: var(--fs-section); }
-  .delegates__metrics { gap: var(--sp-5); }
-}
-
-@media (max-width: 719px) {
-  .delegates__body { padding: var(--sp-4); }
+  .delegates__head-line h2 { font-size: var(--fs-section); }
 }

@@ -4,7 +4,8 @@ import { Copy, Database, Download, MoreHorizontal, Plus, Search } from 'lucide-r
 import { compactId, copyText, formatDate, request, title } from '../lib.js';
 import { phaseLabel, statusTone } from '../present.js';
 import type { ExportArtifact, IntegrityReport, Run, ScenarioSummary } from '../types.js';
-import { Badge, EmptyState, Menu, PageHeader, SkeletonRows, StatusIndicator, Toolbar } from './primitives.js';
+import { Badge, DataTable, EmptyState, Menu, PageHeader, SkeletonRows, StatusIndicator, Toolbar } from './primitives.js';
+import type { TableColumn } from './primitives.js';
 import { RunDetailsSheet } from './RunDetailsSheet.js';
 import '../styles/runs.css';
 
@@ -33,7 +34,7 @@ function runDisplayName(run: Run, scenarios: ScenarioSummary[]): string {
   return scenarios.find((item) => item.id === run.config.scenarioId)?.name ?? title(run.config.scenarioId);
 }
 
-/** Filtered + sorted registry rows, backed by per-run integrity and export queries. */
+/** Filtered + sorted registry rows, backed by per-run integrity and export queries (§8.1-8.3). */
 export function RunsPage({ runs, runsLoading, scenarios, onCreate, onOpen, onResume, onExport }: RunsPageProps) {
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('all');
@@ -55,7 +56,7 @@ export function RunsPage({ runs, runsLoading, scenarios, onCreate, onOpen, onRes
     })),
   });
 
-  const anyFilterActive = query.trim() !== '' || status !== 'all' || mode !== 'all' || scenarioId !== 'all';
+  const anyFilterActive = query.trim() !== '' || status !== 'all' || mode !== 'all' || scenarioId !== 'all' || sort !== 'updated-desc';
 
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -93,6 +94,7 @@ export function RunsPage({ runs, runsLoading, scenarios, onCreate, onOpen, onRes
     setStatus('all');
     setMode('all');
     setScenarioId('all');
+    setSort('updated-desc');
   };
 
   const detailsIndex = details ? runs.findIndex((run) => run.id === details.id) : -1;
@@ -100,8 +102,116 @@ export function RunsPage({ runs, runsLoading, scenarios, onCreate, onOpen, onRes
   const detailsIntegrity = detailsIndex >= 0 ? integrityQueries[detailsIndex]?.data : undefined;
   const detailsExports = detailsIndex >= 0 ? exportQueries[detailsIndex]?.data : undefined;
 
+  const columns: TableColumn<Run>[] = [
+    {
+      key: 'run',
+      header: 'Run',
+      width: 'minmax(220px, 1.4fr)',
+      render: (run) => (
+        <div className="run-cell">
+          <span className="run-cell__name" title={runDisplayName(run, scenarios)}>{runDisplayName(run, scenarios)}</span>
+          <span className="run-cell__id">
+            <code title={run.id}>{compactId(run.id)}</code>
+            <span className="run-cell__meta">{run.config.rosterSize} delegates</span>
+          </span>
+        </div>
+      ),
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      width: '96px',
+      render: (run) => <StatusIndicator tone={statusTone(run.status)} label={title(run.status)} />,
+    },
+    {
+      key: 'phase',
+      header: 'Phase',
+      width: 'minmax(140px, 1fr)',
+      render: (run) => <span className="run-phase" title={run.phase}>{phaseLabel(run.phase)}</span>,
+    },
+    {
+      key: 'mode',
+      header: 'Mode · model',
+      width: 'minmax(180px, 1.1fr)',
+      render: (run) => (
+        <span className="run-mode">
+          <Badge kind={run.mode}>{run.mode === 'provider' ? 'Provider' : 'Mock'}</Badge>
+          <code className="run-mode__model">{run.config.provider.model}</code>
+        </span>
+      ),
+    },
+    {
+      key: 'step',
+      header: 'Step',
+      width: '64px',
+      align: 'right',
+      hide: 'md',
+      render: (run) => <span className="run-step">{run.stepSeq}</span>,
+    },
+    {
+      key: 'updated',
+      header: 'Updated',
+      width: '132px',
+      render: (run) => <time className="run-updated" dateTime={run.updatedAt} title={run.updatedAt}>{formatDate(run.updatedAt)}</time>,
+    },
+    {
+      key: 'integrity',
+      header: 'Integrity',
+      width: '104px',
+      hide: 'lg',
+      render: (run) => {
+        const integrity = integrityQueries[runs.indexOf(run)]?.data;
+        const artifacts = exportQueries[runs.indexOf(run)]?.data;
+        return (
+          <span className="run-integrity">
+            {integrity ? (
+              <StatusIndicator tone={integrity.ok ? 'success' : 'danger'} label={integrity.ok ? 'OK' : 'Failed'} />
+            ) : (
+              <StatusIndicator tone="neutral" label="Checking" />
+            )}
+            <span className="run-integrity__exports">{artifacts?.length ?? 0} exports</span>
+          </span>
+        );
+      },
+    },
+    {
+      key: 'action',
+      header: <span className="sr-only">Action</span>,
+      width: '104px',
+      render: (run) => {
+        const resumable = run.status === 'paused' || run.status === 'failed';
+        return (
+          <span className="run-actions" onClick={(event) => event.stopPropagation()}>
+            <button type="button" className="btn btn--sm" onClick={() => (resumable ? onResume(run) : onOpen(run))}>
+              {resumable ? 'Resume' : 'Open'}
+            </button>
+          </span>
+        );
+      },
+    },
+    {
+      key: 'more',
+      header: <span className="sr-only">More</span>,
+      width: '36px',
+      render: (run) => (
+        <span className="run-more" onClick={(event) => event.stopPropagation()}>
+          <Menu
+            label=""
+            align="right"
+            icon={<><span className="sr-only">More actions</span><MoreHorizontal size={15} /></>}
+            items={[
+              { label: 'Details', icon: <Database size={14} />, onClick: () => setDetails(run) },
+              { label: 'Copy run ID', icon: <Copy size={14} />, onClick: () => void copyText(run.id).catch(() => undefined) },
+              { label: 'Export trace', icon: <Download size={14} />, onClick: () => onExport(run) },
+            ]}
+          />
+        </span>
+      ),
+    },
+  ];
+
   return (
-    <section className="runs-page" aria-labelledby="runs-title">
+    <section className="runs-page">
       <PageHeader
         eyebrow="Runs"
         title="Runs"
@@ -126,44 +236,46 @@ export function RunsPage({ runs, runsLoading, scenarios, onCreate, onOpen, onRes
           />
         </div>
         <label className="sr-only" htmlFor="runs-status">Status</label>
-        <select id="runs-status" className="runs-select" value={status} onChange={(event) => setStatus(event.target.value)} aria-label="Status">
+        <select id="runs-status" className="runs-select runs-select--status" value={status} onChange={(event) => setStatus(event.target.value)} aria-label="Status">
           <option value="all">All statuses</option>
           {RUN_STATUSES.map((item) => (
             <option key={item} value={item}>{title(item)}</option>
           ))}
         </select>
         <label className="sr-only" htmlFor="runs-mode">Mode</label>
-        <select id="runs-mode" className="runs-select" value={mode} onChange={(event) => setMode(event.target.value as 'all' | 'mock' | 'provider')} aria-label="Mode">
+        <select id="runs-mode" className="runs-select runs-select--mode" value={mode} onChange={(event) => setMode(event.target.value as 'all' | 'mock' | 'provider')} aria-label="Mode">
           <option value="all">All modes</option>
           <option value="mock">Mock</option>
           <option value="provider">Provider</option>
         </select>
         <label className="sr-only" htmlFor="runs-scenario">Scenario</label>
-        <select id="runs-scenario" className="runs-select" value={scenarioId} onChange={(event) => setScenarioId(event.target.value)} aria-label="Scenario">
+        <select id="runs-scenario" className="runs-select runs-select--scenario" value={scenarioId} onChange={(event) => setScenarioId(event.target.value)} aria-label="Scenario">
           <option value="all">All scenarios</option>
           {scenarios.map((scenario) => (
             <option key={scenario.id} value={scenario.id}>{scenario.name}</option>
           ))}
         </select>
         <label className="sr-only" htmlFor="runs-sort">Sort</label>
-        <select id="runs-sort" className="runs-select" value={sort} onChange={(event) => setSort(event.target.value as SortKey)} aria-label="Sort">
+        <select id="runs-sort" className="runs-select runs-select--sort" value={sort} onChange={(event) => setSort(event.target.value as SortKey)} aria-label="Sort">
           {SORT_OPTIONS.map((option) => (
             <option key={option.value} value={option.value}>{option.label}</option>
           ))}
         </select>
         {anyFilterActive ? (
-          <button type="button" className="btn btn--ghost btn--sm runs-toolbar__clear" onClick={clearFilters}>
+          <button type="button" className="btn btn--ghost btn--sm" onClick={clearFilters}>
             Clear filters
           </button>
         ) : null}
       </Toolbar>
 
       {runsLoading ? (
-        <div className="data-table-wrap runs-skeleton">
-          <SkeletonRows rows={6} />
+        <div className="runs-table">
+          <div className="data-table-wrap runs-skeleton">
+            <SkeletonRows rows={6} />
+          </div>
         </div>
       ) : runs.length === 0 ? (
-        <div className="runs-empty">
+        <div className="runs-table runs-empty">
           <EmptyState
             icon={<Database size={22} />}
             title="No runs yet"
@@ -176,7 +288,7 @@ export function RunsPage({ runs, runsLoading, scenarios, onCreate, onOpen, onRes
           />
         </div>
       ) : visible.length === 0 ? (
-        <div className="runs-empty">
+        <div className="runs-table runs-empty">
           <EmptyState
             icon={<Search size={22} />}
             title="No runs match these filters"
@@ -189,97 +301,13 @@ export function RunsPage({ runs, runsLoading, scenarios, onCreate, onOpen, onRes
           />
         </div>
       ) : (
-        <div className="data-table-wrap">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th scope="col">Run</th>
-                <th scope="col">Status</th>
-                <th scope="col">Phase</th>
-                <th scope="col">Mode / model</th>
-                <th scope="col" className="table-hide-md">Step</th>
-                <th scope="col">Updated</th>
-                <th scope="col" className="table-hide-lg">Integrity</th>
-                <th scope="col"><span className="sr-only">Actions</span></th>
-              </tr>
-            </thead>
-            <tbody>
-              {visible.map((run) => {
-                const runIndex = runs.indexOf(run);
-                const integrity = integrityQueries[runIndex]?.data;
-                const artifacts = exportQueries[runIndex]?.data;
-                const isResumable = run.status === 'paused' || run.status === 'failed';
-                return (
-                  <tr key={run.id}>
-                    <td>
-                      <div className="run-cell">
-                        <span className="run-cell__name" title={runDisplayName(run, scenarios)}>{runDisplayName(run, scenarios)}</span>
-                        <span className="run-cell__id">
-                          <button
-                            type="button"
-                            className="run-cell__copy"
-                            aria-label={`Copy run id ${compactId(run.id)}`}
-                            title="Copy run id"
-                            onClick={() => void copyText(run.id).catch(() => undefined)}
-                          >
-                            <Copy size={11} />
-                          </button>
-                          <code title={run.id}>{compactId(run.id)}</code>
-                          <span className="run-cell__meta">· {run.config.rosterSize} delegates</span>
-                        </span>
-                      </div>
-                    </td>
-                    <td>
-                      <StatusIndicator tone={statusTone(run.status)} label={title(run.status)} />
-                    </td>
-                    <td>
-                      <span className="run-phase" title={run.phase}>{phaseLabel(run.phase)}</span>
-                    </td>
-                    <td>
-                      <span className="run-mode">
-                        <Badge kind={run.mode}>{run.mode === 'provider' ? 'Provider' : 'Mock'}</Badge>
-                        <code className="run-mode__model">{run.config.provider.model}</code>
-                      </span>
-                    </td>
-                    <td className="table-hide-md"><span className="run-step">{run.stepSeq}</span></td>
-                    <td>
-                      <time className="run-updated" dateTime={run.updatedAt} title={run.updatedAt}>{formatDate(run.updatedAt)}</time>
-                    </td>
-                    <td className="table-hide-lg">
-                      <span className="run-integrity">
-                        {integrity ? (
-                          <StatusIndicator tone={integrity.ok ? 'success' : 'danger'} label={integrity.ok ? 'ok' : 'failed'} />
-                        ) : (
-                          <StatusIndicator tone="neutral" label="checking" />
-                        )}
-                        <span className="run-integrity__exports">{artifacts?.length ?? 0} exports</span>
-                      </span>
-                    </td>
-                    <td>
-                      <span className="run-actions">
-                        <button
-                          type="button"
-                          className={`btn btn--sm${isResumable ? ' btn--primary' : ''}`}
-                          onClick={() => (isResumable ? onResume(run) : onOpen(run))}
-                        >
-                          {isResumable ? 'Resume' : 'Open'}
-                        </button>
-                        <Menu
-                          label=""
-                          icon={<><span className="sr-only">More actions</span><MoreHorizontal size={15} /></>}
-                          align="right"
-                          items={[
-                            { label: 'Details', icon: <Database size={14} />, onClick: () => setDetails(run) },
-                            { label: 'Export trace', icon: <Download size={14} />, onClick: () => onExport(run) },
-                          ]}
-                        />
-                      </span>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+        <div className="runs-table">
+          <DataTable
+            columns={columns}
+            rows={visible}
+            rowKey={(run) => run.id}
+            onRowClick={(run) => setDetails(run)}
+          />
         </div>
       )}
 

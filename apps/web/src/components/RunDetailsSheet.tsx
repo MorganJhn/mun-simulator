@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { compactId, copyText, formatDate, title } from '../lib.js';
 import { phaseLabel, statusTone } from '../present.js';
 import type { ExportArtifact, IntegrityReport, Run, ScenarioSummary } from '../types.js';
-import { Badge, DefinitionList, Section, SideSheet, StatusIndicator } from './primitives.js';
+import { Badge, DefinitionList, SectionHeader, SideSheet, StatusIndicator } from './primitives.js';
 import '../styles/runs.css';
 
 export type RunDetailsSheetProps = {
@@ -18,7 +18,7 @@ export type RunDetailsSheetProps = {
   onExport: (run: Run) => void;
 };
 
-/** Right-side sheet showing a saved run's snapshot, resolved config, audit and recovery state. */
+/** Right-side sheet showing a saved run's snapshot, resolved config, audit and recovery state (§8.4). */
 export function RunDetailsSheet({ open, onClose, run, scenario, integrity, exports, onOpen, onResume, onExport }: RunDetailsSheetProps) {
   if (!run) return null;
   const displayName = scenario?.name ?? title(run.config.scenarioId);
@@ -38,26 +38,7 @@ export function RunDetailsSheet({ open, onClose, run, scenario, integrity, expor
         ? 'The run is complete; it cannot be resumed.'
         : 'The run is ready for the next observer command.';
 
-  let primary: ReactNode;
-  if (run.status === 'paused' || run.status === 'failed') {
-    primary = (
-      <button type="button" className="btn btn--primary" onClick={() => onResume(run)}>
-        <RotateCcw size={15} />Resume
-      </button>
-    );
-  } else if (run.status === 'completed') {
-    primary = (
-      <button type="button" className="btn btn--primary" onClick={() => onExport(run)}>
-        <Download size={15} />Export trace
-      </button>
-    );
-  } else {
-    primary = (
-      <button type="button" className="btn btn--primary" onClick={() => onOpen(run)}>
-        <ExternalLink size={15} />Open workspace
-      </button>
-    );
-  }
+  const resumable = run.status === 'paused' || run.status === 'failed';
 
   return (
     <SideSheet
@@ -69,29 +50,48 @@ export function RunDetailsSheet({ open, onClose, run, scenario, integrity, expor
       subtitle={
         <span className="run-details__subtitle">
           <strong>{displayName}</strong>
-          <code title={run.id}>{compactId(run.id)}</code>
-          <button
-            type="button"
-            className="run-details__copy"
-            aria-label="Copy run id"
-            title="Copy run id"
-            onClick={() => void copyText(run.id).catch(() => undefined)}
-          >
-            <Copy size={12} />
-          </button>
+          <span className="run-details__idline">
+            <code title={run.id}>{compactId(run.id)}</code>
+            <button
+              type="button"
+              className="copy-btn"
+              aria-label="Copy run id"
+              title="Copy run id"
+              onClick={() => void copyText(run.id).catch(() => undefined)}
+            >
+              <Copy size={12} />
+            </button>
+          </span>
         </span>
       }
       footer={
         <>
-          <button type="button" className="btn" onClick={onClose}>
+          <button type="button" className="btn run-details__footer-close" onClick={onClose}>
             Close
           </button>
-          {primary}
+          {resumable ? (
+            <button type="button" className="btn" onClick={() => onOpen(run)}>
+              <ExternalLink size={15} />Open workspace
+            </button>
+          ) : null}
+          {resumable ? (
+            <button type="button" className="btn btn--primary" onClick={() => onResume(run)}>
+              <RotateCcw size={15} />Resume
+            </button>
+          ) : (
+            <button type="button" className="btn btn--primary" onClick={() => onOpen(run)}>
+              <ExternalLink size={15} />Open workspace
+            </button>
+          )}
+          <button type="button" className="btn" onClick={() => onExport(run)}>
+            <Download size={15} />Export trace
+          </button>
         </>
       }
     >
       <div className="run-details">
-        <Section title="Scenario snapshot">
+        <section className="run-details__section">
+          <SectionHeader title="Scenario" />
           <DefinitionList
             items={[
               { term: 'Committee', detail: scenario?.committee ?? displayName },
@@ -99,8 +99,9 @@ export function RunDetailsSheet({ open, onClose, run, scenario, integrity, expor
               { term: 'Delegate count', detail: String(run.config.rosterSize), mono: true },
             ]}
           />
-        </Section>
-        <Section title="Run status">
+        </section>
+        <section className="run-details__section">
+          <SectionHeader title="Run status" />
           <DefinitionList
             items={[
               {
@@ -112,8 +113,9 @@ export function RunDetailsSheet({ open, onClose, run, scenario, integrity, expor
               { term: 'Seed', detail: run.seed, mono: true, copy: run.seed, wide: true },
             ]}
           />
-        </Section>
-        <Section title="Resolver configuration">
+        </section>
+        <section className="run-details__section">
+          <SectionHeader title="Resolver configuration" />
           <DefinitionList
             items={[
               {
@@ -129,8 +131,9 @@ export function RunDetailsSheet({ open, onClose, run, scenario, integrity, expor
               { term: 'Endpoint origin', detail: endpointOrigin, mono: true },
             ]}
           />
-        </Section>
-        <Section title="Limits and concurrency">
+        </section>
+        <section className="run-details__section">
+          <SectionHeader title="Limits and concurrency" />
           <DefinitionList
             items={[
               { term: 'Speech rate', detail: `${run.config.limits.speechRate} words/min`, mono: true },
@@ -146,16 +149,17 @@ export function RunDetailsSheet({ open, onClose, run, scenario, integrity, expor
               { term: 'Source reads', detail: String(run.config.limits.sourceReads), mono: true },
             ]}
           />
-        </Section>
-        <Section title="Audit & integrity">
+        </section>
+        <section className="run-details__section">
+          <SectionHeader title="Audit and integrity" />
           <DefinitionList
             items={[
               {
                 term: 'Integrity',
                 detail: integrity ? (
-                  <StatusIndicator tone={integrity.ok ? 'success' : 'danger'} label={integrity.ok ? 'ok' : 'check failed'} />
+                  <StatusIndicator tone={integrity.ok ? 'success' : 'danger'} label={integrity.ok ? 'OK' : 'Failed'} />
                 ) : (
-                  <StatusIndicator tone="neutral" label="checking" />
+                  <StatusIndicator tone="neutral" label="Checking" />
                 ),
               },
               {
@@ -170,17 +174,17 @@ export function RunDetailsSheet({ open, onClose, run, scenario, integrity, expor
                 <div className="run-details__artifact-row" key={artifact.id}>
                   <div className="run-details__artifact-head">
                     <Download size={12} />
-                    {artifact.path}
+                    <span>{artifact.path}</span>
                     <button
                       type="button"
-                      className="run-details__copy"
+                      className="copy-btn"
                       aria-label={`Copy artifact hash ${compactId(artifact.contentHash)}`}
                       title="Copy content hash"
                       onClick={() => void copyText(artifact.contentHash).catch(() => undefined)}
                     >
                       <Copy size={11} />
                     </button>
-                    {compactId(artifact.contentHash)}
+                    <code>{compactId(artifact.contentHash)}</code>
                   </div>
                   <span className="run-details__artifact-date">{formatDate(artifact.createdAt)}</span>
                 </div>
@@ -189,10 +193,11 @@ export function RunDetailsSheet({ open, onClose, run, scenario, integrity, expor
           ) : (
             <DefinitionList items={[{ term: 'Export artifacts', detail: '0 artifacts' }]} />
           )}
-        </Section>
-        <Section title="Recovery / resume state">
+        </section>
+        <section className="run-details__section">
+          <SectionHeader title="Recovery state" />
           <DefinitionList items={[{ term: 'Resume', detail: recoveryNote, wide: true }]} />
-        </Section>
+        </section>
       </div>
     </SideSheet>
   );

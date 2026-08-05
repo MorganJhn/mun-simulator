@@ -9,7 +9,7 @@ export type RailAlert = {
   onClick?: () => void;
 };
 
-export type WorkspaceStripProps = {
+export type WorkspaceBarProps = {
   dest: WorkspaceDest;
   onDest: (dest: WorkspaceDest) => void;
   phase?: string | undefined;
@@ -29,8 +29,8 @@ const DESTINATIONS: Array<{ id: WorkspaceDest; label: string }> = [
   { id: 'diagnostics', label: 'Diagnostics' },
 ];
 
-/** 44 px workspace strip (directive §5.2). */
-export function WorkspaceStrip({ dest, onDest, phase, clock, step, latestStep, live, alerts, activityPinned, onToggleActivity }: WorkspaceStripProps) {
+/** 40 px workspace bar (directive §5.2). */
+export function WorkspaceBar({ dest, onDest, phase, clock, step, latestStep, live, alerts, activityPinned, onToggleActivity }: WorkspaceBarProps) {
   return (
     <div className="workspace-strip">
       <nav className="ws-nav" aria-label="Workspace views">
@@ -60,7 +60,7 @@ export function WorkspaceStrip({ dest, onDest, phase, clock, step, latestStep, l
           </span>
         ) : null}
         <span className={`ws-step${live ? '' : ' is-historical'}`}>
-          {live ? `Step ${step} of ${latestStep} · Live` : `Historical - Step ${step} of ${latestStep}`}
+          {live ? `Step ${step} of ${latestStep} · Live` : `Historical · Step ${step} of ${latestStep}`}
         </span>
         {alerts.length > 0 ? (
           <span className="ws-alerts">

@@ -15,11 +15,12 @@ export async function createRun(page: Page, seed = 'e2e-seed'): Promise<{ id: st
   return response.json() as Promise<{ id: string; seed: string }>;
 }
 
-/** Send an observer command over the API. */
+/** Send an observer command over the API (§17: body command ID must match the header key). */
 export async function advance(page: Page, type: 'advance_one_step' | 'run_to_pause', id: string): Promise<void> {
+  const commandId = `e2e-${type}-${Date.now()}-${Math.random()}`;
   const response = await page.request.post(`/api/v1/runs/${id}/commands`, {
-    headers: { 'Idempotency-Key': `e2e-${type}-${Date.now()}-${Math.random()}` },
-    data: { commandId: `e2e-${type}-${Date.now()}-${Math.random()}`, type },
+    headers: { 'Idempotency-Key': commandId },
+    data: { commandId, type },
   });
   expect(response.ok()).toBe(true);
 }

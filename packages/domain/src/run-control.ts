@@ -6,7 +6,8 @@
 import type { RunStatus } from '../../contracts/src/index.js';
 
 export type RunDesiredState = 'paused' | 'running';
-export type RunExecutionMode = 'manual' | 'continuous';
+/** 'boundary': legacy run_to_pause — continuous until a natural boundary step. */
+export type RunExecutionMode = 'manual' | 'continuous' | 'boundary';
 
 export type ControlAction = 'play_next' | 'start_auto' | 'pause_after_step' | 'stop_now' | 'resume';
 

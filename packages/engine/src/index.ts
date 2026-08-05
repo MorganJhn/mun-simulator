@@ -30,6 +30,7 @@ export class SimulationEngine {
   private attempt: AttemptContext | undefined;
   private plan: ResolutionPlan | undefined;
   private activityByKey = new Map<string, PlannedActivity>();
+  private signal: AbortSignal | undefined;
   constructor(private readonly store: HarnessDatabase, private readonly provider: ProviderAdapter, spine?: RuntimeEventService) {
     this.executor = new ActivityExecutor(store, spine ?? new RuntimeEventService(new SqliteRuntimeEventStore(store.db), new NodeLivePublisher()));
   }
@@ -38,20 +39,27 @@ export class SimulationEngine {
     const row = this.store.db.prepare('SELECT COALESCE(MAX(worker_epoch),0) AS n FROM step_attempts WHERE run_id=? AND intended_step_seq=?').get(runId, intendedStepSeq) as { n: number };
     return row.n + 1;
   }
-  async advance(runId: string): Promise<{ stepId:string; stepSeq:number; phase:ProceduralPhase }> {
+  async advance(runId: string, opts?: { workerOwner?: string; workerEpoch?: number; signal?: AbortSignal }): Promise<{ stepId:string; stepSeq:number; phase:ProceduralPhase; cancelled?: boolean }> {
+    if (opts?.signal?.aborted) return { cancelled: true, stepId: '', stepSeq: this.store.getRun(runId)?.stepSeq ?? 0, phase: 'preparation' };
     const run = this.store.getRun(runId); if (!run) throw new Error('Run not found'); if (run.status === 'completed') throw new Error('Run is completed');
+    this.signal = opts?.signal;
     const state = asState(this.store.state(runId));
     const compactDelegate=this.compactionCandidate(run);
     try {
-      const workerEpoch = this.nextWorkerEpoch(runId, run.stepSeq + 1);
+      const workerEpoch = opts?.workerEpoch ?? this.nextWorkerEpoch(runId, run.stepSeq + 1);
       const plan = compactDelegate ? planCompaction(run, compactDelegate, workerEpoch) : planNextStep({ run, state, delegates: this.store.delegates(run.id), scenario: this.store.scenario(run.id), workerEpoch });
-      this.attempt = this.executor.openAttempt(run, plan);
+      this.attempt = this.executor.openAttempt(run, plan, opts?.workerOwner !== undefined ? { workerOwner: opts.workerOwner } : undefined);
+      if (opts?.workerOwner && opts.workerOwner !== 'engine') {
+        // §16.2: the fencing token must match the committing attempt, so the
+        // run_control epoch tracks the attempt epoch (retries increment it).
+        this.store.db.prepare('UPDATE run_control SET worker_epoch=?,updated_at=? WHERE run_id=? AND worker_owner=?').run(this.attempt.workerEpoch, new Date().toISOString(), runId, opts.workerOwner);
+      }
       this.plan = plan;
       this.activityByKey = new Map(plan.activities.map((activity) => [this.activityKey(activity), activity]));
       const result = compactDelegate ? this.compactSession(run, state, compactDelegate) : await this.dispatch(run, state);
       return result;
     } catch(error){const hardStop=error as Error&{code?:string;delegateId?:string};if(this.attempt)this.executor.failAttempt(this.attempt,error instanceof Error?error:new Error(String(error)));if(hardStop.code==='context_hard_stop'&&hardStop.delegateId){const delegate=this.store.delegates(runId).find((item)=>item.id===hardStop.delegateId);if(delegate){this.store.abandonStaged(runId);const plan=planCompaction(run,delegate,this.nextWorkerEpoch(runId,run.stepSeq+1));this.attempt=this.executor.openAttempt(run,plan);this.plan=plan;this.activityByKey=new Map(plan.activities.map((activity)=>[this.activityKey(activity),activity]));const result=this.compactSession(run,state,delegate);return result;}}throw error;}
-    finally { this.attempt = undefined; this.plan = undefined; this.activityByKey.clear(); }
+    finally { this.attempt = undefined; this.plan = undefined; this.activityByKey.clear(); this.signal = undefined; }
   }
   private async dispatch(run: RunView, state: State): Promise<{stepId:string;stepSeq:number;phase:ProceduralPhase}> {
     switch (run.phase) {
@@ -235,7 +243,14 @@ export class SimulationEngine {
   private async pointResponse(run:RunView,state:State): Promise<{stepId:string;stepSeq:number;phase:ProceduralPhase}>{const pending=state.pendingPoint;if(!pending)return this.transition(run,state,'floor_window','point.response_not_required',[]);const delegate=this.store.delegates(run.id).find((item)=>item.id===pending.target);if(!delegate)throw new Error('The directed point target is unavailable.');const answer=await this.runToolLoop(run,delegate,'answer_directed_point',`opp_point_answer_${pending.eventId}`,0,0,0,true);const tool=answer.toolCalls[0];const correct=tool?.name==='answer_point'&&String(tool.arguments.point_event_id)===pending.eventId&&answer.rawResponse.safeOutcome!==true;delete state.pendingPoint;return this.transition(run,state,'floor_window',correct?'point.answered':'point.unanswered',[correct?event('public','point.answered',`${delegate.country} answers the directed point.`,delegate.id,{pointEventId:pending.eventId,text:String(tool?.arguments.text??'')}):event('public','chair.point_unanswered',`The Chair records no valid answer from ${delegate.country}.`,delegate.id,{pointEventId:pending.eventId})]);}
   private transition(run:RunView,state:State,phase:ProceduralPhase,type:string,events:ReturnType<typeof event>[],status?:RunView['status'],effects?:CommitEffects):{stepId:string;stepSeq:number;phase:ProceduralPhase}{if(run.phase!==phase)assertTransition(run.phase,phase);return this.commit(run,state,type,type,events,phase,status,effects);}
   private drawEffect(runId:string,purpose:string,candidates:string[],seed:string,result:string):NonNullable<CommitEffects['randomDraws']>[number]{return{id:`${runId}_draw_${purpose}_${seed.slice(0,16)}`,purpose,algorithm:'xoshiro128**-v1',seed,candidates,result};}
-  private commit(run:RunView,state:State,type:string,summary:string,events:ReturnType<typeof event>[],phase:ProceduralPhase,status?:RunView['status'],effects?:CommitEffects):{stepId:string;stepSeq:number;phase:ProceduralPhase}{if(this.attempt&&this.plan)this.executor.completeSystemActivities(this.attempt,this.plan);const input={phase,state,events,...(status===undefined?{}:{status}),...(effects===undefined?{}:{effects}),...(this.attempt?{attempt:{id:this.attempt.attemptId}}:{})};const result=this.store.commitStep(run.id,type,summary,input);return {...result,phase};}
+  private commit(run:RunView,state:State,type:string,summary:string,events:ReturnType<typeof event>[],phase:ProceduralPhase,status?:RunView['status'],effects?:CommitEffects):{stepId:string;stepSeq:number;phase:ProceduralPhase;cancelled?:boolean}{
+    // §16.4 stop_now: the abort is observed at the commit point — cancel the
+    // attempt, settle activities, commit NO shared state, preserve traces.
+    if (this.signal?.aborted && this.attempt) {
+      this.executor.cancelAttempt(this.attempt);
+      return { stepId: this.attempt.attemptId, stepSeq: run.stepSeq, phase, cancelled: true };
+    }
+    if(this.attempt&&this.plan)this.executor.completeSystemActivities(this.attempt,this.plan);const input={phase,state,events,...(status===undefined?{}:{status}),...(effects===undefined?{}:{effects}),...(this.attempt?{attempt:{id:this.attempt.attemptId}}:{})};const result=this.store.commitStep(run.id,type,summary,input);return {...result,phase};}
 }
 export function initialState(): State { return { prepared:[],preparationContinuations:{},preparationFinalizations:{},preparationSourceReads:{},motionIds:[],orderedMotionIds:[],motionCursor:0,caucusRemaining:0,priorSpeaker:null,currentSpeaker:null }; }
 export const createMockEngine=(store:HarnessDatabase,profile: 'happy_path'|'no_action'|'fault_injection')=>new SimulationEngine(store,new DeterministicMockAdapter(profile));

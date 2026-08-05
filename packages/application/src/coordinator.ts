@@ -1,0 +1,174 @@
+/**
+ * Run coordinator (revision directive §16.1-§16.2, §16.4).
+ *
+ * One loop per run (single-flight). The loop owns the run_control lease,
+ * heartbeats every `heartbeatMs`, and advances the simulation while
+ * desired_state is running. `stop_now` aborts the in-flight attempt; the
+ * abort is observed at the commit point, so no shared state is committed.
+ */
+import type { HarnessDatabase } from '../../persistence/src/index.js';
+import type { WorkerLeaseRepository } from '../../ports/src/index.js';
+import type { RunControlView } from '../../domain/src/run-control.js';
+import type { ControlService } from './control-service.js';
+
+export type AdvanceOptions = {
+  workerOwner?: string;
+  workerEpoch?: number;
+  signal?: AbortSignal;
+};
+
+export type AdvanceStep = (runId: string, opts?: AdvanceOptions) => Promise<unknown>;
+
+export interface CoordinatorOptions {
+  leaseTtlMs?: number;
+  heartbeatMs?: number;
+}
+
+const DEFAULT_LEASE_TTL_MS = 30_000;
+const DEFAULT_HEARTBEAT_MS = 5_000;
+
+export class RunCoordinator {
+  private readonly loops = new Map<string, Promise<void>>();
+  private readonly signals = new Map<string, AbortController>();
+  private readonly idleWaiters = new Map<string, Array<() => void>>();
+  private readonly lastResults = new Map<string, unknown>();
+
+  constructor(
+    private readonly store: HarnessDatabase,
+    private readonly control: ControlService,
+    private readonly leases: WorkerLeaseRepository,
+    private readonly advance: AdvanceStep,
+    private readonly opts: CoordinatorOptions = {},
+  ) {}
+
+  /** §16.1: at most one loop per run; start one when desired_state is running. */
+  ensureRunning(runId: string): void {
+    if (this.loops.has(runId)) return;
+    const control = this.control.view(runId);
+    if (!control || control.desiredState !== 'running') return;
+    const loop = this.runLoop(runId).finally(() => {
+      this.loops.delete(runId);
+      for (const waiter of this.idleWaiters.get(runId) ?? []) waiter();
+      this.idleWaiters.delete(runId);
+    });
+    void loop.catch(() => undefined);
+    this.loops.set(runId, loop);
+  }
+
+  /** Resolve once the run's loop (if any) is idle — i.e. the run is paused/completed. */
+  async waitForIdle(runId: string): Promise<void> {
+    const loop = this.loops.get(runId);
+    if (!loop) return;
+    await new Promise<void>((resolve) => {
+      const waiters = this.idleWaiters.get(runId) ?? [];
+      waiters.push(resolve);
+      this.idleWaiters.set(runId, waiters);
+    });
+    await loop;
+  }
+
+  lastResult(runId: string): unknown {
+    return this.lastResults.get(runId);
+  }
+
+  /** §16.4 stop_now: signal the active attempt; the loop performs cleanup. */
+  requestStop(runId: string): void {
+    this.signals.get(runId)?.abort();
+  }
+
+  private async runLoop(runId: string): Promise<void> {
+    // §16.2 worker acquisition: transactional, rejects unexpired owners,
+    // increments worker_epoch, sets owner/expiry/heartbeat, emits
+    // technical.worker_acquired.
+    const owner = `coordinator-${process.pid}`;
+    const ttlMs = this.opts.leaseTtlMs ?? DEFAULT_LEASE_TTL_MS;
+    const lease = this.leases.acquire({ runId, owner, ttlMs, now: new Date().toISOString() });
+    if (!lease.ok) return;
+    const epoch = lease.epoch;
+    this.control.emit(runId, 'technical.worker_acquired', { owner, epoch, expiresAt: lease.expiresAt });
+    const signal = new AbortController();
+    this.signals.set(runId, signal);
+    const heartbeat = setInterval(() => {
+      this.control.heartbeat(runId, owner, new Date(Date.now() + ttlMs).toISOString());
+    }, this.opts.heartbeatMs ?? DEFAULT_HEARTBEAT_MS);
+    try {
+      const initial = this.control.view(runId);
+      if (initial && initial.executionMode !== 'manual') this.control.runStatusRunning(runId);
+      while (true) {
+        const control = this.control.view(runId);
+        if (!control || control.desiredState !== 'running') break;
+        if (control.stopRequested) {
+          signal.abort();
+          await this.pauseAndClearStop(runId, control);
+          break;
+        }
+        if (control.remainingStepBudget !== null && control.remainingStepBudget <= 0) {
+          await this.pause(runId, control);
+          break;
+        }
+        if (control.pauseAfterStep) {
+          await this.pause(runId, control);
+          break;
+        }
+        // Fencing: verify the lease is still ours before opening an attempt.
+        if (!this.leases.verify({ runId, owner, epoch, now: new Date().toISOString() })) break;
+        const run = this.store.getRun(runId);
+        if (!run || run.status === 'completed' || run.status === 'failed') {
+          this.control.pauseControl(runId);
+          break;
+        }
+        const result = await this.advance(runId, { workerOwner: owner, workerEpoch: epoch, signal: signal.signal });
+        this.lastResults.set(runId, result);
+        const after = this.control.view(runId);
+        if (!after) break;
+        // §16.4 post-step bookkeeping.
+        if (after.remainingStepBudget !== null) {
+          this.control.update(runId, { remainingStepBudget: Math.max(0, after.remainingStepBudget - 1) });
+        }
+        // stop_now observed mid-step: the abort was checked at the commit
+        // point (attempt cancelled, nothing committed). Clear the stop flag
+        // and pause on the latest checkpoint.
+        if (after.stopRequested) {
+          await this.pauseAndClearStop(runId, after);
+          break;
+        }
+        const runAfter = this.store.getRun(runId);
+        if (runAfter?.status === 'completed' || runAfter?.status === 'failed') {
+          this.control.pauseControl(runId);
+          break;
+        }
+        if (after.pauseAfterStep) {
+          await this.pause(runId, after);
+          break;
+        }
+        if (after.remainingStepBudget !== null && after.remainingStepBudget <= 1) {
+          await this.pause(runId, after);
+          break;
+        }
+        if (after.executionMode === 'boundary' && this.control.isNaturalBoundary(runId)) {
+          await this.pause(runId, after);
+          break;
+        }
+      }
+    } finally {
+      clearInterval(heartbeat);
+      this.signals.delete(runId);
+      // The attempt-epoch sync may have advanced run_control.worker_epoch
+      // (retries); release with the CURRENT epoch while we still own it.
+      const current = this.control.view(runId);
+      if (current && current.workerOwner === owner) this.leases.release(runId, owner, current.workerEpoch);
+    }
+  }
+
+  /** §16.4 pause: desired_state=paused, pause_after_step=0, run.status=paused. */
+  private async pause(runId: string, control: RunControlView): Promise<void> {
+    this.control.pauseControl(runId);
+    if (control.executionMode !== 'manual') this.control.pauseRunStatus(runId);
+  }
+
+  /** §16.4 stop_now: clear stop flag + pause the run on the latest checkpoint. */
+  private async pauseAndClearStop(runId: string, control: RunControlView): Promise<void> {
+    this.control.update(runId, { stopRequested: false, desiredState: 'paused' });
+    if (control.executionMode !== 'manual') this.control.pauseRunStatus(runId);
+  }
+}

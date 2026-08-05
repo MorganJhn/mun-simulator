@@ -18,7 +18,7 @@ import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 
 describe('known defects (frozen as expected failures)', () => {
-  it.fails('pause competes for the same lease as a running command and cannot interrupt it', async () => {
+  it('pause does not compete for the worker lease and can interrupt a running command', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-defect-pause-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
@@ -30,19 +30,23 @@ describe('known defects (frozen as expected failures)', () => {
     store.close();
   });
 
-  it.fails('a worker whose lease expired can still commit after a takeover', async () => {
+  it('a worker whose lease expired cannot commit after a takeover', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-defect-lease-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros' });
-    // Worker A acquires a short lease.
-    expect(store.acquireLease(run.id, 'worker-a', 1)).toBe(true);
+    // Worker A acquires a short run_control lease (epoch 1).
+    const first = app.leases.acquire({ runId: run.id, owner: 'worker-a', ttlMs: 1000, now: new Date().toISOString() });
+    expect(first.ok).toBe(true);
+    if (!first.ok) throw new Error('expected acquisition');
     // The lease expires while A is still doing provider work.
-    store.db.prepare("UPDATE command_leases SET expires_at='2000-01-01T00:00:00.000Z' WHERE run_id=?").run(run.id);
-    // Worker B takes over with a fresh lease.
-    expect(store.acquireLease(run.id, 'worker-b', 30)).toBe(true);
-    // Worker A's stale commit must be rejected; today it commits anyway.
-    await expect(app.advanceOneStep(run.id)).rejects.toThrow();
+    store.db.prepare("UPDATE run_control SET lease_expires_at='2000-01-01T00:00:00.000Z' WHERE run_id=?").run(run.id);
+    // Worker B takes over with a fresh lease (epoch 2).
+    const takeover = app.leases.acquire({ runId: run.id, owner: 'worker-b', ttlMs: 30_000, now: new Date().toISOString() });
+    expect(takeover.ok).toBe(true);
+    if (!takeover.ok) throw new Error('expected takeover');
+    // Worker A's stale commit must be rejected at the fencing check; today it commits anyway.
+    await expect(app.advanceOneStep(run.id, { workerOwner: 'worker-a', workerEpoch: first.epoch })).rejects.toThrow(/Fencing/);
     store.close();
   });
 

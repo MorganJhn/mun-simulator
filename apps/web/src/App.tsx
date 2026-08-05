@@ -275,7 +275,14 @@ export function App() {
     setPending(type);
     setCommandError(undefined);
     try {
-      await request(`/api/v1/runs/${targetRunId}/commands`, { method: 'POST', headers: { 'Idempotency-Key': commandId }, body: JSON.stringify({ commandId, type }) });
+      if (type === 'export') {
+        await request(`/api/v1/runs/${targetRunId}/commands`, { method: 'POST', headers: { 'Idempotency-Key': commandId }, body: JSON.stringify({ commandId, type }) });
+      } else {
+        // §16.3: one persistent control endpoint; the v1 command layer is
+        // deprecated for UI use (kept for e2e/legacy consumers, §21.2).
+        const action = type === 'advance_one_step' ? 'play_next' : type === 'run_to_pause' ? 'start_auto' : type === 'pause' ? 'pause_after_step' : 'resume';
+        await request(`/api/v2/runs/${targetRunId}/control`, { method: 'POST', headers: { 'Idempotency-Key': commandId }, body: JSON.stringify({ action }) });
+      }
       // §21.1: invalidate only the affected run's resources, never globally.
       void queryClient.invalidateQueries({ queryKey: ['runs'] });
       const keys: string[][] = [['run', targetRunId], ['events', targetRunId], ['steps', targetRunId], ['stream', targetRunId], ['state', targetRunId], ['delegates', targetRunId], ['invocations', targetRunId], ['tool-calls', targetRunId], ['context', targetRunId], ['traces', targetRunId], ['activity', targetRunId], ['activity-trace', targetRunId], ['step-detail', targetRunId], ['exports', targetRunId]];

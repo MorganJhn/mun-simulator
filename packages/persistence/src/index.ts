@@ -31,6 +31,8 @@ export class HarnessDatabase {
     6: '006_add_attempt_activity_links.sql',
     7: '007_add_run_control_and_worker_fencing.sql',
     8: '008_add_stream_projection.sql',
+    9: '009_add_command_failure.sql',
+    10: '010_add_boundary_execution_mode.sql',
   };
   private applyMigrations(): void {
     this.db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
@@ -75,7 +77,17 @@ export class HarnessDatabase {
       if(effects.archivePreparationSessions)this.db.prepare("UPDATE agent_sessions SET status='archived' WHERE run_id=? AND phase='preparation' AND status='active'").run(runId);
       for(const delegateId of effects.startConferenceSessions??[])this.db.prepare('INSERT INTO agent_sessions(id,run_id,delegate_id,phase,generation,status,prompt_version,event_cursor,history_json) VALUES(?,?,?,?,?,?,?,0,?)').run(`ses_${delegateId}_conference_1`,runId,delegateId,'conference',1,'active','v1','[]');
       for(const compaction of effects.compactSessions??[]){const active=this.db.prepare("SELECT id,event_cursor,generation FROM agent_sessions WHERE run_id=? AND delegate_id=? AND phase='conference' AND status='active' ORDER BY generation DESC LIMIT 1").get(runId,compaction.delegateId) as {id:string;event_cursor:number;generation:number}|undefined;if(!active)throw new Error('Conference session is unavailable for compaction.');this.db.prepare("UPDATE agent_sessions SET status='archived' WHERE id=?").run(active.id);const generation=active.generation+1;this.db.prepare('INSERT INTO agent_sessions(id,run_id,delegate_id,phase,generation,status,prompt_version,event_cursor,history_json) VALUES(?,?,?,?,?,?,?, ?,?)').run(`ses_${compaction.delegateId}_conference_${generation}`,runId,compaction.delegateId,'conference',generation,'active','v1',active.event_cursor,JSON.stringify([{role:'system',content:compaction.brief}]));}
-      const attemptRow=next.attempt?this.db.prepare('SELECT resolution_type,worker_epoch,intended_step_seq,phase_before FROM step_attempts WHERE id=?').get(next.attempt.id) as {resolution_type:string;worker_epoch:number;intended_step_seq:number;phase_before:string}|undefined:undefined;
+      const attemptRow=next.attempt?this.db.prepare('SELECT resolution_type,worker_epoch,intended_step_seq,phase_before,worker_owner FROM step_attempts WHERE id=?').get(next.attempt.id) as {resolution_type:string;worker_epoch:number;intended_step_seq:number;phase_before:string;worker_owner:string}|undefined:undefined;
+      // §16.2: the commit still requires fencing validation. Coordinator
+      // workers hold the run_control lease; a stale worker whose lease was
+      // taken over must not be able to commit. Legacy engine attempts
+      // (owner 'engine') are the deprecated direct path and stay unfenced.
+      if (attemptRow && attemptRow.worker_owner !== 'engine') {
+        const control = this.db.prepare('SELECT worker_owner,worker_epoch FROM run_control WHERE run_id=?').get(runId) as { worker_owner: string | null; worker_epoch: number } | undefined;
+        if (!control || control.worker_owner !== attemptRow.worker_owner || control.worker_epoch !== attemptRow.worker_epoch) {
+          throw Object.assign(new Error(`Fencing: worker ${attemptRow.worker_owner} epoch ${attemptRow.worker_epoch} no longer holds the lease for run ${runId}.`), { code: 'fencing' });
+        }
+      }
       const stagedMessages=this.db.prepare(`SELECT session_id,role,normalized_content,normalized_payload_json FROM provider_messages WHERE run_id=? AND staged=1 AND session_id IS NOT NULL${attemptRow?' AND step_attempt_id=?':''} ORDER BY created_at,message_order,id`).all(...(attemptRow?[runId,next.attempt!.id]:[runId])) as Array<{session_id:string;role:string;normalized_content:string;normalized_payload_json:string|null}>;for(const message of stagedMessages){const session=this.db.prepare('SELECT history_json FROM agent_sessions WHERE id=?').get(message.session_id) as {history_json:string}|undefined;if(!session)continue;const history=JSON.parse(session.history_json) as unknown[];history.push(message.normalized_payload_json?JSON.parse(message.normalized_payload_json):{role:message.role,content:message.normalized_content});this.db.prepare('UPDATE agent_sessions SET history_json=? WHERE id=?').run(JSON.stringify(history),message.session_id);}
       const hash = createHash('sha256').update(JSON.stringify(next.state)).digest('hex'); this.db.prepare('INSERT INTO procedural_snapshots VALUES(?,?,?,?,?)').run(runId,stepSeq,JSON.stringify(next.state),hash,timestamp); if(attemptRow){this.db.prepare("UPDATE invocations SET stage='committed', step_seq=? WHERE run_id=? AND stage='staged' AND status='validated' AND step_attempt_id=?").run(stepSeq,runId,next.attempt!.id);this.db.prepare("UPDATE provider_messages SET staged=0,record_state='committed' WHERE run_id=? AND step_attempt_id=? AND staged=1").run(runId,next.attempt!.id);this.db.prepare("UPDATE context_telemetry SET staged=0,record_state='committed' WHERE run_id=? AND step_attempt_id=? AND staged=1").run(runId,next.attempt!.id);this.db.prepare("UPDATE tool_calls SET record_state='committed' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,next.attempt!.id);this.db.prepare("UPDATE source_accesses SET record_state='committed' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,next.attempt!.id);}else{this.db.prepare("UPDATE invocations SET stage='committed', step_seq=? WHERE run_id=? AND stage='staged' AND status='validated'").run(stepSeq,runId);this.db.prepare('UPDATE provider_messages SET staged=0 WHERE run_id=? AND staged=1').run(runId);this.db.prepare('UPDATE context_telemetry SET staged=0 WHERE run_id=? AND staged=1').run(runId);} this.db.prepare('UPDATE runs SET status=?,phase=?,step_seq=?,state_json=?,updated_at=? WHERE id=?').run(next.status ?? run.status,next.phase,stepSeq,JSON.stringify(next.state),timestamp,runId);
       // Authoritative runtime events, appended in the SAME transaction as the
@@ -100,6 +112,9 @@ export class HarnessDatabase {
       if (attemptRow) {
         this.db.prepare("UPDATE step_attempts SET status='committed',finished_at=?,last_stream_seq=? WHERE id=?").run(timestamp, lastSeq, next.attempt!.id);
         this.db.prepare("UPDATE activities SET committed_step_id=? WHERE step_attempt_id=? AND status IN ('completed','failed')").run(stepId, next.attempt!.id);
+        if (attemptRow.worker_owner !== 'engine') {
+          this.db.prepare('UPDATE run_control SET active_attempt_id=NULL WHERE run_id=? AND active_attempt_id=?').run(runId, next.attempt!.id);
+        }
       }
       this.db.prepare('UPDATE resolution_steps SET first_stream_seq=?,last_stream_seq=?,phase_before=?,phase_after=?,state_after_hash=?,effects_json=? WHERE id=?').run(firstSeq, lastSeq, run.phase, next.phase, hash, JSON.stringify(effects), stepId);
       if (next.status !== undefined && next.status !== run.status) {
@@ -120,6 +135,14 @@ export class HarnessDatabase {
   acquireLease(runId: string, owner: string, ttlSeconds = 30): boolean { const expires=new Date(Date.now()+ttlSeconds*1000).toISOString(); return this.transaction(()=>{const current=this.db.prepare('SELECT owner,expires_at FROM command_leases WHERE run_id=?').get(runId) as {owner:string;expires_at:string}|undefined;if(current&&current.owner!==owner&&Date.parse(current.expires_at)>Date.now())return false;this.db.prepare('INSERT INTO command_leases(run_id,owner,expires_at) VALUES(?,?,?) ON CONFLICT(run_id) DO UPDATE SET owner=excluded.owner,expires_at=excluded.expires_at').run(runId,owner,expires);return true;}); }
   releaseLease(runId: string, owner: string): void { this.db.prepare('DELETE FROM command_leases WHERE run_id=? AND owner=?').run(runId,owner); }
   getCommand(commandId: string): unknown | undefined { const row=this.db.prepare("SELECT status,result_json FROM application_commands WHERE id=?").get(commandId) as {status:string;result_json:string|null}|undefined;return row?.status==='completed'&&row.result_json?JSON.parse(row.result_json):undefined; }
+  /** §17: full idempotency record for replay/conflict decisions. */
+  getCommandRecord(commandId: string): { runId: string; type: string; requestHash: string; status: 'accepted' | 'running' | 'completed' | 'failed'; resultJson: string | null; failureJson: string | null } | undefined {
+    const row = this.db.prepare('SELECT run_id AS runId,type,request_hash AS requestHash,status,result_json AS resultJson,failure_json AS failureJson FROM application_commands WHERE id=?').get(commandId) as { runId: string; type: string; requestHash: string; status: string; resultJson: string | null; failureJson: string | null } | undefined;
+    if (!row) return undefined;
+    return { runId: row.runId, type: row.type, requestHash: row.requestHash, status: (row.status === 'running' ? 'running' : row.status === 'failed' ? 'failed' : row.status === 'completed' ? 'completed' : 'accepted'), resultJson: row.resultJson, failureJson: row.failureJson };
+  }
+  /** §17: record the structured failure of a command so repeats replay it. */
+  failCommand(commandId: string, failure: unknown): void { this.db.prepare("UPDATE application_commands SET status='failed',failure_json=?,completed_at=? WHERE id=?").run(JSON.stringify(failure), now(), commandId); }
   getCreateRequest(commandId:string):{requestHash:string;result:unknown}|undefined{const row=this.db.prepare('SELECT request_hash,result_json FROM create_run_requests WHERE id=?').get(commandId) as {request_hash:string;result_json:string}|undefined;return row&&{requestHash:row.request_hash,result:JSON.parse(row.result_json)};}
   saveCreateRequest(commandId:string,requestHash:string,result:unknown):void{this.db.prepare('INSERT INTO create_run_requests(id,request_hash,result_json,created_at) VALUES(?,?,?,?)').run(commandId,requestHash,JSON.stringify(result),now());}
   providerProbe(providerId:string,model:string,configHash:string):Record<string,unknown>|undefined{const row=this.db.prepare('SELECT capability_json FROM provider_capability_probes WHERE provider_id=? AND model=? AND config_hash=?').get(providerId,model,configHash) as {capability_json:string}|undefined;if(!row)return undefined;try{const capability=JSON.parse(row.capability_json);return capability&&typeof capability==='object'&&!Array.isArray(capability)?capability as Record<string,unknown>:undefined;}catch{return undefined;}}

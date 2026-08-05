@@ -35,9 +35,9 @@ export class ActivityExecutor {
   }
 
   /** §12.1: attempt row, step_attempt.started, scheduled activities, events. */
-  openAttempt(run: RunView, plan: ResolutionPlan): AttemptContext {
-    const workerEpoch = plan.workerEpoch; // real fencing workers land with the coordinator (phase 6)
-    const workerOwner = 'engine';
+  openAttempt(run: RunView, plan: ResolutionPlan, opts?: { workerOwner?: string }): AttemptContext {
+    const workerEpoch = plan.workerEpoch;
+    const workerOwner = opts?.workerOwner ?? 'engine'; // §16.2: fenced coordinator workers pass their lease owner
     const retryOf = workerEpoch > 1 ? this.latestAttemptId(run.id, plan.intendedStepSeq, workerEpoch) : null;
     const attemptId = this.ids.stepAttemptId(run.id, plan.intendedStepSeq, workerEpoch);
     const started = this.spine.emit({
@@ -53,6 +53,11 @@ export class ActivityExecutor {
     });
     this.store.db.prepare('INSERT INTO step_attempts(id,run_id,retry_of_attempt_id,intended_step_seq,phase_before,resolution_type,status,worker_owner,worker_epoch,first_stream_seq,last_stream_seq,started_at,finished_at,failure_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
       .run(attemptId, run.id, retryOf, plan.intendedStepSeq, plan.phaseBefore, plan.resolutionType, 'running', workerOwner, workerEpoch, started.streamSeq, null, started.occurredAt, null, null);
+    if (workerOwner !== 'engine') {
+      // §16.4: pause_after_step inspects the active attempt; the coordinator
+      // clears it on cancel/commit via clearActiveAttempt.
+      this.store.db.prepare('UPDATE run_control SET active_attempt_id=? WHERE run_id=? AND worker_owner=?').run(attemptId, run.id, workerOwner);
+    }
     for (const activity of plan.activities) {
       this.store.db.prepare('INSERT INTO activities(id,run_id,step_attempt_id,committed_step_id,parent_activity_id,retry_of_activity_id,opportunity_id,actor_id,activity_type,trigger_type,trigger_ref,status,outcome_type,outcome_ref,summary,started_stream_seq,ended_stream_seq,started_at,completed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
         .run(activity.id, run.id, attemptId, null, null, null, activity.opportunityId ?? null, activity.actorId, activity.activityType, activity.triggerType, activity.triggerRef ?? null, 'scheduled', null, null, null, started.streamSeq, null, started.occurredAt, null);
@@ -172,6 +177,43 @@ export class ActivityExecutor {
     const rootId = this.rootNodeId(activity.id);
     if (rootId) this.completeNode(ctx, rootId, 'failed');
     this.node(ctx, activity.id, rootId ?? null, this.takeOrdinal(ctx, activity.id, rootId ?? null), 'failure', 'failed', 'failure', { message: error.message });
+  }
+
+  /** §16.4 stop_now: settle activities as cancelled, mark the attempt cancelled, commit nothing. Traces are preserved (nodes were written per activity). */
+  cancelAttempt(ctx: AttemptContext): void {
+    const row = this.store.db.prepare('SELECT status FROM step_attempts WHERE id=?').get(ctx.attemptId) as { status: string } | undefined;
+    if (!row || row.status !== 'running') return;
+    const now = new Date().toISOString();
+    this.store.db.prepare("UPDATE step_attempts SET status='cancelled',finished_at=? WHERE id=?").run(now, ctx.attemptId);
+    this.spine.emit({
+      runId: ctx.runId,
+      eventType: 'step_attempt.cancelled',
+      authority: 'observational',
+      visibility: 'system',
+      channel: 'technical',
+      stepAttemptId: ctx.attemptId,
+      status: 'cancelled',
+      summary: `Step attempt ${ctx.intendedStepSeq} cancelled by stop_now.`,
+      payload: { attemptId: ctx.attemptId, intendedStepSeq: ctx.intendedStepSeq, phaseBefore: ctx.phaseBefore, resolutionType: ctx.resolutionType, workerEpoch: ctx.workerEpoch },
+    });
+    const open = this.store.db.prepare("SELECT id,activity_type,actor_id,trigger_type FROM activities WHERE step_attempt_id=? AND status IN ('scheduled','running')").all(ctx.attemptId) as Array<{ id: string; activity_type: string; actor_id: string | null; trigger_type: string }>;
+    for (const activity of open) {
+      this.store.db.prepare("UPDATE activities SET status='cancelled',completed_at=? WHERE id=?").run(now, activity.id);
+      this.spine.emit({
+        runId: ctx.runId,
+        eventType: 'activity.cancelled',
+        authority: 'observational',
+        visibility: 'omniscient',
+        channel: 'ambient',
+        stepAttemptId: ctx.attemptId,
+        activityId: activity.id,
+        ...(activity.actor_id ? { actorId: activity.actor_id } : {}),
+        status: 'cancelled',
+        summary: `${activity.activity_type} cancelled by stop_now.`,
+        payload: { activityId: activity.id, activityType: activity.activity_type, actorId: activity.actor_id, triggerType: activity.trigger_type },
+      });
+    }
+    this.store.db.prepare('UPDATE run_control SET active_attempt_id=NULL WHERE run_id=? AND active_attempt_id=?').run(ctx.runId, ctx.attemptId);
   }
 
   /** §12.6: attempt failed; every open activity failed. Records stay linked for recovery. */

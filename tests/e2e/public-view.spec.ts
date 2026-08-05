@@ -1,41 +1,29 @@
 import { expect, test, type Page } from '@playwright/test';
-import { advance, commitUntilPublicEvents, createRun, observerPosition, views } from './helpers.js';
+import { advance, commitUntilPublicEvents, createRun } from './helpers.js';
 
-test.describe('Public View gating (directive §20.4)', () => {
+test.describe('Public View gating (spec §22)', () => {
   const PRIVATE_PATTERNS = /\/runs\/[^/]+\/(context|invocations|provider-calls|tool-calls|traces)(\?|$)/;
-  const PRIVATE_LABELS = /(call count|calls|context tokens|utilization)/i;
 
-  test('removes private tabs and metrics in Public View', async ({ page }) => {
+  test('hides ambient and tool rows and shows the private-trace explanation', async ({ page }) => {
     const run = await createRun(page);
-    await advance(page, 'run_to_pause', run.id);
-    await views(page).getByRole('button', { name: 'Delegates' }).click();
-    await expect(page.locator('.delegate-row').first()).toBeVisible({ timeout: 20000 });
-    // Omniscient: all four tabs.
-    const tabs = page.locator('.local-tabs');
-    await expect(tabs.getByRole('button', { name: 'Overview' })).toBeVisible();
-    for (const name of ['Memory', 'Context', 'Calls']) {
-      await expect(tabs.getByRole('button', { name: new RegExp(`^${name}`) })).toBeVisible();
-    }
-    // Public View: Overview only, one inline notice, no private metrics.
+    await commitUntilPublicEvents(page, run.id);
+    await page.reload();
+    await expect(page.locator('.stream-ambient').first()).toBeVisible({ timeout: 20000 });
     await page.getByRole('button', { name: 'Public View' }).click();
-    await expect(tabs.getByRole('button', { name: 'Overview' })).toBeVisible();
-    await expect(tabs.getByRole('button', { name: /Memory|Context|Calls/ })).toHaveCount(0);
-    await expect(page.getByText('Private memory, context telemetry, and provider calls are not loaded in this mode.')).toBeVisible();
-    const metricText = await page.locator('.metric-strip').textContent();
-    expect(metricText).toContain('Speeches');
-    expect(metricText).not.toMatch(PRIVATE_LABELS);
-    // Roster secondary line shows speeches only.
-    const rosterText = await page.locator('.delegate-row').first().textContent();
-    expect(rosterText).toContain('speech');
-    expect(rosterText!.toLowerCase()).not.toContain('call');
+    await expect(page.locator('.stream-ambient')).toHaveCount(0);
+    await expect(page.locator('.stream-tool')).toHaveCount(0);
+    // Public floor events remain.
+    await expect(page.locator('.stream-motion, .stream-speech, .stream-chair').first()).toBeVisible();
+    // Selecting a public activity explains that the trace is private.
+    await page.locator('.stream-speech, .stream-motion').first().click();
+    await expect(page.getByText('Private execution traces are unavailable in Public View.')).toBeVisible();
   });
 
   test('stops requesting private endpoints after switching to Public View', async ({ page }) => {
     const run = await createRun(page);
-    // The initial omniscient load fetches private data before the listener
-    // below; wait for that wave to settle, then count only post-switch traffic.
-    await expect(observerPosition(page)).toContainText('Step 0 of 0');
-    await page.waitForTimeout(1000);
+    await advance(page, 'run_to_pause', run.id);
+    // Let the initial omniscient wave settle before counting.
+    await page.waitForTimeout(1500);
     const privateRequests: string[] = [];
     const publicRequests: string[] = [];
     let counting = false;
@@ -47,24 +35,18 @@ test.describe('Public View gating (directive §20.4)', () => {
     });
     await page.getByRole('button', { name: 'Public View' }).click();
     counting = true;
-    // A command invalidates every query; with omniscient off, the private
-    // queries are disabled and must not re-fetch.
+    const transcriptResp = page.waitForResponse((response) => /\/runs\/[^/]+\/transcript$/.test(response.url()));
     await advance(page, 'advance_one_step', run.id);
-    await views(page).getByRole('button', { name: 'Delegates' }).click();
-    await expect(page.locator('.delegate-row').first()).toBeVisible({ timeout: 20000 });
-    await expect(page.getByText('Private memory, context telemetry, and provider calls are not loaded in this mode.')).toBeVisible();
+    await transcriptResp;
     expect(publicRequests.length).toBeGreaterThan(0);
     expect(privateRequests).toEqual([]);
   });
 
-  test('keeps the public roster and transcript visible in Public View', async ({ page }) => {
+  test('keeps the roster and public stream visible in Public View', async ({ page }) => {
     const run = await createRun(page);
     await commitUntilPublicEvents(page, run.id);
     await page.getByRole('button', { name: 'Public View' }).click();
-    await views(page).getByRole('button', { name: 'Delegates' }).click();
     await expect(page.locator('.delegate-row').first()).toBeVisible({ timeout: 20000 });
-    await views(page).getByRole('button', { name: 'Transcript' }).click();
-    await expect(page.getByRole('heading', { name: 'Transcript' })).toBeVisible();
-    await expect(page.locator('.transcript-row').first()).toBeVisible();
+    await expect(page.locator('.stream-motion').first()).toBeVisible();
   });
 });

@@ -1,7 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { Activity, ChevronDown, Command, Download, EllipsisVertical, FileCog, Settings2, ShieldCheck } from 'lucide-react';
-import { Badge, Menu, SegmentedControl, StatusIndicator, Tip } from './primitives.js';
-import { toRunSummary } from '../present.js';
+import { Activity, Command, Download, EllipsisVertical, FileCog, Settings2, ShieldCheck, Wrench } from 'lucide-react';
+import { Badge, Menu, SegmentedControl, Tip } from './primitives.js';
 import type { Page, Run, ScenarioSummary } from '../types.js';
 
 export type AppHeaderProps = {
@@ -9,34 +7,50 @@ export type AppHeaderProps = {
   onNavigate: (page: Page) => void;
   run?: Run | undefined;
   scenario?: ScenarioSummary | undefined;
-  rosterSize?: number | undefined;
   omniscient: boolean;
   onToggleMode: () => void;
   onPalette: () => void;
-  onMore: (action: 'export' | 'integrity' | 'config' | 'settings') => void;
+  onMore: (action: 'export' | 'integrity' | 'config' | 'settings' | 'diagnostics') => void;
 };
 
-/** 52 px application header (directive §5.1). */
-export function AppHeader({ page, onNavigate, run, scenario, rosterSize, omniscient, onToggleMode, onPalette, onMore }: AppHeaderProps) {
-  const summary = toRunSummary(run, scenario?.name, rosterSize);
+/** Status text per the implementation spec §4.3: LIVE RUN / PAUSED / COMPLETED / FAILED. */
+function statusText(run: Run | undefined): string {
+  if (!run) return 'NO RUN';
+  switch (run.status) {
+    case 'running':
+      return 'LIVE RUN';
+    case 'paused':
+      return 'PAUSED';
+    case 'completed':
+      return 'COMPLETED';
+    case 'failed':
+      return 'FAILED';
+    default:
+      return run.status.toUpperCase();
+  }
+}
+
+/** 76 px application header (§4); 68 px on narrow desktop. Runs | Workspace nav only. */
+export function AppHeader({ page, onNavigate, run, scenario, omniscient, onToggleMode, onPalette, onMore }: AppHeaderProps) {
   const modeLabel = run?.mode === 'provider' ? 'Provider' : 'Mock';
 
   return (
-    <header className="app-header">
+    <header className="app-header app-header--workspace">
       <a className="skip-link" href="#main-content">Skip to main content</a>
 
-      <button type="button" className="app-header__brand" onClick={() => onNavigate('runs')} title="MUN Agent Harness">
-        <span className="brand-mark"><Activity size={15} /></span>
-        <span>
-          <span className="brand-name">MUN</span>
-          <span className="brand-sub">Agent Harness</span>
-        </span>
-      </button>
-
-      <nav className="app-header__nav" aria-label="Primary">
-        <button type="button" className={`nav-link${page === 'runs' ? ' is-active' : ''}`} onClick={() => onNavigate('runs')}>Runs</button>
-        <button type="button" className={`nav-link${page === 'workspace' ? ' is-active' : ''}`} onClick={() => onNavigate('workspace')}>Workspace</button>
-      </nav>
+      <div className="app-header__brand">
+        <button type="button" className="app-header__brand-mark" onClick={() => onNavigate('runs')} title="MUN Agent Harness">
+          <span className="brand-mark"><Activity size={16} /></span>
+          <span className="app-header__brand-stack">
+            <span className="brand-name">MUN</span>
+            <span className="brand-sub">AGENT HARNESS</span>
+          </span>
+        </button>
+        <nav className="app-header__nav" aria-label="Primary">
+          <button type="button" className={`nav-link${page === 'runs' ? ' is-active' : ''}`} onClick={() => onNavigate('runs')}>Runs</button>
+          <button type="button" className={`nav-link${page === 'workspace' ? ' is-active' : ''}`} onClick={() => onNavigate('workspace')}>Workspace</button>
+        </nav>
+      </div>
 
       <div className="app-header__identity">
         {scenario ? (
@@ -46,48 +60,38 @@ export function AppHeader({ page, onNavigate, run, scenario, rosterSize, omnisci
               <span className="identity-sub">{scenario.agenda}</span>
             </span>
           </Tip>
-        ) : null}
+        ) : (
+          <span className="identity-stack">
+            <span className="identity-line">MUN Agent Harness</span>
+            <span className="identity-sub">Committee workspace</span>
+          </span>
+        )}
       </div>
 
       <div className="app-header__utilities">
-        {/* Wide geometry (>=1200): status dot + text, mode tag, visibility segmented control. */}
-        <div className="app-header__wide-status">
-          {run ? (
-            <StatusIndicator
-              tone={summary?.statusTone ?? 'neutral'}
-              label={summary?.statusLabel}
-              detail={run ? <span className="status-cluster__provider"><Badge kind={run.mode === 'provider' ? 'provider' : 'mock'}>{modeLabel}</Badge></span> : undefined}
-            />
-          ) : null}
-
-          <SegmentedControl
-            ariaLabel="Observer mode"
-            value={omniscient ? 'debug' : 'public'}
-            onChange={(value) => {
-              if ((value === 'debug') !== omniscient) onToggleMode();
-            }}
-            options={[
-              { value: 'public', label: 'Public View' },
-              { value: 'debug', label: 'Omniscient Debug' },
-            ]}
-          />
-        </div>
-
-        {/* Compact geometry (960-1199): Run control popover. */}
-        <div className="app-header__compact-run">
-          <RunControl run={run} omniscient={omniscient} onToggleMode={onToggleMode} />
-        </div>
-
+        <span className={`header-status header-status--${run?.status ?? 'none'}`}>{statusText(run)}</span>
+        {run ? <Badge kind={run.mode === 'provider' ? 'provider' : 'mock'}>{modeLabel}</Badge> : null}
+        <SegmentedControl
+          ariaLabel="Observer mode"
+          value={omniscient ? 'debug' : 'public'}
+          onChange={(value) => {
+            if ((value === 'debug') !== omniscient) onToggleMode();
+          }}
+          options={[
+            { value: 'public', label: 'Public View' },
+            { value: 'debug', label: 'Omniscient Debug' },
+          ]}
+        />
         <Tip label="Command palette (Ctrl+K)">
           <button type="button" className="btn btn--icon" aria-label="Open command palette" onClick={onPalette}>
             <Command size={16} />
           </button>
         </Tip>
-
         <Menu
           label="More"
           icon={<EllipsisVertical size={16} />}
           items={[
+            { label: 'Diagnostics', icon: <Wrench size={16} />, disabled: !run, onClick: () => onMore('diagnostics') },
             { label: 'Export run', icon: <Download size={16} />, disabled: !run, onClick: () => onMore('export') },
             { label: 'Integrity details', icon: <ShieldCheck size={16} />, disabled: !run, onClick: () => onMore('integrity') },
             { label: 'Run configuration', icon: <FileCog size={16} />, disabled: !run, onClick: () => onMore('config') },
@@ -96,67 +100,5 @@ export function AppHeader({ page, onNavigate, run, scenario, rosterSize, omnisci
         />
       </div>
     </header>
-  );
-}
-
-/** Compact Run control (960-1199 px): status dot + text; popover with status, mode, visibility. */
-export function RunControl({ run, omniscient, onToggleMode }: { run?: Run | undefined; omniscient: boolean; onToggleMode: () => void }) {
-  const [open, setOpen] = useState(false);
-  const anchorRef = useRef<HTMLDivElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const summary = toRunSummary(run);
-  const modeLabel = run?.mode === 'provider' ? 'Provider' : 'Mock';
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { event.stopPropagation(); setOpen(false); }
-    };
-    const onDown = (event: MouseEvent) => {
-      if (anchorRef.current && !anchorRef.current.contains(event.target as Node)) setOpen(false);
-    };
-    document.addEventListener('keydown', onKey, true);
-    document.addEventListener('mousedown', onDown);
-    return () => {
-      document.removeEventListener('keydown', onKey, true);
-      document.removeEventListener('mousedown', onDown);
-      triggerRef.current?.focus();
-    };
-  }, [open]);
-
-  return (
-    <div className="menu-anchor" ref={anchorRef}>
-      <button type="button" className="run-control" ref={triggerRef} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
-        <StatusIndicator tone={summary?.statusTone ?? 'neutral'} label={summary?.statusLabel ?? 'No run'} />
-        <ChevronDown size={13} />
-      </button>
-      {open ? (
-        <div className="menu run-control__menu" role="menu" ref={menuRef}>
-          <div className="run-control__row">
-            <span className="run-control__label">Status</span>
-            <StatusIndicator tone={summary?.statusTone ?? 'neutral'} label={summary?.statusLabel ?? 'No run'} />
-          </div>
-          <div className="run-control__row">
-            <span className="run-control__label">Mode</span>
-            <Badge kind={run?.mode === 'provider' ? 'provider' : 'mock'}>{modeLabel}</Badge>
-          </div>
-          <div className="run-control__row">
-            <span className="run-control__label">View</span>
-          </div>
-          <SegmentedControl
-            ariaLabel="Observer mode"
-            value={omniscient ? 'debug' : 'public'}
-            onChange={(value) => {
-              if ((value === 'debug') !== omniscient) onToggleMode();
-            }}
-            options={[
-              { value: 'public', label: 'Public View' },
-              { value: 'debug', label: 'Omniscient Debug' },
-            ]}
-          />
-        </div>
-      ) : null}
-    </div>
   );
 }

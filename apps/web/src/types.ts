@@ -83,6 +83,7 @@ export type Invocation = {
   status: string;
   stage: string;
   payload_json?: string;
+  step_seq?: number;
   created_at: string;
 };
 
@@ -231,7 +232,7 @@ export type ProceduralState = {
 
 export type InspectorTab = 'overview' | 'state' | 'delegates' | 'context' | 'calls' | 'transcript';
 export type EventFilter = 'all' | 'public' | 'procedure' | 'agent' | 'errors';
-export type Page = 'runs' | 'workspace' | 'settings';
+export type Page = 'runs' | 'workspace' | 'settings' | 'diagnostics';
 
 /** The four workspace destinations (Sol directive §2.2). */
 export type WorkspaceDest = 'committee' | 'delegates' | 'transcript' | 'diagnostics';

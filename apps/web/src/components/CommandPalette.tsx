@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ChevronDown, ChevronLeft, ChevronRight, Database, Eye, EyeOff, FileSearch,
-  Gauge, LayoutDashboard, MessageSquareText, Pause, Play, Radio, RotateCcw,
-  Search, Settings2, Users,
+  ChevronRight, Database, Eye, EyeOff, FileSearch, Gauge, LayoutDashboard,
+  PauseCircle, Play, RotateCcw, Search, Settings2, Square, Zap,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Dialog } from './primitives.js';
-import type { DiagTab, Page, Run, WorkspaceDest } from '../types.js';
+import type { DiagTab, Page, Run } from '../types.js';
 
 export type CommandPaletteProps = {
   open: boolean;
@@ -14,19 +13,16 @@ export type CommandPaletteProps = {
   onQuery: (value: string) => void;
   onClose: () => void;
   run?: Run | undefined;
-  live: boolean;
-  onCommand: (type: string) => void;
+  pending?: string | undefined;
+  onCommand: (type: 'advance_one_step' | 'run_to_pause' | 'pause' | 'export') => void;
   onNavigate: (page: Page) => void;
-  onReturnLive: () => void;
-  onBack: () => void;
   onMode: (omniscient: boolean) => void;
-  onDest: (dest: WorkspaceDest) => void;
   onDiagTab: (tab: DiagTab) => void;
 };
 
-type PaletteGroup = 'Navigation' | 'Run controls' | 'History' | 'Visibility' | 'Utilities';
+type PaletteGroup = 'Navigation' | 'Run controls' | 'Visibility' | 'Utilities';
 
-const GROUP_ORDER: PaletteGroup[] = ['Navigation', 'Run controls', 'History', 'Visibility', 'Utilities'];
+const GROUP_ORDER: PaletteGroup[] = ['Navigation', 'Run controls', 'Visibility', 'Utilities'];
 
 type PaletteCommand = {
   label: string;
@@ -39,81 +35,68 @@ type PaletteCommand = {
   run: () => void;
 };
 
-/** 620 px command palette (directive §14). */
+/** 620 px command palette (implementation spec §4.1 note). */
 export function CommandPalette({
-  open, query, onQuery, onClose, run, live,
-  onCommand, onNavigate, onReturnLive, onBack, onMode, onDest, onDiagTab,
+  open, query, onQuery, onClose, run, pending,
+  onCommand, onNavigate, onMode, onDiagTab,
 }: CommandPaletteProps) {
   const [selected, setSelected] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
   const hasRun = Boolean(run);
-  const editing = (type: string) => () => onCommand(type);
+  const editing = (type: 'advance_one_step' | 'run_to_pause' | 'pause') => () => onCommand(type);
 
   const commands = useMemo<PaletteCommand[]>(() => {
     const runState = run?.status;
-    const liveReady = Boolean(hasRun && live && (runState === 'paused' || runState === 'running' || runState === 'pausing'));
+    const runnable = Boolean(hasRun && (runState === 'paused' || runState === 'running') && pending === undefined);
     const result: PaletteCommand[] = [
       {
         label: 'Open run registry', keywords: 'runs registry create list', icon: <Database size={16} />, group: 'Navigation', enabled: true,
         run: () => onNavigate('runs'),
       },
       {
-        label: 'Open settings', keywords: 'settings defaults provider', icon: <Settings2 size={16} />, group: 'Navigation', enabled: true,
-        run: () => onNavigate('settings'),
-      },
-      {
-        label: 'Open committee', keywords: 'committee stage floor', icon: <LayoutDashboard size={16} />, group: 'Navigation', enabled: true,
-        run: () => onDest('committee'),
-      },
-      {
-        label: 'Open delegates', keywords: 'delegates roster memory', icon: <Users size={16} />, group: 'Navigation', enabled: true,
-        run: () => onDest('delegates'),
-      },
-      {
-        label: 'Open transcript', keywords: 'transcript public record', icon: <MessageSquareText size={16} />, group: 'Navigation', enabled: true,
-        run: () => onDest('transcript'),
+        label: 'Open workspace', keywords: 'workspace committee stream floor', icon: <LayoutDashboard size={16} />, group: 'Navigation', enabled: true,
+        run: () => onNavigate('workspace'),
       },
       {
         label: 'Open diagnostics', keywords: 'diagnostics state context calls integrity telemetry', icon: <FileSearch size={16} />, group: 'Navigation', enabled: true,
-        run: () => onDest('diagnostics'),
+        run: () => onNavigate('diagnostics'),
       },
-      ...(['state', 'context', 'calls', 'integrity'] as DiagTab[]).map((tab, index) => {
+      ...(['state', 'context', 'calls', 'integrity'] as DiagTab[]).map((tab) => {
         const labels: Record<DiagTab, string> = { state: 'Diagnostics · State', context: 'Diagnostics · Context', calls: 'Diagnostics · Calls', integrity: 'Diagnostics · Integrity' };
         const icons: Record<DiagTab, ReactNode> = { state: <Gauge size={16} />, context: <Database size={16} />, calls: <FileSearch size={16} />, integrity: <ChevronRight size={16} /> };
         return {
           label: labels[tab],
-          keywords: `diagnostics ${tab} ${index}`,
+          keywords: `diagnostics ${tab}`,
           icon: icons[tab],
           group: 'Navigation' as const,
           enabled: true,
-          run: () => { onDest('diagnostics'); onDiagTab(tab); },
+          run: () => { onNavigate('diagnostics'); onDiagTab(tab); },
         };
       }),
       {
-        label: 'Advance event', keywords: 'advance step commit space', hint: 'Space', icon: <Play size={16} />, group: 'Run controls',
-        enabled: liveReady, note: liveReady ? undefined : 'Available while live on a paused or running run.',
+        label: 'Open settings', keywords: 'settings defaults provider', icon: <Settings2 size={16} />, group: 'Navigation', enabled: true,
+        run: () => onNavigate('settings'),
+      },
+      {
+        label: 'Run next step', keywords: 'advance step commit space', hint: 'Space', icon: <Play size={16} />, group: 'Run controls',
+        enabled: runnable, note: runnable ? undefined : 'Available on a paused or running run.',
         run: editing('advance_one_step'),
       },
       {
-        label: 'Run to pause', keywords: 'run to pause continue next pause boundary', hint: 'Shift+Enter', icon: <ChevronDown size={16} />, group: 'Run controls',
-        enabled: liveReady, note: liveReady ? undefined : 'Available while live on a paused or running run.',
+        label: 'Pause after step', keywords: 'pause after step run to pause boundary', hint: 'Shift+Enter', icon: <PauseCircle size={16} />, group: 'Run controls',
+        enabled: runnable, note: runnable ? undefined : 'Available on a paused or running run.',
         run: editing('run_to_pause'),
       },
       {
-        label: 'Request pause', keywords: 'pause cooperative', hint: 'P', icon: <Pause size={16} />, group: 'Run controls',
-        enabled: Boolean(hasRun && live && (runState === 'running' || runState === 'pausing')),
-        note: (runState === 'running' || runState === 'pausing') && live ? undefined : 'Pause applies while the run is executing.',
+        label: 'Stop now', keywords: 'stop immediate pause', hint: 'P', icon: <Square size={15} />, group: 'Run controls',
+        enabled: Boolean(hasRun && runState === 'running' && pending === undefined),
+        note: runState === 'running' && pending === undefined ? undefined : 'Stop applies while the run is executing.',
         run: editing('pause'),
       },
       {
-        label: 'Return live', keywords: 'return live latest edge', icon: <Radio size={16} />, group: 'History',
-        enabled: Boolean(hasRun && !live), note: live ? 'Already at the live edge.' : undefined,
-        run: onReturnLive,
-      },
-      {
-        label: 'Back one step', keywords: 'back earlier history', icon: <ChevronLeft size={16} />, group: 'History',
-        enabled: Boolean(hasRun && (run?.stepSeq ?? 0) > 1),
-        run: onBack,
+        label: 'Auto-run', keywords: 'auto run continuous', icon: <Zap size={16} />, group: 'Run controls',
+        enabled: false, note: 'Auto-run requires runtime support and is unavailable.',
+        run: () => undefined,
       },
       {
         label: 'Use Public View', keywords: 'public view visibility private', icon: <EyeOff size={16} />, group: 'Visibility', enabled: true,
@@ -130,7 +113,7 @@ export function CommandPalette({
     ];
     return result;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [run, live, hasRun]);
+  }, [run, pending, hasRun]);
 
   useEffect(() => {
     setSelected(0);

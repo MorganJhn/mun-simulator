@@ -48,10 +48,25 @@ export async function commitUntilPublicEvents(page: Page, id: string, max = 22):
   throw new Error('no public events committed');
 }
 
-export function views(page: Page) {
-  return page.getByLabel('Workspace views');
+/** Open the header More menu and click an entry. */
+export async function openMore(page: Page, label: string): Promise<void> {
+  await page.getByRole('button', { name: 'More' }).click();
+  await page.getByRole('menuitem', { name: label }).click();
 }
 
-export function observerPosition(page: Page) {
-  return page.locator('.ws-step');
+/** Open the command palette with Ctrl/Cmd+K. */
+export async function openPalette(page: Page): Promise<void> {
+  await page.keyboard.down(process.platform === 'darwin' ? 'Meta' : 'Control');
+  await page.keyboard.press('k');
+  await page.keyboard.up(process.platform === 'darwin' ? 'Meta' : 'Control');
+}
+
+/** The workspace page header navigation (Runs | Workspace). */
+export function nav(page: Page) {
+  return page.locator('.app-header nav, .app-header__nav');
+}
+
+/** The four play-by-play buttons in DOM order. */
+export function pbpButtons(page: Page) {
+  return page.locator('.pbp__btn');
 }

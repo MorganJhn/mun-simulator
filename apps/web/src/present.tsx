@@ -414,3 +414,100 @@ export function renderMarkdown(source: string): ReactElement {
   flushParagraph('last'); flushQuote('last'); flushList('last');
   return <div className="markdown">{blocks}</div>;
 }
+
+// ---------------------------------------------------------------------------
+// Committee workspace labels (implementation spec §A6/A9 + Appendix C)
+// ---------------------------------------------------------------------------
+
+/** ISO-3166 alpha-2 for roster countries; falls back to the first two letters. */
+const COUNTRY_ISO: Record<string, string> = {
+  China: 'CN',
+  France: 'FR',
+  India: 'IN',
+  Russia: 'RU',
+  'United States': 'US',
+  'Russian Federation': 'RU',
+  Germany: 'DE',
+  'United Kingdom': 'GB',
+  Japan: 'JP',
+  Brazil: 'BR',
+  Canada: 'CA',
+};
+
+export function countryCode(country: string): string {
+  const code = COUNTRY_ISO[country];
+  if (code) return code;
+  const cleaned = country.replace(/[^a-zA-Z]/g, '').slice(0, 2).toUpperCase();
+  return cleaned || '—';
+}
+
+/** Humanized invocation reason → ambient activity row label (§A6, Appendix C). */
+export const AMBIENT_LABELS: Record<string, string> = {
+  preparation_research: 'consulting research bank',
+  preparation_finalize: 'finalizing preparation',
+  motion_intent: 'preparing a motion',
+  procedural_vote: 'casting a procedural vote',
+  floor_intent: 'requesting the floor',
+  recognized_speech: 'drafting a speech',
+  listen_to_utterance: 'writing conference notes',
+  formal_point: 'considering a formal point',
+  answer_directed_point: 'drafting a response',
+};
+
+export function ambientLabel(reason: string): string {
+  return AMBIENT_LABELS[reason] ?? humanReason(reason);
+}
+
+/** Opportunity ids look like `opp_<window>_<step>_<delegate>` (§A9). */
+export function opportunityWindow(opportunityId: string | null | undefined): string {
+  const prefix = opportunityId?.split('_')[1];
+  switch (prefix) {
+    case 'prepare':
+      return 'Preparation window';
+    case 'motion':
+      return 'Motion window';
+    case 'vote':
+      return 'Ballot window';
+    case 'floor':
+      return 'Floor window';
+    case 'speech':
+      return 'Speech opportunity';
+    case 'listen':
+      return 'Listener batch';
+    case 'point':
+      return opportunityId?.startsWith('opp_point_answer_') ? 'Directed point response' : 'Point window';
+    default:
+      return 'Session opportunity';
+  }
+}
+
+/** Step type → phase group label for stream separators (§A6). */
+export function stepPhaseGroup(stepType: string): string {
+  if (stepType.startsWith('preparation.')) return 'PREPARATION';
+  if (stepType === 'conference.reset_completed') return 'CONFERENCE SESSION';
+  if (stepType === 'motion.window_closed') return 'COLLECTING MOTIONS';
+  if (stepType === 'motion.ordered') return 'MOTION ORDER';
+  if (stepType === 'motion.ballot_closed') return 'BALLOT';
+  if (stepType === 'session.compacted') return 'SESSION COMPACTION';
+  if (stepType === 'run.completed') return 'SESSION COMPLETE';
+  return 'MODERATED CAUCUS';
+}
+
+/** Next-step label derived from the run phase (§A5, §25.6). */
+export function nextStepLabel(run: Run | undefined): string {
+  if (!run) return 'No further step';
+  if (run.status === 'completed' || run.status === 'failed' || run.phase === 'run_complete') return 'No further step';
+  if (run.phase === 'caucus_closed') return 'Session completion';
+  return phaseLabel(run.phase);
+}
+
+/** Duration text from two ISO timestamps (or raw milliseconds). */
+export function durationLabel(startedAt: string | undefined, finishedAt: string | undefined, elapsedMs?: number): string {
+  if (elapsedMs !== undefined && Number.isFinite(elapsedMs)) return formatSeconds(Math.floor(elapsedMs / 1000));
+  if (startedAt && finishedAt) {
+    const start = Date.parse(startedAt);
+    const end = Date.parse(finishedAt);
+    if (Number.isFinite(start) && Number.isFinite(end) && end >= start) return formatSeconds(Math.floor((end - start) / 1000));
+  }
+  return '—';
+}

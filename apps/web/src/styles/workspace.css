@@ -96,15 +96,6 @@
   }
 }
 
-/* Public View (§16): collapse the right column so the stream reclaims it. */
-.workspace-grid--public {
-  grid-template-columns: 336px minmax(0, 1fr);
-}
-@media (max-width: 1449px) and (min-width: 1322px) {
-  .workspace-grid--public {
-    grid-template-columns: 300px minmax(0, 1fr);
-  }
-}
 
 .workspace-controls-stack {
   display: flex;

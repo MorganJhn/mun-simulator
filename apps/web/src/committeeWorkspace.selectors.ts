@@ -101,11 +101,6 @@ export function selectShouldCollapseLeftRail(compact: boolean, inspectorOpen: bo
   return compact && inspectorOpen;
 }
 
-/** Public View keeps only committed public events (spec §47, §10.4). */
-export function selectVisibleStreamEvents(events: TraceEvent[], omniscient: boolean): TraceEvent[] {
-  return omniscient ? events : events.filter((event) => event.visibility === 'public');
-}
-
 /** Spec §51: one snapshot for the play-by-play control panel. */
 export function deriveRunSnapshot(  run: Run | undefined,
   state: ProceduralState | undefined,

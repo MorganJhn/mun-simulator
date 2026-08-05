@@ -35,7 +35,6 @@ export type CommitteeStreamProps = {
   invocations: Invocation[];
   delegates: Delegate[];
   live: boolean;
-  omniscient: boolean;
   followLatest: boolean;
   density: StreamDisplayMode;
   onDensityChange: (mode: StreamDisplayMode) => void;
@@ -160,11 +159,10 @@ function durationText(bundle: MomentOperationBundle): string | undefined {
 // ---------------------------------------------------------------------------
 
 /** Speech record card: the strongest stream element. */
-function SpeechRecordCard({ event, delegates, run, omniscient, invocations, live, selected, onSelect, onSelectDelegate }: {
+function SpeechRecordCard({ event, delegates, run, invocations, live, selected, onSelect, onSelectDelegate }: {
   event: TraceEvent;
   delegates: Delegate[];
   run: Run | undefined;
-  omniscient: boolean;
   invocations: Invocation[];
   live: boolean;
   selected: boolean;
@@ -175,7 +173,6 @@ function SpeechRecordCard({ event, delegates, run, omniscient, invocations, live
   const country = delegate?.country ?? 'Chair';
   const isLive = live && run?.phase === 'speech';
   const duration = useMemo(() => {
-    if (!omniscient) return undefined;
     const activity = invocations.find((item) => item.delegate_id === event.actorId && item.reason === 'recognized_speech');
     if (!activity) return undefined;
     const start = Date.parse(activity.created_at);
@@ -183,7 +180,7 @@ function SpeechRecordCard({ event, delegates, run, omniscient, invocations, live
     if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return undefined;
     const seconds = Math.floor((end - start) / 1000);
     return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
-  }, [event, invocations, omniscient]);
+  }, [event, invocations]);
   return (
     <article
       className={`stream-speech${selected ? ' is-selected' : ''}${isLive ? ' stream-speech--live' : ''}`}
@@ -425,11 +422,10 @@ const MOMENT_ICONS: Record<string, ReactNode> = {
   technical_exception: <TriangleAlert size={14} />,
 };
 
-function MomentCardContent({ moment, run, live, omniscient, invocations, delegates, density, selectedActivityId, selectedEventId, onSelectCard, onSelectBundle, onSelectTool, onSelectAmbient, onSelectDelegate, onSelectPublicEvent, slotProps }: {
+function MomentCardContent({ moment, run, live, invocations, delegates, density, selectedActivityId, selectedEventId, onSelectCard, onSelectBundle, onSelectTool, onSelectAmbient, onSelectDelegate, onSelectPublicEvent, slotProps }: {
   moment: CommitteeMoment;
   run: Run | undefined;
   live: boolean;
-  omniscient: boolean;
   invocations: Invocation[];
   delegates: Delegate[];
   density: StreamDisplayMode;
@@ -455,7 +451,6 @@ function MomentCardContent({ moment, run, live, omniscient, invocations, delegat
           event={event}
           delegates={delegates}
           run={run}
-          omniscient={omniscient}
           invocations={invocations}
           live={live}
           selected={selectedEventId === event.id}
@@ -599,11 +594,10 @@ function MomentCardContent({ moment, run, live, omniscient, invocations, delegat
 }
 
 /** One committee moment card: header + Level A-D content (§6-11). */
-function MomentCard({ moment, run, live, omniscient, invocations, delegates, density, selectedActivityId, selectedEventId, onSelectActivity, onSelectPublicEvent, onSelectDelegate, slotProps }: {
+function MomentCard({ moment, run, live, invocations, delegates, density, selectedActivityId, selectedEventId, onSelectActivity, onSelectPublicEvent, onSelectDelegate, slotProps }: {
   moment: CommitteeMoment;
   run: Run | undefined;
   live: boolean;
-  omniscient: boolean;
   invocations: Invocation[];
   delegates: Delegate[];
   density: StreamDisplayMode;
@@ -631,14 +625,13 @@ function MomentCard({ moment, run, live, omniscient, invocations, delegates, den
           moment={moment}
           run={run}
           live={live}
-          omniscient={omniscient}
           invocations={invocations}
           delegates={delegates}
           density={density}
           selectedActivityId={selectedActivityId}
           selectedEventId={selectedEventId}
           onSelectCard={(card) => {
-            if (card.activityId && omniscient) onSelectActivity(card.activityId);
+            if (card.activityId) onSelectActivity(card.activityId);
             else onSelectPublicEvent(card.event.id);
           }}
           onSelectBundle={(bundle) => onSelectActivity(bundle.activityId)}
@@ -659,7 +652,7 @@ function MomentCard({ moment, run, live, omniscient, invocations, delegates, den
 
 /** The center column: moment-based proceedings timeline (instructions-v5.md §6). */
 export function CommitteeStream(props: CommitteeStreamProps) {
-  const { run, stepsVm, events, invocations, delegates, live, omniscient, followLatest, density, onDensityChange, expandedSteps, onToggleStep, selectedActivityId, selectedEventId, historicalBanner, onFollowLatest, onSelectActivity, onSelectPublicEvent, onSelectDelegate, onOpenControls, jumpRequest } = props;
+  const { run, stepsVm, events, invocations, delegates, live, followLatest, density, onDensityChange, expandedSteps, onToggleStep, selectedActivityId, selectedEventId, historicalBanner, onFollowLatest, onSelectActivity, onSelectPublicEvent, onSelectDelegate, onOpenControls, jumpRequest } = props;
 
   const regionRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<{ focusInput: () => void }>(null);
@@ -859,7 +852,6 @@ export function CommitteeStream(props: CommitteeStreamProps) {
                     moment={moment}
                     run={run}
                     live={live}
-                    omniscient={omniscient}
                     invocations={invocations}
                     delegates={delegates}
                     density={density}
@@ -896,8 +888,7 @@ export function CommitteeStream(props: CommitteeStreamProps) {
           </span>
         </div>
         <div className="committee-stream__tools">
-          {omniscient ? (
-            <div className="stream-density" role="group" aria-label="Stream density">
+          <div className="stream-density" role="group" aria-label="Stream density">
               {DENSITY_OPTIONS.map((option) => (
                 <Tip key={option.value} label={option.hint}>
                   <button
@@ -910,8 +901,7 @@ export function CommitteeStream(props: CommitteeStreamProps) {
                   </button>
                 </Tip>
               ))}
-            </div>
-          ) : null}
+          </div>
           <StreamSearchJump
             ref={searchRef}
             flat={flat}

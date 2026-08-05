@@ -86,7 +86,6 @@ export function App() {
   const [runId, setRunId] = useState<string | undefined>(restoredRun?.id);
   const [selectedRun, setSelectedRun] = useState<Run | undefined>(restoredRun);
   const [page, setPage] = useState<Page>(pageFromHash);
-  const [omniscient, setOmniscient] = useState(true);
   const [historicalStep, setHistoricalStep] = useState<number | undefined>();
   const [traceActor, setTraceActor] = useState<string | undefined>();
   const [diagTab, setDiagTab] = useState<DiagTab>('state');
@@ -113,15 +112,15 @@ export function App() {
   const scenarios = useQuery({ queryKey: ['scenarios'], queryFn: () => request<ScenarioSummary[]>('/api/v1/scenarios') });
   const settings = useQuery({ queryKey: ['settings'], queryFn: () => request<RuntimeSettings>('/api/v1/settings') });
   const run = useQuery({ queryKey: ['run', runId], queryFn: () => request<Run>(`/api/v1/runs/${runId}`), enabled: Boolean(runId) });
-  const events = useQuery({ queryKey: ['events', runId, omniscient], queryFn: () => request<TraceEvent[]>(`/api/v1/runs/${runId}/${omniscient ? 'events' : 'transcript'}`), enabled: Boolean(runId) });
+  const events = useQuery({ queryKey: ['events', runId], queryFn: () => request<TraceEvent[]>(`/api/v1/runs/${runId}/events`), enabled: Boolean(runId) });
   const state = useQuery({ queryKey: ['state', runId, historicalStep], queryFn: () => request<ProceduralState>(`/api/v1/runs/${runId}/state${historicalStep === undefined ? '' : `?stepSeq=${historicalStep}`}`), enabled: Boolean(runId) });
   const steps = useQuery({ queryKey: ['steps', runId], queryFn: () => request<ResolutionStep[]>(`/api/v1/runs/${runId}/steps`), enabled: Boolean(runId) });
   const delegates = useQuery({ queryKey: ['delegates', runId], queryFn: () => request<Delegate[]>(`/api/v1/runs/${runId}/delegates`), enabled: Boolean(runId) });
-  const context = useQuery({ queryKey: ['context', runId], queryFn: () => request<ContextReading[]>(`/api/v1/runs/${runId}/context`), enabled: Boolean(runId && omniscient) });
-  const invocations = useQuery({ queryKey: ['invocations', runId], queryFn: () => request<Invocation[]>(`/api/v1/runs/${runId}/invocations`), enabled: Boolean(runId && omniscient) });
-  const calls = useQuery({ queryKey: ['calls', runId], queryFn: () => request<ProviderMessage[]>(`/api/v1/runs/${runId}/provider-calls`), enabled: Boolean(runId && omniscient) });
-  const toolCalls = useQuery({ queryKey: ['tool-calls', runId], queryFn: () => request<ToolCallRecord[]>(`/api/v1/runs/${runId}/tool-calls`), enabled: Boolean(runId && omniscient) });
-  const traces = useQuery({ queryKey: ['traces', runId], queryFn: () => request<InvocationTrace[]>(`/api/v1/runs/${runId}/traces`), enabled: Boolean(runId && omniscient) });
+  const context = useQuery({ queryKey: ['context', runId], queryFn: () => request<ContextReading[]>(`/api/v1/runs/${runId}/context`), enabled: Boolean(runId) });
+  const invocations = useQuery({ queryKey: ['invocations', runId], queryFn: () => request<Invocation[]>(`/api/v1/runs/${runId}/invocations`), enabled: Boolean(runId) });
+  const calls = useQuery({ queryKey: ['calls', runId], queryFn: () => request<ProviderMessage[]>(`/api/v1/runs/${runId}/provider-calls`), enabled: Boolean(runId) });
+  const toolCalls = useQuery({ queryKey: ['tool-calls', runId], queryFn: () => request<ToolCallRecord[]>(`/api/v1/runs/${runId}/tool-calls`), enabled: Boolean(runId) });
+  const traces = useQuery({ queryKey: ['traces', runId], queryFn: () => request<InvocationTrace[]>(`/api/v1/runs/${runId}/traces`), enabled: Boolean(runId) });
 
   const activeRun = run.data ?? selectedRun;
   const roster = delegates.data ?? [];
@@ -130,7 +129,7 @@ export function App() {
   const delegateDebug = useQuery({
     queryKey: ['delegate-debug', runId, selectedDelegateId],
     queryFn: () => request<DelegateDebug>(`/api/v1/runs/${runId}/delegates/${selectedDelegateId}/debug`),
-    enabled: Boolean(runId && selectedDelegateId && omniscient && selection.kind === 'delegate'),
+    enabled: Boolean(runId && selectedDelegateId && selection.kind === 'delegate'),
   });
   const currentState = state.data;
   const latestStep = activeRun?.stepSeq ?? 0;
@@ -245,23 +244,7 @@ export function App() {
     }
   };
 
-  const toggleMode = () => {
-    const next = !omniscient;
-    setOmniscient(next);
-    if (next) {
-      setNotice('Omniscient Debug is active.');
-      window.setTimeout(() => setNotice(undefined), 4000);
-    }
-  };
-
-  // Public View: clear private activity selection and show one toast (spec §16, §48).
-  useEffect(() => {
-    if (omniscient) return;
-    setSelection((current) => (current.kind === 'activity' ? { kind: 'none' } : current));
-    setNotice('Public View is active. Private execution traces are hidden.');
-    const timer = window.setTimeout(() => setNotice(undefined), 4000);
-    return () => window.clearTimeout(timer);
-  }, [omniscient]);
+  // The workspace is always omniscient (public view removed); no mode toggle.
 
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
@@ -313,8 +296,6 @@ export function App() {
         onNavigate={navigate}
         run={activeRun}
         scenario={scenario}
-        omniscient={omniscient}
-        onToggleMode={toggleMode}
         onPalette={() => setPaletteOpen(true)}
         onMore={(action) => {
           if (action === 'settings') navigate('settings');
@@ -376,7 +357,6 @@ export function App() {
               selectedStep={steps.data?.find((item) => item.stepSeq === historicalStep)}
               live={historicalStep === undefined}
               displayedStep={historicalStep ?? latestStep}
-              omniscient={omniscient}
               onStep={(step: number) => selectStep(step)}
               onSelectDelegate={(id: string) => { setSelection({ kind: 'delegate', delegateId: id }); navigate('workspace'); }}
             />
@@ -394,7 +374,6 @@ export function App() {
             traces={traces.data ?? []}
             context={context.data ?? []}
             delegateDebug={delegateDebug.data}
-            omniscient={omniscient}
             pending={pending}
             traceError={traces.isError}
             selection={selection}
@@ -425,7 +404,6 @@ export function App() {
         pending={pending}
         onCommand={command}
         onNavigate={navigate}
-        onMode={setOmniscient}
         onDiagTab={setDiagTab}
       />
       <div className="live-region" aria-live="polite">Run status: {activeRun?.status ?? 'No run'}. Committed step {latestStep}.</div>

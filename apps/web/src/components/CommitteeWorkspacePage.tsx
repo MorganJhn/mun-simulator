@@ -4,7 +4,7 @@ import type { ContextReading, Delegate, DelegateDebug, Invocation, InvocationTra
 import type { TraceNodeVm } from '../committeeWorkspace.model.js';
 import { buildCommitteeMoments, countMoments, defaultOpenStep } from '../committeeMoments.model.js';
 import type { StreamDisplayMode } from '../committeeMoments.model.js';
-import { selectActivityIsHistorical, selectSelectedActivityTrace, selectShouldCollapseLeftRail, selectVisibleStreamEvents } from '../committeeWorkspace.selectors.js';
+import { selectActivityIsHistorical, selectSelectedActivityTrace, selectShouldCollapseLeftRail } from '../committeeWorkspace.selectors.js';
 import { defaultExpanded } from './ActivityTraceInspector.js';
 import { PlayByPlayControlPanel } from './PlayByPlayControlPanel.js';
 import { DelegateRoster } from './DelegateRoster.js';
@@ -34,7 +34,6 @@ export type CommitteeWorkspacePageProps = {
   traces: InvocationTrace[];
   context: ContextReading[];
   delegateDebug?: DelegateDebug | undefined;
-  omniscient: boolean;
   pending?: string | undefined;
   traceError: boolean;
   selection: InspectorSelection;
@@ -58,7 +57,7 @@ function useMediaQuery(query: string): boolean {
   return matches;
 }
 
-/** Empty inspector state (omniscient only; Public View never keeps a blank column). */
+/** Empty inspector state. */
 function EmptyInspectorState() {
   return (
     <div className="inspector inspector--empty">
@@ -77,7 +76,7 @@ function EmptyInspectorState() {
  * (live vs historical, spec §5-8) and the responsive rail/sheet rules.
  */
 export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
-  const { run, state, delegates, events, steps, invocations, toolCalls, traces, context, delegateDebug, omniscient, pending, traceError, selection, onSelectionChange, onCommand, onOpenRunDetails } = props;
+  const { run, state, delegates, events, steps, invocations, toolCalls, traces, context, delegateDebug, pending, traceError, selection, onSelectionChange, onCommand, onOpenRunDetails } = props;
 
   const desktop = useMediaQuery(DESKTOP_QUERY);
   const compact = useMediaQuery(COMPACT_QUERY);
@@ -96,10 +95,10 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const previousActivityRef = useRef<string | undefined>(undefined);
   const pendingFocusRef = useRef<string | undefined>(undefined);
 
-  const visibleEvents = useMemo(() => selectVisibleStreamEvents(events, omniscient), [events, omniscient]);
+  const visibleEvents = events;
   const stepsVm = useMemo(
-    () => buildCommitteeMoments(visibleEvents, invocations, toolCalls, steps, delegates, traces, omniscient),
-    [visibleEvents, invocations, toolCalls, steps, delegates, traces, omniscient],
+    () => buildCommitteeMoments(visibleEvents, invocations, toolCalls, steps, delegates, traces),
+    [visibleEvents, invocations, toolCalls, steps, delegates, traces],
   );
   const publicEvents = useMemo(() => visibleEvents.filter((item) => item.visibility === 'public'), [visibleEvents]);
   const momentCount = useMemo(() => countMoments(stepsVm), [stepsVm]);
@@ -172,12 +171,6 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
     setFocusToolCallId(pendingFocusRef.current);
     pendingFocusRef.current = undefined;
   }, [selection]);
-
-  // Public View: close private activity selection immediately (spec §16, §48).
-  useEffect(() => {
-    if (omniscient) return;
-    if (selection.kind === 'activity') onSelectionChange({ kind: 'none' });
-  }, [omniscient, selection, onSelectionChange]);
 
   const selectActivity = (activityId: string, focusToolCallId?: string) => {
     const invocation = invocations.find((item) => item.id === activityId);
@@ -262,7 +255,6 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const overlay = !desktop && selection.kind !== 'none';
   const inspectorOpen = selection.kind !== 'none';
   const leftCollapsed = selectShouldCollapseLeftRail(compact, inspectorOpen);
-  const publicRightHidden = !omniscient && selection.kind !== 'public_event' && selection.kind !== 'delegate';
 
   const historicalBanner = (() => {
     if (cursor.mode !== 'historical') return undefined;
@@ -280,7 +272,6 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
           activity={activeInvocation}
           trace={selectedTrace}
           delegates={delegates}
-          omniscient={omniscient}
           historical={selectActivityIsHistorical(invocationStep(activeInvocation), run, cursor)}
           terminal={terminal}
           loading={traces.length === 0 && activeInvocation.status === 'running'}
@@ -307,7 +298,6 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
           context={context}
           delegateDebug={delegateDebug}
           events={publicEvents}
-          omniscient={omniscient}
           onSelectActivity={(activityId) => selectActivity(activityId)}
           onClose={closeInspector}
           overlay={overlay}
@@ -317,19 +307,18 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
     if (selection.kind === 'public_event' && selectedPublicEvent) {
       return <PublicEventInspector event={selectedPublicEvent} delegates={delegates} onClose={closeInspector} overlay={overlay} />;
     }
-    return omniscient ? <EmptyInspectorState /> : null;
+    return <EmptyInspectorState />;
   })();
 
   const controls = (
     <div className="workspace-controls-stack">
       <PlayByPlayControlPanel run={run} state={state} delegates={delegates} steps={steps} invocations={invocations} pending={pending} onCommand={onCommand} onOpenRunDetails={onOpenRunDetails} onRewind={(step) => { setJumpRequest({ step, nonce: Date.now() }); }} />
-      <DelegateRoster delegates={delegates} run={run} state={state} invocations={invocations} omniscient={omniscient} selectedId={selection.kind === 'delegate' ? selection.delegateId : undefined} onSelect={selectDelegate} />
+      <DelegateRoster delegates={delegates} run={run} state={state} invocations={invocations} selectedId={selection.kind === 'delegate' ? selection.delegateId : undefined} onSelect={selectDelegate} />
     </div>
   );
 
   const gridClass = [
     'workspace-grid',
-    publicRightHidden ? 'workspace-grid--public' : '',
     leftCollapsed ? 'workspace-grid--left-collapsed' : '',
   ].filter(Boolean).join(' ');
 
@@ -346,9 +335,8 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
           invocations={invocations}
           delegates={delegates}
           live={run?.status === 'running' || run?.status === 'paused'}
-          omniscient={omniscient}
           followLatest={followLatest}
-          density={omniscient ? density : 'story'}
+          density={density}
           onDensityChange={setDensity}
           expandedSteps={effectiveExpandedSteps}
           onToggleStep={toggleStep}
@@ -363,7 +351,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
           jumpRequest={jumpRequest}
         />
       </div>
-      {desktop && !publicRightHidden ? (
+      {desktop ? (
         <div className="workspace-col workspace-col--right">
           {inspectorBody}
         </div>

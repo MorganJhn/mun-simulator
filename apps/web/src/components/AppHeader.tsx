@@ -1,5 +1,5 @@
 import { Activity, Command, Download, EllipsisVertical, FileCog, Settings2, ShieldCheck, Wrench } from 'lucide-react';
-import { Badge, Menu, SegmentedControl, Tip } from './primitives.js';
+import { Badge, Menu, Tip } from './primitives.js';
 import type { Page, Run, ScenarioSummary } from '../types.js';
 
 export type AppHeaderProps = {
@@ -7,8 +7,6 @@ export type AppHeaderProps = {
   onNavigate: (page: Page) => void;
   run?: Run | undefined;
   scenario?: ScenarioSummary | undefined;
-  omniscient: boolean;
-  onToggleMode: () => void;
   onPalette: () => void;
   onMore: (action: 'export' | 'integrity' | 'config' | 'settings' | 'diagnostics') => void;
 };
@@ -31,7 +29,7 @@ function statusText(run: Run | undefined): string {
 }
 
 /** 76 px application header (§4); 68 px on narrow desktop. Runs | Workspace nav only. */
-export function AppHeader({ page, onNavigate, run, scenario, omniscient, onToggleMode, onPalette, onMore }: AppHeaderProps) {
+export function AppHeader({ page, onNavigate, run, scenario, onPalette, onMore }: AppHeaderProps) {
   const modeLabel = run?.mode === 'provider' ? 'Provider' : 'Mock';
 
   return (
@@ -71,17 +69,6 @@ export function AppHeader({ page, onNavigate, run, scenario, omniscient, onToggl
       <div className="app-header__utilities">
         <span className={`header-status header-status--${run?.status ?? 'none'}`}>{statusText(run)}</span>
         {run ? <Badge kind={run.mode === 'provider' ? 'provider' : 'mock'}>{modeLabel}</Badge> : null}
-        <SegmentedControl
-          ariaLabel="Observer mode"
-          value={omniscient ? 'debug' : 'public'}
-          onChange={(value) => {
-            if ((value === 'debug') !== omniscient) onToggleMode();
-          }}
-          options={[
-            { value: 'public', label: 'Public View' },
-            { value: 'debug', label: 'Omniscient Debug' },
-          ]}
-        />
         <Tip label="Command palette (Ctrl+K)">
           <button type="button" className="btn btn--icon" aria-label="Open command palette" onClick={onPalette}>
             <Command size={16} />

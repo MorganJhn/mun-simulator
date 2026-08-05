@@ -360,8 +360,8 @@ function summarizeStep(groups: SummaryInput[], invocationById: Map<string, Invoc
  * Group raw events, invocations and tool calls into committee moments
  * (instructions-v5.md §6, §21.2). Public events dominate; private work
  * becomes summarized operation bundles and concurrent clusters; system
- * events become Level D technical notices. Omniscient=false drops all
- * private content, so Public View renders the story only.
+ * events become Level D technical notices. The workspace is always
+ * omniscient: private content is always derived.
  */
 export function buildCommitteeMoments(
   events: TraceEvent[],
@@ -370,7 +370,6 @@ export function buildCommitteeMoments(
   steps: ResolutionStep[],
   delegates: Delegate[],
   traces: InvocationTrace[],
-  omniscient: boolean,
 ): MomentStepVm[] {
   const phaseByStep = new Map<number, string>();
   for (const step of steps) phaseByStep.set(step.stepSeq, stepPhaseGroup(step.type));
@@ -491,7 +490,6 @@ export function buildCommitteeMoments(
 
     for (const event of stepEvents) {
       const label = eventLabel(event.type);
-      if (!omniscient && event.visibility !== 'public') continue;
       if (event.visibility === 'system' || event.visibility === 'delegate_private') {
         flush();
         open = {
@@ -508,7 +506,7 @@ export function buildCommitteeMoments(
         flush();
         continue;
       }
-      const activityId = omniscient ? activityForEvent(event, invocations)?.id : undefined;
+      const activityId = activityForEvent(event, invocations)?.id;
       const card: MomentPublicCard = { id: `evt-${event.id}`, event, label, activityId };
       if (RESULT_TYPES.has(event.type)) {
         if (open && (open.kind === 'vote' || open.kind === 'motion' || open.kind === 'ruling')) {
@@ -581,7 +579,7 @@ export function buildCommitteeMoments(
 
     // Attach private operations to their anchors (Level B/C).
     const listeners: MomentOperationBundle[] = [];
-    if (omniscient) {
+    {
       const prepBundles: MomentOperationBundle[] = [];
       const unattached: MomentOperationBundle[] = [];
       for (const bundle of bundles) {
@@ -636,7 +634,7 @@ export function buildCommitteeMoments(
     }
 
     // Concurrent clusters: listeners around a speech in the same step (§7.3).
-    if (omniscient && listeners.length > 0) {
+    if (listeners.length > 0) {
       const speechMoment = groups.find((group) => group.kind === 'speech');
       const speakerId = speechMoment?.cards[0]?.event.actorId ?? null;
       const rows: MomentAmbientRow[] = [];

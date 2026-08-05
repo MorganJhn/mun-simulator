@@ -18,14 +18,13 @@ export type DelegateInspectorProps = {
   delegateDebug?: DelegateDebug | undefined;
   /** Public floor events, chronological. */
   events: TraceEvent[];
-  omniscient: boolean;
   onSelectActivity: (activityId: string) => void;
   onClose: () => void;
   overlay?: boolean;
 };
 
 /** Delegate mode: identity + state, operation, actions, notes, utilization (§21). */
-export function DelegateInspector({ delegate, run, state, invocations, toolCalls, context, delegateDebug, events, omniscient, onSelectActivity, onClose, overlay = false }: DelegateInspectorProps) {
+export function DelegateInspector({ delegate, run, state, invocations, toolCalls, context, delegateDebug, events, onSelectActivity, onClose, overlay = false }: DelegateInspectorProps) {
   const status = delegateStatus(delegate, run, state, invocations);
   const terminal = run?.status === 'completed' || run?.status === 'failed';
 
@@ -44,7 +43,7 @@ export function DelegateInspector({ delegate, run, state, invocations, toolCalls
     { term: 'Status', detail: title(status) },
     { term: 'Speeches', detail: String(delegate.speakingCount), mono: true },
   ];
-  if (omniscient && latestReading) {
+  if (latestReading) {
     items.push({ term: 'Context state', detail: title(latestReading.level) });
   }
 
@@ -103,22 +102,20 @@ export function DelegateInspector({ delegate, run, state, invocations, toolCalls
           </Section>
         ) : null}
 
-        {omniscient ? (
-          <>
-            {mine.length > 0 ? (
-              <Section title="Recent activities">
-                <ul className="delegate-activities">
-                  {mine.slice(-5).reverse().map((item) => (
-                    <li key={item.id}>
-                      <button type="button" className="delegate-activity" onClick={() => onSelectActivity(item.id)}>
-                        <span className="delegate-activity__label">{ambientLabel(item.reason)}</span>
-                        <StatusIndicator tone={statusTone(item.status)} label={title(item.status)} />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </Section>
-            ) : null}
+        {mine.length > 0 ? (
+          <Section title="Recent activities">
+            <ul className="delegate-activities">
+              {mine.slice(-5).reverse().map((item) => (
+                <li key={item.id}>
+                  <button type="button" className="delegate-activity" onClick={() => onSelectActivity(item.id)}>
+                    <span className="delegate-activity__label">{ambientLabel(item.reason)}</span>
+                    <StatusIndicator tone={statusTone(item.status)} label={title(item.status)} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </Section>
+        ) : null}
 
             <Section title="Current notes / scratchpad">
               {delegateDebug?.notebook?.content.trim() ? (
@@ -151,10 +148,6 @@ export function DelegateInspector({ delegate, run, state, invocations, toolCalls
                 </ul>
               </Section>
             ) : null}
-          </>
-        ) : (
-          <p className="inspector__private-note">Private memory, context telemetry, and provider calls are not loaded in this mode.</p>
-        )}
       </div>
     </section>
   );

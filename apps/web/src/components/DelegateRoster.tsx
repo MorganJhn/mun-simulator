@@ -12,7 +12,6 @@ export type DelegateRosterProps = {
   run?: Run | undefined;
   state?: ProceduralState | undefined;
   invocations: Invocation[];
-  omniscient: boolean;
   selectedId: string | undefined;
   onSelect: (delegateId: string) => void;
 };

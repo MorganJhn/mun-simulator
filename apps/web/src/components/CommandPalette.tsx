@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ChevronRight, Database, Eye, EyeOff, FileSearch, Gauge, LayoutDashboard,
+  ChevronRight, Database, FileSearch, Gauge, LayoutDashboard,
   PauseCircle, Play, RotateCcw, Search, Settings2, Square, Zap,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
@@ -16,7 +16,6 @@ export type CommandPaletteProps = {
   pending?: string | undefined;
   onCommand: (type: 'advance_one_step' | 'run_to_pause' | 'pause' | 'export') => void;
   onNavigate: (page: Page) => void;
-  onMode: (omniscient: boolean) => void;
   onDiagTab: (tab: DiagTab) => void;
 };
 
@@ -38,7 +37,7 @@ type PaletteCommand = {
 /** 620 px command palette (implementation spec §4.1 note). */
 export function CommandPalette({
   open, query, onQuery, onClose, run, pending,
-  onCommand, onNavigate, onMode, onDiagTab,
+  onCommand, onNavigate, onDiagTab,
 }: CommandPaletteProps) {
   const [selected, setSelected] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
@@ -97,14 +96,6 @@ export function CommandPalette({
         label: 'Auto-run', keywords: 'auto run continuous', icon: <Zap size={16} />, group: 'Run controls',
         enabled: false, note: 'Auto-run requires runtime support and is unavailable.',
         run: () => undefined,
-      },
-      {
-        label: 'Use Public View', keywords: 'public view visibility private', icon: <EyeOff size={16} />, group: 'Visibility', enabled: true,
-        run: () => onMode(false),
-      },
-      {
-        label: 'Use Omniscient Debug', keywords: 'omniscient debug visibility telemetry private', icon: <Eye size={16} />, group: 'Visibility', enabled: true,
-        run: () => onMode(true),
       },
       {
         label: 'Export run', keywords: 'export trace diagnostics', icon: <RotateCcw size={16} />, group: 'Utilities',

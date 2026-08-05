@@ -64,7 +64,6 @@ export type DiagnosticsPanelProps = {
   selectedStep?: ResolutionStep | undefined;
   live: boolean;
   displayedStep: number;
-  omniscient: boolean;
   onStep: (step: number) => void;
   onSelectDelegate: (id: string) => void;
 };
@@ -130,7 +129,6 @@ export function DiagnosticsPanel(props: DiagnosticsPanelProps) {
           delegates={props.delegates}
           context={props.context}
           events={props.events}
-          omniscient={props.omniscient}
           onSelectDelegate={props.onSelectDelegate}
           onInspectCalls={() => onTab('calls')}
         />
@@ -139,7 +137,6 @@ export function DiagnosticsPanel(props: DiagnosticsPanelProps) {
           delegates={props.delegates}
           traces={props.traces}
           calls={props.calls}
-          omniscient={props.omniscient}
           onStep={props.onStep}
           openViewer={openViewer}
         />
@@ -533,21 +530,10 @@ function ContextTab(props: {
   delegates: Delegate[];
   context: ContextReading[];
   events: TraceEvent[];
-  omniscient: boolean;
   onSelectDelegate: (id: string) => void;
   onInspectCalls: () => void;
 }) {
-  const { run, delegates, context, events, omniscient, onSelectDelegate, onInspectCalls } = props;
-
-  if (!omniscient) {
-    return (
-      <EmptyState
-        icon={<Database size={18} />}
-        title="Available in Omniscient Debug"
-        text="Context utilization telemetry is private and appears once you switch to the Omniscient Debug view."
-      />
-    );
-  }
+  const { run, delegates, context, events, onSelectDelegate, onInspectCalls } = props;
 
   if (context.length === 0) {
     return (
@@ -732,11 +718,10 @@ function CallsTab(props: {
   delegates: Delegate[];
   traces: InvocationTrace[];
   calls: ProviderMessage[];
-  omniscient: boolean;
   onStep: (step: number) => void;
   openViewer: (title: string, kind: string | undefined, value: string) => void;
 }) {
-  const { delegates, traces, calls, omniscient, onStep, openViewer } = props;
+  const { delegates, traces, calls, onStep, openViewer } = props;
   const [delegateFilter, setDelegateFilter] = useState('');
   const [reasonFilter, setReasonFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
@@ -776,16 +761,6 @@ function CallsTab(props: {
     setHasTools(false);
     setQuery('');
   };
-
-  if (!omniscient) {
-    return (
-      <EmptyState
-        icon={<Radio size={18} />}
-        title="Available in Omniscient Debug"
-        text="Provider invocation detail and reasoning are private and appear once you switch to the Omniscient Debug view."
-      />
-    );
-  }
 
   return (
     <div className="calls-layout">

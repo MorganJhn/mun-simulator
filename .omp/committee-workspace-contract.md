@@ -340,3 +340,17 @@ detail exists for them) — matches §14.1 only for events that have content.
   row model) — replaced by the moments model. Trace tree, historical cursor,
   Public View gating, responsive overlay/rail behavior are unchanged.
 - Individual tool calls as default top-level rows (§25 prohibitions).
+
+## C14 — Public View removed (v6.1 follow-up)
+Per user iteration (2026-08-05): the Public View / Omniscient Debug toggle is
+deleted; the workspace is always omniscient. Removed: `AppHeader` segmented
+control, `App.tsx` `omniscient` state/`toggleMode`/Public View effect, the
+`/transcript` client query (events query is always `/events`),
+`selectVisibleStreamEvents`, the `omniscient` parameter of
+`buildCommitteeMoments` (private content always derived), density gating and
+Public View branches in `CommitteeStream`, the `.workspace-grid--public` grid
+collapse, CommandPalette Visibility entries, `DiagnosticsPanel` private-gating
+empty states, and `tests/e2e/public-view.spec.ts`. Kept: the
+`/api/v1/runs/:id/transcript` API route (read-only public probe still used by
+e2e helpers) and the public-event inspector (public cards without a related
+activity, e.g. `vote.cast`, still open `PublicEventInspector`).

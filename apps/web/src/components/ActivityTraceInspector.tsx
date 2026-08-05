@@ -25,7 +25,6 @@ export type ActivityTraceInspectorProps = {
   activity: Invocation;
   trace: ActivityTraceVm | undefined;
   delegates: Delegate[];
-  omniscient: boolean;
   /** The activity belongs to a prior step (spec §36). */
   historical: boolean;
   /** The run itself is completed or failed (spec §7). */
@@ -51,7 +50,7 @@ export function defaultExpanded(node: TraceNodeVm, focusToolCallId?: string | un
 }
 
 /** Right-column inspector: sticky title + summary + recursive tree (spec §35-41). */
-export function ActivityTraceInspector({ activity, trace, delegates, omniscient, historical, terminal, loading, traceError, expandedIds, collapsedIds, focusToolCallId, onToggle, onClose, onSelectDelegate, onRetry, overlay = false }: ActivityTraceInspectorProps) {
+export function ActivityTraceInspector({ activity, trace, delegates, historical, terminal, loading, traceError, expandedIds, collapsedIds, focusToolCallId, onToggle, onClose, onSelectDelegate, onRetry, overlay = false }: ActivityTraceInspectorProps) {
   const delegate = delegates.find((item) => item.id === activity.delegate_id);
   const country = delegate?.country ?? activity.delegate_id;
   const [viewer, setViewer] = useState<{ title: string; value: string; kind?: string } | undefined>(undefined);

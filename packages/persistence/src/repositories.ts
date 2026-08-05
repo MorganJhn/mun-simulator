@@ -49,7 +49,10 @@ export class DeterministicIdGenerator implements IdGenerator {
   activityId(runId: string, intendedStepSeq: number, workerEpoch: number, ordinal: number): string { return `act_${this.short(runId)}_${String(intendedStepSeq).padStart(10, '0')}_e${workerEpoch}_${String(ordinal).padStart(6, '0')}`; }
   traceNodeId(activityId: string, ordinal: number): string { return `trn_${activityId}_${String(ordinal).padStart(6, '0')}`; }
   runtimeEventId(runId: string, streamSeq: number): string { return `rte_${this.short(runId)}_${String(streamSeq).padStart(12, '0')}`; }
-  streamMomentId(runId: string, kind: string, sourceId: string): string { return `smo_${this.short(runId)}_${kind}_${this.short(sourceId)}`; }
+  /** §11.2: stable per-source moment ids. The source is NOT truncated: ids
+   *  like `act_<run8>_<step10>_e<epoch>_<ordinal6>` share their tail across
+   *  steps, so a short tail would merge distinct moments into one row. */
+  streamMomentId(runId: string, kind: string, sourceId: string): string { return `smo_${this.short(runId)}_${kind}_${sourceId}`; }
 }
 
 export class SqliteRuntimeEventStore implements RuntimeEventStore {

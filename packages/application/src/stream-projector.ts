@@ -99,6 +99,7 @@ export class CommitteeStreamProjector {
       case 'activity.cancelled':
       case 'activity.abandoned': return this.activityMoment(event, 'cancelled');
       case 'proceeding.public_event_committed': return this.publicProceeding(event);
+      case 'proceeding.private_event_committed': return this.privateProceeding(event);
       case 'proceeding.step_committed': return this.stepBoundary(event);
       case 'run.status_changed': return this.controlNotice(event);
       case 'control.play_next_requested':
@@ -119,6 +120,18 @@ export class CommitteeStreamProjector {
     return this.ids.streamMomentId(runId, kind, source);
   }
 
+  private stepSeqOfAttempt(runId: string, attemptId: string | undefined): number | null {
+    if (!attemptId) return null;
+    const row = this.store.db.prepare('SELECT intended_step_seq FROM step_attempts WHERE id=? AND run_id=?').get(attemptId, runId) as { intended_step_seq: number } | undefined;
+    return row?.intended_step_seq ?? null;
+  }
+
+  private stepSeqOfStep(runId: string, stepId: string | undefined): number | null {
+    if (!stepId) return null;
+    const row = this.store.db.prepare('SELECT step_seq FROM resolution_steps WHERE id=? AND run_id=?').get(stepId, runId) as { step_seq: number } | undefined;
+    return row?.step_seq ?? null;
+  }
+
   /** §11.1 activity lifecycle. Listeners project into one cluster moment. */
   private activityMoment(event: RuntimeEvent, status: StreamMomentStatus): MomentDelta {
     if (!event.activityId) return {};
@@ -128,6 +141,7 @@ export class CommitteeStreamProjector {
     const momentId = this.id(event.runId, 'activity', event.activityId);
     const existing = this.moments.get(momentId);
     if (existing && existing.lastStreamSeq >= event.streamSeq) return {};
+    const stepSeq = this.stepSeqOfAttempt(event.runId, event.stepAttemptId);
     if (existing) {
       const updated = this.withRevision(existing, {
         status,
@@ -135,6 +149,7 @@ export class CommitteeStreamProjector {
         ...(status === 'completed' || status === 'failed' || status === 'cancelled' ? { completedAt: event.occurredAt } : {}),
         ...(event.summary ? { summary: event.summary } : {}),
       });
+      updated.metadata = { ...updated.metadata, stepSeq };
       this.moments.upsert(updated);
       return { updated: momentId };
     }
@@ -159,6 +174,7 @@ export class CommitteeStreamProjector {
         triggerType: payload.triggerType ?? null,
         ...(payload.triggerRef ? { triggerRef: payload.triggerRef } : {}),
         ...(payload.ordinal !== undefined ? { ordinal: payload.ordinal } : {}),
+        stepSeq,
       },
       startedAt: event.occurredAt,
       ...(status === 'completed' || status === 'failed' || status === 'cancelled' ? { completedAt: event.occurredAt } : {}),
@@ -175,7 +191,9 @@ export class CommitteeStreamProjector {
     const momentId = this.id(event.runId, 'listener_cluster', `${attemptId}:${triggerRef}`);
     const existing = this.moments.get(momentId);
     if (existing && existing.lastStreamSeq >= event.streamSeq) return {};
+    const stepSeq = this.stepSeqOfAttempt(event.runId, event.stepAttemptId);
     const metadata = existing ? (existing.metadata as unknown as ClusterMetadata) : { triggerRef, activityType: payload.activityType ?? 'listen_to_speech', stepAttemptId: attemptId, listenerActivityIds: [] as string[], listenerActorIds: [] as string[], completedCount: 0, failedCount: 0, runningCount: 0 };
+    (metadata as ClusterMetadata & { stepSeq?: number | null }).stepSeq = stepSeq;
     if (event.activityId && !metadata.listenerActivityIds.includes(event.activityId)) metadata.listenerActivityIds.push(event.activityId);
     if (event.actorId && !metadata.listenerActorIds.includes(event.actorId)) metadata.listenerActorIds.push(event.actorId);
     if (status === 'completed') metadata.completedCount += 1;
@@ -224,8 +242,10 @@ export class CommitteeStreamProjector {
     const momentId = this.id(event.runId, 'proceeding', domainEventId || event.id);
     const existing = this.moments.get(momentId);
     if (existing && existing.lastStreamSeq >= event.streamSeq) return {};
+    const stepSeq = this.stepSeqOfStep(event.runId, event.committedStepId);
     if (existing) {
       const updated = this.withRevision(existing, { lastStreamSeq: event.streamSeq });
+      updated.metadata = { ...updated.metadata, stepSeq };
       this.moments.upsert(updated);
       return { updated: momentId };
     }
@@ -244,7 +264,43 @@ export class CommitteeStreamProjector {
       ...(event.actorId ? { actorId: event.actorId } : {}),
       status: 'completed',
       title: event.summary ?? payload.type ?? 'Proceeding',
-      metadata: { type: payload.type ?? null, domainEventId },
+      metadata: { type: payload.type ?? null, domainEventId, stepSeq },
+      startedAt: event.occurredAt,
+      completedAt: event.occurredAt,
+    };
+    this.moments.upsert(moment);
+    return { created: momentId };
+  }
+
+  /** Delegation-private proceedings surface as technical notices (§9.7). */
+  private privateProceeding(event: RuntimeEvent): MomentDelta {
+    const payload = event.payload as { domainEventId?: string; type?: string };
+    const domainEventId = payload.domainEventId ?? '';
+    const momentId = this.id(event.runId, 'private', domainEventId || event.id);
+    const existing = this.moments.get(momentId);
+    if (existing && existing.lastStreamSeq >= event.streamSeq) return {};
+    const stepSeq = this.stepSeqOfStep(event.runId, event.committedStepId);
+    if (existing) {
+      const updated = this.withRevision(existing, { lastStreamSeq: event.streamSeq });
+      updated.metadata = { ...updated.metadata, stepSeq };
+      this.moments.upsert(updated);
+      return { updated: momentId };
+    }
+    const moment: StreamMoment = {
+      id: momentId,
+      runId: event.runId,
+      firstStreamSeq: event.streamSeq,
+      lastStreamSeq: event.streamSeq,
+      revision: 1,
+      projectionVersion: PROJECTION_VERSION,
+      kind: 'technical_notice',
+      hierarchyLevel: 'technical',
+      visibility: 'delegate_private',
+      ...(event.committedStepId ? { committedStepId: event.committedStepId } : {}),
+      ...(event.actorId ? { actorId: event.actorId } : {}),
+      status: 'completed',
+      title: event.summary ?? payload.type ?? 'Private record',
+      metadata: { type: payload.type ?? null, domainEventId, stepSeq },
       startedAt: event.occurredAt,
       completedAt: event.occurredAt,
     };

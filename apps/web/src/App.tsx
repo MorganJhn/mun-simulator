@@ -27,6 +27,8 @@ import type {
   Run,
   RuntimeSettings,
   ScenarioSummary,
+  StreamMoment,
+  StreamSnapshot,
   ToolCallRecord,
   TraceEvent,
 } from './types.js';
@@ -121,6 +123,7 @@ export function App() {
   const calls = useQuery({ queryKey: ['calls', runId], queryFn: () => request<ProviderMessage[]>(`/api/v1/runs/${runId}/provider-calls`), enabled: Boolean(runId) });
   const toolCalls = useQuery({ queryKey: ['tool-calls', runId], queryFn: () => request<ToolCallRecord[]>(`/api/v1/runs/${runId}/tool-calls`), enabled: Boolean(runId) });
   const traces = useQuery({ queryKey: ['traces', runId], queryFn: () => request<InvocationTrace[]>(`/api/v1/runs/${runId}/traces`), enabled: Boolean(runId) });
+  const stream = useQuery({ queryKey: ['stream', runId], queryFn: () => request<StreamSnapshot>(`/api/v2/runs/${runId}/stream?after=0&limit=500`), enabled: Boolean(runId) });
 
   const activeRun = run.data ?? selectedRun;
   const roster = delegates.data ?? [];
@@ -146,13 +149,105 @@ export function App() {
   useEffect(() => { if (selectedRun) sessionStorage.setItem(selectedRunKey, JSON.stringify(selectedRun)); }, [selectedRun]);
   useEffect(() => { if (settings.data && !hasSavedDraft) setDraft(draftFromRuntime(settings.data)); }, [hasSavedDraft, settings.data]);
 
+  // v2 live stream (§20.2, §21.1): server pushes moment deltas keyed by
+  // moment id + revision; the stream cache is patched in place and only the
+  // affected resources are invalidated. The first message of a connect is
+  // the tail of the replay batch (the server already applied everything
+  // past Last-Event-ID), so it only triggers one stream refetch. Invalidations
+  // are coalesced: a connect replays up to 2000 events, and a step commit
+  // alone fans out into hundreds of messages; per-message refetches would
+  // storm the API.
   useEffect(() => {
     if (!runId) return;
-    const stream = new EventSource(`/api/v1/runs/${runId}/stream`);
-    const invalidate = () => void queryClient.invalidateQueries();
-    const eventTypes = ['run.status_changed', 'step.committed', 'pause.requested', 'export.ready', 'run.error'];
-    for (const eventType of eventTypes) stream.addEventListener(eventType, invalidate);
-    return () => { for (const eventType of eventTypes) stream.removeEventListener(eventType, invalidate); stream.close(); };
+    const stream = new EventSource(`/api/v2/runs/${runId}/live`);
+    let connected = false;
+    const pendingKeys = new Set<string>();
+    let flushTimer: number | undefined;
+    // Moment deltas are merged in batches too: a connect replays up to 2000
+    // events, and patching the cache per message would re-render the whole
+    // stream view hundreds of times (each patch changes the moments array).
+    const momentBuffer: StreamMoment[] = [];
+    let patchTimer: number | undefined;
+    const flushMoments = () => {
+      if (momentBuffer.length === 0) return;
+      const batch = momentBuffer.splice(0, momentBuffer.length);
+      queryClient.setQueryData<StreamSnapshot | undefined>(['stream', runId], (current) => {
+        if (!current) return current;
+        let next = current.moments.slice();
+        let latest = current.latestStreamSeq;
+        let changed = false;
+        for (const moment of batch) {
+          const index = next.findIndex((item) => item.id === moment.id);
+          if (index >= 0 && next[index]!.revision >= moment.revision) continue;
+          if (index >= 0) next[index] = moment;
+          else next.push(moment);
+          changed = true;
+          latest = Math.max(latest, moment.lastStreamSeq);
+        }
+        if (!changed) return current;
+        next.sort((a, b) => a.firstStreamSeq - b.firstStreamSeq || a.lastStreamSeq - b.lastStreamSeq);
+        return { ...current, moments: next.slice(-500), latestStreamSeq: latest };
+      });
+    };
+    const scheduleInvalidate = (key: string[]) => {
+      pendingKeys.add(JSON.stringify(key));
+      if (flushTimer !== undefined) return;
+      flushTimer = window.setTimeout(() => {
+        flushTimer = undefined;
+        const keys = [...pendingKeys].map((keyText) => JSON.parse(keyText) as string[]);
+        pendingKeys.clear();
+        for (const key of keys) void queryClient.invalidateQueries({ queryKey: key });
+      }, 250);
+    };
+    const handle = (message: MessageEvent<string>) => {
+      let data: { moment?: StreamMoment; streamSeq?: number } | undefined;
+      try {
+        data = JSON.parse(message.data) as { moment?: StreamMoment; streamSeq?: number };
+      } catch {
+        return;
+      }
+      if (!connected) {
+        connected = true;
+        scheduleInvalidate(['stream', runId]);
+        return;
+      }
+      const moment = data?.moment;
+      if (moment) {
+        momentBuffer.push(moment);
+        if (patchTimer === undefined) {
+          patchTimer = window.setTimeout(() => {
+            patchTimer = undefined;
+            flushMoments();
+          }, 250);
+        }
+      }
+      if (message.type === 'step.committed') {
+        scheduleInvalidate(['steps', runId]);
+        scheduleInvalidate(['step-detail', runId]);
+        scheduleInvalidate(['events', runId]);
+        // v1 dual-write sources that the legacy adapter derives cards from.
+        scheduleInvalidate(['invocations', runId]);
+        scheduleInvalidate(['tool-calls', runId]);
+        scheduleInvalidate(['context', runId]);
+        scheduleInvalidate(['traces', runId]);
+      } else if (message.type === 'run.status_changed' || message.type === 'run.control_updated') {
+        scheduleInvalidate(['run', runId]);
+        scheduleInvalidate(['events', runId]);
+        scheduleInvalidate(['invocations', runId]);
+      } else if (message.type === 'activity.updated') {
+        scheduleInvalidate(['activity', runId]);
+      } else if (message.type.startsWith('trace.node')) {
+        scheduleInvalidate(['activity-trace', runId]);
+      }
+    };
+    const eventTypes = ['stream.moment_added', 'stream.moment_updated', 'activity.updated', 'trace.node_added', 'trace.node_updated', 'trace.node_completed', 'step.committed', 'run.control_updated', 'run.status_changed'];
+    for (const eventType of eventTypes) stream.addEventListener(eventType, handle);
+    return () => {
+      for (const eventType of eventTypes) stream.removeEventListener(eventType, handle);
+      stream.close();
+      if (flushTimer !== undefined) window.clearTimeout(flushTimer);
+      if (patchTimer !== undefined) window.clearTimeout(patchTimer);
+    };
   }, [runId]);
 
   const navigate = (next: Page) => {
@@ -181,7 +276,10 @@ export function App() {
     setCommandError(undefined);
     try {
       await request(`/api/v1/runs/${targetRunId}/commands`, { method: 'POST', headers: { 'Idempotency-Key': commandId }, body: JSON.stringify({ commandId, type }) });
-      await queryClient.invalidateQueries();
+      // §21.1: invalidate only the affected run's resources, never globally.
+      void queryClient.invalidateQueries({ queryKey: ['runs'] });
+      const keys: string[][] = [['run', targetRunId], ['events', targetRunId], ['steps', targetRunId], ['stream', targetRunId], ['state', targetRunId], ['delegates', targetRunId], ['invocations', targetRunId], ['tool-calls', targetRunId], ['context', targetRunId], ['traces', targetRunId], ['activity', targetRunId], ['activity-trace', targetRunId], ['step-detail', targetRunId], ['exports', targetRunId]];
+      for (const key of keys) void queryClient.invalidateQueries({ queryKey: key });
     } catch (error) {
       setCommandError(error instanceof Error ? error.message : 'The command did not complete.');
     } finally {
@@ -367,6 +465,7 @@ export function App() {
             run={activeRun}
             state={currentState}
             delegates={roster}
+            moments={stream.data?.moments ?? []}
             events={events.data ?? []}
             steps={steps.data ?? []}
             invocations={invocations.data ?? []}
@@ -375,7 +474,6 @@ export function App() {
             context={context.data ?? []}
             delegateDebug={delegateDebug.data}
             pending={pending}
-            traceError={traces.isError}
             selection={selection}
             onSelectionChange={setSelection}
             onCommand={command}

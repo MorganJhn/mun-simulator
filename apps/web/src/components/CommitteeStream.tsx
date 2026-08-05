@@ -47,6 +47,7 @@ export type CommitteeStreamProps = {
   onSelectActivity: (activityId: string, focusToolCallId?: string) => void;
   onSelectPublicEvent: (eventId: string) => void;
   onSelectDelegate: (delegateId: string) => void;
+  onSelectStep: (stepId: string, step: number) => void;
   onOpenControls: () => void;
   jumpRequest: { step: number; nonce: number } | undefined;
 };
@@ -652,7 +653,7 @@ function MomentCard({ moment, run, live, invocations, delegates, density, select
 
 /** The center column: moment-based proceedings timeline (instructions-v5.md §6). */
 export function CommitteeStream(props: CommitteeStreamProps) {
-  const { run, stepsVm, events, invocations, delegates, live, followLatest, density, onDensityChange, expandedSteps, onToggleStep, selectedActivityId, selectedEventId, historicalBanner, onFollowLatest, onSelectActivity, onSelectPublicEvent, onSelectDelegate, onOpenControls, jumpRequest } = props;
+  const { run, stepsVm, events, invocations, delegates, live, followLatest, density, onDensityChange, expandedSteps, onToggleStep, selectedActivityId, selectedEventId, historicalBanner, onFollowLatest, onSelectActivity, onSelectPublicEvent, onSelectDelegate, onSelectStep, onOpenControls, jumpRequest } = props;
 
   const regionRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<{ focusInput: () => void }>(null);
@@ -835,6 +836,16 @@ export function CommitteeStream(props: CommitteeStreamProps) {
             </button>
             <span className="stream-step__label">STEP {step} · {stepVm.stepLabel}</span>
             {stepVm.summary !== '' ? <span className="stream-step__summary">{stepVm.summary}</span> : null}
+            {run ? (
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm stream-step__inspect"
+                aria-label={`Inspect step ${step}`}
+                onClick={(event) => { event.stopPropagation(); onSelectStep(`${run.id}_step_${String(step).padStart(6, '0')}`, step); }}
+              >
+                Inspect
+              </button>
+            ) : null}
             <span className="stream-step__rule" aria-hidden="true" />
           </div>
         </div>

@@ -97,7 +97,7 @@ export class ActivityExecutor {
     this.activities.updateStatus({ activityId: activity.id, status: 'running', completedAt: null, startedStreamSeq: started.streamSeq });
     const rootId = this.node(ctx, activity.id, null, 0, 'activity_root', 'running', activity.activityType, {});
     this.node(ctx, activity.id, rootId, 1, 'trigger', 'completed', activity.triggerType, { triggerRef: activity.triggerRef ?? null, opportunityId: activity.opportunityId ?? null });
-    this.nextOrdinal.set(`${activity.id}:${rootId}`, 2);
+    this.nextOrdinal.set(activity.id, 2);
   }
 
   /** A provider-invocation node under the activity root (§3.5). */
@@ -228,8 +228,12 @@ export class ActivityExecutor {
     return row?.id ?? null;
   }
 
-  private takeOrdinal(ctx: AttemptContext, activityId: string, parentNodeId: string | null): number {
-    const key = `${activityId}:${parentNodeId ?? ''}`;
+  private takeOrdinal(ctx: AttemptContext, activityId: string, _parentNodeId: string | null): number {
+    // Ordinals are unique per ACTIVITY, not per parent: trace node ids are
+    // `trn_<activityId>_<ordinal>` and would collide across parents (the
+    // trigger under the root and the first tool under an invocation both
+    // take ordinal 1), silently dropping child nodes via INSERT OR IGNORE.
+    const key = activityId;
     const next = this.nextOrdinal.get(key) ?? 1;
     this.nextOrdinal.set(key, next + 1);
     return next;

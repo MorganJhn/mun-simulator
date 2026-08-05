@@ -651,6 +651,11 @@
   min-width: 0;
 }
 
+.stream-step__inspect {
+  flex: none;
+  margin-left: auto;
+}
+
 .stream-step__rule {
   flex: 1;
   height: 1px;

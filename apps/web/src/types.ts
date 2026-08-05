@@ -84,6 +84,8 @@ export type Invocation = {
   stage: string;
   payload_json?: string;
   step_seq?: number;
+  step_attempt_id?: string | null;
+  activity_id?: string | null;
   created_at: string;
 };
 
@@ -194,6 +196,103 @@ export type ResolutionStep = {
 };
 
 export type IntegrityReport = { ok: boolean; checks: Record<string, boolean> };
+
+// ---------------------------------------------------------------------------
+// v2 stream and trace API (backend revision §20)
+// ---------------------------------------------------------------------------
+
+export type StreamMomentKind =
+  | 'activity'
+  | 'listener_cluster'
+  | 'proceeding'
+  | 'step_boundary'
+  | 'control_notice'
+  | 'technical_notice';
+export type StreamMomentHierarchy = 'primary' | 'secondary' | 'ambient' | 'technical';
+export type StreamMomentStatus = 'scheduled' | 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled';
+
+/** One materialized stream moment; stable id + revision (§11.2). */
+export type StreamMoment = {
+  id: string;
+  runId: string;
+  firstStreamSeq: number;
+  lastStreamSeq: number;
+  revision: number;
+  projectionVersion: number;
+  kind: StreamMomentKind;
+  hierarchyLevel: StreamMomentHierarchy;
+  visibility: string;
+  activityId?: string;
+  stepAttemptId?: string;
+  committedStepId?: string;
+  actorId?: string;
+  status: StreamMomentStatus;
+  title: string;
+  summary?: string;
+  metadata: Record<string, unknown>;
+  startedAt: string;
+  completedAt?: string;
+};
+
+/** GET /api/v2/runs/:runId/stream (§20.1). */
+export type StreamSnapshot = {
+  runId: string;
+  after: number;
+  latestStreamSeq: number;
+  moments: StreamMoment[];
+  runtimeEvents: unknown[];
+};
+
+/** GET /api/v2/runs/:runId/activities/:activityId (§20.3). */
+export type ActivityDetail = {
+  activity: Record<string, unknown>;
+  attempt?: Record<string, unknown>;
+  committedStep?: Record<string, unknown>;
+  invocations: Array<Record<string, unknown>>;
+  context: Array<Record<string, unknown>>;
+  artifactEffects: unknown[];
+  failure: { message: string } | null;
+};
+
+/** One persisted trace node (§20.4). */
+export type TraceNodeRecord = {
+  id: string;
+  runId: string;
+  activityId: string;
+  parentNodeId: string | null;
+  ordinal: number;
+  revision: number;
+  nodeType: string;
+  status: string;
+  label: string;
+  summary: string | null;
+  inputRef: unknown;
+  outputRef: unknown;
+  metadata: Record<string, unknown>;
+  startedAt: string | null;
+  completedAt: string | null;
+};
+
+/** GET /api/v2/runs/:runId/activities/:activityId/trace (§20.4). */
+export type ActivityTraceResponse = {
+  runId: string;
+  activityId: string;
+  nodes: TraceNodeRecord[];
+  refs: Record<string, Record<string, unknown>>;
+};
+
+/** GET /api/v2/runs/:runId/steps/:stepId (§20.5). */
+export type StepDetail = {
+  step: Record<string, unknown>;
+  attempt?: Record<string, unknown>;
+  streamRange: { first: number; last: number };
+  activities: Array<Record<string, unknown>>;
+  events: Array<Record<string, unknown>>;
+  effects: Record<string, unknown>;
+  stateBeforeHash: string | null;
+  stateAfterHash: string | null;
+  randomDraws: unknown[];
+};
 
 export type ExportArtifact = {
   id: string;

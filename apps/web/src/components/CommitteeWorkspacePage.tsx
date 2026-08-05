@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { SearchX, X } from 'lucide-react';
-import type { ContextReading, Delegate, DelegateDebug, Invocation, InvocationTrace, ProceduralState, ResolutionStep, Run, ToolCallRecord, TraceEvent, ViewCursor } from '../types.js';
-import type { TraceNodeVm } from '../committeeWorkspace.model.js';
-import { buildCommitteeMoments, countMoments, defaultOpenStep } from '../committeeMoments.model.js';
+import type { ActivityDetail, ActivityTraceResponse, ContextReading, Delegate, DelegateDebug, Invocation, InvocationTrace, ProceduralState, ResolutionStep, Run, StreamMoment, ToolCallRecord, TraceEvent, ViewCursor } from '../types.js';
+import type { TraceNodeVm, ActivityTraceVm } from '../committeeWorkspace.model.js';
+import { countMoments, defaultOpenStep } from '../committeeMoments.model.js';
 import type { StreamDisplayMode } from '../committeeMoments.model.js';
-import { selectActivityIsHistorical, selectSelectedActivityTrace, selectShouldCollapseLeftRail } from '../committeeWorkspace.selectors.js';
+import { buildV2Moments, momentStep } from '../committeeMoments.v2.js';
+import { selectActivityIsHistorical, selectShouldCollapseLeftRail } from '../committeeWorkspace.selectors.js';
 import { defaultExpanded } from './ActivityTraceInspector.js';
 import { PlayByPlayControlPanel } from './PlayByPlayControlPanel.js';
 import { DelegateRoster } from './DelegateRoster.js';
@@ -12,21 +14,26 @@ import { CommitteeStream } from './CommitteeStream.js';
 import { ActivityTraceInspector } from './ActivityTraceInspector.js';
 import { DelegateInspector } from './DelegateInspector.js';
 import { PublicEventInspector } from './PublicEventInspector.js';
+import { StepInspector } from './StepInspector.js';
 import { SideSheet } from './primitives.js';
 import { queryClient } from '../query.js';
-import { invocationStep } from '../committeeWorkspace.model.js';
+import { invocationStep, traceStatus } from '../committeeWorkspace.model.js';
+import { activityTraceSummary, buildV2TraceTree } from '../traceTree.v2.js';
+import { request } from '../lib.js';
 import '../styles/workspace.css';
 
 export type InspectorSelection =
   | { kind: 'activity'; activityId: string }
   | { kind: 'delegate'; delegateId: string }
   | { kind: 'public_event'; eventId: string }
+  | { kind: 'step'; stepId: string }
   | { kind: 'none' };
 
 export type CommitteeWorkspacePageProps = {
   run?: Run | undefined;
   state?: ProceduralState | undefined;
   delegates: Delegate[];
+  moments: StreamMoment[];
   events: TraceEvent[];
   steps: ResolutionStep[];
   invocations: Invocation[];
@@ -35,7 +42,6 @@ export type CommitteeWorkspacePageProps = {
   context: ContextReading[];
   delegateDebug?: DelegateDebug | undefined;
   pending?: string | undefined;
-  traceError: boolean;
   selection: InspectorSelection;
   onSelectionChange: (selection: InspectorSelection) => void;
   onCommand: (type: 'advance_one_step' | 'run_to_pause' | 'pause' | 'export') => void;
@@ -76,7 +82,7 @@ function EmptyInspectorState() {
  * (live vs historical, spec §5-8) and the responsive rail/sheet rules.
  */
 export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
-  const { run, state, delegates, events, steps, invocations, toolCalls, traces, context, delegateDebug, pending, traceError, selection, onSelectionChange, onCommand, onOpenRunDetails } = props;
+  const { run, state, delegates, moments, events, steps, invocations, toolCalls, traces, context, delegateDebug, pending, selection, onSelectionChange, onCommand, onOpenRunDetails } = props;
 
   const desktop = useMediaQuery(DESKTOP_QUERY);
   const compact = useMediaQuery(COMPACT_QUERY);
@@ -97,8 +103,8 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
 
   const visibleEvents = events;
   const stepsVm = useMemo(
-    () => buildCommitteeMoments(visibleEvents, invocations, toolCalls, steps, delegates, traces),
-    [visibleEvents, invocations, toolCalls, steps, delegates, traces],
+    () => buildV2Moments({ moments, events: visibleEvents, invocations, toolCalls, steps, delegates }),
+    [moments, visibleEvents, invocations, toolCalls, steps, delegates],
   );
   const publicEvents = useMemo(() => visibleEvents.filter((item) => item.visibility === 'public'), [visibleEvents]);
   const momentCount = useMemo(() => countMoments(stepsVm), [stepsVm]);
@@ -112,12 +118,12 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
     [stepsVm, run?.stepSeq, terminal],
   );
   const selectedStep = useMemo(() => {
-    if (selection.kind === 'activity') {
-      const invocation = invocations.find((item) => item.id === selection.activityId);
-      if (invocation) return invocationStep(invocation);
-    }
-    return undefined;
-  }, [selection, invocations]);
+    if (selection.kind !== 'activity') return undefined;
+    const moment = moments.find((item) => item.activityId === selection.activityId);
+    if (moment) return momentStep(moment, invocations);
+    const invocation = invocations.find((item) => item.activity_id === selection.activityId);
+    return invocation ? invocationStep(invocation) : undefined;
+  }, [selection, moments, invocations]);
   const effectiveExpandedSteps = useMemo(() => {
     // §12.3 collapse-by-default applies to completed runs only; live/paused
     // runs keep every step visible (explicit user collapses still win).
@@ -172,17 +178,29 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
     pendingFocusRef.current = undefined;
   }, [selection]);
 
+  /** Resolve legacy invocation ids (roster, legacy model rows) to server activity ids (§21.1). */
+  const resolveActivityId = (activityId: string): string =>
+    invocations.find((item) => item.id === activityId)?.activity_id ?? activityId;
+
+  /** Historical step for an activity: its owning moment, else its attempt step. */
+  const activityStepOf = (activityId: string): number => {
+    const moment = moments.find((item) => item.activityId === activityId);
+    if (moment) return momentStep(moment, invocations);
+    const invocation = invocations.find((item) => item.activity_id === activityId);
+    return invocation ? invocationStep(invocation) : 0;
+  };
+
   const selectActivity = (activityId: string, focusToolCallId?: string) => {
-    const invocation = invocations.find((item) => item.id === activityId);
-    const step = invocation ? invocationStep(invocation) : 0;
+    const resolved = resolveActivityId(activityId);
+    const step = activityStepOf(resolved);
     const currentStep = run?.stepSeq ?? 0;
     if (terminal || step < currentStep) {
-      setCursor({ mode: 'historical', step, activityId });
+      setCursor({ mode: 'historical', step, activityId: resolved });
     } else {
       setCursor({ mode: 'live' });
     }
     pendingFocusRef.current = focusToolCallId;
-    onSelectionChange({ kind: 'activity', activityId });
+    onSelectionChange({ kind: 'activity', activityId: resolved });
     setFocusToolCallId(focusToolCallId);
     setControlsOpen(false);
   };
@@ -240,16 +258,56 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
     }
   };
 
-  const activeInvocation = selection.kind === 'activity' ? invocations.find((item) => item.id === selection.activityId) : undefined;
   const selectedDelegate = selection.kind === 'delegate' ? delegates.find((item) => item.id === selection.delegateId) : undefined;
   const selectedPublicEvent = selection.kind === 'public_event' ? publicEvents.find((item) => item.id === selection.eventId) : undefined;
-  const selectedTrace = useMemo(
-    () => (activeInvocation ? selectSelectedActivityTrace(activeInvocation, traces, context, publicEvents, steps) : undefined),
-    [activeInvocation, traces, context, publicEvents, steps],
-  );
+
+  // Persisted v2 activity detail + trace (§20.4, §21.1): the inspector no
+  // longer rebuilds traces from raw provider/tool tables.
+  const selectedActivityId = selection.kind === 'activity' ? selection.activityId : undefined;
+  const activityDetail = useQuery({
+    queryKey: ['activity', runId, selectedActivityId],
+    queryFn: () => request<ActivityDetail>(`/api/v2/runs/${runId}/activities/${selectedActivityId}`),
+    enabled: Boolean(runId && selectedActivityId),
+  });
+  const activityTrace = useQuery({
+    queryKey: ['activity-trace', runId, selectedActivityId],
+    queryFn: () => request<ActivityTraceResponse>(`/api/v2/runs/${runId}/activities/${selectedActivityId}/trace`),
+    enabled: Boolean(runId && selectedActivityId),
+  });
+  const activityVm = useMemo(() => {
+    const detail = activityDetail.data;
+    const trace = activityTrace.data;
+    if (!detail || !trace) return undefined;
+    const tree = buildV2TraceTree(trace);
+    if (!tree) return undefined;
+    const summary = activityTraceSummary(detail.activity, detail.attempt);
+    const activity: Invocation = {
+      id: detail.activity.id as string,
+      delegate_id: summary.delegateId,
+      reason: summary.title,
+      status: summary.status,
+      stage: 'committed',
+      created_at: summary.startedAt,
+      ...(summary.step > 0 ? { step_seq: summary.step } : {}),
+    };
+    const vm: ActivityTraceVm = {
+      activityId: detail.activity.id as string,
+      delegateId: summary.delegateId,
+      title: summary.title,
+      status: traceStatus(summary.status),
+      startedAt: summary.startedAt,
+      step: summary.step,
+      root: tree.root,
+      ...(summary.finishedAt !== undefined ? { finishedAt: summary.finishedAt } : {}),
+      ...(summary.committedAt !== undefined ? { committedAt: summary.committedAt } : {}),
+    };
+    return { activity, vm };
+  }, [activityDetail.data, activityTrace.data]);
 
   const retryTrace = () => {
-    if (run) void queryClient.invalidateQueries({ queryKey: ['traces', run.id] });
+    if (!run || !selectedActivityId) return;
+    void queryClient.invalidateQueries({ queryKey: ['activity', run.id] });
+    void queryClient.invalidateQueries({ queryKey: ['activity-trace', run.id] });
   };
 
   const overlay = !desktop && selection.kind !== 'none';
@@ -266,16 +324,16 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   })();
 
   const inspectorBody = (() => {
-    if (selection.kind === 'activity' && activeInvocation) {
+    if (selection.kind === 'activity' && activityVm) {
       return (
         <ActivityTraceInspector
-          activity={activeInvocation}
-          trace={selectedTrace}
+          activity={activityVm.activity}
+          trace={activityVm.vm}
           delegates={delegates}
-          historical={selectActivityIsHistorical(invocationStep(activeInvocation), run, cursor)}
+          historical={selectActivityIsHistorical(activityVm.vm.step, run, cursor)}
           terminal={terminal}
-          loading={traces.length === 0 && activeInvocation.status === 'running'}
-          traceError={traceError}
+          loading={activityDetail.isLoading || activityTrace.isLoading}
+          traceError={activityDetail.isError || activityTrace.isError}
           expandedIds={expandedIds}
           collapsedIds={collapsedIds}
           focusToolCallId={focusToolCallId}
@@ -283,6 +341,17 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
           onClose={closeInspector}
           onSelectDelegate={selectDelegate}
           onRetry={retryTrace}
+          overlay={overlay}
+        />
+      );
+    }
+    if (selection.kind === 'step') {
+      return (
+        <StepInspector
+          runId={run?.id ?? ''}
+          stepId={selection.stepId}
+          delegates={delegates}
+          onClose={closeInspector}
           overlay={overlay}
         />
       );
@@ -347,6 +416,16 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
           onSelectActivity={selectActivity}
           onSelectPublicEvent={selectPublicEvent}
           onSelectDelegate={selectDelegate}
+          onSelectStep={(stepId, step) => {
+            const currentStep = run?.stepSeq ?? 0;
+            if (terminal || step < currentStep) {
+              setCursor({ mode: 'historical', step });
+            } else {
+              setCursor({ mode: 'live' });
+            }
+            onSelectionChange({ kind: 'step', stepId });
+            setControlsOpen(false);
+          }}
           onOpenControls={() => { setControlsOpen(true); closeInspector(); }}
           jumpRequest={jumpRequest}
         />
@@ -366,16 +445,20 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
               ? 'Delegate'
               : selection.kind === 'public_event'
                 ? 'Public event'
-                : 'Activity trace'
+                : selection.kind === 'step'
+                  ? 'Step'
+                  : 'Activity trace'
           }
           subtitle={
             selection.kind === 'delegate'
               ? selectedDelegate?.country
               : selection.kind === 'activity'
-                ? delegates.find((item) => item.id === activeInvocation?.delegate_id)?.country
-                : selectedPublicEvent
-                  ? delegates.find((item) => item.id === selectedPublicEvent.actorId)?.country
-                  : undefined
+                ? delegates.find((item) => item.id === activityVm?.activity.delegate_id)?.country
+                : selection.kind === 'step'
+                  ? `Step ${selection.stepId.slice(-6)}`
+                  : selectedPublicEvent
+                    ? delegates.find((item) => item.id === selectedPublicEvent.actorId)?.country
+                    : undefined
           }
           width={440}
           maxWidth={520}

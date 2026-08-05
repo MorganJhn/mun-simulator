@@ -14,6 +14,34 @@ const argv=process.argv.slice(2);
 const flag=(name:string,fallback?:string):string|undefined=>{const index=argv.indexOf(name);return index>=0?argv[index+1]??fallback:fallback;};
 const output=(value:unknown)=>console.log(JSON.stringify(value,null,2));
 const runSmoke=async()=>{const run=await app.createRun({scenarioId:'smoke-paros',mode:'mock',mockProfile:'happy_path',seed:'smoke'});let done=await app.runToPause(run.id);while(done.status!=='completed')done=await app.runToPause(run.id);output({run:done.id,status:done.status,exports:app.createExports(run.id).directory});};
+/** §24 stream:verify — deterministic run, stream/trace invariants, projection rebuild equivalence, integrity. */
+const verifyStream=async()=>{const {mkdtempSync}=await import('node:fs');const {tmpdir}=await import('node:os');const {join}=await import('node:path');const root=mkdtempSync(join(tmpdir(),'mun-verify-'));const verifyStore=new HarnessDatabase(join(root,'db.sqlite'));const verifyApp=new HarnessApplication(verifyStore,scenarioRoot,join(root,'exports'));const run=await verifyApp.createRun({scenarioId:'smoke-paros',mode:'mock',mockProfile:'happy_path',seed:'verify'});let done=await verifyApp.runToPause(run.id);while(done.status!=='completed')done=await verifyApp.runToPause(run.id);const runId=run.id;const checks:Array<{check:string;ok:boolean;detail?:string}>=[];
+  const runtime=verifyStore.db.prepare('SELECT stream_seq FROM runtime_events WHERE run_id=? ORDER BY stream_seq').all(runId) as Array<{stream_seq:number}>;
+  const contiguous=runtime.every((row,index)=>row.stream_seq===index+1);
+  checks.push({check:'continuous runtime event sequence',ok:contiguous,detail:contiguous?`${runtime.length} events`:`gap at ${runtime.findIndex((row,index)=>row.stream_seq!==index+1)+1}`});
+  const orphanActivities=verifyStore.db.prepare('SELECT COUNT(*) AS n FROM activities a LEFT JOIN step_attempts t ON t.id=a.step_attempt_id WHERE a.run_id=? AND t.id IS NULL').get(runId) as {n:number};
+  checks.push({check:'activities reference valid attempts',ok:orphanActivities.n===0,detail:`${orphanActivities.n} orphan activities`});
+  const invocations=verifyStore.db.prepare('SELECT COUNT(*) AS n FROM invocations i LEFT JOIN activities a ON a.id=i.activity_id WHERE i.run_id=? AND i.activity_id IS NOT NULL AND a.id IS NULL').get(runId) as {n:number};
+  checks.push({check:'invocations reference valid activities',ok:invocations.n===0,detail:`${invocations.n} orphans`});
+  const roots=verifyStore.db.prepare("SELECT COUNT(*) AS n FROM activity_trace_nodes WHERE run_id=? AND parent_node_id IS NULL").get(runId) as {n:number};
+  const activities=verifyStore.db.prepare("SELECT COUNT(*) AS n FROM activities WHERE run_id=? AND status!='scheduled'").get(runId) as {n:number};
+  checks.push({check:'one root trace node per activity',ok:roots.n===activities.n,detail:`${roots.n} roots / ${activities.n} started activities`});
+  const badParents=verifyStore.db.prepare('SELECT COUNT(*) AS n FROM activity_trace_nodes c WHERE c.run_id=? AND c.parent_node_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM activity_trace_nodes p WHERE p.id=c.parent_node_id AND p.activity_id=c.activity_id)').get(runId) as {n:number};
+  checks.push({check:'trace nodes have valid parents',ok:badParents.n===0,detail:`${badParents.n} invalid parents`});
+  const unlinkedSteps=verifyStore.db.prepare("SELECT COUNT(*) AS n FROM resolution_steps r WHERE r.run_id=? AND NOT EXISTS (SELECT 1 FROM step_attempts t WHERE t.run_id=r.run_id AND t.intended_step_seq=r.step_seq AND t.status='committed')").get(runId) as {n:number};
+  checks.push({check:'committed steps reference committed attempts',ok:unlinkedSteps.n===0,detail:`${unlinkedSteps.n} unlinked steps`});
+  const before=verifyApp.streamSnapshot(runId,0,200);
+  await verifyApp.rebuildProjection(runId);
+  const after=verifyApp.streamSnapshot(runId,0,200);
+  const canonical=(value:unknown)=>JSON.stringify(value,(key,item)=>key==='moments'?[...item as unknown[]].sort((a,b)=>String((a as {id:string}).id).localeCompare(String((b as {id:string}).id))):item);
+  checks.push({check:'projection rebuild equivalence',ok:canonical(before.moments)===canonical(after.moments)});
+  const integrity=verifyApp.integrity(runId);
+  const integrityFailures=Object.entries(integrity.checks).filter(([,ok])=>!ok).map(([name])=>name);
+  checks.push({check:'integrity checks',ok:integrityFailures.length===0,...(integrityFailures.length?{detail:integrityFailures.join(', ')}:{})});
+  const failed=checks.filter((check)=>!check.ok);
+  output({run:runId,status:done.status,checks,failed:failed.length?failed:undefined});
+  if(failed.length)process.exitCode=5;
+  verifyStore.close();};
 const createRun=async()=>{const seed=flag('--seed');const model=flag('--model');const reasoningEffort=flag('--reasoning');return output(await app.createRun({scenarioId:flag('--scenario')??'paros-2024',mode:flag('--mode')==='provider'?'provider':'mock',mockProfile:(flag('--profile')??'happy_path') as 'happy_path'|'no_action'|'fault_injection',...(seed===undefined?{}:{seed}),...(model===undefined?{}:{model}),...(reasoningEffort===undefined?{}:{reasoningEffort})}));};
 const scenarioValidate=(path?:string)=>{if(path){const resolved=resolve(path);const scenario=loadScenario(dirname(resolved),basename(resolved));console.log(`${scenario.id}: valid (${scenario.delegations.length} delegates)`);return;}for(const id of ['paros-2024','smoke-paros']){const scenario=loadScenario(scenarioRoot,id);console.log(`${scenario.id}: valid (${scenario.delegations.length} delegates)`);}};
 const serve=async()=>{const host=process.env.MUN_HOST??'127.0.0.1';if(host!=='127.0.0.1'&&host!=='localhost'&&host!=='::1')console.warn(`WARNING: ${host} is an unsupported remote bind. This API has no authentication.`);const server=buildServer(app);await server.listen({host,port:Number(process.env.MUN_PORT??4310)});};
@@ -44,4 +72,5 @@ else if(command==='run'&&args[0]==='inspect'){const runId=args[1]??'';output({ru
 else if(command==='run'&&args[0]==='export')output(app.createExports(args[1]??'',flag('--output')===undefined?undefined:resolve(flag('--output')!)));
 else if(command==='stream'&&args[0]==='rebuild')output(await app.rebuildProjection(args[1]??''));
 else if(command==='stream'&&args[0]==='moments')output(app.streamSnapshot(args[1]??'',0,200));
-else {console.error('Usage: serve | db migrate | db check <run-id> | scenario list | scenario validate <scenario-path> | provider probe --provider opencode-go | run create --scenario <id> --mode mock|provider --profile <profile> --seed <seed> | run step <run-id> | run to-pause <run-id> | run pause <run-id> | run resume <run-id> | run inspect <run-id> | run export <run-id> | stream rebuild <run-id> | stream moments <run-id>');process.exitCode=2;}
+else if(command==='verify'||command==='stream:verify')await verifyStream();
+else {console.error('Usage: serve | db migrate | db check <run-id> | scenario list | scenario validate <scenario-path> | provider probe --provider opencode-go | run create --scenario <id> --mode mock|provider --profile <profile> --seed <seed> | run step <run-id> | run to-pause <run-id> | run pause <run-id> | run resume <run-id> | run inspect <run-id> | run export <run-id> | stream rebuild <run-id> | stream moments <run-id> | verify');process.exitCode=2;}

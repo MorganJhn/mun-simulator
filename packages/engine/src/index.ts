@@ -1,43 +1,35 @@
-import { ToolSchemas } from '../../contracts/src/index.js';
-import type { DelegateView, InvocationReason, ProceduralPhase, RunView, ToolCallInput, ToolResult, TraceEvent } from '../../contracts/src/index.js';
-import { DelegateToolExecutor } from '../../application/src/tool-executor.js';
+import type { DelegateView, InvocationReason, ProceduralPhase, RunView, TraceEvent } from '../../contracts/src/index.js';
 import { ActivityExecutor, type AttemptContext } from '../../application/src/activity-executor.js';
+import { StepCommitter, type CommitResult, type ProceduralState } from '../../application/src/step-committer.js';
+import { fallbackMotion, reduceBallot, reduceFloorWindow, reduceFormalPoints, reduceListenerBatch, reduceMotionValidation, reduceMotionWindow, reducePointResponse, reducePreparation, reduceReset, reduceSpeech, type StepDecision } from '../../application/src/resolution-reducer.js';
 import { planCompaction, planNextStep } from '../../application/src/resolution-planner.js';
 import { RuntimeEventService } from '../../application/src/runtime-event-service.js';
-import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallResult, type ProviderMessage } from '../../providers/src/index.js';
+import { DeterministicMockAdapter, type ProviderAdapter } from '../../providers/src/index.js';
 import { HarnessDatabase, NodeLivePublisher, SqliteRuntimeEventStore, type CommitEffects } from '../../persistence/src/index.js';
-import { codePointLength, normalizeText } from '../../domain/src/text.js';
 import { deterministicPick } from '../../domain/src/prng.js';
 import { assertTransition, evaluateSpeech, requiredYes, selectSpeaker, validateMotion } from '../../domain/src/procedure.js';
-import { toolError, toolsFor, validateToolBatch } from '../../domain/src/tools.js';
-import { buildAssignmentPrompt, buildInvocationPrompt, buildProtocolPrompt, PROMPT_TEMPLATE_VERSION } from '../../prompts/src/index.js';
-import { compactionBrief, contextLevel } from '../../domain/src/context.js';
-import type { PlannedActivity, ResolutionPlan } from '../../domain/src/resolution-plan.js';
+import { codePointLength } from '../../domain/src/text.js';
+import { toolsFor } from '../../domain/src/tools.js';
+import { compactionBrief } from '../../domain/src/context.js';
+import type { ResolutionPlan } from '../../domain/src/resolution-plan.js';
 
-type State = { prepared: string[]; preparationContinuations: Record<string,number>; preparationFinalizations:Record<string,number>; preparationSourceReads:Record<string,number>; motionIds: string[]; orderedMotionIds: string[]; motionCursor: number; selectedMotion?: { id:string; totalSeconds:number; speakerSeconds:number; topic:string; fallback:boolean }; caucusRemaining: number; priorSpeaker: string | null; currentSpeaker: string | null; pendingPoint?: { eventId:string; delegateId:string; target:string; pointType:string; content:string }; };
-type PendingMemoryWrite = {kind:'research'|'notebook';delegateId:string;content:string;codePoints:number};
-type ToolLoopResult = ProviderCallResult & { modelContinuations:number;sourceReads:number;memoryWrites:PendingMemoryWrite[];budgetExhausted?:boolean };
-type ActivityLinks = { attemptId: string; activityId: string };
-const assistantMessage=(result:ProviderCallResult):ProviderMessage=>({role:'assistant',content:result.content,...(result.toolCalls.length?{toolCalls:result.toolCalls.map((call)=>({id:call.id,name:call.name,arguments:call.arguments}))}:{})});
-const toolMessage=(toolCallId:string,content:string):ProviderMessage=>({role:'tool',content,toolCallId});
-const storeToolMessage=(store:HarnessDatabase,runId:string,delegateId:string,phase:'preparation'|'conference',invocationId:string,providerCallId:string,content:string,links?:ActivityLinks):void=>{const sessionInfo=store.activeSessionInfo(runId,delegateId,phase);const invocation=store.db.prepare('SELECT invocation_id FROM tool_calls WHERE run_id=? AND provider_call_id=?').get(runId,providerCallId) as {invocation_id:string}|undefined;store.db.prepare('INSERT OR REPLACE INTO provider_messages(id,run_id,session_id,invocation_id,message_order,role,normalized_content,normalized_payload_json,raw_request_json,raw_response_json,staged,step_attempt_id,activity_id,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(`pmsg_tool_${providerCallId}`,runId,sessionInfo?.id??null,invocation?.invocation_id??null,1,'tool',content,JSON.stringify(toolMessage(providerCallId,content)),null,null,1,links?.attemptId??null,links?.activityId??null,'staged',new Date().toISOString());};
+type State = ProceduralState;
 const asState = (input: Record<string,unknown>): State => input as unknown as State;
 const event = (visibility: TraceEvent['visibility'], type: string, content: string, actorId: string | null = null, payload: Record<string,unknown> = {}): Omit<TraceEvent,'id'|'stepId'|'eventSeq'|'publicSeq'|'createdAt'> => ({ visibility,type,content,actorId,payload });
-const conferenceReadTools=new Set(['read_research_bank','read_conference_notes','read_transcript','inspect_current_state']);
 
 export class SimulationEngine {
   private readonly executor: ActivityExecutor;
+  private readonly committer: StepCommitter;
   private attempt: AttemptContext | undefined;
   private plan: ResolutionPlan | undefined;
-  private activityByKey = new Map<string, PlannedActivity>();
   private signal: AbortSignal | undefined;
   constructor(private readonly store: HarnessDatabase, private readonly provider: ProviderAdapter, spine?: RuntimeEventService) {
-    this.executor = new ActivityExecutor(store, spine ?? new RuntimeEventService(new SqliteRuntimeEventStore(store.db), new NodeLivePublisher()));
+    this.executor = new ActivityExecutor(store, spine ?? new RuntimeEventService(new SqliteRuntimeEventStore(store.db), new NodeLivePublisher()), provider);
+    this.committer = new StepCommitter(store, this.executor);
   }
   private async parallel<T,R>(items:T[],limit:number,work:(item:T)=>Promise<R>):Promise<R[]>{const results=new Array<R>(items.length);let cursor=0;const worker=async()=>{while(true){const index=cursor;cursor+=1;if(index>=items.length)return;results[index]=await work(items[index]!);}};await Promise.all(Array.from({length:Math.min(Math.max(1,limit),items.length)},worker));return results;}
   private nextWorkerEpoch(runId: string, intendedStepSeq: number): number {
-    const row = this.store.db.prepare('SELECT COALESCE(MAX(worker_epoch),0) AS n FROM step_attempts WHERE run_id=? AND intended_step_seq=?').get(runId, intendedStepSeq) as { n: number };
-    return row.n + 1;
+    return this.store.nextAttemptEpoch(runId, intendedStepSeq);
   }
   async advance(runId: string, opts?: { workerOwner?: string; workerEpoch?: number; signal?: AbortSignal }): Promise<{ stepId:string; stepSeq:number; phase:ProceduralPhase; cancelled?: boolean }> {
     if (opts?.signal?.aborted) return { cancelled: true, stepId: '', stepSeq: this.store.getRun(runId)?.stepSeq ?? 0, phase: 'preparation' };
@@ -52,14 +44,13 @@ export class SimulationEngine {
       if (opts?.workerOwner && opts.workerOwner !== 'engine') {
         // §16.2: the fencing token must match the committing attempt, so the
         // run_control epoch tracks the attempt epoch (retries increment it).
-        this.store.db.prepare('UPDATE run_control SET worker_epoch=?,updated_at=? WHERE run_id=? AND worker_owner=?').run(this.attempt.workerEpoch, new Date().toISOString(), runId, opts.workerOwner);
+        this.store.syncWorkerEpoch(runId, opts.workerOwner, this.attempt.workerEpoch);
       }
       this.plan = plan;
-      this.activityByKey = new Map(plan.activities.map((activity) => [this.activityKey(activity), activity]));
       const result = compactDelegate ? this.compactSession(run, state, compactDelegate) : await this.dispatch(run, state);
       return result;
-    } catch(error){const hardStop=error as Error&{code?:string;delegateId?:string};if(this.attempt)this.executor.failAttempt(this.attempt,error instanceof Error?error:new Error(String(error)));if(hardStop.code==='context_hard_stop'&&hardStop.delegateId){const delegate=this.store.delegates(runId).find((item)=>item.id===hardStop.delegateId);if(delegate){this.store.abandonStaged(runId);const plan=planCompaction(run,delegate,this.nextWorkerEpoch(runId,run.stepSeq+1));this.attempt=this.executor.openAttempt(run,plan);this.plan=plan;this.activityByKey=new Map(plan.activities.map((activity)=>[this.activityKey(activity),activity]));const result=this.compactSession(run,state,delegate);return result;}}throw error;}
-    finally { this.attempt = undefined; this.plan = undefined; this.activityByKey.clear(); this.signal = undefined; }
+    } catch(error){const hardStop=error as Error&{code?:string;delegateId?:string};if(this.attempt)this.executor.failAttempt(this.attempt,error instanceof Error?error:new Error(String(error)));if(hardStop.code==='context_hard_stop'&&hardStop.delegateId){const delegate=this.store.delegates(runId).find((item)=>item.id===hardStop.delegateId);if(delegate){this.store.abandonStaged(runId);const plan=planCompaction(run,delegate,this.nextWorkerEpoch(runId,run.stepSeq+1));this.attempt=this.executor.openAttempt(run,plan);this.plan=plan;const result=this.compactSession(run,state,delegate);return result;}}throw error;}
+    finally { this.attempt = undefined; this.plan = undefined; this.signal = undefined; }
   }
   private async dispatch(run: RunView, state: State): Promise<{stepId:string;stepSeq:number;phase:ProceduralPhase}> {
     switch (run.phase) {
@@ -79,178 +70,79 @@ export class SimulationEngine {
       default: throw new Error(`No advance handler for ${run.phase}`);
     }
   }
-  private readonly activityReason: Record<string, InvocationReason> = {
-    research_assignment: 'preparation_research',
-    preparation_finalization: 'preparation_finalize',
-    prepare_motion: 'motion_intent',
-    cast_vote: 'procedural_vote',
-    request_floor: 'floor_intent',
-    deliver_speech: 'recognized_speech',
-    listen_to_speech: 'listen_to_utterance',
-    raise_point: 'formal_point',
-    answer_point: 'answer_directed_point',
-  };
-  private activityKey(activity: PlannedActivity): string {
-    const reason = this.activityReason[activity.activityType];
-    return reason && activity.actorId ? `${activity.actorId}:${reason}` : 'system';
-  }
-  private activityFor(delegateId: string, reason: InvocationReason): PlannedActivity {
-    const activity = this.activityByKey.get(`${delegateId}:${reason}`);
-    if (!activity) throw new Error(`No planned activity for ${delegateId}:${reason}`);
-    return activity;
-  }
-  private compactionCandidate(run:RunView):DelegateView|undefined{if(run.phase==='preparation'||run.phase==='conference_reset'||run.phase==='caucus_closed'||run.phase==='run_complete')return undefined;const row=this.store.db.prepare("SELECT context_telemetry.delegate_id FROM context_telemetry JOIN agent_sessions ON agent_sessions.id=context_telemetry.session_id WHERE context_telemetry.run_id=? AND context_telemetry.staged=0 AND agent_sessions.status='active' AND context_telemetry.level IN ('compact','hard_stop') ORDER BY context_telemetry.created_at,context_telemetry.id LIMIT 1").get(run.id) as {delegate_id:string}|undefined;return row?this.store.delegates(run.id).find((delegate)=>delegate.id===row.delegate_id):undefined;}
+  private compactionCandidate(run:RunView):DelegateView|undefined{if(run.phase==='preparation'||run.phase==='conference_reset'||run.phase==='caucus_closed'||run.phase==='run_complete')return undefined;const delegateId=this.store.compactionCandidate(run.id);return delegateId?this.store.delegates(run.id).find((delegate)=>delegate.id===delegateId):undefined;}
   private compactionReason(phase:ProceduralPhase):InvocationReason{return phase==='motion_window'?'motion_intent':phase==='motion_ballot'?'procedural_vote':phase==='floor_window'?'floor_intent':phase==='speech'?'recognized_speech':phase==='listener_batch'?'listen_to_utterance':phase==='formal_point_window'?'formal_point':phase==='point_response'?'answer_directed_point':'motion_intent';}
   private compactSession(run:RunView,state:State,delegate:DelegateView):{stepId:string;stepSeq:number;phase:ProceduralPhase}{const scenario=this.store.scenario(run.id);const session=this.store.activeSessionInfo(run.id,delegate.id,'conference');if(!session)throw new Error('Conference session is unavailable for compaction.');const notebook=this.store.readMemory('notebook',run.id,delegate.id);const publicEvents=this.store.events(run.id,'public');const brief=compactionBrief({country:delegate.country,committee:scenario.committee,agenda:scenario.agenda,knowledgeDate:scenario.knowledgeDate,phase:run.phase,cursor:session.cursor,notebook:notebook.content,ownSpeeches:publicEvents.filter((item)=>item.actorId===delegate.id&&item.type==='speech.delivered').map((item)=>item.content),lastPublicEvents:publicEvents.map((item)=>item.content),tools:toolsFor(this.compactionReason(run.phase),scenario.procedure.allowPointsOfInformation)});return this.transition(run,state,run.phase,'session.compacted',[event('system','session.compacted',`${delegate.country} received a compacted conference session.`,delegate.id,{fromGeneration:session.id,briefLength:codePointLength(brief)})],undefined,{compactSessions:[{delegateId:delegate.id,brief}]});}
-  private async invoke(run: RunView, delegate: DelegateView, reason: InvocationReason, continuation: number, opportunityId: string, messages: ProviderMessage[], executed: Set<string>, availableToolNames=toolsFor(reason), timeoutMs=run.config.provider.timeoutSeconds*1000, links?: ActivityLinks): Promise<ProviderCallResult> {
-    const invocationId=`${run.id}_inv_${String(run.stepSeq+1).padStart(6,'0')}_${delegate.id}_${reason}_${continuation}`;
-    const sessionPhase=reason.startsWith('preparation')?'preparation':'conference';const activeSession=this.store.activeSessionInfo(run.id,delegate.id,sessionPhase);
-    this.store.db.prepare('INSERT OR REPLACE INTO invocations(id,run_id,delegate_id,reason,status,stage,step_attempt_id,activity_id,payload_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)').run(invocationId,run.id,delegate.id,reason,'running','staged',links?.attemptId??null,links?.activityId??null,JSON.stringify({opportunityId,continuation}),new Date().toISOString());
-    try { const allowedToolNames=availableToolNames; const input={runSeed:run.seed,delegateId:delegate.id,country:delegate.country,reason,continuation,opportunityId,messages,allowedToolNames,reasoningEffort:run.config.provider.reasoningEffort,timeoutMs,correlationId:invocationId,tools:allowedToolNames.map((name)=>({type:'function' as const,function:{name,strict:true,parameters:ToolSchemas[name]}}))};this.store.db.prepare('UPDATE invocations SET payload_json=? WHERE id=?').run(JSON.stringify({opportunityId,continuation,promptTemplateVersion:PROMPT_TEMPLATE_VERSION,messages,allowedToolNames}),invocationId);const counted=await this.provider.countTokens({text:JSON.stringify(input)});const estimatedTokens=counted.tokens+8192;const level=contextLevel(estimatedTokens);this.store.db.prepare('INSERT OR REPLACE INTO context_telemetry(id,run_id,delegate_id,session_id,invocation_id,estimated_tokens,level,estimated,staged,step_attempt_id,activity_id,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(`ctx_${invocationId}`,run.id,delegate.id,activeSession?.id??null,invocationId,estimatedTokens,level,1,1,links?.attemptId??null,links?.activityId??null,'staged',new Date().toISOString());if(sessionPhase==='conference'&&level==='hard_stop')throw Object.assign(new Error('The conference session reached the recall limit.'),{code:'context_hard_stop',delegateId:delegate.id});const ctx=this.attempt;const invocationNode=ctx&&links?this.executor.invocationNode(ctx,links.activityId,`Provider invocation ${continuation + 1}`,{invocationId,model:run.config.provider.model,reason}):null;if(ctx&&links)this.executor.childNode(ctx,links.activityId,invocationNode!,'context_delivery','Context delivered',{estimatedTokens,level});const result=await this.provider.complete(input);for(const call of result.toolCalls){if(ctx&&links)this.executor.childNode(ctx,links.activityId,invocationNode!,'tool_call',call.name,{providerCallId:call.id,status:'validated'});}
-      const validation=result.toolCalls.some((call)=>!allowedToolNames.includes(call.name as never))?toolError('tool_unavailable','That action is not available during this opportunity.',true):validateToolBatch(result.toolCalls as ToolCallInput[],reason,continuation,new Set(),allowedToolNames);
-      const status=validation.ok?'validated':'format_failure';
-      this.store.db.prepare('INSERT OR REPLACE INTO provider_messages(id,run_id,session_id,invocation_id,message_order,role,normalized_content,normalized_payload_json,raw_request_json,raw_response_json,staged,step_attempt_id,activity_id,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(`pmsg_${invocationId}`,run.id,activeSession?.id??null,invocationId,0,'assistant',result.content,JSON.stringify(assistantMessage(result)),JSON.stringify(result.rawRequest),JSON.stringify(result.rawResponse),1,links?.attemptId??null,links?.activityId??null,'staged',new Date().toISOString());
-      for(const call of result.toolCalls){this.store.db.prepare('INSERT OR IGNORE INTO tool_calls(id,run_id,invocation_id,provider_call_id,name,arguments_json,result_json,status,idempotency_hash,step_attempt_id,activity_id,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(`tool_${call.id}`,run.id,invocationId,call.id,call.name,JSON.stringify(call.arguments),JSON.stringify(validation),status,call.id,links?.attemptId??null,links?.activityId??null,'staged',new Date().toISOString());}
-      this.store.db.prepare("UPDATE invocations SET status=? WHERE id=?").run(status,invocationId);if(!validation.ok)throw Object.assign(new Error(validation.error.message),{code:validation.error.code,response:result,toolResult:validation});if(ctx&&links)this.executor.completeNode(ctx,invocationNode!,'completed',{usage:result.usage,finishReason:result.finishReason??null});return result;
-    } catch(error) { if(!(error&&typeof error==='object'&&'response' in error))this.store.db.prepare("UPDATE invocations SET status='failed' WHERE id=?").run(invocationId);throw error; }
-  }
-  private async runToolLoop(run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, continuationStart = 0, sourceReadsStart = 0, finalizationStart = 0, pointsEnabled = false): Promise<ToolLoopResult> {
-    const activity=this.activityFor(delegate.id,reason);const links:ActivityLinks={attemptId:this.attempt!.attemptId,activityId:activity.id};
-    this.executor.startActivity(this.attempt!,activity);
-    try{const result=await this.runToolLoopInner(run,delegate,reason,opportunityId,continuationStart,sourceReadsStart,finalizationStart,pointsEnabled,links);this.executor.completeActivity(this.attempt!,activity,{type:'terminal_action',ref:result.toolCalls[0]?.id??null,summary:`${reason} completed.`});return result;}catch(error){this.executor.failActivity(this.attempt!,activity,error instanceof Error?error:new Error(String(error)));throw error;}
-  }
-  private async runToolLoopInner(run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, continuationStart = 0, sourceReadsStart = 0, finalizationStart = 0, pointsEnabled = false, links: ActivityLinks): Promise<ToolLoopResult> {
-    const phase=reason.startsWith('preparation')?'preparation':'conference';
-    const scenario=this.store.scenario(run.id);const session=this.store.activeSessionInfo(run.id,delegate.id,phase);const unseen=this.store.events(run.id,'public').filter((item)=>(item.publicSeq??0)>(session?.cursor??0)).map((item)=>item.content);const baseTools=toolsFor(reason,pointsEnabled);const allowedTools=reason==='preparation_research'&&sourceReadsStart>=run.config.limits.sourceReads?baseTools.filter((tool)=>tool!=='search_sources'&&tool!=='read_source'):baseTools;const mandatory=reason==='procedural_vote'||reason==='recognized_speech'||reason==='listen_to_utterance'||reason==='answer_directed_point';
-    const messages:ProviderMessage[]=[
-      {role:'system',content:buildProtocolPrompt()},
-      {role:'system',content:buildAssignmentPrompt({country:delegate.country,committee:scenario.committee,agenda:scenario.agenda,knowledgeDate:scenario.knowledgeDate})},
-      ...(session?.history??[]),
-      {role:'user',content:`${buildInvocationPrompt({reason,publicEvents:unseen,phase:run.phase,tools:allowedTools,obligation:mandatory?'mandatory':'optional'})}\n\nProcedure snapshot:\n${JSON.stringify(this.store.state(run.id))}\n\nOpportunity ID: ${opportunityId}.`}
-    ];
-    const executed=new Set<string>((session?this.store.db.prepare('SELECT DISTINCT tool_calls.provider_call_id FROM tool_calls JOIN provider_messages ON provider_messages.invocation_id=tool_calls.invocation_id WHERE tool_calls.run_id=? AND provider_messages.session_id=? AND provider_messages.staged=0').all(run.id,session.id) as Array<{provider_call_id:string}>:[]).map((row)=>row.provider_call_id)); const deadline=Date.now()+run.config.provider.opportunityTimeoutSeconds*1000;let correctionUsed=false;let sourceReads=sourceReadsStart;let conferenceReads=0;const memoryWrites:PendingMemoryWrite[]=[];
-    const maxContinuations=reason==='preparation_finalize'?Math.max(0,2-finalizationStart):phase==='preparation'?Math.max(0,run.config.limits.preparationContinuations-continuationStart):run.config.limits.conferenceContinuations;
-    for(let localContinuation=0;localContinuation<maxContinuations;localContinuation+=1){
-      const continuation=continuationStart+localContinuation;
-      const remaining=Math.min(run.config.provider.timeoutSeconds*1000,deadline-Date.now());if(remaining<=0)return{...this.safeResolution(reason,opportunityId),modelContinuations:localContinuation,sourceReads:sourceReads-sourceReadsStart,memoryWrites:[],budgetExhausted:true};let available=reason==='preparation_research'&&sourceReads>=run.config.limits.sourceReads?baseTools.filter((tool)=>tool!=='search_sources'&&tool!=='read_source'):baseTools;if(phase==='conference'&&conferenceReads>=8)available=available.filter((tool)=>!conferenceReadTools.has(tool));let result:ProviderCallResult;try{result=await this.invoke(run,delegate,reason,continuation,opportunityId,messages,executed,available,remaining,links);}catch(error){const failure=error as Error&{code?:string;response?:ProviderCallResult;toolResult?:ToolResult};if(!failure.response||!failure.toolResult||failure.toolResult.ok)throw error;if(correctionUsed||failure.toolResult.error.retryable===false)return{...this.safeResolution(reason,opportunityId),modelContinuations:localContinuation+1,sourceReads:sourceReads-sourceReadsStart,memoryWrites:[]};correctionUsed=true;const content=JSON.stringify(failure.toolResult);const correctionPayload=(callId:string,role:'tool'|'user',text:string)=>JSON.stringify({role,content:text,...(role==='tool'?{toolCallId:callId}:{})});if(failure.response.toolCalls.length){messages.push(assistantMessage(failure.response));for(const call of failure.response.toolCalls)messages.push(toolMessage(call.id,content));}else{messages.push({role:'user',content:JSON.stringify(failure.toolResult)});}const sessionInfo=this.store.activeSessionInfo(run.id,delegate.id,phase);const invocationId=`${run.id}_inv_${String(run.stepSeq+1).padStart(6,'0')}_${delegate.id}_${reason}_${continuation}`;if(failure.response.toolCalls.length){for(const [index,call] of failure.response.toolCalls.entries())this.store.db.prepare('INSERT OR REPLACE INTO provider_messages(id,run_id,session_id,invocation_id,message_order,role,normalized_content,normalized_payload_json,raw_request_json,raw_response_json,staged,step_attempt_id,activity_id,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(`pmsg_correction_${invocationId}_${index}`,run.id,sessionInfo?.id??null,invocationId,1,'tool',content,correctionPayload(call.id,'tool',content),null,null,1,links.attemptId,links.activityId,'staged',new Date().toISOString());}else this.store.db.prepare('INSERT OR REPLACE INTO provider_messages(id,run_id,session_id,invocation_id,message_order,role,normalized_content,normalized_payload_json,raw_request_json,raw_response_json,staged,step_attempt_id,activity_id,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(`pmsg_correction_${invocationId}_user`,run.id,sessionInfo?.id??null,invocationId,1,'user',JSON.stringify(failure.toolResult),correctionPayload('','user',JSON.stringify(failure.toolResult)),null,null,1,links.attemptId,links.activityId,'staged',new Date().toISOString());continue;}
-      messages.push(assistantMessage(result));
-      const replayed=result.toolCalls.filter((call)=>executed.has(call.id));
-      if(replayed.length){if(replayed.length!==result.toolCalls.length)throw Object.assign(new Error('A replayed tool call cannot be combined with a new call.'),{code:'duplicate_tool_call'});messages.push(assistantMessage(result));for(const call of replayed){const saved=this.store.db.prepare('SELECT result_json FROM tool_calls WHERE run_id=? AND provider_call_id=?').get(run.id,call.id) as {result_json:string}|undefined;if(!saved)throw new Error('The original tool result is unavailable.');messages.push(toolMessage(call.id,saved.result_json));storeToolMessage(this.store,run.id,delegate.id,phase,`${run.id}_inv_${String(run.stepSeq+1).padStart(6,'0')}_${delegate.id}_${reason}_${continuation}`,call.id,saved.result_json,links);}continue;}
-      const validation=validateToolBatch(result.toolCalls as ToolCallInput[],reason,continuation,executed,available);
-      if(!validation.ok)throw Object.assign(new Error(validation.error.message),{code:validation.error.code});
-      for(const call of result.toolCalls)executed.add(call.id);
-      const resultData=validation.data as {readOnly:boolean;terminal:boolean};
-      if(resultData.terminal){const content=JSON.stringify(validation);for(const call of result.toolCalls){storeToolMessage(this.store,run.id,delegate.id,phase,`${run.id}_inv_${String(run.stepSeq+1).padStart(6,'0')}_${delegate.id}_${reason}_${continuation}`,call.id,content,links);messages.push(toolMessage(call.id,content));}return {...result,modelContinuations:localContinuation+1,sourceReads:sourceReads-sourceReadsStart,memoryWrites};}
-      const mutation=result.toolCalls.find((call)=>call.name==='write_research_bank'||call.name==='write_conference_notes');
-      if(mutation){
-        const kind=mutation.name==='write_research_bank'?'research':'notebook';const stored=this.store.readMemory(kind,run.id,delegate.id);const priorWrites=memoryWrites.filter((write)=>write.kind===kind);const current={...stored,revision:stored.revision+priorWrites.length};const content=normalizeText(String(mutation.arguments.content??''));const codePoints=codePointLength(content);const limit=kind==='research'?run.config.limits.bankCodePoints:run.config.limits.notebookCodePoints;const mutationLimit=phase==='conference'&&kind==='notebook'?3:1;
-        const toolResult:ToolResult=priorWrites.length>=mutationLimit||priorWrites.some((write)=>write.content===content)?toolError('duplicate_mutation','The Chair can accept only distinct permitted memory updates in this opportunity.',true):Number(mutation.arguments.expected_revision)!==current.revision?toolError('revision_conflict','The stored revision changed. Read the latest revision before you write again.',true):codePoints>limit?toolError('content_too_large','The submitted content exceeds the allowed size.',false):{ok:true,data:{staged:true,kind,revision:current.revision+1,codePoints}};
-        this.store.db.prepare('UPDATE tool_calls SET result_json=? WHERE run_id=? AND provider_call_id=?').run(JSON.stringify(toolResult),run.id,mutation.id);const contentResult=JSON.stringify(toolResult);messages.push(toolMessage(mutation.id,contentResult));const sessionInfo=this.store.activeSessionInfo(run.id,delegate.id,phase);const invocation=this.store.db.prepare('SELECT invocation_id FROM tool_calls WHERE run_id=? AND provider_call_id=?').get(run.id,mutation.id) as {invocation_id:string}|undefined;this.store.db.prepare('INSERT OR REPLACE INTO provider_messages(id,run_id,session_id,invocation_id,message_order,role,normalized_content,normalized_payload_json,raw_request_json,raw_response_json,staged,step_attempt_id,activity_id,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(`pmsg_tool_${mutation.id}`,run.id,sessionInfo?.id??null,invocation?.invocation_id??null,1,'tool',contentResult,JSON.stringify(toolMessage(mutation.id,contentResult)),null,null,1,links.attemptId,links.activityId,'staged',new Date().toISOString());
-        if(!toolResult.ok){if(correctionUsed||toolResult.error.retryable===false)return{...this.safeResolution(reason,opportunityId),modelContinuations:localContinuation+1,sourceReads:sourceReads-sourceReadsStart,memoryWrites:[]};correctionUsed=true;continue;}
-        memoryWrites.push({kind,delegateId:delegate.id,content,codePoints});if(kind==='research')return {...result,modelContinuations:localContinuation+1,sourceReads:sourceReads-sourceReadsStart,memoryWrites};continue;
-      }
-      if(!resultData.readOnly)return {...result,modelContinuations:localContinuation+1,sourceReads:sourceReads-sourceReadsStart,memoryWrites};
-      const readBatch=result.toolCalls.filter((call)=>conferenceReadTools.has(call.name)).length;
-      if(phase==='conference'&&conferenceReads+readBatch>8){const toolResult=toolError('budget_exhausted','The available reading time for this opportunity has ended.',true);for(const call of result.toolCalls)this.store.db.prepare('UPDATE tool_calls SET result_json=? WHERE run_id=? AND provider_call_id=?').run(JSON.stringify(toolResult),run.id,call.id);const content=JSON.stringify(toolResult);for(const call of result.toolCalls){messages.push(toolMessage(call.id,content));storeToolMessage(this.store,run.id,delegate.id,phase,`${run.id}_inv_${String(run.stepSeq+1).padStart(6,'0')}_${delegate.id}_${reason}_${continuation}`,call.id,content,links);}if(correctionUsed)return{...this.safeResolution(reason,opportunityId),modelContinuations:localContinuation+1,sourceReads:sourceReads-sourceReadsStart,memoryWrites:[]};correctionUsed=true;continue;}
-      conferenceReads+=readBatch;
-      sourceReads+=result.toolCalls.filter((call)=>call.name==='search_sources'||call.name==='read_source').length;
-      for(const call of result.toolCalls){
-        const toolResult=this.executeReadOnlyTool(run,delegate,call as ToolCallInput,links);
-        this.store.db.prepare('UPDATE tool_calls SET result_json=? WHERE run_id=? AND provider_call_id=?').run(JSON.stringify(toolResult),run.id,call.id);
-        const content=JSON.stringify(toolResult);
-        messages.push(toolMessage(call.id,content));
-        const session=this.store.activeSessionInfo(run.id,delegate.id,phase);const invocation=this.store.db.prepare('SELECT invocation_id FROM tool_calls WHERE run_id=? AND provider_call_id=?').get(run.id,call.id) as {invocation_id:string}|undefined;
-        this.store.db.prepare('INSERT OR REPLACE INTO provider_messages(id,run_id,session_id,invocation_id,message_order,role,normalized_content,normalized_payload_json,raw_request_json,raw_response_json,staged,step_attempt_id,activity_id,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(`pmsg_tool_${call.id}`,run.id,session?.id??null,invocation?.invocation_id??null,1,'tool',content,JSON.stringify(toolMessage(call.id,content)),null,null,1,links.attemptId,links.activityId,'staged',new Date().toISOString());
-      }
-    }
-    return {...this.safeResolution(reason,opportunityId),modelContinuations:maxContinuations,sourceReads:sourceReads-sourceReadsStart,memoryWrites:[],budgetExhausted:true};
-  }
-  private safeResolution(reason:InvocationReason,opportunityId:string):ProviderCallResult{const callFor:Record<InvocationReason,{name:string;arguments:Record<string,unknown>}>={preparation_research:{name:'end_preparation',arguments:{outcome:'complete'}},preparation_finalize:{name:'end_preparation',arguments:{outcome:'complete'}},motion_intent:{name:'end_turn',arguments:{opportunity_id:opportunityId,outcome:'no_action'}},procedural_vote:{name:'cast_vote',arguments:{opportunity_id:opportunityId,ballot_id:'ballot_current',choice:'no'}},floor_intent:{name:'end_turn',arguments:{opportunity_id:opportunityId,outcome:'no_action'}},recognized_speech:{name:'give_speech',arguments:{opportunity_id:opportunityId,text:''}},listen_to_utterance:{name:'end_turn',arguments:{opportunity_id:opportunityId,outcome:'observation_complete'}},formal_point:{name:'end_turn',arguments:{opportunity_id:opportunityId,outcome:'no_action'}},answer_directed_point:{name:'answer_point',arguments:{opportunity_id:opportunityId,point_event_id:'point_current',text:'The Chair records no further response.'}}};const call=callFor[reason];return{content:'',toolCalls:[{id:`safe_${reason}_${opportunityId}`,name:call.name,arguments:call.arguments}],rawRequest:{},rawResponse:{safeOutcome:true},usage:{inputTokens:0,outputTokens:0}};}
-  private executeReadOnlyTool(run: RunView, delegate: DelegateView, call: ToolCallInput, links?: ActivityLinks): ToolResult {
-    const tools=new DelegateToolExecutor(this.store,run.id,delegate.id,links);
-    switch(call.name){
-      case 'search_sources': return tools.searchSources({query:String(call.arguments.query),maxResults:Number(call.arguments.max_results)});
-      case 'read_source': return tools.readSource({sourceId:String(call.arguments.source_id),chunkIndex:Number(call.arguments.chunk_index)});
-      case 'read_research_bank': return tools.readResearchBank();
-      case 'read_conference_notes': return tools.readConferenceNotes();
-      case 'read_transcript': return tools.readTranscript({anchorEventId:String(call.arguments.anchor_event_id),maxEvents:Number(call.arguments.max_events)});
-      case 'inspect_current_state': return tools.inspectCurrentState();
-      default: throw new Error(`Tool ${call.name} is not read-only.`);
-    }
-  }
-  private async preparation(run:RunView,state:State): Promise<{stepId:string;stepSeq:number;phase:ProceduralPhase}> {
+  private async preparation(run:RunView,state:State): Promise<CommitResult> {
     state.preparationSourceReads??={};
     state.preparationFinalizations??={};
     const delegate = this.store.delegates(run.id).find((item)=>!state.prepared.includes(item.id));
-    if (!delegate) return this.transition(run,state,'conference_reset','preparation.completed',[event('system','preparation.completed','All research banks are frozen.')]);
+    if (!delegate) return this.applyCommit(run,state,reducePreparation({run,state,delegate:undefined}));
     const continuation = state.preparationContinuations[delegate.id] ?? 0;
     const finalization=state.preparationFinalizations[delegate.id]??0;
-    if(continuation>=run.config.limits.preparationContinuations&&finalization>=2){state.prepared.push(delegate.id);return this.commit(run,state,'preparation.forced_closed',`Preparation closed for ${delegate.country}`,[event('system','preparation.forced_closed',`${delegate.country} reached the preparation limit and the Chair closed the session.`,delegate.id)],'preparation');}
-    const reason=continuation>=run.config.limits.preparationContinuations?'preparation_finalize':'preparation_research';const sourceReads=state.preparationSourceReads[delegate.id]??0;const result = await this.runToolLoop(run,delegate,reason,`opp_prepare_${run.stepSeq+1}_${delegate.id}`,continuation,sourceReads,finalization);
-    if(result.budgetExhausted){state.preparationSourceReads[delegate.id]=sourceReads+result.sourceReads;if(reason==='preparation_research'){state.preparationContinuations[delegate.id]=continuation+result.modelContinuations;return this.commit(run,state,'preparation.research_limit',`Research allowance ended for ${delegate.country}`,[event('system','preparation.research_limit',`${delegate.country} reached the research continuation limit and entered finalization.`,delegate.id)],'preparation');}state.preparationFinalizations[delegate.id]=finalization+result.modelContinuations;state.prepared.push(delegate.id);return this.commit(run,state,'preparation.forced_closed',`Preparation closed for ${delegate.country}`,[event('system','preparation.forced_closed',`${delegate.country} did not complete finalization and the Chair closed the session.`,delegate.id)],'preparation');}
-    const tool = result.toolCalls[0]; const events: ReturnType<typeof event>[] = []; const effects:CommitEffects={memoryWrites:[...result.memoryWrites]};
-    if (!tool) throw new Error('Provider returned no tool call');
-    for(const write of result.memoryWrites){if(write.kind==='research')events.push(event('delegate_private','research.updated','Research bank updated.',delegate.id,{codePoints:write.codePoints}));}
-    if (tool.name === 'end_preparation') { state.prepared.push(delegate.id); events.push(event('system',result.rawResponse.safeOutcome===true?'preparation.forced_closed':'preparation.delegate_closed',result.rawResponse.safeOutcome===true?`${delegate.country} did not complete preparation and the Chair closed the session.`:`${delegate.country} completed preparation.`,delegate.id)); }
-    if(reason==='preparation_research')state.preparationContinuations[delegate.id] = continuation + result.modelContinuations;
-    else state.preparationFinalizations[delegate.id]=finalization+result.modelContinuations;
-    state.preparationSourceReads[delegate.id]=sourceReads+result.sourceReads;
-    return this.commit(run,state,'preparation.continuation',`Preparation continuation for ${delegate.country}`,events,'preparation',undefined,effects);
+    const sourceReads=state.preparationSourceReads[delegate.id]??0;
+    const reason=continuation>=run.config.limits.preparationContinuations?'preparation_finalize':'preparation_research';
+    if(continuation>=run.config.limits.preparationContinuations&&finalization>=2){return this.applyCommit(run,state,reducePreparation({run,state,delegate,reason,continuation,finalization,sourceReads}));}
+    const result = await this.executor.runToolLoop(this.attempt!,run,delegate,reason,`opp_prepare_${run.stepSeq+1}_${delegate.id}`,continuation,sourceReads,finalization);
+    return this.applyCommit(run,state,reducePreparation({run,state,delegate,reason,continuation,finalization,sourceReads,result}));
   }
-  private reset(run:RunView,state:State): {stepId:string;stepSeq:number;phase:ProceduralPhase} { const delegates=this.store.delegates(run.id); const effects:CommitEffects={archivePreparationSessions:true,startConferenceSessions:delegates.map((delegate)=>delegate.id),memoryWrites:delegates.map((delegate)=>({kind:'notebook',delegateId:delegate.id,content:'',codePoints:0}))}; return this.transition(run,state,'motion_window','conference.reset_completed',[event('system','conference.reset_completed','Preparation sessions were archived. Conference sessions started with empty notebooks.')],undefined,effects); }
-  private async motionWindow(run:RunView,state:State): Promise<{stepId:string;stepSeq:number;phase:ProceduralPhase}> {
-    const delegates=this.store.delegates(run.id);const answers=await this.parallel(delegates,run.config.provider.concurrency,(delegate)=>this.runToolLoop(run,delegate,'motion_intent',`opp_motion_${run.stepSeq+1}_${delegate.id}`));const events:ReturnType<typeof event>[]=[];const effects:CommitEffects={motions:[]};
-    for(const [index,result] of answers.entries()){const delegate=delegates[index]!;const tool=result.toolCalls[0];if(tool?.name==='raise_motion'){const input={motionType:String(tool.arguments.motion_type) as 'moderated_caucus',topic:String(tool.arguments.topic??''),totalDurationSeconds:Number(tool.arguments.total_duration_seconds),speakerTimeSeconds:Number(tool.arguments.speaker_time_seconds)};const validation=validateMotion(input);const id=`${run.id}_mot_${String(index+1).padStart(6,'0')}`;const valid=validation.valid;effects.motions!.push({id,delegateId:delegate.id,topic:input.topic,totalSeconds:input.totalDurationSeconds,speakerSeconds:input.speakerTimeSeconds,valid,ruling:valid?'accepted':validation.message});if(valid)state.motionIds.push(id);events.push(event('public',valid?'motion.submitted':'chair.motion_rejected',valid?`${delegate.country} moves for a moderated caucus on ${input.topic}.`:`The Chair rules ${delegate.country}'s motion out of order.`,delegate.id,{motionId:id}));}else events.push(event('public','motion.no_action',`${delegate.country} does not raise a motion.`,delegate.id));}
-    return this.transition(run,state,'motion_validation','motion.window_closed',events,undefined,effects);
+  private reset(run:RunView,state:State): CommitResult { return this.applyCommit(run,state,reduceReset(this.store.delegates(run.id))); }
+  private async motionWindow(run:RunView,state:State): Promise<CommitResult> {
+    const delegates=this.store.delegates(run.id);
+    const answers=await this.parallel(delegates,run.config.provider.concurrency,(delegate)=>this.executor.runToolLoop(this.attempt!,run,delegate,'motion_intent',`opp_motion_${run.stepSeq+1}_${delegate.id}`));
+    return this.applyCommit(run,state,reduceMotionWindow(run,state,delegates,answers));
   }
-  private fallbackMotion(run:RunView):NonNullable<State['selectedMotion']>{const fallback=this.store.scenario(run.id).procedure.fallbackCaucus;return{id:'fallback',topic:fallback.topic,totalSeconds:fallback.totalDurationSeconds,speakerSeconds:fallback.speakerTimeSeconds,fallback:true};}
-  private motionValidation(run:RunView,state:State): {stepId:string;stepSeq:number;phase:ProceduralPhase} { const rows=this.store.db.prepare('SELECT * FROM motions WHERE run_id=? AND valid=1 ORDER BY total_seconds DESC,speaker_seconds ASC,id ASC').all(run.id) as Array<{id:string;topic:string;total_seconds:number;speaker_seconds:number}>; if(!rows.length){const fallback=this.fallbackMotion(run);state.selectedMotion=fallback;state.caucusRemaining=fallback.totalSeconds;return this.transition(run,state,'caucus_open','caucus.fallback',[event('public','chair.fallback_caucus',`The Chair opens a ${fallback.totalSeconds}-second moderated caucus with ${fallback.speakerSeconds}-second speaking time on “${fallback.topic}”.`)]);}const top=rows.filter((row)=>row.total_seconds===rows[0]!.total_seconds&&row.speaker_seconds===rows[0]!.speaker_seconds);const draw=deterministicPick(run.seed,'motion_order_tie_break',run.stepSeq+1,top.map((row)=>row.id));const first=rows.find((row)=>row.id===draw.result)!;const ordered=[first,...rows.filter((row)=>row.id!==first.id)];state.orderedMotionIds=ordered.map((row)=>row.id);state.motionCursor=0;state.selectedMotion={id:first.id,topic:first.topic,totalSeconds:first.total_seconds,speakerSeconds:first.speaker_seconds,fallback:false};return this.transition(run,state,'motion_ballot','motion.ordered',[event('public','chair.motion_order','The Chair will vote on the valid motions in procedural order.',null,{motionIds:state.orderedMotionIds})],undefined,{randomDraws:[this.drawEffect(run.id,'motion_order_tie_break',top.map((row)=>row.id),draw.seed,draw.result)]}); }
-  private async motionBallot(run: RunView, state: State): Promise<{ stepId: string; stepSeq: number; phase: ProceduralPhase }> {
+  private motionValidation(run:RunView,state:State): CommitResult {
+    return this.applyCommit(run,state,reduceMotionValidation(run,state,this.store.validMotions(run.id),this.store.scenario(run.id).procedure.fallbackCaucus));
+  }
+  private async motionBallot(run: RunView, state: State): Promise<CommitResult> {
     const delegates = this.store.delegates(run.id);
-    const answers = await this.parallel(delegates,run.config.provider.concurrency,(delegate) => this.runToolLoop(run, delegate, 'procedural_vote', `opp_vote_${run.stepSeq+1}_${delegate.id}`));
+    const answers = await this.parallel(delegates,run.config.provider.concurrency,(delegate) => this.executor.runToolLoop(this.attempt!,run, delegate, 'procedural_vote', `opp_vote_${run.stepSeq+1}_${delegate.id}`));
     const choices = answers.map((answer) => String(answer.toolCalls[0]?.arguments.choice ?? 'no'));
-    const yes = choices.filter((choice) => choice === 'yes').length;
-    const ballotId = `${run.id}_bal_${String(run.stepSeq + 1).padStart(6, '0')}`;
-    const passed = yes >= requiredYes(delegates.length);
-    const ballot={id:ballotId,motionId:state.selectedMotion?.id??null,requiredYes:requiredYes(delegates.length),yesCount:yes,passed,votes:[] as Array<{id:string;delegateId:string;choice:string;valid:boolean}>};
-    const events: ReturnType<typeof event>[] = [event('public', 'chair.ballot_opened', 'The Chair opens the procedural vote.')];
-    for (const [index, choice] of choices.entries()) {
-      const valid = choice === 'yes' || choice === 'no';
-      ballot.votes.push({id:`vote_${ballotId}_${index + 1}`,delegateId:delegates[index]!.id,choice,valid});
-      events.push(event('public', 'vote.cast', `${delegates[index]!.country} votes ${choice}.`, delegates[index]!.id));
-    }
-    if (passed) {
-      state.caucusRemaining = state.selectedMotion!.totalSeconds;
-      return this.transition(run, state, 'caucus_open', 'motion.ballot_closed', [...events, event('public', 'chair.ballot_result', 'The motion passes.')],undefined,{ballots:[ballot]});
-    }
-    state.motionCursor += 1;
-    const nextId = state.orderedMotionIds[state.motionCursor];
-    if (nextId) {
-      const next = this.store.db.prepare('SELECT id,topic,total_seconds,speaker_seconds FROM motions WHERE id=?').get(nextId) as { id: string; topic: string; total_seconds: number; speaker_seconds: number };
-      state.selectedMotion = { id: next.id, topic: next.topic, totalSeconds: next.total_seconds, speakerSeconds: next.speaker_seconds, fallback: false };
-      return this.transition(run, state, 'motion_ballot', 'motion.ballot_closed', [...events, event('public', 'chair.ballot_result', 'The motion fails. The Chair proceeds to the next motion.')],undefined,{ballots:[ballot]});
-    }
-    state.selectedMotion = this.fallbackMotion(run);
-    state.caucusRemaining = state.selectedMotion.totalSeconds;
-    return this.transition(run, state, 'caucus_open', 'motion.ballot_closed', [...events, event('public', 'chair.ballot_result', 'The motion fails; the Chair uses the fallback caucus.')],undefined,{ballots:[ballot]});
+    return this.applyCommit(run,state,reduceBallot(run,state,delegates,choices,(id)=>this.store.motionById(run.id,id),this.store.scenario(run.id).procedure.fallbackCaucus));
   }
-  private async floorWindow(run:RunView,state:State): Promise<{stepId:string;stepSeq:number;phase:ProceduralPhase}>{ const delegates=this.store.delegates(run.id); if(state.caucusRemaining < (state.selectedMotion?.speakerSeconds??60)) return this.transition(run,state,'caucus_closed','caucus.time_expired',[event('public','chair.caucus_closed','The Chair closes the caucus.')]); const answers=await this.parallel(delegates,run.config.provider.concurrency,(delegate)=>this.runToolLoop(run,delegate,'floor_intent',`opp_floor_${run.stepSeq+1}_${delegate.id}`));const requesters=delegates.filter((_,index)=>answers[index]?.toolCalls[0]?.name==='request_floor').map((delegate)=>delegate.id); if(!requesters.length)return this.transition(run,state,'caucus_closed','caucus.no_speakers',[event('public','chair.no_speakers','The Chair received no requests for the floor and closes the caucus.')]); const counts=Object.fromEntries(delegates.map((delegate)=>[delegate.id,delegate.speakingCount]));const picked=deterministicPick(run.seed,'speaker_selection',run.stepSeq+1,requesters);const speaker=selectSpeaker(requesters,counts,state.priorSpeaker,(candidates)=>candidates.includes(picked.result)?picked.result:deterministicPick(run.seed,'speaker_selection_filtered',run.stepSeq+1,candidates).result)!;state.currentSpeaker=speaker;return this.transition(run,state,'speaker_recognition','speaker.recognized',[event('public','chair.speaker_recognized',`The Chair recognizes ${delegates.find((delegate)=>delegate.id===speaker)!.country}.`,speaker,{requesters,seed:picked.seed})],undefined,{randomDraws:[this.drawEffect(run.id,'speaker_selection',requesters,picked.seed,speaker)]}); }
-  private async speech(run:RunView,state:State): Promise<{stepId:string;stepSeq:number;phase:ProceduralPhase}>{const delegate=this.store.delegates(run.id).find((item)=>item.id===state.currentSpeaker);if(!delegate)throw new Error('No recognized speaker');const answer=await this.runToolLoop(run,delegate,'recognized_speech',`opp_speech_${run.stepSeq+1}_${delegate.id}`);state.caucusRemaining-=state.selectedMotion!.speakerSeconds;state.priorSpeaker=delegate.id;if(answer.rawResponse.safeOutcome===true)return this.transition(run,state,'floor_window','speech.absent',[event('public','chair.procedural_absence',`${delegate.country} did not submit a valid speech.`,delegate.id)],undefined,{speakingCountIncrements:[delegate.id]});const text=String(answer.toolCalls[0]?.arguments.text??'');const evaluated=evaluateSpeech(text,state.selectedMotion!.speakerSeconds,run.config.limits.speechRate);if(evaluated.kind==='reject')return this.transition(run,state,'floor_window','speech.absent',[event('public','chair.procedural_absence',`${delegate.country} did not submit a valid speech.`,delegate.id)],undefined,{speakingCountIncrements:[delegate.id]});return this.transition(run,state,'listener_batch','speech.delivered',[event('public','speech.delivered',evaluated.published,delegate.id),...(evaluated.kind==='cutoff'?[event('public','chair.speech_cutoff','The Chair calls the delegate to order at the time limit.',delegate.id)]:[])],undefined,{speakingCountIncrements:[delegate.id]});}
-  private async listenerBatch(run:RunView,state:State): Promise<{stepId:string;stepSeq:number;phase:ProceduralPhase}>{const listeners=this.store.delegates(run.id).filter((delegate)=>delegate.id!==state.currentSpeaker);const answers=await this.parallel(listeners,run.config.provider.concurrency,(delegate)=>this.runToolLoop(run,delegate,'listen_to_utterance',`opp_listen_${run.stepSeq+1}_${delegate.id}`));const latestPublic=this.store.events(run.id,'public').at(-1)?.publicSeq??0;const effects:CommitEffects={memoryWrites:[],cursorAdvances:[]};const failed:string[]=[];for(const [index,answer] of answers.entries()){if(answer.rawResponse.safeOutcome===true){failed.push(listeners[index]!.id);continue;}if(answer.toolCalls[0]?.name==='end_turn'){effects.memoryWrites!.push(...answer.memoryWrites);if(!answer.memoryWrites.length){const content=`# Listener notes\n\nSynthetic observation after ${state.currentSpeaker}.`;effects.memoryWrites!.push({kind:'notebook',delegateId:listeners[index]!.id,content,codePoints:codePointLength(content)});}effects.cursorAdvances!.push({delegateId:listeners[index]!.id,publicSeq:latestPublic});}}const pointsEnabled=this.store.scenario(run.id).procedure.allowPointsOfInformation;return this.transition(run,state,pointsEnabled?'formal_point_window':'floor_window','listener_batch.completed',[event('system','listener_batch.completed','All non-speakers completed the listener barrier.',null,{listeners:listeners.map((delegate)=>delegate.id),failed})],undefined,effects);}
-  private async formalPointWindow(run:RunView,state:State): Promise<{stepId:string;stepSeq:number;phase:ProceduralPhase}>{const scenario=this.store.scenario(run.id);if(!scenario.procedure.allowPointsOfInformation)return this.transition(run,state,'floor_window','points.disabled',[]);const delegates=this.store.delegates(run.id);const answers=await this.parallel(delegates,run.config.provider.concurrency,(delegate)=>this.runToolLoop(run,delegate,'formal_point',`opp_point_${run.stepSeq+1}_${delegate.id}`,0,0,0,true));const events:ReturnType<typeof event>[]=[];const priorEvents=this.store.events(run.id).length;for(const [index,answer] of answers.entries()){const delegate=delegates[index]!;const tool=answer.toolCalls[0];if(tool?.name!=='raise_point')continue;const target=String(tool.arguments.target??'');const validTarget=target==='chair'||delegates.some((item)=>item.id===target);if(!validTarget){events.push(event('public','chair.point_rejected',`The Chair rules ${delegate.country}'s point out of order.`,delegate.id));continue;}const eventId=`${run.id}_evt_${String(priorEvents+events.length+1).padStart(6,'0')}`;const pointType=String(tool.arguments.point_type??'');const content=String(tool.arguments.content??'');events.push(event('public','point.raised',`${delegate.country} raises a point of ${pointType}.`,delegate.id,{pointEventId:eventId,target,pointType,content}));if(target==='chair')events.push(event('public','chair.point_ruled','The Chair rules on the point.',null,{pointEventId:eventId}));else if(!state.pendingPoint)state.pendingPoint={eventId,delegateId:delegate.id,target,pointType,content};}
-    return this.transition(run,state,state.pendingPoint?'point_response':'floor_window','point.window_closed',events);
+  private async floorWindow(run:RunView,state:State): Promise<CommitResult>{
+    const delegates=this.store.delegates(run.id);
+    const expired=state.caucusRemaining < (state.selectedMotion?.speakerSeconds??60);
+    const answers=expired?null:await this.parallel(delegates,run.config.provider.concurrency,(delegate)=>this.executor.runToolLoop(this.attempt!,run,delegate,'floor_intent',`opp_floor_${run.stepSeq+1}_${delegate.id}`));
+    return this.applyCommit(run,state,reduceFloorWindow(run,state,delegates,answers));
   }
-  private async pointResponse(run:RunView,state:State): Promise<{stepId:string;stepSeq:number;phase:ProceduralPhase}>{const pending=state.pendingPoint;if(!pending)return this.transition(run,state,'floor_window','point.response_not_required',[]);const delegate=this.store.delegates(run.id).find((item)=>item.id===pending.target);if(!delegate)throw new Error('The directed point target is unavailable.');const answer=await this.runToolLoop(run,delegate,'answer_directed_point',`opp_point_answer_${pending.eventId}`,0,0,0,true);const tool=answer.toolCalls[0];const correct=tool?.name==='answer_point'&&String(tool.arguments.point_event_id)===pending.eventId&&answer.rawResponse.safeOutcome!==true;delete state.pendingPoint;return this.transition(run,state,'floor_window',correct?'point.answered':'point.unanswered',[correct?event('public','point.answered',`${delegate.country} answers the directed point.`,delegate.id,{pointEventId:pending.eventId,text:String(tool?.arguments.text??'')}):event('public','chair.point_unanswered',`The Chair records no valid answer from ${delegate.country}.`,delegate.id,{pointEventId:pending.eventId})]);}
-  private transition(run:RunView,state:State,phase:ProceduralPhase,type:string,events:ReturnType<typeof event>[],status?:RunView['status'],effects?:CommitEffects):{stepId:string;stepSeq:number;phase:ProceduralPhase}{if(run.phase!==phase)assertTransition(run.phase,phase);return this.commit(run,state,type,type,events,phase,status,effects);}
-  private drawEffect(runId:string,purpose:string,candidates:string[],seed:string,result:string):NonNullable<CommitEffects['randomDraws']>[number]{return{id:`${runId}_draw_${purpose}_${seed.slice(0,16)}`,purpose,algorithm:'xoshiro128**-v1',seed,candidates,result};}
-  private commit(run:RunView,state:State,type:string,summary:string,events:ReturnType<typeof event>[],phase:ProceduralPhase,status?:RunView['status'],effects?:CommitEffects):{stepId:string;stepSeq:number;phase:ProceduralPhase;cancelled?:boolean}{
-    // §16.4 stop_now: the abort is observed at the commit point — cancel the
-    // attempt, settle activities, commit NO shared state, preserve traces.
-    if (this.signal?.aborted && this.attempt) {
-      this.executor.cancelAttempt(this.attempt);
-      return { stepId: this.attempt.attemptId, stepSeq: run.stepSeq, phase, cancelled: true };
-    }
-    if(this.attempt&&this.plan)this.executor.completeSystemActivities(this.attempt,this.plan);const input={phase,state,events,...(status===undefined?{}:{status}),...(effects===undefined?{}:{effects}),...(this.attempt?{attempt:{id:this.attempt.attemptId}}:{})};const result=this.store.commitStep(run.id,type,summary,input);return {...result,phase};}
+  private async speech(run:RunView,state:State): Promise<CommitResult>{
+    const delegate=this.store.delegates(run.id).find((item)=>item.id===state.currentSpeaker);
+    if(!delegate)throw new Error('No recognized speaker');
+    const answer=await this.executor.runToolLoop(this.attempt!,run,delegate,'recognized_speech',`opp_speech_${run.stepSeq+1}_${delegate.id}`);
+    return this.applyCommit(run,state,reduceSpeech(run,state,delegate,answer));
+  }
+  private async listenerBatch(run:RunView,state:State): Promise<CommitResult>{
+    const listeners=this.store.delegates(run.id).filter((delegate)=>delegate.id!==state.currentSpeaker);
+    const answers=await this.parallel(listeners,run.config.provider.concurrency,(delegate)=>this.executor.runToolLoop(this.attempt!,run,delegate,'listen_to_utterance',`opp_listen_${run.stepSeq+1}_${delegate.id}`));
+    const latestPublic=this.store.events(run.id,'public').at(-1)?.publicSeq??0;
+    return this.applyCommit(run,state,reduceListenerBatch(run,state,listeners,answers,latestPublic,this.store.scenario(run.id).procedure.allowPointsOfInformation));
+  }
+  private async formalPointWindow(run:RunView,state:State): Promise<CommitResult>{
+    const scenario=this.store.scenario(run.id);
+    const delegates=this.store.delegates(run.id);
+    if(!scenario.procedure.allowPointsOfInformation)return this.applyCommit(run,state,reduceFormalPoints(run,state,delegates,null,false,0));
+    const answers=await this.parallel(delegates,run.config.provider.concurrency,(delegate)=>this.executor.runToolLoop(this.attempt!,run,delegate,'formal_point',`opp_point_${run.stepSeq+1}_${delegate.id}`,0,0,0,true));
+    const priorEvents=this.store.events(run.id).length;
+    return this.applyCommit(run,state,reduceFormalPoints(run,state,delegates,answers,true,priorEvents));
+  }
+  private async pointResponse(run:RunView,state:State): Promise<CommitResult>{
+    const pending=state.pendingPoint;
+    if(!pending)return this.applyCommit(run,state,reducePointResponse(run,state,undefined));
+    const delegate=this.store.delegates(run.id).find((item)=>item.id===pending.target);
+    if(!delegate)throw new Error('The directed point target is unavailable.');
+    const answer=await this.executor.runToolLoop(this.attempt!,run,delegate,'answer_directed_point',`opp_point_answer_${pending.eventId}`,0,0,0,true);
+    return this.applyCommit(run,state,reducePointResponse(run,state,pending,delegate,answer));
+  }
+  /** §15: assert the transition, then commit the reducer's decision. */
+  private applyCommit(run:RunView,state:State,decision:StepDecision):CommitResult{
+    if(run.phase!==decision.phase)assertTransition(run.phase,decision.phase);
+    return this.committer.commit({run,state,type:decision.type,summary:decision.summary,events:decision.events,phase:decision.phase,...(decision.status===undefined?{}:{status:decision.status}),...(decision.effects===undefined?{}:{effects:decision.effects}),...(this.attempt?{attempt:this.attempt}:{}),...(this.plan?{plan:this.plan}:{}),...(this.signal?{signal:this.signal}:{})});
+  }
+  private transition(run:RunView,state:State,phase:ProceduralPhase,type:string,events:ReturnType<typeof event>[],status?:RunView['status'],effects?:CommitEffects):CommitResult{
+    return this.applyCommit(run,state,{type,summary:type,events,phase,...(status===undefined?{}:{status}),...(effects===undefined?{}:{effects})});
+  }
 }
-export function initialState(): State { return { prepared:[],preparationContinuations:{},preparationFinalizations:{},preparationSourceReads:{},motionIds:[],orderedMotionIds:[],motionCursor:0,caucusRemaining:0,priorSpeaker:null,currentSpeaker:null }; }
-export const createMockEngine=(store:HarnessDatabase,profile: 'happy_path'|'no_action'|'fault_injection')=>new SimulationEngine(store,new DeterministicMockAdapter(profile));
+
+export function initialState(): State { return { prepared: [], preparationContinuations: {}, preparationFinalizations: {}, preparationSourceReads: {}, motionIds: [], orderedMotionIds: [], motionCursor: 0, caucusRemaining: 0, priorSpeaker: null, currentSpeaker: null }; }

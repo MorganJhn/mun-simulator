@@ -1,0 +1,73 @@
+/**
+ * Step committer (revision directive §12.5, §15).
+ *
+ * The commit unit of work: settle system activities, then one atomic
+ * commitStep in the store (fencing validation, step row, domain events,
+ * effects, snapshot, staged→committed record transitions, runtime events,
+ * run update, attempt completion, active-attempt clear). The abort path
+ * (§16.4 stop_now) cancels the attempt and commits NO shared state.
+ */
+import type { HarnessDatabase, CommitEffects } from '../../persistence/src/index.js';
+import type { ProceduralPhase, RunView, TraceEvent } from '../../contracts/src/index.js';
+import type { AttemptContext, ActivityExecutor } from './activity-executor.js';
+import type { ResolutionPlan } from '../../domain/src/resolution-plan.js';
+
+/** The engine's procedural state shape (shared with the resolution reducers). */
+export type ProceduralState = {
+  prepared: string[];
+  preparationContinuations: Record<string, number>;
+  preparationFinalizations: Record<string, number>;
+  preparationSourceReads: Record<string, number>;
+  motionIds: string[];
+  orderedMotionIds: string[];
+  motionCursor: number;
+  selectedMotion?: { id: string; totalSeconds: number; speakerSeconds: number; topic: string; fallback: boolean };
+  caucusRemaining: number;
+  priorSpeaker: string | null;
+  currentSpeaker: string | null;
+  pendingPoint?: { eventId: string; delegateId: string; target: string; pointType: string; content: string };
+};
+
+/** Domain trace event input as produced by phase handlers/reducers. */
+export type StepEvent = Omit<TraceEvent, 'id' | 'stepId' | 'eventSeq' | 'publicSeq' | 'createdAt'>;
+
+export type CommitInput = {
+  run: RunView;
+  state: ProceduralState;
+  type: string;
+  summary: string;
+  events: StepEvent[];
+  phase: ProceduralPhase;
+  status?: RunView['status'];
+  effects?: CommitEffects;
+  attempt?: AttemptContext;
+  plan?: ResolutionPlan;
+  signal?: AbortSignal;
+};
+
+export type CommitResult = { stepId: string; stepSeq: number; phase: ProceduralPhase; cancelled?: boolean };
+
+export class StepCommitter {
+  constructor(
+    private readonly store: HarnessDatabase,
+    private readonly executor: ActivityExecutor,
+  ) {}
+
+  /** §16.4: stop_now is observed here — cancel the attempt, settle activities, commit nothing. */
+  commit(input: CommitInput): CommitResult {
+    if (input.signal?.aborted && input.attempt) {
+      this.executor.cancelAttempt(input.attempt);
+      return { stepId: input.attempt.attemptId, stepSeq: input.run.stepSeq, phase: input.phase, cancelled: true };
+    }
+    if (input.attempt && input.plan) this.executor.completeSystemActivities(input.attempt, input.plan);
+    const result = this.store.commitStep(input.run.id, input.type, input.summary, {
+      phase: input.phase,
+      state: input.state,
+      events: input.events,
+      ...(input.status === undefined ? {} : { status: input.status }),
+      ...(input.effects === undefined ? {} : { effects: input.effects }),
+      ...(input.attempt ? { attempt: { id: input.attempt.attemptId } } : {}),
+    });
+    return { ...result, phase: input.phase };
+  }
+}

@@ -18,13 +18,16 @@ export default defineConfig({
     {
       command: 'node --import tsx apps/api/src/e2e.ts',
       url: 'http://127.0.0.1:4412/health',
-      reuseExistingServer: true,
+      // Fresh server per suite run: e2e.ts wipes its database at boot, and
+      // reusing a lingering server would let the DB accumulate runs across
+      // invocations and flood the API (see apps/api/src/e2e.ts).
+      reuseExistingServer: false,
       timeout: 30_000,
     },
     {
       command: 'node node_modules/vite/bin/vite.js --config apps/web/vite.e2e.config.ts',
       url: 'http://127.0.0.1:4413',
-      reuseExistingServer: true,
+      reuseExistingServer: false,
       timeout: 30_000,
     },
   ],

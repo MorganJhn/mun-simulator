@@ -15,6 +15,7 @@
     "db:migrate": "tsx apps/cli/src/index.ts db:migrate",
     "scenario:validate": "tsx apps/cli/src/index.ts scenario:validate",
     "mock:smoke": "tsx apps/cli/src/index.ts run:smoke"
+    ,"stream:verify": "tsx apps/cli/src/index.ts verify"
     ,"dev:api": "tsx apps/api/src/index.ts"
     ,"dev:web": "vite --config apps/web/vite.config.ts"
   },

@@ -71,6 +71,7 @@ export class HarnessDatabase {
     20: '020_add_committee_sessions.sql',
     21: '021_add_generic_motions.sql',
     22: '022_add_committee_documents.sql',
+    23: '023_repair_phase2_motion_backfill.sql',
   };
   private applyMigrations(): void {
     this.db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
@@ -102,13 +103,22 @@ export class HarnessDatabase {
   /** §Phase-2: legacy moderated rows → motions_v2 canonical payloads + hashes.
    * Runs inside the migration 021 transaction (fresh DBs have no rows). */
   private backfillMotionsV2(): void {
-    const rows = this.db.prepare('SELECT id, run_id, delegate_id, topic, total_seconds, speaker_seconds, valid, ruling, created_step_seq FROM motions').all() as Array<{ id: string; run_id: string; delegate_id: string; topic: string; total_seconds: number; speaker_seconds: number; valid: number; ruling: string; created_step_seq: number }>;
+    // §remediation Part VI: each legacy row gets its OWN run's created_at —
+    // never `rows[0].run_id`'s timestamp for every row.
+    const rows = this.db.prepare(`
+      SELECT motions.id, motions.run_id, motions.delegate_id, motions.topic,
+             motions.total_seconds, motions.speaker_seconds, motions.valid,
+             motions.ruling, motions.created_step_seq,
+             runs.created_at AS run_created_at
+      FROM motions
+      JOIN runs ON runs.id = motions.run_id
+      ORDER BY motions.run_id, motions.created_step_seq, motions.id
+    `).all() as Array<{ id: string; run_id: string; delegate_id: string; topic: string; total_seconds: number; speaker_seconds: number; valid: number; ruling: string; created_step_seq: number; run_created_at: string }>;
     if (!rows.length) return;
-    const created = this.db.prepare('SELECT created_at FROM runs WHERE id=?').get(rows[0]!.run_id) as { created_at: string } | undefined;
     const insert = this.db.prepare('INSERT INTO motions_v2(id,run_id,step_attempt_id,activity_id,proposer_delegate_id,motion_type,payload_json,payload_hash,validity,ruling_code,ruling_summary,created_step_seq,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)');
     for (const row of rows) {
       const payload = { motionType: 'moderated_caucus' as const, topic: row.topic, totalDurationSeconds: row.total_seconds, speakerTimeSeconds: row.speaker_seconds };
-      insert.run(row.id, row.run_id, null, null, row.delegate_id, 'moderated_caucus', canonicalJson(payload), sha256Canonical(payload), row.valid ? 'valid' : 'invalid', row.valid ? null : 'procedure_invalid', row.ruling, row.created_step_seq, created?.created_at ?? now());
+      insert.run(row.id, row.run_id, null, null, row.delegate_id, 'moderated_caucus', canonicalJson(payload), sha256Canonical(payload), row.valid ? 'valid' : 'invalid', row.valid ? null : 'procedure_invalid', row.ruling, row.created_step_seq, row.run_created_at ?? now());
     }
   }
   close(): void { this.db.close(); }

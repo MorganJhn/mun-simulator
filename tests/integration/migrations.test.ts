@@ -45,9 +45,11 @@ const MIGRATIONS = [
   '020_add_committee_sessions.sql',
   '021_add_generic_motions.sql',
   '022_add_committee_documents.sql',
+  '023_repair_phase2_motion_backfill.sql',
 ];
 
 const sha256Hex = (text: string): string => createHash('sha256').update(text).digest('hex');
+const canonicalJsonV2 = (payload: { topic: string }): string => JSON.stringify(payload);
 const TS = '2026-01-01T00:00:00.000Z';
 const CONTENT = JSON.stringify({ id: 'smoke-paros', title: 'Legacy corpus', sources: [] });
 const SNAP_HASH = sha256Canonical(JSON.parse(CONTENT) as unknown);
@@ -135,7 +137,7 @@ describe('schema migrations', () => {
     store.close();
   });
 
-  it('schema-11 database upgrades to 22, preserves every legacy row, and stays functional', async () => {
+  it('schema-11 database upgrades to 23, preserves every legacy row, and stays functional', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-mig-up-'));
     const dbPath = join(root, 'db.sqlite');
     const legacy = applyUpTo(dbPath, 11);
@@ -180,4 +182,71 @@ describe('schema migrations', () => {
     expect(integrity.ok).toBe(true);
     store.close();
   });
+
+describe('legacy motion backfill repair (§remediation Part VI)', () => {
+  /** runs + legacy motions on a pre-21 schema (migration 21's JS backfill
+   * has not run yet). */
+  function seedLegacyMotions(db: Database.Database, atVersion: 20 | 21): { runA: string; runB: string; motionA: string; motionB: string } {
+    const TS_A = '2024-01-01T00:00:00.000Z';
+    const TS_B = '2025-06-01T00:00:00.000Z';
+    db.prepare('INSERT INTO scenario_snapshots(id,scenario_id,content_json,hash,created_at) VALUES(?,?,?,?,?)').run('snap_a', 'smoke-paros', CONTENT, SNAP_HASH, TS_A);
+    db.prepare('INSERT INTO scenario_snapshots(id,scenario_id,content_json,hash,created_at) VALUES(?,?,?,?,?)').run('snap_b', 'smoke-paros', CONTENT, SNAP_HASH, TS_B);
+    db.prepare('INSERT INTO runs(id,scenario_snapshot_id,mode,seed,status,phase,step_seq,config_json,state_json,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run('run_a', 'snap_a', 'mock', 's', 'paused', 'preparation', 0, '{}', '{}', null, TS_A, TS_A);
+    db.prepare('INSERT INTO runs(id,scenario_snapshot_id,mode,seed,status,phase,step_seq,config_json,state_json,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run('run_b', 'snap_b', 'mock', 's', 'paused', 'preparation', 0, '{}', '{}', null, TS_B, TS_B);
+    db.prepare('INSERT INTO run_delegates(id,run_id,country,roster_position,speaking_count) VALUES(?,?,?,?,?)').run('del_a1', 'run_a', 'China', 1, 0);
+    db.prepare('INSERT INTO run_delegates(id,run_id,country,roster_position,speaking_count) VALUES(?,?,?,?,?)').run('del_b1', 'run_b', 'France', 1, 0);
+    db.prepare('INSERT INTO motions(id,run_id,delegate_id,topic,total_seconds,speaker_seconds,valid,ruling,created_step_seq) VALUES(?,?,?,?,?,?,?,?,?)').run('mot_a1', 'run_a', 'del_a1', 'Topic A', 300, 60, 1, 'accepted', 3);
+    db.prepare('INSERT INTO motions(id,run_id,delegate_id,topic,total_seconds,speaker_seconds,valid,ruling,created_step_seq) VALUES(?,?,?,?,?,?,?,?,?)').run('mot_b1', 'run_b', 'del_b1', 'Topic B', 300, 60, 1, 'accepted', 4);
+    return { runA: 'run_a', runB: 'run_b', motionA: 'mot_a1', motionB: 'mot_b1' };
+  }
+
+  const MOTIONS_V2_COLUMNS = '(id,run_id,step_attempt_id,activity_id,proposer_delegate_id,motion_type,payload_json,payload_hash,validity,ruling_code,ruling_summary,created_step_seq,created_at)';
+
+  it('a fresh upgrade backfills each legacy motion with its OWN run timestamp', () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-mig-backfill-fresh-'));
+    const dbPath = join(root, 'db.sqlite');
+    const legacy = applyUpTo(dbPath, 20);
+    const { motionA, motionB } = seedLegacyMotions(legacy, 20);
+    legacy.close();
+    const store = new HarnessDatabase(dbPath);
+    const rows = store.db.prepare(`SELECT id,created_at FROM motions_v2 WHERE id IN (?,?)`).all(motionA, motionB) as Array<{ id: string; created_at: string }>;
+    expect(rows.find((row) => row.id === motionA)?.created_at).toBe('2024-01-01T00:00:00.000Z');
+    expect(rows.find((row) => row.id === motionB)?.created_at).toBe('2025-06-01T00:00:00.000Z');
+    // Canonical payloads + hashes from the fresh backfill.
+    const rowA = store.db.prepare('SELECT payload_json,payload_hash,validity FROM motions_v2 WHERE id=?').get(motionA) as { payload_json: string; payload_hash: string; validity: string };
+    const payload = JSON.parse(rowA.payload_json);
+    expect(payload).toEqual({ motionType: 'moderated_caucus', topic: 'Topic A', totalDurationSeconds: 300, speakerTimeSeconds: 60 });
+    expect(rowA.payload_hash).toBe(sha256Canonical(payload));
+    expect(rowA.validity).toBe('valid');
+    // No duplicate rows; foreign keys are clean; startup is idempotent.
+    expect(store.db.prepare('SELECT COUNT(*) AS n FROM motions_v2 WHERE id=?').get(motionA)).toMatchObject({ n: 1 });
+    expect(store.db.pragma('foreign_key_check')).toHaveLength(0);
+    store.close();
+    const reopened = new HarnessDatabase(dbPath);
+    const again = reopened.db.prepare('SELECT created_at FROM motions_v2 WHERE id=?').get(motionB) as { created_at: string };
+    expect(again.created_at).toBe('2025-06-01T00:00:00.000Z');
+    reopened.close();
+  });
+
+  it('migration 023 repairs a database that already applied 21 with the wrong timestamps', () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-mig-backfill-repair-'));
+    const dbPath = join(root, 'db.sqlite');
+    const legacy = applyUpTo(dbPath, 21);
+    const { motionA, motionB } = seedLegacyMotions(legacy, 21);
+    // Simulate the Phase-2 bug: every backfilled row got run A's timestamp.
+    legacy.prepare(`INSERT INTO motions_v2 ${MOTIONS_V2_COLUMNS} VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(motionA, 'run_a', null, null, 'del_a1', 'moderated_caucus', canonicalJsonV2({ topic: 'Topic A' }), 'h', 'valid', null, 'accepted', 3, '2024-01-01T00:00:00.000Z');
+    legacy.prepare(`INSERT INTO motions_v2 ${MOTIONS_V2_COLUMNS} VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(motionB, 'run_b', null, null, 'del_b1', 'moderated_caucus', canonicalJsonV2({ topic: 'Topic B' }), 'h', 'valid', null, 'accepted', 4, '2024-01-01T00:00:00.000Z');
+    // A NATIVE motions_v2 row (no legacy twin) must stay untouched.
+    legacy.prepare(`INSERT INTO motions_v2 ${MOTIONS_V2_COLUMNS} VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run('mot_native_0000000005_000001', 'run_a', null, null, 'del_a1', 'moderated_caucus', '{}', 'h', 'valid', null, null, 5, '2026-02-02T00:00:00.000Z');
+    legacy.close();
+    const store = new HarnessDatabase(dbPath);
+    const rows = store.db.prepare('SELECT id,created_at FROM motions_v2 WHERE id IN (?,?,?)').all(motionA, motionB, 'mot_native_0000000005_000001') as Array<{ id: string; created_at: string }>;
+    expect(rows.find((row) => row.id === motionA)?.created_at).toBe('2024-01-01T00:00:00.000Z');
+    expect(rows.find((row) => row.id === motionB)?.created_at).toBe('2025-06-01T00:00:00.000Z');
+    expect(rows.find((row) => row.id === 'mot_native_0000000005_000001')?.created_at).toBe('2026-02-02T00:00:00.000Z');
+    expect(store.db.pragma('foreign_key_check')).toHaveLength(0);
+    expect(store.schemaVersion()).toBe(23);
+    store.close();
+  });
+});
 });

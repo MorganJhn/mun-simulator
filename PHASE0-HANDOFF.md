@@ -243,4 +243,59 @@ live-worker rejection itself is integration-covered in
   schemas), integration 199 (7 new: abandon, one-revision, immutable
   submission, freeze, rejection preservation, visibility, export
   reconstruction), e2e 55/55, stream:verify, lint, build.
-- Next: Phase 4 (migrations start at 023).
+- Next: Phase 4 (migrations start at 024).
+
+---
+
+## Post-Phase-3 remediation status — DONE, pushed
+
+Corrected residual Phase 1-2 procedure defects and closed the Phase 3
+export/integration gaps on top of `4e082fd` (migration 022 untouched).
+
+- **Motion-window isolation**: `resetMotionWindowState` clears the current-
+  window fields at conference_reset -> motion_window and at
+  session_execution:closing -> motion_window. Historical motions live in
+  `motions_v2` only; prior-window motions can never re-enter ordering or
+  ballots. Regressions: two-window isolation (incl. recovery after reopen)
+  and empty-window fallback without motion reuse.
+- **Explicit completion policy**: `SESSION_COMPLETION_BUDGET` removed;
+  `procedure.completion.max_sessions` (null = never auto-complete, integer
+  >= 1 = complete after that many closed sessions, else scenario error).
+  smoke-paros + paros-2024 set `max_sessions: 2` to preserve bounded runs.
+- **Capability rulings**: `session_kind_not_implemented` persisted ruling
+  for valid-but-unimplemented session kinds (registered kinds from the
+  session registry); `SessionKindNotImplementedError` is now unreachable in
+  normal runs (defensive only).
+- **Approved documents**: `DocumentRepository.listApprovedDraftResolutionIds`
+  (approved + frozen + submitted pointers + approval step, ordered by id);
+  the engine derives the set from one injected repository instance; the
+  Phase-2 placeholder empty set is gone; `hasResolvedDuplicate` (declared
+  but missing) implemented.
+- **Precedence draw audit**: `motionSubmissionOrdinal` from the persisted
+  motion-ID suffix; exact comparator semantics (duration ties resolve by
+  submission order unless `deterministic_draw`); `draws: MotionOrderDraw[]`
+  with one record per pick and unique persisted purposes
+  `motion_order_tie_break_gNNN_pNNN`.
+- **Backfill repair**: migration 021's fresh backfill joins runs and uses
+  each row's own created_at; migration **023** repairs already-migrated
+  databases by id match (native rows untouched). Phase 4 begins at 024.
+- **Export convergence**: `tableRows` scopes all document children through
+  `committee_documents`; `createExports` adds committee_session, motion_v2,
+  and the seven committee_document_* record types (legacy records kept);
+  record_state remains decisive for authoritativeness (staged/abandoned
+  operations export non-authoritative). Acceptance tests operate on the
+  generated export (revision reconstruction, manifest hashes, cross-run
+  isolation, two-window procedure export).
+- **Variant coverage**: `DeterministicMockAdapter` scripting via
+  `motionByRosterPosition`; new `motion-matrix` scenario (4 delegates, all
+  kinds, deterministic_draw precedence); full matrix runs through the
+  normal motion-window path (moderated valid; unmoderated/COTW and
+  approved-presentation ruled session_kind_not_implemented; missing doc ->
+  document_not_approved; scenario-disabled -> motion_not_allowed).
+- **Also fixed**: `sessionHistory` orders by id (ordinal-embedded) instead
+  of created_at — wall-clock jumps could invert history order.
+- Verification at the corrected head: lint 0, typecheck 0, unit 131,
+  integration 211, e2e 55/55, build ok, stream:verify 8/8,
+  scenario:validate 3 scenarios, mock:smoke completes. No CI workflows
+  exist in the repository; results are local observations.
+- Next: Phase 4 (migrations start at 024).

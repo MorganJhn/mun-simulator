@@ -158,27 +158,28 @@ describe('generic motions (§Phase-2)', () => {
     store.close();
   });
 
-  it('§remediation: a valid but unimplemented motion kind becomes a persisted Chair ruling, never an engine failure', async () => {
+  it('§remediation: a valid implemented motion kind opens its session; never an engine failure', async () => {
     const { store, app, run } = await setup('variant-seed');
     allowAllMotionTypes(store, run.id);
     const provider = new MotionVariantProvider(new DeterministicMockAdapter('happy_path'), { motion_type: 'consultation_of_whole', topic: 'Agenda item', total_duration_seconds: 600, turn_duration_seconds: 60 });
     const engine = new SimulationEngine(store, provider);
     // Jump to the motion window; the lead delegate raises the COTW motion
-    // (still unimplemented — §31 regression: only unmoderated became valid).
+    // (§Phase-5: consultation of the whole is now a registered stage machine).
     store.db.prepare("UPDATE runs SET phase='motion_window' WHERE id=?").run(run.id);
     const window = await leasedAdvance(store, engine, run.id);
     expect((window as { phase?: string }).phase).toBe('motion_validation');
-    // The ruling is persisted through the normal motion-window reducer path.
     const motion = store.listMotions(run.id)[0]!;
-    expect(motion).toMatchObject({ motionType: 'consultation_of_whole', validity: 'invalid', rulingCode: 'session_kind_not_implemented', rulingSummary: 'This session type is not available in the current implementation phase.' });
+    expect(motion).toMatchObject({ motionType: 'consultation_of_whole', validity: 'valid', rulingCode: null });
     const events = store.events(run.id, 'public');
-    expect(events.some((item) => item.type === 'chair.motion_rejected')).toBe(true);
-    expect(events.some((item) => item.type === 'motion.submitted')).toBe(false);
-    // No ballot opens for the ruled-out motion: the empty window falls back.
+    expect(events.some((item) => item.type === 'motion.submitted')).toBe(true);
+    // The ballot passes and the COTW session opens from the passed motion.
     const validation = await leasedAdvance(store, engine, run.id);
-    expect((validation as { phase?: string }).phase).toBe('session_execution');
-    expect(store.events(run.id, 'public').some((item) => item.type === 'chair.fallback_caucus')).toBe(true);
-    expect(store.sessionHistory(run.id)[0]).toMatchObject({ originType: 'scenario_fallback' });
+    expect((validation as { phase?: string }).phase).toBe('motion_ballot');
+    const ballot = await leasedAdvance(store, engine, run.id);
+    expect((ballot as { phase?: string }).phase).toBe('session_execution');
+    const history = store.sessionHistory(run.id);
+    expect(history[0]).toMatchObject({ originType: 'passed_motion', kind: 'consultation_of_whole' });
+    expect(store.sessionRow(history[0]!.id)!.originRefId).toBe(motion.id);
     // The run stays healthy; the defensive exception is unreachable.
     const next = await leasedAdvance(store, engine, run.id);
     expect((next as { phase?: string }).phase).toBe('session_execution');
@@ -208,17 +209,18 @@ describe('generic motions (§Phase-2)', () => {
     expect(motions).toHaveLength(4);
     const byPosition = new Map(motions.map((motion) => [delegates.findIndex((item) => item.id === motion.proposerDelegateId) + 1, motion]));
     expect(byPosition.get(1)).toMatchObject({ motionType: 'moderated_caucus', validity: 'valid', rulingCode: null });
-    // §31: unmoderated became ballot-capable in Phase 4; COTW and approved
-    // presentation remain unimplemented.
+    // §31: unmoderated became ballot-capable in Phase 4; COTW in Phase 5;
+    // approved presentation remains unimplemented until Phase 6.
     expect(byPosition.get(2)).toMatchObject({ motionType: 'unmoderated_caucus', validity: 'valid', rulingCode: null });
-    expect(byPosition.get(3)).toMatchObject({ motionType: 'consultation_of_whole', validity: 'invalid', rulingCode: 'session_kind_not_implemented' });
+    expect(byPosition.get(3)).toMatchObject({ motionType: 'consultation_of_whole', validity: 'valid', rulingCode: null });
     expect(byPosition.get(4)).toMatchObject({ motionType: 'present_draft_resolution', validity: 'invalid', rulingCode: 'document_not_approved' });
-    // The two ballot-capable motions order by precedence (moderated 200
-    // before unmoderated 100); the ruled-out motions never reach a ballot.
+    // The three ballot-capable motions order by precedence (moderated 200
+    // before the 100-priority unmoderated/COTW pair, longer duration then
+    // submission order); the ruled-out motion never reaches a ballot.
     const validation = await leasedAdvance(store, engine, run.id);
     expect((validation as { phase?: string }).phase).toBe('motion_ballot');
     const orderEvent = store.events(run.id, 'public').filter((item) => item.type === 'chair.motion_order').at(-1)!;
-    expect(orderEvent.payload.motionIds).toEqual([byPosition.get(1)!.id, byPosition.get(2)!.id]);
+    expect(orderEvent.payload.motionIds).toEqual([byPosition.get(1)!.id, byPosition.get(2)!.id, byPosition.get(3)!.id]);
     const ballot = await leasedAdvance(store, engine, run.id);
     expect((ballot as { phase?: string }).phase).toBe('session_execution');
     expect(store.sessionRow(store.sessionHistory(run.id)[0]!.id)!.originRefId).toBe(byPosition.get(1)!.id);

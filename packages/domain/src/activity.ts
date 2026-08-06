@@ -28,7 +28,10 @@ export type ActivityType =
   | 'complete_run'
   | 'deliberation_room_turn'
   | 'administer_deliberation_room'
-  | 'settle_deliberation_cycle';
+  | 'settle_deliberation_cycle'
+  | 'request_cotw_floor'
+  | 'deliver_cotw_speech'
+  | 'listen_to_cotw_speech';
 
 export type ActivityStatus = 'scheduled' | 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled' | 'abandoned' | 'skipped';
 

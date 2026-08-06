@@ -10,12 +10,13 @@
 import type { RunView, DelegateView } from '../../contracts/src/index.js';
 import type { ResolutionPlan } from '../../domain/src/resolution-plan.js';
 import type { ActivityOutcome } from '../../domain/src/resolution-outcome.js';
-import type { ActiveSession, CommitteeCompletionPolicy, SessionKind } from '../../domain/src/session.js';
+import type { ActiveSession, CommitteeCompletionPolicy, CotwEmptyFloorPolicy, SessionKind } from '../../domain/src/session.js';
 import type { ProceduralState } from './step-committer.js';
 import type { StepDecision } from './resolution-reducer.js';
 import type { RoomPlanContext } from './deliberation-room-context.js';
 import { moderatedCaucusHandler } from './sessions/moderated-caucus.js';
 import { unmoderatedCaucusHandler } from './sessions/unmoderated-caucus.js';
+import { cotwSessionHandler } from './sessions/cotw.js';
 
 export interface SessionPlanInput<
   TSession extends ActiveSession = ActiveSession,
@@ -41,6 +42,11 @@ export interface SessionReduceContext {
   /** §remediation: scenario completion policy (maxSessions: null = never
    * auto-complete on session count). */
   completion: CommitteeCompletionPolicy;
+  /** §Phase-5: COTW empty-floor policy from the scenario. */
+  cotwEmptyFloor: CotwEmptyFloorPolicy;
+  /** §Phase-5: public event ids the reducers may cite as speech references
+   * (same-run, public-visibility events committed so far). */
+  visibleEventIds?: ReadonlySet<string>;
   /** §Phase-4: the plan being settled (room-turn dispatch records ride in
    * activity triggerRefs) and the committed room facts. */
   plan?: ResolutionPlan;
@@ -80,6 +86,7 @@ export interface SessionHandler<
 const handlers = new Map<SessionKind, SessionHandler>([
   ['moderated_caucus', moderatedCaucusHandler],
   ['unmoderated_caucus', unmoderatedCaucusHandler],
+  ['consultation_of_whole', cotwSessionHandler],
 ]);
 
 export function sessionHandlerFor(

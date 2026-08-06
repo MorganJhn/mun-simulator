@@ -109,7 +109,39 @@ export interface UnmoderatedCaucusSession
   roomlessTurnsUsedThisCycle: number;
 }
 
-export type ActiveSession = ModeratedCaucusSession | UnmoderatedCaucusSession;
+/** §Phase-5: a consultation of the whole is a distinct session kind with a
+ * floor-request window, fair deterministic recognition, conversational
+ * speeches, and an all-settled listener barrier. Time is commit-only:
+ * remainingSeconds -= turnSeconds exactly once per committed speech
+ * decision; fenced or cancelled attempts never consume time. */
+export interface ConsultationOfWholeSession
+  extends ActiveSessionBase {
+  kind: 'consultation_of_whole';
+
+  stage:
+    | 'opening'
+    | 'floor_window'
+    | 'recognition'
+    | 'speech'
+    | 'listener_batch'
+    | 'closing';
+
+  turnSeconds: number;
+
+  currentSpeakerId: string | null;
+  previousSpeakerId: string | null;
+
+  turnNumber: number;
+
+  pendingFloorRequestIds: string[];
+  speakingCounts: Record<string, number>;
+
+  /** Consecutive empty floor windows; the empty-floor policy decides whether
+   * one retry is allowed (allow_one_retry) before closing. */
+  emptyFloorCount: number;
+}
+
+export type ActiveSession = ModeratedCaucusSession | UnmoderatedCaucusSession | ConsultationOfWholeSession;
 
 /**
  * §remediation: explicit scenario completion policy. The Phase-1 constant
@@ -121,6 +153,16 @@ export type ActiveSession = ModeratedCaucusSession | UnmoderatedCaucusSession;
 export interface CommitteeCompletionPolicy {
   maxSessions: number | null;
 }
+
+/** §Phase-5: what the Chair does when a COTW floor window produces no
+ * requests. `allow_one_retry` (default) keeps the window open once more;
+ * `close_immediately` closes at the first empty window; `chair_decides`
+ * defers to a durable Chair opportunity (Phase 7) — until then it behaves
+ * like allow_one_retry, then closes. */
+export type CotwEmptyFloorPolicy =
+  | 'close_immediately'
+  | 'allow_one_retry'
+  | 'chair_decides';
 
 /** Pure completion decision: explicit policies only; null never completes. */
 export function committeeCompletionReached(
@@ -209,6 +251,34 @@ export function unmoderatedSessionFromMotion(motion: MotionView, sessionOrdinal:
   };
 }
 
+/** §Phase-5: a consultation of the whole opened from a passed motion. The
+ * session clock comes from the motion's duration; each committed speech
+ * consumes exactly one turnSeconds slice. */
+export function cotwSessionFromMotion(motion: MotionView, sessionOrdinal: number, stepSeq: number): ConsultationOfWholeSession {
+  if (motion.motionType !== 'consultation_of_whole') throw new SessionKindNotImplementedError(sessionKindForMotion(motion.motionType));
+  const payload = motion.payload as Extract<MotionInput, { motionType: 'consultation_of_whole' }>;
+  return {
+    id: `${motion.runId}_ses_${String(sessionOrdinal).padStart(6, '0')}`,
+    kind: 'consultation_of_whole',
+    stage: 'opening',
+    status: 'opening',
+    topic: payload.topic,
+    totalSeconds: payload.totalDurationSeconds,
+    remainingSeconds: payload.totalDurationSeconds,
+    turnSeconds: payload.turnDurationSeconds,
+    currentSpeakerId: null,
+    previousSpeakerId: null,
+    turnNumber: 0,
+    pendingFloorRequestIds: [],
+    speakingCounts: {},
+    emptyFloorCount: 0,
+    origin: { type: 'passed_motion', motionId: motion.id },
+    suspendedPhase: 'motion_ballot',
+    returnPhase: 'motion_window',
+    openedStepSeq: stepSeq,
+  };
+}
+
 /**
  * §Phase-2: passed motion → the session its kind owns. Kinds without a
  * stage machine yet throw {@link SessionKindNotImplementedError}.
@@ -224,6 +294,7 @@ export function sessionFromPassedMotion(motion: MotionView, sessionOrdinal: numb
     case 'unmoderated_caucus':
       return unmoderatedSessionFromMotion(motion, sessionOrdinal, stepSeq);
     case 'consultation_of_whole':
+      return cotwSessionFromMotion(motion, sessionOrdinal, stepSeq);
     case 'present_draft_resolution':
       throw new SessionKindNotImplementedError(sessionKindForMotion(motion.motionType));
     default:

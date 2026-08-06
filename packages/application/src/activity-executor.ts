@@ -52,6 +52,9 @@ const reasonForActivityType = (activityType: string): InvocationReason => {
     case 'answer_point': return 'answer_directed_point';
     case 'deliberation_room_turn': return 'substream_room_turn';
     case 'administer_deliberation_room': return 'substream_room_turn';
+    case 'request_cotw_floor': return 'cotw_floor_intent';
+    case 'deliver_cotw_speech': return 'cotw_speech';
+    case 'listen_to_cotw_speech': return 'cotw_listen';
     default: throw new Error(`No invocation reason for activity type ${activityType}.`);
   }
 };
@@ -95,6 +98,9 @@ export class ActivityExecutor {
     answer_point: 'answer_directed_point',
     deliberation_room_turn: 'substream_room_turn',
     administer_deliberation_room: 'substream_room_turn',
+    request_cotw_floor: 'cotw_floor_intent',
+    deliver_cotw_speech: 'cotw_speech',
+    listen_to_cotw_speech: 'cotw_listen',
   };
   private activityByKey = new Map<string, PlannedActivity>();
 
@@ -216,13 +222,19 @@ export class ActivityExecutor {
 
   async runToolLoopInner(run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, continuationStart = 0, sourceReadsStart = 0, finalizationStart = 0, pointsEnabled = false, links: ActivityLinks, ctx?: AttemptContext): Promise<ToolLoopResult> {
     const phase=reason.startsWith('preparation')?'preparation':'conference';
-    const scenario=this.store.scenario(run.id);const session=this.store.activeSessionInfo(run.id,delegate.id,phase);const unseen=this.store.events(run.id,'public').filter((item)=>(item.publicSeq??0)>(session?.cursor??0)).map((item)=>item.content);const baseTools=toolsFor(reason,pointsEnabled);const allowedTools=reason==='preparation_research'&&sourceReadsStart>=run.config.limits.sourceReads?baseTools.filter((tool)=>tool!=='search_sources'&&tool!=='read_source'):baseTools;const mandatory=reason==='procedural_vote'||reason==='recognized_speech'||reason==='listen_to_utterance'||reason==='answer_directed_point';
+    const scenario=this.store.scenario(run.id);const session=this.store.activeSessionInfo(run.id,delegate.id,phase);const unseen=this.store.events(run.id,'public').filter((item)=>(item.publicSeq??0)>(session?.cursor??0)).map((item)=>item.content);const baseTools=toolsFor(reason,pointsEnabled);const allowedTools=reason==='preparation_research'&&sourceReadsStart>=run.config.limits.sourceReads?baseTools.filter((tool)=>tool!=='search_sources'&&tool!=='read_source'):baseTools;const mandatory=reason==='procedural_vote'||reason==='recognized_speech'||reason==='listen_to_utterance'||reason==='answer_directed_point'||reason==='cotw_speech';
     // §Phase-4: room turns carry their committed room context inline so the
     // deterministic mock can script from state alone (no invented ids).
     let roomContextLine = '';
     if (reason === 'substream_room_turn') {
       const parsed = parseRoomOpportunityId(opportunityId);
       if (parsed) roomContextLine = `${roomContextPromptFor(this.store, new SqliteDocumentRepository(this.store.db), run, delegate.id, parsed.roomId)}\n\n`;
+    }
+    // §Phase-5: COTW speeches may cite prior public events; the mock reads
+    // the id list from its own prompt (same-run, public-visibility ids).
+    if (reason === 'cotw_speech') {
+      const citeable = this.store.events(run.id, 'public').slice(-12).map((item) => ({ id: item.id, type: item.type }));
+      if (citeable.length > 0) roomContextLine = `COTW_CITEABLE ${JSON.stringify(citeable)}\n\n`;
     }
     const messages:ProviderMessage[]=[
       {role:'system',content:buildProtocolPrompt()},
@@ -290,7 +302,7 @@ export class ActivityExecutor {
     return {...this.safeResolution(reason,opportunityId),modelContinuations:maxContinuations,sourceReads:sourceReads-sourceReadsStart,memoryWrites:[],budgetExhausted:true};
   }
 
-  safeResolution(reason:InvocationReason,opportunityId:string):ProviderCallResult{const callFor:Record<InvocationReason,{name:string;arguments:Record<string,unknown>}>={preparation_research:{name:'end_preparation',arguments:{outcome:'complete'}},preparation_finalize:{name:'end_preparation',arguments:{outcome:'complete'}},motion_intent:{name:'end_turn',arguments:{opportunity_id:opportunityId,outcome:'no_action'}},procedural_vote:{name:'cast_vote',arguments:{opportunity_id:opportunityId,ballot_id:'ballot_current',choice:'no'}},floor_intent:{name:'end_turn',arguments:{opportunity_id:opportunityId,outcome:'no_action'}},recognized_speech:{name:'give_speech',arguments:{opportunity_id:opportunityId,text:''}},listen_to_utterance:{name:'end_turn',arguments:{opportunity_id:opportunityId,outcome:'observation_complete'}},formal_point:{name:'end_turn',arguments:{opportunity_id:opportunityId,outcome:'no_action'}},answer_directed_point:{name:'answer_point',arguments:{opportunity_id:opportunityId,point_event_id:'point_current',text:'The Chair records no further response.'}},substream_room_turn:{name:'submit_room_turn',arguments:{opportunity_id:opportunityId,room_id:'room_current',room_actions:[],terminal_action:'yield_room_turn'}},substream_direct_response:{name:'submit_room_turn',arguments:{opportunity_id:opportunityId,room_id:'room_current',room_actions:[],terminal_action:'yield_room_turn'}},substream_document_conflict:{name:'submit_room_turn',arguments:{opportunity_id:opportunityId,room_id:'room_current',room_actions:[],terminal_action:'yield_room_turn'}}};const call=callFor[reason];return{content:'',toolCalls:[{id:`safe_${reason}_${opportunityId}`,name:call.name,arguments:call.arguments}],rawRequest:{},rawResponse:{safeOutcome:true},usage:{inputTokens:0,outputTokens:0}};}
+  safeResolution(reason:InvocationReason,opportunityId:string):ProviderCallResult{const callFor:Record<InvocationReason,{name:string;arguments:Record<string,unknown>}>={preparation_research:{name:'end_preparation',arguments:{outcome:'complete'}},preparation_finalize:{name:'end_preparation',arguments:{outcome:'complete'}},motion_intent:{name:'end_turn',arguments:{opportunity_id:opportunityId,outcome:'no_action'}},procedural_vote:{name:'cast_vote',arguments:{opportunity_id:opportunityId,ballot_id:'ballot_current',choice:'no'}},floor_intent:{name:'end_turn',arguments:{opportunity_id:opportunityId,outcome:'no_action'}},recognized_speech:{name:'give_speech',arguments:{opportunity_id:opportunityId,text:''}},listen_to_utterance:{name:'end_turn',arguments:{opportunity_id:opportunityId,outcome:'observation_complete'}},formal_point:{name:'end_turn',arguments:{opportunity_id:opportunityId,outcome:'no_action'}},answer_directed_point:{name:'answer_point',arguments:{opportunity_id:opportunityId,point_event_id:'point_current',text:'The Chair records no further response.'}},substream_room_turn:{name:'submit_room_turn',arguments:{opportunity_id:opportunityId,room_id:'room_current',room_actions:[],terminal_action:'yield_room_turn'}},substream_direct_response:{name:'submit_room_turn',arguments:{opportunity_id:opportunityId,room_id:'room_current',room_actions:[],terminal_action:'yield_room_turn'}},substream_document_conflict:{name:'submit_room_turn',arguments:{opportunity_id:opportunityId,room_id:'room_current',room_actions:[],terminal_action:'yield_room_turn'}},cotw_floor_intent:{name:'end_turn',arguments:{opportunity_id:opportunityId,outcome:'no_action'}},cotw_speech:{name:'give_cotw_speech',arguments:{opportunity_id:opportunityId,text:'',references:[]}},cotw_listen:{name:'end_turn',arguments:{opportunity_id:opportunityId,outcome:'observation_complete'}}};const call=callFor[reason];return{content:'',toolCalls:[{id:`safe_${reason}_${opportunityId}`,name:call.name,arguments:call.arguments}],rawRequest:{},rawResponse:{safeOutcome:true},usage:{inputTokens:0,outputTokens:0}};}
 
   executeReadOnlyTool(run: RunView, delegate: DelegateView, call: ToolCallInput, links?: ActivityLinks): ToolResult {
     const tools=new DelegateToolExecutor(this.store,run.id,delegate.id,links);

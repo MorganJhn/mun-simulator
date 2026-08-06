@@ -85,6 +85,7 @@ const settle = (session: UnmoderatedCaucusSession, cycle: number) => {
       latestPublic: 0,
       priorEvents: 0,
       completion: { maxSessions: 1 },
+      cotwEmptyFloor: 'allow_one_retry',
       rooms: emptyContext(cycle),
     },
   });
@@ -137,7 +138,7 @@ describe('cycle settlement routing', () => {
     };
     const decision = unmoderatedCaucusHandler.reduce({
       run, state, session, delegates: [], outcomes: [],
-      context: { pointsEnabled: false, latestPublic: 0, priorEvents: 0, completion: { maxSessions: null }, rooms: emptyContext(2) },
+      context: { pointsEnabled: false, latestPublic: 0, priorEvents: 0, completion: { maxSessions: null }, cotwEmptyFloor: 'allow_one_retry', rooms: emptyContext(2) },
     });
     expect(decision.type).toBe('session.closed');
     expect(decision.phase).toBe('motion_window');
@@ -155,7 +156,7 @@ describe('cycle settlement routing', () => {
     };
     const decision = unmoderatedCaucusHandler.reduce({
       run, state, session, delegates: [], outcomes: [],
-      context: { pointsEnabled: false, latestPublic: 0, priorEvents: 0, completion: { maxSessions: 1 }, rooms: emptyContext(2) },
+      context: { pointsEnabled: false, latestPublic: 0, priorEvents: 0, completion: { maxSessions: 1 }, cotwEmptyFloor: 'allow_one_retry', rooms: emptyContext(2) },
     });
     expect(decision.type).toBe('run.completed');
     expect(decision.status).toBe('completed');
@@ -174,7 +175,7 @@ describe('cycle settlement routing', () => {
     ];
     const decision = unmoderatedCaucusHandler.reduce({
       run, state, session, delegates: [], outcomes: [],
-      context: { pointsEnabled: false, latestPublic: 0, priorEvents: 0, completion: { maxSessions: 1 }, rooms: context },
+      context: { pointsEnabled: false, latestPublic: 0, priorEvents: 0, completion: { maxSessions: 1 }, cotwEmptyFloor: 'allow_one_retry', rooms: context },
     });
     expect(decision.effects?.opportunityUpdates).toEqual([{ id: 'opp_room_run_1_step_0000000030_room_run_1_0000000020_0001_del_1', runId: 'run_1', status: 'expired', stepSeq: 41 }]);
   });

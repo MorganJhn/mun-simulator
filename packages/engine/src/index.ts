@@ -153,6 +153,8 @@ export class SimulationEngine {
         latestPublic: this.store.events(run.id, 'public').at(-1)?.publicSeq ?? 0,
         priorEvents: this.store.events(run.id).length,
         completion: scenario.procedure.completion,
+        cotwEmptyFloor: scenario.procedure.cotwEmptyFloor,
+        visibleEventIds: new Set(this.store.events(run.id, 'public').map((item) => item.id)),
         ...(this.plan ? { plan: this.plan } : {}),
         ...(this.roomContext ? { rooms: this.roomContext } : {}),
       },

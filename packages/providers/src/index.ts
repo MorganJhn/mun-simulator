@@ -50,6 +50,27 @@ function roomContextFromMessages(messages?: ProviderMessage[]): Record<string, u
   return null;
 }
 
+/** §Phase-5: parse the COTW_CITEABLE line (public event ids the mock may
+ * cite) out of the invocation prompt. */
+function citeableEventsFromMessages(messages?: ProviderMessage[]): Array<{ id: string; type: string }> {
+  if (!messages) return [];
+  for (const message of messages) {
+    if (message.role !== 'user') continue;
+    const start = message.content.indexOf('COTW_CITEABLE ');
+    if (start === -1) continue;
+    const body = message.content.slice(start + 'COTW_CITEABLE '.length);
+    const end = body.indexOf('\n');
+    const json = end === -1 ? body : body.slice(0, end);
+    try {
+      const parsed = JSON.parse(json) as Array<{ id: string; type: string }>;
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
 /** Sibling delegate id for the same run (position + 1), matching both
  * legacy (`del_N`) and run-scoped (`del_<hash>_NNNN`) id formats. */
 function delegateIdForPosition(delegateId: string, position: number): string {
@@ -112,6 +133,27 @@ export class DeterministicMockAdapter implements ProviderAdapter {
     if (input.reason === 'formal_point') { if(this.profile==='fault_injection'&&leadDelegate)return call(input,'raise_point',{opportunity_id:input.opportunityId,point_type:'information',target:nextPosition,content:'Can the delegate clarify the verification measure?'});return call(input,'end_turn',{opportunity_id:input.opportunityId,outcome:'no_action'}); }
     if (input.reason === 'answer_directed_point') return call(input,'answer_point',{opportunity_id:input.opportunityId,point_event_id:input.opportunityId.replace('opp_point_answer_',''),text:'The delegation has no further response.'});
     if (input.reason === 'substream_room_turn') return this.roomTurn(input);
+    // §Phase-5: consultation of the whole. Floor requests are varied (the
+    // third position abstains), speeches cite prior committed speeches, and
+    // the listener barrier acknowledges with end_turn.
+    if (input.reason === 'cotw_floor_intent') {
+      if (this.profile === 'no_action') return call(input,'end_turn',{opportunity_id:input.opportunityId,outcome:'no_action'});
+      if (this.profile === 'fault_injection' && (leadDelegate || secondDelegate)) return call(input,'end_turn',{opportunity_id:input.opportunityId,outcome:'no_action'});
+      if (thirdDelegate) return call(input,'end_turn',{opportunity_id:input.opportunityId,outcome:'no_action'});
+      return call(input,'request_cotw_floor',{opportunity_id:input.opportunityId});
+    }
+    if (input.reason === 'cotw_speech') {
+      if (this.profile === 'fault_injection' && leadDelegate) return call(input,'give_cotw_speech',{opportunity_id:input.opportunityId,text:'synthetic '.repeat(20_000),references:[]});
+      const citeable = citeableEventsFromMessages(input.messages);
+      const speeches = citeable.filter((entry) => entry.type === 'cotw.speech_committed').slice(-3).map((entry) => ({ event_id: entry.id }));
+      const text = `The delegate of ${input.country} welcomes the preceding interventions and urges concrete verification language in the working paper.`;
+      return call(input,'give_cotw_speech',{opportunity_id:input.opportunityId,text,references:speeches});
+    }
+    if (input.reason === 'cotw_listen') {
+      if (this.profile === 'fault_injection' && leadDelegate && input.continuation === 1) return call(input,'write_conference_notes',{content:`${input.country} synthetic listener note 1.`,expected_revision:1});
+      if (this.profile === 'fault_injection' && secondDelegate && input.continuation === 0) return call(input,'write_conference_notes',{content:'X'.repeat(8001),expected_revision:0});
+      return call(input,'end_turn',{opportunity_id:input.opportunityId,outcome:'observation_complete'});
+    }
     return call(input,'end_turn',{ opportunity_id:input.opportunityId,outcome:'observation_complete' });
   }
 

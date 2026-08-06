@@ -133,7 +133,7 @@ function reduceStage(session: ModeratedCaucusSession, state: ProceduralState, de
     session,
     delegates,
     outcomes,
-    context: { pointsEnabled: context.pointsEnabled ?? true, latestPublic: context.latestPublic ?? 5, priorEvents: context.priorEvents ?? 3, completion: context.completion ?? { maxSessions: null } },
+    context: { pointsEnabled: context.pointsEnabled ?? true, latestPublic: context.latestPublic ?? 5, priorEvents: context.priorEvents ?? 3, completion: context.completion ?? { maxSessions: null }, cotwEmptyFloor: 'allow_one_retry' },
   });
 }
 
@@ -142,9 +142,10 @@ describe('session registry', () => {
     expect(hasSessionHandler('moderated_caucus')).toBe(true);
     // §Phase-4: the unmoderated-caucus stage machine is registered.
     expect(hasSessionHandler('unmoderated_caucus')).toBe(true);
-    expect(hasSessionHandler('consultation_of_whole')).toBe(false);
+    // §Phase-5: the consultation-of-the-whole stage machine is registered.
+    expect(hasSessionHandler('consultation_of_whole')).toBe(true);
     expect(hasSessionHandler('draft_resolution_presentation')).toBe(false);
-    expect(registeredSessionKinds()).toEqual(new Set(['moderated_caucus', 'unmoderated_caucus']));
+    expect(registeredSessionKinds()).toEqual(new Set(['moderated_caucus', 'unmoderated_caucus', 'consultation_of_whole']));
   });
 
   it('returns the moderated-caucus handler for the registered kind', () => {
@@ -152,7 +153,7 @@ describe('session registry', () => {
     expect(handler.kind).toBe('moderated_caucus');
     expect(handler.plan).toBeTypeOf('function');
     expect(handler.reduce).toBeTypeOf('function');
-    expect(() => sessionHandlerFor('consultation_of_whole')).toThrow('No session handler for consultation_of_whole');
+    expect(() => sessionHandlerFor('draft_resolution_presentation')).toThrow('No session handler for draft_resolution_presentation');
   });
 
   it('plans each stage deterministically with roster-ordered ordinals', () => {

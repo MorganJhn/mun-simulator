@@ -97,11 +97,19 @@ export async function createSubstreamRun(page: Page, seed = 'substream-e2e'): Pr
 }
 
 /** Operator view request: the dev operator token drives the omniscient
- *  substream endpoints. */
+ *  substream endpoints (e2e API boots with MUN_OPERATOR_TOKEN=e2e-operator-token). */
+const OPERATOR_HEADERS = { 'X-MUN-View': 'omniscient', Authorization: 'Bearer e2e-operator-token' };
+
 export async function substreams(page: Page, runId: string, view: 'omniscient' | 'public'): Promise<unknown> {
-  const headers: Record<string, string> = {};
-  if (view === 'omniscient') headers['X-MUN-View'] = 'omniscient';
+  const headers = view === 'omniscient' ? OPERATOR_HEADERS : {};
   const response = await page.request.get(`/api/v2/runs/${runId}/substreams`, { headers });
   expect(response.ok()).toBe(true);
   return response.json();
+}
+
+/** GET an operator-view substream endpoint. */
+export async function substreamGet<T>(page: Page, path: string): Promise<T> {
+  const response = await page.request.get(path, { headers: OPERATOR_HEADERS });
+  expect(response.ok()).toBe(true);
+  return response.json() as Promise<T>;
 }

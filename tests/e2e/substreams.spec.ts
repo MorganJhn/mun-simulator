@@ -8,7 +8,7 @@
  * ephemeral).
  */
 import { expect, test } from '@playwright/test';
-import { completeRun, createSubstreamRun, substreams } from './helpers.js';
+import { completeRun, createSubstreamRun, substreamGet, substreams } from './helpers.js';
 
 test.describe('phase 4 substreams', () => {
   test('unmoderated motion passes; session opens; three rooms negotiate; invite-only room is hidden from the public lobby', async ({ page }) => {
@@ -54,14 +54,14 @@ test.describe('phase 4 substreams', () => {
 
     const operator = (await substreams(page, run.id, 'omniscient')) as { rooms: Array<{ id: string; kind: string }> };
     const workspaceRoom = operator.rooms.find((room) => room.kind === 'document_workspace')!;
-    const detail = (await (await page.request.get(`/api/v2/runs/${run.id}/substreams/${workspaceRoom.id}`, { headers: { 'X-MUN-View': 'omniscient' } })).json()) as {
+    const detail = await substreamGet<{
       room: { id: string };
       session: { cycle: number; remainingSeconds: number; finalCycle: boolean } | null;
       members: Array<{ delegateId: string; role: string; status: string }>;
       messages: Array<{ roomSeq: number; text: string }>;
       budgets: Array<{ cycle: number; turnBudget: number; turnsConsumed: number }>;
       document: { id: string; currentRevision: number } | null;
-    };
+    }>(page, `/api/v2/runs/${run.id}/substreams/${workspaceRoom.id}`);
     expect(detail.room.id).toBe(workspaceRoom.id);
     // Structured operations edited the working paper through the canonical
     // room (§47: one working paper edited through its canonical room).
@@ -95,7 +95,7 @@ test.describe('phase 4 substreams', () => {
     expect(operator!.rooms.length).toBeGreaterThanOrEqual(3);
 
     const roomId = operator!.rooms[0]!.id;
-    const before = (await (await page.request.get(`/api/v2/runs/${run.id}/substreams/${roomId}/messages`, { headers: { 'X-MUN-View': 'omniscient' } })).json()) as { messages: Array<{ roomSeq: number }>; latestRoomSeq: number };
+    const before = await substreamGet<{ messages: Array<{ roomSeq: number }>; latestRoomSeq: number }>(page, `/api/v2/runs/${run.id}/substreams/${roomId}/messages`);
     expect(before.latestRoomSeq).toBeGreaterThanOrEqual(1);
 
     // Advance the run; the room's message sequence must grow (live updates).
@@ -105,7 +105,7 @@ test.describe('phase 4 substreams', () => {
         headers: { 'Idempotency-Key': `e2e-substream-live2-${attempt}` },
         data: { commandId: `e2e-substream-live2-${attempt}`, type: 'run_to_pause' },
       });
-      after = (await (await page.request.get(`/api/v2/runs/${run.id}/substreams/${roomId}/messages`, { headers: { 'X-MUN-View': 'omniscient' } })).json()) as { latestRoomSeq: number };
+      after = await substreamGet<{ latestRoomSeq: number }>(page, `/api/v2/runs/${run.id}/substreams/${roomId}/messages`);
       if (after.latestRoomSeq > before.latestRoomSeq) break;
       await page.waitForTimeout(300);
     }

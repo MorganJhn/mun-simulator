@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { sha256Canonical } from '../../../packages/domain/src/canonical-json.js';
 import Fastify from 'fastify';
 import type { HarnessApplication } from '../../../packages/application/src/index.js';
 import { CommandSchema, CreateRunSchema, DelegateParamsSchema, ErrorResponseSchema, ExportParamsSchema, ProviderParamsSchema, ProviderProbeSchema, RunIdParamsSchema, RunViewSchema, RuntimeSettingsSchema, StateQuerySchema, ToolCallViewSchema, type RunConfig } from '../../../packages/contracts/src/index.js';
@@ -18,8 +19,11 @@ export function buildServer(app: HarnessApplication) {
   server.get('/health',{schema:{response:{200:{type:'object',properties:{ok:{type:'boolean'}},required:['ok'],additionalProperties:false}}}},async()=>({ok:true}));
   server.get('/api/v1/settings',{schema:{response:{200:RuntimeSettingsSchema}}},async()=>app.runtimeSettings());
   server.get('/api/v1/scenarios',async()=>app.listScenarios());
-  server.post('/api/v1/provider-probe',{schema:{body:ProviderProbeSchema}},async(request,reply)=>{if(!idempotencyKey(request,reply))return;return app.probeProvider(request.body as {mode?:'mock'|'provider';mockProfile?:'happy_path'|'no_action'|'fault_injection';endpoint?:string;model?:string;reasoningEffort?:string});});
-  server.post('/api/v1/providers/:providerId/probes',{schema:{params:ProviderParamsSchema,body:ProviderProbeSchema}},async(request,reply)=>{if(!idempotencyKey(request,reply))return;return app.probeProvider(request.body as {mode?:'mock'|'provider';mockProfile?:'happy_path'|'no_action'|'fault_injection';endpoint?:string;model?:string;reasoningEffort?:string});});
+  // §14.4: probes do not require an Idempotency-Key — repeated probes with
+  // the same configuration are inherently idempotent via the config-hash
+  // capability cache (provider_capability_probes).
+  server.post('/api/v1/provider-probe',{schema:{body:ProviderProbeSchema}},async(request)=>app.probeProvider(request.body as {mode?:'mock'|'provider';mockProfile?:'happy_path'|'no_action'|'fault_injection';endpoint?:string;model?:string;reasoningEffort?:string}));
+  server.post('/api/v1/providers/:providerId/probes',{schema:{params:ProviderParamsSchema,body:ProviderProbeSchema}},async(request)=>app.probeProvider(request.body as {mode?:'mock'|'provider';mockProfile?:'happy_path'|'no_action'|'fault_injection';endpoint?:string;model?:string;reasoningEffort?:string}));
   server.get('/api/v1/providers/probes',async()=>app.listProviderProbes());
   server.post('/api/v1/runs',{schema:{body:CreateRunSchema,response:{201:RunViewSchema,400:ErrorResponseSchema,422:ErrorResponseSchema}}},async(request,reply)=>{const key=idempotencyKey(request,reply);if(!key)return;try{return reply.code(201).send(await app.createRunIdempotent(key,request.body as {scenarioId?:string;seed?:string;mode?:'mock'|'provider';mockProfile?:'happy_path'|'no_action'|'fault_injection';model?:string;reasoningEffort?:string;provider?:Partial<RunConfig['provider']>;limits?:Partial<RunConfig['limits']>}));}catch(error){const known=error as Error & {code?:string};return reply.code(known.code==='provider_capability_error'?422:400).send({error:{code:known.code??'invalid_request',message:known.message,request_id:request.id,details:{}}});}});
   server.get('/api/v1/runs',{schema:{response:{200:{type:'array',items:RunViewSchema}}}},async()=>app.store.listRuns());
@@ -70,7 +74,9 @@ if(runtime.streamSeq<=lastSent)return;lastSent=runtime.streamSeq;const base={run
     const key=idempotencyKey(request,reply);if(!key)return;
     const mode=body.executionMode??(body.action==='start_auto'?'continuous':undefined);
     const commandRequest={runId,action:body.action,...(mode===undefined?{}:{executionMode:mode})};
-    const requestHash=createHash('sha256').update(JSON.stringify(commandRequest)).digest('hex');
+    // §14.1/§16.2: canonical request hash; a repeat is a no-op replay only
+    // when run, action, execution mode, AND hash all match.
+    const requestHash=sha256Canonical(commandRequest);
     try {
       const record=app.store.getCommandRecord(key);
       if(record&&record.runId!==runId)return reply.code(409).send({error:{code:'idempotency_conflict',message:'The Idempotency-Key belongs to a different run.',request_id:request.id,details:{}}});
@@ -78,9 +84,9 @@ if(runtime.streamSeq<=lastSent)return;lastSent=runtime.streamSeq;const base={run
       if(record&&record.status==='completed')return reply.code(200).send(JSON.parse(record.resultJson??'null'));
       if(record&&record.status==='failed')return reply.code(400).send({error:{code:'invalid_request',message:(JSON.parse(record.failureJson??'{}') as {message?:string}).message??'The control request failed.',request_id:request.id,details:{}}});
       if(record)return reply.code(202).send({status:record.status});
-      app.store.startCommand(key,runId,`control.${body.action}`,commandRequest);
-      app.applyControl(runId,body.action,mode);
-      app.store.completeCommand(key,{action:body.action,status:'accepted',...(mode===undefined?{}:{executionMode:mode})});
+      // §14.2/§14.3: command record + control mutation + runtime event commit
+      // in one transaction; the command is terminal (completed) immediately.
+      app.acceptControl(key,runId,body.action,mode);
       // §16.4: return 202 immediately; simulation continues asynchronously.
       return reply.code(202).send({action:body.action,status:'accepted',...(mode===undefined?{}:{executionMode:mode})});
     } catch(error){const known=error as Error&{code?:string};const conflict=known.code==='run_worker_alive'||known.code==='run_completed'||known.code==='idempotency_conflict'||known.code==='recovery_conflict';return reply.code(known.code==='run_not_found'?404:conflict?409:400).send({error:{code:known.code??'invalid_request',message:known.message,request_id:request.id,details:{}}});}

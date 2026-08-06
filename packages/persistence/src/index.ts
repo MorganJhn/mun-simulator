@@ -40,6 +40,7 @@ export class HarnessDatabase {
     14: '014_collision_safe_identities.sql',
     15: '015_activity_terminal_states.sql',
     16: '016_projection_generation.sql',
+    17: '017_create_request_reservation.sql',
   };
   private applyMigrations(): void {
     this.db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
@@ -205,9 +206,20 @@ export class HarnessDatabase {
   /** §17: record the structured failure of a command so repeats replay it. */
   failCommand(commandId: string, failure: unknown): void { this.db.prepare("UPDATE application_commands SET status='failed',failure_json=?,completed_at=? WHERE id=?").run(JSON.stringify(failure), now(), commandId); }
   getCreateRequest(commandId:string):{requestHash:string;result:unknown}|undefined{const row=this.db.prepare('SELECT request_hash,result_json FROM create_run_requests WHERE id=?').get(commandId) as {request_hash:string;result_json:string}|undefined;return row&&{requestHash:row.request_hash,result:JSON.parse(row.result_json)};}
+  /** §14.5: transactionally reserve the create key BEFORE any run record exists. */
+  reserveCreateRequest(commandId: string, requestHash: string): boolean {
+    return this.db.prepare('INSERT OR IGNORE INTO create_run_requests(id,request_hash,result_json,created_at) VALUES(?,?,NULL,?)').run(commandId, requestHash, now()).changes > 0;
+  }
+  completeCreateRequest(commandId: string, result: unknown): void {
+    this.db.prepare('UPDATE create_run_requests SET result_json=? WHERE id=? AND result_json IS NULL').run(JSON.stringify(result), commandId);
+  }
+  /** Release a reservation whose bootstrap failed so the key can be retried. */
+  releaseCreateRequest(commandId: string): void {
+    this.db.prepare('DELETE FROM create_run_requests WHERE id=? AND result_json IS NULL').run(commandId);
+  }
   saveCreateRequest(commandId:string,requestHash:string,result:unknown):void{this.db.prepare('INSERT INTO create_run_requests(id,request_hash,result_json,created_at) VALUES(?,?,?,?)').run(commandId,requestHash,JSON.stringify(result),now());}
   providerProbe(providerId:string,model:string,configHash:string):Record<string,unknown>|undefined{const row=this.db.prepare('SELECT capability_json FROM provider_capability_probes WHERE provider_id=? AND model=? AND config_hash=?').get(providerId,model,configHash) as {capability_json:string}|undefined;if(!row)return undefined;try{const capability=JSON.parse(row.capability_json);return capability&&typeof capability==='object'&&!Array.isArray(capability)?capability as Record<string,unknown>:undefined;}catch{return undefined;}}
-  startCommand(commandId: string, runId: string, type: string, request: unknown): void { this.db.prepare('INSERT INTO application_commands(id,run_id,type,request_hash,status,result_json,created_at,completed_at) VALUES(?,?,?,?,?,?,?,NULL)').run(commandId,runId,type,createHash('sha256').update(JSON.stringify(request)).digest('hex'),'running',null,now()); }
+  startCommand(commandId: string, runId: string, type: string, request: unknown): void { this.db.prepare('INSERT INTO application_commands(id,run_id,type,request_hash,status,result_json,created_at,completed_at) VALUES(?,?,?,?,?,?,?,NULL)').run(commandId,runId,type,sha256Canonical(request),'running',null,now()); }
   completeCommand(commandId: string, result: unknown): void { this.db.prepare("UPDATE application_commands SET status='completed',result_json=?,completed_at=? WHERE id=?").run(JSON.stringify(result),now(),commandId); }
   /** §18/Phase 8: staged recovery PRESERVES records — mark them abandoned, never delete. */
   abandonStaged(runId: string): void { this.transaction(()=>{const staged=this.db.prepare("SELECT id FROM invocations WHERE run_id=? AND status NOT IN ('committed','abandoned')").all(runId) as {id:string}[];for(const item of staged)this.db.prepare("UPDATE tool_calls SET record_state='abandoned' WHERE invocation_id=?").run(item.id);this.db.prepare("UPDATE invocations SET status='abandoned' WHERE run_id=? AND status NOT IN ('committed','abandoned')").run(runId);this.db.prepare("UPDATE provider_messages SET record_state='abandoned' WHERE run_id=? AND record_state='staged'").run(runId);this.db.prepare("UPDATE context_telemetry SET record_state='abandoned' WHERE run_id=? AND record_state='staged'").run(runId);this.db.prepare("UPDATE source_accesses SET record_state='abandoned' WHERE run_id=? AND record_state='staged'").run(runId);}); }

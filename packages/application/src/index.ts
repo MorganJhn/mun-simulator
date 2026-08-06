@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { sha256Canonical } from '../../domain/src/canonical-json.js';
 import { EventEmitter } from 'node:events';
 import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
@@ -81,6 +82,21 @@ export class HarnessApplication {
     if (action === 'stop_now') this.coordinator.requestStop(runId);
     else this.coordinator.ensureRunning(runId);
   }
+  /**
+   * §14.2/§14.3: accept a control intent atomically — the command record,
+   * the control-row mutation, and the control runtime event commit in ONE
+   * transaction, and the command is terminal (completed) immediately. A
+   * crash cannot leave accepted intent unapplied or a command 'running'.
+   */
+  acceptControl(commandId: string, runId: string, action: ControlAction, executionMode?: RunExecutionMode): void {
+    this.store.transaction(() => {
+      this.store.startCommand(commandId, runId, `control.${action}`, { runId, action, ...(executionMode === undefined ? {} : { executionMode }) });
+      this.control.apply(runId, action, executionMode);
+      this.store.completeCommand(commandId, { action, status: 'accepted', ...(executionMode === undefined ? {} : { executionMode }) });
+    });
+    if (action === 'stop_now') this.coordinator.requestStop(runId);
+    else this.coordinator.ensureRunning(runId);
+  }
   /** Current persistent control view (§16). */
   controlView(runId: string): RunControlView {
     const control = this.control.view(runId);
@@ -88,7 +104,39 @@ export class HarnessApplication {
     return control;
   }
   async createRun(input: CreateRunInput): Promise<RunView> { const scenarioId=input.scenarioId??'paros-2024';const scenario=loadScenario(this.scenarioRoot,scenarioId);const mode=input.mode??'mock';const mockProfile=input.mockProfile??'happy_path';const provider=input.provider??{};const defaults=this.runtimeSettings().provider;const limits=input.limits??{};const config:RunConfig={scenarioId,seed:input.seed??scenario.defaultSeed,mode,mockProfile,rosterSize:scenario.delegations.length,provider:{endpoint:this.providerEndpoint(provider.endpoint),model:provider.model??input.model??defaults.model,reasoningEffort:provider.reasoningEffort??input.reasoningEffort??defaults.reasoningEffort,timeoutSeconds:provider.timeoutSeconds??defaults.timeoutSeconds,opportunityTimeoutSeconds:provider.opportunityTimeoutSeconds??defaults.opportunityTimeoutSeconds,concurrency:provider.concurrency??defaults.concurrency},limits:{preparationContinuations:limits.preparationContinuations??16,sourceReads:limits.sourceReads??12,bankCodePoints:limits.bankCodePoints??16000,notebookCodePoints:limits.notebookCodePoints??8000,conferenceContinuations:limits.conferenceContinuations??8,speechRate:limits.speechRate??130}};if(mode==='provider')await this.ensureProviderProbe(config);const id=`run_${randomUUID().replaceAll('-','')}`;const snapshotId=`snap_${randomUUID().replaceAll('-','')}`;const run=this.store.createRun({id,snapshotId,scenario,mode,seed:config.seed,config,countries:scenario.delegations,state:initialState()});this.store.importScenarioSources(snapshotId,scenario);for(const delegate of this.store.delegates(id))this.store.addSession(id,delegate.id,'preparation',1);this.engines.set(id,this.engineFor(config));this.spine.runStatusChanged(id,'created',run.status);return run; }
-  async createRunIdempotent(commandId:string,input:CreateRunInput):Promise<RunView>{const requestHash=createHash('sha256').update(JSON.stringify(input)).digest('hex');const cached=this.store.getCreateRequest(commandId);if(cached){if(cached.requestHash!==requestHash)throw Object.assign(new Error('The Idempotency-Key belongs to a different create request.'),{code:'idempotency_conflict'});const id=(cached.result as {id:string}).id;return this.getRun(id);}const run=await this.createRun(input);this.store.saveCreateRequest(commandId,requestHash,run);return run;}
+  async createRunIdempotent(commandId:string,input:CreateRunInput):Promise<RunView>{
+    // §14.5/§16.2: canonical request hash; the key is reserved transactionally
+    // BEFORE any run record exists so concurrent requests with one key cannot
+    // create two runs.
+    const requestHash=sha256Canonical(input);
+    if(!this.store.reserveCreateRequest(commandId,requestHash)){
+      // The key is taken — by an earlier request or an in-flight bootstrap.
+      const cached=this.store.getCreateRequest(commandId);
+      if(cached){
+        if(cached.requestHash!==requestHash)throw Object.assign(new Error('The Idempotency-Key belongs to a different create request.'),{code:'idempotency_conflict'});
+        // A reservation may exist with no result yet (bootstrap in flight):
+        // fall through to the wait loop instead of dereferencing null.
+        if(cached.result!==null)return this.getRun((cached.result as {id:string}).id);
+      }
+      // A concurrent bootstrap is mid-flight: wait for it to complete.
+      const deadline=Date.now()+10_000;
+      while(Date.now()<deadline){
+        await new Promise((resolveTick)=>setTimeout(resolveTick,10));
+        const completed=this.store.getCreateRequest(commandId);
+        if(completed){if(completed.requestHash!==requestHash)throw Object.assign(new Error('The Idempotency-Key belongs to a different create request.'),{code:'idempotency_conflict'});return this.getRun((completed.result as {id:string}).id);}
+      }
+      throw Object.assign(new Error('The create request is still being bootstrapped.'),{code:'idempotency_conflict'});
+    }
+    try{
+      const run=await this.createRun(input);
+      this.store.completeCreateRequest(commandId,run);
+      return run;
+    }catch(error){
+      // The bootstrap failed: release the reservation so the key can retry.
+      this.store.releaseCreateRequest(commandId);
+      throw error;
+    }
+  }
   private providerEndpoint(override?:string):string{const endpoint=override??process.env.MUN_PROVIDER_ENDPOINT??'https://opencode.ai/zen/go/v1';const url=new URL(endpoint);if(url.protocol!=='https:'&&!(url.protocol==='http:'&&(url.hostname==='127.0.0.1'||url.hostname==='localhost')))throw new Error('MUN_PROVIDER_ENDPOINT must use HTTPS, or HTTP on localhost.');return endpoint.replace(/\/$/,'');}
   runtimeSettings(): {provider:{id:'opencode-go-v1';apiKeyConfigured:boolean;endpoint:string;model:string;reasoningEffort:string;timeoutSeconds:number;opportunityTimeoutSeconds:number;concurrency:number};runtime:{host:string;port:number}} { const configuredConcurrency=Number(process.env.MUN_PROVIDER_CONCURRENCY??5);const concurrency=Number.isInteger(configuredConcurrency)&&configuredConcurrency>=1&&configuredConcurrency<=50?configuredConcurrency:5;const configuredPort=Number(process.env.MUN_PORT??4310);const port=Number.isInteger(configuredPort)&&configuredPort>=1&&configuredPort<=65535?configuredPort:4310;return {provider:{id:'opencode-go-v1',apiKeyConfigured:Boolean(process.env.OPENCODE_GO_API_KEY?.trim()),endpoint:this.providerEndpoint(),model:'deepseek-v4-flash',reasoningEffort:'high',timeoutSeconds:120,opportunityTimeoutSeconds:480,concurrency},runtime:{host:process.env.MUN_HOST??'127.0.0.1',port}};}
   private engineFor(config:RunConfig):SimulationEngine { if (this.engineFactory) return this.engineFactory(config); const provider=config.mode==='mock'?new DeterministicMockAdapter(config.mockProfile):new OpenCodeGoAdapter(process.env.OPENCODE_GO_API_KEY??'',config.provider.endpoint,config.provider.model);return new SimulationEngine(this.store,provider,this.spine); }
@@ -134,7 +182,7 @@ export class HarnessApplication {
     const request = { runId, type };
     const record = this.store.getCommandRecord(commandId);
     if (record) {
-      const requestHash = createHash('sha256').update(JSON.stringify(request)).digest('hex');
+      const requestHash = sha256Canonical(request);
       if (record.runId !== runId || record.type !== type || record.requestHash !== requestHash) {
         throw Object.assign(new Error('The Idempotency-Key belongs to a different request.'), { code: 'idempotency_conflict' });
       }

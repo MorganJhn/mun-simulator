@@ -359,16 +359,18 @@ export class SqliteTraceRepository implements TraceRepository {
     values.push(input.nodeId);
     this.db.prepare(`UPDATE activity_trace_nodes SET ${sets.join(',')} WHERE id=?`).run(...values);
   }
-  tree(activityId: string): TraceNodeView[] {
+  tree(runId: string, activityId: string): TraceNodeView[] {
+    // §12.4: entity queries are scoped by run — a trace from run A is never
+    // reachable through run B's URL.
     const rows = this.db.prepare(`
       WITH RECURSIVE ordered(id, depth) AS (
-        SELECT id, 0 FROM activity_trace_nodes WHERE activity_id=? AND parent_node_id IS NULL
+        SELECT id, 0 FROM activity_trace_nodes WHERE run_id=? AND activity_id=? AND parent_node_id IS NULL
         UNION ALL
-        SELECT n.id, o.depth+1 FROM activity_trace_nodes n JOIN ordered o ON n.parent_node_id=o.id WHERE n.activity_id=?
+        SELECT n.id, o.depth+1 FROM activity_trace_nodes n JOIN ordered o ON n.parent_node_id=o.id WHERE n.run_id=? AND n.activity_id=?
       )
-      SELECT t.* FROM activity_trace_nodes t JOIN ordered o ON o.id=t.id WHERE t.activity_id=?
+      SELECT t.* FROM activity_trace_nodes t JOIN ordered o ON o.id=t.id WHERE t.run_id=? AND t.activity_id=?
       ORDER BY o.depth, t.ordinal, t.id
-    `).all(activityId, activityId, activityId) as Array<Record<string, unknown>>;
+    `).all(runId, activityId, runId, activityId, runId, activityId) as Array<Record<string, unknown>>;
     return rows.map((row) => this.mapRow(row));
   }
   get(nodeId: string): TraceNodeView | undefined {
@@ -436,11 +438,13 @@ export class SqliteStreamMomentRepository implements StreamMomentRepository {
     return (this.db.prepare('SELECT * FROM stream_moments WHERE run_id=? ORDER BY first_stream_seq,last_stream_seq,id').all(runId) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
   }
   /** §10.2: snapshot pagination by stable moment ordering (offset, not stream seq). */
-  listPage(runId: string, offset: number, limit: number): StreamMoment[] {
-    return (this.db.prepare('SELECT * FROM stream_moments WHERE run_id=? ORDER BY first_stream_seq,last_stream_seq,id LIMIT ? OFFSET ?').all(runId, limit, offset) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
+  listPage(runId: string, offset: number, limit: number, publicOnly = false): StreamMoment[] {
+    const filter = publicOnly ? " AND visibility IN ('public','system')" : '';
+    return (this.db.prepare(`SELECT * FROM stream_moments WHERE run_id=?${filter} ORDER BY first_stream_seq,last_stream_seq,id LIMIT ? OFFSET ?`).all(runId, limit, offset) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
   }
-  countForRun(runId: string): number {
-    return (this.db.prepare('SELECT COUNT(*) AS n FROM stream_moments WHERE run_id=?').get(runId) as { n: number }).n;
+  countForRun(runId: string, publicOnly = false): number {
+    const filter = publicOnly ? " AND visibility IN ('public','system')" : '';
+    return (this.db.prepare(`SELECT COUNT(*) AS n FROM stream_moments WHERE run_id=?${filter}`).get(runId) as { n: number }).n;
   }
   deleteForRun(runId: string): void {
     this.db.prepare('DELETE FROM stream_moments WHERE run_id=?').run(runId);

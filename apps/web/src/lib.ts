@@ -22,7 +22,9 @@ export const fallbackDraft = (): DraftSettings => ({
 });
 
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const headers = { 'Content-Type': 'application/json', ...(init?.headers as Record<string, string> | undefined) };
+  // §12.3: the local operator UI explicitly requests the omniscient view;
+  // any remote deployment without the header defaults to public.
+  const headers = { 'Content-Type': 'application/json', 'X-MUN-View': 'omniscient', ...(init?.headers as Record<string, string> | undefined) };
   const response = await fetch(path, { ...init, headers });
   if (!response.ok) {
     const raw = await response.text();

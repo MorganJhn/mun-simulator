@@ -254,7 +254,7 @@ describe('SqliteTraceRepository', () => {
     repo.insertNode(childA);
     repo.insertNode(childB);
     repo.insertNode(grandchild);
-    expect(repo.tree(activity.id).map((node) => node.id)).toEqual([root.id, childA.id, childB.id, grandchild.id]);
+    expect(repo.tree(activity.runId, activity.id).map((node) => node.id)).toEqual([root.id, childA.id, childB.id, grandchild.id]);
     repo.updateNode({ nodeId: childA.id, revision: 2, status: 'completed', outputRef: { ok: true }, completedAt: '2024-01-01T00:01:00.000Z' });
     const updated = repo.get(childA.id)!;
     expect(updated.revision).toBe(2);
@@ -327,7 +327,7 @@ describe('SqliteStreamMomentRepository', () => {
     const repo = new SqliteStreamMomentRepository(store.db);
     expect(repo.getProjectionState(runId, 'committee')).toBeUndefined();
     repo.setProjectionState(runId, 'committee', 1, 120);
-    expect(repo.getProjectionState(runId, 'committee')).toEqual({ projectionVersion: 1, lastStreamSeq: 120 });
+    expect(repo.getProjectionState(runId, 'committee')).toEqual({ projectionVersion: 1, lastStreamSeq: 120, projectionGeneration: 0, rebuildInProgress: false });
   });
 });
 

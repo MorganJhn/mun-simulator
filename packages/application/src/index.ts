@@ -11,6 +11,7 @@ import { parseRunTraces, type InvocationTrace } from '../../traces/src/index.js'
 import { RuntimeEventService } from './runtime-event-service.js';
 import { CommitteeStreamProjector } from './stream-projector.js';
 import { SqlitePollingPublisher } from './polling-publisher.js';
+import type { MUNView } from './visibility.js';
 import { ControlService } from './control-service.js';
 import { RecoveryService } from './recovery-service.js';
 import { toExecutionError } from './execution.js';
@@ -174,41 +175,48 @@ export class HarnessApplication {
   listToolCalls(runId:string):unknown[]{return this.store.listToolCalls(runId);}
   listContext(runId:string):unknown[]{return this.store.listContext(runId);}
   /** §10.2: full-state snapshot with normal pagination by stable moment ordering. */
-  streamSnapshot(runId: string, offset: number, limit: number): { runId: string; offset: number; limit: number; total: number; hasMore: boolean; latestStreamSeq: number; moments: unknown[] } {
+  streamSnapshot(runId: string, offset: number, limit: number, view: MUNView = 'omniscient'): { runId: string; offset: number; limit: number; total: number; hasMore: boolean; latestStreamSeq: number; moments: unknown[] } {
     // Sync first: a projection-version mismatch triggers a rebuild, which
     // emits a technical notice and advances the stream — read latest after.
     this.projector.syncTo(runId, this.spine.latestSeq(runId));
     const latest = this.spine.latestSeq(runId);
+    const publicOnly = view === 'public';
     const repo = new SqliteStreamMomentRepository(this.store.db);
-    const total = repo.countForRun(runId);
-    const moments = repo.listPage(runId, offset, limit);
+    const total = repo.countForRun(runId, publicOnly);
+    const moments = repo.listPage(runId, offset, limit, publicOnly);
     return { runId, offset, limit, total, hasMore: offset + moments.length < total, latestStreamSeq: latest, moments };
   }
 
   /** §10.2: incremental stream updates paged by the runtime-event sequence. */
-  streamUpdates(runId: string, after: number, limit: number): StreamUpdatePage {
+  streamUpdates(runId: string, after: number, limit: number, view: MUNView = 'omniscient'): StreamUpdatePage {
     const latest = this.spine.latestSeq(runId);
     const events = this.spine.store.list(runId, after, limit);
+    const publicOnly = view === 'public';
     const updates: StreamUpdatePage['updates'] = [];
     for (const event of events) {
+      // §12.2: public mode never exposes delegate-private or omniscient events.
+      if (publicOnly && event.visibility !== 'public' && event.visibility !== 'system') continue;
       const delta = this.projector.applyForSse(event);
       const created = delta.created ? this.projector.moment(delta.created) : undefined;
       const updated = delta.updated ? this.projector.moment(delta.updated) : undefined;
-      const momentDelta = created !== undefined
+      const visible = (moment: { visibility: string }): boolean => !publicOnly || moment.visibility === 'public' || moment.visibility === 'system';
+      const momentDelta = created !== undefined && visible(created)
         ? { kind: 'added' as const, moment: created }
-        : updated !== undefined
+        : updated !== undefined && visible(updated)
           ? { kind: 'updated' as const, moment: updated }
           : undefined;
       updates.push({ streamSeq: event.streamSeq, ...(momentDelta === undefined ? {} : { momentDelta }), runtimeEvent: event });
     }
-    const nextAfter = updates.length > 0 ? updates[updates.length - 1]!.streamSeq : after;
+    // The cursor advances past EVERY event in the page (included or
+    // visibility-filtered) so a private tail never stalls pagination.
+    const nextAfter = events.length > 0 ? events[events.length - 1]!.streamSeq : after;
     return { runId, after, latestStreamSeq: latest, updates, nextAfter, hasMore: latest > nextAfter };
   }
   /** §20.3: activity detail with attempt, invocations, effects, outcome. */
   activityDetail(runId: string, activityId: string): Record<string, unknown> {
     const activity = this.store.activityRow(runId, activityId);
     if (!activity) throw new Error('Activity not found');
-    const attempt = activity.step_attempt_id ? this.store.attemptRow(activity.step_attempt_id as string) : undefined;
+    const attempt = activity.step_attempt_id ? this.store.attemptRow(runId, activity.step_attempt_id as string) : undefined;
     const committedStep = activity.committed_step_id ? this.store.stepRow(runId, activity.committed_step_id as string) : undefined;
     const invocations = this.store.invocationByActivity(runId, activityId);
     const context = this.store.contextByActivity(runId, activityId);
@@ -218,7 +226,7 @@ export class HarnessApplication {
   }
   /** §20.4: persisted trace tree as a flat node list with self-contained refs. */
   activityTrace(runId: string, activityId: string): { runId: string; activityId: string; nodes: unknown[]; refs: Record<string, Record<string, unknown>> } {
-    const nodes = new SqliteTraceRepository(this.store.db).tree(activityId);
+    const nodes = new SqliteTraceRepository(this.store.db).tree(runId, activityId);
     if (!nodes.length && !this.store.activityExists(runId, activityId)) throw new Error('Activity not found');
     const refs: Record<string, Record<string, unknown>> = {};
     for (const node of nodes) {
@@ -241,7 +249,7 @@ export class HarnessApplication {
     if (!step) throw new Error('Step not found');
     const row = step as Record<string, unknown>;
     const attemptId = this.store.attemptIdForCommittedStep(runId, stepId);
-    const attempt = attemptId ? this.store.attemptRow(attemptId) : undefined;
+    const attempt = attemptId ? this.store.attemptRow(runId, attemptId) : undefined;
     const streamRange = { first: (row.first_stream_seq as number) ?? 0, last: (row.last_stream_seq as number) ?? 0 };
     const events = this.store.runtimeEventsRange(runId, streamRange.first - 1, streamRange.last);
     const activities = this.store.activitiesForStep(runId, stepId);

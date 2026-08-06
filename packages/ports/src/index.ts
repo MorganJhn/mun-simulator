@@ -150,7 +150,8 @@ export interface TraceRepository {
     completedAt?: string | null;
   }): void;
   /** Flat node list for one activity, deterministic order (parent, ordinal). */
-  tree(activityId: string): TraceNodeView[];
+  /** §12.4: entity queries are scoped by run. */
+  tree(runId: string, activityId: string): TraceNodeView[];
   get(nodeId: string): TraceNodeView | undefined;
 }
 
@@ -175,8 +176,8 @@ export interface StreamMomentRepository {
   listForRun(runId: string): StreamMoment[];
   /** Moments whose last stream sequence is beyond `after`, oldest first (§20.1). */
   /** §10.2: snapshot pagination by stable moment ordering (offset, not stream seq). */
-  listPage(runId: string, offset: number, limit: number): StreamMoment[];
-  countForRun(runId: string): number;
+  listPage(runId: string, offset: number, limit: number, publicOnly?: boolean): StreamMoment[];
+  countForRun(runId: string, publicOnly?: boolean): number;
   deleteForRun(runId: string): void;
   getProjectionState(runId: string, projectorName: string): { projectionVersion: number; lastStreamSeq: number } | undefined;
   setProjectionState(runId: string, projectorName: string, projectionVersion: number, lastStreamSeq: number): void;

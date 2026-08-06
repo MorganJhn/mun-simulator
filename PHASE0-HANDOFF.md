@@ -137,3 +137,32 @@ live-worker rejection itself is integration-covered in
 1. Commit the generation fix (this handoff update + the two source files +
    the two tests) and push; Phase 0 gate is green.
 2. Proceed to Phase 1 (migrations start at 020).
+
+---
+
+## Phase 1 status (session kernel) — DONE, pushed `d08b160`
+
+- Caucus run phases are gone; the procedure runs as **committee sessions**.
+  Run phase stays `session_execution` across all stages; the stage machine
+  lives in `packages/application/src/sessions/moderated-caucus.ts`
+  (opening → floor_window → recognition → speech → listener_batch →
+  formal_point_window → point_response → … → closing) with pure plan/reduce
+  handlers dispatched by `session-registry.ts`.
+- Runs close into `motion_window`; `run_complete` + status `completed` are
+  reached only after the **second** session closes
+  (`SESSION_COMPLETION_BUDGET = 2` in `packages/domain/src/session.ts`).
+- `migrations/020_add_committee_sessions.sql`: durable session rows +
+  `one_open_session_per_run` partial unique index; commitStep applies
+  session effects in-transaction with status guards (`changes !== 1` throws).
+- `activity-executor.ts` `executePlan(ctx, plan, run)` is the activity
+  executor for delegate/system activities with settle-activities barrier;
+  `terminalAction` captures the full tool call.
+- Web: `displayPhase(run, state)` renders `kind:stage`; clock, delegate
+  status, diagnostics, roster all read `state.activeSession`.
+- Tests: unit 82, integration 188 (incl. `session-kernel.test.ts` 5 tests),
+  e2e 52, stream:verify/mock:smoke/scenario:validate/lint/build green.
+  Baselines regenerated with run-identity normalization
+  (`normalizeRunIdentities`: RUN_ID/RUN_HASH).
+- e2e `helpers.ts` `completeRun` budget raised to 90 attempts (two-session
+  runs are ~60 steps).
+- Next: Phase 2 (migrations start at 021).

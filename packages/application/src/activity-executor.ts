@@ -19,6 +19,7 @@ import { buildAssignmentPrompt, buildInvocationPrompt, buildProtocolPrompt, PROM
 import type { ProviderAdapter, ProviderCallResult, ProviderMessage } from '../../providers/src/index.js';
 import { DelegateToolExecutor } from './tool-executor.js';
 import type { RuntimeEventService } from './runtime-event-service.js';
+import { STOP_NOW_REASON, type AttemptExecutionContext } from './execution.js';
 
 
 // ---- Provider/tool orchestration migrated from SimulationEngine (phase 7, §13.1) ----
@@ -30,7 +31,7 @@ const toolMessage=(toolCallId:string,content:string):ProviderMessage=>({role:'to
 const storeToolMessage=(store:HarnessDatabase,runId:string,delegateId:string,phase:'preparation'|'conference',invocationId:string,providerCallId:string,content:string,links?:ActivityLinks):void=>{const sessionInfo=store.activeSessionInfo(runId,delegateId,phase);const invocation=store.toolCallInvocationId(runId,providerCallId);store.saveProviderMessage(`pmsg_tool_${providerCallId}`,runId,sessionInfo?.id??null,invocation ?? null,1,'tool',content,JSON.stringify(toolMessage(providerCallId,content)),null,null,links?.attemptId??null,links?.activityId??null,'staged',new Date().toISOString());};
 const conferenceReadTools=new Set(['read_research_bank','read_conference_notes','read_transcript','inspect_current_state']);
 
-export interface AttemptContext {
+export interface AttemptContext extends AttemptExecutionContext {
   attemptId: string;
   runId: string;
   intendedStepSeq: number;
@@ -39,7 +40,12 @@ export interface AttemptContext {
   workerOwner: string;
   workerEpoch: number;
   firstStreamSeq: number;
+  /** Reason passed to `abort()`, when the attempt signal has aborted. */
+  abortReason?: unknown;
 }
+
+/** Sentinel reason for a `stop_now` abort (exported for coordinator use). */
+export { STOP_NOW_REASON } from './execution.js';
 
 export class ActivityExecutor {
   private readonly ids = new DeterministicIdGenerator();
@@ -158,11 +164,33 @@ export class ActivityExecutor {
   }
 
   /** §12.1: attempt row, step_attempt.started, scheduled activities, events. */
-  openAttempt(run: RunView, plan: ResolutionPlan, opts?: { workerOwner?: string }): AttemptContext {
+  openAttempt(run: RunView, plan: ResolutionPlan, opts?: { workerOwner?: string; signal?: AbortSignal }): AttemptContext {
     const workerEpoch = plan.workerEpoch;
     const workerOwner = opts?.workerOwner ?? 'engine'; // §16.2: fenced coordinator workers pass their lease owner
     const retryOf = workerEpoch > 1 ? this.latestAttemptId(run.id, plan.intendedStepSeq, workerEpoch) : null;
     const attemptId = this.ids.stepAttemptId(run.id, plan.intendedStepSeq, workerEpoch);
+    // §4.2: one execution controller per step attempt. The coordinator's
+    // stop signal is forwarded so `stop_now` aborts every branch of this
+    // attempt; a terminal branch failure aborts through the same controller.
+    const controller = new AbortController();
+    const parent = opts?.signal;
+    if (parent) {
+      if (parent.aborted) controller.abort(new Error('The coordinator stop signal was already aborted.'));
+      else parent.addEventListener('abort', () => controller.abort(STOP_NOW_REASON), { once: true });
+    }
+    const context: AttemptContext = {
+      attemptId,
+      runId: run.id,
+      intendedStepSeq: plan.intendedStepSeq,
+      phaseBefore: plan.phaseBefore,
+      resolutionType: plan.resolutionType,
+      workerOwner,
+      workerEpoch,
+      firstStreamSeq: 0,
+      signal: controller.signal,
+      abort: (reason?: unknown) => { context.abortReason = reason; controller.abort(reason); },
+      deadlineAt: Date.now() + run.config.provider.opportunityTimeoutSeconds * 1000,
+    };
     const started = this.spine.emit({
       runId: run.id,
       eventType: 'step_attempt.started',
@@ -174,6 +202,7 @@ export class ActivityExecutor {
       summary: `Step attempt ${plan.intendedStepSeq} started.`,
       payload: { attemptId, intendedStepSeq: plan.intendedStepSeq, phaseBefore: plan.phaseBefore, resolutionType: plan.resolutionType, workerEpoch, ...(retryOf ? { retryOfAttemptId: retryOf } : {}) },
     });
+    context.firstStreamSeq = started.streamSeq;
     this.store.insertAttempt(attemptId, run.id, retryOf, plan.intendedStepSeq, plan.phaseBefore, plan.resolutionType, 'running', workerOwner, workerEpoch, started.streamSeq, null, started.occurredAt, null, null);
     if (workerOwner !== 'engine') {
       // §16.4: pause_after_step inspects the active attempt; the coordinator
@@ -197,7 +226,7 @@ export class ActivityExecutor {
       });
     }
     this.activityByKey = new Map(plan.activities.map((activity) => [this.activityKey(activity), activity]));
-    return { attemptId, runId: run.id, intendedStepSeq: plan.intendedStepSeq, phaseBefore: plan.phaseBefore, resolutionType: plan.resolutionType, workerOwner, workerEpoch, firstStreamSeq: started.streamSeq };
+    return context;
   }
 
   private latestAttemptId(runId: string, intendedStepSeq: number, workerEpoch: number): string | null {
@@ -351,7 +380,26 @@ export class ActivityExecutor {
       payload: { attemptId: ctx.attemptId, intendedStepSeq: ctx.intendedStepSeq, phaseBefore: ctx.phaseBefore, resolutionType: ctx.resolutionType, workerEpoch: ctx.workerEpoch, error: { message: error.message } },
     });
     this.store.failAttempt(ctx.attemptId, failed.occurredAt, JSON.stringify({ message: error.message }));
-    const open = this.store.openActivities(ctx.attemptId, ['scheduled','running','waiting']);
+    // §6.1: never-started scheduled activities settle as CANCELLED; only
+    // branches that were already running when the attempt failed are failed.
+    const scheduled = this.store.openActivities(ctx.attemptId, ['scheduled']);
+    for (const row of scheduled) {
+      this.store.cancelActivity(row.id, failed.occurredAt);
+      this.spine.emit({
+        runId: ctx.runId,
+        eventType: 'activity.cancelled',
+        authority: 'observational',
+        visibility: 'omniscient',
+        channel: 'ambient',
+        stepAttemptId: ctx.attemptId,
+        activityId: row.id,
+        ...(row.actor_id ? { actorId: row.actor_id } : {}),
+        status: 'cancelled',
+        summary: `${row.activity_type} cancelled; the attempt failed before it started.`,
+        payload: { activityId: row.id, activityType: row.activity_type, actorId: row.actor_id, triggerType: row.trigger_type },
+      });
+    }
+    const open = this.store.openActivities(ctx.attemptId, ['running','waiting']);
     for (const row of open) {
       this.store.failActivity(row.id, failed.occurredAt, error.message);
       this.spine.emit({

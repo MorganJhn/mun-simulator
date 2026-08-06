@@ -1,5 +1,6 @@
 import type { DelegateView, InvocationReason, ProceduralPhase, RunView, TraceEvent } from '../../contracts/src/index.js';
 import { ActivityExecutor, type AttemptContext } from '../../application/src/activity-executor.js';
+import { settleActivities, STOP_NOW_REASON, type ActivitySettlement } from '../../application/src/execution.js';
 import { StepCommitter, type CommitResult, type ProceduralState } from '../../application/src/step-committer.js';
 import { fallbackMotion, reduceBallot, reduceFloorWindow, reduceFormalPoints, reduceListenerBatch, reduceMotionValidation, reduceMotionWindow, reducePointResponse, reducePreparation, reduceReset, reduceSpeech, type StepDecision } from '../../application/src/resolution-reducer.js';
 import { planCompaction, planNextStep } from '../../application/src/resolution-planner.js';
@@ -22,25 +23,54 @@ export class SimulationEngine {
   private readonly committer: StepCommitter;
   private attempt: AttemptContext | undefined;
   private plan: ResolutionPlan | undefined;
-  private signal: AbortSignal | undefined;
   constructor(private readonly store: HarnessDatabase, private readonly provider: ProviderAdapter, spine?: RuntimeEventService) {
     this.executor = new ActivityExecutor(store, spine ?? new RuntimeEventService(new SqliteRuntimeEventStore(store.db), new NodeLivePublisher()), provider);
     this.committer = new StepCommitter(store, this.executor);
   }
-  private async parallel<T,R>(items:T[],limit:number,work:(item:T)=>Promise<R>):Promise<R[]>{const results=new Array<R>(items.length);let cursor=0;const worker=async()=>{while(true){const index=cursor;cursor+=1;if(index>=items.length)return;results[index]=await work(items[index]!);}};await Promise.all(Array.from({length:Math.min(Math.max(1,limit),items.length)},worker));return results;}
+  /**
+   * §4.3: run the planned branches for one step with an all-settled barrier.
+   * Returns settled answers in original planned order. When the attempt
+   * signal aborted with `stop_now`, the attempt is cancelled and `cancelled`
+   * is returned (no commit follows). A terminal branch failure rejects after
+   * every started branch has settled; the caller (advance) fails the attempt.
+   */
+  private async executeParallel<TInput, TOutput>(items: readonly TInput[], run: RunView, work: (item: TInput, index: number) => Promise<TOutput>): Promise<{ answers: TOutput[]; cancelled: boolean }> {
+    const attempt = this.attempt;
+    if (!attempt) throw new Error('No open attempt for parallel execution.');
+    const settlements = await settleActivities(items, run.config.provider.concurrency, attempt, work);
+    // stop_now wins over any branch outcome: cancel the attempt, commit nothing.
+    if (attempt.signal.aborted && attempt.abortReason === STOP_NOW_REASON) {
+      this.executor.cancelAttempt(attempt);
+      return { answers: [], cancelled: true };
+    }
+    const rejected = settlements.find((entry): entry is Extract<ActivitySettlement<TOutput>, { status: 'rejected' }> => entry.status === 'rejected');
+    if (rejected) throw rejected.error;
+    // Aborted by an unknown reason (e.g. parent aborted between the top-of-
+    // advance check and attempt opening) with no branch failure: cancel.
+    if (attempt.signal.aborted) {
+      this.executor.cancelAttempt(attempt);
+      return { answers: [], cancelled: true };
+    }
+    const answers = settlements.map((entry): TOutput => {
+      if (entry.status !== 'fulfilled') throw new Error(`Unexpected ${entry.status} branch settlement; the attempt cannot commit.`);
+      return entry.value;
+    });
+    return { answers, cancelled: false };
+  }
   private nextWorkerEpoch(runId: string, intendedStepSeq: number): number {
     return this.store.nextAttemptEpoch(runId, intendedStepSeq);
   }
+  /** The execution context of the in-flight attempt, when one is open. */
+  activeAttempt(): AttemptContext | undefined { return this.attempt; }
   async advance(runId: string, opts?: { workerOwner?: string; workerEpoch?: number; signal?: AbortSignal }): Promise<{ stepId:string; stepSeq:number; phase:ProceduralPhase; cancelled?: boolean }> {
     if (opts?.signal?.aborted) return { cancelled: true, stepId: '', stepSeq: this.store.getRun(runId)?.stepSeq ?? 0, phase: 'preparation' };
     const run = this.store.getRun(runId); if (!run) throw new Error('Run not found'); if (run.status === 'completed') throw new Error('Run is completed');
-    this.signal = opts?.signal;
     const state = asState(this.store.state(runId));
     const compactDelegate=this.compactionCandidate(run);
     try {
       const workerEpoch = opts?.workerEpoch ?? this.nextWorkerEpoch(runId, run.stepSeq + 1);
       const plan = compactDelegate ? planCompaction(run, compactDelegate, workerEpoch) : planNextStep({ run, state, delegates: this.store.delegates(run.id), scenario: this.store.scenario(run.id), workerEpoch });
-      this.attempt = this.executor.openAttempt(run, plan, opts?.workerOwner !== undefined ? { workerOwner: opts.workerOwner } : undefined);
+      this.attempt = this.executor.openAttempt(run, plan, { ...(opts?.workerOwner !== undefined ? { workerOwner: opts.workerOwner } : {}), ...(opts?.signal !== undefined ? { signal: opts.signal } : {}) });
       if (opts?.workerOwner && opts.workerOwner !== 'engine') {
         // §16.2: the fencing token must match the committing attempt, so the
         // run_control epoch tracks the attempt epoch (retries increment it).
@@ -49,8 +79,8 @@ export class SimulationEngine {
       this.plan = plan;
       const result = compactDelegate ? this.compactSession(run, state, compactDelegate) : await this.dispatch(run, state);
       return result;
-    } catch(error){const hardStop=error as Error&{code?:string;delegateId?:string};if(this.attempt)this.executor.failAttempt(this.attempt,error instanceof Error?error:new Error(String(error)));if(hardStop.code==='context_hard_stop'&&hardStop.delegateId){const delegate=this.store.delegates(runId).find((item)=>item.id===hardStop.delegateId);if(delegate){this.store.abandonStaged(runId);const plan=planCompaction(run,delegate,this.nextWorkerEpoch(runId,run.stepSeq+1));this.attempt=this.executor.openAttempt(run,plan);this.plan=plan;const result=this.compactSession(run,state,delegate);return result;}}throw error;}
-    finally { this.attempt = undefined; this.plan = undefined; this.signal = undefined; }
+    } catch(error){const hardStop=error as Error&{code?:string;delegateId?:string;kind?:string};const hardStopKind=hardStop.kind==='context_hard_stop'||hardStop.code==='context_hard_stop';if(this.attempt)this.executor.failAttempt(this.attempt,error instanceof Error?error:new Error(String(error)));if(hardStopKind&&hardStop.delegateId){const delegate=this.store.delegates(runId).find((item)=>item.id===hardStop.delegateId);if(delegate){this.store.abandonStaged(runId);const plan=planCompaction(run,delegate,this.nextWorkerEpoch(runId,run.stepSeq+1));this.attempt=this.executor.openAttempt(run,plan);this.plan=plan;const result=this.compactSession(run,state,delegate);return result;}}throw error;}
+    finally { this.attempt = undefined; this.plan = undefined; }
   }
   private async dispatch(run: RunView, state: State): Promise<{stepId:string;stepSeq:number;phase:ProceduralPhase}> {
     switch (run.phase) {
@@ -89,7 +119,8 @@ export class SimulationEngine {
   private reset(run:RunView,state:State): CommitResult { return this.applyCommit(run,state,reduceReset(this.store.delegates(run.id))); }
   private async motionWindow(run:RunView,state:State): Promise<CommitResult> {
     const delegates=this.store.delegates(run.id);
-    const answers=await this.parallel(delegates,run.config.provider.concurrency,(delegate)=>this.executor.runToolLoop(this.attempt!,run,delegate,'motion_intent',`opp_motion_${run.stepSeq+1}_${delegate.id}`));
+    const { answers, cancelled } = await this.executeParallel(delegates, run, (delegate) => this.executor.runToolLoop(this.attempt!,run,delegate,'motion_intent',`opp_motion_${run.stepSeq+1}_${delegate.id}`));
+    if (cancelled) return this.cancelledResult(run);
     return this.applyCommit(run,state,reduceMotionWindow(run,state,delegates,answers));
   }
   private motionValidation(run:RunView,state:State): CommitResult {
@@ -97,14 +128,17 @@ export class SimulationEngine {
   }
   private async motionBallot(run: RunView, state: State): Promise<CommitResult> {
     const delegates = this.store.delegates(run.id);
-    const answers = await this.parallel(delegates,run.config.provider.concurrency,(delegate) => this.executor.runToolLoop(this.attempt!,run, delegate, 'procedural_vote', `opp_vote_${run.stepSeq+1}_${delegate.id}`));
+    const { answers, cancelled } = await this.executeParallel(delegates, run, (delegate) => this.executor.runToolLoop(this.attempt!,run, delegate, 'procedural_vote', `opp_vote_${run.stepSeq+1}_${delegate.id}`));
+    if (cancelled) return this.cancelledResult(run);
     const choices = answers.map((answer) => String(answer.toolCalls[0]?.arguments.choice ?? 'no'));
     return this.applyCommit(run,state,reduceBallot(run,state,delegates,choices,(id)=>this.store.motionById(run.id,id),this.store.scenario(run.id).procedure.fallbackCaucus));
   }
   private async floorWindow(run:RunView,state:State): Promise<CommitResult>{
     const delegates=this.store.delegates(run.id);
     const expired=state.caucusRemaining < (state.selectedMotion?.speakerSeconds??60);
-    const answers=expired?null:await this.parallel(delegates,run.config.provider.concurrency,(delegate)=>this.executor.runToolLoop(this.attempt!,run,delegate,'floor_intent',`opp_floor_${run.stepSeq+1}_${delegate.id}`));
+    if (expired) return this.applyCommit(run,state,reduceFloorWindow(run,state,delegates,null));
+    const { answers, cancelled } = await this.executeParallel(delegates, run, (delegate) => this.executor.runToolLoop(this.attempt!,run,delegate,'floor_intent',`opp_floor_${run.stepSeq+1}_${delegate.id}`));
+    if (cancelled) return this.cancelledResult(run);
     return this.applyCommit(run,state,reduceFloorWindow(run,state,delegates,answers));
   }
   private async speech(run:RunView,state:State): Promise<CommitResult>{
@@ -115,7 +149,8 @@ export class SimulationEngine {
   }
   private async listenerBatch(run:RunView,state:State): Promise<CommitResult>{
     const listeners=this.store.delegates(run.id).filter((delegate)=>delegate.id!==state.currentSpeaker);
-    const answers=await this.parallel(listeners,run.config.provider.concurrency,(delegate)=>this.executor.runToolLoop(this.attempt!,run,delegate,'listen_to_utterance',`opp_listen_${run.stepSeq+1}_${delegate.id}`));
+    const { answers, cancelled } = await this.executeParallel(listeners, run, (delegate) => this.executor.runToolLoop(this.attempt!,run,delegate,'listen_to_utterance',`opp_listen_${run.stepSeq+1}_${delegate.id}`));
+    if (cancelled) return this.cancelledResult(run);
     const latestPublic=this.store.events(run.id,'public').at(-1)?.publicSeq??0;
     return this.applyCommit(run,state,reduceListenerBatch(run,state,listeners,answers,latestPublic,this.store.scenario(run.id).procedure.allowPointsOfInformation));
   }
@@ -123,7 +158,8 @@ export class SimulationEngine {
     const scenario=this.store.scenario(run.id);
     const delegates=this.store.delegates(run.id);
     if(!scenario.procedure.allowPointsOfInformation)return this.applyCommit(run,state,reduceFormalPoints(run,state,delegates,null,false,0));
-    const answers=await this.parallel(delegates,run.config.provider.concurrency,(delegate)=>this.executor.runToolLoop(this.attempt!,run,delegate,'formal_point',`opp_point_${run.stepSeq+1}_${delegate.id}`,0,0,0,true));
+    const { answers, cancelled } = await this.executeParallel(delegates, run, (delegate) => this.executor.runToolLoop(this.attempt!,run,delegate,'formal_point',`opp_point_${run.stepSeq+1}_${delegate.id}`,0,0,0,true));
+    if (cancelled) return this.cancelledResult(run);
     const priorEvents=this.store.events(run.id).length;
     return this.applyCommit(run,state,reduceFormalPoints(run,state,delegates,answers,true,priorEvents));
   }
@@ -135,10 +171,15 @@ export class SimulationEngine {
     const answer=await this.executor.runToolLoop(this.attempt!,run,delegate,'answer_directed_point',`opp_point_answer_${pending.eventId}`,0,0,0,true);
     return this.applyCommit(run,state,reducePointResponse(run,state,pending,delegate,answer));
   }
+  /** Result for a stop_now-cancelled step: no commit, attempt already cancelled. */
+  private cancelledResult(run: RunView): CommitResult {
+    return { stepId: this.attempt?.attemptId ?? '', stepSeq: run.stepSeq, phase: run.phase, cancelled: true };
+  }
+
   /** §15: assert the transition, then commit the reducer's decision. */
   private applyCommit(run:RunView,state:State,decision:StepDecision):CommitResult{
     if(run.phase!==decision.phase)assertTransition(run.phase,decision.phase);
-    return this.committer.commit({run,state,type:decision.type,summary:decision.summary,events:decision.events,phase:decision.phase,...(decision.status===undefined?{}:{status:decision.status}),...(decision.effects===undefined?{}:{effects:decision.effects}),...(this.attempt?{attempt:this.attempt}:{}),...(this.plan?{plan:this.plan}:{}),...(this.signal?{signal:this.signal}:{})});
+    return this.committer.commit({run,state,type:decision.type,summary:decision.summary,events:decision.events,phase:decision.phase,...(decision.status===undefined?{}:{status:decision.status}),...(decision.effects===undefined?{}:{effects:decision.effects}),...(this.attempt?{attempt:this.attempt}:{}),...(this.plan?{plan:this.plan}:{}),...(this.attempt?.signal?{signal:this.attempt.signal}:{})});
   }
   private transition(run:RunView,state:State,phase:ProceduralPhase,type:string,events:ReturnType<typeof event>[],status?:RunView['status'],effects?:CommitEffects):CommitResult{
     return this.applyCommit(run,state,{type,summary:type,events,phase,...(status===undefined?{}:{status}),...(effects===undefined?{}:{effects})});

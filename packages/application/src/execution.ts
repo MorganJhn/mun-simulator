@@ -1,0 +1,155 @@
+/**
+ * Attempt-scoped execution controller and all-settled worker pool
+ * (remediation directive §4).
+ *
+ * The pool replaces the fail-fast `Promise.all` worker pattern: a terminal
+ * branch failure records the failure, aborts the attempt controller, stops
+ * scheduling new branches, lets already-running branches observe the abort,
+ * and waits until every started branch settles. Only after the barrier
+ * finishes may the attempt be failed or cancelled.
+ */
+
+// ---------------------------------------------------------------------------
+// Error classification
+// ---------------------------------------------------------------------------
+
+export type ExecutionFailureKind =
+  | 'activity_failure'
+  | 'provider_timeout'
+  | 'provider_transport'
+  | 'cancelled'
+  | 'fenced'
+  | 'lease_lost'
+  | 'context_hard_stop'
+  | 'validation_failure'
+  | 'terminal_run_failure';
+
+/** Typed execution failure carrying a classification for terminalization. */
+export class ExecutionError extends Error {
+  readonly kind: ExecutionFailureKind;
+  /** Original harness error code (e.g. `context_hard_stop`), when present. */
+  readonly code?: string;
+  /** Delegate the failure belongs to, when the source error carried one. */
+  readonly delegateId?: string;
+  constructor(kind: ExecutionFailureKind, message: string, options?: { cause?: unknown; code?: string; delegateId?: string }) {
+    super(message, options);
+    this.name = 'ExecutionError';
+    this.kind = kind;
+    if (options?.code !== undefined) this.code = options.code;
+    if (options?.delegateId !== undefined) this.delegateId = options.delegateId;
+  }
+}
+
+/** Error codes produced by the harness that map to a failure kind. */
+const CODE_KINDS: Record<string, ExecutionFailureKind> = {
+  fencing: 'fenced',
+  fence: 'fenced',
+  context_hard_stop: 'context_hard_stop',
+  lease_lost: 'lease_lost',
+  timeout: 'provider_timeout',
+  provider_timeout: 'provider_timeout',
+  transport: 'provider_transport',
+  provider_transport: 'provider_transport',
+  opportunity_deadline_exceeded: 'provider_timeout',
+  tool_unavailable: 'validation_failure',
+  duplicate_tool_call: 'validation_failure',
+  duplicate_mutation: 'validation_failure',
+  revision_conflict: 'validation_failure',
+  content_too_large: 'validation_failure',
+  budget_exhausted: 'validation_failure',
+  invalid_arguments: 'validation_failure',
+  tool_protocol_violation: 'validation_failure',
+  provider_call_id_conflict: 'validation_failure',
+};
+
+const TRANSPORT_MARKERS = ['fetch failed', 'network', 'ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'ETIMEDOUT', 'EAI_AGAIN', 'Unexpected token', 'socket hang up'];
+
+/** Classify any thrown value into an `ExecutionError`. */
+export function toExecutionError(error: unknown): ExecutionError {
+  if (error instanceof ExecutionError) return error;
+  const err = error instanceof Error ? error : new Error(String(error));
+  const code = (err as Error & { code?: string }).code;
+  const delegateId = (err as Error & { delegateId?: string }).delegateId;
+  const options = { cause: err, ...(code !== undefined ? { code } : {}), ...(delegateId !== undefined ? { delegateId } : {}) };
+  if (err.name === 'AbortError' || err.name === 'TimeoutError' || code === 'ABORT_ERR') {
+    return new ExecutionError(code === 'ABORT_ERR' ? 'provider_transport' : 'cancelled', err.message, options);
+  }
+  if (code && CODE_KINDS[code]) return new ExecutionError(CODE_KINDS[code]!, err.message, options);
+  if (TRANSPORT_MARKERS.some((marker) => err.message.includes(marker))) {
+    return new ExecutionError('provider_transport', err.message, options);
+  }
+  return new ExecutionError('activity_failure', err.message, options);
+}
+
+// ---------------------------------------------------------------------------
+// Attempt-scoped execution context
+// ---------------------------------------------------------------------------
+
+/** The execution controller shared by every activity in one step attempt. */
+export interface AttemptExecutionContext {
+  attemptId: string;
+  signal: AbortSignal;
+  abort(reason?: unknown): void;
+  deadlineAt: number;
+}
+
+/** Sentinel abort reason used when `stop_now` is requested. */
+export const STOP_NOW_REASON = 'stop_now_requested';
+
+// ---------------------------------------------------------------------------
+// All-settled worker pool
+// ---------------------------------------------------------------------------
+
+export type ActivitySettlement<T> =
+  | { status: 'fulfilled'; index: number; value: T }
+  | { status: 'rejected'; index: number; error: Error }
+  | { status: 'cancelled'; index: number; reason: string };
+
+/**
+ * Deterministic all-settled worker pool (§4.3).
+ *
+ * - preserves the original item order in the returned array;
+ * - starts at most `concurrency` branches simultaneously;
+ * - a terminal (non-cancelled) branch failure aborts `controller`, stops
+ *   scheduling new branches, and waits for every started branch to settle;
+ * - never-started scheduled branches settle as `cancelled`;
+ * - branches that observe the abort and reject with a cancelled error also
+ *   settle as `cancelled`.
+ */
+export async function settleActivities<TInput, TOutput>(
+  items: readonly TInput[],
+  concurrency: number,
+  controller: AttemptExecutionContext,
+  execute: (item: TInput, index: number) => Promise<TOutput>,
+): Promise<ActivitySettlement<TOutput>[]> {
+  const results: ActivitySettlement<TOutput>[] = items.map((_, index) => ({ status: 'cancelled', index, reason: 'never_started' }));
+  if (items.length === 0) return results;
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  let cursor = 0;
+  let terminal: ExecutionError | undefined;
+  const worker = async (): Promise<void> => {
+    while (true) {
+      if (terminal || controller.signal.aborted) return;
+      const index = cursor;
+      cursor += 1;
+      if (index >= items.length) return;
+      try {
+        const value = await execute(items[index]!, index);
+        results[index] = { status: 'fulfilled', index, value };
+      } catch (error) {
+        const failure = toExecutionError(error);
+        if (failure.kind === 'cancelled') {
+          results[index] = { status: 'cancelled', index, reason: failure.message };
+          continue;
+        }
+        results[index] = { status: 'rejected', index, error: failure };
+        if (!terminal) {
+          terminal = failure;
+          controller.abort(failure);
+        }
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: limit }, () => worker()));
+  return results;
+}

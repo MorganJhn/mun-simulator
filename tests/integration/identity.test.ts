@@ -16,12 +16,12 @@ import { HarnessDatabase, DeterministicIdGenerator } from '../../packages/persis
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { SimulationEngine } from '../../packages/engine/src/index.js';
 import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput, type ProviderCallResult } from '../../packages/providers/src/index.js';
-import type { RunConfig } from '../../packages/domain/src/index.js';
+import type { RunConfig } from '../../packages/contracts/src/index.js';
 
 const generator = new DeterministicIdGenerator();
 
 function makeConfig(): RunConfig {
-  return { scenarioId: 'smoke-paros', seed: 's', mode: 'mock', mockProfile: 'happy_path', rosterSize: 4, provider: { endpoint: 'mock', model: 'mock', reasoningEffort: 'low', timeoutSeconds: 30 } };
+  return { scenarioId: 'smoke-paros', seed: 's', mode: 'mock', mockProfile: 'happy_path', rosterSize: 4, provider: { endpoint: 'mock', model: 'mock', reasoningEffort: 'low', timeoutSeconds: 30, opportunityTimeoutSeconds: 60, concurrency: 4 }, limits: { preparationContinuations: 4, sourceReads: 6, bankCodePoints: 4000, notebookCodePoints: 4000, conferenceContinuations: 6, speechRate: 120 } };
 }
 
 function makeRun(store: HarnessDatabase, id: string): string {

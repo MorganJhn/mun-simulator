@@ -13,6 +13,7 @@ import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { SimulationEngine } from '../../packages/engine/src/index.js';
 import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput, type ProviderCallResult } from '../../packages/providers/src/index.js';
+import { abortReasonError } from '../../packages/domain/src/cancellation.js';
 
 type EventRow = { event_type: string; payload_json: string; stream_seq: number; step_attempt_id: string | null; invocation_id: string | null };
 
@@ -89,15 +90,15 @@ describe('runtime-event coverage (§8)', () => {
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'events-cancel' });
-    let releaseComplete: (() => void) | null = null;
-    const gate = new Promise<void>((resolveGate) => { releaseComplete = resolveGate; });
+    const gateState: { release: (() => void) | null } = { release: null };
+    const gate = new Promise<void>((resolveGate) => { gateState.release = () => resolveGate(); });
     const provider: ProviderAdapter = {
       id: 'gated-events',
       async countTokens() { return { tokens: 1 }; },
       async probe() { return {}; },
       async complete(input: ProviderCallInput): Promise<ProviderCallResult> {
         await new Promise<void>((resolveGate2, reject) => {
-          const onAbort = () => reject(input.signal.reason ?? new DOMException('Aborted', 'AbortError'));
+          const onAbort = () => reject(abortReasonError(input.signal.reason));
           if (input.signal.aborted) { onAbort(); return; }
           input.signal.addEventListener('abort', onAbort, { once: true });
           void gate.then(resolveGate2);
@@ -106,7 +107,7 @@ describe('runtime-event coverage (§8)', () => {
       },
     };
     const controller = new AbortController();
-    const advancing = new SimulationEngine(store, provider).advance(run.id, { signal: controller.signal });
+    const advancing: Promise<{ outcome: string }> = new SimulationEngine(store, provider).advance(run.id, { signal: controller.signal });
     // Wait for the provider call to be in flight, then cancel.
     for (let i = 0; i < 300; i += 1) {
       const inFlight = store.db.prepare("SELECT COUNT(*) AS n FROM runtime_events WHERE run_id=? AND event_type='provider.invocation_started'").get(run.id) as { n: number };
@@ -114,7 +115,7 @@ describe('runtime-event coverage (§8)', () => {
       await new Promise((resolveTick) => setTimeout(resolveTick, 10));
     }
     controller.abort();
-    releaseComplete?.();
+    gateState.release?.();
     await expect(advancing).resolves.toMatchObject({ outcome: 'cancelled' });
     const rows = events(store, run.id);
     const cancelled = rows.find((row) => row.event_type === 'provider.invocation_cancelled');

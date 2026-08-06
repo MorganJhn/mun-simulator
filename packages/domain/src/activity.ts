@@ -73,7 +73,7 @@ export type TraceNodeType =
   | 'cancellation'
   | 'outcome';
 
-export type TraceNodeStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+export type TraceNodeStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled' | 'abandoned';
 
 export interface TraceNodeView {
   id: string;

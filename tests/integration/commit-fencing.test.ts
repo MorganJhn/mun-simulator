@@ -19,7 +19,7 @@ import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { SimulationEngine } from '../../packages/engine/src/index.js';
 import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput, type ProviderCallResult } from '../../packages/providers/src/index.js';
-import type { RunConfig } from '../../packages/domain/src/index.js';
+import type { RunConfig } from '../../packages/contracts/src/index.js';
 
 /** Provider that blocks every call until released (for mid-attempt mutation). */
 class GatedProvider implements ProviderAdapter {
@@ -91,7 +91,7 @@ describe('commit-time fencing (§4)', () => {
   it('rejects an attempt that is not running', () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-fencing-status-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const config: RunConfig = { scenarioId: 'smoke-paros', seed: 's', mode: 'mock', mockProfile: 'happy_path', rosterSize: 4, provider: { endpoint: 'mock', model: 'mock', reasoningEffort: 'low', timeoutSeconds: 30 } };
+    const config: RunConfig = { scenarioId: 'smoke-paros', seed: 's', mode: 'mock', mockProfile: 'happy_path', rosterSize: 4, provider: { endpoint: 'mock', model: 'mock', reasoningEffort: 'low', timeoutSeconds: 30, opportunityTimeoutSeconds: 60, concurrency: 4 }, limits: { preparationContinuations: 4, sourceReads: 6, bankCodePoints: 4000, notebookCodePoints: 4000, conferenceContinuations: 6, speechRate: 120 } };
     const run = store.createRun({ id: 'run_status_check', snapshotId: 'snap', scenario: { id: 'x' }, mode: 'mock', seed: 's', config, countries: ['A', 'B', 'C', 'D'], state: { phase: 'preparation' } });
     store.insertAttempt('sat_not_running', run.id, null, 1, 'preparation', 'research_assignment', 'abandoned', 'worker-a', 1, 1, null, new Date().toISOString(), null, null, null);
     store.db.prepare("UPDATE run_control SET worker_owner='worker-a',worker_epoch=1,lease_expires_at=?,active_attempt_id='sat_not_running' WHERE run_id=?").run(new Date(Date.now() + 60_000).toISOString(), run.id);
@@ -211,7 +211,7 @@ describe('hard-stop compaction fencing (§5)', () => {
           const onAbort = () => reject(input.signal.reason ?? new DOMException('Aborted', 'AbortError'));
           if (input.signal.aborted) { onAbort(); return; }
           input.signal.addEventListener('abort', onAbort, { once: true });
-          void gated.complete(input).then(resolve, reject);
+          void gated.complete(input).then(() => resolve(), reject);
         });
         return gated.complete(input);
       },

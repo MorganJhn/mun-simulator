@@ -98,15 +98,15 @@ export function buildV2TraceTree(input: ActivityTraceResponse): { root: TraceNod
   const build = (node: TraceNodeRecord): TraceNodeVm => {
     const ref = refs[node.id];
     const children = (childrenOf.get(node.id) ?? []).map(build);
-    // The inspector always shows a reasoning cycle row per invocation;
-    // persistable reasoning nodes win, an empty synthetic row preserves the
-    // "no structured reasoning" copy for runs that recorded none.
+    // §9.2: never fabricate a successful reasoning row. When the model
+    // supplied no structured reasoning, represent the absence honestly as a
+    // display-only message row.
     if (node.nodeType === 'provider_invocation' && !children.some((child) => child.kind === 'reasoning')) {
       children.push({
         id: `${node.id}-reasoning`,
         kind: 'reasoning',
-        label: 'Reasoning cycle',
-        status: 'success',
+        label: 'No structured reasoning was provided by the model.',
+        status: 'pending',
         children: [],
       });
     }
@@ -132,19 +132,9 @@ export function buildV2TraceTree(input: ActivityTraceResponse): { root: TraceNod
   };
   if (!rootNode) return undefined;
   const root = build(rootNode);
-  // The inspector renders rows at depth ≤ 2 with only root pre-expanded
-  // (spec §41): the legacy tree keeps every row a direct child of the root.
-  // Persisted traces nest tool/context nodes under their invocation node, so
-  // flatten them to siblings of the context row, preserving creation order.
-  const flattened: TraceNodeVm[] = [];
-  for (const child of root.children) {
-    flattened.push(child);
-    if (child.kind === 'context' && child.children.length > 0) {
-      flattened.push(...child.children.map((grand) => ({ ...grand, children: [] })));
-      child.children = [];
-    }
-  }
-  root.children = flattened;
+  // §9.6.7: the persisted hierarchy is rendered as persisted — tool and
+  // context nodes stay nested under their provider invocation, never
+  // flattened into root siblings.
   return { root };
 }
 

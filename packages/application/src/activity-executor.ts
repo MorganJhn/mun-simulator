@@ -58,6 +58,10 @@ export class ActivityExecutor {
 
   /** Per (activity, parent) ordinal counters for trace nodes. */
   private readonly nextOrdinal = new Map<string, number>();
+  /** §9: provider-invocation node id per activity (children attach under it). */
+  private readonly invocationNodes = new Map<string, string>();
+  /** §9: tool_call node id per (activity, provider call id, continuation). */
+  private readonly toolCallNodes = new Map<string, string>();
   private readonly activityReason: Record<string, InvocationReason> = {
     research_assignment: 'preparation_research',
     preparation_finalization: 'preparation_finalize',
@@ -93,18 +97,40 @@ export class ActivityExecutor {
       this.store.upsertInvocation(invocationId,run.id,delegate.id,reason,'running',links?.attemptId??null,links?.activityId??null,JSON.stringify({opportunityId,continuation}),new Date().toISOString());
       this.providerEvent(run,links,ctx,invocationId,'provider.invocation_started',{reason,continuation});
     });
-    try { const allowedToolNames=availableToolNames; const input={runSeed:run.seed,delegateId:delegate.id,country:delegate.country,reason,continuation,opportunityId,messages,allowedToolNames,reasoningEffort:run.config.provider.reasoningEffort,signal,deadlineAt,perRequestTimeoutMs,correlationId:invocationId,tools:allowedToolNames.map((name)=>({type:'function' as const,function:{name,strict:true,parameters:ToolSchemas[name]}}))};this.store.setInvocationPayload(invocationId,JSON.stringify({opportunityId,continuation,promptTemplateVersion:PROMPT_TEMPLATE_VERSION,messages,allowedToolNames}));assertActive(signal);const counted=await this.provider.countTokens({text:JSON.stringify(input)});const estimatedTokens=counted.tokens+8192;const level=contextLevel(estimatedTokens);this.store.saveContextTelemetry(`ctx_${invocationId}`,run.id,delegate.id,activeSession?.id??null,invocationId,estimatedTokens,level,1,links?.attemptId??null,links?.activityId??null,'staged',new Date().toISOString());if(sessionPhase==='conference'&&level==='hard_stop')throw Object.assign(new Error('The conference session reached the recall limit.'),{code:'context_hard_stop',delegateId:delegate.id});const invocationNode=ctx&&links?this.invocationNode(ctx,links.activityId,`Provider invocation ${continuation + 1}`,{invocationId,model:run.config.provider.model,reason}):null;if(ctx&&links)this.childNode(ctx,links.activityId,invocationNode!,'context_delivery','Context delivered',{estimatedTokens,level});assertActive(signal);const result=await this.provider.complete(input);assertActive(signal);this.providerEvent(run,links,ctx,invocationId,'provider.invocation_completed',{usage:result.usage,finishReason:result.finishReason??null});for(const call of result.toolCalls){if(ctx&&links)this.childNode(ctx,links.activityId,invocationNode!,'tool_call',call.name,{providerCallId:call.id,status:'validated'});}
+    let invocationNode: string | null = null; let contextNode: string | null = null; let result: ProviderCallResult | undefined;
+    try { const allowedToolNames=availableToolNames; const input={runSeed:run.seed,delegateId:delegate.id,country:delegate.country,reason,continuation,opportunityId,messages,allowedToolNames,reasoningEffort:run.config.provider.reasoningEffort,signal,deadlineAt,perRequestTimeoutMs,correlationId:invocationId,tools:allowedToolNames.map((name)=>({type:'function' as const,function:{name,strict:true,parameters:ToolSchemas[name]}}))};this.store.setInvocationPayload(invocationId,JSON.stringify({opportunityId,continuation,promptTemplateVersion:PROMPT_TEMPLATE_VERSION,messages,allowedToolNames}));assertActive(signal);const counted=await this.provider.countTokens({text:JSON.stringify(input)});const estimatedTokens=counted.tokens+8192;const level=contextLevel(estimatedTokens);this.store.saveContextTelemetry(`ctx_${invocationId}`,run.id,delegate.id,activeSession?.id??null,invocationId,estimatedTokens,level,1,links?.attemptId??null,links?.activityId??null,'staged',new Date().toISOString());if(sessionPhase==='conference'&&level==='hard_stop')throw Object.assign(new Error('The conference session reached the recall limit.'),{code:'context_hard_stop',delegateId:delegate.id});invocationNode=ctx&&links?this.invocationNode(ctx,links.activityId,`Provider invocation ${continuation + 1}`,{invocationId,model:run.config.provider.model,reason}):null;if(invocationNode&&links)this.invocationNodes.set(links.activityId,invocationNode);contextNode=ctx&&links&&invocationNode?this.childNode(ctx,links.activityId,invocationNode,'context_delivery','Context delivered',{estimatedTokens,level}):null;assertActive(signal);result=await this.provider.complete(input);assertActive(signal);this.providerEvent(run,links,ctx,invocationId,'provider.invocation_completed',{usage:result.usage,finishReason:result.finishReason??null});if(contextNode&&ctx)this.completeNode(ctx,contextNode,'completed',{estimatedTokens,level});
+      // §9.5: tool nodes are created at receipt, never pre-validated.
+      for(const call of result.toolCalls){
+        if(ctx&&links&&invocationNode){
+          const toolNode=this.childNode(ctx,links.activityId,invocationNode,'tool_call',call.name,{providerCallId:call.id,status:'received'});
+          this.toolCallNodes.set(`${links.activityId}:${call.id}:${continuation}`,toolNode);
+        }
+      }
       const validation=result.toolCalls.some((call)=>!allowedToolNames.includes(call.name as never))?toolError('tool_unavailable','That action is not available during this opportunity.',true):validateToolBatch(result.toolCalls as ToolCallInput[],reason,continuation,new Set(),allowedToolNames);
       const status=validation.ok?'validated':'format_failure';
       this.store.saveProviderMessage(`pmsg_${invocationId}`,run.id,activeSession?.id??null,invocationId,0,'assistant',result.content,JSON.stringify(assistantMessage(result)),JSON.stringify(result.rawRequest),JSON.stringify(result.rawResponse),links?.attemptId??null,links?.activityId??null,'staged',new Date().toISOString());
       for(const call of result.toolCalls){if(executed.has(call.id))continue; // §6.7: a replayed call reuses its committed row; never a second one
         this.store.insertToolCall(`tool_${invocationId}_${call.id}`,run.id,invocationId,call.id,call.name,JSON.stringify(call.arguments),JSON.stringify(validation),status,call.id,links?.attemptId??null,links?.activityId??null,'staged',new Date().toISOString());}
-      this.store.setInvocationStatus(invocationId,status);if(!validation.ok)throw Object.assign(new Error(validation.error.message),{code:validation.error.code,response:result,toolResult:validation});if(ctx&&links)this.completeNode(ctx,invocationNode!,'completed',{usage:result.usage,finishReason:result.finishReason??null});return result;
+      this.store.setInvocationStatus(invocationId,status);
+      for(const call of result.toolCalls){
+        const toolNode=this.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${call.id}:${continuation}`);
+        if(toolNode&&ctx)this.completeNode(ctx,toolNode,validation.ok?'completed':'failed',{validation:validation.ok?undefined:validation.error});
+        if(toolNode&&ctx)this.node(ctx,links!.activityId,toolNode,this.takeOrdinal(ctx,links!.activityId,toolNode),'tool_result',validation.ok?'completed':'failed','validation',{providerCallId:call.id,code:validation.ok?null:validation.error.code,message:validation.ok?null:validation.error.message});
+      }
+      if(!validation.ok)throw Object.assign(new Error(validation.error.message),{code:validation.error.code,response:result,toolResult:validation});if(ctx&&links)this.completeNode(ctx,invocationNode!,'completed',{usage:result.usage,finishReason:result.finishReason??null});return result;
     } catch(error) {
       if(!(error&&typeof error==='object'&&'response' in error)){
         this.store.failInvocation(invocationId);
         if (signal.aborted) this.providerEvent(run,links,ctx,invocationId,'provider.invocation_cancelled',{});
         else this.providerEvent(run,links,ctx,invocationId,'provider.invocation_failed',{normalizedFailureCode:toExecutionError(error instanceof Error?error:new Error(String(error))).kind});
+      }
+      if (ctx) {
+        if (invocationNode) this.completeNode(ctx, invocationNode, signal.aborted ? 'cancelled' : 'failed', { error: error instanceof Error ? error.message : String(error) });
+        if (contextNode) this.completeNode(ctx, contextNode, signal.aborted ? 'cancelled' : 'failed');
+        for (const call of result?.toolCalls ?? []) {
+          const toolNode = this.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${call.id}:${continuation}`);
+          if (toolNode) this.completeNode(ctx, toolNode, signal.aborted ? 'cancelled' : 'failed');
+        }
       }
       throw error;
     }
@@ -134,12 +160,12 @@ export class ActivityExecutor {
       const remaining=remainingMs(deadline);if(remaining<=0)throw new OpportunityDeadlineExceededError();let available=reason==='preparation_research'&&sourceReads>=run.config.limits.sourceReads?baseTools.filter((tool)=>tool!=='search_sources'&&tool!=='read_source'):baseTools;if(phase==='conference'&&conferenceReads>=8)available=available.filter((tool)=>!conferenceReadTools.has(tool));let result:ProviderCallResult;try{result=await this.invoke(run,delegate,reason,continuation,opportunityId,messages,executed,available,Math.min(run.config.provider.timeoutSeconds*1000,remaining),links,ctx);}catch(error){const failure=error as Error&{code?:string;response?:ProviderCallResult;toolResult?:ToolResult};if(!failure.response||!failure.toolResult||failure.toolResult.ok)throw error;if(correctionUsed||failure.toolResult.error.retryable===false)return{...this.safeResolution(reason,opportunityId),modelContinuations:localContinuation+1,sourceReads:sourceReads-sourceReadsStart,memoryWrites:[]};correctionUsed=true;const content=JSON.stringify(failure.toolResult);const correctionPayload=(callId:string,role:'tool'|'user',text:string)=>JSON.stringify({role,content:text,...(role==='tool'?{toolCallId:callId}:{})});if(failure.response.toolCalls.length){messages.push(assistantMessage(failure.response));for(const call of failure.response.toolCalls)messages.push(toolMessage(call.id,content));}else{messages.push({role:'user',content:JSON.stringify(failure.toolResult)});}const sessionInfo=this.store.activeSessionInfo(run.id,delegate.id,phase);const invocationId=this.invocationId(run,links,continuation);if(failure.response.toolCalls.length){for(const [index,call] of failure.response.toolCalls.entries())this.store.saveProviderMessage(`pmsg_correction_${invocationId}_${index}`,run.id,sessionInfo?.id??null,invocationId,1,'tool',content,correctionPayload(call.id,'tool',content),null,null,links.attemptId,links.activityId,'staged',new Date().toISOString());}else this.store.saveProviderMessage(`pmsg_correction_${invocationId}_user`,run.id,sessionInfo?.id??null,invocationId,1,'user',JSON.stringify(failure.toolResult),correctionPayload('','user',JSON.stringify(failure.toolResult)),null,null,links.attemptId,links.activityId,'staged',new Date().toISOString());this.providerEvent(run,links,ctx,invocationId,'provider.retry_scheduled',{reason:'correction_required'});continue;}
       messages.push(assistantMessage(result));
       const replayed=result.toolCalls.filter((call)=>executed.has(call.id));
-      if(replayed.length){if(replayed.length!==result.toolCalls.length)throw Object.assign(new Error('A replayed tool call cannot be combined with a new call.'),{code:'duplicate_tool_call'});messages.push(assistantMessage(result));for(const call of replayed){const saved=this.store.toolCallResult(run.id,call.id);if(!saved)throw new Error('The original tool result is unavailable.');messages.push(toolMessage(call.id,saved));storeToolMessage(this.store,run.id,delegate.id,phase,call.id,saved,links);const replayedInvocation=this.store.toolCallInvocationId(run.id,call.id)??this.invocationId(run,links,continuation);this.toolEvent(run,links,replayedInvocation,call.id,call.name,call.arguments,'tool.call_replayed','replayed');}continue;}
+      if(replayed.length){if(replayed.length!==result.toolCalls.length)throw Object.assign(new Error('A replayed tool call cannot be combined with a new call.'),{code:'duplicate_tool_call'});messages.push(assistantMessage(result));for(const call of replayed){const saved=this.store.toolCallResult(run.id,call.id);if(!saved)throw new Error('The original tool result is unavailable.');messages.push(toolMessage(call.id,saved));storeToolMessage(this.store,run.id,delegate.id,phase,call.id,saved,links);const replayedInvocation=this.store.toolCallInvocationId(run.id,call.id)??this.invocationId(run,links,continuation);this.toolEvent(run,links,replayedInvocation,call.id,call.name,call.arguments,'tool.call_replayed','replayed');const replayedNode=this.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${call.id}:${continuation}`);if(replayedNode&&ctx)this.completeNode(ctx,replayedNode,'completed',{replayed:true});}continue;}
       const validation=validateToolBatch(result.toolCalls as ToolCallInput[],reason,continuation,executed,available);
       if(!validation.ok)throw Object.assign(new Error(validation.error.message),{code:validation.error.code});
       for(const call of result.toolCalls)executed.add(call.id);
       const resultData=validation.data as {readOnly:boolean;terminal:boolean};
-      if(resultData.terminal){const content=JSON.stringify(validation);for(const call of result.toolCalls){storeToolMessage(this.store,run.id,delegate.id,phase,call.id,content,links);messages.push(toolMessage(call.id,content));}return {...result,modelContinuations:localContinuation+1,sourceReads:sourceReads-sourceReadsStart,memoryWrites};}
+      if(resultData.terminal){const content=JSON.stringify(validation);for(const call of result.toolCalls){storeToolMessage(this.store,run.id,delegate.id,phase,call.id,content,links);messages.push(toolMessage(call.id,content));const terminalNode=this.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${call.id}:${continuation}`);if(terminalNode&&ctx)this.completeNode(ctx,terminalNode,'completed',{terminal:true});}return {...result,modelContinuations:localContinuation+1,sourceReads:sourceReads-sourceReadsStart,memoryWrites};}
       const mutation=result.toolCalls.find((call)=>call.name==='write_research_bank'||call.name==='write_conference_notes');
       if(mutation){
         const mutationInvocationId=this.invocationId(run,links,continuation);
@@ -147,6 +173,8 @@ export class ActivityExecutor {
         const kind=mutation.name==='write_research_bank'?'research':'notebook';const stored=this.store.readMemory(kind,run.id,delegate.id);const priorWrites=memoryWrites.filter((write)=>write.kind===kind);const current={...stored,revision:stored.revision+priorWrites.length};const content=normalizeText(String(mutation.arguments.content??''));const codePoints=codePointLength(content);const limit=kind==='research'?run.config.limits.bankCodePoints:run.config.limits.notebookCodePoints;const mutationLimit=phase==='conference'&&kind==='notebook'?3:1;
         const toolResult:ToolResult=priorWrites.length>=mutationLimit||priorWrites.some((write)=>write.content===content)?toolError('duplicate_mutation','The Chair can accept only distinct permitted memory updates in this opportunity.',true):Number(mutation.arguments.expected_revision)!==current.revision?toolError('revision_conflict','The stored revision changed. Read the latest revision before you write again.',true):codePoints>limit?toolError('content_too_large','The submitted content exceeds the allowed size.',false):{ok:true,data:{staged:true,kind,revision:current.revision+1,codePoints}};
         this.toolEvent(run,links,mutationInvocationId,mutation.id,mutation.name,mutation.arguments,toolResult.ok?'tool.call_completed':'tool.call_failed',toolResult.ok?'completed':String(toolResult.error?.code));
+        const mutationNode=this.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${mutation.id}:${continuation}`);
+        if(mutationNode&&ctx){this.node(ctx,links!.activityId,mutationNode,this.takeOrdinal(ctx,links!.activityId,mutationNode),'artifact_write',toolResult.ok?'completed':'failed','memory write',{kind,revision:current.revision+1,codePoints,ok:toolResult.ok});}
         this.store.updateToolCallResult(run.id,mutation.id,JSON.stringify(toolResult),mutationInvocationId);const contentResult=JSON.stringify(toolResult);messages.push(toolMessage(mutation.id,contentResult));const sessionInfo=this.store.activeSessionInfo(run.id,delegate.id,phase);this.store.saveProviderMessage(`pmsg_tool_${mutationInvocationId}_${mutation.id}`,run.id,sessionInfo?.id??null,mutationInvocationId,1,'tool',contentResult,JSON.stringify(toolMessage(mutation.id,contentResult)),null,null,links.attemptId,links.activityId,'staged',new Date().toISOString());
         if(!toolResult.ok){if(correctionUsed||toolResult.error.retryable===false)return{...this.safeResolution(reason,opportunityId),modelContinuations:localContinuation+1,sourceReads:sourceReads-sourceReadsStart,memoryWrites:[]};this.providerEvent(run,links,ctx,mutationInvocationId,'provider.retry_scheduled',{reason:'mutation_correction'});correctionUsed=true;continue;}
         // §5.6: the attempt signal gates staging a memory mutation.
@@ -167,6 +195,8 @@ export class ActivityExecutor {
         this.toolEvent(run,links,invocationId,call.id,call.name,call.arguments,toolResult.ok?'tool.call_completed':'tool.call_failed',toolResult.ok?'completed':String(toolResult.error?.code));
         const readKind=call.name==='search_sources'||call.name==='read_source'?'source':call.name==='read_research_bank'?'research':call.name==='read_conference_notes'?'notebook':call.name==='read_transcript'?'transcript':'procedural_state';
         this.artifactEvent(run,links,invocationId,'artifact.read',readKind,delegate.id,{toolName:call.name,ok:toolResult.ok});
+        const readNode=this.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${call.id}:${continuation}`);
+        if(readNode&&ctx){this.node(ctx,links!.activityId,readNode,this.takeOrdinal(ctx,links!.activityId,readNode),'artifact_read',toolResult.ok?'completed':'failed',readKind,{toolName:call.name,ok:toolResult.ok});}
         this.store.updateToolCallResult(run.id,call.id,JSON.stringify(toolResult),invocationId);
         const content=JSON.stringify(toolResult);
         messages.push(toolMessage(call.id,content));
@@ -376,6 +406,8 @@ export class ActivityExecutor {
       payload: { activityId: activity.id, activityType: activity.activityType, actorId: activity.actorId, ordinal: activity.ordinal, triggerType: activity.triggerType, error: { message: error.message } },
     });
     this.activities.updateStatus({ activityId: activity.id, status: 'failed', completedAt: failed.occurredAt, endedStreamSeq: failed.streamSeq, outcomeType: 'failure', outcomeRef: null, summary: error.message });
+    // §9.4: open tool/invocation/context nodes are failed, not left running.
+    this.settleOpenNodes(ctx, activity.id, 'failed');
     const rootId = this.rootNodeId(activity.id);
     if (rootId) this.completeNode(ctx, rootId, 'failed');
     this.node(ctx, activity.id, rootId ?? null, this.takeOrdinal(ctx, activity.id, rootId ?? null), 'failure', 'failed', 'failure', { message: error.message });
@@ -393,6 +425,8 @@ export class ActivityExecutor {
     this.store.abandonAttemptInvocations(ctx.runId, ctx.attemptId);
     const open = this.store.openActivities(ctx.attemptId, ['scheduled','running']);
     for (const activity of open) {
+      // §9.4/§9.6.3: open trace nodes are cancelled with the activity.
+      this.settleOpenNodes(ctx, activity.id, 'cancelled');
       this.store.cancelActivity(activity.id, now);
       this.spine.emit({
         runId: ctx.runId,
@@ -429,6 +463,8 @@ export class ActivityExecutor {
    * stays alive, and the current owner continues. Records stay linked. */
   abandonAttempt(ctx: AttemptContext, reason: string): void {
     const now = new Date().toISOString();
+    // §9.4/§9.6.4: open trace nodes are abandoned with the attempt.
+    for (const activity of this.store.openActivities(ctx.attemptId, ['scheduled','running','waiting'])) this.settleOpenNodes(ctx, activity.id, 'abandoned');
     this.store.abandonAttempt(ctx.attemptId, now);
     this.store.abandonAttemptRecords(ctx.runId, ctx.attemptId);
     this.store.abandonAttemptInvocations(ctx.runId, ctx.attemptId);
@@ -516,6 +552,13 @@ export class ActivityExecutor {
       if (rowStatus !== 'scheduled') continue;
       this.startActivity(ctx, activity);
       this.completeActivity(ctx, activity, { type: 'observation', summary: `${activity.activityType} completed.` });
+    }
+  }
+
+  /** §9.4: every open trace node of an activity reaches a terminal state. */
+  private settleOpenNodes(ctx: AttemptContext, activityId: string, status: 'failed' | 'cancelled' | 'abandoned'): void {
+    for (const node of this.store.openTraceNodes(activityId)) {
+      this.completeNode(ctx, node.id, status, { settled: status });
     }
   }
 

@@ -175,7 +175,7 @@ export type TraceNodeKind =
   | 'output'
   | 'error';
 
-export type TraceNodeStatus = 'pending' | 'running' | 'success' | 'error' | 'cancelled';
+export type TraceNodeStatus = 'pending' | 'running' | 'success' | 'error' | 'cancelled' | 'abandoned';
 
 export type TracePreviewVm = {
   format: 'text' | 'json' | 'markdown' | 'key_value';
@@ -233,7 +233,7 @@ const TERMINAL_TOOLS = new Set([
 export function traceStatus(status: string): TraceNodeStatus {
   if (status === 'running') return 'running';
   if (status === 'failed' || status === 'format_failure') return 'error';
-  if (status === 'abandoned') return 'cancelled';
+  if (status === 'abandoned') return 'abandoned';
   return 'success';
 }
 

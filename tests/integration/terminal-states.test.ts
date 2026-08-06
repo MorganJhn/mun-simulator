@@ -15,7 +15,7 @@ import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { SimulationEngine } from '../../packages/engine/src/index.js';
 import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput, type ProviderCallResult } from '../../packages/providers/src/index.js';
-import type { RunConfig } from '../../packages/domain/src/index.js';
+import type { RunConfig } from '../../packages/contracts/src/index.js';
 
 const TERMINAL = ['completed', 'failed', 'cancelled', 'abandoned', 'skipped'];
 
@@ -86,7 +86,7 @@ describe('terminal-state guarantees (§7)', () => {
   it('forced preparation closure has only terminal activities', async () => {
     const { store, app, run } = await base();
     const delegates = store.delegates(run.id);
-    const limit = (store.getRun(run.id).config.limits as { preparationContinuations: number }).preparationContinuations;
+    const limit = store.getRun(run.id)!.config.limits.preparationContinuations;
     const state = {
       ...store.state(run.id),
       prepared: delegates.slice(1).map((delegate) => delegate.id),
@@ -154,7 +154,7 @@ describe('terminal-state guarantees (§7)', () => {
   it('commit rejects an attempt containing a scheduled activity', () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-terminal-reject-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const config: RunConfig = { scenarioId: 'smoke-paros', seed: 's', mode: 'mock', mockProfile: 'happy_path', rosterSize: 4, provider: { endpoint: 'mock', model: 'mock', reasoningEffort: 'low', timeoutSeconds: 30 } };
+    const config: RunConfig = { scenarioId: 'smoke-paros', seed: 's', mode: 'mock', mockProfile: 'happy_path', rosterSize: 4, provider: { endpoint: 'mock', model: 'mock', reasoningEffort: 'low', timeoutSeconds: 30, opportunityTimeoutSeconds: 60, concurrency: 4 }, limits: { preparationContinuations: 4, sourceReads: 6, bankCodePoints: 4000, notebookCodePoints: 4000, conferenceContinuations: 6, speechRate: 120 } };
     const run = store.createRun({ id: 'run_sched_guard', snapshotId: 'snap', scenario: { id: 'x' }, mode: 'mock', seed: 's', config, countries: ['A', 'B', 'C', 'D'], state: { phase: 'preparation' } });
     const now = new Date().toISOString();
     store.insertAttempt('sat_sched', run.id, null, 1, 'preparation', 'research_assignment', 'running', 'engine', 1, 1, null, now, null, null, null, 1);

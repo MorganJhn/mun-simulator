@@ -81,34 +81,40 @@ test.describe('phase 4 substreams', () => {
 
   test('room conversation updates live on the selected room while the run advances', async ({ page }) => {
     const run = await createSubstreamRun(page);
-    // Drive until rooms exist (the unmoderated session opens mid-run).
-    let operator: { rooms: Array<{ id: string }> } | null = null;
-    for (let attempt = 0; attempt < 60; attempt += 1) {
-      operator = (await substreams(page, run.id, 'omniscient')) as { rooms: Array<{ id: string }> };
-      if (operator.rooms.length >= 3) break;
+    // Drive until an ACTIVE room is caught mid-conversation (rooms cap at
+    // 13 messages; a room already at its max cannot grow).
+    let roomId: string | null = null;
+    let observed = 0;
+    // Single-step advances expose the mid-conversation window that
+    // run_to_pause skips past (one command settles many room turns).
+    for (let attempt = 0; attempt < 90 && roomId === null; attempt += 1) {
+      const operator = (await substreams(page, run.id, 'omniscient')) as { rooms: Array<{ id: string; status: string; latestRoomSeq: number }> };
+      const growing = operator.rooms.find((room) => room.status === 'active' && room.latestRoomSeq > 0 && room.latestRoomSeq < 13);
+      if (growing) {
+        roomId = growing.id;
+        observed = growing.latestRoomSeq;
+        break;
+      }
       await page.request.post(`/api/v1/runs/${run.id}/commands`, {
         headers: { 'Idempotency-Key': `e2e-substream-live-${attempt}` },
-        data: { commandId: `e2e-substream-live-${attempt}`, type: 'run_to_pause' },
+        data: { commandId: `e2e-substream-live-${attempt}`, type: 'advance_one_step' },
       });
-      await page.waitForTimeout(400);
+      await page.waitForTimeout(250);
     }
-    expect(operator!.rooms.length).toBeGreaterThanOrEqual(3);
-
-    const roomId = operator!.rooms[0]!.id;
-    const before = await substreamGet<{ messages: Array<{ roomSeq: number }>; latestRoomSeq: number }>(page, `/api/v2/runs/${run.id}/substreams/${roomId}/messages`);
-    expect(before.latestRoomSeq).toBeGreaterThanOrEqual(1);
+    expect(roomId).not.toBeNull();
 
     // Advance the run; the room's message sequence must grow (live updates).
-    let after: { latestRoomSeq: number } | null = null;
-    for (let attempt = 0; attempt < 30; attempt += 1) {
+    let latest = observed;
+    for (let attempt = 0; attempt < 40; attempt += 1) {
       await page.request.post(`/api/v1/runs/${run.id}/commands`, {
         headers: { 'Idempotency-Key': `e2e-substream-live2-${attempt}` },
-        data: { commandId: `e2e-substream-live2-${attempt}`, type: 'run_to_pause' },
+        data: { commandId: `e2e-substream-live2-${attempt}`, type: 'advance_one_step' },
       });
-      after = await substreamGet<{ latestRoomSeq: number }>(page, `/api/v2/runs/${run.id}/substreams/${roomId}/messages`);
-      if (after.latestRoomSeq > before.latestRoomSeq) break;
-      await page.waitForTimeout(300);
+      const after = await substreamGet<{ latestRoomSeq: number }>(page, `/api/v2/runs/${run.id}/substreams/${roomId}/messages`);
+      latest = Math.max(latest, after.latestRoomSeq);
+      if (after.latestRoomSeq > observed) break;
+      await page.waitForTimeout(250);
     }
-    expect(after!.latestRoomSeq).toBeGreaterThan(before.latestRoomSeq);
+    expect(latest).toBeGreaterThan(observed);
   });
 });

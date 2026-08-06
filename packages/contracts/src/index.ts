@@ -94,6 +94,7 @@ export const RunIdParamsSchema = Type.Object({ runId: OpaqueId() }, { additional
 export const MotionIdParamsSchema = Type.Object({ runId: OpaqueId(), motionId: OpaqueId() }, { additionalProperties: false });
 export const DelegateParamsSchema = Type.Object({ runId: OpaqueId(), delegateId: OpaqueId() }, { additionalProperties: false });
 export const DocumentIdParamsSchema = Type.Object({ runId: OpaqueId(), documentId: OpaqueId() }, { additionalProperties: false });
+export const SessionIdParamsSchema = Type.Object({ runId: OpaqueId(), sessionId: OpaqueId() }, { additionalProperties: false });
 export const DocumentRevisionParamsSchema = Type.Object({ runId: OpaqueId(), documentId: OpaqueId(), revision: Type.Integer({ minimum: 0 }) }, { additionalProperties: false });
 export const ExportParamsSchema = Type.Object({ runId: OpaqueId(), '*': Type.String({ minLength: 1, maxLength: 1024 }) }, { additionalProperties: false });
 export const StateQuerySchema = Type.Object({ stepSeq: Type.Optional(Type.String({ pattern: '^[1-9][0-9]*$' })) }, { additionalProperties: false });

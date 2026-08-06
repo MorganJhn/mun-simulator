@@ -44,6 +44,14 @@ export const EVENT_LABELS: Record<string, string> = {
   'speech.absent': 'Delegate absent',
   'speaker.recognition_ready': 'Recognition ready',
   'conference.reset_completed': 'Conference reset',
+  'session.draft_resolution_presentation_opened': 'Presentation opened',
+  'session.draft_resolution_presentation_closed': 'Presentation closed',
+  'document.presentation_committed': 'Presentation committed',
+  'document.presentation_absent': 'Presentation absent',
+  'document.question_selected': 'Question selected',
+  'document.question_answered': 'Question answered',
+  'document.question_unanswered': 'Question unanswered',
+  'document.no_questions': 'No questions',
 };
 
 /** Human-readable labels for invocation reason keys. */
@@ -55,6 +63,9 @@ export const REASON_LABELS: Record<string, string> = {
   floor_intent: 'Floor request',
   recognized_speech: 'Speech',
   listen_to_utterance: 'Listen to speech',
+  draft_resolution_presentation: 'Present draft resolution',
+  draft_resolution_question: 'Ask draft resolution question',
+  draft_resolution_answer: 'Answer draft resolution question',
   formal_point: 'Formal point',
   answer_directed_point: 'Answer point',
 };

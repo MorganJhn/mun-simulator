@@ -305,6 +305,10 @@ export class CommitteeStreamProjector {
   /** §11.1 public proceeding: one moment per committed public event. */
   private publicProceeding(event: RuntimeEvent): MomentDelta {
     const payload = event.payload as { domainEventId?: string; type?: string };
+    // §Phase-6: draft-resolution presentation and question exchanges are
+    // their own moment kinds (one selected question + answer = one bundle).
+    if (payload.type === 'document.presentation_committed' || payload.type === 'document.presentation_absent') return this.presentationMoment(event);
+    if (payload.type === 'document.question_selected' || payload.type === 'document.question_answered' || payload.type === 'document.question_unanswered') return this.questionExchangeMoment(event);
     const domainEventId = payload.domainEventId ?? '';
     const momentId = this.id(event.runId, 'proceeding', domainEventId || event.id);
     const existing = this.moments.get(momentId);
@@ -481,5 +485,73 @@ export class CommitteeStreamProjector {
   /** §11.2: every update increments revision by exactly one. */
   private withRevision(moment: StreamMoment, patch: Partial<Pick<StreamMoment, 'status' | 'lastStreamSeq' | 'completedAt' | 'summary'>>): StreamMoment {
     return { ...moment, ...patch, revision: moment.revision + 1 };
+  }
+
+  /** §Phase-6: one committed presentation of the approved draft resolution
+   * (public). Re-presentations of the same document update the same moment. */
+  private presentationMoment(event: RuntimeEvent): MomentDelta {
+    const payload = event.payload as { documentId?: string; revision?: number; highlightedClauseIds?: string[]; type?: string };
+    const momentId = this.id(event.runId, 'document_presentation', payload.documentId ?? event.id);
+    const existing = this.moments.get(momentId);
+    if (existing && existing.lastStreamSeq >= event.streamSeq) {
+      return existing.firstStreamSeq === event.streamSeq && existing.lastStreamSeq === event.streamSeq ? { created: momentId } : { updated: momentId };
+    }
+    const stepSeq = this.stepSeqOfStep(event.runId, event.committedStepId);
+    const moment: StreamMoment = {
+      id: momentId,
+      runId: event.runId,
+      firstStreamSeq: event.streamSeq,
+      lastStreamSeq: event.streamSeq,
+      revision: 1,
+      projectionVersion: PROJECTION_VERSION,
+      kind: 'document_presentation',
+      hierarchyLevel: 'primary',
+      visibility: 'public',
+      ...(event.committedStepId ? { committedStepId: event.committedStepId } : {}),
+      ...(event.actorId ? { actorId: event.actorId } : {}),
+      status: 'completed',
+      title: event.summary ?? 'Presentation of the draft resolution',
+      metadata: { documentId: payload.documentId ?? null, revision: payload.revision ?? null, highlightedClauseIds: payload.highlightedClauseIds ?? [], stepSeq },
+      startedAt: event.occurredAt,
+      completedAt: event.occurredAt,
+    };
+    this.write(moment);
+    return { created: momentId };
+  }
+
+  /** §Phase-6: one selected question and its linked answer are ONE moment
+   * bundle. The moment is created on selection (waiting), completed on the
+   * answer, and failed when the answering sponsor delivers nothing. */
+  private questionExchangeMoment(event: RuntimeEvent): MomentDelta {
+    const payload = event.payload as { questionId?: string; documentId?: string; clauseId?: string | null; seed?: string; citedClauseIds?: string[]; type?: string };
+    const questionId = payload.questionId ?? event.id;
+    const momentId = this.id(event.runId, 'question_exchange', questionId);
+    const existing = this.moments.get(momentId);
+    if (existing && existing.lastStreamSeq >= event.streamSeq) {
+      return existing.firstStreamSeq === event.streamSeq && existing.lastStreamSeq === event.streamSeq ? { created: momentId } : { updated: momentId };
+    }
+    const stepSeq = this.stepSeqOfStep(event.runId, event.committedStepId);
+    const answered = payload.type === 'document.question_answered';
+    const unanswered = payload.type === 'document.question_unanswered';
+    const moment: StreamMoment = {
+      id: momentId,
+      runId: event.runId,
+      firstStreamSeq: existing?.firstStreamSeq ?? event.streamSeq,
+      lastStreamSeq: event.streamSeq,
+      revision: existing ? existing.revision + 1 : 1,
+      projectionVersion: PROJECTION_VERSION,
+      kind: 'question_exchange',
+      hierarchyLevel: 'secondary',
+      visibility: 'public',
+      ...(event.committedStepId ? { committedStepId: event.committedStepId } : {}),
+      ...(event.actorId ? { actorId: event.actorId } : {}),
+      status: answered ? 'completed' : unanswered ? 'failed' : 'waiting',
+      title: event.summary ?? 'Question on the draft resolution',
+      metadata: { questionId, documentId: payload.documentId ?? null, clauseId: payload.clauseId ?? null, seed: payload.seed ?? null, citedClauseIds: payload.citedClauseIds ?? [], stepSeq },
+      startedAt: existing?.startedAt ?? event.occurredAt,
+      ...(answered || unanswered ? { completedAt: event.occurredAt } : {}),
+    };
+    this.write(moment);
+    return existing ? { updated: momentId } : { created: momentId };
   }
 }

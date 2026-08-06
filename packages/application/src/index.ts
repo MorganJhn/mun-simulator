@@ -133,6 +133,22 @@ export class HarnessApplication {
     this.engines.set(id,this.engineFor(config));
     try{this.spine.runStatusChanged(id,'created',run.status);}catch{/* §15.2: publish is best-effort after the durable commit. */}
     return run; }
+  /** §Phase-6 e2e seam: replace the run's scripted motion plan AFTER the
+   * engine was cached (the e2e must seed the document first, then script
+   * the presentation with the real document id). Used only by the e2e
+   * boot; the engine cache is invalidated so the next advance re-reads
+   * the updated config. */
+  replaceMockScript(runId: string, motionByRosterPosition: Record<string, { motionType: 'present_draft_resolution'; draftResolutionId: string }>): RunView {
+    const run = this.store.getRun(runId);
+    if (!run) throw new Error('Run not found');
+    const config: RunConfig = {
+      ...run.config,
+      mockScripting: { motionByRosterPosition: Object.fromEntries(Object.entries(motionByRosterPosition).map(([key, value]) => [Number(key), value])) },
+    };
+    this.store.db.prepare('UPDATE runs SET config_json=? WHERE id=?').run(JSON.stringify(config), runId);
+    this.engines.delete(runId);
+    return this.store.getRun(runId)!;
+  }
   async createRunIdempotent(commandId: string, input: CreateRunInput): Promise<RunView> {
     const requestHash = sha256Canonical(input);
     if (!this.store.reserveCreateRequest(commandId, requestHash)) {
@@ -313,6 +329,31 @@ export class HarnessApplication {
   getDocumentRevision(runId: string, documentId: string, revision: number, view: MUNView): CommitteeDocumentRevisionView | undefined {
     this.getDocument(runId, documentId, view);
     return this.documents.getRevision(runId, documentId, revision);
+  }
+  /** §Phase-6: presentation history for a document — every presentation
+   * session that opened for it, its committed presentation facts, and the
+   * persisted question lifecycle. Public viewers get the same rows the
+   * public trace carries (question text, requester, answer). */
+  presentationHistory(runId: string, documentId: string, view: MUNView): Array<{
+    sessionId: string;
+    status: string;
+    stage: string;
+    committed: Array<{ revision: number; highlightedClauseIds: string[]; presentedBy: string | null }>;
+    questions: Array<Record<string, unknown>>;
+  }> {
+    this.getDocument(runId, documentId, view);
+    const sessions = this.store.db.prepare("SELECT id, status, stage FROM committee_sessions WHERE run_id=? AND session_kind='draft_resolution_presentation' ORDER BY created_at,id").all(runId) as Array<{ id: string; status: string; stage: string }>;
+    const committedEvents = this.store.events(runId, 'public').filter((event) => event.type === 'document.presentation_committed' && (event.payload as { documentId?: string }).documentId === documentId);
+    return sessions.map((session) => ({
+      sessionId: session.id,
+      status: session.status,
+      stage: session.stage,
+      committed: committedEvents.map((event) => {
+        const payload = event.payload as { revision?: number; highlightedClauseIds?: string[]; actorId?: string | null };
+        return { revision: payload.revision ?? 0, highlightedClauseIds: payload.highlightedClauseIds ?? [], presentedBy: event.actorId ?? payload.actorId ?? null };
+      }),
+      questions: this.store.draftQuestionRows(runId, session.id),
+    }));
   }
   /** §20.3: activity detail with attempt, invocations, effects, outcome. */
   /** §19.1/§19.2: typed camelCase activity detail (never raw snake_case rows). */

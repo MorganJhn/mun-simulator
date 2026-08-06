@@ -3,7 +3,10 @@ import { sha256Canonical } from '../../../packages/domain/src/canonical-json.js'
 import Fastify from 'fastify';
 import type { FastifyReply } from 'fastify';
 import type { HarnessApplication } from '../../../packages/application/src/index.js';
-import { CommandSchema, CreateRunSchema, DelegateParamsSchema, DocumentIdParamsSchema, DocumentRevisionParamsSchema, ErrorResponseSchema, ExportParamsSchema, MotionIdParamsSchema, ProviderParamsSchema, ProviderProbeSchema, RunIdParamsSchema, RunViewSchema, RuntimeSettingsSchema, StateQuerySchema, SubstreamActionBodySchema, SubstreamMessagesQuerySchema, SubstreamRoomParamsSchema, SubstreamSubmissionBodySchema, ToolCallViewSchema, type RoomTurnSubmissionToolArgs, type RunConfig } from '../../../packages/contracts/src/index.js';
+import { SqliteWorkerLeaseRepository } from '../../../packages/persistence/src/index.js';
+import type { ProposedDocumentCommit } from '../../../packages/application/src/document-service.js';
+import type { CommitEffects } from '../../../packages/persistence/src/index.js';
+import { CommandSchema, CreateRunSchema, DelegateParamsSchema, DocumentIdParamsSchema, DocumentRevisionParamsSchema, ErrorResponseSchema, ExportParamsSchema, MotionIdParamsSchema, ProviderParamsSchema, ProviderProbeSchema, RunIdParamsSchema, RunViewSchema, RuntimeSettingsSchema, SessionIdParamsSchema, StateQuerySchema, SubstreamActionBodySchema, SubstreamMessagesQuerySchema, SubstreamRoomParamsSchema, SubstreamSubmissionBodySchema, ToolCallViewSchema, type RoomTurnSubmissionToolArgs, type RunConfig } from '../../../packages/contracts/src/index.js';
 import type { ControlAction } from '../../../packages/domain/src/run-control.js';
 import { resolvePrincipal, resolveView, type MUNView } from '../../../packages/application/src/visibility.js';
 import { SubstreamService, type SubstreamAction } from '../../../packages/application/src/substream-service.js';
@@ -64,7 +67,7 @@ const buffered:unknown[]=[];const replayTail=app.spine.latestSeq(runId);const li
   server.post('/api/v1/runs/:runId/stream-ticket',{schema:{params:RunIdParamsSchema,response:{200:{type:'object',properties:{ticket:{type:'string'},expiresAt:{type:'string'},view:{type:'string'}},required:['ticket','expiresAt','view'],additionalProperties:false},403:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;const view=viewOf(request);if(view!=='omniscient')return reply403(request,reply);return mintTicket(runId,view);});
   server.get('/api/v1/runs/:runId/events/stream',{schema:{params:RunIdParamsSchema}},stream);
   server.get('/api/v1/runs/:runId/stream',{schema:{params:RunIdParamsSchema}},stream);
-  const live=(request:{params:unknown;headers:Record<string,unknown>;query?:unknown;raw:{on:(event:string,listener:()=>void)=>void}},reply:{hijack:()=>void;raw:{writeHead:(status:number,headers:Record<string,string>)=>void;write:(chunk:string)=>void}})=>{const runId=(request.params as {runId:string}).runId;const lastHeader=request.headers['last-event-id'];const lastEventId=typeof lastHeader==='string'&&Number.isFinite(Number(lastHeader))?Number(lastHeader):0;let view=viewOf(request);const ticketParam=typeof request.query==='object'&&request.query!==null?(request.query as {ticket?:unknown}).ticket:undefined;if(typeof ticketParam==='string'){const ticketView=verifyTicket(ticketParam,runId);if(ticketView)view=ticketView;}let lastSent=lastEventId;reply.hijack();reply.raw.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive'});const write=(id:number,event:string,data:unknown)=>reply.raw.write(`id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`);const sseName=(eventType:string):string|null=>{switch(eventType){case 'activity.scheduled':case 'activity.started':case 'activity.waiting':case 'activity.completed':case 'activity.failed':case 'activity.cancelled':case 'activity.abandoned':return 'activity.updated';case 'trace.node_added':return 'trace.node_added';case 'trace.node_updated':return 'trace.node_updated';case 'trace.node_completed':return 'trace.node_completed';case 'proceeding.step_committed':return 'step.committed';case 'run.status_changed':return 'run.status_changed';case 'control.play_next_requested':case 'control.auto_start_requested':case 'control.pause_after_step_requested':case 'control.stop_now_requested':case 'control.resume_requested':return 'run.control_updated';default:return null;}};const emit=(event:unknown,delta?:{created?:string;updated?:string})=>{const runtime=event as {runId:string;streamSeq:number;eventType:string;occurredAt:string;summary?:string;status?:string;activityId?:string;traceNodeId?:string;payload:Record<string,unknown>;authority:string;visibility:string;channel:string};// §12.2/§22.15: a public subscriber receives no delegate-private or
+  const live=(request:{params:unknown;headers:Record<string,unknown>;query?:unknown;raw:{on:(event:string,listener:()=>void)=>void}},reply:{hijack:()=>void;raw:{writeHead:(status:number,headers:Record<string,string>)=>void;write:(chunk:string)=>void}})=>{const runId=(request.params as {runId:string}).runId;const lastHeader=request.headers['last-event-id'];const lastEventId=typeof lastHeader==='string'&&Number.isFinite(Number(lastHeader))?Number(lastHeader):0;let view=viewOf(request);const ticketParam=typeof request.query==='object'&&request.query!==null?(request.query as {ticket?:unknown}).ticket:undefined;if(typeof ticketParam==='string'){const ticketView=verifyTicket(ticketParam,runId);if(ticketView)view=ticketView;}let lastSent=lastEventId;reply.hijack();reply.raw.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive'});const write=(id:number,event:string,data:unknown)=>reply.raw.write(`id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`);const sseName=(eventType:string):string|null=>{switch(eventType){case 'activity.scheduled':case 'activity.started':case 'activity.waiting':case 'activity.completed':case 'activity.failed':case 'activity.cancelled':case 'activity.abandoned':return 'activity.updated';case 'trace.node_added':return 'trace.node_added';case 'trace.node_updated':return 'trace.node_updated';case 'trace.node_completed':return 'trace.node_completed';case 'proceeding.step_committed':return 'step.committed';case 'run.status_changed':return 'run.status_changed';case 'control.play_next_requested':case 'control.auto_start_requested':case 'control.pause_after_step_requested':case 'control.stop_now_requested':case 'control.resume_requested':return 'run.control_updated';case 'session.draft_resolution_presentation_opened':case 'session.draft_resolution_presentation_closed':return 'session.updated';case 'document.presentation_committed':case 'document.presentation_absent':return 'document.presentation_updated';case 'document.question_selected':case 'document.question_answered':case 'document.question_unanswered':case 'document.no_questions':return 'document.question_updated';default:return null;}};const emit=(event:unknown,delta?:{created?:string;updated?:string})=>{const runtime=event as {runId:string;streamSeq:number;eventType:string;occurredAt:string;summary?:string;status?:string;activityId?:string;traceNodeId?:string;payload:Record<string,unknown>;authority:string;visibility:string;channel:string};// §12.2/§22.15: a public subscriber receives no delegate-private or
 // omniscient event (and therefore no private moment payload) — the stream
 // itself carries only public/system content for public viewers.
 if(view==='public'&&runtime.visibility!=='public'&&runtime.visibility!=='system')return;
@@ -91,6 +94,60 @@ app.projector.syncTo(runId,lastEventId);const buffered:unknown[]=[];const replay
   server.get('/api/v2/runs/:runId/documents/:documentId',{schema:{params:DocumentIdParamsSchema}},async(request,reply)=>{const params=request.params as {runId:string;documentId:string};const view=viewOf(request);if(!app.getDocument(params.runId,params.documentId,view))throw new Error(`Document ${params.documentId} not found`);return app.getDocument(params.runId,params.documentId,view);});
   server.get('/api/v2/runs/:runId/documents/:documentId/revisions',{schema:{params:DocumentIdParamsSchema}},async(request)=>app.listDocumentRevisions((request.params as {runId:string;documentId:string}).runId,(request.params as {runId:string;documentId:string}).documentId,viewOf(request)));
   server.get('/api/v2/runs/:runId/documents/:documentId/revisions/:revision',{schema:{params:DocumentRevisionParamsSchema}},async(request)=>{const params=request.params as {runId:string;documentId:string;revision:number};const revision=app.getDocumentRevision(params.runId,params.documentId,params.revision,viewOf(request));if(!revision)throw new Error(`Revision ${params.revision} not found`);return revision;});
+  // §Phase-6: draft-resolution presentation reads — the question lifecycle
+  // for one presentation session, and the presentation history for a
+  // document (public viewers see the public trace facts).
+  server.get('/api/v2/runs/:runId/sessions/:sessionId/questions',{schema:{params:SessionIdParamsSchema}},async(request)=>{const params=request.params as {runId:string;sessionId:string};return app.store.draftQuestionRows(params.runId,params.sessionId);});
+  server.get('/api/v2/runs/:runId/documents/:documentId/presentations',{schema:{params:DocumentIdParamsSchema}},async(request)=>{const params=request.params as {runId:string;documentId:string};return app.presentationHistory(params.runId,params.documentId,viewOf(request));});
+  // §Phase-6 e2e: seed an approved FROZEN draft resolution with sponsors
+  // (roster positions 1-2). The e2e boot only — the route does not exist in
+  // production boots (MUN_E2E is never set outside tests/e2e). Commits go
+  // through a real fenced worker attempt, exactly like the engine.
+  if (process.env.MUN_E2E === '1') {
+    const e2eNow = (): string => new Date().toISOString();
+    const e2eCommit = (runId: string, type: string, summary: string, events: ProposedDocumentCommit['events'], effects: CommitEffects): void => {
+      const run = app.store.getRun(runId);
+      if (!run) throw new Error('Run not found');
+      const runHash = createHash('sha256').update(runId).digest('hex').slice(0, 24);
+      const attemptId = `sat_${runHash}_${String(run.stepSeq + 1).padStart(10, '0')}_e1_r1`;
+      const owner = `worker-${runHash}`;
+      const leases = new SqliteWorkerLeaseRepository(app.store.db);
+      const acquired = leases.acquire({ runId, owner, ttlMs: 30_000, now: e2eNow() });
+      if (!acquired.ok) throw new Error('Run lease unavailable');
+      app.store.insertAttempt(attemptId, runId, null, run.stepSeq + 1, run.phase, type, 'running', owner, acquired.epoch, 0, null, e2eNow(), null, null);
+      app.store.setActiveAttempt(runId, attemptId, owner);
+      app.store.commitStep(runId, type, summary, { phase: run.phase, state: app.store.state(runId), events, effects, attempt: { id: attemptId } });
+      leases.release(runId, owner, acquired.epoch);
+    };
+    server.post('/api/v1/e2e/runs/:runId/script-motions',{schema:{params:IdParamsSchema,body:{type:'object',properties:{motions:{type:'object'}},required:['motions'],additionalProperties:false}}},async(request,reply)=>{
+      if (viewOf(request) !== 'omniscient') return reply403(request, reply);
+      const runId = (request.params as { runId: string }).runId;
+      const body = request.body as { motions: Record<string, { motionType: 'present_draft_resolution'; draftResolutionId: string }> };
+      return app.replaceMockScript(runId, body.motions);
+    });
+    server.post('/api/v1/e2e/runs/:runId/seed-draft-resolution',{schema:{params:IdParamsSchema}},async(request,reply)=>{
+      if (viewOf(request) !== 'omniscient') return reply403(request, reply);
+      const runId = (request.params as { runId: string }).runId;
+      const chair = app.store.delegates(runId)[0];
+      if (!chair) throw new Error('No delegates');
+      const created = app.documents.createDocument({ runId, delegateId: chair.id, documentType: 'draft_resolution', title: 'Transparency and verification measures', topic: 'Transparency and verification measures', context: 'preparation' });
+      e2eCommit(runId, 'document.created', 'document.created', created.events, created.effects);
+      const documentId = created.effects.documentCreates?.[0]?.id;
+      if (!documentId) throw new Error('No document id');
+      for (const sponsor of [app.store.delegates(runId)[0], app.store.delegates(runId)[1]]) {
+        if (!sponsor) continue;
+        const role = app.documents.setRoles({ runId, documentId, delegateId: sponsor.id, role: 'sponsor', action: 'add' });
+        e2eCommit(runId, 'document.role_changed', 'document.role_changed', role.events, role.effects);
+      }
+      const revision = app.documents.listRevisions(runId, documentId).find((item) => item.revision === 0);
+      if (!revision) throw new Error('No revision 0');
+      const submitted = app.documents.submitDocument({ runId, documentId, delegateId: chair.id, opportunityId: 'opp_1', submittedRevision: 0, contentHash: revision.contentHash });
+      e2eCommit(runId, 'document.submitted', 'document.submitted', submitted.events, submitted.effects);
+      const approved = app.documents.reviewDraftResolution({ runId, delegateId: chair.id, action: 'approve_draft_resolution', documentId, expectedRevision: 0, assignedSymbol: 'A/RES/2026/1' });
+      e2eCommit(runId, 'document.approved', 'document.approved', approved.events, approved.effects);
+      return { documentId };
+    });
+  }
   // §10.2: incremental updates paged by runtime-event sequence — the only
   // incremental cursor. Never mixes materialized-row state with the cursor.
   server.get('/api/v2/runs/:runId/stream-updates',{schema:{params:IdParamsSchema}},async(request)=>{const query=request.query as {after?:string;limit?:string};const after=query.after!==undefined&&Number.isFinite(Number(query.after))?Math.max(0,Number(query.after)):0;const limit=Math.min(200,Math.max(1,Number(query.limit??100)));return app.streamUpdates((request.params as {runId:string}).runId,after,limit,viewOf(request));});

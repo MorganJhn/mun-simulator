@@ -13,7 +13,9 @@ export type StreamMomentKind =
   | 'proceeding'
   | 'step_boundary'
   | 'control_notice'
-  | 'technical_notice';
+  | 'technical_notice'
+  | 'document_presentation'
+  | 'question_exchange';
 
 export type StreamMomentHierarchyLevel = 'primary' | 'secondary' | 'ambient' | 'technical';
 

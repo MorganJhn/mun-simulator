@@ -3,10 +3,12 @@ import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import {
   ArrowDownToLine,
   ChevronDown,
+  FileText,
   ChevronRight,
   Copy,
   Gavel,
   Landmark,
+  MessageSquareQuote,
   Mic,
   ScrollText,
   TriangleAlert,
@@ -26,6 +28,8 @@ import type {
 } from '../committeeMoments.model.js';
 import { Menu, Tip } from './primitives.js';
 import { StreamSearchJump } from './StreamSearchJump.js';
+import { DocumentPresentationCard } from './DocumentPresentationCard.js';
+import { QuestionExchangeCard } from './QuestionExchangeCard.js';
 import '../styles/workspace.css';
 
 export type CommitteeStreamProps = {
@@ -143,7 +147,7 @@ function ElapsedTicker({ startedAt }: { startedAt: string }) {
   return <span className="stream-elapsed mono" aria-label={`${label} elapsed`}>{label}</span>;
 }
 
-function EventTime({ value }: { value: string }) {
+export function EventTime({ value }: { value: string }) {
   return <div className="stream-row__time mono">{formatClock(value)}</div>;
 }
 
@@ -441,6 +445,8 @@ const MOMENT_ICONS: Record<string, ReactNode> = {
   phase_transition: <Landmark size={14} />,
   delegate_preparation: <Wrench size={14} />,
   technical_exception: <TriangleAlert size={14} />,
+  document_presentation: <FileText size={14} />,
+  question_exchange: <MessageSquareQuote size={14} />,
 };
 
 function MomentCardContent({ moment, run, live, invocations, delegates, density, selectedActivityId, selectedEventId, onSelectCard, onSelectBundle, onSelectTool, onSelectAmbient, onSelectDelegate, onSelectPublicEvent, slotProps }: {
@@ -488,6 +494,10 @@ function MomentCardContent({ moment, run, live, invocations, delegates, density,
       body = (
         <PointOfOrderRecord event={event} delegates={delegates} selected={selectedEventId === event.id} onSelect={() => onSelectCard(card)} onSelectDelegate={onSelectDelegate} />
       );
+    } else if (event.type === 'document.presentation_committed' || event.type === 'document.presentation_absent') {
+      body = <DocumentPresentationCard event={event} onSelect={() => onSelectCard(card)} />;
+    } else if (event.type === 'document.question_selected' || event.type === 'document.question_answered' || event.type === 'document.question_unanswered' || event.type === 'document.no_questions') {
+      body = <QuestionExchangeCard event={event} onSelect={() => onSelectCard(card)} />;
     } else {
       body = <PublicProcedureRow event={event} delegates={delegates} label={label} />;
     }

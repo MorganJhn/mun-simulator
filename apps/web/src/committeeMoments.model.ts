@@ -31,7 +31,9 @@ export type CommitteeMomentKind =
   | 'vote'
   | 'phase_transition'
   | 'delegate_preparation'
-  | 'technical_exception';
+  | 'technical_exception'
+  | 'document_presentation'
+  | 'question_exchange';
 
 /** One public floor record inside a moment (Level A). */
 export interface MomentPublicCard {
@@ -234,6 +236,8 @@ const RULING_TYPES = new Set(['point.answered', 'chair.point_ruled', 'chair.poin
 const VOTE_OPEN_TYPES = new Set(['chair.ballot_opened', 'motion.ballot_closed']);
 const RESULT_TYPES = new Set(['chair.ballot_result', 'chair.motion_rejected', 'motion.window_closed', 'motion.ordered']);
 const RECOGNITION_TYPES = new Set(['chair.speaker_recognized', 'chair.procedural_absence', 'chair.no_speakers']);
+const PRESENTATION_TYPES = new Set(['document.presentation_committed', 'document.presentation_absent']);
+const QUESTION_TYPES = new Set(['document.question_selected', 'document.question_answered', 'document.question_unanswered', 'document.no_questions']);
 
 /** Strong anchors flush any open grouping; weaker types group by run. */
 function isStrongAnchor(type: string): boolean {
@@ -258,6 +262,10 @@ function headlineFor(kind: CommitteeMomentKind, cards: MomentPublicCard[], first
       return firstBundle ? firstBundle.pastLabel : 'Delegate preparation';
     case 'technical_exception':
       return cards[0]?.label ?? 'Technical notice';
+    case 'document_presentation':
+      return count > 1 ? 'Draft resolution presentations' : 'Draft resolution presentation';
+    case 'question_exchange':
+      return count > 1 ? 'Question exchanges' : 'Question exchange';
   }
 }
 
@@ -543,6 +551,14 @@ export function buildCommitteeMoments(
       }
       if (RULING_TYPES.has(event.type)) {
         pushCard('ruling', card, 'Chair ruling');
+        continue;
+      }
+      if (PRESENTATION_TYPES.has(event.type)) {
+        pushCard('document_presentation', card, headlineFor('document_presentation', [card], undefined, 1));
+        continue;
+      }
+      if (QUESTION_TYPES.has(event.type)) {
+        pushCard('question_exchange', card, headlineFor('question_exchange', [card], undefined, 1));
         continue;
       }
       if (VOTE_OPEN_TYPES.has(event.type)) {

@@ -249,7 +249,9 @@ export type StreamMomentKind =
   | 'proceeding'
   | 'step_boundary'
   | 'control_notice'
-  | 'technical_notice';
+  | 'technical_notice'
+  | 'document_presentation'
+  | 'question_exchange';
 export type StreamMomentHierarchy = 'primary' | 'secondary' | 'ambient' | 'technical';
 export type StreamMomentStatus = 'scheduled' | 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled';
 

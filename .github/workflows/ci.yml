@@ -35,6 +35,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         timeout-minutes: 5
+      - name: Set up pnpm (version declared in packageManager)
+        uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+        timeout-minutes: 5
       - name: Set up Node (version declared in .node-version)
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -42,16 +45,6 @@ jobs:
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
         timeout-minutes: 10
-      - name: Enable pnpm (version declared in packageManager)
-        run: |
-          PNPM_VERSION=$(node -p "require('./package.json').packageManager.split('@')[1]")
-          if command -v corepack >/dev/null 2>&1; then
-            corepack enable
-          else
-            npm install -g "pnpm@${PNPM_VERSION}"
-          fi
-          pnpm --version
-        timeout-minutes: 5
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
         timeout-minutes: 20
@@ -100,6 +93,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         timeout-minutes: 5
+      - name: Set up pnpm (version declared in packageManager)
+        uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+        timeout-minutes: 5
       - name: Set up Node (version declared in .node-version)
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -107,16 +103,6 @@ jobs:
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
         timeout-minutes: 10
-      - name: Enable pnpm (version declared in packageManager)
-        run: |
-          PNPM_VERSION=$(node -p "require('./package.json').packageManager.split('@')[1]")
-          if command -v corepack >/dev/null 2>&1; then
-            corepack enable
-          else
-            npm install -g "pnpm@${PNPM_VERSION}"
-          fi
-          pnpm --version
-        timeout-minutes: 5
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
         timeout-minutes: 20

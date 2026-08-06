@@ -8,6 +8,7 @@ import { registeredSessionKinds, sessionHandlerFor } from '../../application/src
 import type { PresentationDocumentResolution, DraftResolutionPresentationSession } from '../../domain/src/session.js';
 import { buildRoomPlanContext } from '../../application/src/deliberation-room-context.js';
 import { ChairCommandService, chairCommandView, type ChairCommandContext } from '../../application/src/chair-command-service.js';
+import { DelegateControlService } from '../../application/src/delegate-control-service.js';
 import type { ChairCommandView } from '../../contracts/src/index.js';
 import type { RoomPlanContext } from '../../application/src/deliberation-room-context.js';
 import { RuntimeEventService } from '../../application/src/runtime-event-service.js';
@@ -33,12 +34,17 @@ export class SimulationEngine {
   private attempt: AttemptContext | undefined;
   private plan: ResolutionPlan | undefined;
   private readonly chairCommands: ChairCommandService;
+  private readonly delegateControl: DelegateControlService;
   constructor(private readonly store: HarnessDatabase, private readonly provider: ProviderAdapter, spine?: RuntimeEventService, documents: DocumentRepository = new SqliteDocumentRepository(store.db)) {
     this.documents = documents;
-    this.executor = new ActivityExecutor(store, spine ?? new RuntimeEventService(new SqliteRuntimeEventStore(store.db), new NodeLivePublisher()), provider);
+    this.delegateControl = new DelegateControlService(store, { currentStepId: (runId) => store.latestCommittedStepId(runId) });
+    this.executor = new ActivityExecutor(store, spine ?? new RuntimeEventService(new SqliteRuntimeEventStore(store.db), new NodeLivePublisher()), provider, this.delegateControl);
     this.committer = new StepCommitter(store, this.executor);
     this.chairCommands = new ChairCommandService(store, documents);
   }
+  /** §Phase-7: controller-neutral delegate surface (assignments, windows,
+   * submissions, direct notes). Shared with the API. */
+  delegateControlService(): DelegateControlService { return this.delegateControl; }
   /** §Phase-7: procedural Chair control — accept/capabilities (API surface). */
   chairCommandService(): ChairCommandService { return this.chairCommands; }
   /**

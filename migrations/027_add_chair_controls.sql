@@ -106,7 +106,7 @@ CREATE TABLE IF NOT EXISTS participation_windows (
   settlement_policy TEXT NOT NULL,
   status TEXT NOT NULL,
 
-  opened_step_id TEXT NOT NULL REFERENCES resolution_steps(id),
+  opened_step_id TEXT REFERENCES resolution_steps(id),
   closed_step_id TEXT REFERENCES resolution_steps(id),
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,

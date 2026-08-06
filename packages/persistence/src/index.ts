@@ -969,7 +969,15 @@ export class HarnessDatabase {
       ? this.db.prepare('SELECT * FROM delegate_control_assignments WHERE run_id=? ORDER BY active_from_step_seq,id').all(runId) as Array<Record<string, unknown>>
       : this.db.prepare('SELECT * FROM delegate_control_assignments WHERE run_id=? AND delegate_id=? ORDER BY active_from_step_seq,id').all(runId, delegateId) as Array<Record<string, unknown>>;
   }
-  insertParticipationWindow(record: { id: string; runId: string; kind: string; phase: string; sessionId: string | null; settlementPolicy: string; status: 'open' | 'ready_to_settle' | 'settling' | 'settled' | 'cancelled'; openedStepId: string }): void {
+  setControlAssignmentEnded(assignmentId: string, activeThroughStepSeq: number): void {
+    this.db.prepare("UPDATE delegate_control_assignments SET status='ended',active_through_step_seq=? WHERE id=? AND status!='ended'").run(activeThroughStepSeq, assignmentId);
+  }
+  /** The latest COMMITTED step id — the anchor for notes and windows opened
+   * during an attempt (their own step id materializes only at commit). */
+  latestCommittedStepId(runId: string): string | null {
+    return (this.db.prepare('SELECT id FROM resolution_steps WHERE run_id=? ORDER BY step_seq DESC LIMIT 1').get(runId) as { id: string } | undefined)?.id ?? null;
+  }
+  insertParticipationWindow(record: { id: string; runId: string; kind: string; phase: string; sessionId: string | null; settlementPolicy: string; status: 'open' | 'ready_to_settle' | 'settling' | 'settled' | 'cancelled'; openedStepId: string | null }): void {
     const timestamp = now();
     this.db.prepare('INSERT INTO participation_windows(id,run_id,kind,phase,session_id,settlement_policy,status,opened_step_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
       .run(record.id, record.runId, record.kind, record.phase, record.sessionId, record.settlementPolicy, record.status, record.openedStepId, timestamp, timestamp);
@@ -982,6 +990,12 @@ export class HarnessDatabase {
   insertDelegateActionSubmission(record: { id: string; runId: string; opportunityId: string; delegateId: string; actionType: string; payloadJson: string; payloadHash: string; expectedStepSeq: number; expectedPhase: string; expectedSessionId: string | null; expectedOpportunityRevision: number; principalId: string; commandId: string; status: 'received' | 'validated' | 'rejected' | 'consumed' }): void {
     this.db.prepare('INSERT INTO delegate_action_submissions(id,run_id,opportunity_id,delegate_id,action_type,payload_json,payload_hash,expected_step_seq,expected_phase,expected_session_id,expected_opportunity_revision,principal_id,command_id,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
       .run(record.id, record.runId, record.opportunityId, record.delegateId, record.actionType, record.payloadJson, record.payloadHash, record.expectedStepSeq, record.expectedPhase, record.expectedSessionId, record.expectedOpportunityRevision, record.principalId, record.commandId, record.status, now());
+  }
+  settleParticipationWindow(windowId: string, status: string, closedStepId: string | null): void {
+    this.db.prepare("UPDATE participation_windows SET status=?,closed_step_id=?,updated_at=? WHERE id=?").run(status, closedStepId, now(), windowId);
+  }
+  updateSubmissionStatus(submissionId: string, status: 'validated' | 'rejected' | 'consumed', committedStepId: string | null): void {
+    this.db.prepare('UPDATE delegate_action_submissions SET status=?,committed_step_id=? WHERE id=?').run(status, committedStepId, submissionId);
   }
   submissionRows(runId: string, delegateId?: string): Array<Record<string, unknown>> {
     return delegateId === undefined

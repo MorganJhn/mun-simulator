@@ -23,6 +23,8 @@ import type { ProviderAdapter, ProviderCallResult, ProviderMessage } from '../..
 import { DelegateToolExecutor } from './tool-executor.js';
 import type { RuntimeEventService } from './runtime-event-service.js';
 import { assertActive, toExecutionError, STOP_NOW_REASON, settleActivities, type ActivitySettlement, type AttemptExecutionContext } from './execution.js';
+import type { DelegateControlService } from './delegate-control-service.js';
+import type { ParticipationWindowKind } from '../../contracts/src/index.js';
 import type { ActivityOutcome } from '../../domain/src/resolution-outcome.js';
 import { OpportunityDeadlineExceededError, remainingMs } from '../../domain/src/cancellation.js';
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
@@ -39,6 +41,22 @@ const conferenceReadTools=new Set(['read_research_bank','read_conference_notes',
 
 /** §Phase-1: activity type → invocation reason (inverse of the planner's
  * delegateActivityType) for the common session execution path. */
+/** §Phase-7: which participation-window kind a worker loop opens (if any).
+ * Listener/preparation/point loops are not durable human opportunities. */
+const windowKindForReason = (reason: InvocationReason): ParticipationWindowKind | null => {
+  switch (reason) {
+    case 'motion_intent': return 'motion_intent';
+    case 'procedural_vote': return 'procedural_vote';
+    case 'floor_intent': return 'floor_request';
+    case 'cotw_floor_intent': return 'floor_request';
+    case 'recognized_speech': return 'recognized_speech';
+    case 'cotw_speech': return 'recognized_speech';
+    case 'substream_room_turn': return 'substream_room_turn';
+    case 'draft_resolution_question': return 'presentation_question';
+    case 'draft_resolution_answer': return 'presentation_answer';
+    default: return null;
+  }
+};
 const reasonForActivityType = (activityType: string): InvocationReason => {
   switch (activityType) {
     case 'research_assignment': return 'preparation_research';
@@ -223,7 +241,19 @@ export class ActivityExecutor {
   async runToolLoop(ctx: AttemptContext, run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, continuationStart = 0, sourceReadsStart = 0, finalizationStart = 0, pointsEnabled = false): Promise<ToolLoopResult> {
     const activity=this.activityFor(delegate.id,reason);const links:ActivityLinks={attemptId:ctx.attemptId,activityId:activity.id};
     this.startActivity(ctx,activity);
-    try{const result=await this.runToolLoopInner(run,delegate,reason,opportunityId,continuationStart,sourceReadsStart,finalizationStart,pointsEnabled,links,ctx);this.completeActivity(ctx,activity,{type:'terminal_action',ref:result.toolCalls[0]?.id??null,summary:`${reason} completed.`});return result;}catch(error){if(toExecutionError(error).kind!=='cancelled')this.failActivity(ctx,activity,error instanceof Error?error:new Error(String(error)));throw error;}
+    // §Phase-7: the loop is a durable human opportunity — one window per
+    // opportunity (step-kind), shared by parallel delegates, opened by the
+    // first loop and settled by it. No worker ever waits on a human.
+    let openedWindow: string | undefined;
+    const windowKind = this.delegateControl ? windowKindForReason(reason) : null;
+    if (windowKind) {
+      const sessionId = (this.store.state(run.id) as { activeSession: { id: string } | null }).activeSession?.id ?? null;
+      const { window, created } = this.delegateControl!.openWindow(run.id, windowKind, windowKind === 'motion_intent' || windowKind === 'procedural_vote' ? 'all_required' : 'deadline', sessionId, ctx.intendedStepSeq);
+      if (created) openedWindow = window.id;
+    }
+    let windowOutcome: 'settled' | 'cancelled' = 'settled';
+    try{const result=await this.runToolLoopInner(run,delegate,reason,opportunityId,continuationStart,sourceReadsStart,finalizationStart,pointsEnabled,links,ctx);this.completeActivity(ctx,activity,{type:'terminal_action',ref:result.toolCalls[0]?.id??null,summary:`${reason} completed.`});return result;}catch(error){windowOutcome='cancelled';if(toExecutionError(error).kind!=='cancelled')this.failActivity(ctx,activity,error instanceof Error?error:new Error(String(error)));throw error;}
+    finally { if (openedWindow && this.delegateControl) this.delegateControl.settleWindow(run.id, openedWindow, windowOutcome); }
   }
 
   async runToolLoopInner(run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, continuationStart = 0, sourceReadsStart = 0, finalizationStart = 0, pointsEnabled = false, links: ActivityLinks, ctx?: AttemptContext): Promise<ToolLoopResult> {
@@ -339,7 +369,7 @@ export class ActivityExecutor {
   }
 
 
-  constructor(private readonly store: HarnessDatabase, private readonly spine: RuntimeEventService, private readonly provider: ProviderAdapter) {
+  constructor(private readonly store: HarnessDatabase, private readonly spine: RuntimeEventService, private readonly provider: ProviderAdapter, private readonly delegateControl: DelegateControlService | undefined = undefined) {
     this.activities = new SqliteActivityRepository(store.db);
   }
 

@@ -8,7 +8,11 @@ import { loadScenario } from '../../scenario/src/index.js';
 import { HarnessDatabase, NodeLivePublisher, SqliteDocumentRepository, SqliteRunControlRepository, SqliteRuntimeEventStore, SqliteStreamMomentRepository, SqliteTraceRepository, SqliteWorkerLeaseRepository } from '../../persistence/src/index.js';
 import { SimulationEngine, initialState } from '../../engine/src/index.js';
 import { DeterministicMockAdapter, OpenCodeGoAdapter } from '../../providers/src/index.js';
-import type { ChairCapabilities, ChairCommandRequest, ChairCommandView } from '../../contracts/src/index.js';
+import type { CommitEffects } from '../../persistence/src/index.js';
+import type { ProposedDocumentCommit } from './document-service.js';
+import type { DocumentOperation } from '../../domain/src/document-operations.js';
+import type { ChairCapabilities, ChairCommandRequest, ChairCommandView, DelegateActionSubmission, DelegateControlAssignment, DelegateControllerType } from '../../contracts/src/index.js';
+import { DelegateControlService, type DelegateMessageInput, type ParticipationWindowView } from './delegate-control-service.js';
 import { createExports } from '../../export/src/index.js';
 import { parseRunTraces, type InvocationTrace } from '../../traces/src/index.js';
 import { RuntimeEventService } from './runtime-event-service.js';
@@ -235,6 +239,72 @@ export class HarnessApplication {
   }
   chairCapabilities(runId: string): ChairCapabilities {
     return this.engine(this.store.getRun(runId)!).chairCommandService().capabilities(runId);
+  }
+  // §Phase-7 controller-neutral delegate surface.
+  delegateControl(runId: string): DelegateControlService { return this.engine(this.store.getRun(runId)!).delegateControlService(); }
+  assignDelegateController(runId: string, delegateId: string, controllerType: DelegateControllerType, principalId?: string): DelegateControlAssignment {
+    return this.delegateControl(runId).assignController(runId, delegateId, controllerType, principalId ?? null);
+  }
+  listControllerAssignments(runId: string): Array<Record<string, unknown>> { return this.delegateControl(runId).controlAssignmentRows(runId); }
+  listParticipationWindows(runId: string, status?: string): ParticipationWindowView[] { return this.delegateControl(runId).windows(runId, status as ParticipationWindowView['status']); }
+  submitDelegateAction(runId: string, submission: Parameters<DelegateControlService['submit']>[1]): DelegateActionSubmission {
+    return this.delegateControl(runId).submit(runId, submission);
+  }
+  listDelegateSubmissions(runId: string): Array<Record<string, unknown>> { return this.delegateControl(runId).submissions(runId); }
+  sendDirectNote(runId: string, input: Omit<DelegateMessageInput, 'runId'>): Record<string, unknown> { return this.delegateControl(runId).sendDirectNote(runId, { ...input, runId }); }
+  listDirectNotes(runId: string): Array<Record<string, unknown>> { return this.delegateControl(runId).notes(runId); }
+
+  // §Phase-7 position-paper workflow (Phase 3 document substrate). Each
+  // proposal is committed as a fenced attempt — one bounded commit per
+  // request, never a multi-LLM loop.
+  commitDocumentProposal(runId: string, type: string, summary: string, events: ProposedDocumentCommit['events'], effects: CommitEffects, now = new Date().toISOString()): void {
+    const run = this.store.getRun(runId);
+    if (!run) throw new Error('Run not found');
+    const runHash = createHash('sha256').update(runId).digest('hex').slice(0, 24);
+    const attemptId = `sat_${runHash}_${String(run.stepSeq + 1).padStart(10, '0')}_e1_r1`;
+    const owner = `worker-${runHash}`;
+    const leases = new SqliteWorkerLeaseRepository(this.store.db);
+    const acquired = leases.acquire({ runId, owner, ttlMs: 30_000, now });
+    if (!acquired.ok) throw new Error('Run lease unavailable');
+    this.store.insertAttempt(attemptId, runId, null, run.stepSeq + 1, run.phase, type, 'running', owner, acquired.epoch, 0, null, now, null, null);
+    this.store.setActiveAttempt(runId, attemptId, owner);
+    this.store.commitStep(runId, type, summary, { phase: run.phase, state: this.store.state(runId), events, effects, attempt: { id: attemptId } });
+    leases.release(runId, owner, acquired.epoch);
+  }
+  positionPaper(runId: string, delegateId: string): { document: import('../../domain/src/documents.js').CommitteeDocumentView; revisions: ReturnType<DocumentService['listRevisions']> } | null {
+    const document = this.documents.listVisible(runId, null, true).find((item) => item.documentType === 'position_paper' && item.ownerDelegateId === delegateId);
+    if (!document) return null;
+    return { document, revisions: this.documents.listRevisions(runId, document.id) };
+  }
+  revisePositionPaper(runId: string, delegateId: string, input: { title: string; topic?: string; clauses?: Array<{ section: 'preambulatory' | 'operative'; text: string }> }): { documentId: string; revision: number } {
+    let documentId = this.positionPaper(runId, delegateId)?.document.id;
+    if (!documentId) {
+      const created = this.documents.createDocument({ runId, delegateId, documentType: 'position_paper', title: input.title, topic: input.topic ?? input.title, context: 'preparation' });
+      this.commitDocumentProposal(runId, 'document.created', 'document.created', created.events, created.effects);
+      documentId = created.effects.documentCreates?.[0]?.id;
+      if (!documentId) throw new Error('Position paper was not created');
+    }
+    const document = this.documents.get(runId, documentId);
+    if (!document) throw new Error('Position paper not found');
+    const revision = document.currentRevision;
+    const operations: DocumentOperation[] = [{ type: 'set_title', expectedDocumentRevision: revision, title: input.title }];
+    let afterClauseId: string | null = null;
+    (input.clauses ?? []).forEach((clause, index) => {
+      const clauseId = `cl_${documentId}_${index + 1}`;
+      operations.push({ type: 'add_clause', clauseId, section: clause.section, afterClauseId, text: clause.text });
+      afterClauseId = clauseId;
+    });
+    const proposal = this.documents.proposeOperations({ runId, delegateId, documentId, opportunityId: `opp_pos_${runId}_${delegateId}_${revision}`, rationale: 'Position paper revision', operations, context: 'preparation', controllerType: 'delegate' });
+    this.commitDocumentProposal(runId, 'document.operations', 'document.operations', proposal.events, proposal.effects);
+    return { documentId, revision: revision + 1 };
+  }
+  submitPositionPaper(runId: string, delegateId: string): void {
+    const current = this.positionPaper(runId, delegateId);
+    if (!current) throw Object.assign(new Error('No position paper to submit.'), { code: 'not_found' });
+    const revision = current.revisions.find((item) => item.revision === current.document.currentRevision);
+    if (!revision) throw new Error('No current revision');
+    const submitted = this.documents.submitDocument({ runId, documentId: current.document.id, delegateId, opportunityId: `opp_pos_submit_${runId}_${delegateId}`, submittedRevision: current.document.currentRevision, contentHash: revision.contentHash });
+    this.commitDocumentProposal(runId, 'document.submitted', 'document.submitted', submitted.events, submitted.effects);
   }
   async executeCommand(runId: string, commandId: string, type: 'advance_one_step'|'run_to_pause'|'pause'|'resume'|'export'): Promise<unknown> {
     // §17: command records with canonical request hash; repeats replay.

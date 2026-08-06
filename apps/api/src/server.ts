@@ -168,6 +168,51 @@ app.projector.syncTo(runId,lastEventId);const buffered:unknown[]=[];const replay
       const status=known.code==='stale_expectations'||known.code==='idempotency_conflict'||known.code==='document_not_approved'?409:known.code==='invalid_request'?400:known.code==='not_found'?404:500;
       return reply.code(status).send({error:{code:known.code??'internal_error',message:known.message,request_id:request.id,details:(known.details as Record<string,unknown>)??{}}});}
   });
+  // §Phase-7 controller-neutral delegate surface: assignments, durable
+  // opportunities, submissions, direct notes. Private data is never served
+  // to public viewers.
+  server.get('/api/v2/runs/:runId/controllers',{schema:{params:IdParamsSchema}},async(request,reply)=>{if(viewOf(request)!=='omniscient')return reply403(request,reply);return app.listControllerAssignments((request.params as {runId:string}).runId);});
+  server.post('/api/v2/runs/:runId/controllers',{schema:{params:IdParamsSchema,body:{type:'object',properties:{delegateId:{type:'string'},controllerType:{enum:['agent','human','assisted']},principalId:{type:'string'}},required:['delegateId','controllerType'],additionalProperties:false}}},async(request,reply)=>{
+    if(viewOf(request)!=='omniscient')return reply403(request,reply);
+    const params=request.params as {runId:string};const body=request.body as {delegateId:string;controllerType:'agent'|'human'|'assisted';principalId?:string};
+    try{return app.assignDelegateController(params.runId,body.delegateId,body.controllerType,body.principalId);}
+    catch(error){const known=error as Error & {code?:string};return reply.code(known.code==='not_found'?404:400).send({error:{code:known.code??'internal_error',message:known.message,request_id:request.id,details:{}}});}
+  });
+  server.get('/api/v2/runs/:runId/opportunities',{schema:{params:IdParamsSchema}},async(request)=>app.listParticipationWindows((request.params as {runId:string}).runId));
+  server.post('/api/v2/runs/:runId/opportunities/:opportunityId/submissions',{schema:{params:{type:'object',properties:{runId:{type:'string'},opportunityId:{type:'string'}},required:['runId','opportunityId'],additionalProperties:false},body:{type:'object',properties:{delegateId:{type:'string'},actionType:{type:'string'},payload:{type:'object'},expectedStepSeq:{type:'number'},expectedPhase:{type:'string'},expectedSessionId:{type:['string','null']},expectedOpportunityRevision:{type:'number'},principalId:{type:'string'}},required:['delegateId','actionType','payload','expectedStepSeq','expectedPhase','expectedOpportunityRevision','principalId'],additionalProperties:false}}},async(request,reply)=>{
+    const key=idempotencyKey(request,reply);if(!key)return;
+    const params=request.params as {runId:string;opportunityId:string};const body=request.body as Parameters<typeof app.submitDelegateAction>[1];
+    try{return app.submitDelegateAction(params.runId,{...body,opportunityId:params.opportunityId,principalId:body.principalId,commandId:key});}
+    catch(error){const known=error as Error & {code?:string};return reply.code(known.code==='idempotency_conflict'?409:400).send({error:{code:known.code??'internal_error',message:known.message,request_id:request.id,details:{}}});}
+  });
+  server.get('/api/v2/runs/:runId/submissions',{schema:{params:IdParamsSchema}},async(request,reply)=>{if(viewOf(request)!=='omniscient')return reply403(request,reply);return app.listDelegateSubmissions((request.params as {runId:string}).runId);});
+  server.get('/api/v2/runs/:runId/notes',{schema:{params:IdParamsSchema}},async(request,reply)=>{if(viewOf(request)!=='omniscient')return reply403(request,reply);return app.listDirectNotes((request.params as {runId:string}).runId);});
+  server.post('/api/v2/runs/:runId/notes',{schema:{params:IdParamsSchema,body:{type:'object',properties:{senderDelegateId:{type:'string'},recipientKind:{enum:['delegate','group','chair','all']},recipientJson:{type:'string'},subject:{type:'string'},text:{type:'string'},contextKind:{type:'string'},contextId:{type:['string','null']}},required:['senderDelegateId','recipientKind','recipientJson','text'],additionalProperties:false}}},async(request,reply)=>{
+    if(viewOf(request)!=='omniscient')return reply403(request,reply);
+    const runId=(request.params as {runId:string}).runId;
+    try{return app.sendDirectNote(runId,request.body as Parameters<typeof app.sendDirectNote>[1]);}
+    catch(error){const known=error as Error & {code?:string};return reply.code(known.code==='not_found'?404:400).send({error:{code:known.code??'internal_error',message:known.message,request_id:request.id,details:{}}});}
+  });
+  // §Phase-7 position-paper workflow (Phase 3 substrate; private).
+  server.get('/api/v2/runs/:runId/delegates/:delegateId/position-paper',{schema:{params:DelegateParamsSchema}},async(request,reply)=>{
+    if(viewOf(request)!=='omniscient')return reply403(request,reply);
+    const params=request.params as {runId:string;delegateId:string};
+    const paper=app.positionPaper(params.runId,params.delegateId);
+    if(!paper)return reply.code(404).send({error:{code:'not_found',message:'No position paper for this delegate.',request_id:request.id,details:{}}});
+    return paper;
+  });
+  server.post('/api/v2/runs/:runId/delegates/:delegateId/position-paper/revisions',{schema:{params:DelegateParamsSchema,body:{type:'object',properties:{title:{type:'string'},topic:{type:'string'},clauses:{type:'array',items:{type:'object',properties:{section:{enum:['preambulatory','operative']},text:{type:'string'}},required:['section','text'],additionalProperties:false}}},required:['title'],additionalProperties:false}}},async(request,reply)=>{
+    if(viewOf(request)!=='omniscient')return reply403(request,reply);
+    const params=request.params as {runId:string;delegateId:string};
+    try{return app.revisePositionPaper(params.runId,params.delegateId,request.body as {title:string;topic?:string;clauses?:Array<{section:'preambulatory'|'operative';text:string}>});}
+    catch(error){const known=error as Error & {code?:string};return reply.code(400).send({error:{code:known.code??'internal_error',message:known.message,request_id:request.id,details:{}}});}
+  });
+  server.post('/api/v2/runs/:runId/delegates/:delegateId/position-paper/submit',{schema:{params:DelegateParamsSchema}},async(request,reply)=>{
+    if(viewOf(request)!=='omniscient')return reply403(request,reply);
+    const params=request.params as {runId:string;delegateId:string};
+    try{app.submitPositionPaper(params.runId,params.delegateId);return {submitted:true};}
+    catch(error){const known=error as Error & {code?:string};return reply.code(known.code==='not_found'?404:400).send({error:{code:known.code??'internal_error',message:known.message,request_id:request.id,details:{}}});}
+  });
   server.post('/api/v2/runs/:runId/control',{schema:{params:IdParamsSchema,body:ControlActionSchema}},async(request,reply)=>{
     const runId=(request.params as {runId:string}).runId;
     const body=request.body as {action:ControlAction;executionMode?:'continuous'|'boundary'};

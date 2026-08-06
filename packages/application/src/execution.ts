@@ -46,6 +46,9 @@ export class ExecutionError extends Error {
 const CODE_KINDS: Record<string, ExecutionFailureKind> = {
   fencing: 'fenced',
   fence: 'fenced',
+  worker_fenced: 'fenced',
+  stale_execution: 'fenced',
+  stale_attempt_state: 'fenced',
   context_hard_stop: 'context_hard_stop',
   lease_lost: 'lease_lost',
   timeout: 'provider_timeout',

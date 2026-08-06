@@ -12,6 +12,7 @@ import { RuntimeEventService } from './runtime-event-service.js';
 import { CommitteeStreamProjector } from './stream-projector.js';
 import { ControlService } from './control-service.js';
 import { RecoveryService } from './recovery-service.js';
+import { toExecutionError } from './execution.js';
 import { RunCoordinator, type AdvanceOptions } from './coordinator.js';
 import type { LivePublisher, WorkerLeaseRepository } from '../../ports/src/index.js';
 import type { MockProfile, RunConfig, RunView } from '../../contracts/src/index.js';
@@ -76,6 +77,9 @@ export class HarnessApplication {
       this.spine.drain(runId);
       return result;
     } catch (error) {
+      // §7.6: a fencing rejection or cancellation must never fail the run.
+      const failure = toExecutionError(error);
+      if (failure.kind === 'fenced' || failure.kind === 'cancelled') throw error;
       const failed = this.store.getRun(runId);
       this.store.failRun(runId, error instanceof Error ? error.message : String(error));
       if (failed && failed.status !== 'failed') this.spine.runStatusChanged(runId, failed.status, 'failed');

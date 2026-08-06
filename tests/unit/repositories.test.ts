@@ -5,6 +5,7 @@
  * lease fencing).
  */
 import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -103,10 +104,10 @@ const event = (runId: string, eventType = 'activity.started'): NewRuntimeEvent =
 });
 
 describe('migrations', () => {
-  it('applies all twelve versions on a fresh database', () => {
+  it('applies all thirteen versions on a fresh database', () => {
     const store = openStore();
     const versions = (store.db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>).map((row) => row.version);
-    expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
     for (const table of ['runtime_events', 'run_stream_sequences', 'step_attempts', 'activities', 'activity_trace_nodes', 'run_control', 'stream_moments', 'stream_projection_state']) {
       expect(store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)).toBeDefined();
     }
@@ -142,7 +143,7 @@ describe('migrations', () => {
     // Reopen: migrations 5-12 must reapply over the legacy data.
     const upgraded = new HarnessDatabase(path);
     const versions = (upgraded.db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>).map((row) => row.version);
-    expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
     expect(upgraded.db.prepare('SELECT step_seq FROM resolution_steps WHERE id=?').get(`${runId}_step_000001`)).toMatchObject({ step_seq: 1 });
     upgraded.close();
   });
@@ -155,7 +156,7 @@ describe('SqliteRuntimeEventStore', () => {
     const events = new SqliteRuntimeEventStore(store.db);
     const appended = events.appendMany([event(runId, 'step_attempt.started'), event(runId, 'activity.scheduled'), event(runId, 'activity.started')]);
     expect(appended.map((item) => item.streamSeq)).toEqual([1, 2, 3]);
-    expect(appended.map((item) => item.id)).toEqual(['rte_', 'rte_', 'rte_'].map((prefix, index) => `${prefix}${runId.slice(-8)}_${String(index + 1).padStart(12, '0')}`));
+    expect(appended.map((item) => item.id)).toEqual(['rte_', 'rte_', 'rte_'].map((prefix, index) => `${prefix}${createHash('sha256').update(runId).digest('hex').slice(0, 24)}_${String(index + 1).padStart(12, '0')}`));
     expect(events.append(event(runId, 'activity.completed')).streamSeq).toBe(4);
     expect(events.latestSequence(runId)).toBe(4);
     expect(events.latestSequence(`run_${'x'.repeat(32)}`)).toBe(0);
@@ -184,11 +185,14 @@ describe('SqliteRuntimeEventStore', () => {
 describe('DeterministicIdGenerator', () => {
   it('follows the revision id formats', () => {
     const ids = new DeterministicIdGenerator();
-    expect(ids.stepAttemptId('run_abcdef1234567890', 7, 3)).toBe('sat_34567890_0000000007_3');
-    expect(ids.activityId('run_abcdef1234567890', 7, 3, 4)).toBe('act_34567890_0000000007_e3_000004');
-    expect(ids.runtimeEventId('run_abcdef1234567890', 42)).toBe('rte_34567890_000000000042');
-    expect(ids.streamMomentId('run_abcdef1234567890', 'activity', 'act_34567890_000004')).toMatch(/^smo_34567890_activity_/);
-    expect(ids.traceNodeId('act_34567890_0000000007_e3_000004', 2)).toBe('trn_act_34567890_0000000007_e3_000004_000002');
+    // §5.4/§6.1: ids carry a 96-bit run hash, the fencing epoch, and the
+    // retry ordinal — never an 8-char run suffix.
+    expect(ids.stepAttemptId('run_abcdef1234567890', 7, 3, 1)).toBe('sat_69426b0c8d8ae3b15cf74cfc_0000000007_e3_r1');
+    expect(ids.stepAttemptId('run_abcdef1234567890', 7, 3, 2)).toBe('sat_69426b0c8d8ae3b15cf74cfc_0000000007_e3_r2');
+    expect(ids.activityId('run_abcdef1234567890', 7, 3, 4, 1)).toBe('act_69426b0c8d8ae3b15cf74cfc_0000000007_e3_r1_000004');
+    expect(ids.runtimeEventId('run_abcdef1234567890', 42)).toBe('rte_69426b0c8d8ae3b15cf74cfc_000000000042');
+    expect(ids.streamMomentId('run_abcdef1234567890', 'activity', 'act_69426b0c8d8ae3b15cf74cfc_000004')).toMatch(/^smo_69426b0c8d8ae3b15cf74cfc_activity_/);
+    expect(ids.traceNodeId('act_69426b0c8d8ae3b15cf74cfc_0000000007_e3_r1_000004', 2)).toBe('trn_act_69426b0c8d8ae3b15cf74cfc_0000000007_e3_r1_000004_000002');
   });
 });
 

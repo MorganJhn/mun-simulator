@@ -5,6 +5,7 @@
  * new code paths allowed to touch SQLite; the legacy HarnessDatabase gateway
  * remains untouched until its consumers migrate.
  */
+import { createHash } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { RunStatus, RunView } from '../../contracts/src/index.js';
 import type {
@@ -42,17 +43,19 @@ export class DefaultClock implements Clock {
 
 /** Deterministic id allocation (§7). Run-short = last 8 chars of the run id. */
 export class DeterministicIdGenerator implements IdGenerator {
-  private short(value: string): string { return value.length > 8 ? value.slice(-8) : value; }
-  stepAttemptId(runId: string, intendedStepSeq: number, workerEpoch: number): string {
-    return `sat_${this.short(runId)}_${String(intendedStepSeq).padStart(10, '0')}_${workerEpoch}`;
+  /** §6.1: global keys never depend on an 8-char run suffix; 96+ bits of
+   * sha256 keep two runs with shared suffixes distinct. */
+  private runHash(value: string): string { return createHash('sha256').update(value).digest('hex').slice(0, 24); }
+  stepAttemptId(runId: string, intendedStepSeq: number, workerEpoch: number, retryOrdinal = 1): string {
+    return `sat_${this.runHash(runId)}_${String(intendedStepSeq).padStart(10, '0')}_e${workerEpoch}_r${retryOrdinal}`;
   }
-  activityId(runId: string, intendedStepSeq: number, workerEpoch: number, ordinal: number): string { return `act_${this.short(runId)}_${String(intendedStepSeq).padStart(10, '0')}_e${workerEpoch}_${String(ordinal).padStart(6, '0')}`; }
+  activityId(runId: string, intendedStepSeq: number, workerEpoch: number, ordinal: number, retryOrdinal = 1): string { return `act_${this.runHash(runId)}_${String(intendedStepSeq).padStart(10, '0')}_e${workerEpoch}_r${retryOrdinal}_${String(ordinal).padStart(6, '0')}`; }
   traceNodeId(activityId: string, ordinal: number): string { return `trn_${activityId}_${String(ordinal).padStart(6, '0')}`; }
-  runtimeEventId(runId: string, streamSeq: number): string { return `rte_${this.short(runId)}_${String(streamSeq).padStart(12, '0')}`; }
+  runtimeEventId(runId: string, streamSeq: number): string { return `rte_${this.runHash(runId)}_${String(streamSeq).padStart(12, '0')}`; }
   /** §11.2: stable per-source moment ids. The source is NOT truncated: ids
-   *  like `act_<run8>_<step10>_e<epoch>_<ordinal6>` share their tail across
-   *  steps, so a short tail would merge distinct moments into one row. */
-  streamMomentId(runId: string, kind: string, sourceId: string): string { return `smo_${this.short(runId)}_${kind}_${sourceId}`; }
+   *  like `act_<hash24>_<step10>_e<epoch>_r<ordinal>_<ordinal6>` share their
+   *  tail across steps, so a short tail would merge distinct moments. */
+  streamMomentId(runId: string, kind: string, sourceId: string): string { return `smo_${this.runHash(runId)}_${kind}_${sourceId}`; }
 }
 
 export class SqliteRuntimeEventStore implements RuntimeEventStore {

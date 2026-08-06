@@ -27,5 +27,7 @@ export interface ResolutionPlan {
   resolutionType: string;
   commitPolicy: CommitPolicy;
   workerEpoch: number;
+  /** §5.3-§5.4: retry identity is separate from the fencing epoch. */
+  retryOrdinal: number;
   activities: PlannedActivity[];
 }

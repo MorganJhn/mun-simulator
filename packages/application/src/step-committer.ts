@@ -45,7 +45,28 @@ export type CommitInput = {
   signal?: AbortSignal;
 };
 
-export type CommitResult = { stepId: string; stepSeq: number; phase: ProceduralPhase; cancelled?: boolean };
+/** §4.6: a commit result is a discriminated union — an attempt ID is never
+ * returned in a field named stepId, and cancellation/fencing report the
+ * retained committed state, not a proposed next phase. */
+export type CommitResult =
+  | {
+      outcome: 'committed';
+      stepId: string;
+      stepSeq: number;
+      phase: ProceduralPhase;
+    }
+  | {
+      outcome: 'cancelled';
+      attemptId: string;
+      retainedStepSeq: number;
+      retainedPhase: ProceduralPhase;
+    }
+  | {
+      outcome: 'fenced';
+      attemptId: string;
+      retainedStepSeq: number;
+      retainedPhase: ProceduralPhase;
+    };
 
 export class StepCommitter {
   constructor(
@@ -57,9 +78,12 @@ export class StepCommitter {
   commit(input: CommitInput): CommitResult {
     if (input.signal?.aborted && input.attempt) {
       this.executor.cancelAttempt(input.attempt);
-      return { stepId: input.attempt.attemptId, stepSeq: input.run.stepSeq, phase: input.phase, cancelled: true };
+      return { outcome: 'cancelled', attemptId: input.attempt.attemptId, retainedStepSeq: input.run.stepSeq, retainedPhase: input.run.phase };
     }
     if (input.attempt && input.plan) this.executor.completeSystemActivities(input.attempt, input.plan);
+    // §4: a stale/fenced worker is rejected INSIDE the commit transaction
+    // (worker_fenced/stale_execution/stale_attempt_state); the run is left
+    // unchanged and the engine classifies the error as fenced.
     const result = this.store.commitStep(input.run.id, input.type, input.summary, {
       phase: input.phase,
       state: input.state,
@@ -68,6 +92,6 @@ export class StepCommitter {
       ...(input.effects === undefined ? {} : { effects: input.effects }),
       ...(input.attempt ? { attempt: { id: input.attempt.attemptId } } : {}),
     });
-    return { ...result, phase: input.phase };
+    return { outcome: 'committed', stepId: result.stepId, stepSeq: result.stepSeq, phase: input.phase };
   }
 }

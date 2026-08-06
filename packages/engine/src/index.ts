@@ -62,27 +62,49 @@ export class SimulationEngine {
   }
   /** The execution context of the in-flight attempt, when one is open. */
   activeAttempt(): AttemptContext | undefined { return this.attempt; }
-  async advance(runId: string, opts?: { workerOwner?: string; workerEpoch?: number; signal?: AbortSignal }): Promise<{ stepId:string; stepSeq:number; phase:ProceduralPhase; cancelled?: boolean }> {
-    if (opts?.signal?.aborted) return { cancelled: true, stepId: '', stepSeq: this.store.getRun(runId)?.stepSeq ?? 0, phase: 'preparation' };
+  async advance(runId: string, opts?: { workerOwner?: string; workerEpoch?: number; signal?: AbortSignal }): Promise<CommitResult> {
     const run = this.store.getRun(runId); if (!run) throw new Error('Run not found'); if (run.status === 'completed') throw new Error('Run is completed');
+    if (opts?.signal?.aborted) return { outcome: 'cancelled', attemptId: '', retainedStepSeq: run.stepSeq, retainedPhase: run.phase };
     const state = asState(this.store.state(runId));
     const compactDelegate=this.compactionCandidate(run);
     try {
       const workerEpoch = opts?.workerEpoch ?? this.nextWorkerEpoch(runId, run.stepSeq + 1);
-      const plan = compactDelegate ? planCompaction(run, compactDelegate, workerEpoch) : planNextStep({ run, state, delegates: this.store.delegates(run.id), scenario: this.store.scenario(run.id), workerEpoch });
+      // §5.3: the fencing epoch stays constant for a coordinator loop; the
+      // retry ordinal makes each retry's ids distinct.
+      const retryOrdinal = this.store.nextAttemptOrdinal(runId, run.stepSeq + 1, workerEpoch);
+      const plan = compactDelegate ? planCompaction(run, compactDelegate, workerEpoch, retryOrdinal) : planNextStep({ run, state, delegates: this.store.delegates(run.id), scenario: this.store.scenario(run.id), workerEpoch, retryOrdinal });
       this.attempt = this.executor.openAttempt(run, plan, { ...(opts?.workerOwner !== undefined ? { workerOwner: opts.workerOwner } : {}), ...(opts?.signal !== undefined ? { signal: opts.signal } : {}) });
-      if (opts?.workerOwner && opts.workerOwner !== 'engine') {
-        // §16.2: the fencing token must match the committing attempt, so the
-        // run_control epoch tracks the attempt epoch (retries increment it).
-        this.store.syncWorkerEpoch(runId, opts.workerOwner, this.attempt.workerEpoch);
-      }
       this.plan = plan;
       const result = compactDelegate ? this.compactSession(run, state, compactDelegate) : await this.dispatch(run, state);
       return result;
-    } catch(error){const failure=toExecutionError(error);if(failure.kind==='cancelled'){if(this.attempt)this.executor.cancelAttempt(this.attempt);return this.cancelledResult(run);}const hardStop=error as Error&{code?:string;delegateId?:string;kind?:string};const hardStopKind=hardStop.kind==='context_hard_stop'||hardStop.code==='context_hard_stop';if(this.attempt)this.executor.failAttempt(this.attempt,error instanceof Error?error:new Error(String(error)));if(hardStopKind&&hardStop.delegateId){const delegate=this.store.delegates(runId).find((item)=>item.id===hardStop.delegateId);if(delegate){this.store.abandonStaged(runId);const plan=planCompaction(run,delegate,this.nextWorkerEpoch(runId,run.stepSeq+1));this.attempt=this.executor.openAttempt(run,plan);this.plan=plan;const result=this.compactSession(run,state,delegate);return result;}}throw error;}
+    } catch(error){
+      const failure=toExecutionError(error);
+      if(failure.kind==='cancelled'){if(this.attempt)this.executor.cancelAttempt(this.attempt);return this.cancelledResult(run);}
+      if(failure.kind==='fenced'){
+        // §7.6/§4: a stale worker's commit is rejected inside the transaction;
+        // the attempt is abandoned, the run status is untouched, and the
+        // current owner continues.
+        if(this.attempt)this.executor.abandonAttempt(this.attempt,failure.message);
+        return this.fencedResult(run);
+      }
+      const failedAttempt=this.attempt;
+      const hardStop=error as Error&{code?:string;delegateId?:string;kind?:string};const hardStopKind=hardStop.kind==='context_hard_stop'||hardStop.code==='context_hard_stop';
+      if(this.attempt)this.executor.failAttempt(this.attempt,error instanceof Error?error:new Error(String(error)));
+      if(hardStopKind&&hardStop.delegateId){const delegate=this.store.delegates(runId).find((item)=>item.id===hardStop.delegateId);if(delegate){
+        // §5.2-§5.3: compaction is a normal resolution attempt that inherits
+        // the failed attempt's ownership (same lease epoch) and increments
+        // the retry ordinal — never an implicit unfenced 'engine' attempt.
+        const retryEpoch=opts?.workerEpoch!==undefined?(failedAttempt?.workerEpoch??opts.workerEpoch):this.nextWorkerEpoch(runId,run.stepSeq+1);
+        const retryOrdinal=this.store.nextAttemptOrdinal(runId,run.stepSeq+1,retryEpoch);
+        const plan=planCompaction(run,delegate,retryEpoch,retryOrdinal);
+        this.attempt=this.executor.openAttempt(run,plan,{...(opts?.workerOwner!==undefined?{workerOwner:opts.workerOwner}:{}),...(opts?.signal!==undefined?{signal:opts.signal}:{})});
+        this.plan=plan;try{const result=this.compactSession(run,state,delegate);return result;}catch(innerError){const innerFailure=toExecutionError(innerError);if(innerFailure.kind==='fenced'){if(this.attempt)this.executor.abandonAttempt(this.attempt,innerFailure.message);return this.fencedResult(run);}throw innerError;}
+      }}
+      throw error;
+    }
     finally { this.attempt = undefined; this.plan = undefined; }
   }
-  private async dispatch(run: RunView, state: State): Promise<{stepId:string;stepSeq:number;phase:ProceduralPhase}> {
+  private async dispatch(run: RunView, state: State): Promise<CommitResult> {
     switch (run.phase) {
       case 'preparation': return await this.preparation(run, state);
       case 'conference_reset': return await this.reset(run, state);
@@ -102,7 +124,7 @@ export class SimulationEngine {
   }
   private compactionCandidate(run:RunView):DelegateView|undefined{if(run.phase==='preparation'||run.phase==='conference_reset'||run.phase==='caucus_closed'||run.phase==='run_complete')return undefined;const delegateId=this.store.compactionCandidate(run.id);return delegateId?this.store.delegates(run.id).find((delegate)=>delegate.id===delegateId):undefined;}
   private compactionReason(phase:ProceduralPhase):InvocationReason{return phase==='motion_window'?'motion_intent':phase==='motion_ballot'?'procedural_vote':phase==='floor_window'?'floor_intent':phase==='speech'?'recognized_speech':phase==='listener_batch'?'listen_to_utterance':phase==='formal_point_window'?'formal_point':phase==='point_response'?'answer_directed_point':'motion_intent';}
-  private compactSession(run:RunView,state:State,delegate:DelegateView):{stepId:string;stepSeq:number;phase:ProceduralPhase}{const scenario=this.store.scenario(run.id);const session=this.store.activeSessionInfo(run.id,delegate.id,'conference');if(!session)throw new Error('Conference session is unavailable for compaction.');const notebook=this.store.readMemory('notebook',run.id,delegate.id);const publicEvents=this.store.events(run.id,'public');const brief=compactionBrief({country:delegate.country,committee:scenario.committee,agenda:scenario.agenda,knowledgeDate:scenario.knowledgeDate,phase:run.phase,cursor:session.cursor,notebook:notebook.content,ownSpeeches:publicEvents.filter((item)=>item.actorId===delegate.id&&item.type==='speech.delivered').map((item)=>item.content),lastPublicEvents:publicEvents.map((item)=>item.content),tools:toolsFor(this.compactionReason(run.phase),scenario.procedure.allowPointsOfInformation)});return this.transition(run,state,run.phase,'session.compacted',[event('system','session.compacted',`${delegate.country} received a compacted conference session.`,delegate.id,{fromGeneration:session.id,briefLength:codePointLength(brief)})],undefined,{compactSessions:[{delegateId:delegate.id,brief}]});}
+  private compactSession(run:RunView,state:State,delegate:DelegateView):CommitResult{const scenario=this.store.scenario(run.id);const session=this.store.activeSessionInfo(run.id,delegate.id,'conference');if(!session)throw new Error('Conference session is unavailable for compaction.');const notebook=this.store.readMemory('notebook',run.id,delegate.id);const publicEvents=this.store.events(run.id,'public');const brief=compactionBrief({country:delegate.country,committee:scenario.committee,agenda:scenario.agenda,knowledgeDate:scenario.knowledgeDate,phase:run.phase,cursor:session.cursor,notebook:notebook.content,ownSpeeches:publicEvents.filter((item)=>item.actorId===delegate.id&&item.type==='speech.delivered').map((item)=>item.content),lastPublicEvents:publicEvents.map((item)=>item.content),tools:toolsFor(this.compactionReason(run.phase),scenario.procedure.allowPointsOfInformation)});return this.transition(run,state,run.phase,'session.compacted',[event('system','session.compacted',`${delegate.country} received a compacted conference session.`,delegate.id,{fromGeneration:session.id,briefLength:codePointLength(brief)})],undefined,{compactSessions:[{delegateId:delegate.id,brief}]});}
   private async preparation(run:RunView,state:State): Promise<CommitResult> {
     state.preparationSourceReads??={};
     state.preparationFinalizations??={};
@@ -171,9 +193,14 @@ export class SimulationEngine {
     const answer=await this.executor.runToolLoop(this.attempt!,run,delegate,'answer_directed_point',`opp_point_answer_${pending.eventId}`,0,0,0,true);
     return this.applyCommit(run,state,reducePointResponse(run,state,pending,delegate,answer));
   }
-  /** Result for a stop_now-cancelled step: no commit, attempt already cancelled. */
+  /** §4.6: cancelled result — no step ID, retained committed state only. */
   private cancelledResult(run: RunView): CommitResult {
-    return { stepId: this.attempt?.attemptId ?? '', stepSeq: run.stepSeq, phase: run.phase, cancelled: true };
+    return { outcome: 'cancelled', attemptId: this.attempt?.attemptId ?? '', retainedStepSeq: run.stepSeq, retainedPhase: run.phase };
+  }
+
+  /** §4.6: fenced result — the commit was rejected; the run stays alive. */
+  private fencedResult(run: RunView): CommitResult {
+    return { outcome: 'fenced', attemptId: this.attempt?.attemptId ?? '', retainedStepSeq: run.stepSeq, retainedPhase: run.phase };
   }
 
   /** §15: assert the transition, then commit the reducer's decision. */

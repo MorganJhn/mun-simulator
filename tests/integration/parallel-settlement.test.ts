@@ -138,7 +138,7 @@ describe('parallel resolution settlement', () => {
     provider.delay('del_2', 40);
     provider.delay('del_3', 10);
     const result = await engine.advance(run.id);
-    expect(result.phase).toBe('motion_validation');
+    expect(result).toMatchObject({outcome: 'committed', phase: 'motion_validation'});
     // Motion ids are allocated in delegate ordinal order: the reducer must
     // have received answers ordered by plan ordinal, not by completion time.
     const motions = store.db.prepare('SELECT id,delegate_id FROM motions WHERE run_id=? ORDER BY id').all(run.id) as Array<{ id: string; delegate_id: string }>;

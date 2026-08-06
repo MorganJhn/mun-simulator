@@ -21,6 +21,7 @@ import { DelegateToolExecutor } from './tool-executor.js';
 import type { RuntimeEventService } from './runtime-event-service.js';
 import { assertActive, toExecutionError, STOP_NOW_REASON, type AttemptExecutionContext } from './execution.js';
 import { OpportunityDeadlineExceededError, remainingMs } from '../../domain/src/cancellation.js';
+import { sha256Canonical } from '../../domain/src/canonical-json.js';
 
 
 // ---- Provider/tool orchestration migrated from SimulationEngine (phase 7, §13.1) ----
@@ -177,8 +178,8 @@ export class ActivityExecutor {
   openAttempt(run: RunView, plan: ResolutionPlan, opts?: { workerOwner?: string; signal?: AbortSignal }): AttemptContext {
     const workerEpoch = plan.workerEpoch;
     const workerOwner = opts?.workerOwner ?? 'engine'; // §16.2: fenced coordinator workers pass their lease owner
-    const retryOf = workerEpoch > 1 ? this.latestAttemptId(run.id, plan.intendedStepSeq, workerEpoch) : null;
-    const attemptId = this.ids.stepAttemptId(run.id, plan.intendedStepSeq, workerEpoch);
+    const retryOf = this.latestAttemptId(run.id, plan.intendedStepSeq, workerEpoch);
+    const attemptId = this.ids.stepAttemptId(run.id, plan.intendedStepSeq, workerEpoch, plan.retryOrdinal);
     // §4.2: one execution controller per step attempt. The coordinator's
     // stop signal is forwarded so `stop_now` aborts every branch of this
     // attempt; a terminal branch failure aborts through the same controller.
@@ -213,7 +214,10 @@ export class ActivityExecutor {
       payload: { attemptId, intendedStepSeq: plan.intendedStepSeq, phaseBefore: plan.phaseBefore, resolutionType: plan.resolutionType, workerEpoch, ...(retryOf ? { retryOfAttemptId: retryOf } : {}) },
     });
     context.firstStreamSeq = started.streamSeq;
-    this.store.insertAttempt(attemptId, run.id, retryOf, plan.intendedStepSeq, plan.phaseBefore, plan.resolutionType, 'running', workerOwner, workerEpoch, started.streamSeq, null, started.occurredAt, null, null);
+    // §4.5: the attempt records the authoritative state it planned against;
+    // commit re-validates this hash before any shared state is committed.
+    const stateBeforeHash = sha256Canonical(this.store.state(run.id));
+    this.store.insertAttempt(attemptId, run.id, retryOf, plan.intendedStepSeq, plan.phaseBefore, plan.resolutionType, 'running', workerOwner, workerEpoch, started.streamSeq, null, started.occurredAt, null, null, stateBeforeHash, plan.retryOrdinal);
     if (workerOwner !== 'engine') {
       // §16.4: pause_after_step inspects the active attempt; the coordinator
       // clears it on cancel/commit via clearActiveAttempt.
@@ -379,6 +383,27 @@ export class ActivityExecutor {
       status: 'cancelled',
       summary: `Step attempt ${ctx.intendedStepSeq} cancelled by stop_now.`,
       payload: { attemptId: ctx.attemptId, intendedStepSeq: ctx.intendedStepSeq, phaseBefore: ctx.phaseBefore, resolutionType: ctx.resolutionType, workerEpoch: ctx.workerEpoch },
+    });
+  }
+
+  /** §7.6/§4: a fenced attempt is abandoned — commit was rejected, the run
+   * stays alive, and the current owner continues. Records stay linked. */
+  abandonAttempt(ctx: AttemptContext, reason: string): void {
+    const now = new Date().toISOString();
+    this.store.abandonAttempt(ctx.attemptId, now);
+    this.store.abandonAttemptRecords(ctx.runId, ctx.attemptId);
+    this.store.abandonAttemptInvocations(ctx.runId, ctx.attemptId);
+    this.store.clearActiveAttempt(ctx.runId, ctx.attemptId);
+    this.spine.emit({
+      runId: ctx.runId,
+      eventType: 'step_attempt.abandoned',
+      authority: 'observational',
+      visibility: 'system',
+      channel: 'technical',
+      stepAttemptId: ctx.attemptId,
+      status: 'abandoned',
+      summary: `Step attempt ${ctx.intendedStepSeq} abandoned: ${reason}.`,
+      payload: { attemptId: ctx.attemptId, intendedStepSeq: ctx.intendedStepSeq, phaseBefore: ctx.phaseBefore, resolutionType: ctx.resolutionType, workerEpoch: ctx.workerEpoch, reason },
     });
   }
 

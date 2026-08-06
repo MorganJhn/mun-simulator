@@ -64,13 +64,13 @@ export function resolutionTypeFor(phase: ProceduralPhase): string {
 }
 
 /** One planned system activity (chair/system transition, no provider work). */
-function systemActivity(run: RunView, workerEpoch: number, ordinal: number, activityType: ActivityType, triggerRef?: string): PlannedActivity {
-  return { id: ids.activityId(run.id, run.stepSeq + 1, workerEpoch, ordinal), actorId: null, activityType, triggerType: 'system', ...(triggerRef ? { triggerRef } : {}), ordinal, required: true };
+function systemActivity(run: RunView, workerEpoch: number, ordinal: number, retryOrdinal: number, activityType: ActivityType, triggerRef?: string): PlannedActivity {
+  return { id: ids.activityId(run.id, run.stepSeq + 1, workerEpoch, ordinal, retryOrdinal), actorId: null, activityType, triggerType: 'system', ...(triggerRef ? { triggerRef } : {}), ordinal, required: true };
 }
 
 /** One planned delegate activity mirroring the engine's per-delegate loop. */
-function delegateActivity(run: RunView, workerEpoch: number, ordinal: number, delegate: DelegateView, reason: string, opportunityId: string): PlannedActivity {
-  return { id: ids.activityId(run.id, run.stepSeq + 1, workerEpoch, ordinal), actorId: delegate.id, activityType: delegateActivityType[reason] ?? 'chair_ruling', triggerType: 'procedural', triggerRef: opportunityId, opportunityId, ordinal, required: true };
+function delegateActivity(run: RunView, workerEpoch: number, ordinal: number, retryOrdinal: number, delegate: DelegateView, reason: string, opportunityId: string): PlannedActivity {
+  return { id: ids.activityId(run.id, run.stepSeq + 1, workerEpoch, ordinal, retryOrdinal), actorId: delegate.id, activityType: delegateActivityType[reason] ?? 'chair_ruling', triggerType: 'procedural', triggerRef: opportunityId, opportunityId, ordinal, required: true };
 }
 
 interface StateView {
@@ -82,8 +82,8 @@ interface StateView {
 }
 
 /** Compaction step: one delegate activity, system-triggered. */
-export function planCompaction(run: RunView, delegate: DelegateView, workerEpoch: number): ResolutionPlan {
-  const activities = [delegateActivity(run, workerEpoch, 1, delegate, 'motion_intent', `opp_compact_${run.stepSeq + 1}_${delegate.id}`)];
+export function planCompaction(run: RunView, delegate: DelegateView, workerEpoch: number, retryOrdinal = 1): ResolutionPlan {
+  const activities = [delegateActivity(run, workerEpoch, 1, retryOrdinal, delegate, 'motion_intent', `opp_compact_${run.stepSeq + 1}_${delegate.id}`)];
   return {
     runId: run.id,
     intendedStepSeq: run.stepSeq + 1,
@@ -91,7 +91,8 @@ export function planCompaction(run: RunView, delegate: DelegateView, workerEpoch
     resolutionType: 'compaction',
     commitPolicy: 'ordered_single',
     workerEpoch,
-    activities: activities.map((activity, index) => ({ ...activity, ordinal: index + 1, id: ids.activityId(run.id, run.stepSeq + 1, workerEpoch, index + 1), triggerType: 'context_compaction' })),
+    retryOrdinal,
+    activities: activities.map((activity, index) => ({ ...activity, ordinal: index + 1, id: ids.activityId(run.id, run.stepSeq + 1, workerEpoch, index + 1, retryOrdinal), triggerType: 'context_compaction' })),
   };
 }
 
@@ -102,70 +103,71 @@ export function planNextStep(input: {
   delegates: DelegateView[];
   scenario: Scenario;
   workerEpoch: number;
+  retryOrdinal?: number;
 }): ResolutionPlan {
-  const { run, delegates, workerEpoch } = input;
+  const { run, delegates, workerEpoch, retryOrdinal = 1 } = input;
   const state = input.state as StateView;
   const phase = run.phase;
   const activities: PlannedActivity[] = [];
-  const add = (activity: PlannedActivity) => { activities.push({ ...activity, ordinal: activities.length + 1, id: ids.activityId(run.id, run.stepSeq + 1, workerEpoch, activities.length + 1) }); };
+  const add = (activity: PlannedActivity) => { activities.push({ ...activity, ordinal: activities.length + 1, id: ids.activityId(run.id, run.stepSeq + 1, workerEpoch, activities.length + 1, retryOrdinal) }); };
 
   switch (phase) {
     case 'preparation': {
       const delegate = delegates.find((item) => !(state.prepared ?? []).includes(item.id));
-      if (!delegate) { add(systemActivity(run, workerEpoch, 1, 'chair_ruling', 'preparation.completed')); break; }
+      if (!delegate) { add(systemActivity(run, workerEpoch, 1, retryOrdinal, 'chair_ruling', 'preparation.completed')); break; }
       const continuation = state.preparationContinuations?.[delegate.id] ?? 0;
       const reason = continuation >= run.config.limits.preparationContinuations ? 'preparation_finalize' : 'preparation_research';
-      add(delegateActivity(run, workerEpoch, 1, delegate, reason, `opp_prepare_${run.stepSeq + 1}_${delegate.id}`));
+      add(delegateActivity(run, workerEpoch, 1, retryOrdinal, delegate, reason, `opp_prepare_${run.stepSeq + 1}_${delegate.id}`));
       break;
     }
     case 'preparation_finalization': {
       const delegate = delegates.find((item) => !(state.prepared ?? []).includes(item.id));
-      if (!delegate) { add(systemActivity(run, workerEpoch, 1, 'chair_ruling', 'preparation.completed')); break; }
-      add(delegateActivity(run, workerEpoch, 1, delegate, 'preparation_finalize', `opp_prepare_${run.stepSeq + 1}_${delegate.id}`));
+      if (!delegate) { add(systemActivity(run, workerEpoch, 1, retryOrdinal, 'chair_ruling', 'preparation.completed')); break; }
+      add(delegateActivity(run, workerEpoch, 1, retryOrdinal, delegate, 'preparation_finalize', `opp_prepare_${run.stepSeq + 1}_${delegate.id}`));
       break;
     }
     case 'conference_reset':
     case 'motion_validation':
     case 'caucus_open':
     case 'speaker_recognition':
-      add(systemActivity(run, workerEpoch, 1, systemActivityType[phase]));
+      add(systemActivity(run, workerEpoch, 1, retryOrdinal, systemActivityType[phase]));
       break;
     case 'motion_window':
-      for (const delegate of delegates) add(delegateActivity(run, workerEpoch, activities.length + 1, delegate, 'motion_intent', `opp_motion_${run.stepSeq + 1}_${delegate.id}`));
+      for (const delegate of delegates) add(delegateActivity(run, workerEpoch, activities.length + 1, retryOrdinal, delegate, 'motion_intent', `opp_motion_${run.stepSeq + 1}_${delegate.id}`));
       break;
     case 'motion_ballot':
-      for (const delegate of delegates) add(delegateActivity(run, workerEpoch, activities.length + 1, delegate, 'procedural_vote', `opp_vote_${run.stepSeq + 1}_${delegate.id}`));
+      for (const delegate of delegates) add(delegateActivity(run, workerEpoch, activities.length + 1, retryOrdinal, delegate, 'procedural_vote', `opp_vote_${run.stepSeq + 1}_${delegate.id}`));
       break;
     case 'floor_window':
-      for (const delegate of delegates) add(delegateActivity(run, workerEpoch, activities.length + 1, delegate, 'floor_intent', `opp_floor_${run.stepSeq + 1}_${delegate.id}`));
+      for (const delegate of delegates) add(delegateActivity(run, workerEpoch, activities.length + 1, retryOrdinal, delegate, 'floor_intent', `opp_floor_${run.stepSeq + 1}_${delegate.id}`));
       break;
     case 'speech': {
       const speaker = delegates.find((item) => item.id === state.currentSpeaker);
-      if (speaker) add(delegateActivity(run, workerEpoch, 1, speaker, 'recognized_speech', `opp_speech_${run.stepSeq + 1}_${speaker.id}`));
-      else add(systemActivity(run, workerEpoch, 1, 'chair_ruling', 'speech.absent'));
+      if (speaker) add(delegateActivity(run, workerEpoch, 1, retryOrdinal, speaker, 'recognized_speech', `opp_speech_${run.stepSeq + 1}_${speaker.id}`));
+      else add(systemActivity(run, workerEpoch, 1, retryOrdinal, 'chair_ruling', 'speech.absent'));
       break;
     }
     case 'listener_batch':
       for (const delegate of delegates) {
         if (delegate.id === state.currentSpeaker) continue;
-        add(delegateActivity(run, workerEpoch, activities.length + 1, delegate, 'listen_to_utterance', `opp_listen_${run.stepSeq + 1}_${delegate.id}`));
+        add(delegateActivity(run, workerEpoch, activities.length + 1, retryOrdinal, delegate, 'listen_to_utterance', `opp_listen_${run.stepSeq + 1}_${delegate.id}`));
       }
       break;
     case 'formal_point_window':
-      for (const delegate of delegates) add(delegateActivity(run, workerEpoch, activities.length + 1, delegate, 'formal_point', `opp_point_${run.stepSeq + 1}_${delegate.id}`));
+      for (const delegate of delegates) add(delegateActivity(run, workerEpoch, activities.length + 1, retryOrdinal, delegate, 'formal_point', `opp_point_${run.stepSeq + 1}_${delegate.id}`));
       break;
     case 'point_response': {
       const target = state.pendingPoint?.target;
       const delegate = delegates.find((item) => item.id === target);
-      if (delegate) add(delegateActivity(run, workerEpoch, 1, delegate, 'answer_directed_point', `opp_point_answer_${state.pendingPoint!.eventId}`));
-      else add(systemActivity(run, workerEpoch, 1, 'chair_ruling', 'point.response_not_required'));
+      if (delegate) add(delegateActivity(run, workerEpoch, 1, retryOrdinal, delegate, 'answer_directed_point', `opp_point_answer_${state.pendingPoint!.eventId}`));
+      else add(systemActivity(run, workerEpoch, 1, retryOrdinal, 'chair_ruling', 'point.response_not_required'));
       break;
     }
     case 'caucus_closed':
-      add(systemActivity(run, workerEpoch, 1, 'complete_run'));
+      add(systemActivity(run, workerEpoch, 1, retryOrdinal, 'complete_run'));
       break;
     default:
-      add(systemActivity(run, workerEpoch, 1, systemActivityType[phase] ?? 'chair_ruling'));
+      add(systemActivity(run, workerEpoch, 1, retryOrdinal, systemActivityType[phase] ?? 'chair_ruling'));
   }
 
   return {
@@ -175,6 +177,7 @@ export function planNextStep(input: {
     resolutionType: resolutionTypeFor(phase),
     commitPolicy: 'all_settled',
     workerEpoch,
+    retryOrdinal,
     activities,
   };
 }

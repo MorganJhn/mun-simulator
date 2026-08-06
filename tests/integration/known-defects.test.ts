@@ -45,8 +45,16 @@ describe('known defects (frozen as expected failures)', () => {
     const takeover = app.leases.acquire({ runId: run.id, owner: 'worker-b', ttlMs: 30_000, now: new Date().toISOString() });
     expect(takeover.ok).toBe(true);
     if (!takeover.ok) throw new Error('expected takeover');
-    // Worker A's stale commit must be rejected at the fencing check; today it commits anyway.
-    await expect(app.advanceOneStep(run.id, { workerOwner: 'worker-a', workerEpoch: first.epoch })).rejects.toThrow(/Fencing/);
+    // Worker A's stale commit is rejected at the fencing check; the attempt
+    // is abandoned, the run is unchanged, and B continues (§4.1, §7.6).
+    const result = await app.advanceOneStep(run.id, { workerOwner: 'worker-a', workerEpoch: first.epoch });
+    expect(result).toMatchObject({ outcome: 'fenced', retainedStepSeq: 0, retainedPhase: 'preparation' });
+    expect(app.getRun(run.id).status).toBe('paused');
+    const attempts = store.db.prepare('SELECT status FROM step_attempts WHERE run_id=? ORDER BY started_at DESC LIMIT 1').get(run.id) as { status: string };
+    expect(attempts.status).toBe('abandoned');
+    // The current owner (B) can still commit.
+    const second = await app.advanceOneStep(run.id, { workerOwner: 'worker-b', workerEpoch: takeover.epoch });
+    expect(second).toMatchObject({ outcome: 'committed' });
     store.close();
   });
 

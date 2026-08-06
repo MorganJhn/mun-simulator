@@ -10,6 +10,7 @@ import { createExports } from '../../export/src/index.js';
 import { parseRunTraces, type InvocationTrace } from '../../traces/src/index.js';
 import { RuntimeEventService } from './runtime-event-service.js';
 import { CommitteeStreamProjector } from './stream-projector.js';
+import { SqlitePollingPublisher } from './polling-publisher.js';
 import { ControlService } from './control-service.js';
 import { RecoveryService } from './recovery-service.js';
 import { toExecutionError } from './execution.js';
@@ -46,6 +47,8 @@ export class HarnessApplication {
   readonly recovery: RecoveryService;
   /** Materialized stream moments (§11). */
   readonly projector: CommitteeStreamProjector;
+  /** §11: SQLite-polling cross-process live publisher. */
+  readonly pollingPublisher: SqlitePollingPublisher;
   /** §16.4: short-transaction control intent. */
   readonly control: ControlService;
   /** §16.1: per-run execution loops with worker fencing. */
@@ -53,9 +56,18 @@ export class HarnessApplication {
   /** Fencing-token worker leases on run_control (§16.2). */
   readonly leases: WorkerLeaseRepository;
   private readonly engineFactory: ((config: RunConfig) => SimulationEngine) | undefined;
-  constructor(readonly store: HarnessDatabase, private readonly scenarioRoot: string, private readonly exportRoot: string, publisher?: LivePublisher, options?: { engineFactory?: (config: RunConfig) => SimulationEngine }) {
-    this.spine = new RuntimeEventService(new SqliteRuntimeEventStore(store.db), publisher ?? new NodeLivePublisher());
+  constructor(readonly store: HarnessDatabase, private readonly scenarioRoot: string, private readonly exportRoot: string, publisher?: LivePublisher, options?: { engineFactory?: (config: RunConfig) => SimulationEngine; pollIntervalMs?: number }) {
+    // §11: live delivery is cross-process — the durable store is polled so a
+    // worker process's appends reach this process's SSE clients.
+    this.pollingPublisher = new SqlitePollingPublisher({
+      store: new SqliteRuntimeEventStore(store.db),
+      listRunIds: () => (store.db.prepare('SELECT DISTINCT run_id FROM runtime_events').all() as Array<{ run_id: string }>).map((row) => row.run_id),
+      ...(options?.pollIntervalMs === undefined ? {} : { intervalMs: options.pollIntervalMs }),
+    });
+    this.spine = new RuntimeEventService(new SqliteRuntimeEventStore(store.db), publisher ?? this.pollingPublisher);
     this.projector = new CommitteeStreamProjector(store, this.spine);
+    this.pollingPublisher.attachProjector(this.projector);
+    this.pollingPublisher.start();
     this.leases = new SqliteWorkerLeaseRepository(store.db);
     this.recovery = new RecoveryService(store, this.spine, new SqliteRunControlRepository(store.db));
     this.control = new ControlService(store, this.spine, new SqliteRunControlRepository(store.db), this.recovery);

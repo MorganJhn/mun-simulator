@@ -1,0 +1,183 @@
+# CI — the single required check suite for mun-simulator.
+#
+# Two parallel jobs (quality, e2e) plus the aggregate `CI Gate` job, which
+# is the intended required branch-protection check. No deployment, no
+# publishing, no repository secrets: every command writes only to
+# runner-temporary directories (mkdtemp under $RUNNER_TEMP or the
+# gitignored dist/test-results/playwright-report outputs).
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# One in-flight run per workflow+branch/PR; a newer push cancels the
+# obsolete run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Minimal permissions: checkout and artifact upload only.
+permissions:
+  contents: read
+
+env:
+  CI: 'true'
+
+jobs:
+  quality:
+    name: quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        timeout-minutes: 5
+      - name: Set up Node (version declared in .node-version)
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+        timeout-minutes: 10
+      - name: Enable pnpm (version declared in packageManager)
+        run: |
+          PNPM_VERSION=$(node -p "require('./package.json').packageManager.split('@')[1]")
+          if command -v corepack >/dev/null 2>&1; then
+            corepack enable
+          else
+            npm install -g "pnpm@${PNPM_VERSION}"
+          fi
+          pnpm --version
+        timeout-minutes: 5
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+        timeout-minutes: 20
+      - name: Prepare artifact directory
+        run: mkdir -p ci-artifacts
+        timeout-minutes: 2
+      - name: Lint
+        run: pnpm lint 2>&1 | tee ci-artifacts/lint.log
+        timeout-minutes: 10
+      - name: Typecheck
+        run: pnpm typecheck 2>&1 | tee ci-artifacts/typecheck.log
+        timeout-minutes: 15
+      - name: Unit tests
+        run: pnpm test 2>&1 | tee ci-artifacts/test.log
+        timeout-minutes: 30
+      - name: Integration tests
+        run: pnpm test:integration 2>&1 | tee ci-artifacts/test-integration.log
+        timeout-minutes: 30
+      - name: Build
+        run: pnpm build 2>&1 | tee ci-artifacts/build.log
+        timeout-minutes: 20
+      - name: Stream verification
+        run: pnpm stream:verify 2>&1 | tee ci-artifacts/stream-verify.log
+        timeout-minutes: 30
+      - name: Scenario validation
+        run: pnpm scenario:validate 2>&1 | tee ci-artifacts/scenario-validate.log
+        timeout-minutes: 10
+      - name: Mock smoke
+        run: pnpm mock:smoke 2>&1 | tee ci-artifacts/mock-smoke.log
+        timeout-minutes: 30
+      - name: Upload failed-test and diagnostic artifacts
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: quality-logs
+          path: ci-artifacts
+          retention-days: 3
+          if-no-files-found: ignore
+        timeout-minutes: 5
+
+  e2e:
+    name: e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        timeout-minutes: 5
+      - name: Set up Node (version declared in .node-version)
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+        timeout-minutes: 10
+      - name: Enable pnpm (version declared in packageManager)
+        run: |
+          PNPM_VERSION=$(node -p "require('./package.json').packageManager.split('@')[1]")
+          if command -v corepack >/dev/null 2>&1; then
+            corepack enable
+          else
+            npm install -g "pnpm@${PNPM_VERSION}"
+          fi
+          pnpm --version
+        timeout-minutes: 5
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+        timeout-minutes: 20
+      - name: Production-build the e2e web app
+        run: pnpm exec vite build --config apps/web/vite.e2e.config.ts
+        timeout-minutes: 20
+      - name: Install Playwright browser
+        run: pnpm exec playwright install --with-deps chromium
+        timeout-minutes: 20
+      - name: Prepare artifact directory
+        run: mkdir -p ci-artifacts
+        timeout-minutes: 2
+      - name: Run the production-build e2e suite
+        run: pnpm test:e2e:prod 2>&1 | tee ci-artifacts/e2e.log
+        timeout-minutes: 60
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 3
+          if-no-files-found: ignore
+        timeout-minutes: 5
+      - name: Upload Playwright traces
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: playwright-traces
+          path: test-results/
+          retention-days: 3
+          if-no-files-found: ignore
+        timeout-minutes: 5
+      - name: Upload e2e log
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: e2e-log
+          path: ci-artifacts/e2e.log
+          retention-days: 3
+          if-no-files-found: ignore
+        timeout-minutes: 5
+
+  # The aggregate required check: always runs (even when a dependency
+  # failed) and fails when any required job failed.
+  ci-gate:
+    name: CI Gate
+    runs-on: ubuntu-latest
+    needs: [quality, e2e]
+    if: always()
+    timeout-minutes: 10
+    steps:
+      - name: Report job results
+        run: |
+          echo "quality: ${{ needs.quality.result }}"
+          echo "e2e: ${{ needs.e2e.result }}"
+        timeout-minutes: 2
+      - name: Fail when a required job failed
+        if: needs.quality.result != 'success' || needs.e2e.result != 'success'
+        run: |
+          echo "quality: ${{ needs.quality.result }}"
+          echo "e2e: ${{ needs.e2e.result }}"
+          exit 1
+        timeout-minutes: 2

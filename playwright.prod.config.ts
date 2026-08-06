@@ -1,0 +1,30 @@
+import { defineConfig } from '@playwright/test';
+import baseConfig from './playwright.config';
+
+// §CI: the production-build e2e configuration. The API e2e server is the
+// same one the base config boots; the web app is the PRODUCTION BUILD
+// (apps/web/vite.prod.config.ts + `vite build --config
+// apps/web/vite.e2e.config.ts`) served by `vite preview` instead of the
+// vite dev server. The html reporter produces playwright-report/ for CI
+// artifact upload.
+export default defineConfig({
+  ...baseConfig,
+  reporter: [['list'], ['html', { open: 'never' }]],
+  webServer: [
+    {
+      command: 'node --import tsx apps/api/src/e2e.ts',
+      url: 'http://127.0.0.1:4412/health',
+      // Fresh server per suite run: e2e.ts wipes its database at boot, and
+      // reusing a lingering server would let the DB accumulate runs across
+      // invocations and flood the API (see apps/api/src/e2e.ts).
+      reuseExistingServer: false,
+      timeout: 30_000,
+    },
+    {
+      command: 'node node_modules/vite/bin/vite.js preview --config apps/web/vite.prod.config.ts',
+      url: 'http://127.0.0.1:4413',
+      reuseExistingServer: false,
+      timeout: 30_000,
+    },
+  ],
+});

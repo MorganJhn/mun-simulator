@@ -2,9 +2,13 @@
   "name": "mun-agent-harness",
   "private": true,
   "type": "module",
-  "bin": { "mun-harness": "apps/cli/bin.mjs" },
+  "bin": {
+    "mun-harness": "apps/cli/bin.mjs"
+  },
   "packageManager": "pnpm@10.15.0",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
@@ -14,10 +18,11 @@
     "build": "tsc -p tsconfig.build.json && vite build --config apps/web/vite.config.ts",
     "db:migrate": "tsx apps/cli/src/index.ts db:migrate",
     "scenario:validate": "tsx apps/cli/src/index.ts scenario:validate",
-    "mock:smoke": "tsx apps/cli/src/index.ts run:smoke"
-    ,"stream:verify": "tsx apps/cli/src/index.ts verify"
-    ,"dev:api": "tsx apps/api/src/index.ts"
-    ,"dev:web": "vite --config apps/web/vite.config.ts"
+    "mock:smoke": "tsx apps/cli/src/index.ts run:smoke",
+    "stream:verify": "tsx apps/cli/src/index.ts verify",
+    "dev:api": "tsx apps/api/src/index.ts",
+    "dev:web": "vite --config apps/web/vite.config.ts",
+    "test:e2e:prod": "playwright test -c playwright.prod.config.ts --pass-with-no-tests"
   },
   "devDependencies": {
     "@eslint/js": "^9.32.0",

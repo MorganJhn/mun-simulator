@@ -1,14 +1,5 @@
-import type { MotionInput, ProceduralPhase } from '../../contracts/src/index.js';
+import type { ProceduralPhase } from '../../contracts/src/index.js';
 import { countWords, truncateWords } from './text.js';
-
-export type MotionValidation = { valid: true } | { valid: false; code: 'procedure_invalid'; message: string };
-export function validateMotion(input: MotionInput): MotionValidation {
-  if (input.totalDurationSeconds < 180 || input.totalDurationSeconds > 480) return { valid: false, code: 'procedure_invalid', message: 'The Chair requires a caucus duration from 180 through 480 seconds.' };
-  if (input.speakerTimeSeconds < 45 || input.speakerTimeSeconds > 90) return { valid: false, code: 'procedure_invalid', message: 'The Chair requires speaker time from 45 through 90 seconds.' };
-  if (Math.floor(input.totalDurationSeconds / input.speakerTimeSeconds) < 3) return { valid: false, code: 'procedure_invalid', message: 'The motion must allow at least three complete speaking slots.' };
-  if (!input.topic.trim()) return { valid: false, code: 'procedure_invalid', message: 'The Chair requires a topic.' };
-  return { valid: true };
-}
 export function requiredYes(rosterSize: number): number { return Math.floor(rosterSize / 2) + 1; }
 export function selectSpeaker(requesters: string[], speakingCounts: Record<string, number>, priorSpeaker: string | null, pick: (candidates: string[]) => string): string | null {
   if (!requesters.length) return null;

@@ -162,21 +162,31 @@ export class SimulationEngine {
     return this.applyCommit(run,state,reducePreparation({run,state,delegate,reason,continuation,finalization,sourceReads,result}));
   }
   private reset(run:RunView,state:State): CommitResult { return this.applyCommit(run,state,reduceReset(this.store.delegates(run.id))); }
+  private motionValidationContext(run: RunView, state: State) {
+    const scenario = this.store.scenario(run.id);
+    return {
+      allowedMotionTypes: new Set(scenario.procedure.allowedMotionTypes),
+      activeSessionId: state.activeSession?.id ?? null,
+      approvedDraftResolutionIds: new Set<string>(),
+      configuration: scenario.procedure.configuration,
+    };
+  }
   private async motionWindow(run:RunView,state:State): Promise<CommitResult> {
     const delegates=this.store.delegates(run.id);
     const { answers, cancelled } = await this.executeParallel(delegates, run, (delegate) => this.executor.runToolLoop(this.attempt!,run,delegate,'motion_intent',`opp_motion_${run.stepSeq+1}_${delegate.id}`));
     if (cancelled) return this.cancelledResult(run);
-    return this.applyCommit(run,state,reduceMotionWindow(run,state,delegates,answers));
+    return this.applyCommit(run,state,reduceMotionWindow(run,state,delegates,answers,this.motionValidationContext(run,state)));
   }
   private motionValidation(run:RunView,state:State): CommitResult {
-    return this.applyCommit(run,state,reduceMotionValidation(run,state,this.store.validMotions(run.id),this.store.scenario(run.id).procedure.fallbackCaucus));
+    const scenario = this.store.scenario(run.id);
+    return this.applyCommit(run,state,reduceMotionValidation(run,state,this.store.listValidForWindow(run.id,state.motionIds),scenario.procedure.fallbackCaucus,scenario.procedure.precedence));
   }
   private async motionBallot(run: RunView, state: State): Promise<CommitResult> {
     const delegates = this.store.delegates(run.id);
     const { answers, cancelled } = await this.executeParallel(delegates, run, (delegate) => this.executor.runToolLoop(this.attempt!,run, delegate, 'procedural_vote', `opp_vote_${run.stepSeq+1}_${delegate.id}`));
     if (cancelled) return this.cancelledResult(run);
     const choices = answers.map((answer) => String(answer.toolCalls[0]?.arguments.choice ?? 'no'));
-    return this.applyCommit(run,state,reduceBallot(run,state,delegates,choices,(id)=>this.store.motionById(run.id,id),this.store.scenario(run.id).procedure.fallbackCaucus));
+    return this.applyCommit(run,state,reduceBallot(run,state,delegates,choices,(id)=>this.store.get(run.id,id),this.store.scenario(run.id).procedure.fallbackCaucus));
   }
   /** §4.6: cancelled result — no step ID, retained committed state only. */
   private cancelledResult(run: RunView): CommitResult {

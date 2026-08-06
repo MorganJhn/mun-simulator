@@ -4,7 +4,7 @@
  * The reducer turns settled activity outcomes into a proposed commit (pure,
  * deterministic, no SQL). The committer applies it inside one transaction.
  */
-import type { ProceduralPhase, RunStatus, ToolCallInput } from '../../contracts/src/index.js';
+import type { MotionInput, MotionType, ProceduralPhase, RunStatus, ToolCallInput } from '../../contracts/src/index.js';
 import type { TraceEvent } from '../../contracts/src/index.js';
 import type { ActiveSession, SessionStatus } from './session.js';
 
@@ -16,9 +16,22 @@ export interface PendingMemoryWrite {
 }
 
 /** Shared-state effects that only a committed step may apply (§4.1). */
+/** A motion raised in a motion window, generic across all four kinds
+ * (§ Phase 2): the payload is persisted canonically with its hash. */
+export interface PendingMotion {
+  id: string;
+  proposerDelegateId: string;
+  motionType: MotionType;
+  payload: MotionInput;
+  payloadHash: string;
+  validity: 'valid' | 'invalid' | 'withdrawn';
+  rulingCode: string | null;
+  rulingSummary: string | null;
+}
+
 export interface CommitEffects {
   memoryWrites?: PendingMemoryWrite[];
-  motions?: Array<{ id: string; delegateId: string; topic: string; totalSeconds: number; speakerSeconds: number; valid: boolean; ruling: string }>;
+  motions?: PendingMotion[];
   ballots?: Array<{
     id: string;
     motionId: string | null;

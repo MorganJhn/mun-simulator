@@ -12,8 +12,8 @@ import {
   TriangleAlert,
   Wrench,
 } from 'lucide-react';
-import type { Delegate, Invocation, Run, TraceEvent } from '../types.js';
-import { copyText, formatClock } from '../lib.js';
+import type { Delegate, Invocation, MotionInput, MotionView, Run, TraceEvent } from '../types.js';
+import { compactId, copyText, formatClock, motionLabel, request } from '../lib.js';
 import { eventLabel } from '../present.js';
 import type {
   CommitteeMoment,
@@ -200,16 +200,40 @@ function SpeechRecordCard({ event, delegates, run, live, selected, onSelect, onS
   );
 }
 
-/** Motion record: green semantic label + document icon + View motion action. */
-function MotionRecordCard({ event, delegates, selected, onSelect, onSelectDelegate }: {
+/** Type-specific card fields for the motion payload (§ Phase-2). */
+function motionFields(payload: MotionInput): string[] {
+  switch (payload.motionType) {
+    case 'moderated_caucus': return [`${payload.totalDurationSeconds} s total`, `${payload.speakerTimeSeconds} s speaker`];
+    case 'unmoderated_caucus': return [`${payload.totalDurationSeconds} s`];
+    case 'consultation_of_whole': return [`${payload.totalDurationSeconds} s total`, `${payload.turnDurationSeconds} s turns`];
+    case 'present_draft_resolution': return [compactId(payload.draftResolutionId)];
+  }
+}
+
+/** Motion record: green semantic label + type-specific fields + ruling.
+ * The card enriches the public event with the generic motion view from the
+ * v2 motions API (§ Phase-2). */
+function MotionRecordCard({ event, delegates, run, selected, onSelect, onSelectDelegate }: {
   event: TraceEvent;
   delegates: Delegate[];
+  run?: Run | undefined;
   selected: boolean;
   onSelect: () => void;
   onSelectDelegate: (id: string) => void;
 }) {
   const delegate = delegates.find((item) => item.id === event.actorId);
   const country = delegate?.country ?? 'Chair';
+  const motionId = typeof event.payload?.motionId === 'string' ? event.payload.motionId : null;
+  const [motion, setMotion] = useState<MotionView | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    if (!run || !motionId) { setLoaded(true); return; }
+    request<MotionView>(`/api/v2/runs/${run.id}/motions/${motionId}`)
+      .then((view) => { if (alive) { setMotion(view); setLoaded(true); } })
+      .catch(() => { if (alive) setLoaded(true); });
+    return () => { alive = false; };
+  }, [run?.id, motionId]);
   return (
     <article className={`stream-motion${selected ? ' is-selected' : ''}`} onClick={onSelect}>
       <EventTime value={event.createdAt} />
@@ -218,6 +242,12 @@ function MotionRecordCard({ event, delegates, selected, onSelect, onSelectDelega
         <span className="stream-motion__label">MOTION</span>
         <DelegateIdentityLink delegateId={event.actorId ?? ''} country={country} onSelect={onSelectDelegate} />
         <span className="stream-motion__text">{event.content}</span>
+        {loaded && motion ? (
+          <span className="stream-motion__meta" data-testid="motion-fields">
+            <span>{motionLabel(motion.payload)} · {motionFields(motion.payload).join(' · ')}</span>
+            {motion.validity === 'invalid' ? <span className="stream-motion__ruling">Ruling: {motion.rulingSummary ?? motion.rulingCode}</span> : null}
+          </span>
+        ) : null}
         <button type="button" className="btn btn--ghost btn--sm stream-motion__action" onClick={(e) => { e.stopPropagation(); onSelect(); }}>
           <ScrollText size={13} />View motion
         </button>
@@ -225,6 +255,7 @@ function MotionRecordCard({ event, delegates, selected, onSelect, onSelectDelega
     </article>
   );
 }
+
 
 /** Point-of-order record: amber left accent. */
 function PointOfOrderRecord({ event, delegates, selected, onSelect, onSelectDelegate }: {
@@ -447,9 +478,11 @@ function MomentCardContent({ moment, run, live, invocations, delegates, density,
           onSelectDelegate={onSelectDelegate}
         />
       );
-    } else if (event.type === 'motion.submitted') {
+    } else if (event.type === 'motion.submitted' || event.type === 'chair.motion_rejected') {
+      // Rejected motions also carry a motionId payload; the card renders the
+      // chair's ruling from the generic motion view (§ Phase-2).
       body = (
-        <MotionRecordCard event={event} delegates={delegates} selected={selectedEventId === event.id} onSelect={() => onSelectCard(card)} onSelectDelegate={onSelectDelegate} />
+        <MotionRecordCard event={event} delegates={delegates} run={run} selected={selectedEventId === event.id} onSelect={() => onSelectCard(card)} onSelectDelegate={onSelectDelegate} />
       );
     } else if (event.type === 'point.raised' || event.type === 'point.answered') {
       body = (

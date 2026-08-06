@@ -59,6 +59,27 @@ export type Run = {
   updatedAt: string;
 };
 
+/** §Phase-2: generic motion view served by the v2 motions API. */
+export type MotionInput =
+  | { motionType: 'moderated_caucus'; topic: string; totalDurationSeconds: number; speakerTimeSeconds: number }
+  | { motionType: 'unmoderated_caucus'; purpose: string; totalDurationSeconds: number }
+  | { motionType: 'consultation_of_whole'; topic: string; totalDurationSeconds: number; turnDurationSeconds: number }
+  | { motionType: 'present_draft_resolution'; draftResolutionId: string };
+
+export type MotionView = {
+  id: string;
+  runId: string;
+  proposerDelegateId: string;
+  motionType: MotionInput['motionType'];
+  payload: MotionInput;
+  payloadHash: string;
+  validity: 'valid' | 'invalid' | 'withdrawn';
+  rulingCode: string | null;
+  rulingSummary: string | null;
+  createdStepSeq: number;
+  createdAt: string;
+};
+
 export type TraceEvent = {
   id: string;
   stepId: string;

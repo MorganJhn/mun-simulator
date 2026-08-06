@@ -143,9 +143,9 @@ describe('parallel resolution settlement', () => {
     expect(result).toMatchObject({outcome: 'committed', phase: 'motion_validation'});
     // Motion ids are allocated in delegate ordinal order: the reducer must
     // have received answers ordered by plan ordinal, not by completion time.
-    const motions = store.db.prepare('SELECT id,delegate_id FROM motions WHERE run_id=? ORDER BY id').all(run.id) as Array<{ id: string; delegate_id: string }>;
+    const motions = store.db.prepare('SELECT id,proposer_delegate_id AS delegate_id FROM motions_v2 WHERE run_id=? ORDER BY id').all(run.id) as Array<{ id: string; delegate_id: string }>;
     expect(motions.map((motion) => motion.delegate_id)).toEqual(delegates.slice(0, 3));
-    const hash = store.db.prepare('SELECT id FROM motions WHERE run_id=? ORDER BY id LIMIT 1').get(run.id) as { id: string };
+    const hash = store.db.prepare('SELECT id FROM motions_v2 WHERE run_id=? ORDER BY id LIMIT 1').get(run.id) as { id: string };
     const prefix = hash.id.split('_0000000001_')[0]!;
     expect(motions.map((motion) => motion.id)).toEqual([
       `${prefix}_0000000001_000001`,

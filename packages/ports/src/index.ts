@@ -5,7 +5,7 @@
  * direct SQL. Persistence implements these interfaces, and adapters implement
  * ProviderPort / Clock / IdGenerator / LivePublisher.
  */
-import type { RunStatus, RunView } from '../../contracts/src/index.js';
+import type { MotionInput, MotionType, MotionView, RunStatus, RunView } from '../../contracts/src/index.js';
 import type { RunControlView, RunDesiredState, RunExecutionMode } from '../../domain/src/run-control.js';
 import type { ActivityStatus, ActivityView, TraceNodeStatus, TraceNodeType, TraceNodeView } from '../../domain/src/activity.js';
 import type { NewRuntimeEvent, RuntimeEvent } from '../../domain/src/runtime-event.js';
@@ -187,6 +187,28 @@ export interface StreamMomentRepository {
 // ---------------------------------------------------------------------------
 
 /** One atomic commit transaction (§12.5). Implementation lives in persistence. */
+/** §Phase-2: generic motion repository (motions_v2). */
+export interface MotionRepository {
+  insertMany(
+    runId: string,
+    stepSeq: number,
+    motions: Array<{
+      id: string;
+      proposerDelegateId: string;
+      motionType: MotionType;
+      payload: MotionInput;
+      payloadHash: string;
+      validity: 'valid' | 'invalid' | 'withdrawn';
+      rulingCode: string | null;
+      rulingSummary: string | null;
+    }>,
+  ): void;
+
+  get(runId: string, motionId: string): MotionView | undefined;
+
+  listValidForWindow(runId: string, motionIds: string[]): MotionView[];
+}
+
 export interface SimulationUnitOfWork {
   commit(proposal: ProposedStepCommit, input: {
     now: string;

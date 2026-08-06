@@ -99,6 +99,17 @@ export function currentSpeakerName(state: ProceduralState | undefined, delegates
   return delegates?.find((delegate) => delegate.id === speaker)?.country ?? speaker;
 }
 
+/** §Phase-2: type-specific motion card label (§ public event text matches type). */
+export function motionLabel(payload: { motionType: string }): string {
+  switch (payload.motionType) {
+    case 'moderated_caucus': return 'Moderated caucus';
+    case 'unmoderated_caucus': return 'Unmoderated caucus';
+    case 'consultation_of_whole': return 'Consultation of the whole';
+    case 'present_draft_resolution': return 'Presentation of draft resolution';
+    default: return 'Motion';
+  }
+}
+
 export function copyText(value: string): Promise<void> {
   return navigator.clipboard.writeText(value);
 }

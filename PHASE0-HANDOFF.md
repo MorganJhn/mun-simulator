@@ -166,3 +166,40 @@ live-worker rejection itself is integration-covered in
 - e2e `helpers.ts` `completeRun` budget raised to 90 attempts (two-session
   runs are ~60 steps).
 - Next: Phase 2 (migrations start at 021).
+
+---
+
+## Phase 2 status (generic motion system) — DONE, pushed
+
+- Contracts: `MotionType`/`MotionInput` tagged union (4 kinds) +
+  `MotionInputSchema`; `raise_motion` = union of complete objects
+  (an `additionalProperties:false` intersection rejects variant fields —
+  verified, don't reintroduce Intersect).
+- `packages/domain/src/motions.ts`: per-kind validator registry
+  (`MotionValidationContext` with scenario-configurable
+  `ProcedureConfiguration` bounds + precedence), deterministic
+  `orderMotions` (priority → duration key → submission; ties by
+  `motion_order_tie_break` draw), canonical payload hashing, type-matched
+  public event text.
+- `migrations/021_add_generic_motions.sql` (motions_v2 + indexes); the
+  migration runner backfills legacy `motions` rows with canonical JSON +
+  sha256 inside the migration transaction (SQL can't hash).
+- `MotionRepository` port + persistence impl (`insertMany`/`get`/
+  `listValidForWindow`/`listMotions`); commitStep writes motions_v2.
+- Reducer: generic motion window (PendingMotion effects with
+  rulingCode/rulingSummary), precedence-based validation ordering, ballot
+  opens `sessionFromPassedMotion` (moderated; other kinds throw
+  `SessionKindNotImplementedError` explicitly).
+- API: `GET /api/v2/runs/:runId/motions[/:motionId]` typed payloads.
+- Web: motion cards enrich the public event with the v2 motion view —
+  type-specific fields (duration/speaker/turns) + ruling line; rejected
+  motions render a card too (`chair.motion_rejected` carries motionId).
+- Scenario: `allowed_motions`/`allowed_motion` (legacy), `precedence`,
+  `bounds` all optional with defaults matching the old chair bounds.
+- Tests: unit 89 (motions validator/precedence suite), integration 192
+  (incl. generic-motions.test.ts 4 tests), e2e 55 (motion card fields,
+  ballot payload, invalid ruling), stream:verify/mock:smoke/lint/build.
+- vitest.integration.config.ts caps forks at 3: 7 default forks starve the
+  engine tests on this box (random timing flakes across baseline-contract,
+  control-mode, mock-run); 3 forks = 3 consecutive full green runs.
+- Next: Phase 3 (migrations start at 022).

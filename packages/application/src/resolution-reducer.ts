@@ -2,17 +2,71 @@
  * Resolution reducer (revision directive §15, §15.2).
  *
  * Small pure functions per resolution type: settled activity outcomes become
- * a StepDecision (phase, events, effects, status) — never SQL, never I/O.
+ * proposed commits (phase, events, effects, status) — never SQL, never I/O.
  * The engine's phase handlers orchestrate execution and apply the decision
  * via the StepCommitter.
  */
-import type { DelegateView, ProceduralPhase, RunView, TraceEvent } from '../../contracts/src/index.js';
+import type { DelegateView, MotionView, ProceduralPhase, RunView, TraceEvent } from '../../contracts/src/index.js';
 import type { CommitEffects } from '../../persistence/src/index.js';
-import { requiredYes, validateMotion } from '../../domain/src/procedure.js';
+import { motionEventText, motionIdFor, motionInputFromTool, motionPayloadHash, orderMotions, validateMotion, type MotionPrecedenceRule, type MotionValidationContext } from '../../domain/src/motions.js';
+import { requiredYes } from '../../domain/src/procedure.js';
+import { sessionFromPassedMotion } from '../../domain/src/session.js';
 import { deterministicPick } from '../../domain/src/prng.js';
 import type { ModeratedCaucusSession, SessionOrigin } from '../../domain/src/session.js';
 import type { ToolLoopResult } from './activity-executor.js';
 import type { ProceduralState } from './step-committer.js';
+
+
+/**
+ * reduceMotionWindow (§15.2, Phase 2): collect and validate motions from
+ * settled outcomes in deterministic delegate order. Generic across all four
+ * motion kinds; the payload is persisted canonically with its hash.
+ */
+export function reduceMotionWindow(run: RunView, state: ProceduralState, delegates: DelegateView[], answers: ToolLoopResult[], validationContext: MotionValidationContext): StepDecision {
+  const events: StepEvent[] = [];
+  const effects: CommitEffects = { motions: [] };
+  for (const [index, result] of answers.entries()) {
+    const delegate = delegates[index]!;
+    const tool = result.toolCalls[0];
+    if (tool?.name !== 'raise_motion') { events.push(event('public', 'motion.no_action', `${delegate.country} does not raise a motion.`, delegate.id)); continue; }
+    const input = motionInputFromTool(tool.arguments);
+    const validation = validateMotion(input, validationContext);
+    const id = motionIdFor(run.id, run.stepSeq + 1, index + 1);
+    const valid = validation.valid;
+    effects.motions!.push({
+      id,
+      proposerDelegateId: delegate.id,
+      motionType: input.motionType,
+      payload: input,
+      payloadHash: motionPayloadHash(input),
+      validity: valid ? 'valid' : 'invalid',
+      rulingCode: valid ? null : validation.code,
+      rulingSummary: valid ? null : validation.message,
+    });
+    if (valid) state.motionIds.push(id);
+    events.push(event('public', valid ? 'motion.submitted' : 'chair.motion_rejected', motionEventText(delegate.country, input, valid), delegate.id, { motionId: id }));
+  }
+  return { type: 'motion.window_closed', summary: 'motion.window_closed', phase: 'motion_validation', events, effects };
+}
+
+/**
+ * reduceMotionValidation (§15.2, Phase 2): order valid motions by the
+ * precedence policy (priority, duration key, submission order; ties by
+ * deterministic draw); fall back to the scenario caucus when none are valid.
+ */
+export function reduceMotionValidation(run: RunView, state: ProceduralState, rows: MotionView[], fallbackCaucus: { topic: string; totalDurationSeconds: number; speakerTimeSeconds: number }, precedence: MotionPrecedenceRule[]): StepDecision {
+  if (!rows.length) {
+    const session = openSession(run, state, { topic: fallbackCaucus.topic, totalSeconds: fallbackCaucus.totalDurationSeconds, speakerSeconds: fallbackCaucus.speakerTimeSeconds, origin: { type: 'scenario_fallback' }, suspendedPhase: run.phase });
+    return { type: 'caucus.fallback', summary: 'caucus.fallback', phase: 'session_execution', events: [event('public', 'chair.fallback_caucus', `The Chair opens a ${fallbackCaucus.totalDurationSeconds}-second moderated caucus with ${fallbackCaucus.speakerTimeSeconds}-second speaking time on “${fallbackCaucus.topic}”.`)], effects: { sessionOpens: [{ session }] } };
+  }
+  const { orderedIds, draw } = orderMotions(run.seed, run.stepSeq + 1, rows, precedence);
+  state.orderedMotionIds = orderedIds;
+  state.motionCursor = 0;
+  state.selectedMotionId = orderedIds[0]!;
+  const effects: CommitEffects = {};
+  if (draw) effects.randomDraws = [drawEffect(run.id, run.stepSeq + 1, 'motion_order_tie_break', draw.candidates, draw.seed, draw.result)];
+  return { type: 'motion.ordered', summary: 'motion.ordered', phase: 'motion_ballot', events: [event('public', 'chair.motion_order', 'The Chair will vote on the valid motions in procedural order.', null, { motionIds: orderedIds })], effects };
+}
 
 export type { ProceduralState } from './step-committer.js';
 
@@ -133,30 +187,7 @@ export function reduceReset(delegates: DelegateView[]): StepDecision {
   };
   return { type: 'conference.reset_completed', summary: 'conference.reset_completed', phase: 'motion_window', events: [event('system', 'conference.reset_completed', 'Preparation sessions were archived. Conference sessions started with empty notebooks.')], effects };
 }
-
-/**
- * reduceMotionWindow (§15.2): collect and validate motions from settled
- * outcomes in deterministic delegate order.
- */
-export function reduceMotionWindow(run: RunView, state: ProceduralState, delegates: DelegateView[], answers: ToolLoopResult[]): StepDecision {
-    const events: StepEvent[] = [];
-    const effects: CommitEffects = { motions: [] };
-    for(const [index,result] of answers.entries()){const delegate=delegates[index]!;const tool=result.toolCalls[0];if(tool?.name==='raise_motion'){const input={motionType:String(tool.arguments.motion_type) as 'moderated_caucus',topic:String(tool.arguments.topic??''),totalDurationSeconds:Number(tool.arguments.total_duration_seconds),speakerTimeSeconds:Number(tool.arguments.speaker_time_seconds)};const validation=validateMotion(input);const id=`mot_${run.id}_${String(run.stepSeq + 1).padStart(10,'0')}_${String(index + 1).padStart(6,'0')}`;const valid=validation.valid;effects.motions!.push({id,delegateId:delegate.id,topic:input.topic,totalSeconds:input.totalDurationSeconds,speakerSeconds:input.speakerTimeSeconds,valid,ruling:valid?'accepted':validation.message});if(valid)state.motionIds.push(id);events.push(event('public',valid?'motion.submitted':'chair.motion_rejected',valid?`${delegate.country} moves for a moderated caucus on ${input.topic}.`:`The Chair rules ${delegate.country}'s motion out of order.`,delegate.id,{motionId:id}));}else events.push(event('public','motion.no_action',`${delegate.country} does not raise a motion.`,delegate.id));}
-    return { type: 'motion.window_closed', summary: 'motion.window_closed', phase: 'motion_validation', events, effects };
-}
-/**
- * reduceMotionValidation (§15.2): order valid motions deterministically
- * (longest first, ties broken by draw); fall back to the scenario caucus.
- */
-export function reduceMotionValidation(run: RunView, state: ProceduralState, rows: Array<{ id: string; topic: string; total_seconds: number; speaker_seconds: number }>, fallbackCaucus: { topic: string; totalDurationSeconds: number; speakerTimeSeconds: number }): StepDecision {
-  if(!rows.length){const session=openSession(run,state,{topic:fallbackCaucus.topic,totalSeconds:fallbackCaucus.totalDurationSeconds,speakerSeconds:fallbackCaucus.speakerTimeSeconds,origin:{type:'scenario_fallback'},suspendedPhase:run.phase});return { type: 'caucus.fallback', summary: 'caucus.fallback', phase: 'session_execution', events: [event('public','chair.fallback_caucus',`The Chair opens a ${fallbackCaucus.totalDurationSeconds}-second moderated caucus with ${fallbackCaucus.speakerTimeSeconds}-second speaking time on “${fallbackCaucus.topic}”.`)], effects: { sessionOpens: [{ session }] } }}const top=rows.filter((row)=>row.total_seconds===rows[0]!.total_seconds&&row.speaker_seconds===rows[0]!.speaker_seconds);const draw=deterministicPick(run.seed,'motion_order_tie_break',run.stepSeq+1,top.map((row)=>row.id));const first=rows.find((row)=>row.id===draw.result)!;const ordered=[first,...rows.filter((row)=>row.id!==first.id)];state.orderedMotionIds=ordered.map((row)=>row.id);state.motionCursor=0;state.selectedMotionId=first.id;return { type: 'motion.ordered', summary: 'motion.ordered', phase: 'motion_ballot', events: [event('public','chair.motion_order','The Chair will vote on the valid motions in procedural order.',null,{motionIds:state.orderedMotionIds})], effects: { randomDraws: [drawEffect(run.id, run.stepSeq + 1, 'motion_order_tie_break', top.map((row) => row.id), draw.seed, draw.result)] } } 
-}
-
-/**
- * reduceBallot (§15.2): count procedural votes in deterministic delegate
- * order; threshold decides pass, next motion, or fallback.
- */
-export function reduceBallot(run: RunView, state: ProceduralState, delegates: DelegateView[], choices: string[], lookupMotion: (id: string) => { id: string; topic: string; total_seconds: number; speaker_seconds: number } | undefined, fallbackCaucus: { topic: string; totalDurationSeconds: number; speakerTimeSeconds: number }): StepDecision {
+export function reduceBallot(run: RunView, state: ProceduralState, delegates: DelegateView[], choices: string[], lookupMotion: (id: string) => MotionView | undefined, fallbackCaucus: { topic: string; totalDurationSeconds: number; speakerTimeSeconds: number }): StepDecision {
     const yes = choices.filter((choice) => choice === 'yes').length;
     const ballotId = `${run.id}_bal_${String(run.stepSeq + 1).padStart(6, '0')}`;
     const passed = yes >= requiredYes(delegates.length);
@@ -170,7 +201,9 @@ export function reduceBallot(run: RunView, state: ProceduralState, delegates: De
     if (passed) {
       const motion = lookupMotion(state.selectedMotionId!);
       if (!motion) throw new Error('The passed motion is unavailable.');
-      const session = openSession(run, state, { topic: motion.topic, totalSeconds: motion.total_seconds, speakerSeconds: motion.speaker_seconds, origin: { type: 'passed_motion', motionId: motion.id }, suspendedPhase: run.phase });
+      state.sessionCount += 1;
+      const session = sessionFromPassedMotion(motion, state.sessionCount, run.stepSeq + 1);
+      state.activeSession = session;
       return { type: 'motion.ballot_closed', summary: 'motion.ballot_closed', phase: 'session_execution', events: [...events, event('public', 'chair.ballot_result', 'The motion passes.')], effects: { ballots: [ballot], sessionOpens: [{ session }] } };
     }
     state.motionCursor += 1;

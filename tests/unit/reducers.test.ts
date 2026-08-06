@@ -9,7 +9,8 @@ import { describe, expect, it } from 'vitest';
 import { deterministicPick } from '../../packages/domain/src/prng.js';
 import { SESSION_COMPLETION_BUDGET, type ModeratedCaucusSession } from '../../packages/domain/src/session.js';
 import type { ActivityOutcome } from '../../packages/domain/src/resolution-outcome.js';
-import type { DelegateView, RunView, ToolCallInput, ToolName } from '../../packages/contracts/src/index.js';
+import type { DelegateView, MotionType, MotionView, RunView, ToolCallInput, ToolName } from '../../packages/contracts/src/index.js';
+import { DEFAULT_PRECEDENCE, DEFAULT_PROCEDURE_CONFIGURATION, type MotionValidationContext } from '../../packages/domain/src/motions.js';
 import {
   drawEffect,
   openSession,
@@ -55,6 +56,30 @@ function makeState(overrides: Partial<ProceduralState> = {}): ProceduralState {
   return {
     prepared: [], preparationContinuations: {}, preparationFinalizations: {}, preparationSourceReads: {},
     motionIds: [], orderedMotionIds: [], motionCursor: 0, selectedMotionId: null, activeSession: null, sessionCount: 0,
+    ...overrides,
+  };
+}
+
+const VALIDATION_CONTEXT: MotionValidationContext = {
+  allowedMotionTypes: new Set<MotionType>(['moderated_caucus', 'unmoderated_caucus', 'consultation_of_whole', 'present_draft_resolution']),
+  activeSessionId: null,
+  approvedDraftResolutionIds: new Set(['res_1']),
+  configuration: DEFAULT_PROCEDURE_CONFIGURATION,
+};
+
+function motionView(overrides: Partial<import('../../packages/contracts/src/index.js').MotionView> = {}): import('../../packages/contracts/src/index.js').MotionView {
+  return {
+    id: 'del_1',
+    runId: 'run_test',
+    proposerDelegateId: 'del_1',
+    motionType: 'moderated_caucus',
+    payload: { motionType: 'moderated_caucus', topic: 'Cyber', totalDurationSeconds: 20, speakerTimeSeconds: 5 },
+    payloadHash: 'h',
+    validity: 'valid',
+    rulingCode: null,
+    rulingSummary: null,
+    createdStepSeq: 2,
+    createdAt: '2024-01-01T00:00:00.000Z',
     ...overrides,
   };
 }
@@ -168,7 +193,7 @@ describe('resolution reduction order', () => {
       { content: '', toolCalls: [toolCall('end_turn', {})], rawRequest: { adapter: 'test' }, rawResponse: { safeOutcome: false }, usage: { inputTokens: 0, outputTokens: 0 }, modelContinuations: 0, sourceReads: 0, memoryWrites: [], budgetExhausted: false },
       { content: '', toolCalls: [], rawRequest: { adapter: 'test' }, rawResponse: { safeOutcome: true }, usage: { inputTokens: 0, outputTokens: 0 }, modelContinuations: 0, sourceReads: 0, memoryWrites: [], budgetExhausted: false },
     ];
-    const decision = reduceMotionWindow(run, state, delegates, answers);
+    const decision = reduceMotionWindow(run, state, delegates, answers, VALIDATION_CONTEXT);
     expect(decision.type).toBe('motion.window_closed');
     expect(decision.phase).toBe('motion_validation');
     // §D4: motion ids embed the run hash, the motion-window step, and the
@@ -181,10 +206,10 @@ describe('resolution reduction order', () => {
     const run = makeRun({ phase: 'motion_validation' });
     const state = makeState({ motionIds: ['del_1', 'del_2'] });
     const rows = [
-      { id: 'del_2', topic: 'B', total_seconds: 30, speaker_seconds: 5 },
-      { id: 'del_1', topic: 'A', total_seconds: 10, speaker_seconds: 5 },
+      motionView({ id: 'del_2', payload: { motionType: 'moderated_caucus', topic: 'B', totalDurationSeconds: 30, speakerTimeSeconds: 5 } }),
+      motionView({ id: 'del_1', payload: { motionType: 'moderated_caucus', topic: 'A', totalDurationSeconds: 10, speakerTimeSeconds: 5 } }),
     ];
-    const decision = reduceMotionValidation(run, state, rows, { topic: 'Fallback', totalDurationSeconds: 15, speakerTimeSeconds: 5 });
+    const decision = reduceMotionValidation(run, state, rows, { topic: 'Fallback', totalDurationSeconds: 15, speakerTimeSeconds: 5 }, DEFAULT_PRECEDENCE);
     expect(decision.type).toBe('motion.ordered');
     expect(state.orderedMotionIds).toEqual(['del_2', 'del_1']);
     expect(state.selectedMotionId).toBe('del_2');
@@ -194,7 +219,7 @@ describe('resolution reduction order', () => {
   it('reduceMotionValidation opens the fallback session when no motion is valid', () => {
     const run = makeRun({ phase: 'motion_validation' });
     const state = makeState();
-    const decision = reduceMotionValidation(run, state, [], { topic: 'Fallback', totalDurationSeconds: 15, speakerTimeSeconds: 5 });
+    const decision = reduceMotionValidation(run, state, [], { topic: 'Fallback', totalDurationSeconds: 15, speakerTimeSeconds: 5 }, DEFAULT_PRECEDENCE);
     expect(decision.type).toBe('caucus.fallback');
     expect(decision.phase).toBe('session_execution');
     expect(decision.effects?.sessionOpens?.[0]?.session).toMatchObject({
@@ -211,7 +236,7 @@ describe('resolution reduction order', () => {
     const state = makeState({ motionIds: ['del_1'], orderedMotionIds: ['del_1'], motionCursor: 0, selectedMotionId: 'del_1' });
     const delegates = makeDelegates();
     const choices = ['yes', 'yes', 'no', 'invalid'];
-    const decision = reduceBallot(run, state, delegates, choices, (id) => (id === 'del_1' ? { id: 'del_1', topic: 'Cyber', total_seconds: 20, speaker_seconds: 5 } : undefined), { topic: 'Fallback', totalDurationSeconds: 15, speakerTimeSeconds: 5 });
+    const decision = reduceBallot(run, state, delegates, choices, (id) => (id === 'del_1' ? motionView() : undefined), { topic: 'Fallback', totalDurationSeconds: 15, speakerTimeSeconds: 5 });
     expect(decision.type).toBe('motion.ballot_closed');
     expect(decision.effects?.ballots?.[0]).toMatchObject({ motionId: 'del_1', requiredYes: 3, yesCount: 2, passed: false });
     // No motions remain: the fallback session opens, phase session_execution.
@@ -224,7 +249,7 @@ describe('resolution reduction order', () => {
     const run = makeRun({ phase: 'motion_ballot', seed: 'ballot-seed' });
     const state = makeState({ motionIds: ['del_1'], orderedMotionIds: ['del_1'], motionCursor: 0, selectedMotionId: 'del_1' });
     const delegates = makeDelegates();
-    const decision = reduceBallot(run, state, delegates, ['yes', 'yes', 'yes', 'yes'], (id) => (id === 'del_1' ? { id: 'del_1', topic: 'Cyber', total_seconds: 20, speaker_seconds: 5 } : undefined), { topic: 'Fallback', totalDurationSeconds: 15, speakerTimeSeconds: 5 });
+    const decision = reduceBallot(run, state, delegates, ['yes', 'yes', 'yes', 'yes'], (id) => (id === 'del_1' ? motionView() : undefined), { topic: 'Fallback', totalDurationSeconds: 15, speakerTimeSeconds: 5 });
     expect(decision.effects?.ballots?.[0]).toMatchObject({ passed: true });
     expect(decision.phase).toBe('session_execution');
     expect(decision.effects?.sessionOpens?.[0]?.session).toMatchObject({

@@ -2,7 +2,7 @@ import { createHash, createHmac } from 'node:crypto';
 import { sha256Canonical } from '../../../packages/domain/src/canonical-json.js';
 import Fastify from 'fastify';
 import type { HarnessApplication } from '../../../packages/application/src/index.js';
-import { CommandSchema, CreateRunSchema, DelegateParamsSchema, ErrorResponseSchema, ExportParamsSchema, ProviderParamsSchema, ProviderProbeSchema, RunIdParamsSchema, RunViewSchema, RuntimeSettingsSchema, StateQuerySchema, ToolCallViewSchema, type RunConfig } from '../../../packages/contracts/src/index.js';
+import { CommandSchema, CreateRunSchema, DelegateParamsSchema, ErrorResponseSchema, ExportParamsSchema, MotionIdParamsSchema, ProviderParamsSchema, ProviderProbeSchema, RunIdParamsSchema, RunViewSchema, RuntimeSettingsSchema, StateQuerySchema, ToolCallViewSchema, type RunConfig } from '../../../packages/contracts/src/index.js';
 import type { ControlAction } from '../../../packages/domain/src/run-control.js';
 import { resolvePrincipal, resolveView, type MUNView } from '../../../packages/application/src/visibility.js';
 export function buildServer(app: HarnessApplication) {
@@ -80,6 +80,9 @@ app.projector.syncTo(runId,lastEventId);const buffered:unknown[]=[];const replay
   const StepParamsSchema={type:'object',properties:{runId:{type:'string'},stepId:{type:'string'}},required:['runId','stepId'],additionalProperties:false};
   // §10.2: full-state snapshot, paginated by stable moment ordering (offset).
   server.get('/api/v2/runs/:runId/stream',{schema:{params:IdParamsSchema}},async(request)=>{const query=request.query as {after?:string;limit?:string};const offset=query.after!==undefined&&Number.isFinite(Number(query.after))?Math.max(0,Number(query.after)):0;const limit=Math.min(200,Math.max(1,Number(query.limit??100)));return app.streamSnapshot((request.params as {runId:string}).runId,offset,limit,viewOf(request));});
+  // §Phase-2: generic motion views — typed payloads, not database rows.
+  server.get('/api/v2/runs/:runId/motions',{schema:{params:IdParamsSchema}},async(request)=>app.store.listMotions((request.params as {runId:string}).runId));
+  server.get('/api/v2/runs/:runId/motions/:motionId',{schema:{params:MotionIdParamsSchema}},async(request)=>{const params=request.params as {runId:string;motionId:string};const motion=app.store.get(params.runId,params.motionId);if(!motion)throw new Error(`Motion ${params.motionId} not found`);return motion;});
   // §10.2: incremental updates paged by runtime-event sequence — the only
   // incremental cursor. Never mixes materialized-row state with the cursor.
   server.get('/api/v2/runs/:runId/stream-updates',{schema:{params:IdParamsSchema}},async(request)=>{const query=request.query as {after?:string;limit?:string};const after=query.after!==undefined&&Number.isFinite(Number(query.after))?Math.max(0,Number(query.after)):0;const limit=Math.min(200,Math.max(1,Number(query.limit??100)));return app.streamUpdates((request.params as {runId:string}).runId,after,limit,viewOf(request));});

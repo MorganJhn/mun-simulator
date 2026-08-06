@@ -1,12 +1,15 @@
 import { expect, type Page } from '@playwright/test';
 
 /** Create a mock run via the sheet; returns after landing on the workspace. */
-export async function createRun(page: Page, seed = 'e2e-seed'): Promise<{ id: string; seed: string }> {
+export async function createRun(page: Page, seed = 'e2e-seed', mockProfile: 'happy_path' | 'no_action' | 'fault_injection' = 'happy_path'): Promise<{ id: string; seed: string }> {
   await page.goto('/#runs');
   await page.getByRole('button', { name: 'Create run' }).first().click();
   const sheet = page.getByRole('dialog', { name: 'Create run' });
   await expect(sheet).toBeVisible();
   await sheet.getByRole('textbox', { name: 'Seed' }).fill(seed);
+  if (mockProfile !== 'happy_path') {
+    await sheet.getByRole('radio', { name: mockProfile === 'fault_injection' ? 'Fault injection' : 'No action' }).check();
+  }
   const created = page.waitForResponse((response) => response.url().endsWith('/api/v1/runs') && response.request().method() === 'POST' && response.status() === 201);
   await sheet.getByRole('button', { name: 'Create run' }).click();
   const response = await created;

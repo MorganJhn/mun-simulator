@@ -15,7 +15,26 @@ export type Visibility = 'public' | 'delegate_private' | 'system' | 'debug';
 export type MockProfile = 'happy_path' | 'no_action' | 'fault_injection';
 export type InvocationReason = 'preparation_research' | 'preparation_finalize' | 'motion_intent' | 'procedural_vote' | 'floor_intent' | 'recognized_speech' | 'listen_to_utterance' | 'formal_point' | 'answer_directed_point';
 export interface RunConfig { scenarioId: string; seed: string; mode: 'mock' | 'provider'; mockProfile: MockProfile; rosterSize: number; provider: { endpoint:string; model: string; reasoningEffort: string; timeoutSeconds: number; opportunityTimeoutSeconds:number; concurrency: number }; limits: { preparationContinuations: number; sourceReads: number; bankCodePoints: number; notebookCodePoints: number; conferenceContinuations: number; speechRate: number }; }
-export interface MotionInput { motionType: 'moderated_caucus'; topic: string; totalDurationSeconds: number; speakerTimeSeconds: number; }
+export type MotionType = 'moderated_caucus' | 'unmoderated_caucus' | 'consultation_of_whole' | 'present_draft_resolution';
+export type MotionInput =
+  | { motionType: 'moderated_caucus'; topic: string; totalDurationSeconds: number; speakerTimeSeconds: number }
+  | { motionType: 'unmoderated_caucus'; purpose: string; totalDurationSeconds: number }
+  | { motionType: 'consultation_of_whole'; topic: string; totalDurationSeconds: number; turnDurationSeconds: number }
+  | { motionType: 'present_draft_resolution'; draftResolutionId: string };
+/** Typed motion view returned by the repository and the v2 motions API. */
+export interface MotionView {
+  id: string;
+  runId: string;
+  proposerDelegateId: string;
+  motionType: MotionType;
+  payload: MotionInput;
+  payloadHash: string;
+  validity: 'valid' | 'invalid' | 'withdrawn';
+  rulingCode: string | null;
+  rulingSummary: string | null;
+  createdStepSeq: number;
+  createdAt: string;
+}
 export interface TraceEvent { id: string; stepId: string; eventSeq: number; publicSeq: number | null; visibility: Visibility; type: string; actorId: string | null; content: string; payload: Record<string, unknown>; createdAt: string; }
 export interface RunView { id: string; status: RunStatus; phase: ProceduralPhase; stepSeq: number; seed: string; mode: 'mock' | 'provider'; config: RunConfig; createdAt: string; updatedAt: string; }
 export interface DelegateView { id: string; country: string; rosterPosition: number; speakingCount: number; }
@@ -52,7 +71,14 @@ export const CommandSchema = Type.Object({ commandId: Type.String({ minLength: 1
 export const TOOL_NAMES = ['search_sources', 'read_source', 'read_research_bank', 'write_research_bank', 'end_preparation', 'read_conference_notes', 'write_conference_notes', 'read_transcript', 'inspect_current_state', 'raise_motion', 'request_floor', 'give_speech', 'raise_point', 'answer_point', 'cast_vote', 'end_turn'] as const;
 export type ToolName = typeof TOOL_NAMES[number];
 const OpaqueId = () => Type.String({ minLength: 1, maxLength: 128 });
+export const MotionInputSchema = Type.Union([
+  Type.Object({ motion_type: Type.Literal('moderated_caucus'), topic: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1200 }), speaker_time_seconds: Type.Integer({ minimum: 15, maximum: 180 }) }, { additionalProperties: false }),
+  Type.Object({ motion_type: Type.Literal('unmoderated_caucus'), purpose: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1800 }) }, { additionalProperties: false }),
+  Type.Object({ motion_type: Type.Literal('consultation_of_whole'), topic: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1800 }), turn_duration_seconds: Type.Integer({ minimum: 15, maximum: 180 }) }, { additionalProperties: false }),
+  Type.Object({ motion_type: Type.Literal('present_draft_resolution'), draft_resolution_id: OpaqueId() }, { additionalProperties: false }),
+]);
 export const RunIdParamsSchema = Type.Object({ runId: OpaqueId() }, { additionalProperties: false });
+export const MotionIdParamsSchema = Type.Object({ runId: OpaqueId(), motionId: OpaqueId() }, { additionalProperties: false });
 export const DelegateParamsSchema = Type.Object({ runId: OpaqueId(), delegateId: OpaqueId() }, { additionalProperties: false });
 export const ExportParamsSchema = Type.Object({ runId: OpaqueId(), '*': Type.String({ minLength: 1, maxLength: 1024 }) }, { additionalProperties: false });
 export const StateQuerySchema = Type.Object({ stepSeq: Type.Optional(Type.String({ pattern: '^[1-9][0-9]*$' })) }, { additionalProperties: false });
@@ -91,7 +117,14 @@ export const ToolSchemas = {
   write_conference_notes: Type.Object({ content: Type.String({ minLength: 0, maxLength: 8000 }), expected_revision: Type.Integer({ minimum: 0 }) }, { additionalProperties: false }),
   read_transcript: Type.Object({ anchor_event_id: OpaqueId(), max_events: Type.Integer({ minimum: 1, maximum: 50 }) }, { additionalProperties: false }),
   inspect_current_state: Type.Object({ scope: Type.Literal('current') }, { additionalProperties: false }),
-  raise_motion: Type.Object({ opportunity_id: OpaqueId(), motion_type: Type.Literal('moderated_caucus'), topic: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 900 }), speaker_time_seconds: Type.Integer({ minimum: 15, maximum: 120 }) }, { additionalProperties: false }),
+  // Union of complete objects (not an intersection): an intersection whose
+  // first member is additionalProperties:false rejects the variant fields.
+  raise_motion: Type.Union([
+    Type.Object({ opportunity_id: OpaqueId(), motion_type: Type.Literal('moderated_caucus'), topic: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1200 }), speaker_time_seconds: Type.Integer({ minimum: 15, maximum: 180 }) }, { additionalProperties: false }),
+    Type.Object({ opportunity_id: OpaqueId(), motion_type: Type.Literal('unmoderated_caucus'), purpose: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1800 }) }, { additionalProperties: false }),
+    Type.Object({ opportunity_id: OpaqueId(), motion_type: Type.Literal('consultation_of_whole'), topic: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1800 }), turn_duration_seconds: Type.Integer({ minimum: 15, maximum: 180 }) }, { additionalProperties: false }),
+    Type.Object({ opportunity_id: OpaqueId(), motion_type: Type.Literal('present_draft_resolution'), draft_resolution_id: OpaqueId() }, { additionalProperties: false }),
+  ]),
   request_floor: Type.Object({ opportunity_id: OpaqueId() }, { additionalProperties: false }),
   give_speech: Type.Object({ opportunity_id: OpaqueId(), text: Type.String({ minLength: 1, maxLength: 12000 }) }, { additionalProperties: false }),
   raise_point: Type.Object({ opportunity_id: OpaqueId(), point_type: Type.Union([Type.Literal('order'), Type.Literal('personal_privilege'), Type.Literal('parliamentary_inquiry'), Type.Literal('information')]), target: Type.String({ minLength: 1, maxLength: 128 }), content: Type.String({ minLength: 1, maxLength: 1000 }) }, { additionalProperties: false }),

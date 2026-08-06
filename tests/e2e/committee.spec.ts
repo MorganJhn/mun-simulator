@@ -45,6 +45,52 @@ test.describe('committee stream (instructions-v5.md §6-13)', () => {
     await expect(page.locator('.stream-motion__text').first()).toContainText(/caucus|motion/i);
   });
 
+  test('motion cards render type-specific fields from the generic motion API', async ({ page }) => {
+    const run = await createRun(page);
+    await commitUntilPublicEvents(page, run.id);
+    await page.reload();
+    const card = page.locator('.stream-motion').first();
+    await expect(card).toBeVisible({ timeout: 20000 });
+    // The card enriches the public event with the v2 motions payload:
+    // moderated caucus fields — total and speaker seconds — plus the ruling
+    // line for invalid motions (absent here).
+    await expect(card.locator('[data-testid="motion-fields"]')).toContainText('Moderated caucus', { timeout: 10000 });
+    await expect(card.locator('[data-testid="motion-fields"]')).toContainText('300 s total');
+    await expect(card.locator('[data-testid="motion-fields"]')).toContainText('60 s speaker');
+    await expect(card.locator('.stream-motion__ruling')).toHaveCount(0);
+  });
+
+  test('an invalid motion displays its ruling on the card', async ({ page }) => {
+    // Fault injection raises an out-of-bounds moderated motion (60 s/15 s);
+    // the card must show the chair's ruling from the generic payload.
+    const run = await createRun(page, 'e2e-fault', 'fault_injection');
+    await commitUntilPublicEvents(page, run.id);
+    await page.reload();
+    // The lead delegate's out-of-bounds motion is rejected; its card shows
+    // the chair's ruling from the generic motion payload.
+    const card = page.locator('.stream-motion').filter({ hasText: 'out of order' }).first();
+    await expect(card).toBeVisible({ timeout: 30000 });
+    const ruling = card.locator('.stream-motion__ruling');
+    await expect(ruling).toBeVisible({ timeout: 15000 });
+    await expect(ruling).toContainText(/Ruling:/);
+  });
+
+  test('the ballot moment references the generic motion payload', async ({ page }) => {
+    const run = await createRun(page);
+    await commitUntilPublicEvents(page, run.id);
+    // The ballot needs the validation and vote steps (motion window closes at
+    // step 13; the ballot opens at 15-16).
+    for (let index = 0; index < 4; index += 1) await advance(page, 'advance_one_step', run.id);
+    await page.reload();
+    const card = page.locator('.stream-motion').first();
+    await expect(card.locator('[data-testid="motion-fields"]')).toContainText('Moderated caucus', { timeout: 20000 });
+    // Ballot moments render after the vote; the passed motion keeps its
+    // payload-driven fields (topic text matches the submitted motion).
+    const ballot = page.locator('.moment-card').filter({ hasText: 'Ballot' }).first();
+    await expect(ballot).toBeVisible({ timeout: 20000 });
+    await expect(page.locator('.stream-motion__text').first()).toContainText(/Transparency and verification/i);
+  });
+
   test('selects rows backed by an activity and opens the trace', async ({ page }) => {
     const run = await createRun(page);
     await commitUntilPublicEvents(page, run.id);

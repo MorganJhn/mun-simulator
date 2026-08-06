@@ -7,7 +7,7 @@
  * back into the run's procedural flow. Historical sessions are persisted in
  * `committee_sessions`; `runs.state_json` holds only the active session.
  */
-import type { ProceduralPhase } from '../../contracts/src/index.js';
+import type { MotionInput, MotionType, MotionView, ProceduralPhase } from '../../contracts/src/index.js';
 
 export type SessionKind =
   | 'moderated_caucus'
@@ -82,3 +82,66 @@ export type ActiveSession = ModeratedCaucusSession;
  * NEVER completes the run.
  */
 export const SESSION_COMPLETION_BUDGET = 2;
+
+/** Motion types and session kinds share a domain except the presentation
+ * naming: `present_draft_resolution` ↔ `draft_resolution_presentation`. */
+export function sessionKindForMotion(motionType: MotionType): SessionKind {
+  return motionType === 'present_draft_resolution' ? 'draft_resolution_presentation' : motionType;
+}
+
+
+/**
+ * §Phase-2: session kind that has no stage machine yet. The motion is
+ * valid, but its session arrives in a later phase; runs fail explicitly
+ * instead of silently misbehaving.
+ */
+export class SessionKindNotImplementedError extends Error {
+  constructor(public readonly kind: SessionKind) {
+    super(`Sessions of kind '${kind}' are not implemented yet.`);
+    this.name = 'SessionKindNotImplementedError';
+  }
+}
+
+export function moderatedSessionFromMotion(motion: MotionView, sessionOrdinal: number, stepSeq: number): ModeratedCaucusSession {
+  if (motion.motionType !== 'moderated_caucus') throw new SessionKindNotImplementedError(sessionKindForMotion(motion.motionType));
+  const payload = motion.payload as Extract<MotionInput, { motionType: 'moderated_caucus' }>;
+  return {
+    id: `${motion.runId}_ses_${String(sessionOrdinal).padStart(6, '0')}`,
+    kind: 'moderated_caucus',
+    stage: 'opening',
+    status: 'opening',
+    topic: payload.topic,
+    totalSeconds: payload.totalDurationSeconds,
+    remainingSeconds: payload.totalDurationSeconds,
+    speakerSeconds: payload.speakerTimeSeconds,
+    priorSpeakerId: null,
+    currentSpeakerId: null,
+    origin: { type: 'passed_motion', motionId: motion.id },
+    // A passed motion is always opened from the ballot (run phase at open
+    // time) — the same suspendedPhase the reducer's fallback path records.
+    suspendedPhase: 'motion_ballot',
+    returnPhase: 'motion_window',
+    openedStepSeq: stepSeq,
+  };
+}
+
+/**
+ * §Phase-2: passed motion → the session its kind owns. Kinds without a
+ * stage machine yet throw {@link SessionKindNotImplementedError}.
+ *
+ * `sessionOrdinal` is the run's next session count (1-based) — session ids
+ * are `${runId}_ses_<ordinal>` regardless of the opening step, keeping the
+ * Phase-1 id invariant.
+ */
+export function sessionFromPassedMotion(motion: MotionView, sessionOrdinal: number, stepSeq: number): ActiveSession {
+  switch (motion.motionType) {
+    case 'moderated_caucus':
+      return moderatedSessionFromMotion(motion, sessionOrdinal, stepSeq);
+    case 'unmoderated_caucus':
+    case 'consultation_of_whole':
+    case 'present_draft_resolution':
+      throw new SessionKindNotImplementedError(sessionKindForMotion(motion.motionType));
+    default:
+      throw new SessionKindNotImplementedError(sessionKindForMotion(motion.motionType));
+  }
+}

@@ -14,7 +14,7 @@ describe('scenario package contract',()=>{
         {id:'india',country:'India'}, {id:'russia',country:'Russia'},
         {id:'united-states',country:'United States'}
       ],
-      procedure:{allowPointsOfInformation:false,allowedMotion:'moderated_caucus',fallbackCaucus:{totalDurationSeconds:300,speakerTimeSeconds:60}}
+      procedure:{allowPointsOfInformation:false,allowedMotionTypes:['moderated_caucus'],fallbackCaucus:{totalDurationSeconds:300,speakerTimeSeconds:60},precedence:expect.any(Array),configuration:expect.any(Object)}
     });
   });
   it('splits oversized paragraphs within the code-point limit',()=>{

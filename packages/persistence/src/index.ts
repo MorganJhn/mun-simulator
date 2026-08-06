@@ -2,11 +2,11 @@ import Database from 'better-sqlite3';
 import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
-import type { DelegateView, ProceduralPhase, RunConfig, RunStatus, RunView, TraceEvent, Visibility } from '../../contracts/src/index.js';
+import type { DelegateView, MotionView, ProceduralPhase, RunConfig, RunStatus, RunView, TraceEvent, Visibility } from '../../contracts/src/index.js';
 import type { Scenario } from '../../scenario/src/index.js';
 import type { CommitEffects } from '../../domain/src/resolution-outcome.js';
 import type { NewRuntimeEvent } from '../../domain/src/runtime-event.js';
-import { sha256Canonical } from '../../domain/src/canonical-json.js';
+import { canonicalJson, sha256Canonical } from '../../domain/src/canonical-json.js';
 import { Xoshiro128StarStar } from '../../domain/src/prng.js';
 import { SqliteRuntimeEventStore } from './repositories.js';
 
@@ -16,6 +16,21 @@ const now = (): string => new Date().toISOString();
 const stable = (value: unknown): string => JSON.stringify(value, Object.keys(value as object).sort());
 
 export function migrate(path: string): HarnessDatabase { return new HarnessDatabase(path); }
+function rowToMotionView(row: Record<string, unknown>): MotionView {
+  return {
+    id: String(row.id),
+    runId: String(row.run_id),
+    proposerDelegateId: String(row.proposer_delegate_id),
+    motionType: String(row.motion_type) as MotionView['motionType'],
+    payload: JSON.parse(String(row.payload_json)) as MotionView['payload'],
+    payloadHash: String(row.payload_hash),
+    validity: String(row.validity) as MotionView['validity'],
+    rulingCode: row.ruling_code === null ? null : String(row.ruling_code),
+    rulingSummary: row.ruling_summary === null ? null : String(row.ruling_summary),
+    createdStepSeq: Number(row.created_step_seq),
+    createdAt: String(row.created_at),
+  };
+}
 export class HarnessDatabase {
   readonly db: Sqlite;
   constructor(path: string) {
@@ -45,6 +60,7 @@ export class HarnessDatabase {
     18: '018_phase0_residual_integrity.sql',
     19: '019_export_audience.sql',
     20: '020_add_committee_sessions.sql',
+    21: '021_add_generic_motions.sql',
   };
   private applyMigrations(): void {
     this.db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
@@ -60,6 +76,7 @@ export class HarnessDatabase {
         try {
           this.db.transaction(() => {
             this.db.exec(readFileSync(new URL(`../../../migrations/${this.migrationFiles[version]}`, import.meta.url), 'utf8'));
+            if (version === 21) this.backfillMotionsV2();
             this.db.prepare('INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(?, ?)').run(version, now());
           })();
         } finally {
@@ -70,6 +87,18 @@ export class HarnessDatabase {
           throw new Error(`Migration ${version} left dangling foreign keys: ${JSON.stringify(violations)}`);
         }
       }
+    }
+  }
+  /** §Phase-2: legacy moderated rows → motions_v2 canonical payloads + hashes.
+   * Runs inside the migration 021 transaction (fresh DBs have no rows). */
+  private backfillMotionsV2(): void {
+    const rows = this.db.prepare('SELECT id, run_id, delegate_id, topic, total_seconds, speaker_seconds, valid, ruling, created_step_seq FROM motions').all() as Array<{ id: string; run_id: string; delegate_id: string; topic: string; total_seconds: number; speaker_seconds: number; valid: number; ruling: string; created_step_seq: number }>;
+    if (!rows.length) return;
+    const created = this.db.prepare('SELECT created_at FROM runs WHERE id=?').get(rows[0]!.run_id) as { created_at: string } | undefined;
+    const insert = this.db.prepare('INSERT INTO motions_v2(id,run_id,step_attempt_id,activity_id,proposer_delegate_id,motion_type,payload_json,payload_hash,validity,ruling_code,ruling_summary,created_step_seq,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)');
+    for (const row of rows) {
+      const payload = { motionType: 'moderated_caucus' as const, topic: row.topic, totalDurationSeconds: row.total_seconds, speakerTimeSeconds: row.speaker_seconds };
+      insert.run(row.id, row.run_id, null, null, row.delegate_id, 'moderated_caucus', canonicalJson(payload), sha256Canonical(payload), row.valid ? 'valid' : 'invalid', row.valid ? null : 'procedure_invalid', row.ruling, row.created_step_seq, created?.created_at ?? now());
     }
   }
   close(): void { this.db.close(); }
@@ -140,7 +169,7 @@ export class HarnessDatabase {
   commitStep(runId: string, type: string, summary: string, next: { status?: RunStatus; phase: ProceduralPhase; state: unknown; events: Array<Omit<TraceEvent, 'id' | 'stepId' | 'eventSeq' | 'publicSeq' | 'createdAt'>>; effects?: CommitEffects; attempt?: { id: string } }): { stepId: string; stepSeq: number } {
     return this.transaction(() => { const run = this.getRun(runId); if (!run) throw new Error('Run not found'); const stepSeq = run.stepSeq + 1; const stepId = `${runId}_step_${String(stepSeq).padStart(6, '0')}`; const timestamp = now(); const effects=next.effects??{}; this.db.prepare('INSERT INTO resolution_steps(id,run_id,step_seq,type,status,summary,created_at,completed_at) VALUES(?,?,?,?,?,?,?,?)').run(stepId,runId,stepSeq,type,'committed',summary,timestamp,timestamp); let eventSeq = (this.db.prepare('SELECT COALESCE(MAX(event_seq),0) n FROM trace_events WHERE run_id=?').get(runId) as {n:number}).n; let publicSeq = (this.db.prepare('SELECT COALESCE(MAX(public_seq),0) n FROM trace_events WHERE run_id=?').get(runId) as {n:number}).n; const insert = this.db.prepare('INSERT INTO trace_events VALUES(?,?,?,?,?,?,?,?,?,?,?)'); for (const event of next.events) { eventSeq += 1; const publicValue = event.visibility === 'public' ? ++publicSeq : null; insert.run(`${runId}_evt_${String(eventSeq).padStart(6,'0')}`,runId,stepId,eventSeq,publicValue,event.visibility,event.type,event.actorId,event.content,JSON.stringify(event.payload),timestamp); }
       for(const memory of effects.memoryWrites??[]){const table=memory.kind==='research'?'research_revisions':'notebook_revisions';const row=this.db.prepare(`SELECT COALESCE(MAX(revision),-1) revision FROM ${table} WHERE run_id=? AND delegate_id=?`).get(runId,memory.delegateId) as {revision:number};const revision=row.revision+1;this.db.prepare(`INSERT INTO ${table}(run_id,delegate_id,revision,content,code_points,hash,parent_revision,committed_step_seq) VALUES(?,?,?,?,?,?,?,?)`).run(runId,memory.delegateId,revision,memory.content,memory.codePoints,createHash('sha256').update(memory.content).digest('hex'),revision-1,stepSeq);new SqliteRuntimeEventStore(this.db).append({runId,eventType:'artifact.write_committed',authority:'authoritative',visibility:'system',channel:'technical',committedStepId:stepId,status:'committed',summary:`${memory.kind} write committed for ${memory.delegateId}.`,payload:{kind:memory.kind,delegateId:memory.delegateId,revision,codePoints:memory.codePoints,committedStepId:stepId}});}
-      for(const motion of effects.motions??[])this.db.prepare('INSERT INTO motions VALUES(?,?,?,?,?,?,?,?,?)').run(motion.id,runId,motion.delegateId,motion.topic,motion.totalSeconds,motion.speakerSeconds,motion.valid?1:0,motion.ruling,stepSeq);
+      if(effects.motions?.length)this.insertMany(runId,stepSeq,effects.motions);
       for(const ballot of effects.ballots??[]){this.db.prepare('INSERT INTO ballots VALUES(?,?,?,?,?,?,?)').run(ballot.id,runId,ballot.motionId,ballot.requiredYes,ballot.yesCount,ballot.passed?1:0,stepSeq);for(const vote of ballot.votes)this.db.prepare('INSERT INTO votes VALUES(?,?,?,?,?)').run(vote.id,ballot.id,vote.delegateId,vote.choice,vote.valid?1:0);}
       for(const draw of effects.randomDraws??[])this.db.prepare('INSERT INTO random_draws(id,run_id,step_seq,purpose,algorithm,seed,candidates_json,result_json) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING').run(draw.id,runId,stepSeq,draw.purpose,draw.algorithm,draw.seed,JSON.stringify(draw.candidates),JSON.stringify(draw.result));
       for(const delegateId of effects.speakingCountIncrements??[])this.db.prepare('UPDATE run_delegates SET speaking_count=speaking_count+1 WHERE id=?').run(delegateId);
@@ -244,12 +273,25 @@ export class HarnessDatabase {
   sessionHistory(runId: string): Array<{ id: string; kind: string; status: string; stage: string; topic: string; totalSeconds: number; remainingSeconds: number; originType: string; suspendedPhase: string; returnPhase: string; openedStepId: string | null; closedStepId: string | null; createdAt: string; completedAt: string | null }> {
     return (this.db.prepare('SELECT id,session_kind,status,stage,topic,total_seconds,remaining_seconds,origin_type,suspended_phase,return_phase,opened_step_id,closed_step_id,created_at,completed_at FROM committee_sessions WHERE run_id=? ORDER BY created_at,id').all(runId) as Record<string, unknown>[]).map((row) => ({ id: String(row.id), kind: String(row.session_kind), status: String(row.status), stage: String(row.stage), topic: String(row.topic), totalSeconds: Number(row.total_seconds), remainingSeconds: Number(row.remaining_seconds), originType: String(row.origin_type), suspendedPhase: String(row.suspended_phase), returnPhase: String(row.return_phase), openedStepId: row.opened_step_id === null ? null : String(row.opened_step_id), closedStepId: row.closed_step_id === null ? null : String(row.closed_step_id), createdAt: String(row.created_at), completedAt: row.completed_at === null ? null : String(row.completed_at) }));
   }
-  /** Valid motions ordered by the motion-validation rule (§15.2). */
-  validMotions(runId: string): Array<{ id: string; topic: string; total_seconds: number; speaker_seconds: number }> {
-    return this.db.prepare('SELECT id,topic,total_seconds,speaker_seconds FROM motions WHERE run_id=? AND valid=1 ORDER BY total_seconds DESC,speaker_seconds ASC,id ASC').all(runId) as Array<{ id: string; topic: string; total_seconds: number; speaker_seconds: number }>;
+  /** §Phase-2: generic motion repository (motions_v2). */
+  insertMany(runId: string, stepSeq: number, motions: Array<{ id: string; proposerDelegateId: string; motionType: string; payload: Record<string, unknown>; payloadHash: string; validity: 'valid' | 'invalid' | 'withdrawn'; rulingCode: string | null; rulingSummary: string | null }>): void {
+    const insert = this.db.prepare('INSERT INTO motions_v2(id,run_id,step_attempt_id,activity_id,proposer_delegate_id,motion_type,payload_json,payload_hash,validity,ruling_code,ruling_summary,created_step_seq,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)');
+    const timestamp = now();
+    for (const motion of motions) insert.run(motion.id, runId, null, null, motion.proposerDelegateId, motion.motionType, canonicalJson(motion.payload), motion.payloadHash, motion.validity, motion.rulingCode, motion.rulingSummary, stepSeq, timestamp);
   }
-  motionById(runId: string, id: string): { id: string; topic: string; total_seconds: number; speaker_seconds: number } | undefined {
-    return this.db.prepare('SELECT id,topic,total_seconds,speaker_seconds FROM motions WHERE run_id=? AND id=?').get(runId, id) as { id: string; topic: string; total_seconds: number; speaker_seconds: number } | undefined;
+  get(runId: string, motionId: string): MotionView | undefined {
+    const row = this.db.prepare('SELECT * FROM motions_v2 WHERE run_id=? AND id=?').get(runId, motionId) as Record<string, unknown> | undefined;
+    return row ? rowToMotionView(row) : undefined;
+  }
+  listValidForWindow(runId: string, motionIds: string[]): MotionView[] {
+    if (!motionIds.length) return [];
+    const placeholders = motionIds.map(() => '?').join(',');
+    const rows = this.db.prepare(`SELECT * FROM motions_v2 WHERE run_id=? AND id IN (${placeholders}) AND validity='valid' ORDER BY created_step_seq, id`).all(runId, ...motionIds) as Array<Record<string, unknown>>;
+    return rows.map(rowToMotionView);
+  }
+  listMotions(runId: string): MotionView[] {
+    const rows = this.db.prepare('SELECT * FROM motions_v2 WHERE run_id=? ORDER BY created_step_seq, id').all(runId) as Array<Record<string, unknown>>;
+    return rows.map(rowToMotionView);
   }
   /** Earliest compaction candidate (committed record_state, active session, compact/hard_stop telemetry). */
   compactionCandidate(runId: string): string | undefined {
@@ -493,7 +535,7 @@ export class HarnessDatabase {
     }
   }
   votesForRun(runId: string): unknown[] { return this.db.prepare('SELECT votes.* FROM votes JOIN ballots ON ballots.id=votes.ballot_id WHERE ballots.run_id=? ORDER BY ballots.created_step_seq,votes.delegate_id').all(runId) as unknown[]; }
-  tableRows(runId: string, table: string, orderBy: string): unknown[] { const allowed = ['resolution_steps','trace_events','procedural_snapshots','agent_sessions','invocations','provider_messages','context_telemetry','tool_calls','research_revisions','notebook_revisions','source_accesses','motions','ballots','random_draws','step_attempts','activities','activity_trace_nodes','runtime_events','stream_moments','run_control','committee_sessions']; if (!allowed.includes(table)) throw new Error('Table not exportable'); if (!/^[a-z_]+$/.test(orderBy)) throw new Error('Invalid order'); return this.db.prepare(`SELECT * FROM ${table} WHERE run_id=? ORDER BY ${orderBy}`).all(runId) as unknown[]; }
+  tableRows(runId: string, table: string, orderBy: string): unknown[] { const allowed = ['resolution_steps','trace_events','procedural_snapshots','agent_sessions','invocations','provider_messages','context_telemetry','tool_calls','research_revisions','notebook_revisions','source_accesses','motions','motions_v2','ballots','random_draws','step_attempts','activities','activity_trace_nodes','runtime_events','stream_moments','run_control','committee_sessions']; if (!allowed.includes(table)) throw new Error('Table not exportable'); if (!/^[a-z_]+$/.test(orderBy)) throw new Error('Invalid order'); return this.db.prepare(`SELECT * FROM ${table} WHERE run_id=? ORDER BY ${orderBy}`).all(runId) as unknown[]; }
 
 }
 

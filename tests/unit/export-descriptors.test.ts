@@ -5,10 +5,15 @@
  * reference descriptors by key and can never supply ad hoc order columns.
  */
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { EXPORT_TABLES, HarnessDatabase, type ExportTableKey } from '../../packages/persistence/src/index.js';
+import { HarnessApplication } from '../../packages/application/src/index.js';
+import { SimulationEngine } from '../../packages/engine/src/index.js';
+import { DeterministicMockAdapter } from '../../packages/providers/src/index.js';
+import { leasedAdvance } from '../../packages/test-support/src/index.js';
 
 interface TableInfo {
   columns: string[];
@@ -86,6 +91,45 @@ describe('export descriptor registry', () => {
   it('tableRows rejects an unknown descriptor key with a controlled error', () => {
     const store = new HarnessDatabase(join(mkdtempSync(join(tmpdir(), 'mun-export-unknown-')), 'db.sqlite'));
     expect(() => (store as unknown as { tableRows(runId: string, key: string): unknown[] }).tableRows('run_x', 'madeUpTable' as ExportTableKey)).toThrow();
+    store.close();
+  });
+
+  it('a public export omits the private Phase-7 tables while the audit export includes them', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-export-public-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const run = await app.createRun({ scenarioId: 'motion-matrix', seed: 'export-audience', mode: 'mock', mockProfile: 'no_action' });
+    // A committed step anchors the direct note.
+    const engine = new SimulationEngine(store, new DeterministicMockAdapter('no_action', {}));
+    await leasedAdvance(store, engine, run.id);
+    const delegateId = app.store.delegates(run.id)[0]!.id;
+    // Private substrate: an assignment, a submission, and a direct note.
+    app.assignDelegateController(run.id, delegateId, 'human', 'principal-1');
+    app.delegateControl(run.id).openWindow(run.id, 'motion_intent', 'all_required', null, run.stepSeq);
+    app.submitDelegateAction(run.id, {
+      opportunityId: `win_${run.id}_motion_intent_${run.stepSeq}`, delegateId, actionType: 'motion_intent', payload: { motionType: 'moderated_caucus' },
+      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 0,
+      principalId: 'principal-1', commandId: 'sub-audience',
+    });
+    app.delegateControl(run.id).openWindow(run.id, 'procedural_vote', 'all_required', null, run.stepSeq);
+    const note = app.sendDirectNote(run.id, { senderDelegateId: delegateId, recipientKind: 'delegate', recipientJson: `{"delegateId":"${delegateId}"}`, text: 'Private coordination note.' });
+    expect(note).toBeDefined();
+
+    const publicExport = app.createExports(run.id, join(root, 'exports'), 'public');
+    const auditExport = app.createExports(run.id, join(root, 'exports'), 'operator_audit');
+    const readTrace = (directory: string) => readFileSync(join(directory, 'trace.jsonl'), 'utf8');
+    const publicTrace = readTrace(publicExport.directory);
+    const auditTrace = readTrace(auditExport.directory);
+    expect(publicTrace).not.toContain('delegate_message');
+    expect(publicTrace).not.toContain('delegate_control_assignment');
+    expect(publicTrace).not.toContain('delegate_action_submission');
+    expect(publicTrace).not.toContain('Private coordination note');
+    expect(publicTrace).not.toContain('principal-1');
+    expect(auditTrace).toContain('delegate_message');
+    expect(auditTrace).toContain('delegate_control_assignment');
+    expect(auditTrace).toContain('delegate_action_submission');
+    const audiences = store.db.prepare("SELECT DISTINCT audience FROM exports WHERE run_id=?").all(run.id) as Array<{ audience: string }>;
+    expect(audiences.map((row) => row.audience).sort()).toEqual(['operator_audit', 'public']);
     store.close();
   });
 

@@ -109,7 +109,7 @@ describe('generic motions (§Phase-2)', () => {
     legacy.prepare('INSERT INTO motions(id,run_id,delegate_id,topic,total_seconds,speaker_seconds,valid,ruling,created_step_seq) VALUES(?,?,?,?,?,?,?,?,?)').run('mot_invalid', 'run_legacy', 'del_legacy', 'Bad topic', 60, 15, 0, 'The Chair requires a caucus duration from 180 through 480 seconds.', 3);
     legacy.close();
     const store = new HarnessDatabase(dbPath);
-    expect(store.schemaVersion()).toBe(23);
+    expect(store.schemaVersion()).toBe(25);
     const rows = store.db.prepare('SELECT id,motion_type,payload_json,payload_hash,validity,ruling_code,ruling_summary,proposer_delegate_id,created_step_seq FROM motions_v2 WHERE run_id=?').all('run_legacy') as Array<Record<string, unknown>>;
     expect(rows).toHaveLength(2);
     const valid = rows.find((row) => row.id === 'mot_legacy')!;
@@ -161,15 +161,16 @@ describe('generic motions (§Phase-2)', () => {
   it('§remediation: a valid but unimplemented motion kind becomes a persisted Chair ruling, never an engine failure', async () => {
     const { store, app, run } = await setup('variant-seed');
     allowAllMotionTypes(store, run.id);
-    const provider = new MotionVariantProvider(new DeterministicMockAdapter('happy_path'), { motion_type: 'unmoderated_caucus', purpose: 'Informal drafting of the working paper', total_duration_seconds: 600 });
+    const provider = new MotionVariantProvider(new DeterministicMockAdapter('happy_path'), { motion_type: 'consultation_of_whole', topic: 'Agenda item', total_duration_seconds: 600, turn_duration_seconds: 60 });
     const engine = new SimulationEngine(store, provider);
-    // Jump to the motion window; the lead delegate raises the unmoderated motion.
+    // Jump to the motion window; the lead delegate raises the COTW motion
+    // (still unimplemented — §31 regression: only unmoderated became valid).
     store.db.prepare("UPDATE runs SET phase='motion_window' WHERE id=?").run(run.id);
     const window = await leasedAdvance(store, engine, run.id);
     expect((window as { phase?: string }).phase).toBe('motion_validation');
     // The ruling is persisted through the normal motion-window reducer path.
     const motion = store.listMotions(run.id)[0]!;
-    expect(motion).toMatchObject({ motionType: 'unmoderated_caucus', validity: 'invalid', rulingCode: 'session_kind_not_implemented', rulingSummary: 'This session type is not available in the current implementation phase.' });
+    expect(motion).toMatchObject({ motionType: 'consultation_of_whole', validity: 'invalid', rulingCode: 'session_kind_not_implemented', rulingSummary: 'This session type is not available in the current implementation phase.' });
     const events = store.events(run.id, 'public');
     expect(events.some((item) => item.type === 'chair.motion_rejected')).toBe(true);
     expect(events.some((item) => item.type === 'motion.submitted')).toBe(false);
@@ -207,15 +208,17 @@ describe('generic motions (§Phase-2)', () => {
     expect(motions).toHaveLength(4);
     const byPosition = new Map(motions.map((motion) => [delegates.findIndex((item) => item.id === motion.proposerDelegateId) + 1, motion]));
     expect(byPosition.get(1)).toMatchObject({ motionType: 'moderated_caucus', validity: 'valid', rulingCode: null });
-    expect(byPosition.get(2)).toMatchObject({ motionType: 'unmoderated_caucus', validity: 'invalid', rulingCode: 'session_kind_not_implemented' });
+    // §31: unmoderated became ballot-capable in Phase 4; COTW and approved
+    // presentation remain unimplemented.
+    expect(byPosition.get(2)).toMatchObject({ motionType: 'unmoderated_caucus', validity: 'valid', rulingCode: null });
     expect(byPosition.get(3)).toMatchObject({ motionType: 'consultation_of_whole', validity: 'invalid', rulingCode: 'session_kind_not_implemented' });
     expect(byPosition.get(4)).toMatchObject({ motionType: 'present_draft_resolution', validity: 'invalid', rulingCode: 'document_not_approved' });
-    // Only the moderated motion is ballot-capable; the ruled-out motions
-    // never reach a ballot and the run stays healthy.
+    // The two ballot-capable motions order by precedence (moderated 200
+    // before unmoderated 100); the ruled-out motions never reach a ballot.
     const validation = await leasedAdvance(store, engine, run.id);
     expect((validation as { phase?: string }).phase).toBe('motion_ballot');
     const orderEvent = store.events(run.id, 'public').filter((item) => item.type === 'chair.motion_order').at(-1)!;
-    expect(orderEvent.payload.motionIds).toEqual([byPosition.get(1)!.id]);
+    expect(orderEvent.payload.motionIds).toEqual([byPosition.get(1)!.id, byPosition.get(2)!.id]);
     const ballot = await leasedAdvance(store, engine, run.id);
     expect((ballot as { phase?: string }).phase).toBe('session_execution');
     expect(store.sessionRow(store.sessionHistory(run.id)[0]!.id)!.originRefId).toBe(byPosition.get(1)!.id);

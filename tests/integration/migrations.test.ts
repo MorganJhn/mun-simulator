@@ -46,6 +46,8 @@ const MIGRATIONS = [
   '021_add_generic_motions.sql',
   '022_add_committee_documents.sql',
   '023_repair_phase2_motion_backfill.sql',
+  '024_add_runtime_event_scope.sql',
+  '025_add_deliberation_rooms.sql',
 ];
 
 const sha256Hex = (text: string): string => createHash('sha256').update(text).digest('hex');
@@ -137,7 +139,7 @@ describe('schema migrations', () => {
     store.close();
   });
 
-  it('schema-11 database upgrades to 23, preserves every legacy row, and stays functional', async () => {
+  it('schema-11 database upgrades to 25, preserves every legacy row, and stays functional', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-mig-up-'));
     const dbPath = join(root, 'db.sqlite');
     const legacy = applyUpTo(dbPath, 11);
@@ -245,7 +247,7 @@ describe('legacy motion backfill repair (§remediation Part VI)', () => {
     expect(rows.find((row) => row.id === motionB)?.created_at).toBe('2025-06-01T00:00:00.000Z');
     expect(rows.find((row) => row.id === 'mot_native_0000000005_000001')?.created_at).toBe('2026-02-02T00:00:00.000Z');
     expect(store.db.pragma('foreign_key_check')).toHaveLength(0);
-    expect(store.schemaVersion()).toBe(23);
+    expect(store.schemaVersion()).toBe(25);
     store.close();
   });
 });

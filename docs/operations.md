@@ -5,10 +5,30 @@ Use Node 22 or later and pnpm 10.
 ## Local checks
 
 Run `pnpm db:migrate`, `pnpm scenario:validate`, and `pnpm mock:smoke` for a
-credential-free local check. Run `pnpm stream:verify` to verify the latest
-completed run's stream projection and integrity in a temporary copy of the
-database (exit code 5 when a check fails). Start the API with
-`pnpm tsx apps/api/src/index.ts` and the web client with `pnpm --dir apps/web vite`.
+credential-free local check. Run `pnpm stream:verify` (committee projection),
+`pnpm substream:verify` (room projections), and `pnpm documents:verify`
+(document milestones, revision continuity, and Phase-7 integrity) — each in a
+temporary copy of the database, exit code 5 when a check fails. Start the API
+with `pnpm tsx apps/api/src/index.ts` and the web client with
+`pnpm --dir apps/web vite`.
+
+## Chair controls
+
+Procedural control uses a separate command type from execution control:
+
+- `GET /api/v2/runs/:runId/chair-capabilities` (operator) — the server
+  computes per-action eligibility, eligible targets, and constraints; the
+  frontend never infers them.
+- `POST /api/v2/runs/:runId/chair-commands` (operator, Idempotency-Key) —
+  accepts a command only when its expectations match committed state
+  exactly; otherwise `409 stale_expectations` with the actual values. The
+  engine executes accepted commands on its next advance with coordinator
+  priority; stale accepted commands are rejected automatically.
+
+Delegate-facing surfaces: controller assignments
+(`/controllers`), durable opportunities (`/opportunities`), action
+submissions (`/opportunities/:id/submissions`), direct notes (`/notes`), and
+the position-paper workflow (`/delegates/:id/position-paper`).
 
 ## Provider setup
 

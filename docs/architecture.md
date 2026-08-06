@@ -122,3 +122,59 @@ temporary copy of the database.
 procedural draw; the store retains the seed material and result in the trace.
 Reduction uses provider completion order only to settle parallel work, never
 to order committed effects.
+
+## Committee sessions (Phases 5–6)
+
+Sessions are first-class domain objects (`committee_sessions`), opened only
+by a motion that passed validation or by a Chair command, and closed by the
+session handler. Each kind is implemented by a registered handler
+(`packages/application/src/sessions`), never by bespoke engine branches:
+
+- **moderated/unmoderated caucuses** — floor rotation and room turns;
+- **consultation of the whole** (Phase 5) — the whole committee on the
+  floor, fair deterministic recognition, an empty-floor policy, and
+  commit-only time accounting;
+- **draft-resolution presentation** (Phase 6) — an approved FROZEN
+  revision is presented by its sponsors; selected questions and their
+  linked answers settle as one question exchange.
+
+Sessions record their origin (`passed_motion`, `chair_command`,
+`scenario_fallback`); committed session events project as their own moment
+kinds (`document_presentation`, `question_exchange`).
+
+## Procedural Chair control (Phase 7)
+
+Execution control (`play_next`, `start_auto`, …) is deliberately separate
+from procedural control. Chair commands (`chair_commands`) are accepted
+with exact expectations (`step_seq`, `phase`, `control_revision`,
+`active_session_id`) and are executed by the coordinator with **priority**:
+at each advance the engine claims the earliest accepted command whose
+expectations still match committed state, plans it as a normal resolution
+(one system `chair_ruling` activity), and commits it through the same
+planner/reducer/committer path as any step — never a bypass. Commands whose
+expectation window passed are rejected as stale. Server-computed
+capabilities (`/chair-capabilities`) are the only eligibility source the
+frontend may render.
+
+## Controller-neutral delegates (Phase 7)
+
+Every delegate has a controller type (`agent`, `human`, `assisted`) with one
+active assignment at a time. Participation windows are durable opportunities
+opened around worker loops (`motion_intent`, `procedural_vote`,
+`floor_request`, `recognized_speech`, `substream_room_turn`,
+`presentation_question`, `presentation_answer`); **no worker ever waits on a
+human** — windows settle in the loop's `finally`, and human submissions land
+in `delegate_action_submissions` without blocking anything. Direct notes
+(`delegate_messages`) are distinct from deliberation-room messages and are
+never part of the public projection; position papers are Phase-3 documents of
+type `position_paper` owned by one delegate.
+
+## Public versus omniscient export (Phase 7)
+
+Exports carry an audience (`public`, `operator_audit`). A public export
+omits the private tables (direct notes, deliveries, submissions, controller
+assignments); the omniscient audit export includes private committee content
+but strips provider wire bodies and never includes secrets. Exports of the
+same database are byte-reproducible (`pnpm documents:verify`,
+`pnpm stream:verify`, `pnpm substream:verify` rebuild projections and
+compare canonical outputs).

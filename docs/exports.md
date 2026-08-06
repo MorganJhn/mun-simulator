@@ -5,6 +5,12 @@ run summary, research banks, and notebooks. Files use UTF-8, LF endings, and
 stable record ordering. A repeated export of unchanged state has identical
 content.
 
+Exports carry an audience (`public` or `operator_audit`). A public export
+omits the private Phase-7 tables (direct notes, note deliveries, delegate
+action submissions, and controller assignments); the audit export includes
+them. Both strip provider wire bodies and never include secrets or raw user
+accounts.
+
 ## Audit trace
 
 The JSONL trace is a deterministic, ordered audit of the whole run. Every

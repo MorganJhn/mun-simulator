@@ -1,0 +1,2 @@
+documents:
+  - { id: matrix-source, title: Matrix source, publisher: MUN Harness, published_date: 2024-12-31, source_url: local:harness/matrix-source, origin: harness, retrieved_date: 2026-08-03, knowledge_date: 2024-12-31, sha256: 18791f79fbbbc968f146011bafacd358c13c6a9cd21fd4246fe7a0df0893b29b, local_path: documents/matrix-source.md, document_type: guide }

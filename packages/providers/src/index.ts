@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { InvocationReason, MockProfile } from '../../contracts/src/index.js';
+import type { MotionInput } from '../../contracts/src/index.js';
 import { OpportunityDeadlineExceededError, abortableSleep, abortReasonError, remainingMs, requestSignal } from '../../domain/src/cancellation.js';
 
 export interface ProviderToolCall { id: string; name: string; arguments: Record<string, unknown>; }
@@ -17,10 +18,44 @@ export interface ProviderAdapter { readonly id: string; complete(input: Provider
 export function redactSecrets(value: unknown): unknown { if(Array.isArray(value))return value.map(redactSecrets);if(value&&typeof value==='object'){const output:Record<string,unknown>={};for(const [key,entry] of Object.entries(value as Record<string,unknown>)){const secret=key.toLowerCase().includes('authorization')||key.toLowerCase().includes('api_key')||key.toLowerCase().includes('cookie');output[key]=secret?'[REDACTED]':redactSecrets(entry);}return output;}return value; }
 const call = (input: ProviderCallInput, name: string, args: Record<string, unknown>): ProviderCallResult => ({ content: '', toolCalls: [{ id: `call_${createHash('sha256').update(`${input.runSeed}:${input.delegateId}:${input.reason}:${input.opportunityId}:${input.continuation}`).digest('hex').slice(0,16)}`, name, arguments:args }], rawRequest:{ adapter:'deterministic-mock', reason:input.reason }, rawResponse:{ tool:name, arguments:args }, usage:{ inputTokens:100, outputTokens:40,cachedTokens:0 }, finishReason:'tool_calls',providerRequestId:`mock_${createHash('sha256').update(`${input.delegateId}:${input.opportunityId}:${input.continuation}`).digest('hex').slice(0,16)}` });
 const withCallId = (result: ProviderCallResult, id: string): ProviderCallResult => ({...result,toolCalls:result.toolCalls.map((tool)=>({...tool,id}))});
+
+/** §remediation Part VIII: 1-based roster position from the delegate-ID
+ * parsing (legacy `del_1` and run-scoped `del_<hash>_0001` both end in the
+ * position). */
+export function rosterPositionOf(delegateId: string): number | null {
+  const match = /(?:^del_|_del_|_)(\d{1,4})$/.exec(delegateId);
+  if (!match) return null;
+  const value = Number(match[1]);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
+/** §remediation Part VIII: convert a camelCase MotionInput into the
+ * raise_motion tool arguments (the mirror of motionInputFromTool). */
+export function motionArgumentsFor(input: MotionInput): Record<string, unknown> {
+  switch (input.motionType) {
+    case 'moderated_caucus':
+      return { motion_type: 'moderated_caucus', topic: input.topic, total_duration_seconds: input.totalDurationSeconds, speaker_time_seconds: input.speakerTimeSeconds };
+    case 'unmoderated_caucus':
+      return { motion_type: 'unmoderated_caucus', purpose: input.purpose, total_duration_seconds: input.totalDurationSeconds };
+    case 'consultation_of_whole':
+      return { motion_type: 'consultation_of_whole', topic: input.topic, total_duration_seconds: input.totalDurationSeconds, turn_duration_seconds: input.turnDurationSeconds };
+    case 'present_draft_resolution':
+      return { motion_type: 'present_draft_resolution', draft_resolution_id: input.draftResolutionId };
+  }
+}
+
+/** §remediation Part VIII: optional deterministic motion scripting without
+ * changing any default profile. */
+export interface DeterministicMockOptions {
+  /** Motions to raise by roster position (1-based). The default motion path
+   * is retained for unscripted positions. Independent of provider
+   * completion timing. */
+  motionByRosterPosition?: Partial<Record<number, MotionInput>>;
+}
 const freeText = (input: ProviderCallInput): ProviderCallResult => ({content:'Synthetic free text without a tool call.',toolCalls:[],rawRequest:{adapter:'deterministic-mock',reason:input.reason},rawResponse:{fault:'free_text'},usage:{inputTokens:100,outputTokens:40,cachedTokens:0},finishReason:'stop',providerRequestId:`mock_fault_${input.delegateId}`});
 export class DeterministicMockAdapter implements ProviderAdapter {
   readonly id = 'deterministic-mock-v1';
-  constructor(private readonly profile: MockProfile) {}
+  constructor(private readonly profile: MockProfile, private readonly options: DeterministicMockOptions = {}) {}
   async probe(input: { reasoningEffort?: string } = {}): Promise<Record<string, unknown>> { const reasoningEffort=input.reasoningEffort??'high';return { adapterVersion:this.id,basicResponse:true,toolCall:true,sequentialTools:true,multipleReadOnlyTools:true,strictSchema:true,reasoningEfforts:{[reasoningEffort]:true},exposedReasoning:false,usageFields:{promptTokens:true,completionTokens:true,cachedTokens:true},providerRequestIds:true,timeoutBehavior:'deterministic mock has no transport timeout',invalidRequest:true,streaming:false,contextLimit:300000 }; }
   async countTokens(input: { text: string }): Promise<{ tokens: number }> { return { tokens: Math.ceil(Buffer.byteLength(input.text,'utf8') / 2) }; }
   async complete(input: ProviderCallInput): Promise<ProviderCallResult> {
@@ -40,7 +75,7 @@ export class DeterministicMockAdapter implements ProviderAdapter {
       if(this.profile==='fault_injection'&&thirdDelegate)return call(input,'write_research_bank',{content:'X'.repeat(16001),expected_revision:0});
       return call(input, 'write_research_bank', { content: `# ${input.country} preparation\n\n${suffix}`, expected_revision: 0 });
     }
-    if (input.reason === 'motion_intent') { if (this.profile === 'no_action') return call(input,'end_turn',{ opportunity_id:input.opportunityId,outcome:'no_action' }); if (this.profile === 'fault_injection' && leadDelegate) return call(input,'raise_motion',{ opportunity_id:input.opportunityId,motion_type:'moderated_caucus',topic:'Invalid synthetic motion',total_duration_seconds:60,speaker_time_seconds:15 }); return call(input,'raise_motion',{ opportunity_id:input.opportunityId,motion_type:'moderated_caucus',topic:'Transparency and verification measures in outer space',total_duration_seconds:300,speaker_time_seconds:60 }); }
+    if (input.reason === 'motion_intent') { if (this.profile === 'no_action') return call(input,'end_turn',{ opportunity_id:input.opportunityId,outcome:'no_action' }); if (this.profile === 'fault_injection' && leadDelegate) return call(input,'raise_motion',{ opportunity_id:input.opportunityId,motion_type:'moderated_caucus',topic:'Invalid synthetic motion',total_duration_seconds:60,speaker_time_seconds:15 }); const position=rosterPositionOf(input.delegateId);const scripted=position===null?undefined:this.options.motionByRosterPosition?.[position];if(scripted)return call(input,'raise_motion',{ opportunity_id:input.opportunityId,...motionArgumentsFor(scripted) }); return call(input,'raise_motion',{ opportunity_id:input.opportunityId,motion_type:'moderated_caucus',topic:'Transparency and verification measures in outer space',total_duration_seconds:300,speaker_time_seconds:60 }); }
     if (input.reason === 'procedural_vote') return call(input,'cast_vote',{ opportunity_id:input.opportunityId,ballot_id:'ballot_current',choice: this.profile === 'fault_injection' && leadDelegate ? 'abstain' : 'yes' });
     if (input.reason === 'floor_intent') { if (this.profile === 'no_action') return call(input,'end_turn',{ opportunity_id:input.opportunityId,outcome:'no_action' }); return call(input,'request_floor',{ opportunity_id:input.opportunityId }); }
     if (input.reason === 'recognized_speech') return call(input,'give_speech',{ opportunity_id:input.opportunityId,text:this.profile==='fault_injection'&&leadDelegate?'synthetic '.repeat(20_000):`The delegate of ${input.country} supports synthetic transparency measures for peaceful outer space use.` });

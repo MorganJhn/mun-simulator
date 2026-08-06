@@ -243,7 +243,8 @@ describe('session kernel (§Phase-1)', () => {
     expect(state.motionIds).toEqual([]);
     expect(state.selectedMotionId).toBeNull();
     expect(store.events(run.id, 'public').some((item) => item.type === 'chair.fallback_caucus')).toBe(true);
-    const window2Motions = store.db.prepare('SELECT COUNT(*) AS n FROM motions_v2 WHERE run_id=? AND id NOT IN (SELECT id FROM motions_v2 WHERE run_id=? AND created_step_seq <= ?)').get(run.id, run.id, window1[0]!.id) as { n: number };
+    // Window 2 produced no motion rows at all — motion A was not reused.
+    const window2Motions = store.db.prepare('SELECT COUNT(*) AS n FROM motions_v2 WHERE run_id=? AND created_step_seq > (SELECT MIN(created_step_seq) FROM motions_v2 WHERE run_id=?)').get(run.id, run.id) as { n: number };
     expect(window2Motions.n).toBe(0);
     store.close();
   });

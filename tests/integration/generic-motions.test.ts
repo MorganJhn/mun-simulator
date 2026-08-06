@@ -16,13 +16,13 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { HarnessDatabase } from '../../packages/persistence/src/index.js';
+import { HarnessDatabase, SqliteWorkerLeaseRepository } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { SimulationEngine } from '../../packages/engine/src/index.js';
 import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput, type ProviderCallResult } from '../../packages/providers/src/index.js';
 import { leasedAdvance } from '../../packages/test-support/src/index.js';
 import { canonicalJson, sha256Canonical } from '../../packages/domain/src/canonical-json.js';
-import { SessionKindNotImplementedError } from '../../packages/domain/src/session.js';
+import type { CommitEffects, ProposedTraceEvent } from '../../packages/domain/src/resolution-outcome.js';
 
 const MIGRATIONS = [
   '001_initial.sql', '002_create_run_requests.sql', '003_add_message_payload.sql',
@@ -44,6 +44,23 @@ function applyUpTo(path: string, upTo: number): Database.Database {
   for (let v = 1; v <= upTo; v += 1) db.exec(migrationSql(v));
   for (let v = 1; v <= upTo; v += 1) db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)').run(v, '2026-01-01T00:00:00.000Z');
   return db;
+}
+
+const now = (): string => new Date().toISOString();
+
+/** Fenced direct commit (document flows — mirrors committee-documents). */
+function commitDirect(store: HarnessDatabase, runId: string, type: string, summary: string, events: ProposedTraceEvent[], effects: CommitEffects): void {
+  const run = store.getRun(runId)!;
+  const runHash = createHash('sha256').update(runId).digest('hex').slice(0, 24);
+  const attemptId = `sat_${runHash}_${String(run.stepSeq + 1).padStart(10, '0')}_e1_r1`;
+  const owner = `worker-${runHash}`;
+  const leases = new SqliteWorkerLeaseRepository(store.db);
+  const acquired = leases.acquire({ runId, owner, ttlMs: 30_000, now: now() });
+  if (!acquired.ok) throw new Error('Test lease unavailable');
+  store.insertAttempt(attemptId, runId, null, run.stepSeq + 1, run.phase, type, 'running', owner, acquired.epoch, 0, null, now(), null, null);
+  store.setActiveAttempt(runId, attemptId, owner);
+  store.commitStep(runId, type, summary, { phase: run.phase, state: store.state(runId), events, effects, attempt: { id: attemptId } });
+  leases.release(runId, owner, acquired.epoch);
 }
 
 /** Provider that raises a specific motion variant for the lead delegate. */
@@ -164,6 +181,101 @@ describe('generic motions (§Phase-2)', () => {
     // The run stays healthy; the defensive exception is unreachable.
     const next = await leasedAdvance(store, engine, run.id);
     expect((next as { phase?: string }).phase).toBe('session_execution');
+    store.close();
+  });
+
+  it('§remediation: the motion variant matrix rules every kind through the normal motion-window path', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-motion-matrix-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const run = await app.createRun({ scenarioId: 'motion-matrix', mode: 'mock', mockProfile: 'happy_path', seed: 'matrix' });
+    const delegates = store.delegates(run.id);
+    expect(delegates).toHaveLength(4);
+    const provider = new DeterministicMockAdapter('happy_path', {
+      motionByRosterPosition: {
+        1: { motionType: 'moderated_caucus', topic: 'Transparency measures', totalDurationSeconds: 300, speakerTimeSeconds: 60 },
+        2: { motionType: 'unmoderated_caucus', purpose: 'Informal drafting of the working paper', totalDurationSeconds: 600 },
+        3: { motionType: 'consultation_of_whole', topic: 'Agenda item', totalDurationSeconds: 600, turnDurationSeconds: 60 },
+        4: { motionType: 'present_draft_resolution', draftResolutionId: 'doc_missing' },
+      },
+    });
+    const engine = new SimulationEngine(store, provider);
+    store.db.prepare("UPDATE runs SET phase='motion_window' WHERE id=?").run(run.id);
+    const window = await leasedAdvance(store, engine, run.id);
+    expect((window as { phase?: string }).phase).toBe('motion_validation');
+    const motions = store.listMotions(run.id);
+    expect(motions).toHaveLength(4);
+    const byPosition = new Map(motions.map((motion) => [delegates.findIndex((item) => item.id === motion.proposerDelegateId) + 1, motion]));
+    expect(byPosition.get(1)).toMatchObject({ motionType: 'moderated_caucus', validity: 'valid', rulingCode: null });
+    expect(byPosition.get(2)).toMatchObject({ motionType: 'unmoderated_caucus', validity: 'invalid', rulingCode: 'session_kind_not_implemented' });
+    expect(byPosition.get(3)).toMatchObject({ motionType: 'consultation_of_whole', validity: 'invalid', rulingCode: 'session_kind_not_implemented' });
+    expect(byPosition.get(4)).toMatchObject({ motionType: 'present_draft_resolution', validity: 'invalid', rulingCode: 'document_not_approved' });
+    // Only the moderated motion is ballot-capable; the ruled-out motions
+    // never reach a ballot and the run stays healthy.
+    const validation = await leasedAdvance(store, engine, run.id);
+    expect((validation as { phase?: string }).phase).toBe('motion_ballot');
+    const orderEvent = store.events(run.id, 'public').filter((item) => item.type === 'chair.motion_order').at(-1)!;
+    expect(orderEvent.payload.motionIds).toEqual([byPosition.get(1)!.id]);
+    const ballot = await leasedAdvance(store, engine, run.id);
+    expect((ballot as { phase?: string }).phase).toBe('session_execution');
+    expect(store.sessionRow(store.sessionHistory(run.id)[0]!.id)!.originRefId).toBe(byPosition.get(1)!.id);
+    store.close();
+  });
+
+  it('§remediation: an approved presentation passes the document gate and hits only the capability ruling', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-matrix-approved-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const run = await app.createRun({ scenarioId: 'motion-matrix', mode: 'mock', mockProfile: 'happy_path', seed: 'matrix-approved' });
+    const chair = store.delegates(run.id)[0]!;
+    // Phase 3 flow: working paper → submitted → approved (frozen, symbol).
+    const created = app.documents.createDocument({ runId: run.id, delegateId: chair.id, documentType: 'working_paper', title: 'Transparency and verification', topic: 'Transparency and verification', context: 'preparation' });
+    commitDirect(store, run.id, 'document.created', 'document.created', created.events, created.effects);
+    const documentId = created.effects.documentCreates![0]!.id;
+    const revision = app.documents.listRevisions(run.id, documentId).find((item) => item.revision === 0)!;
+    const submitted = app.documents.submitDocument({ runId: run.id, documentId, delegateId: chair.id, opportunityId: 'opp_1', submittedRevision: 0, contentHash: revision.contentHash });
+    commitDirect(store, run.id, 'document.submitted', 'document.submitted', submitted.events, submitted.effects);
+    const approved = app.documents.reviewDraftResolution({ runId: run.id, delegateId: chair.id, action: 'approve_draft_resolution', documentId, expectedRevision: 0, assignedSymbol: 'A/RES/2026/1' });
+    commitDirect(store, run.id, 'document.approved', 'document.approved', approved.events, approved.effects);
+    // Position 1 raises the presentation for the approved document; the
+    // other positions raise out-of-bounds motions so the window holds no
+    // other valid candidate.
+    const provider = new DeterministicMockAdapter('happy_path', {
+      motionByRosterPosition: {
+        1: { motionType: 'present_draft_resolution', draftResolutionId: documentId },
+        2: { motionType: 'moderated_caucus', topic: 'Too short', totalDurationSeconds: 60, speakerTimeSeconds: 15 },
+        3: { motionType: 'moderated_caucus', topic: 'Too short', totalDurationSeconds: 60, speakerTimeSeconds: 15 },
+        4: { motionType: 'moderated_caucus', topic: 'Too short', totalDurationSeconds: 60, speakerTimeSeconds: 15 },
+      },
+    });
+    const engine = new SimulationEngine(store, provider);
+    store.db.prepare("UPDATE runs SET phase='motion_window' WHERE id=?").run(run.id);
+    await leasedAdvance(store, engine, run.id);
+    const presentation = store.listMotions(run.id).find((motion) => motion.motionType === 'present_draft_resolution')!;
+    // The document prerequisite PASSES; only the capability check fails.
+    expect(presentation).toMatchObject({ motionType: 'present_draft_resolution', validity: 'invalid', rulingCode: 'session_kind_not_implemented' });
+    // The run stays healthy: the empty valid window falls back to the caucus.
+    const validation = await leasedAdvance(store, engine, run.id);
+    expect((validation as { phase?: string }).phase).toBe('session_execution');
+    expect(store.sessionHistory(run.id)[0]).toMatchObject({ originType: 'scenario_fallback' });
+    store.close();
+  });
+
+  it('§remediation: a scenario-disabled motion kind is ruled motion_not_allowed before capability', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-matrix-disabled-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'matrix-disabled' });
+    // smoke-paros permits moderated_caucus ONLY; script an unmoderated motion.
+    const provider = new DeterministicMockAdapter('happy_path', {
+      motionByRosterPosition: { 1: { motionType: 'unmoderated_caucus', purpose: 'Drafting', totalDurationSeconds: 600 } },
+    });
+    const engine = new SimulationEngine(store, provider);
+    store.db.prepare("UPDATE runs SET phase='motion_window' WHERE id=?").run(run.id);
+    await leasedAdvance(store, engine, run.id);
+    const unmoderated = store.listMotions(run.id).find((motion) => motion.motionType === 'unmoderated_caucus')!;
+    expect(unmoderated.validity).toBe('invalid');
+    expect(unmoderated.rulingCode).toBe('motion_not_allowed');
     store.close();
   });
 

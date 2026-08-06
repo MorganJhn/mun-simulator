@@ -57,14 +57,14 @@ const runAuto=async(runId:string)=>{app.acceptControl(`cli_${Date.now()}_${Math.
 const runBoundary=async(runId:string)=>{app.acceptControl(`cli_${Date.now()}_${Math.random()}`,runId,'start_auto','boundary');await app.coordinator.waitForIdle(runId);return app.getRun(runId);};
 const runPause=async(runId:string)=>{app.acceptControl(`cli_${Date.now()}_${Math.random()}`,runId,'pause_after_step');return app.getRun(runId);};
 const runStop=async(runId:string)=>{app.acceptControl(`cli_${Date.now()}_${Math.random()}`,runId,'stop_now');return app.getRun(runId);};
-const scenarioValidate=(path?:string)=>{if(path){const resolved=resolve(path);const scenario=loadScenario(dirname(resolved),basename(resolved));console.log(`${scenario.id}: valid (${scenario.delegations.length} delegates)`);return;}for(const id of ['paros-2024','smoke-paros']){const scenario=loadScenario(scenarioRoot,id);console.log(`${scenario.id}: valid (${scenario.delegations.length} delegates)`);}};
+const scenarioValidate=(path?:string)=>{if(path){const resolved=resolve(path);const scenario=loadScenario(dirname(resolved),basename(resolved));console.log(`${scenario.id}: valid (${scenario.delegations.length} delegates)`);return;}for(const id of ['paros-2024','smoke-paros','motion-matrix']){const scenario=loadScenario(scenarioRoot,id);console.log(`${scenario.id}: valid (${scenario.delegations.length} delegates)`);}};
 const serve=async()=>{const host=process.env.MUN_HOST??'127.0.0.1';if(host!=='127.0.0.1'&&host!=='localhost'&&host!=='::1')console.warn(`WARNING: ${host} is an unsupported remote bind. This API has no authentication.`);const server=buildServer(app);await server.listen({host,port:Number(process.env.MUN_PORT??4310)});};
 const [command,...args]=argv;
 if(command==='serve')await serve();
 else if(command==='db:migrate'||(command==='db'&&args[0]==='migrate'))console.log('Database migrations are current.');
 else if(command==='integrity'||(command==='db'&&(args[0]==='integrity'||args[0]==='check')))output(app.integrity(command==='integrity'?args[0]??'':args[1]??''));
 else if(command==='scenario:validate')scenarioValidate();
-else if(command==='scenario'&&args[0]==='list')output(['paros-2024','smoke-paros'].map((id)=>{const scenario=loadScenario(scenarioRoot,id);return{id:scenario.id,committee:scenario.committee,agenda:scenario.agenda,delegates:scenario.delegations.length};}));
+else if(command==='scenario'&&args[0]==='list')output(['paros-2024','smoke-paros','motion-matrix'].map((id)=>{const scenario=loadScenario(scenarioRoot,id);return{id:scenario.id,committee:scenario.committee,agenda:scenario.agenda,delegates:scenario.delegations.length};}));
 else if(command==='scenario'&&args[0]==='validate')scenarioValidate(args[1]);
 else if(command==='provider:probe'){const model=flag('--model');const reasoningEffort=flag('--reasoning');output(await app.probeProvider({mode:args[0]==='provider'?'provider':'mock',...(model===undefined?{}:{model}),...(reasoningEffort===undefined?{}:{reasoningEffort})}));}
 else if(command==='provider'&&args[0]==='probe'){const model=flag('--model');const reasoningEffort=flag('--reasoning');output(await app.probeProvider({mode:flag('--provider')==='opencode-go'?'provider':'mock',...(model===undefined?{}:{model}),...(reasoningEffort===undefined?{}:{reasoningEffort})}));}

@@ -1,0 +1,24 @@
+schema_version: 1
+id: motion-matrix
+title: Motion Matrix
+committee:
+  name: United Nations General Assembly First Committee
+  short_name: UNGA First Committee
+agenda: Preventing an arms race in outer space
+knowledge_cutoff: 2024-12-31
+default_seed: matrix-v0
+roster: [China, France, United Kingdom, United States]
+procedure:
+  allowed_motions: [moderated_caucus, unmoderated_caucus, consultation_of_whole, present_draft_resolution]
+  allow_points_of_information: false
+  fallback_caucus:
+    topic: Transparency and verification measures for reducing threats in outer space
+    total_duration_seconds: 300
+    speaker_time_seconds: 60
+  precedence:
+    - { motion_type: moderated_caucus, priority: 200, tie_break: deterministic_draw }
+    - { motion_type: unmoderated_caucus, priority: 100, tie_break: longer_duration }
+    - { motion_type: consultation_of_whole, priority: 100, tie_break: longer_duration }
+    - { motion_type: present_draft_resolution, priority: 100, tie_break: longer_duration }
+  completion:
+    max_sessions: 2

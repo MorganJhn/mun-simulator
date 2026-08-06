@@ -322,12 +322,14 @@ export function SubstreamRoom({ runId, room, detail, detailLoading, delegates, r
 }
 
 /** Prefill the submission editor with a valid post-message turn; the
- * operator can extend it with room actions or a document batch. */
+ * operator can extend it with room actions or a document batch. The tool
+ * schema requires room_actions, so the template carries an empty array. */
 function defaultDraft(opportunity: SubstreamOpportunity, room: SubstreamSummary): string {
   return JSON.stringify(
     {
       opportunity_id: opportunity.id,
       room_id: room.id,
+      room_actions: [],
       terminal_action: 'post_room_message',
       message: { text: '' },
     },

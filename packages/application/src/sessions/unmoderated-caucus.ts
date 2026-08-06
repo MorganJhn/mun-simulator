@@ -359,7 +359,7 @@ function settleOneTurn(input: SettleTurnInput): void {
     if (paper) session.workingPaperIds.push(paper.id);
     session.activeRoomIds.push(roomId);
     if (createAction.access !== 'invite_only') {
-      events.push(event('public', 'substream.room_opened', `${delegate.country} opens a ${createAction.kind} room “${createAction.title}”.`, delegate.id, { roomId, kind: createAction.kind }));
+      events.push(event('public', 'substream.room_opened', `${delegate.country} opens a ${createAction.kind} room “${createAction.title}”.`, delegate.id, { roomId, kind: createAction.kind, access: createAction.access }));
     }
     consume('consumed', parsed);
     return;
@@ -646,7 +646,8 @@ function settleDocumentBatch(input: {
     effects.documentConflictChanges = [...(effects.documentConflictChanges ?? []), change];
   }
   if (settlement.accepted.length > 0) {
-    events.push(event('public', 'substream.document_revision_committed', `${delegate.country} commits document operations in ${roomId}.`, delegate.id, { roomId, documentId, revision: settlement.createsRevision ? committedRevision : baseRevision, accepted: settlement.accepted.length, rejected: settlement.rejected.length }));
+    const roomAccess = context.rooms.get(roomId)?.access;
+    events.push(event(roomAccess === 'invite_only' ? 'delegate_private' : 'public', 'substream.document_revision_committed', `${delegate.country} commits document operations in ${roomId}.`, delegate.id, { roomId, documentId, revision: settlement.createsRevision ? committedRevision : baseRevision, accepted: settlement.accepted.length, rejected: settlement.rejected.length }));
   }
 }
 

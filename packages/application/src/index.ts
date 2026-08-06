@@ -20,6 +20,21 @@ import { DocumentService } from './document-service.js';
 import { RecoveryService } from './recovery-service.js';
 import { toExecutionError } from './execution.js';
 import { RunCoordinator, type AdvanceOptions } from './coordinator.js';
+import { SubstreamService } from './substream-service.js';
+export { SubstreamService };
+export type {
+  SubstreamAction,
+  SubstreamActionBody,
+  SubstreamBudget,
+  SubstreamDetail,
+  SubstreamDocument,
+  SubstreamMember,
+  SubstreamMessage,
+  SubstreamOpportunity,
+  SubstreamSession,
+  SubstreamSubmissionBody,
+  SubstreamSummary,
+} from './substream-service.js';
 import type { LivePublisher, WorkerLeaseRepository } from '../../ports/src/index.js';
 import type { MockProfile, RunConfig, RunView } from '../../contracts/src/index.js';
 import type { ControlAction, RunControlView, RunExecutionMode } from '../../domain/src/run-control.js';

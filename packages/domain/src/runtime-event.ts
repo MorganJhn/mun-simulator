@@ -10,6 +10,13 @@ export type RuntimeEventAuthority = 'observational' | 'authoritative';
 export type RuntimeEventVisibility = 'public' | 'delegate_private' | 'omniscient' | 'system';
 export type RuntimeEventChannel = 'proceeding' | 'ambient' | 'trace' | 'control' | 'technical';
 
+/**
+ * §Phase-4: event audience scope. `committee` is the default procedural
+ * stream; `substream` marks deliberation-room content. streamSeq remains
+ * globally monotonic; roomSeq is monotonic within one (run, scopeId) room.
+ */
+export type RuntimeEventScope = 'committee' | 'substream';
+
 export interface RuntimeEventBase {
   id: string;
   runId: string;
@@ -18,6 +25,12 @@ export interface RuntimeEventBase {
   authority: RuntimeEventAuthority;
   visibility: RuntimeEventVisibility;
   channel: RuntimeEventChannel;
+  /** §Phase-4: event audience scope; defaults to 'committee'. */
+  scope?: RuntimeEventScope;
+  /** §Phase-4: the room id for scope='substream' events. */
+  scopeId?: string;
+  /** §Phase-4: monotonic within one room; allocated at append time. */
+  roomSeq?: number;
   stepAttemptId?: string;
   committedStepId?: string;
   activityId?: string;

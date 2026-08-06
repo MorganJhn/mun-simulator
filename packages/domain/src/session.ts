@@ -8,6 +8,7 @@
  * `committee_sessions`; `runs.state_json` holds only the active session.
  */
 import type { MotionInput, MotionType, MotionView, ProceduralPhase } from '../../contracts/src/index.js';
+import { calculateUnmoderatedCycles } from './deliberation-room.js';
 
 export type SessionKind =
   | 'moderated_caucus'
@@ -71,7 +72,36 @@ export interface ModeratedCaucusSession
   currentSpeakerId: string | null;
 }
 
-export type ActiveSession = ModeratedCaucusSession;
+/** §Phase-4: an unmoderated caucus drives bounded deliberation rooms
+ * (substreams) through simulated cycles. The parent clock advances exactly
+ * once per committed cycle settlement (remainingSeconds -= secondsPerCycle);
+ * provider latency never consumes simulated time. */
+export interface UnmoderatedCaucusSession
+  extends ActiveSessionBase {
+  kind: 'unmoderated_caucus';
+
+  stage:
+    | 'opening'
+    | 'cycle_open'
+    | 'rooms_active'
+    | 'cycle_settlement'
+    | 'final_consolidation'
+    | 'closing';
+
+  purpose: string;
+
+  cycle: number;
+  maxCycles: number;
+  secondsPerCycle: number;
+
+  activeRoomIds: string[];
+  dormantRoomIds: string[];
+  workingPaperIds: string[];
+
+  finalCycle: boolean;
+}
+
+export type ActiveSession = ModeratedCaucusSession | UnmoderatedCaucusSession;
 
 /**
  * §remediation: explicit scenario completion policy. The Phase-1 constant
@@ -137,6 +167,37 @@ export function moderatedSessionFromMotion(motion: MotionView, sessionOrdinal: n
   };
 }
 
+/** §Phase-4: an unmoderated caucus opened from a passed motion. The session
+ * clock comes from the motion's duration; the cycle count derives from the
+ * duration (calculateUnmoderatedCycles) and each cycle consumes an equal
+ * slice of simulated time at settlement. */
+export function unmoderatedSessionFromMotion(motion: MotionView, sessionOrdinal: number, stepSeq: number): UnmoderatedCaucusSession {
+  if (motion.motionType !== 'unmoderated_caucus') throw new SessionKindNotImplementedError(sessionKindForMotion(motion.motionType));
+  const payload = motion.payload as Extract<MotionInput, { motionType: 'unmoderated_caucus' }>;
+  const maxCycles = calculateUnmoderatedCycles(payload.totalDurationSeconds);
+  return {
+    id: `${motion.runId}_ses_${String(sessionOrdinal).padStart(6, '0')}`,
+    kind: 'unmoderated_caucus',
+    stage: 'opening',
+    status: 'opening',
+    topic: payload.purpose,
+    totalSeconds: payload.totalDurationSeconds,
+    remainingSeconds: payload.totalDurationSeconds,
+    purpose: payload.purpose,
+    cycle: 0,
+    maxCycles,
+    secondsPerCycle: payload.totalDurationSeconds / maxCycles,
+    activeRoomIds: [],
+    dormantRoomIds: [],
+    workingPaperIds: [],
+    finalCycle: false,
+    origin: { type: 'passed_motion', motionId: motion.id },
+    suspendedPhase: 'motion_ballot',
+    returnPhase: 'motion_window',
+    openedStepSeq: stepSeq,
+  };
+}
+
 /**
  * §Phase-2: passed motion → the session its kind owns. Kinds without a
  * stage machine yet throw {@link SessionKindNotImplementedError}.
@@ -150,6 +211,7 @@ export function sessionFromPassedMotion(motion: MotionView, sessionOrdinal: numb
     case 'moderated_caucus':
       return moderatedSessionFromMotion(motion, sessionOrdinal, stepSeq);
     case 'unmoderated_caucus':
+      return unmoderatedSessionFromMotion(motion, sessionOrdinal, stepSeq);
     case 'consultation_of_whole':
     case 'present_draft_resolution':
       throw new SessionKindNotImplementedError(sessionKindForMotion(motion.motionType));

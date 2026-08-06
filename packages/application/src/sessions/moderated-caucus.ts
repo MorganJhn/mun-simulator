@@ -64,7 +64,7 @@ export function planDelegateBatch(run: RunView, workerEpoch: number, delegates: 
  * `session_execution`; the mutated session (stage/status/clock) is serialized
  * into both state_json and the committee_sessions row via sessionUpdates. */
 function update(state: ProceduralState, session: ModeratedCaucusSession, type: string, summary: string, events: StepEvent[], extraEffects?: CommitEffects): StepDecision {
-  const active = state.activeSession!;
+  const active = state.activeSession as ModeratedCaucusSession;
   return {
     type,
     summary,
@@ -86,7 +86,7 @@ function update(state: ProceduralState, session: ModeratedCaucusSession, type: s
 }
 
 function reduceFloorWindow(run: RunView, state: ProceduralState, session: ModeratedCaucusSession, delegates: DelegateView[], outcomes: ActivityOutcome[]): StepDecision {
-  const active = state.activeSession!;
+  const active = state.activeSession as ModeratedCaucusSession;
   // Time-expired plan: a single system activity, no delegate work.
   if (outcomes[0]?.actorId === null) {
     active.stage = 'closing';
@@ -115,7 +115,7 @@ function reduceFloorWindow(run: RunView, state: ProceduralState, session: Modera
 }
 
 function reduceSpeech(run: RunView, state: ProceduralState, session: ModeratedCaucusSession, delegates: DelegateView[], outcomes: ActivityOutcome[]): StepDecision {
-  const active = state.activeSession!;
+  const active = state.activeSession as ModeratedCaucusSession;
   const outcome = outcomes[0]!;
   const absent = (content: string, actorId: string | null): StepDecision => {
     active.stage = 'floor_window';
@@ -142,7 +142,7 @@ function reduceSpeech(run: RunView, state: ProceduralState, session: ModeratedCa
 }
 
 function reduceListenerBatch(state: ProceduralState, session: ModeratedCaucusSession, delegates: DelegateView[], outcomes: ActivityOutcome[], pointsEnabled: boolean, latestPublic: number): StepDecision {
-  const active = state.activeSession!;
+  const active = state.activeSession as ModeratedCaucusSession;
   const listeners = delegates.filter((delegate) => delegate.id !== session.currentSpeakerId);
   const effects: CommitEffects = { memoryWrites: [], cursorAdvances: [] };
   const failed: string[] = [];
@@ -163,7 +163,7 @@ function reduceListenerBatch(state: ProceduralState, session: ModeratedCaucusSes
 }
 
 function reduceFormalPoints(run: RunView, state: ProceduralState, session: ModeratedCaucusSession, delegates: DelegateView[], outcomes: ActivityOutcome[], pointsEnabled: boolean, priorEvents: number): StepDecision {
-  const active = state.activeSession!;
+  const active = state.activeSession as ModeratedCaucusSession;
   if (!pointsEnabled) {
     active.stage = 'floor_window';
     return update(state, session, 'points.disabled', 'points.disabled', []);
@@ -194,7 +194,7 @@ function reduceFormalPoints(run: RunView, state: ProceduralState, session: Moder
 }
 
 function reducePointResponse(state: ProceduralState, session: ModeratedCaucusSession, delegates: DelegateView[], outcomes: ActivityOutcome[]): StepDecision {
-  const active = state.activeSession!;
+  const active = state.activeSession as ModeratedCaucusSession;
   const pending = state.pendingPoint;
   if (!pending) {
     active.stage = 'floor_window';

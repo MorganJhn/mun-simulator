@@ -9,6 +9,8 @@ import type { TraceEvent } from '../../contracts/src/index.js';
 import type { ActiveSession, SessionStatus } from './session.js';
 import type { CommitteeDocumentStatus, CommitteeDocumentType, CommitteeDocumentView, DocumentEditMode, DocumentVisibilityScope, DocumentWorkflowKind, ResolutionDocumentContent } from './documents.js';
 import type { DocumentConflictResolution, DocumentConflictStatus, DocumentOperation } from './document-operations.js';
+import type { DeliberationRoomAccess, DeliberationRoomKind, DeliberationRoomPersistence, DeliberationRoomStatus } from './deliberation-room.js';
+import type { RoomWakeReason } from './room-scheduler.js';
 
 export interface PendingMemoryWrite {
   kind: 'research' | 'notebook';
@@ -75,6 +77,20 @@ export interface CommitEffects {
   documentLockChanges?: PendingDocumentLockChange[];
   documentRoleChanges?: PendingDocumentRoleChange[];
   documentStatusChanges?: PendingDocumentStatusChange[];
+
+  /** Phase 4: deliberation-room effects — applied atomically inside the
+   * committing step (never in a nested transaction). */
+  roomCreates?: PendingRoomCreate[];
+  roomMembershipChanges?: PendingRoomMembershipChange[];
+  roomPresenceChanges?: PendingRoomPresenceChange[];
+  roomMessages?: PendingRoomMessage[];
+  roomRuntimeUpdates?: PendingRoomRuntimeUpdate[];
+  roomSchedulerDecisions?: PendingRoomSchedulerDecision[];
+  roomWakes?: PendingRoomWake[];
+  roomCycleBudgets?: PendingRoomCycleBudget[];
+  roomStatusChanges?: PendingRoomStatusChange[];
+  documentWorkspaceLinks?: PendingDocumentWorkspaceLink[];
+  opportunityUpdates?: PendingOpportunityUpdate[];
 }
 
 /** § Phase 3: a new document plus its bootstrap revision (revision 0). */
@@ -176,6 +192,153 @@ export interface PendingDocumentStatusChange {
   rejectionSummary: string | null;
   documentType?: CommitteeDocumentType;
   assignedSymbol?: string;
+}
+
+// ---------------------------------------------------------------------------
+// § Phase 4: deliberation-room effects
+// ---------------------------------------------------------------------------
+
+/** Create a room (with host membership + presence + bootstrap cycle budget)
+ * inside the committing step. */
+export interface PendingRoomCreate {
+  id: string;
+  runId: string;
+  kind: DeliberationRoomKind;
+  title: string;
+  purpose: string;
+  access: DeliberationRoomAccess;
+  persistence: DeliberationRoomPersistence;
+  status: DeliberationRoomStatus;
+  createdByDelegateId: string;
+  hostDelegateId: string;
+  parentSessionId: string;
+  primaryDocumentId: string | null;
+  maxMembers: number;
+  totalTurnLimit: number;
+  createdStepSeq: number;
+  /** Members activated at creation (host + named delegates). */
+  members: string[];
+  /** Working paper created with the room (document_workspace kind). */
+  workingPaper?: {
+    id: string;
+    title: string;
+    topic: string;
+    content: ResolutionDocumentContent;
+  };
+}
+
+export interface PendingRoomMembershipChange {
+  roomId: string;
+  delegateId: string;
+  action: 'activate' | 'invite' | 'join_request' | 'respond_join_request' | 'leave' | 'remove';
+  accept?: boolean;
+  invitedByDelegateId?: string | null;
+  stepSeq: number;
+}
+
+export interface PendingRoomPresenceChange {
+  runId: string;
+  delegateId: string;
+  activeRoomId: string | null;
+  enteredAtRoomSeq: number | null;
+  stepSeq: number;
+}
+
+/** One appended room message (serialized append inside the commit). */
+export interface PendingRoomMessage {
+  id: string;
+  runId: string;
+  roomId: string;
+  roomSeq: number;
+  senderDelegateId: string;
+  basedOnRoomSeq: number;
+  replyToMessageId: string | null;
+  addressedDelegateIds: string[];
+  referencedDocumentIds: string[];
+  referencedClauseIds: string[];
+  responseRequested: boolean;
+  text: string;
+  textHash: string;
+  controllerType: 'agent' | 'human' | 'assisted';
+  invocationId: string | null;
+  userCommandId: string | null;
+}
+
+export interface PendingRoomRuntimeUpdate {
+  roomId: string;
+  delegateId: string;
+  lastSeenRoomSeq: number;
+  lastSpokeRoomSeq: number | null;
+  nextEligibleAt: string | null;
+  cooldownUntil: string | null;
+  consecutiveTurns: number;
+  turnsUsed: number;
+  wakeReasons: RoomWakeReason[];
+  status: 'idle' | 'queued' | 'thinking' | 'submitting' | 'waiting';
+  stepSeq: number;
+}
+
+export interface PendingRoomSchedulerDecision {
+  id: string;
+  runId: string;
+  parentSessionId: string;
+  cycle: number;
+  stepSeq: number;
+  decisionOrdinal: number;
+  roomId: string;
+  delegateId: string;
+  score: number;
+  reason: RoomWakeReason;
+  wakeRef: string | null;
+}
+
+export interface PendingRoomWake {
+  id: string;
+  runId: string;
+  roomId: string;
+  delegateId: string;
+  cycle: number;
+  wakeOrdinal: number;
+  reason: RoomWakeReason;
+  dueAt: string;
+  disposition: 'scheduled' | 'dispatched' | 'cancelled' | 'expired' | 'fulfilled';
+  stepSeq: number | null;
+}
+
+export interface PendingRoomCycleBudget {
+  id: string;
+  runId: string;
+  roomId: string;
+  cycle: number;
+  turnBudget: number;
+  turnsConsumed: number;
+  staleRetriesUsed: number;
+  createdStepSeq: number;
+}
+
+export interface PendingRoomStatusChange {
+  roomId: string;
+  status: DeliberationRoomStatus;
+  closedStepSeq: number | null;
+  idleCycles?: number;
+}
+
+export interface PendingDocumentWorkspaceLink {
+  id: string;
+  runId: string;
+  documentId: string;
+  roomId: string;
+  isPrimary: boolean;
+  linkedAtStepSeq: number;
+  unlinkedAtStepSeq: number | null;
+}
+
+export interface PendingOpportunityUpdate {
+  id: string;
+  runId: string;
+  status: 'open' | 'submitted' | 'declined' | 'expired' | 'cancelled' | 'consumed';
+  submissionJson?: string | null;
+  stepSeq: number;
 }
 
 export interface StructuredFailure {

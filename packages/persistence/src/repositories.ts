@@ -75,21 +75,28 @@ export class SqliteRuntimeEventStore implements RuntimeEventStore {
     return this.db.transaction(() => {
       const allocate = this.db.prepare('UPDATE run_stream_sequences SET next_stream_seq=next_stream_seq+1 WHERE run_id=? RETURNING next_stream_seq');
       const insert = this.db.prepare(
-        'INSERT INTO runtime_events(id,run_id,stream_seq,event_type,authority,visibility,channel,step_attempt_id,committed_step_id,activity_id,invocation_id,trace_node_id,actor_id,domain_event_id,status,summary,payload_json,occurred_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        'INSERT INTO runtime_events(id,run_id,stream_seq,event_type,authority,visibility,channel,scope,scope_id,room_seq,step_attempt_id,committed_step_id,activity_id,invocation_id,trace_node_id,actor_id,domain_event_id,status,summary,payload_json,occurred_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
       );
       const occurredAt = this.clock.now();
       return inputs.map((input) => {
         const allocated = allocate.get(input.runId) as { next_stream_seq: number } | undefined;
         if (!allocated) throw new Error(`No stream sequence row for run ${input.runId}; call ensureRun first.`);
         const streamSeq = allocated.next_stream_seq;
+        // exactOptionalPropertyTypes: strip the optional scope fields before
+        // the spread so an explicit `undefined` never violates the type.
+        const { scope: inputScope, scopeId: inputScopeId, roomSeq: inputRoomSeq, ...rest } = input;
         const event: RuntimeEvent = {
-          ...input,
+          ...rest,
           id: this.ids.runtimeEventId(input.runId, streamSeq),
           streamSeq,
           occurredAt,
+          scope: inputScope ?? 'committee',
+          ...(inputScopeId === undefined ? {} : { scopeId: inputScopeId }),
+          ...(inputRoomSeq === undefined ? {} : { roomSeq: inputRoomSeq }),
         };
         insert.run(
           event.id, event.runId, event.streamSeq, event.eventType, event.authority, event.visibility, event.channel,
+          event.scope ?? 'committee', event.scopeId ?? null, event.roomSeq ?? null,
           event.stepAttemptId ?? null, event.committedStepId ?? null, event.activityId ?? null, event.invocationId ?? null,
           event.traceNodeId ?? null, event.actorId ?? null, event.domainEventId ?? null, event.status ?? null,
           event.summary ?? null, JSON.stringify(event.payload), event.occurredAt,
@@ -128,6 +135,9 @@ export class SqliteRuntimeEventStore implements RuntimeEventStore {
       ...optionalFields('domain_event_id'),
       ...optionalFields('status'),
       ...optionalFields('summary'),
+      ...(row.scope === null || row.scope === undefined ? {} : { scope: row.scope as import('../../domain/src/runtime-event.js').RuntimeEventScope }),
+      ...optionalFields('scope_id'),
+      ...(row.room_seq === null || row.room_seq === undefined ? {} : { roomSeq: row.room_seq as number }),
       payload: JSON.parse(row.payload_json as string) as Record<string, unknown>,
       occurredAt: row.occurred_at as string,
     };

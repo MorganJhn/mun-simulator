@@ -4,7 +4,7 @@ import { TOOL_NAMES, ToolSchemas } from '../../contracts/src/index.js';
 
 const reads = new Set<ToolName>(['search_sources','read_source','read_research_bank','read_conference_notes','read_transcript','inspect_current_state']);
 const mutations = new Set<ToolName>(['write_research_bank','write_conference_notes']);
-const terminal = new Set<ToolName>(['end_preparation','raise_motion','request_floor','give_speech','raise_point','answer_point','cast_vote','end_turn']);
+const terminal = new Set<ToolName>(['end_preparation','raise_motion','request_floor','give_speech','raise_point','answer_point','cast_vote','end_turn','submit_room_turn']);
 const exposure: Record<InvocationReason, ToolName[]> = {
   preparation_research:['search_sources','read_source','read_research_bank','write_research_bank','end_preparation'],
   preparation_finalize:['read_research_bank','write_research_bank','end_preparation'],
@@ -14,7 +14,13 @@ const exposure: Record<InvocationReason, ToolName[]> = {
   recognized_speech:['read_research_bank','read_conference_notes','read_transcript','inspect_current_state','give_speech'],
   listen_to_utterance:['read_research_bank','read_conference_notes','write_conference_notes','read_transcript','inspect_current_state','end_turn'],
   formal_point:['read_research_bank','read_conference_notes','read_transcript','inspect_current_state','raise_point','end_turn'],
-  answer_directed_point:['read_research_bank','read_conference_notes','read_transcript','inspect_current_state','answer_point']
+  answer_directed_point:['read_research_bank','read_conference_notes','read_transcript','inspect_current_state','answer_point'],
+  // §Phase-4: room-turn exposure — bounded reads plus the single
+  // submit_room_turn terminal. Direct responses and conflict rounds keep
+  // the same submission contract.
+  substream_room_turn:['read_research_bank','read_conference_notes','write_conference_notes','submit_room_turn'],
+  substream_direct_response:['read_research_bank','read_conference_notes','submit_room_turn'],
+  substream_document_conflict:['read_conference_notes','submit_room_turn'],
 };
 export function toolsFor(reason: InvocationReason, pointsEnabled = false): ToolName[] { if((reason==='formal_point'||reason==='answer_directed_point')&&!pointsEnabled)return[];return exposure[reason]; }
 export function toolError(code: Extract<ToolResult,{ok:false}>['error']['code'], message: string, retryable = true): ToolResult { return { ok:false,error:{code,message,retryable} }; }

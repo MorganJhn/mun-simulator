@@ -25,7 +25,10 @@ export type ActivityType =
   | 'answer_point'
   | 'compact_delegate_session'
   | 'chair_ruling'
-  | 'complete_run';
+  | 'complete_run'
+  | 'deliberation_room_turn'
+  | 'administer_deliberation_room'
+  | 'settle_deliberation_cycle';
 
 export type ActivityStatus = 'scheduled' | 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled' | 'abandoned' | 'skipped';
 

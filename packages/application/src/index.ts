@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
+import { activityView, attemptView, contextView, invocationView, randomDrawView, runtimeEventView, stepView } from './view-models.js';
 import { EventEmitter } from 'node:events';
 import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
@@ -271,16 +272,31 @@ export class HarnessApplication {
     return { runId, after, latestStreamSeq: latest, updates, nextAfter, hasMore: latest > nextAfter };
   }
   /** §20.3: activity detail with attempt, invocations, effects, outcome. */
-  activityDetail(runId: string, activityId: string): Record<string, unknown> {
+  /** §19.1/§19.2: typed camelCase activity detail (never raw snake_case rows). */
+  activityDetail(runId: string, activityId: string): {
+    activity: ReturnType<typeof activityView>;
+    attempt: ReturnType<typeof attemptView> | undefined;
+    committedStep: ReturnType<typeof stepView> | undefined;
+    invocations: ReturnType<typeof invocationView>[];
+    context: ReturnType<typeof contextView>[];
+    artifactEffects: unknown[];
+    failure: { message: string } | null;
+  } {
     const activity = this.store.activityRow(runId, activityId);
     if (!activity) throw new Error('Activity not found');
     const attempt = activity.step_attempt_id ? this.store.attemptRow(runId, activity.step_attempt_id as string) : undefined;
     const committedStep = activity.committed_step_id ? this.store.stepRow(runId, activity.committed_step_id as string) : undefined;
-    const invocations = this.store.invocationByActivity(runId, activityId);
-    const context = this.store.contextByActivity(runId, activityId);
     const effects = committedStep ? (JSON.parse((committedStep.effects_json as string) ?? '{}') as Record<string, unknown>) : {};
     const artifactEffects = Array.isArray(effects.memoryWrites) ? (effects.memoryWrites as unknown[]) : [];
-    return { activity, attempt, committedStep, invocations, context, artifactEffects, failure: activity.status === 'failed' ? { message: activity.summary } : null };
+    return {
+      activity: activityView(activity),
+      attempt: attempt ? attemptView(attempt) : undefined,
+      committedStep: committedStep ? stepView(committedStep) : undefined,
+      invocations: (this.store.invocationByActivity(runId, activityId) as Array<Record<string, unknown>>).map(invocationView),
+      context: (this.store.contextByActivity(runId, activityId) as Array<Record<string, unknown>>).map(contextView),
+      artifactEffects,
+      failure: activity.status === 'failed' ? { message: activity.summary === null || activity.summary === undefined ? '' : String(activity.summary) } : null,
+    };
   }
   /** §20.4: persisted trace tree as a flat node list with self-contained refs. */
   activityTrace(runId: string, activityId: string): { runId: string; activityId: string; nodes: unknown[]; refs: Record<string, Record<string, unknown>> } {
@@ -302,19 +318,38 @@ export class HarnessApplication {
     return { runId, activityId, nodes, refs };
   }
   /** §20.5: committed step detail with attempt, range, events, effects, draws. */
-  stepDetail(runId: string, stepId: string): Record<string, unknown> {
+  /** §19.1/§19.2: typed camelCase step detail; §19.3 draws are parsed records. */
+  stepDetail(runId: string, stepId: string): {
+    step: ReturnType<typeof stepView>;
+    attempt: ReturnType<typeof attemptView> | undefined;
+    streamRange: { first: number; last: number };
+    activities: ReturnType<typeof activityView>[];
+    events: ReturnType<typeof runtimeEventView>[];
+    effects: Record<string, unknown>;
+    stateBeforeHash: string | null;
+    stateAfterHash: string | null;
+    randomDraws: ReturnType<typeof randomDrawView>[];
+  } {
     const step = this.store.stepRow(runId, stepId);
     if (!step) throw new Error('Step not found');
     const row = step as Record<string, unknown>;
+    const stepSeq = Number(row.step_seq);
     const attemptId = this.store.attemptIdForCommittedStep(runId, stepId);
     const attempt = attemptId ? this.store.attemptRow(runId, attemptId) : undefined;
-    const streamRange = { first: (row.first_stream_seq as number) ?? 0, last: (row.last_stream_seq as number) ?? 0 };
-    const events = this.store.runtimeEventsRange(runId, streamRange.first - 1, streamRange.last);
-    const activities = this.store.activitiesForStep(runId, stepId);
+    const streamRange = { first: Number(row.first_stream_seq) || 0, last: Number(row.last_stream_seq) || 0 };
     const effects = JSON.parse((row.effects_json as string) ?? '{}') as Record<string, unknown>;
-    const previous = this.store.previousStateHash(runId, (row.step_seq as number) - 1);
-    const randomDraws = this.store.randomDraws(runId, row.step_seq as number);
-    return { step, attempt, streamRange, activities, events, effects, stateBeforeHash: previous ?? null, stateAfterHash: row.state_after_hash, randomDraws };
+    const previous = this.store.previousStateHash(runId, stepSeq - 1);
+    return {
+      step: stepView(step),
+      attempt: attempt ? attemptView(attempt) : undefined,
+      streamRange,
+      activities: (this.store.activitiesForStep(runId, stepId) as Array<Record<string, unknown>>).map(activityView),
+      events: (this.store.runtimeEventsRange(runId, streamRange.first - 1, streamRange.last) as Array<Record<string, unknown>>).map(runtimeEventView),
+      effects,
+      stateBeforeHash: previous ?? null,
+      stateAfterHash: row.state_after_hash === null || row.state_after_hash === undefined ? null : String(row.state_after_hash),
+      randomDraws: (this.store.randomDraws(runId, stepSeq) as Array<{ id: string; purpose: string; algorithm: string; seed: string; candidatesJson: string; resultJson: string }>).map(randomDrawView),
+    };
   }
   /** §11.3: rebuild the projection for one run. */
   rebuildProjection(runId: string): { appliedEvents: number; lastStreamSeq: number; projectionVersion: number } { return this.projector.rebuild(runId); }

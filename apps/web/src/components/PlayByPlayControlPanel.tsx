@@ -18,6 +18,8 @@ export type PlayByPlayControlPanelProps = {
   onCommand: (type: ControlAction | 'export') => void;
   onOpenRunDetails?: (() => void) | undefined;
   onRewind?: ((step: number) => void) | undefined;
+  /** §19.6.6: true while viewing a historical step — all controls disabled. */
+  historical?: boolean | undefined;
 };
 
 /** Elapsed time of the step currently executing, from the first recorded
@@ -52,7 +54,10 @@ function StepElapsed({ run, invocations }: { run: Run; invocations: Invocation[]
  * matrix follows §3.6. Boundary execution (start_auto + boundary) is a
  * distinct action, never labeled "Pause after current step".
  */
-export function PlayByPlayControlPanel({ run, control, state, delegates, steps, invocations, pending, onCommand, onOpenRunDetails, onRewind }: PlayByPlayControlPanelProps) {
+export function PlayByPlayControlPanel({ run, control, state, delegates, steps, invocations, pending, historical, onCommand, onOpenRunDetails, onRewind }: PlayByPlayControlPanelProps) {
+  // §19.4/§19.6.6: while the inspector is on a historical step, every control
+  // is disabled — history is read-only and never mutates the run.
+  const blocked = historical;
   const snapshot = deriveRunSnapshot(run, control, state, delegates, steps, invocations, pending);
   const lifecycle = snapshot.lifecycleState;
   const enablement = selectControlEnablement(lifecycle, snapshot.nextStep !== null);
@@ -125,7 +130,7 @@ export function PlayByPlayControlPanel({ run, control, state, delegates, steps, 
           <button
             type="button"
             className={`btn pbp__btn${snapshot.pauseQueued ? ' is-queued' : ''}`}
-            disabled={!enablement.pauseAfterStep && !snapshot.pauseQueued}
+            disabled={blocked || !enablement.pauseAfterStep && !snapshot.pauseQueued}
             aria-pressed={snapshot.pauseQueued}
             onClick={() => onCommand('pause_after_step')}
           >
@@ -137,7 +142,7 @@ export function PlayByPlayControlPanel({ run, control, state, delegates, steps, 
           <button
             type="button"
             className="btn pbp__btn pbp__btn--primary"
-            disabled={!enablement.runNextStep}
+            disabled={blocked || !enablement.runNextStep}
             onClick={() => onCommand('play_next')}
           >
             <Play size={15} />
@@ -148,7 +153,7 @@ export function PlayByPlayControlPanel({ run, control, state, delegates, steps, 
           <button
             type="button"
             className="btn pbp__btn pbp__btn--stop"
-            disabled={!enablement.stopNow}
+            disabled={blocked || !enablement.stopNow}
             onClick={() => onCommand('stop_now')}
           >
             <Square size={14} />
@@ -159,7 +164,7 @@ export function PlayByPlayControlPanel({ run, control, state, delegates, steps, 
           <button
             type="button"
             className="btn pbp__btn"
-            disabled={!enablement.autoRun}
+            disabled={blocked || !enablement.autoRun}
             onClick={() => onCommand('start_auto')}
           >
             <Zap size={15} />

@@ -82,13 +82,12 @@ test.describe('play-by-play (corrective §22-25)', () => {
     await expect(buttons.nth(1)).toHaveText('Run next step');
     await expect(buttons.nth(2)).toHaveText('Stop now');
     await expect(buttons.nth(3)).toHaveText('Auto-run');
-    // Paused/idle: Run next enabled; Pause/Stop disabled (the mock never
-    // exposes a running step, §25 matrix, contract B3); Auto always disabled
-    // (no runtime support, contract B5).
+    // Paused/idle: Run next + Auto enabled; Pause/Stop disabled (nothing is
+    // in flight, addendum §3 matrix).
     await expect(buttons.nth(0)).toBeDisabled();
     await expect(buttons.nth(1)).toBeEnabled();
     await expect(buttons.nth(2)).toBeDisabled();
-    await expect(buttons.nth(3)).toBeDisabled();
+    await expect(buttons.nth(3)).toBeEnabled();
     await expect(page.locator('.header-status')).toHaveText('PAUSED');
   });
 

@@ -18,12 +18,12 @@ export function StepInspector({ runId, stepId, delegates, onClose, overlay = fal
     enabled: Boolean(runId && stepId),
   });
   const data = detail.data;
-  const step = data?.step as Record<string, unknown> | undefined;
-  const attempt = data?.attempt as Record<string, unknown> | undefined;
+  const step = data?.step;
+  const attempt = data?.attempt;
   const stepType = step?.type;
   const stepSummary = step?.summary;
-  const phaseBefore = step?.phase_before;
-  const phaseAfter = step?.phase_after;
+  const phaseBefore = step?.phaseBefore;
+  const phaseAfter = step?.phaseAfter;
   const countryOf = (delegateId: unknown): string => {
     if (typeof delegateId !== 'string') return 'Chair';
     return delegates.find((delegate) => delegate.id === delegateId)?.country ?? delegateId;
@@ -47,7 +47,7 @@ export function StepInspector({ runId, stepId, delegates, onClose, overlay = fal
         <div className="inspector__body">
           <div className="inspector__summary">
             <div className="inspector__summary-main">
-              <span className="inspector__title">Step {String(step?.step_seq ?? '')}</span>
+              <span className="inspector__title">Step {String(step?.stepSeq ?? '')}</span>
               <span className="inspector__meta mono">{typeof stepType === 'string' ? stepType : ''}</span>
             </div>
             <div className="inspector__summary-status">
@@ -61,8 +61,8 @@ export function StepInspector({ runId, stepId, delegates, onClose, overlay = fal
           {data.streamRange ? (
             <p className="inspector__meta mono">Stream {data.streamRange.first}–{data.streamRange.last}</p>
           ) : null}
-          {typeof step?.completed_at === 'string' ? (
-            <p className="inspector__meta mono">Committed {step.completed_at}</p>
+          {typeof step?.completedAt === 'string' ? (
+            <p className="inspector__meta mono">Committed {step.completedAt}</p>
           ) : null}
           {data.stateBeforeHash ? <p className="inspector__meta mono">State before {String(data.stateBeforeHash).slice(0, 12)}…</p> : null}
           {data.stateAfterHash ? <p className="inspector__meta mono">State after {String(data.stateAfterHash).slice(0, 12)}…</p> : null}
@@ -71,10 +71,10 @@ export function StepInspector({ runId, stepId, delegates, onClose, overlay = fal
             <section className="inspector__section">
               <h3 className="inspector__section-title">Step attempt</h3>
               <dl className="inspector__kv">
-                <div><dt>Resolution</dt><dd>{String(attempt.resolution_type ?? '')}</dd></div>
-                <div><dt>Status</dt><dd>{String(attempt.status ?? '')}</dd></div>
-                <div><dt>Worker</dt><dd>{String(attempt.worker_owner ?? '')} · epoch {String(attempt.worker_epoch ?? '')}</dd></div>
-                {attempt.retry_of_attempt_id ? <div><dt>Retry of</dt><dd className="mono">{String(attempt.retry_of_attempt_id)}</dd></div> : null}
+                <div><dt>Resolution</dt><dd>{attempt.resolutionType}</dd></div>
+                <div><dt>Status</dt><dd>{attempt.status}</dd></div>
+                <div><dt>Worker</dt><dd>{attempt.workerOwner} · epoch {attempt.workerEpoch}</dd></div>
+                {attempt.retryOfAttemptId ? <div><dt>Retry of</dt><dd className="mono">{attempt.retryOfAttemptId}</dd></div> : null}
               </dl>
             </section>
           ) : null}
@@ -84,10 +84,10 @@ export function StepInspector({ runId, stepId, delegates, onClose, overlay = fal
               <h3 className="inspector__section-title">Activities</h3>
               <ul className="inspector__list">
                 {data.activities.map((activity) => (
-                  <li key={String(activity.id)} className="inspector__list-row">
-                    <span className="inspector__list-label">{countryOf(activity.actor_id)}</span>
-                    <span className="inspector__list-text">{String(activity.activity_type ?? '')}</span>
-                    <span className={`trace-status trace-status--${activity.status === 'completed' ? 'success' : activity.status === 'failed' ? 'error' : 'running'}`}>{String(activity.status ?? '')}</span>
+                  <li key={activity.id} className="inspector__list-row">
+                    <span className="inspector__list-label">{countryOf(activity.actorId)}</span>
+                    <span className="inspector__list-text">{activity.activityType}</span>
+                    <span className={`trace-status trace-status--${activity.status === 'completed' ? 'success' : activity.status === 'failed' ? 'error' : 'running'}`}>{activity.status}</span>
                   </li>
                 ))}
               </ul>
@@ -99,9 +99,9 @@ export function StepInspector({ runId, stepId, delegates, onClose, overlay = fal
               <h3 className="inspector__section-title">Stream events</h3>
               <ul className="inspector__list">
                 {data.events.map((event) => (
-                  <li key={Number(event.streamSeq)} className="inspector__list-row">
-                    <span className="mono inspector__list-label">#{Number(event.streamSeq)}</span>
-                    <span className="inspector__list-text">{String(event.eventType ?? '')}</span>
+                  <li key={event.streamSeq} className="inspector__list-row">
+                    <span className="mono inspector__list-label">#{event.streamSeq}</span>
+                    <span className="inspector__list-text">{event.eventType}</span>
                   </li>
                 ))}
               </ul>
@@ -113,9 +113,9 @@ export function StepInspector({ runId, stepId, delegates, onClose, overlay = fal
               <h3 className="inspector__section-title">Random draws</h3>
               <ul className="inspector__list">
                 {data.randomDraws.map((draw) => (
-                  <li key={String((draw as { id?: unknown }).id)} className="inspector__list-row">
-                    <span className="inspector__list-label">{String((draw as { purpose?: unknown }).purpose ?? '')}</span>
-                    <span className="inspector__list-text mono">{String((draw as { result?: unknown }).result ?? '')}</span>
+                  <li key={draw.id} className="inspector__list-row" aria-label={`Draw ${draw.purpose}`}>
+                    <span className="inspector__list-label">{draw.purpose}</span>
+                    <span className="inspector__list-text mono">{draw.result}</span>
                   </li>
                 ))}
               </ul>

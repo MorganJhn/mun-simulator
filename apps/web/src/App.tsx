@@ -5,6 +5,7 @@ import { queryClient } from './query.js';
 import { AppHeader } from './components/AppHeader.js';
 import { CommitteeWorkspacePage } from './components/CommitteeWorkspacePage.js';
 import type { InspectorSelection } from './components/CommitteeWorkspacePage.js';
+import type { ViewCursor } from './types.js';
 import { DiagnosticsPanel } from './components/DiagnosticsPanel.js';
 import { CommandPalette } from './components/CommandPalette.js';
 import { RunsPage } from './components/RunsPage.js';
@@ -90,7 +91,10 @@ export function App() {
   const [runId, setRunId] = useState<string | undefined>(restoredRun?.id);
   const [selectedRun, setSelectedRun] = useState<Run | undefined>(restoredRun);
   const [page, setPage] = useState<Page>(pageFromHash);
-  const [historicalStep, setHistoricalStep] = useState<number | undefined>();
+  // §19.4: ONE shared view cursor — state query, delegate memory, selected
+  // step, activity classification, and control enablement all derive from it.
+  const [cursor, setCursor] = useState<ViewCursor>({ mode: 'live' });
+  const historicalStep = cursor.mode === 'historical' ? cursor.stepSeq : undefined;
   const [traceActor, setTraceActor] = useState<string | undefined>();
   const [diagTab, setDiagTab] = useState<DiagTab>('state');
   const [selection, setSelection] = useState<InspectorSelection>({ kind: 'none' });
@@ -153,9 +157,11 @@ export function App() {
   const roster = delegates.data ?? [];
   const scenario = scenarios.data?.find((item) => item.id === activeRun?.config.scenarioId);
   const selectedDelegateId = selection.kind === 'delegate' ? selection.delegateId : roster[0]?.id;
+  // §19.5: while inspecting history, the delegate memory is bounded to the
+  // revision committed at or before the selected step — never future state.
   const delegateDebug = useQuery({
-    queryKey: ['delegate-debug', runId, selectedDelegateId],
-    queryFn: () => request<DelegateDebug>(`/api/v1/runs/${runId}/delegates/${selectedDelegateId}/debug`),
+    queryKey: ['delegate-debug', runId, selectedDelegateId, historicalStep],
+    queryFn: () => request<DelegateDebug>(`/api/v1/runs/${runId}/delegates/${selectedDelegateId}/debug${historicalStep === undefined ? '' : `?stepSeq=${historicalStep}`}`),
     enabled: Boolean(runId && selectedDelegateId && selection.kind === 'delegate'),
   });
   const currentState = state.data;
@@ -284,14 +290,14 @@ export function App() {
   const selectRun = (item: Run) => {
     setRunId(item.id);
     setSelectedRun(item);
-    setHistoricalStep(undefined);
+    setCursor({ mode: 'live' });
     setTraceActor(undefined);
     setSelection({ kind: 'none' });
     navigate('workspace');
   };
 
   const selectStep = (step: number, actorId?: string) => {
-    setHistoricalStep(step >= latestStep ? undefined : Math.max(1, step));
+    setCursor(step >= latestStep ? { mode: 'live' } : { mode: 'historical', stepSeq: Math.max(1, step) });
     setTraceActor(actorId);
   };
 
@@ -333,7 +339,7 @@ export function App() {
       const item = await request<Run>('/api/v1/runs', { method: 'POST', headers: { 'Idempotency-Key': commandId }, body: JSON.stringify({ scenarioId, ...(seed.trim() ? { seed: seed.trim() } : {}), mode, mockProfile, provider: draft.provider, limits: draft.limits }) });
       setRunId(item.id);
       setSelectedRun(item);
-      setHistoricalStep(undefined);
+      setCursor({ mode: 'live' });
       setCreateSheetOpen(false);
       setSelection({ kind: 'none' });
       void queryClient.invalidateQueries({ queryKey: ['runs'] });
@@ -501,6 +507,8 @@ export function App() {
             state={currentState}
             delegates={roster}
             moments={stream.data?.moments ?? []}
+            cursor={cursor}
+            onCursorChange={setCursor}
             events={events.data ?? []}
             steps={steps.data ?? []}
             invocations={invocations.data ?? []}

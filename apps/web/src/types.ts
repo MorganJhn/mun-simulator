@@ -286,15 +286,110 @@ export type StreamUpdatePage = {
   hasMore: boolean;
 };
 
-/** GET /api/v2/runs/:runId/activities/:activityId (§20.3). */
+/** GET /api/v2/runs/:runId/activities/:activityId (§20.3, §19.1/§19.2):
+ * exact camelCase models — the API boundary never sends raw snake_case rows. */
 export type ActivityDetail = {
-  activity: Record<string, unknown>;
-  attempt?: Record<string, unknown>;
-  committedStep?: Record<string, unknown>;
-  invocations: Array<Record<string, unknown>>;
-  context: Array<Record<string, unknown>>;
+  activity: ActivityRecord;
+  attempt?: AttemptRecord;
+  committedStep?: StepRecord;
+  invocations: InvocationRecord[];
+  context: ContextRecord[];
   artifactEffects: unknown[];
   failure: { message: string } | null;
+};
+
+export type ActivityRecord = {
+  id: string;
+  runId: string;
+  stepAttemptId: string | null;
+  committedStepId: string | null;
+  parentActivityId: string | null;
+  retryOfActivityId: string | null;
+  opportunityId: string | null;
+  actorId: string | null;
+  activityType: string;
+  triggerType: string;
+  triggerRef: string | null;
+  status: string;
+  outcomeType: string | null;
+  outcomeRef: string | null;
+  summary: string | null;
+  startedStreamSeq: number;
+  endedStreamSeq: number | null;
+  startedAt: string;
+  completedAt: string | null;
+};
+
+export type AttemptRecord = {
+  id: string;
+  runId: string;
+  retryOfAttemptId: string | null;
+  intendedStepSeq: number;
+  phaseBefore: string;
+  resolutionType: string;
+  status: string;
+  workerOwner: string;
+  workerEpoch: number;
+  firstStreamSeq: number;
+  lastStreamSeq: number | null;
+  startedAt: string;
+  finishedAt: string | null;
+  stateBeforeHash: string | null;
+  retryOrdinal: number;
+};
+
+export type StepRecord = {
+  id: string;
+  runId: string;
+  stepSeq: number;
+  type: string;
+  status: string;
+  summary: string;
+  phaseBefore: string | null;
+  phaseAfter: string | null;
+  stateBeforeHash: string | null;
+  stateAfterHash: string | null;
+  effectsJson: string | null;
+  attemptId: string | null;
+  firstStreamSeq: number | null;
+  lastStreamSeq: number | null;
+  createdAt: string;
+  completedAt: string;
+};
+
+export type InvocationRecord = {
+  id: string;
+  reason: string;
+  status: string;
+  stepSeq: number | null;
+  payloadJson: string | null;
+  createdAt: string;
+};
+
+export type ContextRecord = {
+  invocationId: string;
+  estimatedTokens: number;
+  level: string;
+};
+
+export type RuntimeEventView = {
+  streamSeq: number;
+  eventType: string;
+  authority: string;
+  visibility: string;
+  channel: string;
+  summary: string | null;
+  payloadJson: string | null;
+};
+
+/** §19.3: parsed random-draw record — the frontend never parses result_json. */
+export type RandomDrawRecord = {
+  id: string;
+  purpose: string;
+  algorithm: string;
+  seed: string;
+  candidates: string[];
+  result: string;
 };
 
 /** One persisted trace node (§20.4). */
@@ -324,17 +419,17 @@ export type ActivityTraceResponse = {
   refs: Record<string, Record<string, unknown>>;
 };
 
-/** GET /api/v2/runs/:runId/steps/:stepId (§20.5). */
+/** GET /api/v2/runs/:runId/steps/:stepId (§20.5, §19.1/§19.3). */
 export type StepDetail = {
-  step: Record<string, unknown>;
-  attempt?: Record<string, unknown>;
+  step: StepRecord;
+  attempt?: AttemptRecord;
   streamRange: { first: number; last: number };
-  activities: Array<Record<string, unknown>>;
-  events: Array<Record<string, unknown>>;
+  activities: ActivityRecord[];
+  events: RuntimeEventView[];
   effects: Record<string, unknown>;
   stateBeforeHash: string | null;
   stateAfterHash: string | null;
-  randomDraws: unknown[];
+  randomDraws: RandomDrawRecord[];
 };
 
 export type ExportArtifact = {
@@ -389,10 +484,13 @@ export type RunLifecycleState =
   | 'completed'
   | 'failed';
 
-/** View cursor (spec §5): what the user is inspecting, distinct from run state. */
+/** View cursor (spec §5, addendum §19.4): the ONE shared historical cursor —
+ * every historical consumer (stream position, procedural-state query,
+ * activity classification, selected step, delegate inspector, control
+ * enablement, transcript cursor) derives from this single value. */
 export type ViewCursor =
   | { mode: 'live' }
-  | { mode: 'historical'; step: number; activityId?: string };
+  | { mode: 'historical'; stepSeq: number; activityId?: string };
 
 /** Split timing (spec §9): execution time vs commit time are never conflated. */
 export interface EventTiming {

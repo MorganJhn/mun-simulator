@@ -12,6 +12,7 @@
  * row always exists so the "no structured reasoning" copy can render when
  * the run recorded none.
  */
+import type { ActivityRecord, AttemptRecord } from './types.js';
 import type { ActivityTraceResponse, TraceNodeRecord } from './types.js';
 import { toolSummaryFor, traceStatus, type TraceNodeKind, type TraceNodeVm } from './committeeWorkspace.model.js';
 import { ambientLabel } from './present.js';
@@ -138,17 +139,17 @@ export function buildV2TraceTree(input: ActivityTraceResponse): { root: TraceNod
   return { root };
 }
 
-/** Activity summary for the inspector header, from the v2 detail. */
-export function activityTraceSummary(activity: Record<string, unknown>, attempt: Record<string, unknown> | undefined): { delegateId: string; title: string; status: string; startedAt: string; finishedAt?: string; step: number; committedAt?: string } {
-  const delegateId = typeof activity.actor_id === 'string' ? activity.actor_id : '';
-  const title = typeof activity.activity_type === 'string' ? activity.activity_type : 'activity';
-  const status = typeof activity.status === 'string' ? activity.status : 'scheduled';
-  const startedAt = typeof activity.started_at === 'string' ? activity.started_at : new Date(0).toISOString();
-  const finishedAt = typeof activity.completed_at === 'string' ? activity.completed_at : undefined;
-  const step = typeof attempt?.intended_step_seq === 'number' ? attempt.intended_step_seq : 0;
-  const committedAt = typeof activity.committed_step_id === 'string' ? activity.completed_at : undefined;
+/** Activity summary for the inspector header, from the typed v2 detail (§19.2). */
+export function activityTraceSummary(activity: ActivityRecord, attempt: AttemptRecord | undefined): { delegateId: string; title: string; status: string; startedAt: string; finishedAt?: string; step: number; committedAt?: string } {
+  const delegateId = activity.actorId ?? '';
+  const title = activity.activityType;
+  const status = activity.status;
+  const startedAt = activity.startedAt;
+  const finishedAt = activity.completedAt ?? undefined;
+  const step = attempt?.intendedStepSeq ?? 0;
+  const committedAt = activity.committedStepId !== null ? activity.completedAt ?? undefined : undefined;
   const summary: { delegateId: string; title: string; status: string; startedAt: string; finishedAt?: string; step: number; committedAt?: string } = { delegateId, title, status, startedAt, step };
   if (finishedAt !== undefined) summary.finishedAt = finishedAt;
-  if (typeof committedAt === 'string') summary.committedAt = committedAt;
+  if (committedAt !== undefined) summary.committedAt = committedAt;
   return summary;
 }

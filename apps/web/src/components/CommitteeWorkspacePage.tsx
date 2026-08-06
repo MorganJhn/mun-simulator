@@ -43,6 +43,10 @@ export type CommitteeWorkspacePageProps = {
   delegateDebug?: DelegateDebug | undefined;
   pending?: string | undefined;
   selection: InspectorSelection;
+  /** §19.4: the ONE shared view cursor, owned by App so every historical
+   * consumer (state query, delegate memory, controls) derives from it. */
+  cursor: ViewCursor;
+  onCursorChange: (cursor: ViewCursor) => void;
   onSelectionChange: (selection: InspectorSelection) => void;
   onCommand: (type: ControlAction | 'export') => void;
   onOpenRunDetails?: (() => void) | undefined;
@@ -82,7 +86,7 @@ function EmptyInspectorState() {
  * (live vs historical, spec §5-8) and the responsive rail/sheet rules.
  */
 export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
-  const { run, control, state, delegates, moments, events, steps, invocations, toolCalls, context, delegateDebug, pending, selection, onSelectionChange, onCommand, onOpenRunDetails } = props;
+  const { run, control, state, delegates, moments, events, steps, invocations, toolCalls, context, delegateDebug, pending, selection, cursor, onCursorChange, onSelectionChange, onCommand, onOpenRunDetails } = props;
 
   const desktop = useMediaQuery(DESKTOP_QUERY);
   const compact = useMediaQuery(COMPACT_QUERY);
@@ -93,7 +97,6 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const [focusToolCallId, setFocusToolCallId] = useState<string | undefined>(undefined);
   const [followLatest, setFollowLatest] = useState(true);
   const [controlsOpen, setControlsOpen] = useState(false);
-  const [cursor, setCursor] = useState<ViewCursor>({ mode: 'live' });
   const [density, setDensity] = useState<StreamDisplayMode>('story-plus-activity');
   const [expandedSteps, setExpandedSteps] = useState<Set<number>>(new Set());
   const [collapsedSteps, setCollapsedSteps] = useState<Set<number>>(new Set());
@@ -195,9 +198,9 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
     const step = activityStepOf(resolved);
     const currentStep = run?.stepSeq ?? 0;
     if (terminal || step < currentStep) {
-      setCursor({ mode: 'historical', step, activityId: resolved });
+      onCursorChange({ mode: 'historical', stepSeq: step, activityId: resolved });
     } else {
-      setCursor({ mode: 'live' });
+      onCursorChange({ mode: 'live' });
     }
     pendingFocusRef.current = focusToolCallId;
     onSelectionChange({ kind: 'activity', activityId: resolved });
@@ -220,7 +223,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
     setFocusToolCallId(undefined);
   };
 
-  const returnToLive = () => setCursor({ mode: 'live' });
+  const returnToLive = () => onCursorChange({ mode: 'live' });
 
   // Escape closes the inspector on desktop (spec §60).
   useEffect(() => {
@@ -282,7 +285,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
     if (!tree) return undefined;
     const summary = activityTraceSummary(detail.activity, detail.attempt);
     const activity: Invocation = {
-      id: detail.activity.id as string,
+      id: detail.activity.id,
       delegate_id: summary.delegateId,
       reason: summary.title,
       status: summary.status,
@@ -316,11 +319,11 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
 
   const historicalBanner = (() => {
     if (cursor.mode !== 'historical') return undefined;
-    const currentStep = run?.stepSeq ?? cursor.step;
+    const currentStep = run?.stepSeq ?? cursor.stepSeq;
     if (terminal) {
-      return { text: `Viewing step ${cursor.step} of ${currentStep} · Historical activity`, actionLabel: 'Return to final state', onReturn: returnToLive };
+      return { text: `Viewing step ${cursor.stepSeq} of ${currentStep} · Historical activity`, actionLabel: 'Return to final state', onReturn: returnToLive };
     }
-    return { text: `Viewing step ${cursor.step} · Live run is currently at step ${currentStep}`, actionLabel: 'Return live', onReturn: returnToLive };
+    return { text: `Viewing step ${cursor.stepSeq} · Live run is currently at step ${currentStep}`, actionLabel: 'Return live', onReturn: returnToLive };
   })();
 
   const inspectorBody = (() => {
@@ -381,7 +384,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
 
   const controls = (
     <div className="workspace-controls-stack">
-      <PlayByPlayControlPanel run={run} control={control} state={state} delegates={delegates} steps={steps} invocations={invocations} pending={pending} onCommand={onCommand} onOpenRunDetails={onOpenRunDetails} onRewind={(step) => { setJumpRequest({ step, nonce: Date.now() }); }} />
+      <PlayByPlayControlPanel run={run} control={control} state={state} delegates={delegates} steps={steps} invocations={invocations} pending={pending} historical={cursor.mode === 'historical'} onCommand={onCommand} onOpenRunDetails={onOpenRunDetails} onRewind={(step) => { setJumpRequest({ step, nonce: Date.now() }); }} />
       <DelegateRoster delegates={delegates} run={run} state={state} invocations={invocations} selectedId={selection.kind === 'delegate' ? selection.delegateId : undefined} onSelect={selectDelegate} />
     </div>
   );
@@ -419,9 +422,9 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
           onSelectStep={(stepId, step) => {
             const currentStep = run?.stepSeq ?? 0;
             if (terminal || step < currentStep) {
-              setCursor({ mode: 'historical', step });
+              onCursorChange({ mode: 'historical', stepSeq: step });
             } else {
-              setCursor({ mode: 'live' });
+              onCursorChange({ mode: 'live' });
             }
             onSelectionChange({ kind: 'step', stepId });
             setControlsOpen(false);
@@ -453,7 +456,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
             selection.kind === 'delegate'
               ? selectedDelegate?.country
               : selection.kind === 'activity'
-                ? delegates.find((item) => item.id === activityVm?.activity.delegate_id)?.country
+                ? delegates.find((item) => item.id === (activityVm?.activity.delegate_id ?? ''))?.country
                 : selection.kind === 'step'
                   ? `Step ${selection.stepId.slice(-6)}`
                   : selectedPublicEvent

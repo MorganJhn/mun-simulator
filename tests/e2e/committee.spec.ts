@@ -212,9 +212,14 @@ test.describe('activity trace inspector (corrective §35-42, kept)', () => {
     expect(labels[0]).toMatch(/^Root:/);
     expect(labels.some((label) => label.startsWith('Trigger:'))).toBe(true);
     expect(labels.some((label) => label.startsWith('Context'))).toBe(true);
-    expect(labels.some((label) => label.startsWith('Reasoning cycle'))).toBe(true);
-    expect(labels.some((label) => /Artifact|output/i.test(label))).toBe(true);
-    // The mock emits no reasoning; the compressed cycle shows the copy.
+    // The invocation node (Context) collapses by default; expand it to reveal
+    // the nested tool/artifact/reasoning rows (§9, §41).
+    await page.locator('.trace-node__row', { hasText: 'Context read / state inspection' }).getByRole('button', { name: 'Expand trace node' }).click();
+    const nestedLabels = await page.locator('.trace-node__label').allTextContents();
+    expect(nestedLabels.some((label) => /Artifact|Tool:/i.test(label))).toBe(true);
+    // §9: the mock emits no reasoning — the honest absence row is the label,
+    // never a fabricated success row.
+    expect(nestedLabels.some((label) => label === 'No structured reasoning was provided by the model.')).toBe(true);
     await expect(page.getByText('No structured reasoning trace was recorded.')).toBeVisible();
     expect(await page.locator('.trace-node__row .trace-line--v').count()).toBeGreaterThan(0);
     expect(await page.locator('.trace-node__row').first().getAttribute('aria-level')).not.toBeNull();

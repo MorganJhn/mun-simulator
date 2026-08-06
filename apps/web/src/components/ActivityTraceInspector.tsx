@@ -54,6 +54,22 @@ export function ActivityTraceInspector({ activity, trace, delegates, historical,
   const delegate = delegates.find((item) => item.id === activity.delegate_id);
   const country = delegate?.country ?? activity.delegate_id;
   const [viewer, setViewer] = useState<{ title: string; value: string; kind?: string } | undefined>(undefined);
+  // Spec §41: the focused node's ANCESTRY is expanded so the tool/artifact
+  // row is actually rendered (completed invocation parents collapse by
+  // default); the focused row itself carries the is-focused highlight.
+  const focusAncestorIds = useMemo(() => {
+    if (focusToolCallId === undefined || !trace) return new Set<string>();
+    const target = `tool-${focusToolCallId}`;
+    const artifactTarget = `artifact-${focusToolCallId}`;
+    const ancestors: string[] = [];
+    const walk = (node: TraceNodeVm, chain: string[]): boolean => {
+      if (node.id === target || node.id === artifactTarget) { ancestors.push(...chain); return true; }
+      for (const child of node.children) if (walk(child, [...chain, node.id])) return true;
+      return false;
+    };
+    walk(trace.root, []);
+    return new Set(ancestors);
+  }, [focusToolCallId, trace]);
 
   const statusLabel = (() => {
     const base = trace ? title(trace.status) : title(activity.status);
@@ -104,6 +120,7 @@ export function ActivityTraceInspector({ activity, trace, delegates, historical,
           expandedIds={expandedIds}
           collapsedIds={collapsedIds}
           focusToolCallId={focusToolCallId}
+          focusAncestorIds={focusAncestorIds}
           onToggle={onToggle}
           onOpenViewer={(titleValue, value, kind) => setViewer({ title: titleValue, value, ...(kind !== undefined ? { kind } : {}) })}
         />
@@ -137,13 +154,14 @@ export function ActivityTraceInspector({ activity, trace, delegates, historical,
 }
 
 /** One recursive trace node with connector gutter (spec §37). */
-function TraceTreeNodeInner({ node, depth, ancestorContinuation, expandedIds, collapsedIds, focusToolCallId, activeNodeId, onActivate, onToggle, onOpenViewer }: {
+function TraceTreeNodeInner({ node, depth, ancestorContinuation, expandedIds, collapsedIds, focusToolCallId, focusAncestorIds, activeNodeId, onActivate, onToggle, onOpenViewer }: {
   node: TraceNodeVm;
   depth: number;
   ancestorContinuation: boolean[];
   expandedIds: Set<string>;
   collapsedIds: Set<string>;
   focusToolCallId: string | undefined;
+  focusAncestorIds: Set<string>;
   activeNodeId: string | undefined;
   onActivate: (id: string) => void;
   onToggle: (node: TraceNodeVm) => void;
@@ -151,7 +169,7 @@ function TraceTreeNodeInner({ node, depth, ancestorContinuation, expandedIds, co
 }) {
   const hasChildren = node.children.length > 0;
   const hasRaw = node.raw !== undefined;
-  const expanded = expandedIds.has(node.id) ? true : collapsedIds.has(node.id) ? false : defaultExpanded(node, focusToolCallId);
+  const expanded = expandedIds.has(node.id) ? true : collapsedIds.has(node.id) ? false : defaultExpanded(node, focusToolCallId) || focusAncestorIds.has(node.id);
   const focused = focusToolCallId !== undefined && (node.id === `tool-${focusToolCallId}` || node.id === `artifact-${focusToolCallId}`);
   const rowRef = useRef<HTMLDivElement>(null);
 
@@ -242,6 +260,7 @@ function TraceTreeNodeInner({ node, depth, ancestorContinuation, expandedIds, co
               expandedIds={expandedIds}
               collapsedIds={collapsedIds}
               focusToolCallId={focusToolCallId}
+              focusAncestorIds={focusAncestorIds}
               activeNodeId={activeNodeId}
               onActivate={onActivate}
               onToggle={onToggle}
@@ -254,21 +273,22 @@ function TraceTreeNodeInner({ node, depth, ancestorContinuation, expandedIds, co
   );
 }
 
-export function TraceTree({ node, depth, ancestorContinuation, expandedIds, collapsedIds, focusToolCallId, onToggle, onOpenViewer }: {
+export function TraceTree({ node, depth, ancestorContinuation, expandedIds, collapsedIds, focusToolCallId, focusAncestorIds, onToggle, onOpenViewer }: {
   node: TraceNodeVm;
   depth: number;
   ancestorContinuation: boolean[];
   expandedIds: Set<string>;
   collapsedIds: Set<string>;
   focusToolCallId: string | undefined;
+  focusAncestorIds: Set<string>;
   onToggle: (node: TraceNodeVm) => void;
   onOpenViewer: (title: string, value: string, kind?: string) => void;
 }) {
   const [activeNodeId, setActiveNodeId] = useState<string | undefined>(undefined);
 
   const visible = useMemo(
-    () => visibleNodeIds(node, expandedIds, collapsedIds, focusToolCallId),
-    [node, expandedIds, collapsedIds, focusToolCallId],
+    () => visibleNodeIds(node, expandedIds, collapsedIds, focusToolCallId, focusAncestorIds),
+    [node, expandedIds, collapsedIds, focusToolCallId, focusAncestorIds],
   );
 
   const moveActive = (delta: number) => {
@@ -303,6 +323,7 @@ export function TraceTree({ node, depth, ancestorContinuation, expandedIds, coll
         expandedIds={expandedIds}
         collapsedIds={collapsedIds}
         focusToolCallId={focusToolCallId}
+        focusAncestorIds={focusAncestorIds}
         activeNodeId={activeNodeId}
         onActivate={setActiveNodeId}
         onToggle={onToggle}
@@ -313,11 +334,11 @@ export function TraceTree({ node, depth, ancestorContinuation, expandedIds, coll
 }
 
 /** Depth-first ids of visible tree nodes under the current expansion state. */
-function visibleNodeIds(node: TraceNodeVm, expandedIds: Set<string>, collapsedIds: Set<string>, focusToolCallId: string | undefined): string[] {
-  const expanded = expandedIds.has(node.id) ? true : collapsedIds.has(node.id) ? false : defaultExpanded(node, focusToolCallId);
+function visibleNodeIds(node: TraceNodeVm, expandedIds: Set<string>, collapsedIds: Set<string>, focusToolCallId: string | undefined, focusAncestorIds: Set<string>): string[] {
+  const expanded = expandedIds.has(node.id) ? true : collapsedIds.has(node.id) ? false : defaultExpanded(node, focusToolCallId) || focusAncestorIds.has(node.id);
   const ids = [node.id];
   if (expanded) {
-    for (const child of node.children) ids.push(...visibleNodeIds(child, expandedIds, collapsedIds, focusToolCallId));
+    for (const child of node.children) ids.push(...visibleNodeIds(child, expandedIds, collapsedIds, focusToolCallId, focusAncestorIds));
   }
   return ids;
 }

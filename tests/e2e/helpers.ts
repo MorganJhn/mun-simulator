@@ -81,9 +81,9 @@ export function pbpButtons(page: Page) {
  *  (the create sheet has no scripting option). All 12 roster positions are
  *  scripted so the deterministic mock raises the unmoderated motion. */
 export async function createSubstreamRun(page: Page, seed = 'substream-e2e'): Promise<{ id: string; seed: string }> {
-  const motionByRosterPosition: Record<string, { motion_type: string; purpose: string; total_duration_seconds: number }> = {};
+  const motionByRosterPosition: Record<string, { motionType: string; purpose: string; totalDurationSeconds: number }> = {};
   for (let position = 1; position <= 12; position += 1) {
-    motionByRosterPosition[String(position)] = { motion_type: 'unmoderated_caucus', purpose: 'Draft the verification annex', total_duration_seconds: 300 };
+    motionByRosterPosition[String(position)] = { motionType: 'unmoderated_caucus', purpose: 'Draft the verification annex', totalDurationSeconds: 300 };
   }
   const key = `e2e-substream-${Date.now()}`;
   const response = await page.request.post('/api/v1/runs', {

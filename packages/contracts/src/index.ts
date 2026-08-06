@@ -63,6 +63,15 @@ export const MotionInputSchema = Type.Union([
   Type.Object({ motion_type: Type.Literal('consultation_of_whole'), topic: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1800 }), turn_duration_seconds: Type.Integer({ minimum: 15, maximum: 180 }) }, { additionalProperties: false }),
   Type.Object({ motion_type: Type.Literal('present_draft_resolution'), draft_resolution_id: OpaqueId() }, { additionalProperties: false }),
 ]);
+/** §Phase-4: JSON wire form of the CAMELCASE domain MotionInput used by
+ * mock scripting (the run-config script is NOT the raise_motion tool
+ * contract, which stays snake_case). */
+export const MockScriptingMotionSchema = Type.Union([
+  Type.Object({ motionType: Type.Literal('moderated_caucus'), topic: Type.String({ minLength: 1, maxLength: 240 }), totalDurationSeconds: Type.Integer({ minimum: 60, maximum: 1200 }), speakerTimeSeconds: Type.Integer({ minimum: 15, maximum: 180 }) }, { additionalProperties: false }),
+  Type.Object({ motionType: Type.Literal('unmoderated_caucus'), purpose: Type.String({ minLength: 1, maxLength: 240 }), totalDurationSeconds: Type.Integer({ minimum: 60, maximum: 1800 }) }, { additionalProperties: false }),
+  Type.Object({ motionType: Type.Literal('consultation_of_whole'), topic: Type.String({ minLength: 1, maxLength: 240 }), totalDurationSeconds: Type.Integer({ minimum: 60, maximum: 1800 }), turnDurationSeconds: Type.Integer({ minimum: 15, maximum: 180 }) }, { additionalProperties: false }),
+  Type.Object({ motionType: Type.Literal('present_draft_resolution'), draftResolutionId: OpaqueId() }, { additionalProperties: false }),
+]);
 
 export const CreateRunSchema = Type.Object({
   scenarioId: Type.String({ minLength: 1, maxLength: 128 }),
@@ -73,7 +82,7 @@ export const CreateRunSchema = Type.Object({
   reasoningEffort: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
   provider: Type.Optional(ProviderOverridesSchema),
   limits: Type.Optional(LimitOverridesSchema),
-  mockScripting: Type.Optional(Type.Object({ motionByRosterPosition: Type.Optional(Type.Record(Type.String(), MotionInputSchema)) }, { additionalProperties: false }))
+  mockScripting: Type.Optional(Type.Object({ motionByRosterPosition: Type.Optional(Type.Record(Type.String(), MockScriptingMotionSchema)) }, { additionalProperties: false }))
 }, { additionalProperties: false });
 export const ProviderProbeSchema = Type.Object({
   mode: Type.Optional(Type.Union([Type.Literal('mock'), Type.Literal('provider')])), mockProfile: Type.Optional(Type.Union([Type.Literal('happy_path'), Type.Literal('no_action'), Type.Literal('fault_injection')])), endpoint: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })), model: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })), reasoningEffort: Type.Optional(Type.String({ minLength: 1, maxLength: 64 }))

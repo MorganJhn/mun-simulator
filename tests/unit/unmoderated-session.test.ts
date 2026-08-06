@@ -128,6 +128,39 @@ describe('cycle settlement routing', () => {
     expect(session.stage).toBe('cycle_open');
   });
 
+  it('closes into a fresh motion window when completion policy allows more sessions', () => {
+    const session = makeSession({ stage: 'closing', status: 'closing', cycle: 2 });
+    const run = { id: 'run_1', stepSeq: 60, status: 'active' } as unknown as RunView;
+    const state: ProceduralState = {
+      prepared: [], preparationContinuations: {}, preparationFinalizations: {}, preparationSourceReads: {},
+      motionIds: [], orderedMotionIds: [], motionCursor: 0, selectedMotionId: null, activeSession: session, sessionCount: 1,
+    };
+    const decision = unmoderatedCaucusHandler.reduce({
+      run, state, session, delegates: [], outcomes: [],
+      context: { pointsEnabled: false, latestPublic: 0, priorEvents: 0, completion: { maxSessions: null }, plan: undefined, rooms: emptyContext(2) },
+    });
+    expect(decision.type).toBe('session.closed');
+    expect(decision.phase).toBe('motion_window');
+    expect(state.activeSession).toBeNull();
+    // The parent session row update rides the close effect.
+    expect(decision.effects?.sessionCloses).toEqual([{ sessionId: 'sess_1', reason: 'session.closed', finalStateJson: expect.stringContaining('"status":"closed"') }]);
+  });
+
+  it('completes the run when the explicit completion policy is reached', () => {
+    const session = makeSession({ stage: 'closing', status: 'closing', cycle: 2 });
+    const run = { id: 'run_1', stepSeq: 60, status: 'active' } as unknown as RunView;
+    const state: ProceduralState = {
+      prepared: [], preparationContinuations: {}, preparationFinalizations: {}, preparationSourceReads: {},
+      motionIds: [], orderedMotionIds: [], motionCursor: 0, selectedMotionId: null, activeSession: session, sessionCount: 1,
+    };
+    const decision = unmoderatedCaucusHandler.reduce({
+      run, state, session, delegates: [], outcomes: [],
+      context: { pointsEnabled: false, latestPublic: 0, priorEvents: 0, completion: { maxSessions: 1 }, plan: undefined, rooms: emptyContext(2) },
+    });
+    expect(decision.type).toBe('run.completed');
+    expect(decision.status).toBe('completed');
+  });
+
   it('expires open opportunities at the boundary', () => {
     const session = makeSession({ cycle: 1, maxCycles: 2, remainingSeconds: 300 });
     const run = { id: 'run_1', stepSeq: 40, status: 'active' } as unknown as RunView;

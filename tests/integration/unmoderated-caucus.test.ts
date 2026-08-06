@@ -17,7 +17,7 @@ function scriptedRun() {
   const root = mkdtempSync(join(tmpdir(), 'mun-unmod-'));
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
   const app = new HarnessApplication(store, SCENARIOS, join(root, 'exports'));
-  const script = Object.fromEntries(
+  const script: Record<number, { motionType: 'unmoderated_caucus'; purpose: string; totalDurationSeconds: number }> = Object.fromEntries(
     Array.from({ length: 12 }, (_, index) => [
       index + 1,
       { motionType: 'unmoderated_caucus' as const, purpose: 'Draft the verification annex', totalDurationSeconds: 300 },
@@ -26,7 +26,7 @@ function scriptedRun() {
   return { store, app, script };
 }
 
-async function runToCompletion(app: HarnessApplication, script: Record<number, unknown>) {
+async function runToCompletion(app: HarnessApplication, script: Record<number, { motionType: 'unmoderated_caucus'; purpose: string; totalDurationSeconds: number }>) {
   const run = await app.createRun({ scenarioId: 'substream-2024', mode: 'mock', mockProfile: 'happy_path', seed: 'substream-e2e', mockScripting: { motionByRosterPosition: script } });
   let done = await app.runToPause(run.id);
   let guard = 0;
@@ -102,15 +102,18 @@ describe('unmoderated caucus integration', () => {
     // Every op came through a room (never the bare committee path).
     expect(ops.every((op) => op.room_id !== null)).toBe(true);
 
-    // The document workspace room holds the primary workspace link.
+    // The document workspace room holds the primary workspace link, and
+    // every committed operation arrived through THAT room (write authority
+    // of the canonical workspace).
     const links = store.workspaceLinks(run.id) as Array<Record<string, unknown>>;
     const primary = links.filter((link) => Number(link.is_primary) === 1 && link.unlinked_at_step_seq === null);
     expect(primary.length).toBe(1);
     expect(String(primary[0]!.document_id)).toBe(docs[0]!.id);
+    expect(ops.every((op) => op.room_id === primary[0]!.room_id)).toBe(true);
 
     // Private room content never reaches the public stream: the public view
     // contains no delegate_private substream events and no message text.
-    const events = store.events(run.id) as Array<Record<string, unknown>>;
+    const events = store.events(run.id) as unknown as Array<Record<string, unknown>>;
     const publicEvents = events.filter((event) => event.visibility === 'public' || event.visibility === 'system');
     const privateLeak = publicEvents.some((event) => String(event.scope) === 'substream' && String(event.visibility) === 'delegate_private');
     expect(privateLeak).toBe(false);

@@ -4,10 +4,11 @@ import { settleActivities, toExecutionError, STOP_NOW_REASON, type ActivitySettl
 import { StepCommitter, type CommitResult, type ProceduralState } from '../../application/src/step-committer.js';
 import { reduceBallot, reduceMotionValidation, reduceMotionWindow, reducePreparation, reduceReset, type StepDecision } from '../../application/src/resolution-reducer.js';
 import { planCompaction, planNextStep } from '../../application/src/resolution-planner.js';
-import { sessionHandlerFor } from '../../application/src/session-registry.js';
+import { registeredSessionKinds, sessionHandlerFor } from '../../application/src/session-registry.js';
 import { RuntimeEventService } from '../../application/src/runtime-event-service.js';
 import { DeterministicMockAdapter, type ProviderAdapter } from '../../providers/src/index.js';
-import { HarnessDatabase, NodeLivePublisher, SqliteRuntimeEventStore, type CommitEffects } from '../../persistence/src/index.js';
+import { HarnessDatabase, NodeLivePublisher, SqliteDocumentRepository, SqliteRuntimeEventStore, type CommitEffects } from '../../persistence/src/index.js';
+import type { DocumentRepository } from '../../ports/src/index.js';
 import { assertTransition } from '../../domain/src/procedure.js';
 import { codePointLength } from '../../domain/src/text.js';
 import { toolsFor } from '../../domain/src/tools.js';
@@ -21,9 +22,11 @@ const event = (visibility: TraceEvent['visibility'], type: string, content: stri
 export class SimulationEngine {
   private readonly executor: ActivityExecutor;
   private readonly committer: StepCommitter;
+  private readonly documents: DocumentRepository;
   private attempt: AttemptContext | undefined;
   private plan: ResolutionPlan | undefined;
-  constructor(private readonly store: HarnessDatabase, private readonly provider: ProviderAdapter, spine?: RuntimeEventService) {
+  constructor(private readonly store: HarnessDatabase, private readonly provider: ProviderAdapter, spine?: RuntimeEventService, documents: DocumentRepository = new SqliteDocumentRepository(store.db)) {
+    this.documents = documents;
     this.executor = new ActivityExecutor(store, spine ?? new RuntimeEventService(new SqliteRuntimeEventStore(store.db), new NodeLivePublisher()), provider);
     this.committer = new StepCommitter(store, this.executor);
   }
@@ -168,7 +171,10 @@ export class SimulationEngine {
     return {
       allowedMotionTypes: new Set(scenario.procedure.allowedMotionTypes),
       activeSessionId: state.activeSession?.id ?? null,
-      approvedDraftResolutionIds: new Set<string>(),
+      // §remediation Part IV: the approved set comes from the Phase-3
+      // repository — never a placeholder empty set.
+      approvedDraftResolutionIds: new Set(this.documents.listApprovedDraftResolutionIds(run.id)),
+      implementedSessionKinds: registeredSessionKinds(),
       configuration: scenario.procedure.configuration,
     };
   }

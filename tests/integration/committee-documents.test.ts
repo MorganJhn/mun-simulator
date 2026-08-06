@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { HarnessDatabase } from '../../packages/persistence/src/index.js';
+import { HarnessDatabase, SqliteDocumentRepository } from '../../packages/persistence/src/index.js';
 import { SqliteWorkerLeaseRepository } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { applyOperations, canonicalEqual } from '../../packages/domain/src/document-operations.js';
@@ -63,6 +63,48 @@ const edit = (clauseId: string, text: string, expectedClauseRevision: number) =>
 const add = (clauseId: string, afterClauseId: string | null, text: string) => ({ type: 'add_clause' as const, clauseId, section: 'operative' as const, afterClauseId, text });
 
 describe('committee documents (§Phase-3)', () => {
+  it('§remediation: only approved frozen draft resolutions are presentation-eligible, within their own run', async () => {
+    const { store, app, run } = await setup('approved-eligibility');
+    const repo = new SqliteDocumentRepository(store.db);
+    const delegate = store.delegates(run.id)[0]!;
+    // A working paper — even a submitted one — is never eligible.
+    const paper = await createWorkingPaper(app, run.id);
+    expect(repo.listApprovedDraftResolutionIds(run.id)).toEqual([]);
+    const rev0 = app.documents.listRevisions(run.id, paper).find((item) => item.revision === 0)!;
+    const submitted = app.documents.submitDocument({ runId: run.id, documentId: paper, delegateId: delegate.id, opportunityId: 'opp_1', submittedRevision: 0, contentHash: rev0.contentHash });
+    commitDirect(store, run.id, 'document.submitted', 'document.submitted', submitted.events, submitted.effects);
+    expect(repo.listApprovedDraftResolutionIds(run.id)).toEqual([]);
+    // Approved + frozen + stamped pointers: eligible.
+    const approved = app.documents.reviewDraftResolution({ runId: run.id, delegateId: delegate.id, action: 'approve_draft_resolution', documentId: paper, expectedRevision: 0, assignedSymbol: 'A/RES/2026/1' });
+    commitDirect(store, run.id, 'document.approved', 'document.approved', approved.events, approved.effects);
+    expect(repo.listApprovedDraftResolutionIds(run.id)).toEqual([paper]);
+    // A rejected draft resolution is not eligible.
+    const second = app.documents.createDocument({ runId: run.id, delegateId: delegate.id, documentType: 'draft_resolution', title: 'Second draft', topic: 'Verification', context: 'preparation' });
+    commitDirect(store, run.id, 'document.created', 'document.created', second.events, second.effects);
+    const secondId = second.effects.documentCreates![0]!.id;
+    const rev = app.documents.listRevisions(run.id, secondId).find((item) => item.revision === 0)!;
+    const sub2 = app.documents.submitDocument({ runId: run.id, documentId: secondId, delegateId: delegate.id, opportunityId: 'opp_2', submittedRevision: 0, contentHash: rev.contentHash });
+    commitDirect(store, run.id, 'document.submitted', 'document.submitted', sub2.events, sub2.effects);
+    const rejected = app.documents.reviewDraftResolution({ runId: run.id, delegateId: delegate.id, action: 'reject_draft_resolution', documentId: secondId, expectedRevision: 0, rejectionCode: 'content_insufficient', summary: 'No operative clause.', revisable: false });
+    commitDirect(store, run.id, 'document.rejected', 'document.rejected', rejected.events, rejected.effects);
+    expect(repo.listApprovedDraftResolutionIds(run.id)).toEqual([paper]);
+    // An approved document in ANOTHER run never qualifies this run.
+    const other = await setup('approved-eligibility-other');
+    const otherDelegate = other.store.delegates(other.run.id)[0]!;
+    const otherPaper = other.app.documents.createDocument({ runId: other.run.id, delegateId: otherDelegate.id, documentType: 'working_paper', title: 'Other run paper', topic: 'Other', context: 'preparation' });
+    commitDirect(other.store, other.run.id, 'document.created', 'document.created', otherPaper.events, otherPaper.effects);
+    const otherId = otherPaper.effects.documentCreates![0]!.id;
+    const otherRev = other.app.documents.listRevisions(other.run.id, otherId).find((item) => item.revision === 0)!;
+    const otherSub = other.app.documents.submitDocument({ runId: other.run.id, documentId: otherId, delegateId: otherDelegate.id, opportunityId: 'opp_1', submittedRevision: 0, contentHash: otherRev.contentHash });
+    commitDirect(other.store, other.run.id, 'document.submitted', 'document.submitted', otherSub.events, otherSub.effects);
+    const otherApproved = other.app.documents.reviewDraftResolution({ runId: other.run.id, delegateId: otherDelegate.id, action: 'approve_draft_resolution', documentId: otherId, expectedRevision: 0, assignedSymbol: 'A/RES/2026/2' });
+    commitDirect(other.store, other.run.id, 'document.approved', 'document.approved', otherApproved.events, otherApproved.effects);
+    expect(other.store.db.prepare('SELECT id FROM committee_documents WHERE run_id=? AND status=?').all(other.run.id, 'approved')).toHaveLength(1);
+    expect(repo.listApprovedDraftResolutionIds(run.id)).toEqual([paper]);
+    expect(new SqliteDocumentRepository(other.store.db).listApprovedDraftResolutionIds(other.run.id)).toEqual([otherId]);
+    other.store.close();
+    store.close();
+  });
   it('abandons attempt-scoped operation rows on cancellation', async () => {
     const { store, app, run } = await setup('abandon-seed');
     const documentId = await createWorkingPaper(app, run.id);

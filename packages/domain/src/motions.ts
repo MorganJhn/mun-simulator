@@ -4,6 +4,7 @@
  * presentation motions. Pure and deterministic.
  */
 import type { MotionInput, MotionType, MotionView } from '../../contracts/src/index.js';
+import { sessionKindForMotion, type SessionKind } from './session.js';
 import { sha256Canonical } from './canonical-json.js';
 import { deterministicPick } from './prng.js';
 
@@ -32,12 +33,16 @@ export interface MotionValidationContext {
   allowedMotionTypes: Set<MotionType>;
   activeSessionId: string | null;
   approvedDraftResolutionIds: Set<string>;
+  /** §remediation Part III: session kinds with a registered stage machine.
+   * A valid-but-unimplemented motion is a Chair ruling, not an engine
+   * failure. */
+  implementedSessionKinds: ReadonlySet<SessionKind>;
   configuration: ProcedureConfiguration;
 }
 
 export type MotionValidation =
   | { valid: true; normalized: MotionInput }
-  | { valid: false; code: 'motion_not_allowed' | 'motion_out_of_order' | 'invalid_duration' | 'invalid_turn_duration' | 'insufficient_complete_turns' | 'document_not_approved'; message: string };
+  | { valid: false; code: 'motion_not_allowed' | 'motion_out_of_order' | 'invalid_duration' | 'invalid_turn_duration' | 'insufficient_complete_turns' | 'document_not_approved' | 'session_kind_not_implemented'; message: string };
 
 type InvalidCode = Extract<MotionValidation, { valid: false }>['code'];
 function invalid(code: InvalidCode, message: string): MotionValidation {
@@ -75,9 +80,19 @@ const validators: { [K in MotionType]: Validator<Extract<MotionInput, { motionTy
 };
 
 export function validateMotion(input: MotionInput, context: MotionValidationContext): MotionValidation {
+  // §remediation Part III: fixed sequence — scenario permission, session
+  // order, type-specific bounds, document prerequisite, then the session
+  // kind capability. An approved presentation without a presentation
+  // handler must reach `session_kind_not_implemented`, never a document or
+  // engine failure.
   if (!context.allowedMotionTypes.has(input.motionType)) return invalid('motion_not_allowed', 'This motion is not permitted by the scenario.');
   if (context.activeSessionId) return invalid('motion_out_of_order', 'A session is already active.');
-  return (validators[input.motionType] as Validator<MotionInput>)(input, context);
+  const ruled = (validators[input.motionType] as Validator<MotionInput>)(input, context);
+  if (!ruled.valid) return ruled;
+  if (!context.implementedSessionKinds.has(sessionKindForMotion(input.motionType))) {
+    return invalid('session_kind_not_implemented', 'This session type is not available in the current implementation phase.');
+  }
+  return ruled;
 }
 
 /** Parse a raise_motion tool call's snake_case arguments into a MotionInput. */

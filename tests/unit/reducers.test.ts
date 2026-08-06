@@ -21,7 +21,7 @@ import {
   reducePreparation,
   reduceReset,
 } from '../../packages/application/src/resolution-reducer.js';
-import { sessionHandlerFor } from '../../packages/application/src/session-registry.js';
+import { hasSessionHandler, registeredSessionKinds, sessionHandlerFor } from '../../packages/application/src/session-registry.js';
 import { moderatedCaucusHandler } from '../../packages/application/src/sessions/moderated-caucus.js';
 import type { ProceduralState } from '../../packages/application/src/step-committer.js';
 
@@ -65,6 +65,7 @@ const VALIDATION_CONTEXT: MotionValidationContext = {
   allowedMotionTypes: new Set<MotionType>(['moderated_caucus', 'unmoderated_caucus', 'consultation_of_whole', 'present_draft_resolution']),
   activeSessionId: null,
   approvedDraftResolutionIds: new Set(['res_1']),
+  implementedSessionKinds: new Set(['moderated_caucus', 'unmoderated_caucus', 'consultation_of_whole', 'draft_resolution_presentation']),
   configuration: DEFAULT_PROCEDURE_CONFIGURATION,
 };
 
@@ -137,6 +138,14 @@ function reduceStage(session: ModeratedCaucusSession, state: ProceduralState, de
 }
 
 describe('session registry', () => {
+  it('§remediation: exposes registry capabilities without leaking the mutable map', () => {
+    expect(hasSessionHandler('moderated_caucus')).toBe(true);
+    expect(hasSessionHandler('unmoderated_caucus')).toBe(false);
+    expect(hasSessionHandler('consultation_of_whole')).toBe(false);
+    expect(hasSessionHandler('draft_resolution_presentation')).toBe(false);
+    expect(registeredSessionKinds()).toEqual(new Set(['moderated_caucus']));
+  });
+
   it('returns the moderated-caucus handler for the registered kind', () => {
     const handler = sessionHandlerFor('moderated_caucus');
     expect(handler.kind).toBe('moderated_caucus');

@@ -141,7 +141,7 @@ describe('generic motions (§Phase-2)', () => {
     store.close();
   });
 
-  it('a valid but unimplemented motion kind fails explicitly before its implementation phase', async () => {
+  it('§remediation: a valid but unimplemented motion kind becomes a persisted Chair ruling, never an engine failure', async () => {
     const { store, app, run } = await setup('variant-seed');
     allowAllMotionTypes(store, run.id);
     const provider = new MotionVariantProvider(new DeterministicMockAdapter('happy_path'), { motion_type: 'unmoderated_caucus', purpose: 'Informal drafting of the working paper', total_duration_seconds: 600 });
@@ -150,15 +150,20 @@ describe('generic motions (§Phase-2)', () => {
     store.db.prepare("UPDATE runs SET phase='motion_window' WHERE id=?").run(run.id);
     const window = await leasedAdvance(store, engine, run.id);
     expect((window as { phase?: string }).phase).toBe('motion_validation');
-    // Public event text matches the type.
+    // The ruling is persisted through the normal motion-window reducer path.
+    const motion = store.listMotions(run.id)[0]!;
+    expect(motion).toMatchObject({ motionType: 'unmoderated_caucus', validity: 'invalid', rulingCode: 'session_kind_not_implemented', rulingSummary: 'This session type is not available in the current implementation phase.' });
     const events = store.events(run.id, 'public');
-    const submitted = events.find((item) => item.type === 'motion.submitted');
-    expect(submitted?.content).toContain('moves for an unmoderated caucus on Informal drafting of the working paper');
+    expect(events.some((item) => item.type === 'chair.motion_rejected')).toBe(true);
+    expect(events.some((item) => item.type === 'motion.submitted')).toBe(false);
+    // No ballot opens for the ruled-out motion: the empty window falls back.
     const validation = await leasedAdvance(store, engine, run.id);
-    expect((validation as { phase?: string }).phase).toBe('motion_ballot');
-    // The ballot passes and the session conversion throws explicitly.
-    await expect(leasedAdvance(store, engine, run.id)).rejects.toThrow(SessionKindNotImplementedError);
-    await expect(leasedAdvance(store, engine, run.id)).rejects.toThrow(/unmoderated_caucus/);
+    expect((validation as { phase?: string }).phase).toBe('session_execution');
+    expect(store.events(run.id, 'public').some((item) => item.type === 'chair.fallback_caucus')).toBe(true);
+    expect(store.sessionHistory(run.id)[0]).toMatchObject({ originType: 'scenario_fallback' });
+    // The run stays healthy; the defensive exception is unreachable.
+    const next = await leasedAdvance(store, engine, run.id);
+    expect((next as { phase?: string }).phase).toBe('session_execution');
     store.close();
   });
 

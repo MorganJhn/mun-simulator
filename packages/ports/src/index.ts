@@ -255,6 +255,12 @@ export interface DocumentRepository {
 
   /** Open conflicts for the document at the current base revision. */
   listOpenConflicts(runId: string, documentId: string): DocumentConflict[];
+
+  /** §remediation Part IV: ids of documents that may be presented — type
+   * draft_resolution, approved, frozen, with the submitted candidate
+   * pointers and the approval step stamped. Ordered by id (deterministic).
+   * The engine consumes this instead of a placeholder empty set. */
+  listApprovedDraftResolutionIds(runId: string): string[];
 }
 
 /** § Phase 3: resolved-duplicate suppression — a materially identical

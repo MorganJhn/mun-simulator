@@ -1059,7 +1059,7 @@
         "content": "The Chair closes the caucus."
       }
     ],
-    "stateHash": "d47cd60dea601fc457287c46b04fe371614449268cf598dfcd22b771058196ec"
+    "stateHash": "cc2294caed358eafb41cd0a8cc2d8a61e7e7bb67f6b206eda357a9ca92936d07"
   },
   "no_action": {
     "scenarioId": "smoke-paros",
@@ -2421,6 +2421,6 @@
         "content": "The Chair closes the caucus."
       }
     ],
-    "stateHash": "53317fd5e1b4d97115fb25f866a6cba8edf707c80b5b9037e1dae48b5a937b53"
+    "stateHash": "cb06f390620be6ad5265dc72ca65925425368a6cc079a84af017e05e8941f8f1"
   }
 }

@@ -585,9 +585,27 @@ export class SqliteDocumentRepository implements DocumentRepository, DocumentOpe
     return rows.map(rowToConflict);
   }
 
-  hasResolvedDuplicate(documentId: string, delegateId: string, hash: string, baseRevision: number): boolean {
-    const row = this.db.prepare("SELECT 1 FROM committee_document_operations WHERE document_id=? AND author_delegate_id=? AND operation_hash=? AND base_document_revision=? AND status='committed' AND record_state='committed' LIMIT 1").get(documentId, delegateId, hash, baseRevision) as { 1: number } | undefined;
+  hasResolvedDuplicate(documentId: string, delegateId: string, operationHash: string, baseRevision: number): boolean {
+    // A resolved duplicate is a COMMITTED operation row for the same
+    // (document, delegate, operation hash, base revision) — record_state
+    // committed, not merely a status string on a staged row.
+    const row = this.db.prepare("SELECT 1 FROM committee_document_operations WHERE document_id=? AND author_delegate_id=? AND operation_hash=? AND base_document_revision=? AND record_state='committed' LIMIT 1").get(documentId, delegateId, operationHash, baseRevision);
     return row !== undefined;
+  }
+
+  listApprovedDraftResolutionIds(runId: string): string[] {
+    const rows = this.db.prepare(`
+      SELECT id FROM committee_documents
+      WHERE run_id = ?
+        AND document_type = 'draft_resolution'
+        AND status = 'approved'
+        AND edit_mode = 'frozen'
+        AND submitted_revision IS NOT NULL
+        AND submitted_content_hash IS NOT NULL
+        AND approved_step_id IS NOT NULL
+      ORDER BY id
+    `).all(runId) as Array<{ id: string }>;
+    return rows.map((row) => row.id);
   }
 }
 

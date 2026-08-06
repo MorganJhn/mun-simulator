@@ -82,3 +82,15 @@ export function sessionHandlerFor(
   }
   return handler;
 }
+
+/** §remediation Part III: motion validation asks whether the session kind
+ * that a (structurally valid) motion would open has a stage machine. */
+export function hasSessionHandler(kind: SessionKind): boolean {
+  return handlers.has(kind);
+}
+
+/** Registered session kinds as a defensive copy — the mutable map is not
+ * exported. */
+export function registeredSessionKinds(): ReadonlySet<SessionKind> {
+  return new Set(handlers.keys());
+}

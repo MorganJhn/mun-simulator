@@ -19,6 +19,7 @@ const CONTEXT: MotionValidationContext = {
   allowedMotionTypes: new Set(['moderated_caucus', 'unmoderated_caucus', 'consultation_of_whole', 'present_draft_resolution']),
   activeSessionId: null,
   approvedDraftResolutionIds: new Set(['res_approved']),
+  implementedSessionKinds: new Set(['moderated_caucus', 'unmoderated_caucus', 'consultation_of_whole', 'draft_resolution_presentation']),
   configuration: DEFAULT_PROCEDURE_CONFIGURATION,
 };
 
@@ -83,6 +84,25 @@ describe('motion validators', () => {
     const restricted = { ...CONTEXT, allowedMotionTypes: new Set(['moderated_caucus' as const]) };
     expect(validateMotion({ motionType: 'unmoderated_caucus', purpose: 'P', totalDurationSeconds: 600 }, restricted)).toMatchObject({ valid: false, code: 'motion_not_allowed' });
     expect(validateMotion({ motionType: 'moderated_caucus', topic: 'T', totalDurationSeconds: 300, speakerTimeSeconds: 60 }, { ...CONTEXT, activeSessionId: 'run_ses_000001' })).toMatchObject({ valid: false, code: 'motion_out_of_order' });
+  });
+
+  it('§remediation: a valid motion for an unimplemented session kind is a Chair ruling, not an engine failure', () => {
+    const restricted = { ...CONTEXT, implementedSessionKinds: new Set(['moderated_caucus' as const]) };
+    expect(validateMotion({ motionType: 'unmoderated_caucus', purpose: 'P', totalDurationSeconds: 600 }, restricted)).toMatchObject({ valid: false, code: 'session_kind_not_implemented', message: 'This session type is not available in the current implementation phase.' });
+    expect(validateMotion({ motionType: 'consultation_of_whole', topic: 'T', totalDurationSeconds: 600, turnDurationSeconds: 60 }, restricted)).toMatchObject({ valid: false, code: 'session_kind_not_implemented' });
+    expect(validateMotion({ motionType: 'present_draft_resolution', draftResolutionId: 'res_approved' }, restricted)).toMatchObject({ valid: false, code: 'session_kind_not_implemented' });
+    expect(validateMotion({ motionType: 'moderated_caucus', topic: 'T', totalDurationSeconds: 300, speakerTimeSeconds: 60 }, restricted)).toMatchObject({ valid: true });
+  });
+
+  it('§remediation: the document prerequisite precedes the capability check', () => {
+    const restricted = { ...CONTEXT, implementedSessionKinds: new Set([]) };
+    expect(validateMotion({ motionType: 'present_draft_resolution', draftResolutionId: 'res_missing' }, restricted)).toMatchObject({ valid: false, code: 'document_not_approved' });
+    expect(validateMotion({ motionType: 'present_draft_resolution', draftResolutionId: 'res_approved' }, restricted)).toMatchObject({ valid: false, code: 'session_kind_not_implemented' });
+  });
+
+  it('§remediation: scenario permission precedes the capability check', () => {
+    const restricted = { ...CONTEXT, allowedMotionTypes: new Set(['moderated_caucus' as const]), implementedSessionKinds: new Set(['unmoderated_caucus' as const]) };
+    expect(validateMotion({ motionType: 'unmoderated_caucus', purpose: 'P', totalDurationSeconds: 600 }, restricted)).toMatchObject({ valid: false, code: 'motion_not_allowed' });
   });
 });
 

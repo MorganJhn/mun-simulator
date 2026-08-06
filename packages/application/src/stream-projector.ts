@@ -133,6 +133,12 @@ export class CommitteeStreamProjector {
   }
 
   private apply(event: RuntimeEvent): MomentDelta {
+    // §22.15: the projection is the public committee stream — delegate-private
+    // and omniscient events never materialize as moments (private content is
+    // served to omniscient viewers from the runtime-event stream, not the
+    // projection). This also keeps the live SSE patching path free of private
+    // moment payloads.
+    if (event.visibility !== 'public' && event.visibility !== 'system') return {};
     switch (event.eventType) {
       case 'activity.scheduled': return this.activityMoment(event, 'scheduled');
       case 'activity.started': return this.activityMoment(event, 'running');
@@ -141,7 +147,6 @@ export class CommitteeStreamProjector {
       case 'activity.cancelled':
       case 'activity.abandoned': return this.activityMoment(event, 'cancelled');
       case 'proceeding.public_event_committed': return this.publicProceeding(event);
-      case 'proceeding.private_event_committed': return this.privateProceeding(event);
       case 'proceeding.step_committed': return this.stepBoundary(event);
       case 'run.status_changed': return this.controlNotice(event);
       case 'control.play_next_requested':
@@ -316,46 +321,6 @@ export class CommitteeStreamProjector {
       ...(event.actorId ? { actorId: event.actorId } : {}),
       status: 'completed',
       title: event.summary ?? payload.type ?? 'Proceeding',
-      metadata: { type: payload.type ?? null, domainEventId, stepSeq },
-      startedAt: event.occurredAt,
-      completedAt: event.occurredAt,
-    };
-    this.moments.upsert(moment);
-    return { created: momentId };
-  }
-
-  /** Delegation-private proceedings surface as technical notices (§9.7). */
-  private privateProceeding(event: RuntimeEvent): MomentDelta {
-    const payload = event.payload as { domainEventId?: string; type?: string };
-    const domainEventId = payload.domainEventId ?? '';
-    const momentId = this.id(event.runId, 'private', domainEventId || event.id);
-    const existing = this.moments.get(momentId);
-    if (existing && existing.lastStreamSeq >= event.streamSeq) {
-      // §10.8.1: idempotent replay writes nothing but still reports the delta
-      // it originally produced, so incremental pages never skip an event.
-      return existing.firstStreamSeq === event.streamSeq && existing.lastStreamSeq === event.streamSeq ? { created: momentId } : { updated: momentId };
-    }
-    const stepSeq = this.stepSeqOfStep(event.runId, event.committedStepId);
-    if (existing) {
-      const updated = this.withRevision(existing, { lastStreamSeq: event.streamSeq });
-      updated.metadata = { ...updated.metadata, stepSeq };
-      this.moments.upsert(updated);
-      return { updated: momentId };
-    }
-    const moment: StreamMoment = {
-      id: momentId,
-      runId: event.runId,
-      firstStreamSeq: event.streamSeq,
-      lastStreamSeq: event.streamSeq,
-      revision: 1,
-      projectionVersion: PROJECTION_VERSION,
-      kind: 'technical_notice',
-      hierarchyLevel: 'technical',
-      visibility: 'delegate_private',
-      ...(event.committedStepId ? { committedStepId: event.committedStepId } : {}),
-      ...(event.actorId ? { actorId: event.actorId } : {}),
-      status: 'completed',
-      title: event.summary ?? payload.type ?? 'Private record',
       metadata: { type: payload.type ?? null, domainEventId, stepSeq },
       startedAt: event.occurredAt,
       completedAt: event.occurredAt,

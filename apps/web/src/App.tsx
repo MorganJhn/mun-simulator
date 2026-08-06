@@ -189,7 +189,7 @@ export function App() {
   // storm the API.
   useEffect(() => {
     if (!runId) return;
-    const stream = new EventSource(`/api/v2/runs/${runId}/live`);
+    const stream = new EventSource(`/api/v2/runs/${runId}/live?view=omniscient`);
     let connected = false;
     const pendingKeys = new Set<string>();
     let flushTimer: number | undefined;

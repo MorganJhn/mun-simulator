@@ -105,7 +105,7 @@ describe('runtime event spine', () => {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 10_000);
       try {
-        const response = await fetch(`${base}/api/v1/runs/${run.id}/stream`, { headers: { 'last-event-id': String(after) }, signal: controller.signal });
+        const response = await fetch(`${base}/api/v1/runs/${run.id}/stream`, { headers: { 'last-event-id': String(after), 'X-MUN-View': 'omniscient' }, signal: controller.signal });
         const reader = response.body!.getReader();
         const decoder = new TextDecoder();
         let buffer = '';

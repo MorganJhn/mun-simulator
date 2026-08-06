@@ -130,17 +130,26 @@ describe('visibility enforcement and run isolation (§12)', () => {
     await server.close();
   });
 
-  it('omniscient stream contains private moments the public view filters', async () => {
+  it('omniscient stream projection contains no private data; private events flow on the event stream (§22.15)', async () => {
     const { app, runA, server, base } = await setup();
     const omni = await get(base, `/api/v2/runs/${runA.id}/stream?after=0&limit=500`, 'omniscient');
     const publicStream = await get(base, `/api/v2/runs/${runA.id}/stream?after=0&limit=500`, 'public');
     const omniMoments = (omni.body as { moments: Array<{ visibility: string }> }).moments;
     const publicMoments = (publicStream.body as { moments: Array<{ visibility: string }> }).moments;
-    expect(omniMoments.length).toBeGreaterThanOrEqual(publicMoments.length);
-    const privateOnes = omniMoments.filter((moment) => moment.visibility === 'delegate_private' || moment.visibility === 'omniscient');
-    if (privateOnes.length > 0) {
-      expect(publicMoments.some((moment) => moment.visibility === 'delegate_private' || moment.visibility === 'omniscient')).toBe(false);
-    }
+    // §22.15: the projection itself is the public committee stream — private
+    // events never materialize as moments, so both views see the same set.
+    expect(omniMoments.every((moment) => moment.visibility === 'public' || moment.visibility === 'system')).toBe(true);
+    expect(publicMoments.every((moment) => moment.visibility === 'public' || moment.visibility === 'system')).toBe(true);
+    // The projection equals the public slice (no hidden private moments).
+    expect(omniMoments.length).toBe(publicMoments.length);
+    // Private content still reaches omniscient viewers through the runtime
+    // event stream (delegate_private events are stored, not projected).
+    const privateEvents = (app.spine.store.list(runA.id, 0, 10000) as Array<{ visibility: string }>).filter((row) => row.visibility === 'delegate_private' || row.visibility === 'omniscient');
+    expect(privateEvents.length).toBeGreaterThan(0);
+    // ... and the v1 raw event stream (public view) excludes them.
+    const events = await get(base, `/api/v1/runs/${runA.id}/events`);
+    expect(events.status).toBe(200);
+    expect((events.body as Array<{ visibility?: string }>).every((row) => row.visibility === undefined || row.visibility === 'public' || row.visibility === 'system')).toBe(true);
     await server.close();
   });
 });

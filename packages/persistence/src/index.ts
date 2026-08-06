@@ -7,6 +7,7 @@ import type { Scenario } from '../../scenario/src/index.js';
 import type { CommitEffects } from '../../domain/src/resolution-outcome.js';
 import type { NewRuntimeEvent } from '../../domain/src/runtime-event.js';
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
+import { Xoshiro128StarStar } from '../../domain/src/prng.js';
 import { SqliteRuntimeEventStore } from './repositories.js';
 
 export type Sqlite = InstanceType<typeof Database>;
@@ -46,10 +47,26 @@ export class HarnessDatabase {
     this.db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
     for (const version of Object.keys(this.migrationFiles).map(Number).sort((a, b) => a - b)) {
       const applied = this.db.prepare('SELECT 1 FROM schema_migrations WHERE version=?').get(version) as { 1: number } | undefined;
-      if (!applied) this.db.transaction(() => {
-        this.db.exec(readFileSync(new URL(`../../../migrations/${this.migrationFiles[version]}`, import.meta.url), 'utf8'));
-        this.db.prepare('INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(?, ?)').run(version, now());
-      })();
+      if (!applied) {
+        // The table-swap migrations (013/014/015/017) drop parent tables that
+        // legacy child rows still reference (activities.step_attempt_id,
+        // stream_moments.activity_id, ...). With FK enforcement ON the DROP's
+        // implicit DELETE fails. The rebuilds copy ids 1:1, so enforcement is
+        // suspended for the swap and every FK is re-verified afterwards.
+        this.db.pragma('foreign_keys = OFF');
+        try {
+          this.db.transaction(() => {
+            this.db.exec(readFileSync(new URL(`../../../migrations/${this.migrationFiles[version]}`, import.meta.url), 'utf8'));
+            this.db.prepare('INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(?, ?)').run(version, now());
+          })();
+        } finally {
+          this.db.pragma('foreign_keys = ON');
+        }
+        const violations = this.db.pragma('foreign_key_check') as unknown[];
+        if (violations.length > 0) {
+          throw new Error(`Migration ${version} left dangling foreign keys: ${JSON.stringify(violations)}`);
+        }
+      }
     }
   }
   close(): void { this.db.close(); }
@@ -236,7 +253,107 @@ export class HarnessDatabase {
     const missingChunks = this.db.prepare('SELECT COUNT(*) AS n FROM source_chunks WHERE id NOT IN (SELECT chunk_id FROM source_chunks_fts)').get() as { n: number };
     const runSourcesCompleteRow = this.db.prepare('SELECT COUNT(*) AS n FROM source_documents WHERE scenario_snapshot_id=(SELECT scenario_snapshot_id FROM runs WHERE id=?)').get(runId) as { n: number };
     const runSourcesComplete = runSourcesCompleteRow.n > 0 && missingChunks.n === 0;
-    const checks={foreignKeys:fk,quickCheck:quick,continuousSteps,continuousEvents,continuousPublicEvents:continuousPublic,eventsHaveCommittedStep:committed.n===0,cursorsWithinTranscript:cursor.n===0,snapshotHashes,sourceHashes,memoryRevisionHashes,exportHashes,committedAttemptsHaveOnlyTerminalActivities,noCommittedAttemptHasScheduledActivities,activityTypeMatchesResolutionPurpose,runHasScenarioSnapshot:hasScenarioSnapshot.n>0,runHasControlRow:hasControlRow.n>0,runHasStreamSequence:hasStreamSequence.n>0,runHasInitialSnapshot:hasInitialSnapshot.n>0,runHasAllDelegates:hasAllDelegates,runHasPreparationSessions:hasPreparationSessions.n>0,runSourcesComplete}; return { ok: Object.values(checks).every(Boolean), checks }; }
+    // §22: fencing/control consistency. activeAttemptMatchesControl: the
+    // control row's active attempt must exist and belong to the run.
+    const runStatusRow = this.db.prepare('SELECT status FROM runs WHERE id=?').get(runId) as { status: string } | undefined;
+    const activeAttemptRow = this.db.prepare('SELECT COUNT(*) AS n FROM run_control rc LEFT JOIN step_attempts t ON t.id=rc.active_attempt_id WHERE rc.run_id=? AND rc.active_attempt_id IS NOT NULL AND (t.id IS NULL OR t.run_id!=rc.run_id)').get(runId) as { n: number };
+    const activeAttemptMatchesControl = activeAttemptRow.n === 0;
+    // liveWorkerLeaseIsConsistent: a live worker must hold an unexpired lease
+    // (a worker_owner with no lease means the coordinator died mid-run and
+    // recovery has not run).
+    const controlRow = this.db.prepare('SELECT desired_state AS desiredState,worker_owner AS workerOwner,lease_expires_at AS leaseExpiresAt,worker_epoch AS workerEpoch,active_attempt_id AS activeAttemptId FROM run_control WHERE run_id=?').get(runId) as { desiredState: string; workerOwner: string | null; leaseExpiresAt: string | null; workerEpoch: number; activeAttemptId: string | null } | undefined;
+    let liveWorkerLeaseIsConsistent = true;
+    if (controlRow?.workerOwner !== null && controlRow?.workerOwner !== undefined) {
+      const lease = this.db.prepare('SELECT owner,expires_at AS expiresAt FROM command_leases WHERE run_id=?').get(runId) as { owner: string; expiresAt: string } | undefined;
+      liveWorkerLeaseIsConsistent = Boolean(lease && lease.owner === controlRow.workerOwner && Date.parse(lease.expiresAt) > Date.now());
+    }
+    // completedRunHasNoRunningControl / failedRunRequiresRecovery: terminal
+    // run states must not claim a worker or a running control.
+    let completedRunHasNoRunningControl = true;
+    let failedRunRequiresRecovery = true;
+    if (runStatusRow?.status === 'completed') {
+      completedRunHasNoRunningControl = (controlRow?.desiredState ?? '') !== 'running' && controlRow?.activeAttemptId === null && (controlRow?.workerOwner === null || controlRow?.workerOwner === undefined);
+    }
+    if (runStatusRow?.status === 'failed') {
+      failedRunRequiresRecovery = (controlRow?.desiredState ?? '') !== 'running';
+    }
+    // commitLeaseWasValid: committed attempts never claim a worker epoch
+    // newer than the control row (epochs only advance under fencing).
+    const epochOverreach = this.db.prepare("SELECT COUNT(*) AS n FROM step_attempts t JOIN run_control rc ON rc.run_id=t.run_id WHERE t.run_id=? AND t.status='committed' AND t.worker_owner!='engine' AND t.worker_epoch>rc.worker_epoch").get(runId) as { n: number };
+    const commitLeaseWasValid = epochOverreach.n === 0;
+    // attemptStateBeforeHashMatches: every committed attempt's stated
+    // state_before_hash equals the canonical hash of the previous snapshot.
+    const committedRows = this.db.prepare("SELECT id,intended_step_seq AS step,state_before_hash AS hash FROM step_attempts WHERE run_id=? AND status='committed'").all(runId) as Array<{ id: string; step: number; hash: string | null }>;
+    let attemptStateBeforeHashMatches = true;
+    for (const attempt of committedRows) {
+      if (attempt.hash === null) continue;
+      const before = this.db.prepare('SELECT state_json AS json FROM procedural_snapshots WHERE run_id=? AND step_seq=?').get(runId, attempt.step - 1) as { json: string } | undefined;
+      if (!before || sha256Canonical(JSON.parse(before.json)) !== attempt.hash) { attemptStateBeforeHashMatches = false; break; }
+    }
+    // committedActivitiesHaveTerminalTraceNodes: committed activities leave
+    // no open trace nodes (running/waiting) behind.
+    const openNodesOnCommitted = this.db.prepare("SELECT COUNT(*) AS n FROM activity_trace_nodes n JOIN activities a ON a.id=n.activity_id WHERE n.run_id=? AND a.committed_step_id IS NOT NULL AND n.status NOT IN ('completed','failed','cancelled','abandoned')").get(runId) as { n: number };
+    const committedActivitiesHaveTerminalTraceNodes = openNodesOnCommitted.n === 0;
+    // globalIdsAreCollisionSafe: every attempt-scoped id embeds the run's
+    // 96-bit sha256 marker (§6), so two runs with shared suffixes can never
+    // collide. provider_messages has a documented legacy fallback id.
+    const runHash = createHash('sha256').update(runId).digest('hex').slice(0, 24);
+    // Top-level ids start with <prefix><hash24>_; composite ids (trace nodes,
+    // tool calls, provider messages, telemetry) embed the hash through their
+    // parent id. provider_messages keeps a documented legacy fallback id.
+    const prefixedTables: Array<[string, string]> = [['step_attempts', 'sat_'], ['activities', 'act_'], ['invocations', 'inv_'], ['runtime_events', 'rte_'], ['stream_moments', 'smo_']];
+    const embeddedTables = ['activity_trace_nodes', 'tool_calls', 'provider_messages', 'context_telemetry'];
+    let globalIdsAreCollisionSafe = true;
+    for (const [table, prefix] of prefixedTables) {
+      const bad = this.db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE run_id=? AND id NOT LIKE ?`).get(runId, `${prefix}${runHash}_%`) as { n: number };
+      if (bad.n > 0) { globalIdsAreCollisionSafe = false; break; }
+    }
+    if (globalIdsAreCollisionSafe) {
+      for (const table of embeddedTables) {
+        const bad = this.db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE run_id=? AND id NOT LIKE ? AND NOT (id LIKE 'pmsg_tool_legacy_%')`).get(runId, `%${runHash}%`) as { n: number };
+        if (bad.n > 0) { globalIdsAreCollisionSafe = false; break; }
+      }
+    }
+    // retryRowsArePreserved: retry links never dangle (abandoned parent
+    // attempts are kept, never deleted).
+    const orphanRetries = this.db.prepare('SELECT COUNT(*) AS n FROM step_attempts t LEFT JOIN step_attempts p ON p.id=t.retry_of_attempt_id WHERE t.run_id=? AND t.retry_of_attempt_id IS NOT NULL AND p.id IS NULL').get(runId) as { n: number };
+    const retryRowsArePreserved = orphanRetries.n === 0;
+    // streamCursorIsMonotonic: the run's next-stream cursor never falls
+    // behind the newest event.
+    const seqRow = this.db.prepare('SELECT next_stream_seq AS n FROM run_stream_sequences WHERE run_id=?').get(runId) as { n: number } | undefined;
+    const maxEvent = this.db.prepare('SELECT COALESCE(MAX(stream_seq),0) AS n FROM runtime_events WHERE run_id=?').get(runId) as { n: number };
+    const streamCursorIsMonotonic = seqRow === undefined || seqRow.n >= maxEvent.n;
+    // projectionVersionMatches / projectionRowsNeverRegress: all moments are
+    // written at the current projector version and never move backwards.
+    const projState = this.db.prepare('SELECT projection_version AS v FROM stream_projection_state WHERE run_id=? ORDER BY updated_at DESC LIMIT 1').get(runId) as { v: number } | undefined;
+    const momentVersions = this.db.prepare('SELECT DISTINCT projection_version AS v FROM stream_moments WHERE run_id=?').all(runId) as Array<{ v: number }>;
+    const projectionVersionMatches = projState === undefined ? momentVersions.length === 0 : momentVersions.every((row) => row.v === projState?.v);
+    const regressedMoments = this.db.prepare('SELECT COUNT(*) AS n FROM stream_moments WHERE run_id=? AND last_stream_seq<first_stream_seq').get(runId) as { n: number };
+    const projectionRowsNeverRegress = regressedMoments.n === 0;
+    // entityQueriesAreRunScoped: attempt-scoped rows never point at entities
+    // of another run (a cross-run reference would leak on run-scoped queries).
+    const crossRunInvocations = this.db.prepare('SELECT COUNT(*) AS n FROM invocations i LEFT JOIN activities a ON a.id=i.activity_id WHERE i.run_id=? AND i.activity_id IS NOT NULL AND a.run_id!=i.run_id').get(runId) as { n: number };
+    const crossRunTools = this.db.prepare('SELECT COUNT(*) AS n FROM tool_calls t LEFT JOIN invocations i ON i.id=t.invocation_id WHERE t.run_id=? AND t.invocation_id IS NOT NULL AND i.run_id!=t.run_id').get(runId) as { n: number };
+    const crossRunNodes = this.db.prepare('SELECT COUNT(*) AS n FROM activity_trace_nodes n LEFT JOIN activities a ON a.id=n.activity_id WHERE n.run_id=? AND a.run_id!=n.run_id').get(runId) as { n: number };
+    const entityQueriesAreRunScoped = crossRunInvocations.n === 0 && crossRunTools.n === 0 && crossRunNodes.n === 0;
+    // publicProjectionContainsNoPrivateData: the public stream projection
+    // materializes only public/system moments.
+    const privateMoments = this.db.prepare("SELECT COUNT(*) AS n FROM stream_moments WHERE run_id=? AND visibility NOT IN ('public','system')").get(runId) as { n: number };
+    const publicProjectionContainsNoPrivateData = privateMoments.n === 0;
+    // scenarioSnapshotHashValid: the scenario snapshot's canonical hash
+    // matches its content (tamper/partial-write detection).
+    const scenarioRow = this.db.prepare('SELECT content_json AS json,hash FROM scenario_snapshots WHERE id=(SELECT scenario_snapshot_id FROM runs WHERE id=?)').get(runId) as { json: string; hash: string } | undefined;
+    const scenarioSnapshotHashValid = scenarioRow !== undefined && sha256Canonical(JSON.parse(scenarioRow.json)) === scenarioRow.hash;
+    // randomDrawsReproduce: every recorded draw replays to its recorded
+    // result under the documented algorithm (§18).
+    const draws = this.db.prepare('SELECT seed,candidates_json AS candidates,result_json AS result FROM random_draws WHERE run_id=?').all(runId) as Array<{ seed: string; candidates: string; result: string }>;
+    let randomDrawsReproduce = true;
+    for (const draw of draws) {
+      const candidates = JSON.parse(draw.candidates) as string[];
+      const replayed = candidates[Math.floor(new Xoshiro128StarStar(draw.seed).next() * candidates.length)];
+      if (replayed !== (JSON.parse(draw.result) as string)) { randomDrawsReproduce = false; break; }
+    }
+    const checks={foreignKeys:fk,quickCheck:quick,continuousSteps,continuousEvents,continuousPublicEvents:continuousPublic,eventsHaveCommittedStep:committed.n===0,cursorsWithinTranscript:cursor.n===0,snapshotHashes,sourceHashes,memoryRevisionHashes,exportHashes,committedAttemptsHaveOnlyTerminalActivities,noCommittedAttemptHasScheduledActivities,activityTypeMatchesResolutionPurpose,runHasScenarioSnapshot:hasScenarioSnapshot.n>0,runHasControlRow:hasControlRow.n>0,runHasStreamSequence:hasStreamSequence.n>0,runHasInitialSnapshot:hasInitialSnapshot.n>0,runHasAllDelegates:hasAllDelegates,runHasPreparationSessions:hasPreparationSessions.n>0,runSourcesComplete,activeAttemptMatchesControl,liveWorkerLeaseIsConsistent,completedRunHasNoRunningControl,failedRunRequiresRecovery,commitLeaseWasValid,attemptStateBeforeHashMatches,committedActivitiesHaveTerminalTraceNodes,globalIdsAreCollisionSafe,retryRowsArePreserved,streamCursorIsMonotonic,projectionVersionMatches,projectionRowsNeverRegress,entityQueriesAreRunScoped,publicProjectionContainsNoPrivateData,scenarioSnapshotHashValid,randomDrawsReproduce}; return { ok: Object.values(checks).every(Boolean), checks }; }
   private verifyExportHashes(runId:string,exports:Array<{path:string;content_hash:string}>,exportRoot:string):boolean{if(!exports.length)return true;const root=resolve(exportRoot);const directory=resolve(root,runId);if(relative(root,directory).startsWith('..')||!existsSync(directory))return false;const actualDirectory=realpathSync(directory);if(relative(realpathSync(root),actualDirectory).startsWith('..'))return false;return exports.every((item)=>{const target=resolve(directory,item.path);if(relative(directory,target).startsWith('..')||!existsSync(target))return false;const actual=realpathSync(target);if(relative(actualDirectory,actual).startsWith('..'))return false;return createHash('sha256').update(readFileSync(actual)).digest('hex')===item.content_hash;});}
   acquireLease(runId: string, owner: string, ttlSeconds = 30): boolean { const expires=new Date(Date.now()+ttlSeconds*1000).toISOString(); return this.transaction(()=>{const current=this.db.prepare('SELECT owner,expires_at FROM command_leases WHERE run_id=?').get(runId) as {owner:string;expires_at:string}|undefined;if(current&&current.owner!==owner&&Date.parse(current.expires_at)>Date.now())return false;this.db.prepare('INSERT INTO command_leases(run_id,owner,expires_at) VALUES(?,?,?) ON CONFLICT(run_id) DO UPDATE SET owner=excluded.owner,expires_at=excluded.expires_at').run(runId,owner,expires);return true;}); }
   releaseLease(runId: string, owner: string): void { this.db.prepare('DELETE FROM command_leases WHERE run_id=? AND owner=?').run(runId,owner); }

@@ -1,0 +1,178 @@
+/**
+ * Final phase: schema migrations boot fresh and upgrade a schema-11 database
+ * to the current version (17) without losing or corrupting legacy data.
+ *
+ * - Fresh boot: `HarnessDatabase` applies every migration and a full mock run
+ *   passes every integrity check.
+ * - v11 upgrade: migrations 001-011 are applied to a bare database, a
+ *   representative legacy dataset is inserted (the tables the 012-017
+ *   rebuilds read: runs, step_attempts, activities, trace nodes, tool_calls,
+ *   context_telemetry, run_control, stream state, create-run requests), and
+ *   opening `HarnessDatabase` applies 012-017. Every legacy row survives,
+ *   the new columns exist, and the upgraded store can still create and run a
+ *   fresh run to completion with a clean integrity report.
+ */
+import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import Database from 'better-sqlite3';
+import { HarnessDatabase } from '../../packages/persistence/src/index.js';
+import { HarnessApplication } from '../../packages/application/src/index.js';
+import { sha256Canonical } from '../../packages/domain/src/canonical-json.js';
+
+const MIGRATIONS = [
+  '001_initial.sql',
+  '002_create_run_requests.sql',
+  '003_add_message_payload.sql',
+  '004_link_invocations_to_steps.sql',
+  '005_add_runtime_stream.sql',
+  '006_add_attempt_activity_links.sql',
+  '007_add_run_control_and_worker_fencing.sql',
+  '008_add_stream_projection.sql',
+  '009_add_command_failure.sql',
+  '010_add_boundary_execution_mode.sql',
+  '011_drop_legacy_staged_flags.sql',
+  '012_add_recovery_and_attempt_oc.sql',
+  '013_attempt_identity_retry_ordinal.sql',
+  '014_collision_safe_identities.sql',
+  '015_activity_terminal_states.sql',
+  '016_projection_generation.sql',
+  '017_create_request_reservation.sql',
+];
+
+const sha256Hex = (text: string): string => createHash('sha256').update(text).digest('hex');
+const TS = '2026-01-01T00:00:00.000Z';
+const CONTENT = JSON.stringify({ id: 'smoke-paros', title: 'Legacy corpus', sources: [] });
+const SNAP_HASH = sha256Canonical(JSON.parse(CONTENT) as unknown);
+
+function migrationSql(version: number): string {
+  return readFileSync(new URL(`../../migrations/${MIGRATIONS[version - 1]}`, import.meta.url), 'utf8');
+}
+
+/** Apply migrations 1..upTo to a fresh file and record them (v11-era boot). */
+function applyUpTo(path: string, upTo: number): Database.Database {
+  const db = new Database(path);
+  db.pragma('journal_mode = WAL');
+  db.pragma('foreign_keys = ON');
+  db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
+  for (let v = 1; v <= upTo; v += 1) db.exec(migrationSql(v));
+  for (let v = 1; v <= upTo; v += 1) db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)').run(v, TS);
+  return db;
+}
+
+/** Representative v11-era dataset covering every table the 012-017 rebuilds read. */
+function seedV11(db: Database.Database): void {
+  const now = TS;
+  db.prepare('INSERT INTO scenario_snapshots(id,scenario_id,content_json,hash,created_at) VALUES(?,?,?,?,?)').run('snap_v11', 'smoke-paros', CONTENT, SNAP_HASH, now);
+  db.prepare('INSERT INTO runs(id,scenario_snapshot_id,mode,seed,status,phase,step_seq,config_json,state_json,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run('run_v11', 'snap_v11', 'mock', 'seed11', 'paused', 'conference', 2, '{"rosterSize":1}', '{}', null, now, now);
+  db.prepare('INSERT INTO run_delegates(id,run_id,country,roster_position,speaking_count) VALUES(?,?,?,?,?)').run('del_v11', 'run_v11', 'USA', 1, 0);
+  db.prepare('INSERT INTO resolution_steps(id,run_id,step_seq,type,status,summary,created_at,completed_at) VALUES(?,?,?,?,?,?,?,?)').run('stp_v11', 'run_v11', 1, 'prepare_motion', 'committed', 'Legacy step', now, now);
+  db.prepare('INSERT INTO trace_events(id,run_id,step_id,event_seq,public_seq,visibility,type,actor_id,content,payload_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run('evt_v11', 'run_v11', 'stp_v11', 1, 1, 'public', 'proceeding', null, 'Legacy transcript', '{}', now);
+  db.prepare('INSERT INTO procedural_snapshots(run_id,step_seq,state_json,hash,created_at) VALUES(?,?,?,?,?)').run('run_v11', 0, '{}', sha256Canonical({} as never), now);
+  db.prepare('INSERT INTO agent_sessions(id,run_id,delegate_id,phase,generation,status,prompt_version,event_cursor,history_json) VALUES(?,?,?,?,?,?,?,?,?)').run('sess_v11', 'run_v11', 'del_v11', 'preparation', 1, 'active', 'v1', 0, '[]');
+  db.prepare('INSERT INTO research_revisions(run_id,delegate_id,revision,content,code_points,hash,parent_revision,committed_step_seq) VALUES(?,?,?,?,?,?,?,?)').run('run_v11', 'del_v11', 0, 'Legacy research', 14, sha256Hex('Legacy research'), null, 1);
+  db.prepare('INSERT INTO notebook_revisions(run_id,delegate_id,revision,content,code_points,hash,parent_revision,committed_step_seq) VALUES(?,?,?,?,?,?,?,?)').run('run_v11', 'del_v11', 0, 'Legacy notes', 11, sha256Hex('Legacy notes'), null, 1);
+  db.prepare('INSERT INTO invocations(id,run_id,delegate_id,reason,status,payload_json,created_at,step_seq) VALUES(?,?,?,?,?,?,?,?)').run('inv_v11', 'run_v11', 'del_v11', 'preparation_research', 'validated', '{"x":1}', now, 1);
+  db.prepare('INSERT INTO provider_messages(id,run_id,session_id,invocation_id,message_order,role,normalized_content,normalized_payload_json,raw_request_json,raw_response_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run('pmsg_v11', 'run_v11', 'sess_v11', 'inv_v11', 1, 'user', 'hello', null, null, null, now);
+  db.prepare('INSERT INTO context_telemetry(id,run_id,delegate_id,session_id,invocation_id,estimated_tokens,level,estimated,created_at) VALUES(?,?,?,?,?,?,?,?,?)').run('ctx_v11', 'run_v11', 'del_v11', 'sess_v11', 'inv_v11', 100, 'standard', 1, now);
+  db.prepare('INSERT INTO tool_calls(id,run_id,invocation_id,provider_call_id,name,arguments_json,result_json,status,idempotency_hash,created_at,step_attempt_id,activity_id,record_state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run('tool_v11', 'run_v11', 'inv_v11', 'call_1', 'search_sources', '{}', '{}', 'completed', 'hash1', now, 'sat_v11', 'act_v11', 'committed');
+  db.prepare('INSERT INTO step_attempts(id,run_id,retry_of_attempt_id,intended_step_seq,phase_before,resolution_type,status,worker_owner,worker_epoch,first_stream_seq,last_stream_seq,started_at,finished_at,failure_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run('sat_v11', 'run_v11', null, 1, 'preparation', 'research', 'committed', 'engine', 1, 1, 1, now, now, null);
+  db.prepare('INSERT INTO activities(id,run_id,step_attempt_id,committed_step_id,parent_activity_id,retry_of_activity_id,opportunity_id,actor_id,activity_type,trigger_type,trigger_ref,status,outcome_type,outcome_ref,summary,started_stream_seq,ended_stream_seq,started_at,completed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run('act_v11', 'run_v11', 'sat_v11', 'stp_v11', null, null, 'opp_1', 'del_v11', 'research', 'opportunity', 'ref', 'completed', 'memory_write', 'ref2', 'Legacy activity', 1, 1, now, now);
+  db.prepare('INSERT INTO activity_trace_nodes(id,run_id,activity_id,parent_node_id,ordinal,revision,node_type,status,label,summary,input_ref_json,output_ref_json,metadata_json,started_at,completed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run('trn_v11', 'run_v11', 'act_v11', null, 1, 1, 'invocation', 'completed', 'Invocation', 'Legacy node', '{}', '{}', '{}', now, now);
+  db.prepare('INSERT INTO run_control(run_id,desired_state,execution_mode,remaining_step_budget,pause_after_step,stop_requested,control_revision,worker_owner,worker_epoch,lease_expires_at,heartbeat_at,active_attempt_id,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run('run_v11', 'paused', 'boundary', null, 0, 0, 3, null, 0, null, null, null, now);
+  db.prepare('INSERT INTO run_stream_sequences(run_id,next_stream_seq) VALUES(?,?)').run('run_v11', 10);
+  db.prepare('INSERT INTO runtime_events(id,run_id,stream_seq,event_type,authority,visibility,channel,step_attempt_id,committed_step_id,activity_id,invocation_id,trace_node_id,actor_id,domain_event_id,status,summary,payload_json,occurred_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run('rte_v11', 'run_v11', 1, 'activity.completed', 'observational', 'public', 'proceeding', 'sat_v11', 'stp_v11', 'act_v11', 'inv_v11', null, 'del_v11', null, 'completed', 'Legacy event', '{}', now);
+  db.prepare('INSERT INTO stream_moments(id,run_id,first_stream_seq,last_stream_seq,revision,projection_version,kind,hierarchy_level,visibility,activity_id,step_attempt_id,committed_step_id,actor_id,status,title,summary,metadata_json,started_at,completed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run('smo_v11', 'run_v11', 1, 1, 1, 1, 'activity', 'primary', 'public', 'act_v11', 'sat_v11', 'stp_v11', 'del_v11', 'completed', 'Legacy moment', 'sum', '{}', now, now);
+  db.prepare('INSERT INTO stream_projection_state(run_id,projector_name,projection_version,last_stream_seq,updated_at) VALUES(?,?,?,?,?)').run('run_v11', 'committee-stream-v1', 1, 1, now);
+  db.prepare('INSERT INTO create_run_requests(id,request_hash,result_json,created_at) VALUES(?,?,?,?)').run('req_v11', 'hash11', '{"id":"run_v11"}', now);
+  db.prepare('INSERT INTO command_leases(run_id,owner,expires_at) VALUES(?,?,?)').run('run_v11', 'engine', '2999-01-01T00:00:00.000Z');
+  db.prepare('INSERT INTO application_commands(id,run_id,type,request_hash,status,result_json,created_at,completed_at) VALUES(?,?,?,?,?,?,?,?)').run('cmd_v11', 'run_v11', 'control.play_next', 'h11', 'completed', '{}', now, now);
+  db.prepare('INSERT INTO exports(id,run_id,path,content_hash,created_at) VALUES(?,?,?,?,?)').run('exp_v11', 'run_v11', 'x/y.jsonl', 'a'.repeat(64), now);
+  db.prepare('INSERT INTO random_draws(id,run_id,step_seq,purpose,algorithm,seed,candidates_json,result_json) VALUES(?,?,?,?,?,?,?,?)').run('draw_v11', 'run_v11', 1, 'speaker_selection', 'xoshiro128starstar', 'seed11', '["A","B"]', '"A"');
+  db.prepare('INSERT INTO source_documents(id,scenario_snapshot_id,title,text,hash) VALUES(?,?,?,?,?)').run('src_v11', 'snap_v11', 'Legacy source', 'Legacy text', sha256Hex('Legacy text'));
+  db.prepare('INSERT INTO source_chunks(id,source_document_id,chunk_index,text,start_offset,end_offset) VALUES(?,?,?,?,?,?)').run('chunk_v11', 'src_v11', 0, 'Legacy text', 0, 11);
+  db.prepare('INSERT INTO source_chunks_fts(chunk_id,text) VALUES(?,?)').run('chunk_v11', 'Legacy text');
+}
+
+describe('schema migrations', () => {
+  it('fresh database boots through every migration and a full run is clean', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-mig-fresh-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const versions = store.db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>;
+    expect(versions.map((row) => row.version)).toEqual(MIGRATIONS.map((_, i) => i + 1));
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
+    const run = await app.createRun({ scenarioId: 'smoke-paros', mockProfile: 'happy_path', seed: 'mig-fresh' });
+    let done = await app.runToPause(run.id);
+    while (done.status !== 'completed') done = await app.runToPause(run.id);
+    const integrity = app.integrity(run.id);
+    expect(integrity.checks).toMatchObject({
+      foreignKeys: true,
+      quickCheck: true,
+      activeAttemptMatchesControl: true,
+      liveWorkerLeaseIsConsistent: true,
+      completedRunHasNoRunningControl: true,
+      commitLeaseWasValid: true,
+      attemptStateBeforeHashMatches: true,
+      committedActivitiesHaveTerminalTraceNodes: true,
+      globalIdsAreCollisionSafe: true,
+      retryRowsArePreserved: true,
+      streamCursorIsMonotonic: true,
+      projectionVersionMatches: true,
+      projectionRowsNeverRegress: true,
+      entityQueriesAreRunScoped: true,
+      publicProjectionContainsNoPrivateData: true,
+      scenarioSnapshotHashValid: true,
+      randomDrawsReproduce: true,
+    });
+    expect(integrity.ok).toBe(true);
+    store.close();
+  });
+
+  it('schema-11 database upgrades to 17, preserves every legacy row, and stays functional', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-mig-up-'));
+    const dbPath = join(root, 'db.sqlite');
+    const legacy = applyUpTo(dbPath, 11);
+    seedV11(legacy);
+    legacy.close();
+
+    const store = new HarnessDatabase(dbPath);
+    const versions = store.db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>;
+    expect(versions.map((row) => row.version)).toEqual(MIGRATIONS.map((_, i) => i + 1));
+
+    // Legacy rows survive the rebuilds unchanged.
+    const attempt = store.db.prepare('SELECT id,status,worker_owner,worker_epoch,state_before_hash,retry_ordinal FROM step_attempts WHERE id=?').get('sat_v11') as Record<string, unknown>;
+    expect(attempt).toMatchObject({ id: 'sat_v11', status: 'committed', worker_owner: 'engine', worker_epoch: 1, state_before_hash: null, retry_ordinal: 1 });
+    const activity = store.db.prepare('SELECT id,status,activity_type FROM activities WHERE id=?').get('act_v11') as Record<string, unknown>;
+    expect(activity).toMatchObject({ id: 'act_v11', status: 'completed', activity_type: 'research' });
+    const node = store.db.prepare('SELECT id,status FROM activity_trace_nodes WHERE id=?').get('trn_v11') as Record<string, unknown>;
+    expect(node).toMatchObject({ id: 'trn_v11', status: 'completed' });
+    const tool = store.db.prepare('SELECT id,provider_call_id,record_state FROM tool_calls WHERE id=?').get('tool_v11') as Record<string, unknown>;
+    expect(tool).toMatchObject({ id: 'tool_v11', provider_call_id: 'call_1', record_state: 'committed' });
+    // The legacy staged column was dropped by the 014 rebuild.
+    expect(store.db.prepare("SELECT COUNT(*) AS n FROM pragma_table_info('tool_calls') WHERE name='staged'").get()).toMatchObject({ n: 0 });
+    const telemetry = store.db.prepare('SELECT id,estimated_tokens FROM context_telemetry WHERE id=?').get('ctx_v11') as Record<string, unknown>;
+    expect(telemetry).toMatchObject({ id: 'ctx_v11', estimated_tokens: 100 });
+    const control = store.db.prepare('SELECT run_id,desired_state,execution_mode FROM run_control WHERE run_id=?').get('run_v11') as Record<string, unknown>;
+    expect(control).toMatchObject({ run_id: 'run_v11', desired_state: 'paused', execution_mode: 'boundary' });
+    const proj = store.db.prepare('SELECT run_id,projection_version,projection_generation,rebuild_in_progress FROM stream_projection_state WHERE run_id=?').get('run_v11') as Record<string, unknown>;
+    expect(proj).toMatchObject({ run_id: 'run_v11', projection_version: 1, projection_generation: 0, rebuild_in_progress: 0 });
+    const request = store.db.prepare('SELECT id,result_json FROM create_run_requests WHERE id=?').get('req_v11') as Record<string, unknown>;
+    expect(request).toMatchObject({ id: 'req_v11', result_json: '{"id":"run_v11"}' });
+    const runRow = store.db.prepare('SELECT id,failure_json FROM runs WHERE id=?').get('run_v11') as Record<string, unknown>;
+    expect(runRow).toMatchObject({ id: 'run_v11', failure_json: null });
+    // The old trace event and its FTS rows are intact.
+    expect(store.db.prepare('SELECT COUNT(*) AS n FROM trace_events WHERE run_id=?').get('run_v11')).toMatchObject({ n: 1 });
+    expect(store.db.prepare("SELECT COUNT(*) AS n FROM source_chunks_fts WHERE chunk_id='chunk_v11'").get()).toMatchObject({ n: 1 });
+
+    // The upgraded store is fully functional: a fresh run completes cleanly.
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
+    const run = await app.createRun({ scenarioId: 'smoke-paros', mockProfile: 'happy_path', seed: 'mig-up' });
+    let done = await app.runToPause(run.id);
+    while (done.status !== 'completed') done = await app.runToPause(run.id);
+    const integrity = app.integrity(run.id);
+    expect(integrity.ok).toBe(true);
+    store.close();
+  });
+});

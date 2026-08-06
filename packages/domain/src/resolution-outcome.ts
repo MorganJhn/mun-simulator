@@ -90,6 +90,7 @@ export interface CommitEffects {
   roomCycleBudgets?: PendingRoomCycleBudget[];
   roomStatusChanges?: PendingRoomStatusChange[];
   documentWorkspaceLinks?: PendingDocumentWorkspaceLink[];
+  opportunityCreates?: PendingOpportunityCreate[];
   opportunityUpdates?: PendingOpportunityUpdate[];
 }
 
@@ -121,7 +122,9 @@ export interface PendingDocumentOperationResult {
   roomId: string | null;
   batchId: string;
   authorDelegateId: string;
-  controllerType: 'delegate' | 'chair';
+  /** 'delegate'/'chair' are the Phase-3 paths; room turns record the
+   * substream controller (agent/human/assisted). */
+  controllerType: 'delegate' | 'chair' | 'agent' | 'human' | 'assisted';
   baseDocumentRevision: number;
   operation: DocumentOperation;
   operationHash: string;
@@ -331,6 +334,20 @@ export interface PendingDocumentWorkspaceLink {
   isPrimary: boolean;
   linkedAtStepSeq: number;
   unlinkedAtStepSeq: number | null;
+}
+
+export interface PendingOpportunityCreate {
+  id: string;
+  runId: string;
+  windowId: string;
+  delegateId: string;
+  actionKind: 'substream_room_turn';
+  contextSnapshotId: string;
+  contextHash: string;
+  status: 'open' | 'submitted' | 'declined' | 'expired' | 'cancelled' | 'consumed';
+  cycle: number | null;
+  roomId: string | null;
+  createdStepSeq: number;
 }
 
 export interface PendingOpportunityUpdate {

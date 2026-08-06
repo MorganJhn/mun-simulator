@@ -195,6 +195,9 @@ export function presenceAllowsEntry(
 
 export interface RoomMessageSubmission {
   text: string;
+  /** Room sequence the message is based on (staleness check); defaults to
+   * the room's latest committed sequence when absent. */
+  basedOnRoomSeq?: number;
   replyToMessageId?: string;
   addressedDelegateIds?: string[];
   referencedDocumentIds?: string[];
@@ -258,6 +261,7 @@ export function parseRoomTurnSubmission(
     const message = messageRaw as Record<string, unknown>;
     submission.message = {
       text: String(message.text ?? ''),
+      ...(typeof message.based_on_room_seq === 'number' ? { basedOnRoomSeq: message.based_on_room_seq } : {}),
       ...(typeof message.reply_to_message_id === 'string' ? { replyToMessageId: message.reply_to_message_id } : {}),
       ...(Array.isArray(message.addressed_delegate_ids) ? { addressedDelegateIds: message.addressed_delegate_ids.map(String) } : {}),
       ...(Array.isArray(message.referenced_document_ids) ? { referencedDocumentIds: message.referenced_document_ids.map(String) } : {}),
@@ -270,11 +274,39 @@ export function parseRoomTurnSubmission(
     submission.documentOperationBatch = {
       documentId: String(batch.document_id ?? ''),
       expectedDocumentRevision: Number(batch.expected_document_revision ?? -1),
-      operations: (Array.isArray(batch.operations) ? batch.operations : []).map((operation) => operation as DocumentOperation),
+      operations: (Array.isArray(batch.operations) ? batch.operations : []).map((operation) => parseDocumentOperation(operation as Record<string, unknown>)),
       rationale: String(batch.rationale ?? ''),
     };
   }
   return submission;
+}
+
+/** Convert a snake_case tool-contract document operation (DocumentOperationSchema)
+ * into the camelCase domain form. Throws for malformed input. */
+export function parseDocumentOperation(raw: Record<string, unknown>): DocumentOperation {
+  const type = String(raw.type ?? '');
+  switch (type) {
+    case 'set_title':
+      return { type, expectedDocumentRevision: Number(raw.expected_document_revision), title: String(raw.title ?? '') };
+    case 'add_clause':
+      return { type, clauseId: String(raw.clause_id ?? ''), section: String(raw.section ?? '') as 'preambulatory' | 'operative', afterClauseId: raw.after_clause_id === null ? null : String(raw.after_clause_id ?? ''), text: String(raw.text ?? '') };
+    case 'edit_clause':
+      return { type, clauseId: String(raw.clause_id ?? ''), expectedClauseRevision: Number(raw.expected_clause_revision), text: String(raw.text ?? '') };
+    case 'delete_clause':
+      return { type, clauseId: String(raw.clause_id ?? ''), expectedClauseRevision: Number(raw.expected_clause_revision) };
+    case 'move_clause':
+      return { type, clauseId: String(raw.clause_id ?? ''), afterClauseId: raw.after_clause_id === null ? null : String(raw.after_clause_id ?? '') };
+    case 'add_subclause':
+      return { type, clauseId: String(raw.clause_id ?? ''), subclauseId: String(raw.subclause_id ?? ''), afterSubclauseId: raw.after_subclause_id === null ? null : String(raw.after_subclause_id ?? ''), text: String(raw.text ?? '') };
+    case 'edit_subclause':
+      return { type, clauseId: String(raw.clause_id ?? ''), subclauseId: String(raw.subclause_id ?? ''), expectedSubclauseRevision: Number(raw.expected_subclause_revision), text: String(raw.text ?? '') };
+    case 'delete_subclause':
+      return { type, clauseId: String(raw.clause_id ?? ''), subclauseId: String(raw.subclause_id ?? ''), expectedSubclauseRevision: Number(raw.expected_subclause_revision) };
+    case 'comment':
+      return { type, targetId: String(raw.target_id ?? ''), text: String(raw.text ?? '') };
+    default:
+      throw new Error(`Unknown document operation: ${type}`);
+  }
 }
 
 function parseRoomAction(raw: Record<string, unknown>): RoomAction {
@@ -300,7 +332,7 @@ function parseRoomAction(raw: Record<string, unknown>): RoomAction {
     case 'close_room':
       return { action };
     case 'propose_document_operations':
-      return { action, document_id: String(raw.document_id ?? ''), expected_document_revision: Number(raw.expected_document_revision ?? -1), operations: (Array.isArray(raw.operations) ? raw.operations : []).map((operation) => operation as DocumentOperation), rationale: String(raw.rationale ?? '') };
+      return { action, document_id: String(raw.document_id ?? ''), expected_document_revision: Number(raw.expected_document_revision ?? -1), operations: (Array.isArray(raw.operations) ? raw.operations : []).map((operation) => parseDocumentOperation(operation as Record<string, unknown>)), rationale: String(raw.rationale ?? '') };
     default:
       throw new Error(`Unknown room action: ${action}`);
   }
@@ -419,8 +451,8 @@ export function roomSchedulerDecisionIdFor(runId: string, cycle: number, ordinal
   return `rsched_${runId}_${String(cycle).padStart(6, '0')}_${String(ordinal).padStart(6, '0')}`;
 }
 
-export function roomWakeIdFor(runId: string, cycle: number, ordinal: number): string {
-  return `rwake_${runId}_${String(cycle).padStart(6, '0')}_${String(ordinal).padStart(6, '0')}`;
+export function roomWakeIdFor(runId: string, cycle: number, roomId: string, delegateId: string, ordinal: number): string {
+  return `rwake_${runId}_${String(cycle).padStart(6, '0')}_${roomId}_${delegateId}_${String(ordinal).padStart(6, '0')}`;
 }
 
 export function workspaceLinkIdFor(runId: string, documentId: string, roomId: string): string {
@@ -434,6 +466,16 @@ export function opportunityIdFor(runId: string, windowId: string, delegateId: st
 /** The room-turn opportunity id format (used by the planner). */
 export function roomOpportunityId(runId: string, stepSeq: number, roomId: string, delegateId: string): string {
   return `opp_room_${runId}_step_${String(stepSeq).padStart(10, '0')}_room_${roomId}_${delegateId}`;
+}
+
+/** Parse a room-turn opportunity id. The room id and delegate id are opaque
+ * (both contain underscores), so the anchors are the literal `_step_`,
+ * `_room_` and the `del_` delegate prefix. Null for ids not produced by the
+ * room planner. */
+export function parseRoomOpportunityId(opportunityId: string): { runId: string; stepSeq: number; roomId: string; delegateId: string } | null {
+  const match = /^opp_room_(run_[0-9a-f]+)_step_(\d+)_room_(.+)_(del_.+)$/.exec(opportunityId);
+  if (!match) return null;
+  return { runId: match[1]!, stepSeq: Number(match[2]), roomId: match[3]!, delegateId: match[4]! };
 }
 
 // ---------------------------------------------------------------------------
@@ -451,6 +493,7 @@ export function calculateUnmoderatedCycles(totalSeconds: number): number {
  * mock can script behavior from committed state only. */
 export function roomContextPrompt(
   input: {
+    delegateId: string;
     roomId: string;
     roomTitle: string;
     roomKind: DeliberationRoomKind;
@@ -459,10 +502,15 @@ export function roomContextPrompt(
     turnsUsed: number;
     consecutiveTurns: number;
     latestRoomSeq: number;
+    latestMessageId: string | null;
     activeMember: boolean;
     presenceRoomId: string | null;
     membershipStatus: string;
     totalTurnLimit: number;
+    primaryDocumentId: string | null;
+    currentDocumentRevision: number | null;
+    memberIds: string[];
+    discoverableRooms: Array<{ id: string; title: string; access: DeliberationRoomAccess }>;
   },
 ): string {
   return `ROOM_CONTEXT ${JSON.stringify(input)}`;

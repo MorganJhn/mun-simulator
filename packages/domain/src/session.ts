@@ -99,6 +99,14 @@ export interface UnmoderatedCaucusSession
   workingPaperIds: string[];
 
   finalCycle: boolean;
+
+  /** Cycle counters (reset at every cycle_open): how many room turns were
+   * dispatched and how many messages appended this cycle, plus how many
+   * roomless (no active presence) dispatches were used this cycle. They
+   * bound the roomless pool and detect the idle early-close condition. */
+  dispatchedTurnsThisCycle: number;
+  messagesThisCycle: number;
+  roomlessTurnsUsedThisCycle: number;
 }
 
 export type ActiveSession = ModeratedCaucusSession | UnmoderatedCaucusSession;
@@ -191,6 +199,9 @@ export function unmoderatedSessionFromMotion(motion: MotionView, sessionOrdinal:
     dormantRoomIds: [],
     workingPaperIds: [],
     finalCycle: false,
+    dispatchedTurnsThisCycle: 0,
+    messagesThisCycle: 0,
+    roomlessTurnsUsedThisCycle: 0,
     origin: { type: 'passed_motion', motionId: motion.id },
     suspendedPhase: 'motion_ballot',
     returnPhase: 'motion_window',

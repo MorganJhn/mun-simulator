@@ -286,6 +286,8 @@ CREATE TABLE IF NOT EXISTS delegate_action_opportunities (
   created_step_seq INTEGER NOT NULL,
   updated_step_seq INTEGER,
 
+  submission_json TEXT,
+
   created_at TEXT NOT NULL,
   updated_at TEXT,
 

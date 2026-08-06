@@ -149,6 +149,7 @@ export class HarnessDatabase {
     24: '024_add_runtime_event_scope.sql',
     25: '025_add_deliberation_rooms.sql',
     26: '026_add_draft_resolution_questions.sql',
+    27: '027_add_chair_controls.sql',
   };
   private applyMigrations(): void {
     this.db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
@@ -288,6 +289,18 @@ export class HarnessDatabase {
       for (const close of effects.sessionCloses ?? []) {
         const changed = this.db.prepare("UPDATE committee_sessions SET status='closed',final_state_json=?,closed_step_id=?,completed_at=? WHERE id=? AND status IN ('opening','active','closing')").run(close.finalStateJson, stepId, timestamp, close.sessionId);
         if (changed.changes !== 1) throw new Error(`Session ${close.sessionId} is not open; cannot close it.`);
+      }
+      // §Phase-7: chair-command lifecycle completes in the SAME transaction
+      // as the step that executed it — acceptance, mutation, and lifecycle
+      // are never split across transactions.
+      for (const result of effects.chairCommandResults ?? []) {
+        if (result.status === 'completed') {
+          const changed = this.db.prepare("UPDATE chair_commands SET status='completed',accepted_step_id=?,completed_at=? WHERE id=? AND status='running'").run(stepId, timestamp, result.commandId);
+          if (changed.changes !== 1) throw new Error(`Chair command ${result.commandId} is not running; cannot complete it.`);
+        } else {
+          const changed = this.db.prepare("UPDATE chair_commands SET status='rejected',rejection_code=?,rejection_summary=?,completed_at=? WHERE id=? AND status='running'").run(result.rejectionCode ?? 'chair_rejected', result.rejectionSummary ?? '', timestamp, result.commandId);
+          if (changed.changes !== 1) throw new Error(`Chair command ${result.commandId} is not running; cannot reject it.`);
+        }
       }
       // §Phase-3: collaborative document effects — applied atomically in the
       // SAME transaction as the committed step; every row is repository-
@@ -895,6 +908,86 @@ export class HarnessDatabase {
     return this.db.prepare('SELECT * FROM deliberation_rooms WHERE run_id=? ORDER BY created_step_seq,id').all(runId) as Array<Record<string, unknown>>;
   }
   /** §Phase-6: draft-resolution questions for a run (or one session). */
+  // §Phase-7: chair commands, controller assignments, participation
+  // windows, and delegate action submissions.
+  insertChairCommand(record: { id: string; runId: string; commandType: string; payload: unknown; requestHash: string; expectedStepSeq: number; expectedPhase: string; expectedControlRevision: number; expectedActiveSessionId: string | null; status: 'accepted' }): void {
+    this.db.prepare('INSERT INTO chair_commands(id,run_id,command_type,payload_json,request_hash,expected_step_seq,expected_phase,expected_control_revision,expected_active_session_id,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+      .run(record.id, record.runId, record.commandType, JSON.stringify(record.payload), record.requestHash, record.expectedStepSeq, record.expectedPhase, record.expectedControlRevision, record.expectedActiveSessionId, record.status, now());
+  }
+  /** Claim the earliest accepted command whose expectations match the
+   * CURRENT committed state. Atomic: a concurrent claim cannot double-book. */
+  /** Claim the earliest accepted command whose expectations still match
+   * committed state. `expected_control_revision` is intentionally NOT part
+   * of the claim predicate: it is a worker-coordination counter bumped by
+   * lease acquire/release, so it always differs inside an advance. The
+   * stepSeq/phase/activeSessionId triple is the real staleness guard. */
+  claimChairCommand(runId: string, expectations: { stepSeq: number; phase: string; activeSessionId: string | null }): Record<string, unknown> | undefined {
+    return this.transaction(() => {
+      const row = this.db.prepare('SELECT id FROM chair_commands WHERE run_id=? AND status=? AND expected_step_seq=? AND expected_phase=? AND (expected_active_session_id IS ?) ORDER BY created_at,id LIMIT 1')
+        .get(runId, 'accepted', expectations.stepSeq, expectations.phase, expectations.activeSessionId) as { id: string } | undefined;
+      if (!row) return undefined;
+      this.db.prepare("UPDATE chair_commands SET status='running' WHERE id=? AND status='accepted'").run(row.id);
+      return this.chairCommandRow(row.id);
+    });
+  }
+  /** Reject accepted commands whose expectation window passed (the state
+   * moved on without them). Transactional; only 'accepted' rows are
+   * touched. */
+  rejectStaleChairCommands(runId: string, currentStepSeq: number): number {
+    return this.transaction(() => {
+      const rows = this.db.prepare("SELECT id FROM chair_commands WHERE run_id=? AND status='accepted' AND expected_step_seq < ?").all(runId, currentStepSeq) as { id: string }[];
+      for (const row of rows) {
+        this.db.prepare("UPDATE chair_commands SET status='rejected',rejection_code='stale_expectations',rejection_summary='The committee state advanced past the command expectations.',completed_at=? WHERE id=? AND status='accepted'").run(now(), row.id);
+      }
+      return rows.length;
+    });
+  }
+  releaseRunningChairCommand(runId: string): void {
+    this.db.prepare("UPDATE chair_commands SET status='accepted',accepted_step_id=NULL WHERE run_id=? AND status='running'").run(runId);
+  }
+  chairCommandRow(id: string): Record<string, unknown> | undefined {
+    return this.db.prepare("SELECT id,run_id AS runId,command_type AS commandType,payload_json AS payloadJson,request_hash AS requestHash,expected_step_seq AS expectedStepSeq,expected_phase AS expectedPhase,expected_control_revision AS expectedControlRevision,expected_active_session_id AS expectedActiveSessionId,status,accepted_step_id AS acceptedStepId,rejection_code AS rejectionCode,rejection_summary AS rejectionSummary,created_at AS createdAt,completed_at AS completedAt FROM chair_commands WHERE id=?").get(id) as Record<string, unknown> | undefined;
+  }
+  listChairCommands(runId: string): Array<Record<string, unknown>> {
+    return this.db.prepare('SELECT id,command_type AS commandType,payload_json AS payloadJson,expected_step_seq AS expectedStepSeq,expected_phase AS expectedPhase,status,created_at AS createdAt,completed_at AS completedAt FROM chair_commands WHERE run_id=? ORDER BY created_at,id').all(runId) as Array<Record<string, unknown>>;
+  }
+  insertDelegateMessage(record: { id: string; runId: string; contextKind: string; contextId: string | null; senderDelegateId: string; recipientKind: string; recipientJson: string; subject: string | null; text: string; textHash: string; authorControllerType: string; authorPrincipalId: string | null; authorInvocationId: string | null; authorCommandId: string | null; committedStepId: string }): void {
+    this.db.prepare('INSERT INTO delegate_messages(id,run_id,context_kind,context_id,sender_delegate_id,recipient_kind,recipient_json,subject,text,text_hash,author_controller_type,author_principal_id,author_invocation_id,author_command_id,committed_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(record.id, record.runId, record.contextKind, record.contextId, record.senderDelegateId, record.recipientKind, record.recipientJson, record.subject, record.text, record.textHash, record.authorControllerType, record.authorPrincipalId, record.authorInvocationId, record.authorCommandId, record.committedStepId, now());
+  }
+  delegateMessageRows(runId: string, delegateId?: string): Array<Record<string, unknown>> {
+    return delegateId === undefined
+      ? this.db.prepare('SELECT * FROM delegate_messages WHERE run_id=? ORDER BY created_at,id').all(runId) as Array<Record<string, unknown>>
+      : this.db.prepare('SELECT * FROM delegate_messages WHERE run_id=? AND (sender_delegate_id=? OR recipient_json LIKE ?) ORDER BY created_at,id').all(runId, delegateId, `%"${delegateId}"%`) as Array<Record<string, unknown>>;
+  }
+  insertDelegateControlAssignment(record: { id: string; runId: string; delegateId: string; controllerType: string; principalId: string | null; agentProfileId: string | null; activeFromStepSeq: number; activeThroughStepSeq: number | null; status: 'scheduled' | 'active' | 'ended' }): void {
+    this.db.prepare('INSERT INTO delegate_control_assignments(id,run_id,delegate_id,controller_type,principal_id,agent_profile_id,active_from_step_seq,active_through_step_seq,status) VALUES(?,?,?,?,?,?,?,?,?)')
+      .run(record.id, record.runId, record.delegateId, record.controllerType, record.principalId, record.agentProfileId, record.activeFromStepSeq, record.activeThroughStepSeq, record.status);
+  }
+  controlAssignmentRows(runId: string, delegateId?: string): Array<Record<string, unknown>> {
+    return delegateId === undefined
+      ? this.db.prepare('SELECT * FROM delegate_control_assignments WHERE run_id=? ORDER BY active_from_step_seq,id').all(runId) as Array<Record<string, unknown>>
+      : this.db.prepare('SELECT * FROM delegate_control_assignments WHERE run_id=? AND delegate_id=? ORDER BY active_from_step_seq,id').all(runId, delegateId) as Array<Record<string, unknown>>;
+  }
+  insertParticipationWindow(record: { id: string; runId: string; kind: string; phase: string; sessionId: string | null; settlementPolicy: string; status: 'open' | 'ready_to_settle' | 'settling' | 'settled' | 'cancelled'; openedStepId: string }): void {
+    const timestamp = now();
+    this.db.prepare('INSERT INTO participation_windows(id,run_id,kind,phase,session_id,settlement_policy,status,opened_step_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
+      .run(record.id, record.runId, record.kind, record.phase, record.sessionId, record.settlementPolicy, record.status, record.openedStepId, timestamp, timestamp);
+  }
+  participationWindowRows(runId: string, status?: string): Array<Record<string, unknown>> {
+    return status === undefined
+      ? this.db.prepare('SELECT * FROM participation_windows WHERE run_id=? ORDER BY created_at,id').all(runId) as Array<Record<string, unknown>>
+      : this.db.prepare('SELECT * FROM participation_windows WHERE run_id=? AND status=? ORDER BY created_at,id').all(runId, status) as Array<Record<string, unknown>>;
+  }
+  insertDelegateActionSubmission(record: { id: string; runId: string; opportunityId: string; delegateId: string; actionType: string; payloadJson: string; payloadHash: string; expectedStepSeq: number; expectedPhase: string; expectedSessionId: string | null; expectedOpportunityRevision: number; principalId: string; commandId: string; status: 'received' | 'validated' | 'rejected' | 'consumed' }): void {
+    this.db.prepare('INSERT INTO delegate_action_submissions(id,run_id,opportunity_id,delegate_id,action_type,payload_json,payload_hash,expected_step_seq,expected_phase,expected_session_id,expected_opportunity_revision,principal_id,command_id,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(record.id, record.runId, record.opportunityId, record.delegateId, record.actionType, record.payloadJson, record.payloadHash, record.expectedStepSeq, record.expectedPhase, record.expectedSessionId, record.expectedOpportunityRevision, record.principalId, record.commandId, record.status, now());
+  }
+  submissionRows(runId: string, delegateId?: string): Array<Record<string, unknown>> {
+    return delegateId === undefined
+      ? this.db.prepare('SELECT * FROM delegate_action_submissions WHERE run_id=? ORDER BY created_at,id').all(runId) as Array<Record<string, unknown>>
+      : this.db.prepare('SELECT * FROM delegate_action_submissions WHERE run_id=? AND delegate_id=? ORDER BY created_at,id').all(runId, delegateId) as Array<Record<string, unknown>>;
+  }
   draftQuestionRows(runId: string, sessionId?: string): Array<Record<string, unknown>> {
     if (sessionId) return this.db.prepare('SELECT * FROM draft_resolution_questions WHERE run_id=? AND session_id=? ORDER BY created_at,id').all(runId, sessionId) as Array<Record<string, unknown>>;
     return this.db.prepare('SELECT * FROM draft_resolution_questions WHERE run_id=? ORDER BY created_at,id').all(runId) as Array<Record<string, unknown>>;

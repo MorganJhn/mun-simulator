@@ -6,7 +6,7 @@ import type { HarnessApplication } from '../../../packages/application/src/index
 import { SqliteWorkerLeaseRepository } from '../../../packages/persistence/src/index.js';
 import type { ProposedDocumentCommit } from '../../../packages/application/src/document-service.js';
 import type { CommitEffects } from '../../../packages/persistence/src/index.js';
-import { CommandSchema, CreateRunSchema, DelegateParamsSchema, DocumentIdParamsSchema, DocumentRevisionParamsSchema, ErrorResponseSchema, ExportParamsSchema, MotionIdParamsSchema, ProviderParamsSchema, ProviderProbeSchema, RunIdParamsSchema, RunViewSchema, RuntimeSettingsSchema, SessionIdParamsSchema, StateQuerySchema, SubstreamActionBodySchema, SubstreamMessagesQuerySchema, SubstreamRoomParamsSchema, SubstreamSubmissionBodySchema, ToolCallViewSchema, type RoomTurnSubmissionToolArgs, type RunConfig } from '../../../packages/contracts/src/index.js';
+import { ChairCommandRequestSchema, CommandSchema, CreateRunSchema, DelegateParamsSchema, DocumentIdParamsSchema, DocumentRevisionParamsSchema, ErrorResponseSchema, ExportParamsSchema, MotionIdParamsSchema, ProviderParamsSchema, ProviderProbeSchema, RunIdParamsSchema, RunViewSchema, RuntimeSettingsSchema, SessionIdParamsSchema, StateQuerySchema, SubstreamActionBodySchema, SubstreamMessagesQuerySchema, SubstreamRoomParamsSchema, SubstreamSubmissionBodySchema, ToolCallViewSchema, type ChairCommandRequest, type RoomTurnSubmissionToolArgs, type RunConfig } from '../../../packages/contracts/src/index.js';
 import type { ControlAction } from '../../../packages/domain/src/run-control.js';
 import { resolvePrincipal, resolveView, type MUNView } from '../../../packages/application/src/visibility.js';
 import { SubstreamService, type SubstreamAction } from '../../../packages/application/src/substream-service.js';
@@ -156,6 +156,18 @@ app.projector.syncTo(runId,lastEventId);const buffered:unknown[]=[];const replay
   server.get('/api/v2/runs/:runId/activities/:activityId/trace',{schema:{params:ActivityParamsSchema}},async(request, reply)=>{const params=request.params as {runId:string;activityId:string};if(viewOf(request)==='public')return reply403(request, reply);return app.activityTrace(params.runId,params.activityId);});
   server.get('/api/v2/runs/:runId/steps/:stepId',{schema:{params:StepParamsSchema}},async(request, reply)=>{const params=request.params as {runId:string;stepId:string};if(viewOf(request)==='public')return reply403(request, reply);return app.stepDetail(params.runId,params.stepId);});
   server.get('/api/v2/runs/:runId/control',{schema:{params:IdParamsSchema}},async(request)=>app.controlView((request.params as {runId:string}).runId));
+  // §Phase-7: procedural Chair control — a SEPARATE command type and
+  // endpoint from execution control. Capabilities are server-computed;
+  // the frontend never infers eligibility.
+  server.get('/api/v2/runs/:runId/chair-capabilities',{schema:{params:IdParamsSchema}},async(request,reply)=>{if(viewOf(request)!=='omniscient')return reply403(request,reply);return app.chairCapabilities((request.params as {runId:string}).runId);});
+  server.post('/api/v2/runs/:runId/chair-commands',{schema:{params:IdParamsSchema,body:ChairCommandRequestSchema}},async(request,reply)=>{
+    const key=idempotencyKey(request,reply);if(!key)return;
+    const runId=(request.params as {runId:string}).runId;
+    try{return await app.submitChairCommand(runId,key,request.body as ChairCommandRequest);}
+    catch(error){const known=error as Error & {code?:string;details?:unknown};
+      const status=known.code==='stale_expectations'||known.code==='idempotency_conflict'||known.code==='document_not_approved'?409:known.code==='invalid_request'?400:known.code==='not_found'?404:500;
+      return reply.code(status).send({error:{code:known.code??'internal_error',message:known.message,request_id:request.id,details:(known.details as Record<string,unknown>)??{}}});}
+  });
   server.post('/api/v2/runs/:runId/control',{schema:{params:IdParamsSchema,body:ControlActionSchema}},async(request,reply)=>{
     const runId=(request.params as {runId:string}).runId;
     const body=request.body as {action:ControlAction;executionMode?:'continuous'|'boundary'};

@@ -605,7 +605,9 @@ export class ActivityExecutor {
   /** System activities that were planned but never started (pure transitions). */
   completeSystemActivities(ctx: AttemptContext, plan: ResolutionPlan): void {
     for (const activity of plan.activities) {
-      if (activity.triggerType !== 'system' && activity.triggerType !== 'context_compaction') continue;
+      // §Phase-7: chair-command activities are pure system rulings — planned
+      // by the Chair service, never started by a delegate loop.
+      if (activity.triggerType !== 'system' && activity.triggerType !== 'context_compaction' && activity.triggerType !== 'chair_command') continue;
       const rowStatus = this.store.activityStatus(activity.id);
       if (rowStatus !== 'scheduled') continue;
       this.startActivity(ctx, activity);

@@ -7,6 +7,8 @@ import { planCompaction, planNextStep } from '../../application/src/resolution-p
 import { registeredSessionKinds, sessionHandlerFor } from '../../application/src/session-registry.js';
 import type { PresentationDocumentResolution, DraftResolutionPresentationSession } from '../../domain/src/session.js';
 import { buildRoomPlanContext } from '../../application/src/deliberation-room-context.js';
+import { ChairCommandService, chairCommandView, type ChairCommandContext } from '../../application/src/chair-command-service.js';
+import type { ChairCommandView } from '../../contracts/src/index.js';
 import type { RoomPlanContext } from '../../application/src/deliberation-room-context.js';
 import { RuntimeEventService } from '../../application/src/runtime-event-service.js';
 import { DeterministicMockAdapter, type ProviderAdapter } from '../../providers/src/index.js';
@@ -30,11 +32,15 @@ export class SimulationEngine {
   private readonly documents: DocumentRepository;
   private attempt: AttemptContext | undefined;
   private plan: ResolutionPlan | undefined;
+  private readonly chairCommands: ChairCommandService;
   constructor(private readonly store: HarnessDatabase, private readonly provider: ProviderAdapter, spine?: RuntimeEventService, documents: DocumentRepository = new SqliteDocumentRepository(store.db)) {
     this.documents = documents;
     this.executor = new ActivityExecutor(store, spine ?? new RuntimeEventService(new SqliteRuntimeEventStore(store.db), new NodeLivePublisher()), provider);
     this.committer = new StepCommitter(store, this.executor);
+    this.chairCommands = new ChairCommandService(store, documents);
   }
+  /** §Phase-7: procedural Chair control — accept/capabilities (API surface). */
+  chairCommandService(): ChairCommandService { return this.chairCommands; }
   /**
    * §4.3: run the planned branches for one step with an all-settled barrier.
    * Returns settled answers in original planned order. When the attempt
@@ -86,10 +92,19 @@ export class SimulationEngine {
       this.roomContext = activeSession?.kind === 'unmoderated_caucus'
         ? buildRoomPlanContext(this.store, this.documents, run, activeSession)
         : undefined;
-      const plan = compactDelegate ? planCompaction(run, compactDelegate, workerEpoch, retryOrdinal) : planNextStep({ run, state, delegates: this.store.delegates(run.id), scenario: this.store.scenario(run.id), workerEpoch, retryOrdinal, ...(this.roomContext ? { rooms: this.roomContext } : {}) });
+      // §Phase-7 coordinator priority: a queued Chair command whose
+      // expectations still match committed state runs BEFORE the normal
+      // procedural resolution; stale commands are rejected transactionally.
+      this.store.rejectStaleChairCommands(run.id, run.stepSeq);
+      const claimedRow = compactDelegate ? undefined : this.store.claimChairCommand(run.id, { stepSeq: run.stepSeq, phase: run.phase, activeSessionId: state.activeSession?.id ?? null });
+      this.chairCommand = claimedRow ? (chairCommandView(claimedRow) as ChairCommandView) : undefined;
+      const plan = compactDelegate ? planCompaction(run, compactDelegate, workerEpoch, retryOrdinal) : this.chairCommand
+        ? this.chairCommands.plan(this.chairCommand, { run, state, workerEpoch, retryOrdinal })
+        : planNextStep({ run, state, delegates: this.store.delegates(run.id), scenario: this.store.scenario(run.id), workerEpoch, retryOrdinal, ...(this.roomContext ? { rooms: this.roomContext } : {}) });
       this.attempt = this.executor.openAttempt(run, plan, { ...(opts?.workerOwner !== undefined ? { workerOwner: opts.workerOwner } : {}), ...(opts?.signal !== undefined ? { signal: opts.signal } : {}) });
       this.plan = plan;
-      const result = compactDelegate ? this.compactSession(run, state, compactDelegate) : await this.dispatch(run, state);
+      const result = compactDelegate ? this.compactSession(run, state, compactDelegate) : this.chairCommand ? this.executeChairCommand(run, state, this.chairCommand) : await this.dispatch(run, state);
+      if (result.outcome !== 'committed') this.store.releaseRunningChairCommand(run.id);
       return result;
     } catch(error){
       const failure=toExecutionError(error);
@@ -116,7 +131,23 @@ export class SimulationEngine {
       }}
       throw error;
     }
-    finally { this.attempt?.dispose(); this.attempt = undefined; this.plan = undefined; this.roomContext = undefined; }
+    finally { this.attempt?.dispose(); this.attempt = undefined; this.plan = undefined; this.roomContext = undefined; this.chairCommand = undefined; }
+  }
+  private chairCommand: ChairCommandView | undefined;
+  /** §Phase-7: execute the claimed Chair command as a normal resolution —
+   * one system chair_ruling activity, reduce + commit (never bypasses the
+   * planner/reducer/committer path). */
+  private executeChairCommand(run: RunView, state: State, command: ChairCommandView): CommitResult {
+    const scenario = this.store.scenario(run.id);
+    const ctx: ChairCommandContext = {
+      run, state, command,
+      delegates: this.store.delegates(run.id),
+      scenario,
+      documents: this.documents,
+      resolvePresentation: (motion) => this.resolvePresentationDocument(motion),
+    };
+    const decision = this.chairCommands.reduce(ctx);
+    return this.applyCommit(run, state, decision);
   }
   private async dispatch(run: RunView, state: State): Promise<CommitResult> {
     switch (run.phase) {

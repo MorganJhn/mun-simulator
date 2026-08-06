@@ -38,7 +38,7 @@ const NEXT: Record<ProceduralPhase, ProceduralPhase[]> = {
   preparation: ['preparation', 'preparation_finalization', 'conference_reset'],
   preparation_finalization: ['preparation_finalization', 'conference_reset'],
   conference_reset: ['motion_window'],
-  motion_window: ['motion_validation'],
+  motion_window: ['motion_validation', 'session_execution', 'run_complete'],
   motion_validation: ['motion_ballot', 'session_execution'],
   motion_ballot: ['motion_ballot', 'session_execution'],
   session_execution: ['session_execution', 'motion_window', 'document_review', 'run_complete'],

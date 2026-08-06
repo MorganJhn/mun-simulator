@@ -62,6 +62,15 @@ export interface CommitEffects {
     stateJson: string;
     status?: SessionStatus;
   }>;
+  /** Phase 7: chair-command lifecycle — completed or rejected atomically
+   * with the step that executed it. */
+  chairCommandResults?: Array<{
+    commandId: string;
+    status: 'completed' | 'rejected';
+    rejectionCode?: string | null;
+    rejectionSummary?: string | null;
+  }>;
+
   sessionCloses?: Array<{
     sessionId: string;
     reason: string;

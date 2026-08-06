@@ -8,6 +8,7 @@ import { loadScenario } from '../../scenario/src/index.js';
 import { HarnessDatabase, NodeLivePublisher, SqliteDocumentRepository, SqliteRunControlRepository, SqliteRuntimeEventStore, SqliteStreamMomentRepository, SqliteTraceRepository, SqliteWorkerLeaseRepository } from '../../persistence/src/index.js';
 import { SimulationEngine, initialState } from '../../engine/src/index.js';
 import { DeterministicMockAdapter, OpenCodeGoAdapter } from '../../providers/src/index.js';
+import type { ChairCapabilities, ChairCommandRequest, ChairCommandView } from '../../contracts/src/index.js';
 import { createExports } from '../../export/src/index.js';
 import { parseRunTraces, type InvocationTrace } from '../../traces/src/index.js';
 import { RuntimeEventService } from './runtime-event-service.js';
@@ -226,6 +227,15 @@ export class HarnessApplication {
   createExports(runId:string,outputRoot=this.exportRoot):ReturnType<typeof createExports>{return createExports(this.store,runId,outputRoot);}
   listExports(runId: string, audience?: 'public' | 'operator_audit' | 'delegate_private'): unknown[] { return this.store.listExports(runId, audience); }
   readExport(runId:string,artifact:string):Buffer{const root=resolve(this.exportRoot);const directory=resolve(root,runId);const target=resolve(directory,artifact);const path=relative(directory,target);if(path.startsWith('..')||path.includes(`..${String.fromCharCode(47)}`)||!existsSync(target))throw new Error('Unsafe export path');const actualRoot=realpathSync(root);const actualTarget=realpathSync(target);if(relative(actualRoot,actualTarget).startsWith('..'))throw new Error('Unsafe export path');return readFileSync(actualTarget);}
+  /** §Phase-7: procedural Chair control — accept a command (idempotent by
+   * command id; the chair_commands row and the application-command record
+   * commit together). The engine executes it on its next advance. */
+  submitChairCommand(runId: string, commandId: string, request: ChairCommandRequest): ChairCommandView {
+    return this.engine(this.store.getRun(runId)!).chairCommandService().submit(runId, commandId, request);
+  }
+  chairCapabilities(runId: string): ChairCapabilities {
+    return this.engine(this.store.getRun(runId)!).chairCommandService().capabilities(runId);
+  }
   async executeCommand(runId: string, commandId: string, type: 'advance_one_step'|'run_to_pause'|'pause'|'resume'|'export'): Promise<unknown> {
     // §17: command records with canonical request hash; repeats replay.
     const request = { runId, type };

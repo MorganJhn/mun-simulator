@@ -35,6 +35,7 @@ const makeSession = (overrides: Partial<UnmoderatedCaucusSession> = {}): Unmoder
 const emptyContext = (cycle: number): RoomPlanContext => ({
   runId: 'run_1',
   sessionId: 'sess_1',
+  stepSeq: 40,
   cycle,
   finalCycle: cycle >= 2,
   nowMs: 0,
@@ -84,7 +85,6 @@ const settle = (session: UnmoderatedCaucusSession, cycle: number) => {
       latestPublic: 0,
       priorEvents: 0,
       completion: { maxSessions: 1 },
-      plan: undefined,
       rooms: emptyContext(cycle),
     },
   });
@@ -137,7 +137,7 @@ describe('cycle settlement routing', () => {
     };
     const decision = unmoderatedCaucusHandler.reduce({
       run, state, session, delegates: [], outcomes: [],
-      context: { pointsEnabled: false, latestPublic: 0, priorEvents: 0, completion: { maxSessions: null }, plan: undefined, rooms: emptyContext(2) },
+      context: { pointsEnabled: false, latestPublic: 0, priorEvents: 0, completion: { maxSessions: null }, rooms: emptyContext(2) },
     });
     expect(decision.type).toBe('session.closed');
     expect(decision.phase).toBe('motion_window');
@@ -155,7 +155,7 @@ describe('cycle settlement routing', () => {
     };
     const decision = unmoderatedCaucusHandler.reduce({
       run, state, session, delegates: [], outcomes: [],
-      context: { pointsEnabled: false, latestPublic: 0, priorEvents: 0, completion: { maxSessions: 1 }, plan: undefined, rooms: emptyContext(2) },
+      context: { pointsEnabled: false, latestPublic: 0, priorEvents: 0, completion: { maxSessions: 1 }, rooms: emptyContext(2) },
     });
     expect(decision.type).toBe('run.completed');
     expect(decision.status).toBe('completed');
@@ -170,11 +170,11 @@ describe('cycle settlement routing', () => {
     };
     const context = emptyContext(1);
     context.opportunities = [
-      { id: 'opp_room_run_1_step_0000000030_room_run_1_0000000020_0001_del_1', runId: 'run_1', windowId: 'win_run_1_000006_000030', delegateId: 'del_1', actionKind: 'substream_room_turn', contextSnapshotId: 'snap_1', contextHash: 'h', status: 'open', cycle: 1, roomId: 'room_run_1_0000000020_0001', createdStepSeq: 30, updatedStepSeq: null, createdAt: 't', updatedAt: 't', submissionJson: null },
+      { id: 'opp_room_run_1_step_0000000030_room_run_1_0000000020_0001_del_1', runId: 'run_1', windowId: 'win_run_1_000006_000030', delegateId: 'del_1', actionKind: 'substream_room_turn', contextSnapshotId: 'snap_1', contextHash: 'h', status: 'open', cycle: 1, roomId: 'room_run_1_0000000020_0001', createdStepSeq: 30, submissionJson: null },
     ];
     const decision = unmoderatedCaucusHandler.reduce({
       run, state, session, delegates: [], outcomes: [],
-      context: { pointsEnabled: false, latestPublic: 0, priorEvents: 0, completion: { maxSessions: 1 }, plan: undefined, rooms: context },
+      context: { pointsEnabled: false, latestPublic: 0, priorEvents: 0, completion: { maxSessions: 1 }, rooms: context },
     });
     expect(decision.effects?.opportunityUpdates).toEqual([{ id: 'opp_room_run_1_step_0000000030_room_run_1_0000000020_0001_del_1', runId: 'run_1', status: 'expired', stepSeq: 41 }]);
   });

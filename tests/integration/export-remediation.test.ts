@@ -213,4 +213,38 @@ describe('export convergence (§remediation Part VII)', () => {
     expect(records.filter((record) => record.record_type === 'session').length).toBeGreaterThan(0);
     store.close();
   });
+
+  it('exports byte-identical files on every pass over the same database', async () => {
+    // The whole record surface (steps, events, sessions, motions, draws,
+    // ballots, document rows with same-step created_at ties) must order
+    // deterministically — compound allowlisted ORDER BY, id as the final
+    // tie-break — so two exports of one database are byte-identical.
+    const root = mkdtempSync(join(tmpdir(), 'mun-export-determinism-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'export-determinism' });
+    const delegate = store.delegates(run.id)[0]!;
+    const documentId = await createCommittedDocument(app, run.id);
+    // Same-step operations: the document rows share the commit timestamp,
+    // which is exactly the tie the id tie-break must resolve.
+    const proposal = app.documents.proposeOperations({
+      runId: run.id, delegateId: delegate.id, documentId, opportunityId: 'opp_1', rationale: 'Draft.',
+      operations: [add('c1', null, 'Requests verification.'), add('c2', null, 'Calls for reporting.')], context: 'document_consolidation', isSponsor: true,
+    });
+    commitDirect(store, run.id, 'document_consolidation', 'document_consolidation', proposal.events, proposal.effects);
+    let current = app.getRun(run.id);
+    while (current.status !== 'completed' && current.status !== 'failed') {
+      await app.advanceOneStep(run.id);
+      current = app.getRun(run.id);
+    }
+    expect(current.status).toBe('completed');
+    const first = app.createExports(run.id);
+    const second = app.createExports(run.id);
+    const firstFiles = new Map<string, string>();
+    for (const file of first.files) firstFiles.set(file, readFileSync(join(first.directory, file), 'utf8'));
+    for (const file of second.files) {
+      expect(readFileSync(join(second.directory, file), 'utf8')).toBe(firstFiles.get(file));
+    }
+    store.close();
+  });
 });

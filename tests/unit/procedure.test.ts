@@ -155,14 +155,16 @@ describe('motion precedence ordering (§remediation Part V)', () => {
     expect(draws[1]).toMatchObject({ groupOrdinal: 1, pickOrdinal: 2 });
   });
 
-  it('keeps every persisted candidate array stable across picks of the same group', () => {
+  it('persists the shrinking eligible candidate set for each pick', () => {
     const precedence = [drawRule('moderated_caucus')];
     const motions = [ordinalMod(1), ordinalMod(2), ordinalMod(3)];
     const { draws } = orderMotions('seed', 5, motions, precedence);
     const fullGroup = motions.map((m) => m.id);
     expect(draws).toHaveLength(2);
+    // First pick draws from the full group; the second pick's candidate set
+    // is the full group minus the first pick's result — never a stale copy.
     expect(draws[0]!.candidates).toEqual(fullGroup);
-    expect(draws[1]!.candidates).toEqual(fullGroup);
+    expect(draws[1]!.candidates).toEqual(fullGroup.filter((id) => id !== draws[0]!.result));
   });
 
   it('draws multiple tie groups independently without overwriting prior draws', () => {

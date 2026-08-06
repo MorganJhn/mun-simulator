@@ -222,6 +222,44 @@ describe('generic motions (§Phase-2)', () => {
     store.close();
   });
 
+  it('§remediation: persisted motion-order draws carry the shrinking eligible candidate set', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-matrix-draws-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const run = await app.createRun({ scenarioId: 'motion-matrix', mode: 'mock', mockProfile: 'happy_path', seed: 'matrix-draws' });
+    // Three equal-priority equal-duration moderated motions form ONE
+    // deterministic-draw group; the fourth motion is ruled out, so the
+    // group stays at exactly three candidates.
+    const provider = new DeterministicMockAdapter('happy_path', {
+      motionByRosterPosition: {
+        1: { motionType: 'moderated_caucus', topic: 'Transparency measures', totalDurationSeconds: 300, speakerTimeSeconds: 60 },
+        2: { motionType: 'moderated_caucus', topic: 'Transparency measures', totalDurationSeconds: 300, speakerTimeSeconds: 60 },
+        3: { motionType: 'moderated_caucus', topic: 'Transparency measures', totalDurationSeconds: 300, speakerTimeSeconds: 60 },
+        4: { motionType: 'unmoderated_caucus', purpose: 'Informal drafting', totalDurationSeconds: 600 },
+      },
+    });
+    const engine = new SimulationEngine(store, provider);
+    store.db.prepare("UPDATE runs SET phase='motion_window' WHERE id=?").run(run.id);
+    const window = await leasedAdvance(store, engine, run.id);
+    expect((window as { phase?: string }).phase).toBe('motion_validation');
+    const validation = await leasedAdvance(store, engine, run.id);
+    expect((validation as { phase?: string }).phase).toBe('motion_ballot');
+    const draws = store.db.prepare("SELECT purpose,candidates_json,result_json FROM random_draws WHERE run_id=? AND purpose LIKE 'motion_order_tie_break%' ORDER BY purpose").all(run.id) as Array<{ purpose: string; candidates_json: string; result_json: string }>;
+    expect(draws).toHaveLength(2);
+    expect(draws.map((row) => row.purpose)).toEqual(['motion_order_tie_break_g001_p001', 'motion_order_tie_break_g001_p002']);
+    // The persisted candidate list is the ELIGIBLE set at pick time: the
+    // full group, then the group minus the previous pick's result — never
+    // a stale full-group copy.
+    const first = JSON.parse(draws[0]!.candidates_json) as string[];
+    const second = JSON.parse(draws[1]!.candidates_json) as string[];
+    const firstResult = JSON.parse(draws[0]!.result_json) as string;
+    expect(first).toHaveLength(3);
+    expect(second).toHaveLength(2);
+    expect(second).toEqual(first.filter((id) => id !== firstResult));
+    expect(JSON.parse(draws[1]!.result_json) as string).not.toBe(firstResult);
+    store.close();
+  });
+
   it('§remediation: an approved presentation passes the document gate and hits only the capability ruling', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-matrix-approved-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));

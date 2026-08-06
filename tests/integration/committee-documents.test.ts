@@ -286,10 +286,10 @@ describe('committee documents (§Phase-3)', () => {
     commitDirect(store, run.id, 'document_consolidation', 'document_consolidation', second.events, second.effects);
 
     // The export fixture exposes the same rows the audit export ships.
-    const documents = store.tableRows(run.id, 'committee_documents', 'id') as Array<{ id: string }>;
+    const documents = store.tableRows(run.id, 'committee_documents', ['id']) as Array<{ id: string }>;
     expect(documents.map((row) => row.id)).toContain(documentId);
-    const revisions = store.tableRows(run.id, 'committee_document_revisions', 'revision') as Array<{ document_id: string; revision: number; content_json: string; content_hash: string; committed_step_id: string }>;
-    const operations = store.tableRows(run.id, 'committee_document_operations', 'id') as Array<{ document_id: string; operation_json: string; status: string; committed_step_id: string }>;
+    const revisions = store.tableRows(run.id, 'committee_document_revisions', ['revision', 'id']) as Array<{ document_id: string; revision: number; content_json: string; content_hash: string; committed_step_id: string }>;
+    const operations = store.tableRows(run.id, 'committee_document_operations', ['id']) as Array<{ document_id: string; operation_json: string; status: string; committed_step_id: string }>;
     const docRevisions = revisions.filter((row) => row.document_id === documentId);
     expect(docRevisions.map((row) => row.revision)).toEqual([0, 1, 2]);
 
@@ -307,6 +307,51 @@ describe('committee documents (§Phase-3)', () => {
       expect(sha256Canonical(applied.content)).toBe(revision.content_hash);
       reconstructed = applied.content;
     }
+    store.close();
+  });
+
+  it('a rejected operation never suppresses a later identical proposal; an accepted one does', async () => {
+    const { store, app, run } = await setup('dup-accepted-only-seed');
+    const documentId = await createWorkingPaper(app, run.id);
+    const delegate = store.delegates(run.id)[0]!;
+    const repo = new SqliteDocumentRepository(store.db);
+    const revision = app.documents.listRevisions(run.id, documentId).find((item) => item.revision === 0)!;
+    const submitted = app.documents.submitDocument({ runId: run.id, documentId, delegateId: delegate.id, opportunityId: 'opp_1', submittedRevision: 0, contentHash: revision.contentHash });
+    commitDirect(store, run.id, 'document.submitted', 'document.submitted', submitted.events, submitted.effects);
+
+    // The read_only lock rejects the proposal authoritatively; the rejected
+    // ruling row commits at base revision 0.
+    const blocked = app.documents.proposeOperations({
+      runId: run.id, delegateId: delegate.id, documentId, opportunityId: 'opp_2', rationale: 'Draft the clause.',
+      operations: [add('c1', null, 'Calls for transparency.')], context: 'document_consolidation', isSponsor: true,
+    });
+    const op = blocked.effects.documentOperationResults![0]!;
+    expect(op.status).toBe('rejected');
+    commitDirect(store, run.id, 'document_consolidation', 'document_consolidation', blocked.events, blocked.effects);
+    const ruling = store.db.prepare('SELECT status,record_state,base_document_revision FROM committee_document_operations WHERE id=?').get(op.id) as { status: string; record_state: string; base_document_revision: number };
+    expect(ruling).toMatchObject({ status: 'rejected', record_state: 'committed', base_document_revision: 0 });
+    // A committed REJECTED ruling is not a resolved duplicate.
+    expect(repo.hasResolvedDuplicate(documentId, delegate.id, op.operationHash, 0)).toBe(false);
+
+    // A revisable rejection reopens drafting at the SAME base revision.
+    const reopened = app.documents.reviewDraftResolution({ runId: run.id, delegateId: delegate.id, action: 'reject_draft_resolution', documentId, expectedRevision: 0, rejectionCode: 'spelling', summary: 'Polish the text.', revisable: true });
+    commitDirect(store, run.id, 'document.rejected', 'document.rejected', reopened.events, reopened.effects);
+    expect(app.documents.get(run.id, documentId)!).toMatchObject({ status: 'active', editMode: 'editable', currentRevision: 0 });
+
+    // The identical proposal is now ACCEPTED — the rejected ruling did not
+    // authoritatively suppress it.
+    const retry = app.documents.proposeOperations({
+      runId: run.id, delegateId: delegate.id, documentId, opportunityId: 'opp_3', rationale: 'Draft the clause.',
+      operations: [add('c1', null, 'Calls for transparency.')], context: 'document_consolidation', isSponsor: true,
+    });
+    expect(retry.effects.documentOperationResults![0]!.status).toBe('committed');
+    expect(retry.effects.documentOperationResults![0]!.operationHash).toBe(op.operationHash);
+    commitDirect(store, run.id, 'document_consolidation', 'document_consolidation', retry.events, retry.effects);
+    expect(app.documents.get(run.id, documentId)!.currentRevision).toBe(1);
+    // Once the identical operation is ACCEPTED AND COMMITTED, it becomes a
+    // resolved duplicate for any further identical proposal at that base
+    // revision.
+    expect(repo.hasResolvedDuplicate(documentId, delegate.id, op.operationHash, 0)).toBe(true);
     store.close();
   });
 });

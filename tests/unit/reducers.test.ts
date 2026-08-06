@@ -236,13 +236,19 @@ describe('resolution reduction order', () => {
     expect(draws).toHaveLength(2);
     expect(draws.map((draw) => draw.purpose)).toEqual(['motion_order_tie_break_g001_p001', 'motion_order_tie_break_g001_p002']);
     expect(new Set(draws.map((draw) => draw.id)).size).toBe(2);
-    expect(draws.every((draw) => draw.candidates.length === 3)).toBe(true);
+    // Each draw persists its own eligible candidate set: the full group
+    // first, then the group minus the previous pick's result.
+    expect(draws[0]!.candidates).toHaveLength(3);
+    expect(draws[1]!.candidates).toHaveLength(2);
+    expect(draws[1]!.candidates).toEqual(draws[0]!.candidates.filter((id) => id !== draws[0]!.result));
     // The persisted picks plus the final candidate reconstruct the order.
     expect([draws[0]!.result, draws[1]!.result]).toEqual(state.orderedMotionIds.slice(0, 2));
     expect(new Set(state.orderedMotionIds)).toEqual(new Set(rows.map((row) => row.id)));
-    // Replay with the persisted purpose reproduces each draw exactly.
-    const replay = deterministicPick(run.seed, draws[0]!.purpose, 2, draws[0]!.candidates);
-    expect(replay).toEqual({ result: draws[0]!.result, seed: draws[0]!.seed });
+    // Replay with each persisted purpose + candidate set reproduces it.
+    for (const draw of draws) {
+      const replay = deterministicPick(run.seed, draw.purpose, 2, draw.candidates);
+      expect(replay).toEqual({ result: draw.result, seed: draw.seed });
+    }
   });
 
   it('reduceMotionValidation opens the fallback session when no motion is valid', () => {

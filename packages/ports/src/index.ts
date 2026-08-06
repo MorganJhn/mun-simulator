@@ -265,7 +265,10 @@ export interface DocumentRepository {
 
 /** § Phase 3: resolved-duplicate suppression — a materially identical
  * proposal for the same (document, delegate, target, base revision) that
- * already committed is rejected with `duplicate_resolved_proposal`. */
+ * already committed AS AN ACCEPTED OPERATION (record_state 'committed'
+ * AND status 'committed') is rejected with `duplicate_resolved_proposal`.
+ * A committed rejected/withdrawn ruling never suppresses a later proposal:
+ * the delegate may retry once the document is editable again. */
 export interface DocumentOperationRepository {
   hasResolvedDuplicate(
     documentId: string,

@@ -586,10 +586,12 @@ export class SqliteDocumentRepository implements DocumentRepository, DocumentOpe
   }
 
   hasResolvedDuplicate(documentId: string, delegateId: string, operationHash: string, baseRevision: number): boolean {
-    // A resolved duplicate is a COMMITTED operation row for the same
-    // (document, delegate, operation hash, base revision) — record_state
-    // committed, not merely a status string on a staged row.
-    const row = this.db.prepare("SELECT 1 FROM committee_document_operations WHERE document_id=? AND author_delegate_id=? AND operation_hash=? AND base_document_revision=? AND record_state='committed' LIMIT 1").get(documentId, delegateId, operationHash, baseRevision);
+    // A resolved duplicate is a COMMITTED, ACCEPTED operation row for the
+    // same (document, delegate, operation hash, base revision): record_state
+    // committed (not a staged row) AND status 'committed' (the accepted
+    // outcome — rejected/withdrawn rulings are authoritative but never
+    // suppress a later identical proposal).
+    const row = this.db.prepare("SELECT 1 FROM committee_document_operations WHERE document_id=? AND author_delegate_id=? AND operation_hash=? AND base_document_revision=? AND record_state='committed' AND status='committed' LIMIT 1").get(documentId, delegateId, operationHash, baseRevision);
     return row !== undefined;
   }
 

@@ -613,14 +613,23 @@ export class HarnessDatabase {
     }
   }
   votesForRun(runId: string): unknown[] { return this.db.prepare('SELECT votes.* FROM votes JOIN ballots ON ballots.id=votes.ballot_id WHERE ballots.run_id=? ORDER BY ballots.created_step_seq,votes.delegate_id').all(runId) as unknown[]; }
-  tableRows(runId: string, table: string, orderBy: string): unknown[] { const allowed = ['resolution_steps','trace_events','procedural_snapshots','agent_sessions','invocations','provider_messages','context_telemetry','tool_calls','research_revisions','notebook_revisions','source_accesses','motions','motions_v2','ballots','random_draws','step_attempts','activities','activity_trace_nodes','runtime_events','stream_moments','run_control','committee_sessions','committee_documents','committee_document_revisions','committee_document_operations','committee_document_conflicts','committee_document_locks','committee_document_roles','committee_document_comments']; if (!allowed.includes(table)) throw new Error('Table not exportable'); if (!/^[a-z_]+$/.test(orderBy)) throw new Error('Invalid order');
+  /** Deterministic export rows: allowlisted table + allowlisted compound
+   * ORDER BY columns. Every ordering must be a TOTAL order — tie-prone
+   * keys are always followed by the unique `id` column so repeated exports
+   * of the same database are byte-identical. */
+  tableRows(runId: string, table: string, orderBy: readonly string[]): unknown[] {
+    const allowed = ['resolution_steps','trace_events','procedural_snapshots','agent_sessions','invocations','provider_messages','context_telemetry','tool_calls','research_revisions','notebook_revisions','source_accesses','motions','motions_v2','ballots','random_draws','step_attempts','activities','activity_trace_nodes','runtime_events','stream_moments','run_control','committee_sessions','committee_documents','committee_document_revisions','committee_document_operations','committee_document_conflicts','committee_document_locks','committee_document_roles','committee_document_comments'];
+    if (!allowed.includes(table)) throw new Error('Table not exportable');
+    if (!orderBy.length || orderBy.some((column) => !/^[a-z_]+$/.test(column))) throw new Error('Ordering columns not allowlisted');
+    const orderSql = orderBy.join(', ');
     // §remediation Part VII: every document child table lacks run_id and is
     // scoped through committee_documents — one safe join path, never a bare
     // `WHERE run_id = ?` against the child.
     if (['committee_document_revisions', 'committee_document_locks', 'committee_document_roles', 'committee_document_comments'].includes(table)) {
-      return this.db.prepare(`SELECT child.* FROM ${table} child JOIN committee_documents document ON document.id=child.document_id WHERE document.run_id=? ORDER BY child.${orderBy}`).all(runId) as unknown[];
+      return this.db.prepare(`SELECT child.* FROM ${table} child JOIN committee_documents document ON document.id=child.document_id WHERE document.run_id=? ORDER BY child.${orderSql}`).all(runId) as unknown[];
     }
-    return this.db.prepare(`SELECT * FROM ${table} WHERE run_id=? ORDER BY ${orderBy}`).all(runId) as unknown[]; }
+    return this.db.prepare(`SELECT * FROM ${table} WHERE run_id=? ORDER BY ${orderSql}`).all(runId) as unknown[];
+  }
 
 }
 

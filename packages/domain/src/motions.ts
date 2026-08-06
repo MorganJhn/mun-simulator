@@ -170,8 +170,9 @@ export interface MotionOrderDraw {
   /** 1-based ordinal of this pick within its group (the final remaining
    * candidate of a group needs no draw). */
   pickOrdinal: number;
-  /** The FULL stable candidate list of the group, in submission order —
-   * identical for every pick of the same group. */
+  /** The ELIGIBLE candidate set at the time of this pick, in submission
+   * order: the full group for the first pick, shrinking by one removed
+   * result per pick. Persisted verbatim as the draw's candidate list. */
   candidates: string[];
   seed: string;
   result: string;
@@ -229,15 +230,15 @@ export function orderMotions(runSeed: string, stepSeq: number, motions: MotionVi
       }
       index += 1;
       groupOrdinal += 1;
-      // Stable candidate order IS the submission order (the sort above).
-      const candidates = group.map((item) => item.motion.id);
-      const remaining = [...candidates];
+      // Stable candidate order IS the submission order (the sort above);
+      // every pick draws from the shrinking eligible remainder.
+      const remaining = group.map((item) => item.motion.id);
       let pickOrdinal = 0;
       while (remaining.length > 1) {
         pickOrdinal += 1;
         const purpose = `motion_order_tie_break_g${String(groupOrdinal).padStart(3, '0')}_p${String(pickOrdinal).padStart(3, '0')}`;
         const pick = deterministicPick(runSeed, purpose, stepSeq, remaining);
-        draws.push({ groupOrdinal, pickOrdinal, candidates, seed: pick.seed, result: pick.result });
+        draws.push({ groupOrdinal, pickOrdinal, candidates: [...remaining], seed: pick.seed, result: pick.result });
         orderedIds.push(pick.result);
         remaining.splice(remaining.indexOf(pick.result), 1);
       }

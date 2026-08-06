@@ -47,25 +47,28 @@ export function createExports(store: HarnessDatabase, runId: string, root: strin
     const databaseSchemaVersion = store.schemaVersion();
     // §17.3: self-contained — the snapshot record carries the FULL content.
     const records: Array<{ type: string; data: unknown }> = [{ type: 'run', data: run }, { type: 'scenario_snapshot', data: snapshot }, { type: 'delegates', data: store.delegates(runId) }];
-    const tableRecords: [string, string, string][] = [
-      ['step', 'resolution_steps', 'step_seq'], ['event', 'trace_events', 'event_seq'], ['state_snapshot', 'procedural_snapshots', 'step_seq'],
+    // §remediation review: every entry carries an allowlisted COMPOUND
+    // ordering whose final column is the unique `id` — a total order, so
+    // repeated exports of the same database are byte-identical.
+    const tableRecords: [string, string, readonly string[]][] = [
+      ['step', 'resolution_steps', ['step_seq', 'id']], ['event', 'trace_events', ['event_seq', 'id']], ['state_snapshot', 'procedural_snapshots', ['step_seq']],
       // §remediation Part VII: legacy records are retained as-is...
-      ['session', 'agent_sessions', 'generation'],
-      ['motion', 'motions', 'created_step_seq'],
+      ['session', 'agent_sessions', ['generation', 'id']],
+      ['motion', 'motions', ['created_step_seq', 'id']],
       // ...and the authoritative Phase 1-3 records ride alongside them.
-      ['committee_session', 'committee_sessions', 'created_at'],
-      ['motion_v2', 'motions_v2', 'created_step_seq'],
-      ['committee_document', 'committee_documents', 'created_at'],
-      ['committee_document_revision', 'committee_document_revisions', 'revision'],
-      ['committee_document_operation', 'committee_document_operations', 'created_at'],
-      ['committee_document_conflict', 'committee_document_conflicts', 'id'],
-      ['committee_document_lock', 'committee_document_locks', 'locked_at_step_seq'],
-      ['committee_document_role', 'committee_document_roles', 'created_at'],
-      ['committee_document_comment', 'committee_document_comments', 'created_at'],
-      ['invocation', 'invocations', 'created_at'], ['provider_message', 'provider_messages', 'message_order'], ['context_telemetry', 'context_telemetry', 'created_at'], ['tool_call', 'tool_calls', 'created_at'], ['research_revision', 'research_revisions', 'revision'], ['notebook_revision', 'notebook_revisions', 'revision'], ['source_access', 'source_accesses', 'created_at'], ['ballot', 'ballots', 'created_step_seq'], ['random_draw', 'random_draws', 'step_seq'], ['step_attempt', 'step_attempts', 'intended_step_seq'], ['activity', 'activities', 'started_stream_seq'], ['activity_trace_node', 'activity_trace_nodes', 'ordinal'], ['runtime_event', 'runtime_events', 'stream_seq'], ['stream_moment', 'stream_moments', 'last_stream_seq'], ['run_control', 'run_control', 'run_id']];
-    const attempts = store.tableRows(runId, 'step_attempts', 'intended_step_seq') as Array<Record<string, unknown>>;
+      ['committee_session', 'committee_sessions', ['created_at', 'id']],
+      ['motion_v2', 'motions_v2', ['created_step_seq', 'id']],
+      ['committee_document', 'committee_documents', ['created_at', 'id']],
+      ['committee_document_revision', 'committee_document_revisions', ['revision', 'id']],
+      ['committee_document_operation', 'committee_document_operations', ['created_at', 'id']],
+      ['committee_document_conflict', 'committee_document_conflicts', ['id']],
+      ['committee_document_lock', 'committee_document_locks', ['locked_at_step_seq', 'id']],
+      ['committee_document_role', 'committee_document_roles', ['created_at', 'document_id', 'delegate_id', 'role']],
+      ['committee_document_comment', 'committee_document_comments', ['created_at', 'id']],
+      ['invocation', 'invocations', ['created_at', 'id']], ['provider_message', 'provider_messages', ['message_order', 'id']], ['context_telemetry', 'context_telemetry', ['created_at', 'id']], ['tool_call', 'tool_calls', ['created_at', 'id']], ['research_revision', 'research_revisions', ['revision', 'id']], ['notebook_revision', 'notebook_revisions', ['revision', 'id']], ['source_access', 'source_accesses', ['created_at', 'id']], ['ballot', 'ballots', ['created_step_seq', 'id']], ['random_draw', 'random_draws', ['step_seq', 'id']], ['step_attempt', 'step_attempts', ['intended_step_seq', 'id']], ['activity', 'activities', ['started_stream_seq', 'id']], ['activity_trace_node', 'activity_trace_nodes', ['ordinal', 'id']], ['runtime_event', 'runtime_events', ['stream_seq', 'id']], ['stream_moment', 'stream_moments', ['last_stream_seq', 'id']], ['run_control', 'run_control', ['run_id']]];
+    const attempts = store.tableRows(runId, 'step_attempts', ['intended_step_seq', 'id']) as Array<Record<string, unknown>>;
     const committedAttempts = new Set(attempts.filter((row) => row.status === 'committed').map((row) => String(row.id)));
-    const activities = store.tableRows(runId, 'activities', 'started_stream_seq') as Array<Record<string, unknown>>;
+    const activities = store.tableRows(runId, 'activities', ['started_stream_seq', 'id']) as Array<Record<string, unknown>>;
     const activityAuthoritative = new Map<string, boolean>();
     for (const row of activities) activityAuthoritative.set(String(row.id), typeof row.step_attempt_id === 'string' && committedAttempts.has(String(row.step_attempt_id)));
     const authoritativeFor = (type: string, row: Record<string, unknown>): boolean => {

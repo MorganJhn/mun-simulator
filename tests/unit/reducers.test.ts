@@ -11,7 +11,7 @@ import { committeeCompletionReached, type CommitteeCompletionPolicy, type Modera
 import { resetMotionWindowState } from '../../packages/application/src/resolution-reducer.js';
 import type { ActivityOutcome } from '../../packages/domain/src/resolution-outcome.js';
 import type { DelegateView, MotionType, MotionView, RunView, ToolCallInput, ToolName } from '../../packages/contracts/src/index.js';
-import { DEFAULT_PRECEDENCE, DEFAULT_PROCEDURE_CONFIGURATION, type MotionValidationContext } from '../../packages/domain/src/motions.js';
+import { DEFAULT_PRECEDENCE, DEFAULT_PROCEDURE_CONFIGURATION, type MotionPrecedenceRule, type MotionValidationContext } from '../../packages/domain/src/motions.js';
 import {
   drawEffect,
   openSession,
@@ -224,6 +224,25 @@ describe('resolution reduction order', () => {
     expect(state.orderedMotionIds).toEqual(['del_2', 'del_1']);
     expect(state.selectedMotionId).toBe('del_2');
     expect(decision.phase).toBe('motion_ballot');
+  });
+
+  it('§remediation: every ordering draw is committed with a distinct purpose', () => {
+    const run = makeRun({ phase: 'motion_validation' });
+    const state = makeState({ motionIds: ['m1', 'm2', 'm3'] });
+    const rows = [1, 2, 3].map((n) => motionView({ id: `mot_run_test_0000000002_${String(n).padStart(6, '0')}`, payload: { motionType: 'moderated_caucus', topic: `T${n}`, totalDurationSeconds: 300, speakerTimeSeconds: 60 } }));
+    const precedence: MotionPrecedenceRule[] = [{ motionType: 'moderated_caucus', priority: 200, tieBreak: 'deterministic_draw' }];
+    const decision = reduceMotionValidation(run, state, rows, { topic: 'Fallback', totalDurationSeconds: 15, speakerTimeSeconds: 5 }, precedence);
+    const draws = decision.effects?.randomDraws ?? [];
+    expect(draws).toHaveLength(2);
+    expect(draws.map((draw) => draw.purpose)).toEqual(['motion_order_tie_break_g001_p001', 'motion_order_tie_break_g001_p002']);
+    expect(new Set(draws.map((draw) => draw.id)).size).toBe(2);
+    expect(draws.every((draw) => draw.candidates.length === 3)).toBe(true);
+    // The persisted picks plus the final candidate reconstruct the order.
+    expect([draws[0]!.result, draws[1]!.result]).toEqual(state.orderedMotionIds.slice(0, 2));
+    expect(new Set(state.orderedMotionIds)).toEqual(new Set(rows.map((row) => row.id)));
+    // Replay with the persisted purpose reproduces each draw exactly.
+    const replay = deterministicPick(run.seed, draws[0]!.purpose, 2, draws[0]!.candidates);
+    expect(replay).toEqual({ result: draws[0]!.result, seed: draws[0]!.seed });
   });
 
   it('reduceMotionValidation opens the fallback session when no motion is valid', () => {

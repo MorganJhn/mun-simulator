@@ -106,25 +106,88 @@ describe('motion validators', () => {
   });
 });
 
-describe('motion precedence ordering', () => {
+describe('motion precedence ordering (§remediation Part V)', () => {
   const cotw = motionView('m_cotw', 'consultation_of_whole', { motionType: 'consultation_of_whole', topic: 'COTW', totalDurationSeconds: 600, turnDurationSeconds: 90 }, 2);
   const mod = motionView('m_mod', 'moderated_caucus', { motionType: 'moderated_caucus', topic: 'Mod', totalDurationSeconds: 600, speakerTimeSeconds: 60 }, 3);
   const unmod = motionView('m_unmod', 'unmoderated_caucus', { motionType: 'unmoderated_caucus', purpose: 'Unmod', totalDurationSeconds: 600 }, 4);
+  const ordinalMod = (n: number, duration = 600): MotionView => motionView(`mot_run_test_0000000002_${String(n).padStart(6, '0')}`, 'moderated_caucus', { motionType: 'moderated_caucus', topic: `T${n}`, totalDurationSeconds: duration, speakerTimeSeconds: 60 }, 2);
+  const drawRule = (motionType: MotionInput['motionType'], priority = 200): import('../../packages/domain/src/motions.js').MotionPrecedenceRule => ({ motionType, priority, tieBreak: 'deterministic_draw' });
 
   it('orders by precedence priority first, then longer duration', () => {
-    const { orderedIds, draw } = orderMotions('seed', 5, [mod, unmod, cotw], DEFAULT_PRECEDENCE);
+    const { orderedIds, draws } = orderMotions('seed', 5, [mod, unmod, cotw], DEFAULT_PRECEDENCE);
     expect(orderedIds).toEqual(['m_cotw', 'm_mod', 'm_unmod']);
-    expect(draw).toBeNull();
+    expect(draws).toEqual([]);
   });
 
-  it('breaks equal-priority equal-duration ties with a deterministic draw', () => {
-    const first = orderMotions('seed', 5, [mod, { ...mod, id: 'm_mod2', proposerDelegateId: 'del_2' }], DEFAULT_PRECEDENCE);
-    expect(first.draw).not.toBeNull();
-    expect(first.orderedIds).toHaveLength(2);
-    const second = orderMotions('seed', 5, [mod, { ...mod, id: 'm_mod2', proposerDelegateId: 'del_2' }], DEFAULT_PRECEDENCE);
+  it('orders shorter_duration with the smaller duration first', () => {
+    const precedence = [{ motionType: 'moderated_caucus' as const, priority: 200, tieBreak: 'shorter_duration' as const }];
+    const { orderedIds, draws } = orderMotions('seed', 5, [ordinalMod(1, 600), ordinalMod(2, 300)], precedence);
+    expect(orderedIds).toEqual([`mot_run_test_0000000002_000002`, `mot_run_test_0000000002_000001`]);
+    expect(draws).toEqual([]);
+  });
+
+  it('resolves an equal-duration tie by submission order — never a silent draw', () => {
+    const { orderedIds, draws } = orderMotions('seed', 5, [ordinalMod(2), ordinalMod(1)], DEFAULT_PRECEDENCE);
+    expect(draws).toEqual([]);
+    expect(orderedIds).toEqual([`mot_run_test_0000000002_000001`, `mot_run_test_0000000002_000002`]);
+  });
+
+  it('honors an explicit submission_order policy', () => {
+    const precedence = [{ motionType: 'moderated_caucus' as const, priority: 200, tieBreak: 'submission_order' as const }];
+    const { orderedIds, draws } = orderMotions('seed', 5, [ordinalMod(3, 30), ordinalMod(1, 600), ordinalMod(2, 300)], precedence);
+    expect(orderedIds).toEqual([`mot_run_test_0000000002_000001`, `mot_run_test_0000000002_000002`, `mot_run_test_0000000002_000003`]);
+    expect(draws).toEqual([]);
+  });
+
+  it('a deterministic-draw group produces a complete order with one draw per pick', () => {
+    const precedence = [drawRule('moderated_caucus')];
+    const motions = [ordinalMod(1), ordinalMod(2), ordinalMod(3)];
+    const { orderedIds, draws } = orderMotions('seed', 5, motions, precedence);
+    expect(draws).toHaveLength(2); // final remaining candidate needs no draw
+    expect(orderedIds).toHaveLength(3);
+    expect(new Set(orderedIds)).toEqual(new Set(motions.map((m) => m.id)));
+    // The picks are applied to the shrinking remaining list in order.
+    expect(orderedIds[0]).toBe(draws[0]!.result);
+    expect(orderedIds[1]).toBe(draws[1]!.result);
+    const leftover = motions.map((m) => m.id).filter((id) => id !== draws[0]!.result && id !== draws[1]!.result);
+    expect(orderedIds[2]).toBe(leftover[0]);
+    expect(draws[0]).toMatchObject({ groupOrdinal: 1, pickOrdinal: 1 });
+    expect(draws[1]).toMatchObject({ groupOrdinal: 1, pickOrdinal: 2 });
+  });
+
+  it('keeps every persisted candidate array stable across picks of the same group', () => {
+    const precedence = [drawRule('moderated_caucus')];
+    const motions = [ordinalMod(1), ordinalMod(2), ordinalMod(3)];
+    const { draws } = orderMotions('seed', 5, motions, precedence);
+    const fullGroup = motions.map((m) => m.id);
+    expect(draws).toHaveLength(2);
+    expect(draws[0]!.candidates).toEqual(fullGroup);
+    expect(draws[1]!.candidates).toEqual(fullGroup);
+  });
+
+  it('draws multiple tie groups independently without overwriting prior draws', () => {
+    // Two independent tie groups: moderated (priority 200) and unmoderated
+    // (priority 100), each with two equal-duration draw candidates.
+    const precedence = [drawRule('moderated_caucus', 200), drawRule('unmoderated_caucus', 100)];
+    const modA = ordinalMod(1, 600);
+    const modB = ordinalMod(2, 600);
+    const unmodA = motionView('mot_run_test_0000000002_000101', 'unmoderated_caucus', { motionType: 'unmoderated_caucus', purpose: 'A', totalDurationSeconds: 600 }, 2);
+    const unmodB = motionView('mot_run_test_0000000002_000102', 'unmoderated_caucus', { motionType: 'unmoderated_caucus', purpose: 'B', totalDurationSeconds: 600 }, 2);
+    const { orderedIds, draws } = orderMotions('seed', 5, [modA, modB, unmodA, unmodB], precedence);
+    expect(draws).toHaveLength(2);
+    expect(draws[0]).toMatchObject({ groupOrdinal: 1, pickOrdinal: 1, candidates: [modA.id, modB.id] });
+    expect(draws[1]).toMatchObject({ groupOrdinal: 2, pickOrdinal: 1, candidates: [unmodA.id, unmodB.id] });
+    // Each group's permutation is self-contained and order-preserving.
+    expect(new Set(orderedIds.slice(0, 2))).toEqual(new Set([modA.id, modB.id]));
+    expect(new Set(orderedIds.slice(2, 4))).toEqual(new Set([unmodA.id, unmodB.id]));
+    expect(draws[0]!.seed).not.toBe(draws[1]!.seed);
+  });
+
+  it('identical replay inputs produce identical order and draw rows', () => {
+    const precedence = [drawRule('moderated_caucus')];
+    const motions = [ordinalMod(1), ordinalMod(2), ordinalMod(3)];
+    const first = orderMotions('seed', 5, motions, precedence);
+    const second = orderMotions('seed', 5, motions, precedence);
     expect(second).toEqual(first);
-    // The drawn winner leads; the runner-up follows in submission order.
-    expect(first.orderedIds[0]).toBe(first.draw!.result);
-    expect(first.orderedIds.filter((id) => id !== first.draw!.result)).toEqual(['m_mod2']);
   });
 });

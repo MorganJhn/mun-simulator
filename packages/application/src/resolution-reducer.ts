@@ -59,12 +59,17 @@ export function reduceMotionValidation(run: RunView, state: ProceduralState, row
     const session = openSession(run, state, { topic: fallbackCaucus.topic, totalSeconds: fallbackCaucus.totalDurationSeconds, speakerSeconds: fallbackCaucus.speakerTimeSeconds, origin: { type: 'scenario_fallback' }, suspendedPhase: run.phase });
     return { type: 'caucus.fallback', summary: 'caucus.fallback', phase: 'session_execution', events: [event('public', 'chair.fallback_caucus', `The Chair opens a ${fallbackCaucus.totalDurationSeconds}-second moderated caucus with ${fallbackCaucus.speakerTimeSeconds}-second speaking time on “${fallbackCaucus.topic}”.`)], effects: { sessionOpens: [{ session }] } };
   }
-  const { orderedIds, draw } = orderMotions(run.seed, run.stepSeq + 1, rows, precedence);
+  const { orderedIds, draws } = orderMotions(run.seed, run.stepSeq + 1, rows, precedence);
   state.orderedMotionIds = orderedIds;
   state.motionCursor = 0;
   state.selectedMotionId = orderedIds[0]!;
+  // §remediation Part V: every pick of every draw group is persisted with a
+  // distinct purpose (`motion_order_tie_break_gNNN_pNNN`) so draw ids stay
+  // unique and a prior group's draw is never overwritten.
   const effects: CommitEffects = {};
-  if (draw) effects.randomDraws = [drawEffect(run.id, run.stepSeq + 1, 'motion_order_tie_break', draw.candidates, draw.seed, draw.result)];
+  if (draws.length) {
+    effects.randomDraws = draws.map((draw) => drawEffect(run.id, run.stepSeq + 1, `motion_order_tie_break_g${String(draw.groupOrdinal).padStart(3, '0')}_p${String(draw.pickOrdinal).padStart(3, '0')}`, draw.candidates, draw.seed, draw.result));
+  }
   return { type: 'motion.ordered', summary: 'motion.ordered', phase: 'motion_ballot', events: [event('public', 'chair.motion_order', 'The Chair will vote on the valid motions in procedural order.', null, { motionIds: orderedIds })], effects };
 }
 

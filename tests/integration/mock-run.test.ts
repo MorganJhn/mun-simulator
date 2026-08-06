@@ -61,9 +61,16 @@ describe('deterministic mock run',()=>{
   });
   it('keeps deterministic draw records separate for matching runs',async()=>{
     const root=mkdtempSync(join(tmpdir(),'mun-multiple-draws-'));const store=new HarnessDatabase(join(root,'run.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'scenarios'),join(root,'exports'));const first=await app.createRun({scenarioId:'smoke-paros',seed:'same-seed'});const second=await app.createRun({scenarioId:'smoke-paros',seed:'same-seed'});
-    await completeBounded(app,first.id);await completeBounded(app,second.id);const rows=store.db.prepare("SELECT id,run_id FROM random_draws WHERE purpose='motion_order_tie_break' ORDER BY run_id").all() as Array<{id:string;run_id:string}>;
-    // §Phase-1: two sequential sessions → one tie-break draw per motion window.
-    expect(rows).toHaveLength(4);expect(new Set(rows.map((row)=>row.id)).size).toBe(4);expect(new Set(rows.map((row)=>row.run_id))).toEqual(new Set([first.id,second.id]));expect(rows.filter((row)=>row.run_id===first.id)).toHaveLength(2);store.close();
+    await completeBounded(app,first.id);await completeBounded(app,second.id);
+    // §remediation Part V: equal-duration moderated motions resolve by
+    // submission order — no motion-order draw fires for smoke-paros.
+    const motionOrder=store.db.prepare("SELECT id FROM random_draws WHERE purpose LIKE 'motion_order_tie_break%'").all();
+    expect(motionOrder).toHaveLength(0);
+    const rows=store.db.prepare("SELECT id,run_id,purpose FROM random_draws WHERE purpose='speaker_selection' ORDER BY run_id,id").all() as Array<{id:string;run_id:string}>;
+    // Speaker-selection draws are deterministic, run-scoped, and unique.
+    expect(rows.length).toBeGreaterThan(0);expect(new Set(rows.map((row)=>row.id)).size).toBe(rows.length);expect(new Set(rows.map((row)=>row.run_id))).toEqual(new Set([first.id,second.id]));
+    const firstRows=rows.filter((row)=>row.run_id===first.id).map((row)=>row.id);const secondRows=rows.filter((row)=>row.run_id===second.id).map((row)=>row.id);
+    expect(firstRows).toHaveLength(secondRows.length);store.close();
   });
   it('stops run-to-pause after preparation completes',async()=>{
     const root=mkdtempSync(join(tmpdir(),'mun-pause-'));const store=new HarnessDatabase(join(root,'run.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'scenarios'),join(root,'exports'));const run=await app.createRun({scenarioId:'smoke-paros',mockProfile:'happy_path'});

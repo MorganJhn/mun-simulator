@@ -164,43 +164,90 @@ function durationKey(motion: MotionView, tieBreak: MotionPrecedenceRule['tieBrea
   }
 }
 
+export interface MotionOrderDraw {
+  /** 1-based ordinal of the tie group within this ordering pass. */
+  groupOrdinal: number;
+  /** 1-based ordinal of this pick within its group (the final remaining
+   * candidate of a group needs no draw). */
+  pickOrdinal: number;
+  /** The FULL stable candidate list of the group, in submission order —
+   * identical for every pick of the same group. */
+  candidates: string[];
+  seed: string;
+  result: string;
+}
+
 export interface MotionOrderResult {
   orderedIds: string[];
-  /** Tie-break draw among the leading precedence group, when one fired. */
-  draw: { candidates: string[]; seed: string; result: string } | null;
+  /** §remediation Part V: EVERY draw of every deterministic-draw group, in
+   * pick order — a complete audit of the permutation. */
+  draws: MotionOrderDraw[];
 }
 
 /**
- * Deterministic procedural ordering: precedence priority desc, then the
- * per-rule duration key, then submission order. Rows equal on
- * (priority, duration key) resolve by deterministic draw.
+ * §remediation Part V: submission order is the persisted motion-ID ordinal
+ * (`mot_<run>_<step>_<NNNNNN>`). All motions of one settled motion-window
+ * step share `createdStepSeq`, so it is useless as a within-window
+ * tie-break. Null for ids without the 6-digit suffix.
+ */
+export function motionSubmissionOrdinal(motionId: string): number | null {
+  const match = /_(\d{6})$/.exec(motionId);
+  if (!match) return null;
+  const value = Number(match[1]);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
+/**
+ * Deterministic procedural ordering (exact comparator semantics, §remediation
+ * Part V): precedence priority desc, then the per-rule duration key
+ * (longer_duration: larger first; shorter_duration: smaller first;
+ * submission_order/deterministic_draw: no duration key), then submission
+ * order (persisted ID ordinal asc, motion ID lexical asc as the final
+ * fallback). A duration tie NEVER becomes a draw unless the configured rule
+ * is `deterministic_draw`: only deterministic-draw groups draw, and a group
+ * draws repeatedly until its order is fully resolved (the final remaining
+ * candidate needs no draw).
  */
 export function orderMotions(runSeed: string, stepSeq: number, motions: MotionView[], precedence: MotionPrecedenceRule[] = DEFAULT_PRECEDENCE): MotionOrderResult {
   const ranked = motions
     .map((motion) => {
       const rule = precedenceFor(motion.motionType, precedence);
-      return { motion, priority: rule.priority, key: durationKey(motion, rule.tieBreak), submission: motion.createdStepSeq, tieBreak: rule.tieBreak };
+      return { motion, priority: rule.priority, key: durationKey(motion, rule.tieBreak), submission: motionSubmissionOrdinal(motion.id) ?? Number.MAX_SAFE_INTEGER, tieBreak: rule.tieBreak };
     })
-    .sort((a, b) => b.priority - a.priority || b.key - a.key || a.submission - b.submission);
+    .sort((a, b) => b.priority - a.priority || b.key - a.key || a.submission - b.submission || a.motion.id.localeCompare(b.motion.id));
   const orderedIds: string[] = [];
-  let draw: MotionOrderResult['draw'] = null;
+  const draws: MotionOrderDraw[] = [];
+  let groupOrdinal = 0;
   let index = 0;
   while (index < ranked.length) {
-    const group = [ranked[index]!];
-    while (index + 1 < ranked.length && ranked[index + 1]!.priority === ranked[index]!.priority && ranked[index + 1]!.key === ranked[index]!.key && ranked[index + 1]!.tieBreak === ranked[index]!.tieBreak && ranked[index + 1]!.tieBreak !== 'submission_order') {
-      group.push(ranked[index + 1]!);
+    const head = ranked[index]!;
+    if (head.tieBreak === 'deterministic_draw') {
+      const group = [head];
+      while (index + 1 < ranked.length && ranked[index + 1]!.priority === head.priority && ranked[index + 1]!.key === head.key && ranked[index + 1]!.tieBreak === 'deterministic_draw') {
+        group.push(ranked[index + 1]!);
+        index += 1;
+      }
       index += 1;
-    }
-    index += 1;
-    if (group.length === 1) {
-      orderedIds.push(group[0]!.motion.id);
+      groupOrdinal += 1;
+      // Stable candidate order IS the submission order (the sort above).
+      const candidates = group.map((item) => item.motion.id);
+      const remaining = [...candidates];
+      let pickOrdinal = 0;
+      while (remaining.length > 1) {
+        pickOrdinal += 1;
+        const purpose = `motion_order_tie_break_g${String(groupOrdinal).padStart(3, '0')}_p${String(pickOrdinal).padStart(3, '0')}`;
+        const pick = deterministicPick(runSeed, purpose, stepSeq, remaining);
+        draws.push({ groupOrdinal, pickOrdinal, candidates, seed: pick.seed, result: pick.result });
+        orderedIds.push(pick.result);
+        remaining.splice(remaining.indexOf(pick.result), 1);
+      }
+      if (remaining.length === 1) orderedIds.push(remaining[0]!);
       continue;
     }
-    const pick = deterministicPick(runSeed, 'motion_order_tie_break', stepSeq, group.map((item) => item.motion.id));
-    draw = { candidates: group.map((item) => item.motion.id), seed: pick.seed, result: pick.result };
-    orderedIds.push(pick.result, ...group.map((item) => item.motion.id).filter((id) => id !== pick.result));
+    orderedIds.push(head.motion.id);
+    index += 1;
   }
-  return { orderedIds, draw };
+  return { orderedIds, draws };
 }
 
 /** Canonical payload hash for a motion (audit-contract form). */

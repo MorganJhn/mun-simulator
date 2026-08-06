@@ -1,0 +1,270 @@
+/**
+ * Phase 3 acceptance: the collaborative document substrate.
+ *
+ * - attempt-scoped operation rows abandon on cancellation;
+ * - accepted operations produce one revision per settlement;
+ * - the submitted revision is immutable;
+ * - approval freezes the document;
+ * - rejection preserves the prior submission;
+ * - visibility excludes private documents from public viewers;
+ * - the export fixture reconstructs the revision history.
+ */
+import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { HarnessDatabase } from '../../packages/persistence/src/index.js';
+import { SqliteWorkerLeaseRepository } from '../../packages/persistence/src/index.js';
+import { HarnessApplication } from '../../packages/application/src/index.js';
+import { applyOperations, canonicalEqual } from '../../packages/domain/src/document-operations.js';
+import { sha256Canonical } from '../../packages/domain/src/canonical-json.js';
+import type { ProceduralPhase } from '../../packages/contracts/src/index.js';
+import type { CommitEffects, ProposedTraceEvent } from '../../packages/domain/src/resolution-outcome.js';
+
+async function setup(seed = 'documents-seed') {
+  const root = mkdtempSync(join(tmpdir(), 'mun-documents-'));
+  const store = new HarnessDatabase(join(root, 'db.sqlite'));
+  const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+  const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed });
+  return { store, app, run, root };
+}
+
+const now = (): string => new Date().toISOString();
+
+/** Fenced direct commit: a real running attempt + worker lease, then
+ * commitStep — exactly what a phase handler does at settlement time. */
+function commitDirect(store: HarnessDatabase, runId: string, type: string, summary: string, events: ProposedTraceEvent[], effects: CommitEffects, expectedPhase?: ProceduralPhase): { stepId: string; stepSeq: number } {
+  const run = store.getRun(runId)!;
+  const runHash = createHash('sha256').update(runId).digest('hex').slice(0, 24);
+  const attemptId = `sat_${runHash}_${String(run.stepSeq + 1).padStart(10, '0')}_e1_r1`;
+  const owner = `worker-${runHash}`;
+  const leases = new SqliteWorkerLeaseRepository(store.db);
+  const acquired = leases.acquire({ runId, owner, ttlMs: 30_000, now: now() });
+  if (!acquired.ok) throw new Error('Test lease unavailable');
+  try {
+    store.insertAttempt(attemptId, runId, null, run.stepSeq + 1, expectedPhase ?? run.phase, type, 'running', owner, acquired.epoch, 0, null, now(), null, null);
+    store.setActiveAttempt(runId, attemptId, owner);
+    return store.commitStep(runId, type, summary, { phase: expectedPhase ?? run.phase, state: store.state(runId), events, effects, attempt: { id: attemptId } });
+  } finally {
+    leases.release(runId, owner, acquired.epoch);
+  }
+}
+
+/** Create a working paper + commit its creation step; returns the id. */
+async function createWorkingPaper(app: HarnessApplication, runId: string): Promise<string> {
+  const delegate = app.store.delegates(runId)[0]!;
+  const created = app.documents.createDocument({ runId, delegateId: delegate.id, documentType: 'working_paper', title: 'Transparency and verification', topic: 'Transparency and verification', context: 'preparation' });
+  commitDirect(app.store, runId, 'document.created', 'document.created', created.events, created.effects);
+  return created.effects.documentCreates![0]!.id;
+}
+
+const edit = (clauseId: string, text: string, expectedClauseRevision: number) => ({ type: 'edit_clause' as const, clauseId, expectedClauseRevision, text });
+const add = (clauseId: string, afterClauseId: string | null, text: string) => ({ type: 'add_clause' as const, clauseId, section: 'operative' as const, afterClauseId, text });
+
+describe('committee documents (§Phase-3)', () => {
+  it('abandons attempt-scoped operation rows on cancellation', async () => {
+    const { store, app, run } = await setup('abandon-seed');
+    const documentId = await createWorkingPaper(app, run.id);
+    const delegate = store.delegates(run.id)[0]!;
+    const runHash = createHash('sha256').update(run.id).digest('hex').slice(0, 24);
+    // Distinct retry ordinal: the creation step already consumed e1_r1.
+    const attemptId = `sat_${runHash}_${String(1).padStart(10, '0')}_e1_r2`;
+    store.insertAttempt(attemptId, run.id, null, 1, 'preparation', 'document_consolidation', 'running', 'worker', 1, 0, null, now(), null, null, null, 2);
+
+    const proposal = app.documents.proposeOperations({
+      runId: run.id,
+      delegateId: delegate.id,
+      documentId,
+      opportunityId: 'opp_1',
+      rationale: 'First draft.',
+      operations: [add('c9', null, 'Establishes a verification mechanism.')],
+      context: 'document_consolidation',
+      isSponsor: true,
+      attemptId,
+    });
+    const staged = store.db.prepare('SELECT id,status,record_state FROM committee_document_operations WHERE run_id=? AND batch_id=?').all(run.id, proposal.effects.documentOperationResults![0]!.batchId) as Array<{ id: string; status: string; record_state: string }>;
+    expect(staged).toHaveLength(1);
+    // The settled outcome is recorded up front; record_state carries the
+    // attempt scoping until commitStep flips it.
+    expect(staged[0]).toMatchObject({ status: 'committed', record_state: 'staged' });
+
+    store.abandonAttemptRecords(run.id, attemptId);
+    const abandoned = store.db.prepare('SELECT status,record_state FROM committee_document_operations WHERE run_id=?').all(run.id) as Array<{ status: string; record_state: string }>;
+    expect(abandoned).toHaveLength(1);
+    expect(abandoned[0]).toMatchObject({ status: 'abandoned', record_state: 'abandoned' });
+    store.close();
+  });
+
+  it('settles accepted operations into exactly one revision', async () => {
+    const { store, app, run } = await setup('revision-seed');
+    const documentId = await createWorkingPaper(app, run.id);
+    const delegate = store.delegates(run.id)[0]!;
+    const proposal = app.documents.proposeOperations({
+      runId: run.id,
+      delegateId: delegate.id,
+      documentId,
+      opportunityId: 'opp_1',
+      rationale: 'Add the operative clause.',
+      operations: [add('c1', null, 'Calls for full transparency.')],
+      context: 'document_consolidation',
+      isSponsor: true,
+    });
+    const committed = commitDirect(store, run.id, 'document_consolidation', 'document_consolidation', proposal.events, proposal.effects);
+
+    const view = app.documents.get(run.id, documentId)!;
+    expect(view.currentRevision).toBe(1);
+    const revisions = store.db.prepare('SELECT revision,content_json,content_hash FROM committee_document_revisions WHERE document_id=? ORDER BY revision').all(documentId) as Array<{ revision: number; content_json: string; content_hash: string }>;
+    expect(revisions.map((row) => row.revision)).toEqual([0, 1]);
+    expect(revisions[1]!.content_hash).toBe(sha256Canonical(JSON.parse(revisions[1]!.content_json)));
+    expect(JSON.parse(revisions[1]!.content_json)).toMatchObject({ operativeClauses: [{ id: 'c1', text: 'Calls for full transparency.', revision: 1 }] });
+    const ops = store.db.prepare('SELECT status,record_state,committed_step_id,committed_revision FROM committee_document_operations WHERE document_id=?').all(documentId) as Array<{ status: string; record_state: string; committed_step_id: string | null; committed_revision: number | null }>;
+    expect(ops).toMatchObject([{ status: 'committed', record_state: 'committed', committed_step_id: committed.stepId, committed_revision: 1 }]);
+    const events = store.events(run.id, 'public');
+    expect(events.some((item) => item.type === 'document.operation_accepted')).toBe(true);
+    expect(events.some((item) => item.type === 'document.operation_proposed')).toBe(true);
+    store.close();
+  });
+
+  it('keeps the submitted revision immutable', async () => {
+    const { store, app, run } = await setup('submit-seed');
+    const documentId = await createWorkingPaper(app, run.id);
+    const delegate = store.delegates(run.id)[0]!;
+    const first = app.documents.proposeOperations({
+      runId: run.id, delegateId: delegate.id, documentId, opportunityId: 'opp_1', rationale: 'Draft the clause.',
+      operations: [add('c1', null, 'Requests verification.')], context: 'document_consolidation', isSponsor: true,
+    });
+    commitDirect(store, run.id, 'document_consolidation', 'document_consolidation', first.events, first.effects);
+    const view = app.documents.get(run.id, documentId)!;
+    const revision = app.documents.listRevisions(run.id, documentId).find((item) => item.revision === 1)!;
+    const submitted = app.documents.submitDocument({ runId: run.id, documentId, delegateId: delegate.id, opportunityId: 'opp_2', submittedRevision: 1, contentHash: revision.contentHash });
+    commitDirect(store, run.id, 'document.submitted', 'document.submitted', submitted.events, submitted.effects);
+
+    const afterSubmit = app.documents.get(run.id, documentId)!;
+    expect(afterSubmit).toMatchObject({ status: 'submitted', editMode: 'read_only', currentRevision: 1, submittedRevision: 1, submittedContentHash: revision.contentHash });
+
+    // A further proposal is rejected by the lock (backend-authoritative)
+    // and no revision is created.
+    const blocked = app.documents.proposeOperations({
+      runId: run.id, delegateId: delegate.id, documentId, opportunityId: 'opp_3', rationale: 'Try to amend.',
+      operations: [add('c2', null, 'Unwanted clause.')], context: 'document_consolidation', isSponsor: true,
+    });
+    commitDirect(store, run.id, 'document_consolidation', 'document_consolidation', blocked.events, blocked.effects);
+    expect(blocked.effects.documentOperationResults![0]!.status).toBe('rejected');
+    expect(blocked.effects.documentOperationResults![0]!.rejectionCode).toBe('document_not_editable');
+    expect(app.documents.get(run.id, documentId)!.currentRevision).toBe(1);
+    const rejectedEvent = store.events(run.id, 'public').find((item) => item.type === 'document.operation_rejected');
+    expect(rejectedEvent?.content).toContain('not editable');
+    store.close();
+  });
+
+  it('freezes an approved draft resolution', async () => {
+    const { store, app, run } = await setup('approve-seed');
+    const documentId = await createWorkingPaper(app, run.id);
+    const delegate = store.delegates(run.id)[0]!;
+    const revision = app.documents.listRevisions(run.id, documentId).find((item) => item.revision === 0)!;
+    const submitted = app.documents.submitDocument({ runId: run.id, documentId, delegateId: delegate.id, opportunityId: 'opp_1', submittedRevision: 0, contentHash: revision.contentHash });
+    commitDirect(store, run.id, 'document.submitted', 'document.submitted', submitted.events, submitted.effects);
+
+    const approved = app.documents.reviewDraftResolution({ runId: run.id, delegateId: delegate.id, action: 'approve_draft_resolution', documentId, expectedRevision: 0, assignedSymbol: 'A/RES/2026/1' });
+    commitDirect(store, run.id, 'document.approved', 'document.approved', approved.events, approved.effects);
+
+    const view = app.documents.get(run.id, documentId)!;
+    expect(view).toMatchObject({ status: 'approved', editMode: 'frozen', documentType: 'draft_resolution', currentRevision: 0, submittedRevision: 0 });
+    const row = store.db.prepare('SELECT assigned_symbol,approved_step_id FROM committee_documents WHERE id=?').get(documentId) as { assigned_symbol: string | null; approved_step_id: string | null };
+    expect(row.assigned_symbol).toBe('A/RES/2026/1');
+    expect(row.approved_step_id).not.toBeNull();
+
+    const blocked = app.documents.proposeOperations({
+      runId: run.id, delegateId: delegate.id, documentId, opportunityId: 'opp_2', rationale: 'Try to amend the frozen text.',
+      operations: [add('c1', null, 'No.')], context: 'document_consolidation', isSponsor: true,
+    });
+    expect(blocked.effects.documentOperationResults![0]!.rejectionCode).toBe('document_not_editable');
+    const approvedEvent = store.events(run.id, 'public').find((item) => item.type === 'document.approved');
+    expect(approvedEvent?.content).toContain('A/RES/2026/1');
+    store.close();
+  });
+
+  it('preserves the prior submission when a rejection is recorded', async () => {
+    const { store, app, run } = await setup('reject-seed');
+    const documentId = await createWorkingPaper(app, run.id);
+    const delegate = store.delegates(run.id)[0]!;
+    const revision = app.documents.listRevisions(run.id, documentId).find((item) => item.revision === 0)!;
+    const submitted = app.documents.submitDocument({ runId: run.id, documentId, delegateId: delegate.id, opportunityId: 'opp_1', submittedRevision: 0, contentHash: revision.contentHash });
+    commitDirect(store, run.id, 'document.submitted', 'document.submitted', submitted.events, submitted.effects);
+
+    const rejected = app.documents.reviewDraftResolution({ runId: run.id, delegateId: delegate.id, action: 'reject_draft_resolution', documentId, expectedRevision: 0, rejectionCode: 'content_insufficient', summary: 'Missing operative clause.', revisable: false });
+    commitDirect(store, run.id, 'document.rejected', 'document.rejected', rejected.events, rejected.effects);
+
+    const view = app.documents.get(run.id, documentId)!;
+    expect(view).toMatchObject({ status: 'rejected', editMode: 'read_only', submittedRevision: 0, submittedContentHash: revision.contentHash, rejectionCode: 'content_insufficient', rejectionSummary: 'Missing operative clause.' });
+
+    // A revisable rejection reopens drafting but keeps the frozen candidate.
+    const second = app.documents.reviewDraftResolution({ runId: run.id, delegateId: delegate.id, action: 'reject_draft_resolution', documentId, expectedRevision: 0, rejectionCode: 'spelling', summary: 'Polish the text.', revisable: true });
+    commitDirect(store, run.id, 'document.rejected', 'document.rejected', second.events, second.effects);
+    const reopened = app.documents.get(run.id, documentId)!;
+    expect(reopened).toMatchObject({ status: 'active', editMode: 'editable', submittedRevision: 0, submittedContentHash: revision.contentHash, rejectionCode: 'spelling' });
+    store.close();
+  });
+
+  it('hides private documents from public viewers and the roster', async () => {
+    const { store, app, run } = await setup('visibility-seed');
+    const delegates = store.delegates(run.id);
+    const owner = delegates[0]!;
+    const other = delegates[1]!;
+    const paper = app.documents.createDocument({ runId: run.id, delegateId: owner.id, documentType: 'position_paper', title: 'Position of China', topic: 'Transparency', context: 'preparation' });
+    commitDirect(store, run.id, 'document.created', 'document.created', paper.events, paper.effects);
+    const working = app.documents.createDocument({ runId: run.id, delegateId: owner.id, documentType: 'working_paper', title: 'Joint working paper', topic: 'Verification', context: 'preparation' });
+    commitDirect(store, run.id, 'document.created', 'document.created', working.events, working.effects);
+
+    // Operator sees everything; a public viewer sees only non-private docs.
+    const operatorView = app.documents.listVisible(run.id, null, true);
+    expect(operatorView).toHaveLength(2);
+    const publicView = app.documents.listVisible(run.id, null, false);
+    expect(publicView.map((document) => document.documentType)).toEqual(['working_paper']);
+    // The owner sees their private paper; a non-owner delegate does not.
+    expect(app.documents.listVisible(run.id, owner.id, false).map((document) => document.documentType).sort()).toEqual(['position_paper', 'working_paper']);
+    expect(app.documents.listVisible(run.id, other.id, false).map((document) => document.documentType)).toEqual(['working_paper']);
+    store.close();
+  });
+
+  it('reconstructs the revision history from the export fixture', async () => {
+    const { store, app, run } = await setup('export-seed');
+    const documentId = await createWorkingPaper(app, run.id);
+    const delegate = store.delegates(run.id)[0]!;
+    const proposal = app.documents.proposeOperations({
+      runId: run.id, delegateId: delegate.id, documentId, opportunityId: 'opp_1', rationale: 'Draft.',
+      operations: [add('c1', null, 'Requests verification.')], context: 'document_consolidation', isSponsor: true,
+    });
+    commitDirect(store, run.id, 'document_consolidation', 'document_consolidation', proposal.events, proposal.effects);
+    const second = app.documents.proposeOperations({
+      runId: run.id, delegateId: delegate.id, documentId, opportunityId: 'opp_2', rationale: 'Revise.',
+      operations: [edit('c1', 'Demands verification.', 1)], context: 'document_consolidation', isSponsor: true,
+    });
+    commitDirect(store, run.id, 'document_consolidation', 'document_consolidation', second.events, second.effects);
+
+    // The export fixture exposes the same rows the audit export ships.
+    const documents = store.tableRows(run.id, 'committee_documents', 'id') as Array<{ id: string }>;
+    expect(documents.map((row) => row.id)).toContain(documentId);
+    const revisions = store.tableRows(run.id, 'committee_document_revisions', 'revision') as Array<{ document_id: string; revision: number; content_json: string; content_hash: string; committed_step_id: string }>;
+    const operations = store.tableRows(run.id, 'committee_document_operations', 'id') as Array<{ document_id: string; operation_json: string; status: string; committed_step_id: string }>;
+    const docRevisions = revisions.filter((row) => row.document_id === documentId);
+    expect(docRevisions.map((row) => row.revision)).toEqual([0, 1, 2]);
+
+    // Reconstruct: start at revision 0 and apply each committed operation
+    // grouped by its committed step; every step must reproduce the revision.
+    const base = JSON.parse(docRevisions[0]!.content_json) as Parameters<typeof applyOperations>[0];
+    let reconstructed = base;
+    for (const revision of docRevisions.slice(1)) {
+      const stepOps = operations
+        .filter((row) => row.document_id === documentId && row.committed_step_id === revision.committed_step_id && row.status === 'committed')
+        .map((row) => JSON.parse(row.operation_json) as Parameters<typeof applyOperations>[1][number]);
+      const applied = applyOperations(reconstructed, stepOps);
+      const expected = JSON.parse(revision.content_json);
+      expect(canonicalEqual(applied.content, expected)).toBe(true);
+      expect(sha256Canonical(applied.content)).toBe(revision.content_hash);
+      reconstructed = applied.content;
+    }
+    store.close();
+  });
+});

@@ -3,12 +3,13 @@ import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { DelegateView, MotionView, ProceduralPhase, RunConfig, RunStatus, RunView, TraceEvent, Visibility } from '../../contracts/src/index.js';
+import { canTransitionStatus, type CommitteeDocumentStatus } from '../../domain/src/documents.js';
 import type { Scenario } from '../../scenario/src/index.js';
 import type { CommitEffects } from '../../domain/src/resolution-outcome.js';
 import type { NewRuntimeEvent } from '../../domain/src/runtime-event.js';
 import { canonicalJson, sha256Canonical } from '../../domain/src/canonical-json.js';
 import { Xoshiro128StarStar } from '../../domain/src/prng.js';
-import { SqliteRuntimeEventStore } from './repositories.js';
+import { SqliteDocumentRepository, SqliteRuntimeEventStore } from './repositories.js';
 
 export type Sqlite = InstanceType<typeof Database>;
 export type { CommitEffects } from '../../domain/src/resolution-outcome.js';
@@ -30,6 +31,14 @@ function rowToMotionView(row: Record<string, unknown>): MotionView {
     createdStepSeq: Number(row.created_step_seq),
     createdAt: String(row.created_at),
   };
+}
+function operationTargetColumn(operation: { type: string; clauseId?: string; subclauseId?: string }): string | null {
+  if (operation.type === 'set_title') return 'title';
+  if (operation.type === 'comment') return null;
+  return operation.clauseId ?? operation.subclauseId ?? null;
+}
+function expectedTargetRevisionColumn(operation: { type: string; expectedClauseRevision?: number; expectedSubclauseRevision?: number }): number | null {
+  return operation.expectedClauseRevision ?? operation.expectedSubclauseRevision ?? null;
 }
 export class HarnessDatabase {
   readonly db: Sqlite;
@@ -61,6 +70,7 @@ export class HarnessDatabase {
     19: '019_export_audience.sql',
     20: '020_add_committee_sessions.sql',
     21: '021_add_generic_motions.sql',
+    22: '022_add_committee_documents.sql',
   };
   private applyMigrations(): void {
     this.db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
@@ -191,6 +201,64 @@ export class HarnessDatabase {
       for (const close of effects.sessionCloses ?? []) {
         const changed = this.db.prepare("UPDATE committee_sessions SET status='closed',final_state_json=?,closed_step_id=?,completed_at=? WHERE id=? AND status IN ('opening','active','closing')").run(close.finalStateJson, stepId, timestamp, close.sessionId);
         if (changed.changes !== 1) throw new Error(`Session ${close.sessionId} is not open; cannot close it.`);
+      }
+      // §Phase-3: collaborative document effects — applied atomically in the
+      // SAME transaction as the committed step; every row is repository-
+      // mediated and attempt-scoped (staged rows abandon on cancellation).
+      for (const create of effects.documentCreates ?? []) {
+        this.db.prepare('INSERT INTO committee_documents(id,run_id,document_type,status,edit_mode,title,topic,owner_delegate_id,primary_room_id,created_by_delegate_id,created_step_id,current_revision,submitted_revision,submitted_content_hash,submitted_step_id,reviewed_step_id,approved_step_id,rejection_code,rejection_summary,visibility_scope,workflow_kind,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,0,NULL,NULL,NULL,NULL,NULL,NULL,NULL,?,?,?,?)')
+          .run(create.id, create.runId, create.documentType, create.status, create.editMode, create.title, create.topic, create.ownerDelegateId, create.primaryRoomId, create.createdByDelegateId, stepId, create.visibilityScope, create.workflowKind, timestamp, timestamp);
+        this.db.prepare('INSERT INTO committee_document_revisions(id,document_id,revision,parent_revision,content_json,content_hash,settlement_cycle,committed_step_id,created_at) VALUES(?,?,0,NULL,?,?,NULL,?,?)')
+          .run(`${create.id}_r${String(0).padStart(8, '0')}`, create.id, JSON.stringify(create.content), sha256Canonical(create.content), stepId, timestamp);
+      }
+      for (const revision of effects.documentRevisionCreates ?? []) {
+        const current = this.db.prepare('SELECT current_revision FROM committee_documents WHERE id=?').get(revision.documentId) as { current_revision: number } | undefined;
+        if (!current) throw new Error(`Document ${revision.documentId} does not exist.`);
+        if (revision.revision !== current.current_revision + 1) throw new Error(`Document ${revision.documentId} is at revision ${current.current_revision}; cannot commit revision ${revision.revision}.`);
+        this.db.prepare('INSERT INTO committee_document_revisions(id,document_id,revision,parent_revision,content_json,content_hash,settlement_cycle,committed_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)')
+          .run(revision.id, revision.documentId, revision.revision, revision.parentRevision, JSON.stringify(revision.content), revision.contentHash, revision.settlementCycle, stepId, timestamp);
+        this.db.prepare('UPDATE committee_documents SET current_revision=?,updated_at=? WHERE id=?').run(revision.revision, timestamp, revision.documentId);
+      }
+      for (const row of effects.documentOperationResults ?? []) {
+        const staged = this.db.prepare('SELECT id FROM committee_document_operations WHERE id=?').get(row.id) as { id: string } | undefined;
+        if (staged) {
+          this.db.prepare("UPDATE committee_document_operations SET status=?,rejection_code=?,committed_revision=?,committed_step_id=?,record_state='committed' WHERE id=?").run(row.status, row.rejectionCode, row.committedRevision, stepId, row.id);
+        } else {
+          this.db.prepare('INSERT INTO committee_document_operations(id,run_id,document_id,room_id,batch_id,author_delegate_id,controller_type,base_document_revision,operation_type,target_id,expected_target_revision,operation_json,operation_hash,status,rejection_code,step_attempt_id,activity_id,invocation_id,committed_revision,committed_step_id,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+            .run(row.id, row.runId, row.documentId, row.roomId, row.batchId, row.authorDelegateId, row.controllerType, row.baseDocumentRevision, row.operation.type, operationTargetColumn(row.operation), expectedTargetRevisionColumn(row.operation), JSON.stringify(row.operation), row.operationHash, row.status, row.rejectionCode, row.stepAttemptId, row.activityId, row.invocationId, row.committedRevision, stepId, 'committed', timestamp);
+        }
+      }
+      for (const conflict of effects.documentConflictChanges ?? []) {
+        this.db.prepare('INSERT INTO committee_document_conflicts(id,run_id,document_id,target_id,base_document_revision,competing_operation_ids_json,cycle,max_cycles,status,resolution_json,opened_step_id,resolved_step_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,resolution_json=excluded.resolution_json,resolved_step_id=excluded.resolved_step_id')
+          .run(conflict.id, conflict.runId, conflict.documentId, conflict.targetId, conflict.baseDocumentRevision, JSON.stringify(conflict.competingOperationIds), conflict.cycle, conflict.maxCycles, conflict.status, conflict.resolution === null ? null : JSON.stringify(conflict.resolution), stepId, conflict.status === 'open' || conflict.status === 'awaiting_sponsor_resolution' ? null : stepId);
+      }
+      for (const lock of effects.documentLockChanges ?? []) {
+        if (lock.unlockedAtStepSeq !== null) {
+          const changed = this.db.prepare('UPDATE committee_document_locks SET unlocked_at_step_seq=? WHERE document_id=? AND unlocked_at_step_seq IS NULL').run(lock.unlockedAtStepSeq, lock.documentId);
+          if (changed.changes !== 1) throw new Error(`Document ${lock.documentId} has no open lock to release.`);
+        } else {
+          this.db.prepare('INSERT INTO committee_document_locks(id,document_id,edit_mode,reason,locked_at_step_seq,unlocked_at_step_seq,created_at) VALUES(?,?,?,?,?,NULL,?)').run(lock.id, lock.documentId, lock.editMode, lock.reason, lock.lockedAtStepSeq, timestamp);
+        }
+      }
+      for (const role of effects.documentRoleChanges ?? []) {
+        if (role.action === 'add') {
+          this.db.prepare('INSERT OR IGNORE INTO committee_document_roles(document_id,delegate_id,role,created_at) VALUES(?,?,?,?)').run(role.documentId, role.delegateId, role.role, timestamp);
+        } else {
+          this.db.prepare('DELETE FROM committee_document_roles WHERE document_id=? AND delegate_id=? AND role=?').run(role.documentId, role.delegateId, role.role);
+        }
+      }
+      for (const change of effects.documentStatusChanges ?? []) {
+        const row = this.db.prepare('SELECT status FROM committee_documents WHERE id=?').get(change.documentId) as { status: CommitteeDocumentStatus } | undefined;
+        if (!row) throw new Error(`Document ${change.documentId} does not exist.`);
+        if (!canTransitionStatus(row.status, change.status)) throw new Error(`Document ${change.documentId} cannot transition from ${row.status} to ${change.status}.`);
+        if (change.documentType !== undefined) {
+          this.db.prepare('UPDATE committee_documents SET document_type=?,updated_at=? WHERE id=?').run(change.documentType, timestamp, change.documentId);
+        }
+        if (change.assignedSymbol !== undefined) {
+          this.db.prepare('UPDATE committee_documents SET assigned_symbol=?,updated_at=? WHERE id=?').run(change.assignedSymbol, timestamp, change.documentId);
+        }
+        this.db.prepare('UPDATE committee_documents SET status=?,edit_mode=?,submitted_revision=COALESCE(?,submitted_revision),submitted_content_hash=COALESCE(?,submitted_content_hash),submitted_step_id=COALESCE(?,submitted_step_id),reviewed_step_id=COALESCE(?,reviewed_step_id),approved_step_id=COALESCE(?,approved_step_id),rejection_code=?,rejection_summary=?,updated_at=? WHERE id=?')
+          .run(change.status, change.editMode, change.submittedRevision, change.submittedContentHash, change.status === 'submitted' ? stepId : null, change.status === 'rejected' ? stepId : null, change.status === 'approved' ? stepId : null, change.rejectionCode, change.rejectionSummary, timestamp, change.documentId);
       }
       // §6.3: every committed step has one owning attempt; session-history
       // folding is strictly attempt-scoped — never swept by run alone.
@@ -441,9 +509,9 @@ export class HarnessDatabase {
   startCommand(commandId: string, runId: string, type: string, request: unknown): void { this.db.prepare('INSERT INTO application_commands(id,run_id,type,request_hash,status,result_json,created_at,completed_at) VALUES(?,?,?,?,?,?,?,NULL)').run(commandId,runId,type,sha256Canonical(request),'running',null,now()); }
   completeCommand(commandId: string, result: unknown): void { this.db.prepare("UPDATE application_commands SET status='completed',result_json=?,completed_at=? WHERE id=?").run(JSON.stringify(result),now(),commandId); }
   /** §18/Phase 8: staged recovery PRESERVES records — mark them abandoned, never delete. */
-  abandonStaged(runId: string): void { this.transaction(()=>{const staged=this.db.prepare("SELECT id FROM invocations WHERE run_id=? AND status NOT IN ('committed','abandoned')").all(runId) as {id:string}[];for(const item of staged)this.db.prepare("UPDATE tool_calls SET record_state='abandoned' WHERE invocation_id=?").run(item.id);this.db.prepare("UPDATE invocations SET status='abandoned' WHERE run_id=? AND status NOT IN ('committed','abandoned')").run(runId);this.db.prepare("UPDATE provider_messages SET record_state='abandoned' WHERE run_id=? AND record_state='staged'").run(runId);this.db.prepare("UPDATE context_telemetry SET record_state='abandoned' WHERE run_id=? AND record_state='staged'").run(runId);this.db.prepare("UPDATE source_accesses SET record_state='abandoned' WHERE run_id=? AND record_state='staged'").run(runId);}); }
+  abandonStaged(runId: string): void { this.transaction(()=>{const staged=this.db.prepare("SELECT id FROM invocations WHERE run_id=? AND status NOT IN ('committed','abandoned')").all(runId) as {id:string}[];for(const item of staged)this.db.prepare("UPDATE tool_calls SET record_state='abandoned' WHERE invocation_id=?").run(item.id);this.db.prepare("UPDATE invocations SET status='abandoned' WHERE run_id=? AND status NOT IN ('committed','abandoned')").run(runId);this.db.prepare("UPDATE provider_messages SET record_state='abandoned' WHERE run_id=? AND record_state='staged'").run(runId);this.db.prepare("UPDATE context_telemetry SET record_state='abandoned' WHERE run_id=? AND record_state='staged'").run(runId);this.db.prepare("UPDATE committee_document_operations SET status='abandoned',record_state='abandoned' WHERE run_id=? AND record_state='staged'").run(runId);this.db.prepare("UPDATE source_accesses SET record_state='abandoned' WHERE run_id=? AND record_state='staged'").run(runId);}); }
   /** §18: preserve the staged transport records of one abandoned attempt (mark, never delete). */
-  abandonAttemptRecords(runId: string, attemptId: string): void { this.transaction(()=>{this.db.prepare("UPDATE provider_messages SET record_state='abandoned' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,attemptId);this.db.prepare("UPDATE context_telemetry SET record_state='abandoned' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,attemptId);this.db.prepare("UPDATE tool_calls SET record_state='abandoned' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,attemptId);this.db.prepare("UPDATE source_accesses SET record_state='abandoned' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,attemptId);}); }  /** Phase 9: orchestration-facing accessors so packages/application holds no direct SQL. */
+  abandonAttemptRecords(runId: string, attemptId: string): void { this.transaction(()=>{this.db.prepare("UPDATE provider_messages SET record_state='abandoned' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,attemptId);this.db.prepare("UPDATE context_telemetry SET record_state='abandoned' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,attemptId);this.db.prepare("UPDATE tool_calls SET record_state='abandoned' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,attemptId);this.db.prepare("UPDATE committee_document_operations SET status='abandoned',record_state='abandoned' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,attemptId);this.db.prepare("UPDATE source_accesses SET record_state='abandoned' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,attemptId);}); }  /** Phase 9: orchestration-facing accessors so packages/application holds no direct SQL. */
   markRunRunning(runId: string): void { this.db.prepare("UPDATE runs SET status='running',updated_at=? WHERE id=?").run(now(), runId); }
   markRunPaused(runId: string): void { this.db.prepare("UPDATE runs SET status='paused',updated_at=? WHERE id=?").run(now(), runId); }
   abandonAttemptActivities(runId: string, attemptId: string): Array<{ id: string; activity_type: string; actor_id: string | null; trigger_type: string }> { const rows = this.openActivities(attemptId, ['scheduled', 'running', 'waiting']); this.db.prepare("UPDATE activities SET status='abandoned',completed_at=? WHERE run_id=? AND step_attempt_id=? AND status IN ('scheduled','running','waiting')").run(now(), runId, attemptId); return rows; }
@@ -535,7 +603,12 @@ export class HarnessDatabase {
     }
   }
   votesForRun(runId: string): unknown[] { return this.db.prepare('SELECT votes.* FROM votes JOIN ballots ON ballots.id=votes.ballot_id WHERE ballots.run_id=? ORDER BY ballots.created_step_seq,votes.delegate_id').all(runId) as unknown[]; }
-  tableRows(runId: string, table: string, orderBy: string): unknown[] { const allowed = ['resolution_steps','trace_events','procedural_snapshots','agent_sessions','invocations','provider_messages','context_telemetry','tool_calls','research_revisions','notebook_revisions','source_accesses','motions','motions_v2','ballots','random_draws','step_attempts','activities','activity_trace_nodes','runtime_events','stream_moments','run_control','committee_sessions']; if (!allowed.includes(table)) throw new Error('Table not exportable'); if (!/^[a-z_]+$/.test(orderBy)) throw new Error('Invalid order'); return this.db.prepare(`SELECT * FROM ${table} WHERE run_id=? ORDER BY ${orderBy}`).all(runId) as unknown[]; }
+  tableRows(runId: string, table: string, orderBy: string): unknown[] { const allowed = ['resolution_steps','trace_events','procedural_snapshots','agent_sessions','invocations','provider_messages','context_telemetry','tool_calls','research_revisions','notebook_revisions','source_accesses','motions','motions_v2','ballots','random_draws','step_attempts','activities','activity_trace_nodes','runtime_events','stream_moments','run_control','committee_sessions','committee_documents','committee_document_revisions','committee_document_operations','committee_document_conflicts','committee_document_locks','committee_document_roles','committee_document_comments']; if (!allowed.includes(table)) throw new Error('Table not exportable'); if (!/^[a-z_]+$/.test(orderBy)) throw new Error('Invalid order');
+    if (table === 'committee_document_revisions') {
+      // The revisions table has no run_id column; scope through the parent.
+      return this.db.prepare(`SELECT revisions.* FROM committee_document_revisions revisions JOIN committee_documents documents ON documents.id=revisions.document_id WHERE documents.run_id=? ORDER BY revisions.${orderBy}`).all(runId) as unknown[];
+    }
+    return this.db.prepare(`SELECT * FROM ${table} WHERE run_id=? ORDER BY ${orderBy}`).all(runId) as unknown[]; }
 
 }
 
@@ -543,6 +616,7 @@ export {
   DefaultClock,
   DeterministicIdGenerator,
   NodeLivePublisher,
+  SqliteDocumentRepository,
   SqliteActivityRepository,
   SqliteRunControlRepository,
   SqliteRunRepository,

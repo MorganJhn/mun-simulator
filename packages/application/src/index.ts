@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events';
 import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 import { loadScenario } from '../../scenario/src/index.js';
-import { HarnessDatabase, NodeLivePublisher, SqliteRunControlRepository, SqliteRuntimeEventStore, SqliteStreamMomentRepository, SqliteTraceRepository, SqliteWorkerLeaseRepository } from '../../persistence/src/index.js';
+import { HarnessDatabase, NodeLivePublisher, SqliteDocumentRepository, SqliteRunControlRepository, SqliteRuntimeEventStore, SqliteStreamMomentRepository, SqliteTraceRepository, SqliteWorkerLeaseRepository } from '../../persistence/src/index.js';
 import { SimulationEngine, initialState } from '../../engine/src/index.js';
 import { DeterministicMockAdapter, OpenCodeGoAdapter } from '../../providers/src/index.js';
 import { createExports } from '../../export/src/index.js';
@@ -14,7 +14,9 @@ import { RuntimeEventService } from './runtime-event-service.js';
 import { CommitteeStreamProjector } from './stream-projector.js';
 import { SqlitePollingPublisher } from './polling-publisher.js';
 import type { MUNView } from './visibility.js';
+import type { CommitteeDocumentRevisionView, CommitteeDocumentView } from '../../domain/src/documents.js';
 import { ControlService } from './control-service.js';
+import { DocumentService } from './document-service.js';
 import { RecoveryService } from './recovery-service.js';
 import { toExecutionError } from './execution.js';
 import { RunCoordinator, type AdvanceOptions } from './coordinator.js';
@@ -56,6 +58,8 @@ export class HarnessApplication {
   readonly control: ControlService;
   /** §16.1: per-run execution loops with worker fencing. */
   readonly coordinator: RunCoordinator;
+  /** § Phase 3: committee document service (repository-mediated writes). */
+  readonly documents: DocumentService;
   /** Fencing-token worker leases on run_control (§16.2). */
   readonly leases: WorkerLeaseRepository;
   private readonly engineFactory: ((config: RunConfig) => SimulationEngine) | undefined;
@@ -75,6 +79,7 @@ export class HarnessApplication {
     this.recovery = new RecoveryService(store, this.spine, new SqliteRunControlRepository(store.db));
     this.control = new ControlService(store, this.spine, new SqliteRunControlRepository(store.db), this.recovery);
     this.engineFactory = options?.engineFactory;
+    this.documents = new DocumentService(store, new SqliteDocumentRepository(store.db));
     this.coordinator = new RunCoordinator(store, this.control, this.leases, (runId, opts) => this.advanceOneStep(runId, opts));
   }
   /** §16.3/§16.4: apply a control action (short transaction) and wake the coordinator. */
@@ -272,6 +277,27 @@ export class HarnessApplication {
     // visibility-filtered) so a private tail never stalls pagination.
     const nextAfter = events.length > 0 ? events[events.length - 1]!.streamSeq : after;
     return { runId, after, latestStreamSeq: latest, updates, nextAfter, hasMore: latest > nextAfter };
+  }
+  /** § Phase 3: v2 document reads — private scope is visible to the
+   * Chair/operator only (never to a public viewer). */
+  listDocuments(runId: string, view: MUNView): CommitteeDocumentView[] {
+    const operator = view === 'omniscient';
+    return this.documents.listVisible(runId, null, operator).filter((document) => operator || document.visibilityScope !== 'private');
+  }
+  getDocument(runId: string, documentId: string, view: MUNView): CommitteeDocumentView | undefined {
+    const operator = view === 'omniscient';
+    const document = this.documents.get(runId, documentId);
+    if (!document) return undefined;
+    if (!operator && document.visibilityScope === 'private') throw Object.assign(new Error('The document is private.'), { code: 'visibility_forbidden' });
+    return document;
+  }
+  listDocumentRevisions(runId: string, documentId: string, view: MUNView): CommitteeDocumentRevisionView[] {
+    this.getDocument(runId, documentId, view);
+    return this.documents.listRevisions(runId, documentId);
+  }
+  getDocumentRevision(runId: string, documentId: string, revision: number, view: MUNView): CommitteeDocumentRevisionView | undefined {
+    this.getDocument(runId, documentId, view);
+    return this.documents.getRevision(runId, documentId, revision);
   }
   /** §20.3: activity detail with attempt, invocations, effects, outcome. */
   /** §19.1/§19.2: typed camelCase activity detail (never raw snake_case rows). */

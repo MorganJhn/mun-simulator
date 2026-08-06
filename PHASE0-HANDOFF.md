@@ -203,3 +203,44 @@ live-worker rejection itself is integration-covered in
   engine tests on this box (random timing flakes across baseline-contract,
   control-mode, mock-run); 3 forks = 3 consecutive full green runs.
 - Next: Phase 3 (migrations start at 022).
+
+---
+
+## Phase 3 status (collaborative document foundation) — DONE, pushed
+
+- `packages/domain/src/documents.ts`: document model (3 types, 8 statuses,
+  4 edit modes), `editModeFor` phase-lock policy (frozen/read_only gates are
+  backend-authoritative), status transitions (submitted→active only via
+  revisable rejection), position-paper role prohibition, visibility scopes
+  (position papers private by default).
+- `packages/domain/src/document-operations.ts`: 9-operation model, per-op
+  validation against the settlement base content, conflict model
+  (maxCyclesPerTarget=2, retain_existing_text ties), deterministic
+  `applyOperations` — mutating ops in settlement order, inserts grouped by
+  anchor and id-sorted, so same-anchor adds are submission-order
+  independent; canonical `operationHash` for duplicate suppression.
+- `packages/application/src/document-settlement.ts`: pure settlement —
+  batch-level gates (stale base revision, resolved duplicates), per-op
+  validation, compatible-claims merge, bounded conflict cycles with
+  closed_without_change termination.
+- `packages/application/src/document-service.ts`: create, propose
+  (staged+settled), submit (immutable candidate), Chair review
+  (approve converts type + freezes + assigned_symbol; reject preserves the
+  prior submission), roles, visibility. Lock gate runs BEFORE settlement so
+  a locked document never produces a revision.
+- Migration 022: documents, revisions (unique per doc), operations
+  (attempt-scoped record_state), conflicts, locks, roles, comments;
+  `primary_room_id` FK deferred to Phase 4.
+- CommitEffects += documentCreates/OperationResults/RevisionCreates/
+  ConflictChanges/LockChanges/RoleChanges/StatusChanges; commitStep applies
+  them atomically (revision guard, status-transition guard, upsert of staged
+  ops); abandonStaged/abandonAttemptRecords mark staged operation rows
+  abandoned; tableRows exports the six document tables (revisions via join).
+- API: GET /api/v2/runs/:runId/documents[/:documentId][/revisions[/:revision]]
+  with private-scope enforcement (403 for public viewers).
+- Tests: unit 115 (26 new: validation, merge, conflicts, cycle terminal,
+  ordering, dup suppression, lock mapping, role prohibition, TypeBox
+  schemas), integration 199 (7 new: abandon, one-revision, immutable
+  submission, freeze, rejection preservation, visibility, export
+  reconstruction), e2e 55/55, stream:verify, lint, build.
+- Next: Phase 4 (migrations start at 023).

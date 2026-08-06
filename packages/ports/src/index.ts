@@ -6,6 +6,9 @@
  * ProviderPort / Clock / IdGenerator / LivePublisher.
  */
 import type { MotionInput, MotionType, MotionView, RunStatus, RunView } from '../../contracts/src/index.js';
+import type { CommitteeDocumentRevisionView, CommitteeDocumentView } from '../../domain/src/documents.js';
+import type { DocumentConflict, DocumentOperation } from '../../domain/src/document-operations.js';
+import type { PendingDocumentOperationResult } from '../../domain/src/resolution-outcome.js';
 import type { RunControlView, RunDesiredState, RunExecutionMode } from '../../domain/src/run-control.js';
 import type { ActivityStatus, ActivityView, TraceNodeStatus, TraceNodeType, TraceNodeView } from '../../domain/src/activity.js';
 import type { NewRuntimeEvent, RuntimeEvent } from '../../domain/src/runtime-event.js';
@@ -217,6 +220,53 @@ export interface SimulationUnitOfWork {
     stateBeforeJson: string;
     stateBeforeHash: string;
   }): { stepId: string; stepSeq: number; firstStreamSeq: number; lastStreamSeq: number };
+}
+
+// ---------------------------------------------------------------------------
+// § Phase 3: collaborative documents
+// ---------------------------------------------------------------------------
+
+export interface DocumentVisibilityQuery {
+  runId: string;
+  /** Viewer delegate id (null for the Chair/operator). */
+  viewerDelegateId: string | null;
+  /** Operator/Chair view sees every scope. */
+  operator: boolean;
+}
+
+/** § Phase 3: read + staging surface for committee documents. Writes are
+ * repository-mediated and attempt-scoped; commitStep applies the commit-side
+ * effects inside the step transaction. */
+export interface DocumentRepository {
+  get(runId: string, documentId: string): CommitteeDocumentView | undefined;
+
+  currentRevision(runId: string, documentId: string): CommitteeDocumentRevisionView;
+
+  /** Documents the viewer may see, newest first. */
+  listVisible(input: DocumentVisibilityQuery): CommitteeDocumentView[];
+
+  /** Every document of the run (operator scope; used for deterministic id
+   * allocation and audit). */
+  listAll(runId: string): CommitteeDocumentView[];
+
+  /** Stage operation rows against an owning step attempt (record_state
+   * 'staged'). Cancellation marks them abandoned; commitStep commits them. */
+  insertOperations(input: PendingDocumentOperationResult[]): void;
+
+  /** Open conflicts for the document at the current base revision. */
+  listOpenConflicts(runId: string, documentId: string): DocumentConflict[];
+}
+
+/** § Phase 3: resolved-duplicate suppression — a materially identical
+ * proposal for the same (document, delegate, target, base revision) that
+ * already committed is rejected with `duplicate_resolved_proposal`. */
+export interface DocumentOperationRepository {
+  hasResolvedDuplicate(
+    documentId: string,
+    delegateId: string,
+    operationHash: string,
+    baseRevision: number,
+  ): boolean;
 }
 
 /** In-process fanout of runtime events; durable store is the source of truth. */

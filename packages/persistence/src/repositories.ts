@@ -8,6 +8,9 @@
 import { createHash } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { RunStatus, RunView } from '../../contracts/src/index.js';
+import type { CommitteeDocumentRevisionView, CommitteeDocumentView } from '../../domain/src/documents.js';
+import type { DocumentConflict } from '../../domain/src/document-operations.js';
+import type { PendingDocumentOperationResult } from '../../domain/src/resolution-outcome.js';
 import type {
   ActivityRepository,
   ActivityStatus,
@@ -23,6 +26,9 @@ import type {
   StepAttemptRepository,
   StepAttemptRow,
   StepAttemptStatus,
+  DocumentOperationRepository,
+  DocumentRepository,
+  DocumentVisibilityQuery,
   StreamMomentRepository,
   TraceNodeStatus,
   TraceNodeType,
@@ -503,6 +509,148 @@ export class NodeLivePublisher implements LivePublisher {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
+}
+
+/** § Phase 3: SQLite committee document repository — reads, visibility,
+ * operation staging, and resolved-duplicate lookup. Commit-side effects are
+ * applied by HarnessDatabase.commitStep inside the step transaction. */
+export class SqliteDocumentRepository implements DocumentRepository, DocumentOperationRepository {
+  constructor(private readonly db: Sqlite) {}
+
+  get(runId: string, documentId: string): CommitteeDocumentView | undefined {
+    const row = this.db.prepare('SELECT * FROM committee_documents WHERE run_id=? AND id=?').get(runId, documentId) as Record<string, unknown> | undefined;
+    return row ? rowToDocumentView(row) : undefined;
+  }
+
+  currentRevision(runId: string, documentId: string): CommitteeDocumentRevisionView {
+    if (!this.get(runId, documentId)) throw new Error(`Document ${documentId} not found in run ${runId}`);
+    const row = this.db.prepare('SELECT * FROM committee_document_revisions WHERE document_id=? ORDER BY revision DESC LIMIT 1').get(documentId) as Record<string, unknown> | undefined;
+    if (!row) throw new Error(`Document ${documentId} has no revision rows.`);
+    return rowToRevisionView(row);
+  }
+
+  listVisible(input: DocumentVisibilityQuery): CommitteeDocumentView[] {
+    const rows = this.db.prepare('SELECT * FROM committee_documents WHERE run_id=? ORDER BY created_at, id').all(input.runId) as Array<Record<string, unknown>>;
+    return rows.map(rowToDocumentView).filter((document) => {
+      if (input.operator) return true;
+      if (document.visibilityScope === 'public' || document.visibilityScope === 'committee') return true;
+      if (input.viewerDelegateId === null) return false;
+      return document.ownerDelegateId === input.viewerDelegateId || document.createdByDelegateId === input.viewerDelegateId;
+    });
+  }
+
+  listAll(runId: string): CommitteeDocumentView[] {
+    const rows = this.db.prepare('SELECT * FROM committee_documents WHERE run_id=? ORDER BY created_at, id').all(runId) as Array<Record<string, unknown>>;
+    return rows.map(rowToDocumentView);
+  }
+
+  insertOperations(input: PendingDocumentOperationResult[]): void {
+    const insert = this.db.prepare(
+      'INSERT INTO committee_document_operations(id,run_id,document_id,room_id,batch_id,author_delegate_id,controller_type,base_document_revision,operation_type,target_id,expected_target_revision,operation_json,operation_hash,status,rejection_code,step_attempt_id,activity_id,invocation_id,committed_revision,committed_step_id,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+    );
+    const timestamp = new Date().toISOString();
+    for (const row of input) {
+      insert.run(
+        row.id, row.runId, row.documentId, row.roomId, row.batchId, row.authorDelegateId, row.controllerType,
+        row.baseDocumentRevision, row.operation.type, operationTargetOf(row.operation), expectedTargetRevisionOf(row.operation),
+        JSON.stringify(row.operation), row.operationHash, row.status, row.rejectionCode,
+        row.stepAttemptId, row.activityId, row.invocationId, row.committedRevision, row.committedStepId,
+        row.recordState, timestamp,
+      );
+    }
+  }
+
+  /** Deterministic batch ordinal: count of distinct batches for the run. */
+  countBatches(runId: string): number {
+    const row = this.db.prepare('SELECT COUNT(DISTINCT batch_id) AS n FROM committee_document_operations WHERE run_id=?').get(runId) as { n: number };
+    return row.n;
+  }
+
+  /** Every revision of a document, oldest first. */
+  listRevisions(runId: string, documentId: string): CommitteeDocumentRevisionView[] {
+    if (!this.get(runId, documentId)) throw new Error(`Document ${documentId} not found in run ${runId}`);
+    const rows = this.db.prepare('SELECT * FROM committee_document_revisions WHERE document_id=? ORDER BY revision').all(documentId) as Array<Record<string, unknown>>;
+    return rows.map(rowToRevisionView);
+  }
+
+  /** One revision by number (undefined when absent). */
+  getRevision(runId: string, documentId: string, revision: number): CommitteeDocumentRevisionView | undefined {
+    if (!this.get(runId, documentId)) throw new Error(`Document ${documentId} not found in run ${runId}`);
+    const row = this.db.prepare('SELECT * FROM committee_document_revisions WHERE document_id=? AND revision=?').get(documentId, revision) as Record<string, unknown> | undefined;
+    return row ? rowToRevisionView(row) : undefined;
+  }
+
+  listOpenConflicts(runId: string, documentId: string): DocumentConflict[] {
+    const rows = this.db.prepare("SELECT * FROM committee_document_conflicts WHERE run_id=? AND document_id=? AND status IN ('open','awaiting_sponsor_resolution') ORDER BY cycle").all(runId, documentId) as Array<Record<string, unknown>>;
+    return rows.map(rowToConflict);
+  }
+
+  hasResolvedDuplicate(documentId: string, delegateId: string, hash: string, baseRevision: number): boolean {
+    const row = this.db.prepare("SELECT 1 FROM committee_document_operations WHERE document_id=? AND author_delegate_id=? AND operation_hash=? AND base_document_revision=? AND status='committed' AND record_state='committed' LIMIT 1").get(documentId, delegateId, hash, baseRevision) as { 1: number } | undefined;
+    return row !== undefined;
+  }
+}
+
+function operationTargetOf(operation: { type: string; clauseId?: string; subclauseId?: string }): string | null {
+  if (operation.type === 'set_title') return 'title';
+  if (operation.type === 'comment') return null;
+  return operation.clauseId ?? operation.subclauseId ?? null;
+}
+
+function expectedTargetRevisionOf(operation: { type: string; expectedClauseRevision?: number; expectedSubclauseRevision?: number }): number | null {
+  return operation.expectedClauseRevision ?? operation.expectedSubclauseRevision ?? null;
+}
+
+function rowToDocumentView(row: Record<string, unknown>): CommitteeDocumentView {
+  return {
+    id: String(row.id),
+    runId: String(row.run_id),
+    documentType: String(row.document_type) as CommitteeDocumentView['documentType'],
+    status: String(row.status) as CommitteeDocumentView['status'],
+    editMode: String(row.edit_mode) as CommitteeDocumentView['editMode'],
+    ownerDelegateId: row.owner_delegate_id === null ? null : String(row.owner_delegate_id),
+    primaryRoomId: row.primary_room_id === null ? null : String(row.primary_room_id),
+    currentRevision: Number(row.current_revision),
+    submittedRevision: row.submitted_revision === null ? null : Number(row.submitted_revision),
+    submittedContentHash: row.submitted_content_hash === null ? null : String(row.submitted_content_hash),
+    createdByDelegateId: String(row.created_by_delegate_id),
+    createdStepSeq: Number(row.created_step_seq),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+    visibilityScope: String(row.visibility_scope) as CommitteeDocumentView['visibilityScope'],
+    workflowKind: String(row.workflow_kind) as CommitteeDocumentView['workflowKind'],
+    rejectionCode: row.rejection_code === null ? null : String(row.rejection_code),
+    rejectionSummary: row.rejection_summary === null ? null : String(row.rejection_summary),
+  };
+}
+
+function rowToRevisionView(row: Record<string, unknown>): CommitteeDocumentRevisionView {
+  return {
+    id: String(row.id),
+    documentId: String(row.document_id),
+    revision: Number(row.revision),
+    parentRevision: row.parent_revision === null ? null : Number(row.parent_revision),
+    content: JSON.parse(String(row.content_json)) as CommitteeDocumentRevisionView['content'],
+    contentHash: String(row.content_hash),
+    settlementCycle: row.settlement_cycle === null ? null : Number(row.settlement_cycle),
+    committedStepId: row.committed_step_id === null ? null : String(row.committed_step_id),
+    createdAt: String(row.created_at),
+  };
+}
+
+function rowToConflict(row: Record<string, unknown>): DocumentConflict {
+  return {
+    id: String(row.id),
+    runId: String(row.run_id),
+    documentId: String(row.document_id),
+    targetId: String(row.target_id),
+    baseDocumentRevision: Number(row.base_document_revision),
+    competingOperationIds: JSON.parse(String(row.competing_operation_ids_json)) as string[],
+    cycle: Number(row.cycle),
+    maxCycles: Number(row.max_cycles),
+    status: String(row.status) as DocumentConflict['status'],
+    resolution: row.resolution_json === null ? null : (JSON.parse(String(row.resolution_json)) as DocumentConflict['resolution']),
+  };
 }
 
 /** Type re-export used by legacy code until it migrates (see index.ts). */

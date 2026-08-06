@@ -1,6 +1,7 @@
 import { basename, dirname, resolve } from 'node:path';
 import { HarnessDatabase } from '../../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../../packages/application/src/index.js';
+import { verifySubstreams } from '../../../packages/application/src/substream-verifier.js';
 import { loadScenario } from '../../../packages/scenario/src/index.js';
 import { buildServer } from '../../api/src/server.js';
 
@@ -42,6 +43,11 @@ const verifyStream=async()=>{const {mkdtempSync}=await import('node:fs');const {
   output({run:runId,status:done.status,checks,failed:failed.length?failed:undefined});
   if(failed.length)process.exitCode=5;
   verifyStore.close();};
+/** §19-§21 substream:verify — scripted substream-2024 run to completion, then
+ * replay the authoritative substream events through the projector and compare
+ * the rebuilt room projection with persisted state. One line per invariant,
+ * one block per room with mismatches; nonzero exit on any failure. */
+const verifySubstreamsCli=async()=>{const {mkdtempSync}=await import('node:fs');const {tmpdir}=await import('node:os');const {join}=await import('node:path');const root=mkdtempSync(join(tmpdir(),'mun-substream-verify-'));const verifyStore=new HarnessDatabase(join(root,'db.sqlite'));const verifyApp=new HarnessApplication(verifyStore,scenarioRoot,join(root,'exports'));const script=Object.fromEntries(Array.from({length:12},(_,index)=>[index+1,{motionType:'unmoderated_caucus' as const,purpose:'Draft the verification annex',totalDurationSeconds:300}]));const run=await verifyApp.createRun({scenarioId:'substream-2024',mode:'mock',mockProfile:'happy_path',seed:'substream-e2e',mockScripting:{motionByRosterPosition:script}});let done=await verifyApp.runToPause(run.id);let guard=0;while(done.status!=='completed'){done=await verifyApp.runToPause(run.id);if(++guard>900)throw new Error('run did not complete');}const result=verifySubstreams(verifyStore,run.id);for(const invariant of result.invariantResults)console.log(`${invariant.ok?'ok':'FAIL'} ${invariant.invariant}${invariant.detail===undefined?'':` (${invariant.detail})`}`);for(const room of result.roomResults){if(room.mismatches.length){console.log(`FAIL room ${room.roomId}`);for(const mismatch of room.mismatches)console.log(`  - ${mismatch}`);}}const failures=[...result.invariantResults.filter((invariant)=>!invariant.ok).map((invariant)=>invariant.invariant),...result.roomResults.filter((room)=>!room.ok).map((room)=>room.roomId)];if(failures.length){process.exitCode=1;console.error(`substream:verify failed: ${failures.join(', ')}`);}else{console.log(`substream:verify ok (${result.roomResults.length} rooms, ${result.invariantResults.length} invariants)`);}verifyStore.close();};
 const createRun=async()=>{const seed=flag('--seed');const model=flag('--model');const reasoningEffort=flag('--reasoning');const substream=flag('--substream')!==undefined;return output(await app.createRun({scenarioId:flag('--scenario')??'paros-2024',mode:flag('--mode')==='provider'?'provider':'mock',mockProfile:(flag('--profile')??'happy_path') as 'happy_path'|'no_action'|'fault_injection',...(seed===undefined?{}:{seed}),...(model===undefined?{}:{model}),...(reasoningEffort===undefined?{}:{reasoningEffort}),...(substream?{mockScripting:{motionByRosterPosition:Object.fromEntries(Array.from({length:12},(_,index)=>[index+1,{motionType:'unmoderated_caucus' as const,purpose:'Draft the verification annex',totalDurationSeconds:300}]))}}:{})}));};
 /**
  * §21.1/§21.2: every CLI control command goes through the SAME v2
@@ -91,4 +97,5 @@ else if(command==='run'&&args[0]==='export')output(app.createExports(args[1]??''
 else if(command==='stream'&&args[0]==='rebuild')output(await app.rebuildProjection(args[1]??''));
 else if(command==='stream'&&args[0]==='moments')output(app.streamSnapshot(args[1]??'',0,200));
 else if(command==='verify'||command==='stream:verify')await verifyStream();
-else {console.error('Usage: serve | db migrate | db check <run-id> | scenario list | scenario validate <scenario-path> | provider probe --provider opencode-go | run create --scenario <id> --mode mock|provider --profile <profile> --seed <seed> | run step <run-id> | run auto <run-id> | run boundary <run-id> | run pause <run-id> | run stop <run-id> | run resume <run-id> | run inspect <run-id> | run export <run-id> | stream rebuild <run-id> | stream moments <run-id> | verify');process.exitCode=2;}
+else if(command==='substream:verify')await verifySubstreamsCli();
+else {console.error('Usage: serve | db migrate | db check <run-id> | scenario list | scenario validate <scenario-path> | provider probe --provider opencode-go | run create --scenario <id> --mode mock|provider --profile <profile> --seed <seed> | run step <run-id> | run auto <run-id> | run boundary <run-id> | run pause <run-id> | run stop <run-id> | run resume <run-id> | run inspect <run-id> | run export <run-id> | stream rebuild <run-id> | stream moments <run-id> | verify | substream:verify');process.exitCode=2;}

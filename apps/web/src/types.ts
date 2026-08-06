@@ -485,6 +485,89 @@ export type ActiveSession = {
   [key: string]: unknown;
 };
 
+export type ChairActionName =
+  | 'open_unmoderated_caucus'
+  | 'open_consultation_of_whole'
+  | 'open_draft_resolution_presentation'
+  | 'recognize_cotw_speaker'
+  | 'close_active_session'
+  | 'approve_draft_resolution'
+  | 'reject_draft_resolution'
+  | 'adjourn_committee';
+
+export type ChairCapabilities = {
+  runId: string;
+  stepSeq: number;
+  phase: string;
+  controlRevision: number;
+  activeSessionId: string | null;
+  actions: Array<{
+    action: ChairActionName;
+    enabled: boolean;
+    reason?: string;
+    eligibleDelegateIds?: string[];
+    eligibleDocumentIds?: string[];
+    constraints?: Record<string, unknown>;
+  }>;
+};
+
+export type ChairCommandView = {
+  id: string;
+  runId: string;
+  commandType: ChairActionName;
+  payloadJson: string;
+  expectedStepSeq: number;
+  expectedPhase: string;
+  status: 'accepted' | 'running' | 'completed' | 'rejected' | 'cancelled';
+  rejectionCode: string | null;
+  rejectionSummary: string | null;
+  createdAt: string;
+  completedAt: string | null;
+};
+
+export type CommitteeDocumentView = {
+  id: string;
+  runId: string;
+  documentType: 'position_paper' | 'working_paper' | 'draft_resolution';
+  status: string;
+  editMode: string;
+  ownerDelegateId: string | null;
+  primaryRoomId: string | null;
+  currentRevision: number;
+  submittedRevision: number | null;
+  submittedContentHash: string | null;
+  createdByDelegateId: string;
+  createdStepSeq: number;
+  createdAt: string;
+  updatedAt: string;
+  visibilityScope: string;
+  workflowKind: string;
+  rejectionCode: string | null;
+  rejectionSummary: string | null;
+};
+
+export type CommitteeDocumentRevisionView = {
+  id: string;
+  documentId: string;
+  revision: number;
+  contentHash: string;
+  content: {
+    title: string;
+    topic: string;
+    preambulatoryClauses: Array<{ id: string; revision: number; text: string }>;
+    operativeClauses: Array<{ id: string; revision: number; text: string }>;
+  };
+  createdAt: string;
+};
+
+export type PresentationHistoryEntry = {
+  sessionId: string;
+  status: string;
+  stage: string;
+  committed: Array<{ revision: number; highlightedClauseIds: string[]; presentedBy: string | null }>;
+  questions: Array<Record<string, unknown>>;
+};
+
 export type ProceduralState = {
   prepared?: string[];
   preparationContinuations?: Record<string, number>;

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { SearchX, X } from 'lucide-react';
-import type { ActivityDetail, ActivityTraceResponse, ContextReading, ControlAction, Delegate, DelegateDebug, Invocation, InvocationTrace, ProceduralState, ResolutionStep, Run, RunControlView, StreamMoment, ToolCallRecord, TraceEvent, ViewCursor } from '../types.js';
+import { FileText, SearchX, X } from 'lucide-react';
+import type { ActivityDetail, ActivityTraceResponse, ChairCapabilities, CommitteeDocumentView, ContextReading, ControlAction, Delegate, DelegateDebug, Invocation, InvocationTrace, ProceduralState, ResolutionStep, Run, RunControlView, StreamMoment, ToolCallRecord, TraceEvent, ViewCursor } from '../types.js';
 import type { TraceNodeVm, ActivityTraceVm } from '../committeeWorkspace.model.js';
 import { countMoments, defaultOpenStep } from '../committeeMoments.model.js';
 import type { StreamDisplayMode } from '../committeeMoments.model.js';
@@ -9,6 +9,9 @@ import { buildV2Moments, momentStep } from '../committeeMoments.v2.js';
 import { selectActivityIsHistorical, selectShouldCollapseLeftRail } from '../committeeWorkspace.selectors.js';
 import { defaultExpanded } from './ActivityTraceInspector.js';
 import { PlayByPlayControlPanel } from './PlayByPlayControlPanel.js';
+import { ChairControlPanel } from './ChairControlPanel.js';
+import { SessionStatusHeader } from './SessionStatusHeader.js';
+import { DocumentInspector } from './DocumentInspector.js';
 import { DelegateRoster } from './DelegateRoster.js';
 import { CommitteeStream } from './CommitteeStream.js';
 import { ActivityTraceInspector } from './ActivityTraceInspector.js';
@@ -27,6 +30,7 @@ export type InspectorSelection =
   | { kind: 'delegate'; delegateId: string }
   | { kind: 'public_event'; eventId: string }
   | { kind: 'step'; stepId: string }
+  | { kind: 'document'; documentId: string }
   | { kind: 'none' };
 
 export type CommitteeWorkspacePageProps = {
@@ -41,6 +45,9 @@ export type CommitteeWorkspacePageProps = {
   toolCalls: ToolCallRecord[];
   context: ContextReading[];
   delegateDebug?: DelegateDebug | undefined;
+  chairCapabilities?: ChairCapabilities | undefined;
+  documents: CommitteeDocumentView[];
+  onRefetchChairCapabilities?: (() => Promise<void> | void) | undefined;
   pending?: string | undefined;
   selection: InspectorSelection;
   /** §19.4: the ONE shared view cursor, owned by App so every historical
@@ -86,7 +93,7 @@ function EmptyInspectorState() {
  * (live vs historical, spec §5-8) and the responsive rail/sheet rules.
  */
 export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
-  const { run, control, state, delegates, moments, events, steps, invocations, toolCalls, context, delegateDebug, pending, selection, cursor, onCursorChange, onSelectionChange, onCommand, onOpenRunDetails } = props;
+  const { run, control, state, delegates, moments, events, steps, invocations, toolCalls, context, delegateDebug, chairCapabilities, documents, onRefetchChairCapabilities, pending, selection, cursor, onCursorChange, onSelectionChange, onCommand, onOpenRunDetails } = props;
 
   const desktop = useMediaQuery(DESKTOP_QUERY);
   const compact = useMediaQuery(COMPACT_QUERY);
@@ -379,12 +386,34 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
     if (selection.kind === 'public_event' && selectedPublicEvent) {
       return <PublicEventInspector event={selectedPublicEvent} delegates={delegates} onClose={closeInspector} overlay={overlay} />;
     }
+    if (selection.kind === 'document') {
+      const selectedDocument = documents.find((item) => item.id === selection.documentId);
+      if (selectedDocument) {
+        return <DocumentInspector runId={run?.id ?? ''} document={selectedDocument} delegates={delegates} onClose={closeInspector} />;
+      }
+    }
     return <EmptyInspectorState />;
   })();
 
   const controls = (
     <div className="workspace-controls-stack">
       <PlayByPlayControlPanel run={run} control={control} state={state} delegates={delegates} steps={steps} invocations={invocations} pending={pending} historical={cursor.mode === 'historical'} onCommand={onCommand} onOpenRunDetails={onOpenRunDetails} onRewind={(step) => { setJumpRequest({ step, nonce: Date.now() }); }} />
+      <ChairControlPanel runId={run?.id ?? ''} capabilities={chairCapabilities} delegates={delegates} onRefetch={() => onRefetchChairCapabilities?.()} />
+      <section className="documents-entry">
+        <div className="documents-entry__header"><FileText size={14} /><span>Documents</span></div>
+        {documents.length === 0 ? <p className="chair-panel__muted">No documents yet.</p> : null}
+        {documents.map((document) => (
+          <button
+            key={document.id}
+            type="button"
+            className={`documents-entry__item ${selection.kind === 'document' && selection.documentId === document.id ? 'documents-entry__item--selected' : ''}`}
+            onClick={() => onSelectionChange({ kind: 'document', documentId: document.id })}
+          >
+            <span className="documents-entry__label">{document.documentType.replaceAll('_', ' ')}</span>
+            <span className={`documents-entry__status documents-entry__status--${document.status}`}>{document.status}</span>
+          </button>
+        ))}
+      </section>
       <DelegateRoster delegates={delegates} run={run} state={state} invocations={invocations} selectedId={selection.kind === 'delegate' ? selection.delegateId : undefined} onSelect={selectDelegate} />
     </div>
   );
@@ -400,6 +429,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
         {controls}
       </div>
       <div className="workspace-col workspace-col--center">
+        <SessionStatusHeader session={state?.activeSession} sessionCount={state?.sessionCount ?? 0} />
         <CommitteeStream
           run={run}
           stepsVm={stepsVm}

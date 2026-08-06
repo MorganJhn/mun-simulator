@@ -15,6 +15,8 @@ import { SubstreamsSection } from './components/SubstreamsSection.js';
 import { SettingsPage } from './components/SettingsPage.js';
 import { fallbackDraft, operatorToken, request, settingsStorageKey } from './lib.js';
 import type {
+  ChairCapabilities,
+  CommitteeDocumentView,
   ContextReading,
   ControlAction,
   Delegate,
@@ -130,7 +132,7 @@ export function App() {
   const settings = useQuery({ queryKey: ['settings'], queryFn: () => request<RuntimeSettings>('/api/v1/settings') });
   const run = useQuery({ queryKey: ['run', runId], queryFn: () => request<Run>(`/api/v1/runs/${runId}`), enabled: Boolean(runId) });
   const events = useQuery({ queryKey: ['events', runId], queryFn: () => request<TraceEvent[]>(`/api/v1/runs/${runId}/events`), enabled: Boolean(runId) });
-  const state = useQuery({ queryKey: ['state', runId, historicalStep], queryFn: () => request<ProceduralState>(`/api/v1/runs/${runId}/state${historicalStep === undefined ? '' : `?stepSeq=${historicalStep}`}`), enabled: Boolean(runId) });
+  const state = useQuery({ queryKey: ['state', runId, historicalStep], queryFn: () => request<ProceduralState>(`/api/v1/runs/${runId}/state${historicalStep === undefined ? '' : `?stepSeq=${historicalStep}`}`), enabled: Boolean(runId), refetchInterval: 1500 });
   const steps = useQuery({ queryKey: ['steps', runId], queryFn: () => request<ResolutionStep[]>(`/api/v1/runs/${runId}/steps`), enabled: Boolean(runId) });
   const delegates = useQuery({ queryKey: ['delegates', runId], queryFn: () => request<Delegate[]>(`/api/v1/runs/${runId}/delegates`), enabled: Boolean(runId) });
   const context = useQuery({ queryKey: ['context', runId], queryFn: () => request<ContextReading[]>(`/api/v1/runs/${runId}/context`), enabled: Boolean(runId) });
@@ -144,6 +146,8 @@ export function App() {
   // §3.4: the persistent control view is the lifecycle source of truth; the
   // UI polls it so reload and active execution reconstruct exactly.
   const control = useQuery({ queryKey: ['control', runId], queryFn: () => request<RunControlView>(`/api/v2/runs/${runId}/control`), enabled: Boolean(runId), refetchInterval: 1500 });
+  const chairCapabilities = useQuery({ queryKey: ['chair-capabilities', runId], queryFn: () => request<ChairCapabilities>(`/api/v2/runs/${runId}/chair-capabilities`), enabled: Boolean(runId), retry: 1 });
+  const documents = useQuery({ queryKey: ['documents', runId], queryFn: () => request<CommitteeDocumentView[]>(`/api/v2/runs/${runId}/documents`), enabled: Boolean(runId), refetchInterval: 2000 });
   // Phase-4 §UI: operator lobby (public rooms in a public build, all rooms in
   // an operator build) plus the selected room's private detail. Messages for
   // the selected room poll inside SubstreamRoom; nothing else is fetched.
@@ -294,6 +298,12 @@ export function App() {
           scheduleInvalidate(['steps', runId]);
           scheduleInvalidate(['step-detail', runId]);
           scheduleInvalidate(['events', runId]);
+          // §Phase-7: procedural state, chair capabilities, and documents
+          // change with every committed step — the panel and session header
+          // must never serve stale facts.
+          scheduleInvalidate(['state', runId]);
+          scheduleInvalidate(['chair-capabilities', runId]);
+          scheduleInvalidate(['documents', runId]);
           // Committed v1 records the stream card model reads (Phase 9: the
           // dual-write period is over; these stay as the audit source).
           scheduleInvalidate(['invocations', runId]);
@@ -599,6 +609,9 @@ export function App() {
               toolCalls={toolCalls.data ?? []}
               context={context.data ?? []}
               delegateDebug={delegateDebug.data}
+              chairCapabilities={chairCapabilities.data}
+              documents={documents.data ?? []}
+              onRefetchChairCapabilities={() => chairCapabilities.refetch().then(() => undefined)}
               pending={pending}
               selection={selection}
               onSelectionChange={setSelection}

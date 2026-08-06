@@ -5,6 +5,8 @@ import { StepCommitter, type CommitResult, type ProceduralState } from '../../ap
 import { reduceBallot, reduceMotionValidation, reduceMotionWindow, reducePreparation, reduceReset, type StepDecision } from '../../application/src/resolution-reducer.js';
 import { planCompaction, planNextStep } from '../../application/src/resolution-planner.js';
 import { registeredSessionKinds, sessionHandlerFor } from '../../application/src/session-registry.js';
+import { buildRoomPlanContext } from '../../application/src/deliberation-room-context.js';
+import type { RoomPlanContext } from '../../application/src/deliberation-room-context.js';
 import { RuntimeEventService } from '../../application/src/runtime-event-service.js';
 import { DeterministicMockAdapter, type ProviderAdapter } from '../../providers/src/index.js';
 import { HarnessDatabase, NodeLivePublisher, SqliteDocumentRepository, SqliteRuntimeEventStore, type CommitEffects } from '../../persistence/src/index.js';
@@ -22,6 +24,8 @@ const event = (visibility: TraceEvent['visibility'], type: string, content: stri
 export class SimulationEngine {
   private readonly executor: ActivityExecutor;
   private readonly committer: StepCommitter;
+  /** §Phase-4: committed room facts for the in-flight step (unmoderated). */
+  private roomContext: RoomPlanContext | undefined;
   private readonly documents: DocumentRepository;
   private attempt: AttemptContext | undefined;
   private plan: ResolutionPlan | undefined;
@@ -75,7 +79,13 @@ export class SimulationEngine {
       // §5.3: the fencing epoch stays constant for a coordinator loop; the
       // retry ordinal makes each retry's ids distinct.
       const retryOrdinal = this.store.nextAttemptOrdinal(runId, run.stepSeq + 1, workerEpoch);
-      const plan = compactDelegate ? planCompaction(run, compactDelegate, workerEpoch, retryOrdinal) : planNextStep({ run, state, delegates: this.store.delegates(run.id), scenario: this.store.scenario(run.id), workerEpoch, retryOrdinal });
+      // §Phase-4: the unmoderated handler plans over committed room facts;
+      // the context is built once per advance and shared with the reducer.
+      const activeSession = state.activeSession;
+      this.roomContext = activeSession?.kind === 'unmoderated_caucus'
+        ? buildRoomPlanContext(this.store, this.documents, run, activeSession)
+        : undefined;
+      const plan = compactDelegate ? planCompaction(run, compactDelegate, workerEpoch, retryOrdinal) : planNextStep({ run, state, delegates: this.store.delegates(run.id), scenario: this.store.scenario(run.id), workerEpoch, retryOrdinal, ...(this.roomContext ? { rooms: this.roomContext } : {}) });
       this.attempt = this.executor.openAttempt(run, plan, { ...(opts?.workerOwner !== undefined ? { workerOwner: opts.workerOwner } : {}), ...(opts?.signal !== undefined ? { signal: opts.signal } : {}) });
       this.plan = plan;
       const result = compactDelegate ? this.compactSession(run, state, compactDelegate) : await this.dispatch(run, state);
@@ -105,7 +115,7 @@ export class SimulationEngine {
       }}
       throw error;
     }
-    finally { this.attempt?.dispose(); this.attempt = undefined; this.plan = undefined; }
+    finally { this.attempt?.dispose(); this.attempt = undefined; this.plan = undefined; this.roomContext = undefined; }
   }
   private async dispatch(run: RunView, state: State): Promise<CommitResult> {
     switch (run.phase) {
@@ -143,6 +153,8 @@ export class SimulationEngine {
         latestPublic: this.store.events(run.id, 'public').at(-1)?.publicSeq ?? 0,
         priorEvents: this.store.events(run.id).length,
         completion: scenario.procedure.completion,
+        ...(this.plan ? { plan: this.plan } : {}),
+        ...(this.roomContext ? { rooms: this.roomContext } : {}),
       },
     });
     return this.applyCommit(run, state, decision);

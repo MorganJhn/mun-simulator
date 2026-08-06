@@ -8,7 +8,9 @@
  */
 import { createHash } from 'node:crypto';
 import { HarnessDatabase, SqliteActivityRepository } from '../../persistence/src/index.js';
-import { DeterministicIdGenerator } from '../../persistence/src/index.js';
+import { DeterministicIdGenerator, SqliteDocumentRepository } from '../../persistence/src/index.js';
+import { roomContextPromptFor } from './deliberation-room-context.js';
+import { parseRoomOpportunityId } from '../../domain/src/deliberation-room.js';
 import { ToolSchemas } from '../../contracts/src/index.js';
 import type { DelegateView, InvocationReason, RunView, ToolCallInput, ToolName, ToolResult } from '../../contracts/src/index.js';
 import type { ActivityOutcomeType, TraceNodeStatus, TraceNodeType } from '../../domain/src/activity.js';
@@ -48,6 +50,8 @@ const reasonForActivityType = (activityType: string): InvocationReason => {
     case 'listen_to_speech': return 'listen_to_utterance';
     case 'raise_point': return 'formal_point';
     case 'answer_point': return 'answer_directed_point';
+    case 'deliberation_room_turn': return 'substream_room_turn';
+    case 'administer_deliberation_room': return 'substream_room_turn';
     default: throw new Error(`No invocation reason for activity type ${activityType}.`);
   }
 };
@@ -89,6 +93,8 @@ export class ActivityExecutor {
     listen_to_speech: 'listen_to_utterance',
     raise_point: 'formal_point',
     answer_point: 'answer_directed_point',
+    deliberation_room_turn: 'substream_room_turn',
+    administer_deliberation_room: 'substream_room_turn',
   };
   private activityByKey = new Map<string, PlannedActivity>();
 
@@ -211,11 +217,18 @@ export class ActivityExecutor {
   async runToolLoopInner(run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, continuationStart = 0, sourceReadsStart = 0, finalizationStart = 0, pointsEnabled = false, links: ActivityLinks, ctx?: AttemptContext): Promise<ToolLoopResult> {
     const phase=reason.startsWith('preparation')?'preparation':'conference';
     const scenario=this.store.scenario(run.id);const session=this.store.activeSessionInfo(run.id,delegate.id,phase);const unseen=this.store.events(run.id,'public').filter((item)=>(item.publicSeq??0)>(session?.cursor??0)).map((item)=>item.content);const baseTools=toolsFor(reason,pointsEnabled);const allowedTools=reason==='preparation_research'&&sourceReadsStart>=run.config.limits.sourceReads?baseTools.filter((tool)=>tool!=='search_sources'&&tool!=='read_source'):baseTools;const mandatory=reason==='procedural_vote'||reason==='recognized_speech'||reason==='listen_to_utterance'||reason==='answer_directed_point';
+    // §Phase-4: room turns carry their committed room context inline so the
+    // deterministic mock can script from state alone (no invented ids).
+    let roomContextLine = '';
+    if (reason === 'substream_room_turn') {
+      const parsed = parseRoomOpportunityId(opportunityId);
+      if (parsed) roomContextLine = `${roomContextPromptFor(this.store, new SqliteDocumentRepository(this.store.db), run, delegate.id, parsed.roomId)}\n\n`;
+    }
     const messages:ProviderMessage[]=[
       {role:'system',content:buildProtocolPrompt()},
       {role:'system',content:buildAssignmentPrompt({country:delegate.country,committee:scenario.committee,agenda:scenario.agenda,knowledgeDate:scenario.knowledgeDate})},
       ...(session?.history??[]),
-      {role:'user',content:`${buildInvocationPrompt({reason,publicEvents:unseen,phase:run.phase,tools:allowedTools,obligation:mandatory?'mandatory':'optional'})}\n\nProcedure snapshot:\n${JSON.stringify(this.store.state(run.id))}\n\nOpportunity ID: ${opportunityId}.`}
+      {role:'user',content:`${roomContextLine}${buildInvocationPrompt({reason,publicEvents:unseen,phase:run.phase,tools:allowedTools,obligation:mandatory?'mandatory':'optional'})}\n\nProcedure snapshot:\n${JSON.stringify(this.store.state(run.id))}\n\nOpportunity ID: ${opportunityId}.`}
     ];
     const executed=new Set<string>(session?this.store.executedProviderCallIds(run.id,session.id):[]); const deadline=ctx?.deadlineAt??Date.now()+run.config.provider.opportunityTimeoutSeconds*1000;let correctionUsed=false;let sourceReads=sourceReadsStart;let conferenceReads=0;const memoryWrites:PendingMemoryWrite[]=[];
     const maxContinuations=reason==='preparation_finalize'?Math.max(0,2-finalizationStart):phase==='preparation'?Math.max(0,run.config.limits.preparationContinuations-continuationStart):run.config.limits.conferenceContinuations;

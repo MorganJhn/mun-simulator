@@ -14,7 +14,7 @@ export type ProceduralPhase = Static<typeof ProceduralPhase>;
 export type Visibility = 'public' | 'delegate_private' | 'system' | 'debug';
 export type MockProfile = 'happy_path' | 'no_action' | 'fault_injection';
 export type InvocationReason = 'preparation_research' | 'preparation_finalize' | 'motion_intent' | 'procedural_vote' | 'floor_intent' | 'recognized_speech' | 'listen_to_utterance' | 'formal_point' | 'answer_directed_point' | 'substream_room_turn' | 'substream_direct_response' | 'substream_document_conflict';
-export interface RunConfig { scenarioId: string; seed: string; mode: 'mock' | 'provider'; mockProfile: MockProfile; rosterSize: number; provider: { endpoint:string; model: string; reasoningEffort: string; timeoutSeconds: number; opportunityTimeoutSeconds:number; concurrency: number }; limits: { preparationContinuations: number; sourceReads: number; bankCodePoints: number; notebookCodePoints: number; conferenceContinuations: number; speechRate: number }; }
+export interface RunConfig { scenarioId: string; seed: string; mode: 'mock' | 'provider'; mockProfile: MockProfile; rosterSize: number; provider: { endpoint:string; model: string; reasoningEffort: string; timeoutSeconds: number; opportunityTimeoutSeconds:number; concurrency: number }; limits: { preparationContinuations: number; sourceReads: number; bankCodePoints: number; notebookCodePoints: number; conferenceContinuations: number; speechRate: number }; /** §Phase-4: deterministic mock scripting (e.g. the unmoderated motion) for API/CLI runs. */ mockScripting?: { motionByRosterPosition?: Partial<Record<number, MotionInput>> }; }
 export type MotionType = 'moderated_caucus' | 'unmoderated_caucus' | 'consultation_of_whole' | 'present_draft_resolution';
 export type MotionInput =
   | { motionType: 'moderated_caucus'; topic: string; totalDurationSeconds: number; speakerTimeSeconds: number }
@@ -217,10 +217,13 @@ export const ToolSchemas = {
   // are optional; room_actions carry administration; terminal_action decides
   // how the turn concludes.
   submit_room_turn: Type.Object({
-    opportunity_id: OpaqueId(),
-    room_id: OpaqueId(),
+    // Room-turn ids embed the run id, room id, AND delegate id — well past
+    // the 128-char OpaqueId bound — so the fields get their own bound.
+    opportunity_id: Type.String({ minLength: 1, maxLength: 240 }),
+    room_id: Type.String({ minLength: 1, maxLength: 240 }),
     message: Type.Optional(Type.Object({
       text: Type.String({ minLength: 1, maxLength: 4000 }),
+      based_on_room_seq: Type.Optional(Type.Integer({ minimum: 0 })),
       reply_to_message_id: Type.Optional(OpaqueId()),
       addressed_delegate_ids: Type.Optional(Type.Array(OpaqueId(), { maxItems: 8 })),
       referenced_document_ids: Type.Optional(Type.Array(OpaqueId(), { maxItems: 4 })),

@@ -13,7 +13,9 @@ import type { ActivityOutcome } from '../../domain/src/resolution-outcome.js';
 import type { ActiveSession, CommitteeCompletionPolicy, SessionKind } from '../../domain/src/session.js';
 import type { ProceduralState } from './step-committer.js';
 import type { StepDecision } from './resolution-reducer.js';
+import type { RoomPlanContext } from './deliberation-room-context.js';
 import { moderatedCaucusHandler } from './sessions/moderated-caucus.js';
+import { unmoderatedCaucusHandler } from './sessions/unmoderated-caucus.js';
 
 export interface SessionPlanInput<
   TSession extends ActiveSession = ActiveSession,
@@ -27,6 +29,8 @@ export interface SessionPlanInput<
   retryOrdinal?: number;
   /** Scenario gate: points of information are enabled for this run. */
   pointsEnabled: boolean;
+  /** §Phase-4: committed room facts for unmoderated-caucus planning. */
+  rooms?: RoomPlanContext;
 }
 
 /** Store-derived facts the pure session reducers need (engine-provided). */
@@ -37,6 +41,10 @@ export interface SessionReduceContext {
   /** §remediation: scenario completion policy (maxSessions: null = never
    * auto-complete on session count). */
   completion: CommitteeCompletionPolicy;
+  /** §Phase-4: the plan being settled (room-turn dispatch records ride in
+   * activity triggerRefs) and the committed room facts. */
+  plan?: ResolutionPlan;
+  rooms?: RoomPlanContext;
 }
 
 export interface SessionReduceInput<
@@ -71,6 +79,7 @@ export interface SessionHandler<
 
 const handlers = new Map<SessionKind, SessionHandler>([
   ['moderated_caucus', moderatedCaucusHandler],
+  ['unmoderated_caucus', unmoderatedCaucusHandler],
 ]);
 
 export function sessionHandlerFor(

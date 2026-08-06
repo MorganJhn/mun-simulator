@@ -102,6 +102,8 @@ export function planNextStep(input: {
   scenario: Scenario;
   workerEpoch: number;
   retryOrdinal?: number;
+  /** §Phase-4: committed room facts for unmoderated-caucus planning. */
+  rooms?: import('./deliberation-room-context.js').RoomPlanContext;
 }): ResolutionPlan {
   const { run, delegates, workerEpoch, retryOrdinal = 1 } = input;
   const state = input.state as StateView & ProceduralState;
@@ -146,6 +148,7 @@ export function planNextStep(input: {
         workerEpoch,
         retryOrdinal,
         pointsEnabled: input.scenario.procedure.allowPointsOfInformation,
+        ...(input.rooms ? { rooms: input.rooms } : {}),
       });
     }
     default:

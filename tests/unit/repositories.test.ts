@@ -30,7 +30,7 @@ function openStore(): HarnessDatabase { return new HarnessDatabase(':memory:'); 
 function makeRun(store: HarnessDatabase, id = `run_unit_${Math.random().toString(36).slice(2)}`): string {
   const snapshotId = `snap_${id}`;
   store.db.prepare('INSERT INTO scenario_snapshots VALUES (?,?,?,?,?)').run(snapshotId, 'smoke-paros', '{}', 'x'.repeat(64), new Date().toISOString());
-  store.db.prepare("INSERT INTO runs VALUES (?,?,?,?,?,?,0,'{}','{}',NULL,?,?)").run(id, snapshotId, 'mock', 'seed', 'paused', 'preparation', new Date().toISOString(), new Date().toISOString());
+  store.db.prepare("INSERT INTO runs VALUES (?,?,?,?,?,?,0,'{}','{}',NULL,?,?,NULL)").run(id, snapshotId, 'mock', 'seed', 'paused', 'preparation', new Date().toISOString(), new Date().toISOString());
   store.db.prepare('INSERT OR IGNORE INTO run_stream_sequences(run_id,next_stream_seq) VALUES(?,0)').run(id);
   return id;
 }
@@ -103,10 +103,10 @@ const event = (runId: string, eventType = 'activity.started'): NewRuntimeEvent =
 });
 
 describe('migrations', () => {
-  it('applies all eleven versions on a fresh database', () => {
+  it('applies all twelve versions on a fresh database', () => {
     const store = openStore();
     const versions = (store.db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>).map((row) => row.version);
-    expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
     for (const table of ['runtime_events', 'run_stream_sequences', 'step_attempts', 'activities', 'activity_trace_nodes', 'run_control', 'stream_moments', 'stream_projection_state']) {
       expect(store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)).toBeDefined();
     }
@@ -130,6 +130,7 @@ describe('migrations', () => {
       rewind.db.prepare(`ALTER TABLE ${table} DROP COLUMN record_state`).run();
     }
     rewind.db.prepare("ALTER TABLE invocations ADD COLUMN stage TEXT NOT NULL DEFAULT 'staged'").run();
+    rewind.db.prepare("ALTER TABLE runs DROP COLUMN failure_json").run();
     rewind.db.prepare('ALTER TABLE provider_messages ADD COLUMN staged INTEGER NOT NULL DEFAULT 0').run();
     rewind.db.prepare('ALTER TABLE context_telemetry ADD COLUMN staged INTEGER NOT NULL DEFAULT 0').run();
     rewind.db.prepare('ALTER TABLE application_commands DROP COLUMN failure_json').run();
@@ -138,10 +139,10 @@ describe('migrations', () => {
     }
     rewind.db.prepare('DELETE FROM schema_migrations WHERE version>4').run();
     rewind.close();
-    // Reopen: migrations 5-11 must reapply over the legacy data.
+    // Reopen: migrations 5-12 must reapply over the legacy data.
     const upgraded = new HarnessDatabase(path);
     const versions = (upgraded.db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>).map((row) => row.version);
-    expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
     expect(upgraded.db.prepare('SELECT step_seq FROM resolution_steps WHERE id=?').get(`${runId}_step_000001`)).toMatchObject({ step_seq: 1 });
     upgraded.close();
   });

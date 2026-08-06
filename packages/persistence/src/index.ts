@@ -34,6 +34,7 @@ export class HarnessDatabase {
     9: '009_add_command_failure.sql',
     10: '010_add_boundary_execution_mode.sql',
     11: '011_drop_legacy_staged_flags.sql',
+    12: '012_add_recovery_and_attempt_oc.sql',
   };
   private applyMigrations(): void {
     this.db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
@@ -52,7 +53,7 @@ export class HarnessDatabase {
     return this.transaction(() => {
       const hash = createHash('sha256').update(stable(input.scenario)).digest('hex');
       this.db.prepare('INSERT INTO scenario_snapshots VALUES (?, ?, ?, ?, ?)').run(input.snapshotId, input.config.scenarioId, JSON.stringify(input.scenario), hash, timestamp);
-      this.db.prepare('INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, ?, ?)').run(input.id, input.snapshotId, input.mode, input.seed, 'paused', 'preparation', JSON.stringify(input.config), JSON.stringify(input.state), timestamp, timestamp);
+      this.db.prepare('INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, ?, ?, NULL)').run(input.id, input.snapshotId, input.mode, input.seed, 'paused', 'preparation', JSON.stringify(input.config), JSON.stringify(input.state), timestamp, timestamp);
       this.db.prepare('INSERT OR IGNORE INTO run_stream_sequences(run_id,next_stream_seq) VALUES(?,0)').run(input.id);
       this.db.prepare('INSERT OR IGNORE INTO run_control(run_id,desired_state,execution_mode,remaining_step_budget,pause_after_step,stop_requested,control_revision,worker_owner,worker_epoch,lease_expires_at,heartbeat_at,active_attempt_id,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(input.id, 'paused', 'manual', null, 0, 0, 0, null, 0, null, null, null, timestamp);
       const addDelegate = this.db.prepare('INSERT INTO run_delegates VALUES (?, ?, ?, ?, 0)');
@@ -181,9 +182,13 @@ export class HarnessDatabase {
   markRunRunning(runId: string): void { this.db.prepare("UPDATE runs SET status='running',updated_at=? WHERE id=?").run(now(), runId); }
   markRunPaused(runId: string): void { this.db.prepare("UPDATE runs SET status='paused',updated_at=? WHERE id=?").run(now(), runId); }
   abandonAttemptActivities(runId: string, attemptId: string): void { this.db.prepare("UPDATE activities SET status='abandoned' WHERE run_id=? AND step_attempt_id=?").run(runId, attemptId); }
+  /** §2.4: open trace nodes of the attempt's activities are abandoned. */
+  abandonAttemptTraceNodes(runId: string, attemptId: string): void { this.db.prepare("UPDATE activity_trace_nodes SET status='abandoned',completed_at=? WHERE run_id=? AND status NOT IN ('completed','failed','cancelled','abandoned') AND activity_id IN (SELECT id FROM activities WHERE run_id=? AND step_attempt_id=?)").run(now(), runId, runId, attemptId); }
   abandonAttemptInvocations(runId: string, attemptId: string): void { this.db.prepare("UPDATE invocations SET status='abandoned' WHERE run_id=? AND step_attempt_id=? AND status!='committed'").run(runId, attemptId); }
   pauseRun(runId: string): void { this.db.prepare("UPDATE runs SET status='paused',error=NULL,updated_at=? WHERE id=?").run(now(), runId); }
   failRun(runId: string, message: string): void { this.db.prepare("UPDATE runs SET status='failed',error=?,updated_at=? WHERE id=?").run(message, now(), runId); }
+  /** §2.5: clear legacy error text and structured failure JSON. */
+  clearRunFailure(runId: string): void { this.db.prepare("UPDATE runs SET error=NULL,failure_json=NULL,updated_at=? WHERE id=?").run(now(), runId); }
   lastStepType(runId: string): string | undefined { return (this.db.prepare('SELECT type FROM resolution_steps WHERE run_id=? ORDER BY step_seq DESC LIMIT 1').get(runId) as { type: string } | undefined)?.type; }
   stateAtStep(runId: string, stepSeq: number): Record<string, unknown> { const row = this.db.prepare('SELECT state_json FROM procedural_snapshots WHERE run_id=? AND step_seq=?').get(runId, stepSeq) as { state_json: string } | undefined; if (!row) throw new Error('State snapshot not found'); return JSON.parse(row.state_json) as Record<string, unknown>; }
   listSteps(runId: string): unknown[] { return this.db.prepare('SELECT id,step_seq AS stepSeq,type,status,summary,created_at AS createdAt,completed_at AS completedAt FROM resolution_steps WHERE run_id=? ORDER BY step_seq').all(runId) as unknown[]; }
@@ -217,7 +222,7 @@ export class HarnessDatabase {
   traceContext(runId: string): unknown[] { return this.db.prepare("SELECT invocation_id,estimated_tokens,level FROM context_telemetry WHERE run_id=? AND record_state='committed'").all(runId) as unknown[]; }
   insertAttempt(id: string, runId: string, retryOfAttemptId: string | null, intendedStepSeq: number, phaseBefore: string, resolutionType: string, status: string, workerOwner: string, workerEpoch: number, firstStreamSeq: number, lastStreamSeq: number | null, startedAt: string, finishedAt: string | null, failureJson: string | null): void { this.db.prepare('INSERT INTO step_attempts(id,run_id,retry_of_attempt_id,intended_step_seq,phase_before,resolution_type,status,worker_owner,worker_epoch,first_stream_seq,last_stream_seq,started_at,finished_at,failure_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id,runId,retryOfAttemptId,intendedStepSeq,phaseBefore,resolutionType,status,workerOwner,workerEpoch,firstStreamSeq,lastStreamSeq,startedAt,finishedAt,failureJson); }
   attemptRow(attemptId: string): Record<string, unknown> | undefined { return this.db.prepare('SELECT * FROM step_attempts WHERE id=?').get(attemptId) as Record<string, unknown> | undefined; }
-  attemptStatus(attemptId: string): { status: string; worker_owner: string } | undefined { return this.db.prepare('SELECT status,worker_owner FROM step_attempts WHERE id=?').get(attemptId) as { status: string; worker_owner: string } | undefined; }
+  attemptStatus(attemptId: string): { status: string; worker_owner: string; worker_epoch: number } | undefined { return this.db.prepare('SELECT status,worker_owner,worker_epoch FROM step_attempts WHERE id=?').get(attemptId) as { status: string; worker_owner: string; worker_epoch: number } | undefined; }
   attemptStepSeq(attemptId: string, runId: string): number | undefined { return (this.db.prepare('SELECT intended_step_seq FROM step_attempts WHERE id=? AND run_id=?').get(attemptId, runId) as { intended_step_seq: number } | undefined)?.intended_step_seq; }
   priorAttemptId(runId: string, intendedStepSeq: number, workerEpoch: number): string | undefined { return (this.db.prepare('SELECT id FROM step_attempts WHERE run_id=? AND intended_step_seq=? AND worker_epoch<? ORDER BY worker_epoch DESC LIMIT 1').get(runId, intendedStepSeq, workerEpoch) as { id: string } | undefined)?.id; }
   abandonAttempt(attemptId: string, finishedAt: string): void { this.db.prepare("UPDATE step_attempts SET status='abandoned',finished_at=? WHERE id=?").run(finishedAt, attemptId); }

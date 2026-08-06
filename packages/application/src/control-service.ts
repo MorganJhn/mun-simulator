@@ -10,6 +10,7 @@ import type { HarnessDatabase } from '../../persistence/src/index.js';
 import type { RunControlRepository } from '../../ports/src/index.js';
 import type { ControlAction, RunControlView, RunExecutionMode } from '../../domain/src/run-control.js';
 import type { RuntimeEventService } from './runtime-event-service.js';
+import { RecoveryService, RUN_COMPLETED } from './recovery-service.js';
 
 /** Step types that terminate legacy `run_to_pause` (boundary execution mode). */
 const NATURAL_BOUNDARY_STEPS = new Set([
@@ -29,6 +30,7 @@ export class ControlService {
     private readonly store: HarnessDatabase,
     private readonly spine: RuntimeEventService,
     private readonly repo: RunControlRepository,
+    private readonly recovery: RecoveryService,
   ) {}
 
   view(runId: string): RunControlView | undefined {
@@ -66,6 +68,12 @@ export class ControlService {
   /** §16.4: apply a control action; short transaction, no lease, no waiting. */
   apply(runId: string, action: ControlAction, executionMode?: RunExecutionMode): void {
     const requestId = `ctl_${randomUUID()}`;
+    // §2.6: a completed run is immutable — every mutating control is rejected.
+    const run = this.store.getRun(runId);
+    if (!run) throw Object.assign(new Error(`Run ${runId} not found.`), { code: 'run_not_found' });
+    if (run.status === 'completed') {
+      throw Object.assign(new Error(`Run ${runId} is completed and cannot accept control actions.`), { code: RUN_COMPLETED });
+    }
     switch (action) {
       case 'play_next': {
         this.repo.update(runId, { desiredState: 'running', executionMode: 'manual', remainingStepBudget: 1, pauseAfterStep: false, stopRequested: false });
@@ -96,13 +104,12 @@ export class ControlService {
         break;
       }
       case 'resume': {
-        // §16.4: recovery first — abandon dead attempts, clear stale worker
-        // fields. Full snapshot verification is the RecoveryService (Phase 8);
-        // committed state is always the current state, so no restore needed.
-        // Recovery is not a run command: leave the run paused so the
-        // coordinator does not re-acquire the lease and resume executing.
-        this.recover(runId);
-        this.repo.update(runId, { desiredState: 'paused', pauseAfterStep: false });
+        // §2: recovery decides — a live worker is rejected (run_worker_alive),
+        // a dead worker's attempt is abandoned transactionally, a failed run
+        // becomes paused. Recovery never starts execution; the user issues
+        // play_next or start_auto afterward.
+        this.recovery.recover(runId);
+        this.repo.update(runId, { desiredState: 'paused', pauseAfterStep: false, stopRequested: false });
         this.spine.controlRequested(runId, 'control.resume_requested', requestId);
         break;
       }
@@ -123,41 +130,5 @@ export class ControlService {
     if (!run || run.status === 'running') return;
     this.store.markRunRunning(runId);
     this.spine.runStatusChanged(runId, run.status, 'running');
-  }
-
-  private recover(runId: string): void {
-    const current = this.repo.get(runId);
-    const activeId = current?.activeAttemptId ?? null;
-    if (activeId && current) {
-      const attempt = this.store.attemptStatus(activeId);
-      const leaseAlive =
-        current.workerOwner !== null && current.leaseExpiresAt !== null && Date.parse(current.leaseExpiresAt) > Date.now();
-      if (attempt && attempt.status === 'running' && (!leaseAlive || current.workerOwner !== attempt.worker_owner)) {
-        // Dead worker: abandon the attempt and its staged activities (§16.4, §18).
-        this.store.abandonAttempt(activeId, new Date().toISOString());
-        this.store.abandonAttemptActivities(runId, activeId);
-        this.store.abandonAttemptInvocations(runId, activeId);
-        // §18: preserved abandoned records — the attempt's staged transport
-        // rows are marked abandoned, never deleted (inspectable, not authoritative).
-        this.store.abandonAttemptRecords(runId, activeId);
-        this.spine.emit({
-          runId,
-          eventType: 'step_attempt.abandoned',
-          authority: 'observational',
-          visibility: 'system',
-          channel: 'technical',
-          stepAttemptId: activeId,
-          status: 'abandoned',
-          summary: `Step attempt abandoned during recovery: worker lease expired.`,
-          payload: { attemptId: activeId },
-        });
-      }
-    }
-    // Clear stale worker ownership + active attempt (§16.4 resume). The
-    // worker_epoch is fencing-token HISTORY (incremented per acquisition);
-    // resetting it to 0 would let the next acquisition reuse an epoch still
-    // held by an abandoned attempt, violating the attempt epoch uniqueness.
-    this.repo.update(runId, { activeAttemptId: null });
-    this.repo.setWorker(runId, null, current?.workerEpoch ?? 0, null, null);
   }
 }

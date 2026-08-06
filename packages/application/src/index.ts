@@ -11,6 +11,7 @@ import { parseRunTraces, type InvocationTrace } from '../../traces/src/index.js'
 import { RuntimeEventService } from './runtime-event-service.js';
 import { CommitteeStreamProjector } from './stream-projector.js';
 import { ControlService } from './control-service.js';
+import { RecoveryService } from './recovery-service.js';
 import { RunCoordinator, type AdvanceOptions } from './coordinator.js';
 import type { LivePublisher, WorkerLeaseRepository } from '../../ports/src/index.js';
 import type { MockProfile, RunConfig, RunView } from '../../contracts/src/index.js';
@@ -21,6 +22,8 @@ export class HarnessApplication {
   readonly events = new EventEmitter();
   /** Durable runtime event spine: append + in-process fanout (§10). */
   readonly spine: RuntimeEventService;
+  /** §2: transactional recovery decisions (live-worker reject, dead-worker abandon, failed-run pause). */
+  readonly recovery: RecoveryService;
   /** Materialized stream moments (§11). */
   readonly projector: CommitteeStreamProjector;
   /** §16.4: short-transaction control intent. */
@@ -34,7 +37,8 @@ export class HarnessApplication {
     this.spine = new RuntimeEventService(new SqliteRuntimeEventStore(store.db), publisher ?? new NodeLivePublisher());
     this.projector = new CommitteeStreamProjector(store, this.spine);
     this.leases = new SqliteWorkerLeaseRepository(store.db);
-    this.control = new ControlService(store, this.spine, new SqliteRunControlRepository(store.db));
+    this.recovery = new RecoveryService(store, this.spine, new SqliteRunControlRepository(store.db));
+    this.control = new ControlService(store, this.spine, new SqliteRunControlRepository(store.db), this.recovery);
     this.engineFactory = options?.engineFactory;
     this.coordinator = new RunCoordinator(store, this.control, this.leases, (runId, opts) => this.advanceOneStep(runId, opts));
   }
@@ -78,7 +82,11 @@ export class HarnessApplication {
       throw error;
     } finally { if (!opts) this.busy.delete(runId); }
   }
-  async resumeRun(runId:string):Promise<RunView>{const run=this.store.getRun(runId);if(!run)throw new Error('Run not found');this.store.abandonStaged(runId);const from=run.status;this.store.pauseRun(runId);if(from!=='paused')this.spine.runStatusChanged(runId,from,'paused');return this.store.getRun(runId)!;}
+  /** §2/§21.3: resume is RecoveryService-driven; no legacy run-wide staged abandonment. */
+  async resumeRun(runId: string): Promise<RunView> {
+    this.recovery.recover(runId);
+    return this.store.getRun(runId)!;
+  }
   getRun(runId:string):RunView{const run=this.store.getRun(runId);if(!run)throw new Error('Run not found');return run;}
   listScenarios():Array<{id:string;name:string;committee:string;agenda:string;delegates:number}>{return readdirSync(this.scenarioRoot,{withFileTypes:true}).filter((entry)=>entry.isDirectory()).map((entry)=>loadScenario(this.scenarioRoot,entry.name)).sort((left,right)=>left.id.localeCompare(right.id)).map((scenario)=>({id:scenario.id,name:scenario.name,committee:scenario.committee,agenda:scenario.agenda,delegates:scenario.delegations.length}));}
   integrity(runId:string):ReturnType<HarnessDatabase['integrity']>{return this.store.integrity(runId,this.exportRoot);}
@@ -108,7 +116,7 @@ export class HarnessApplication {
       if (type === 'advance_one_step') { this.applyControl(runId, 'play_next'); await this.coordinator.waitForIdle(runId); result = this.coordinator.lastResult(runId) ?? this.getRun(runId); }
       else if (type === 'run_to_pause') { this.applyControl(runId, 'start_auto', 'boundary'); await this.coordinator.waitForIdle(runId); result = this.getRun(runId); }
       else if (type === 'pause') { this.applyControl(runId, 'pause_after_step'); result = this.getRun(runId); }
-      else if (type === 'resume') { this.applyControl(runId, 'resume'); this.store.abandonStaged(runId); result = this.getRun(runId); }
+      else if (type === 'resume') { this.applyControl(runId, 'resume'); result = this.getRun(runId); }
       else result = this.createExports(runId);
       this.spine.drain(runId);
       this.store.completeCommand(commandId, result);

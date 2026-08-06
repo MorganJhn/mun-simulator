@@ -145,9 +145,12 @@ describe('turn freshness', () => {
   };
 
   const propose = (overrides: Partial<ProposedRoomTurn>): ProposedRoomTurn => ({
+    roomId: 'room_freshness',
+    delegateId: 'del_1',
     relevance: 'general_contribution',
     basedOnRoomSeq: 10,
     basedOnDocumentRevisions: {},
+    submission: parseRoomTurnSubmission('opp_freshness', 'room_freshness', { room_actions: [] }),
     ...overrides,
   });
 

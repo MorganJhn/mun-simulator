@@ -26,6 +26,12 @@ permissions:
 env:
   CI: 'true'
 
+# `bash` = bash --noprofile --norc -eo pipefail: without pipefail the
+# `2>&1 | tee` command logs would mask a failing pipeline as success.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   quality:
     name: quality

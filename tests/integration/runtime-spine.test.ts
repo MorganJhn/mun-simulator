@@ -58,7 +58,7 @@ describe('runtime event spine', () => {
       expect(phaseIndex).toBeLessThan(block.length - 1);
     }
     for (const item of events) {
-      expect(item.authority).toBe(item.event_type.startsWith('proceeding.') || item.event_type === 'step_attempt.committed' ? 'authoritative' : 'observational');
+      expect(item.authority).toBe(item.event_type.startsWith('proceeding.') || item.event_type === 'step_attempt.committed' || item.event_type === 'artifact.write_committed' ? 'authoritative' : 'observational');
       if (item.event_type.startsWith('proceeding.')) expect(item.channel).toBe('proceeding');
       else if (item.event_type.startsWith('control.') || item.event_type === 'run.status_changed') expect(item.channel).toBe('control');
     }

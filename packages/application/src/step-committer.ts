@@ -81,6 +81,10 @@ export class StepCommitter {
       return { outcome: 'cancelled', attemptId: input.attempt.attemptId, retainedStepSeq: input.run.stepSeq, retainedPhase: input.run.phase };
     }
     if (input.attempt && input.plan) this.executor.completeSystemActivities(input.attempt, input.plan);
+    // §8.4: the commit begins before the atomic commit transaction.
+    if (input.attempt) {
+      this.executor.emitCommitStarted(input.run.id, input.attempt);
+    }
     // §4: a stale/fenced worker is rejected INSIDE the commit transaction
     // (worker_fenced/stale_execution/stale_attempt_state); the run is left
     // unchanged and the engine classifies the error as fenced.

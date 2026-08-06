@@ -45,6 +45,8 @@ export interface AttemptContext extends AttemptExecutionContext {
   firstStreamSeq: number;
   /** Reason passed to `abort()`, when the attempt signal has aborted. */
   abortReason?: unknown;
+  /** §8.3: memory writes staged by this attempt (artifact lifecycle). */
+  stagedWrites: Array<{ kind: 'research' | 'notebook'; delegateId: string; content: string; codePoints: number }>;
 }
 
 /** Sentinel reason for a `stop_now` abort (exported for coordinator use). */
@@ -86,15 +88,26 @@ export class ActivityExecutor {
     assertActive(signal);
     const invocationId=this.invocationId(run,links,continuation); // §6.2/§6.4: run hash + attempt + activity + continuation + provider-attempt ordinal
     const sessionPhase=reason.startsWith('preparation')?'preparation':'conference';const activeSession=this.store.activeSessionInfo(run.id,delegate.id,sessionPhase);
-    this.store.upsertInvocation(invocationId,run.id,delegate.id,reason,'running',links?.attemptId??null,links?.activityId??null,JSON.stringify({opportunityId,continuation}),new Date().toISOString());
-    try { const allowedToolNames=availableToolNames; const input={runSeed:run.seed,delegateId:delegate.id,country:delegate.country,reason,continuation,opportunityId,messages,allowedToolNames,reasoningEffort:run.config.provider.reasoningEffort,signal,deadlineAt,perRequestTimeoutMs,correlationId:invocationId,tools:allowedToolNames.map((name)=>({type:'function' as const,function:{name,strict:true,parameters:ToolSchemas[name]}}))};this.store.setInvocationPayload(invocationId,JSON.stringify({opportunityId,continuation,promptTemplateVersion:PROMPT_TEMPLATE_VERSION,messages,allowedToolNames}));assertActive(signal);const counted=await this.provider.countTokens({text:JSON.stringify(input)});const estimatedTokens=counted.tokens+8192;const level=contextLevel(estimatedTokens);this.store.saveContextTelemetry(`ctx_${invocationId}`,run.id,delegate.id,activeSession?.id??null,invocationId,estimatedTokens,level,1,links?.attemptId??null,links?.activityId??null,'staged',new Date().toISOString());if(sessionPhase==='conference'&&level==='hard_stop')throw Object.assign(new Error('The conference session reached the recall limit.'),{code:'context_hard_stop',delegateId:delegate.id});const invocationNode=ctx&&links?this.invocationNode(ctx,links.activityId,`Provider invocation ${continuation + 1}`,{invocationId,model:run.config.provider.model,reason}):null;if(ctx&&links)this.childNode(ctx,links.activityId,invocationNode!,'context_delivery','Context delivered',{estimatedTokens,level});assertActive(signal);const result=await this.provider.complete(input);assertActive(signal);for(const call of result.toolCalls){if(ctx&&links)this.childNode(ctx,links.activityId,invocationNode!,'tool_call',call.name,{providerCallId:call.id,status:'validated'});}
+    // §8.5: invocation row + provider.invocation_started are one transaction.
+    this.store.transaction(() => {
+      this.store.upsertInvocation(invocationId,run.id,delegate.id,reason,'running',links?.attemptId??null,links?.activityId??null,JSON.stringify({opportunityId,continuation}),new Date().toISOString());
+      this.providerEvent(run,links,ctx,invocationId,'provider.invocation_started',{reason,continuation});
+    });
+    try { const allowedToolNames=availableToolNames; const input={runSeed:run.seed,delegateId:delegate.id,country:delegate.country,reason,continuation,opportunityId,messages,allowedToolNames,reasoningEffort:run.config.provider.reasoningEffort,signal,deadlineAt,perRequestTimeoutMs,correlationId:invocationId,tools:allowedToolNames.map((name)=>({type:'function' as const,function:{name,strict:true,parameters:ToolSchemas[name]}}))};this.store.setInvocationPayload(invocationId,JSON.stringify({opportunityId,continuation,promptTemplateVersion:PROMPT_TEMPLATE_VERSION,messages,allowedToolNames}));assertActive(signal);const counted=await this.provider.countTokens({text:JSON.stringify(input)});const estimatedTokens=counted.tokens+8192;const level=contextLevel(estimatedTokens);this.store.saveContextTelemetry(`ctx_${invocationId}`,run.id,delegate.id,activeSession?.id??null,invocationId,estimatedTokens,level,1,links?.attemptId??null,links?.activityId??null,'staged',new Date().toISOString());if(sessionPhase==='conference'&&level==='hard_stop')throw Object.assign(new Error('The conference session reached the recall limit.'),{code:'context_hard_stop',delegateId:delegate.id});const invocationNode=ctx&&links?this.invocationNode(ctx,links.activityId,`Provider invocation ${continuation + 1}`,{invocationId,model:run.config.provider.model,reason}):null;if(ctx&&links)this.childNode(ctx,links.activityId,invocationNode!,'context_delivery','Context delivered',{estimatedTokens,level});assertActive(signal);const result=await this.provider.complete(input);assertActive(signal);this.providerEvent(run,links,ctx,invocationId,'provider.invocation_completed',{usage:result.usage,finishReason:result.finishReason??null});for(const call of result.toolCalls){if(ctx&&links)this.childNode(ctx,links.activityId,invocationNode!,'tool_call',call.name,{providerCallId:call.id,status:'validated'});}
       const validation=result.toolCalls.some((call)=>!allowedToolNames.includes(call.name as never))?toolError('tool_unavailable','That action is not available during this opportunity.',true):validateToolBatch(result.toolCalls as ToolCallInput[],reason,continuation,new Set(),allowedToolNames);
       const status=validation.ok?'validated':'format_failure';
       this.store.saveProviderMessage(`pmsg_${invocationId}`,run.id,activeSession?.id??null,invocationId,0,'assistant',result.content,JSON.stringify(assistantMessage(result)),JSON.stringify(result.rawRequest),JSON.stringify(result.rawResponse),links?.attemptId??null,links?.activityId??null,'staged',new Date().toISOString());
       for(const call of result.toolCalls){if(executed.has(call.id))continue; // §6.7: a replayed call reuses its committed row; never a second one
         this.store.insertToolCall(`tool_${invocationId}_${call.id}`,run.id,invocationId,call.id,call.name,JSON.stringify(call.arguments),JSON.stringify(validation),status,call.id,links?.attemptId??null,links?.activityId??null,'staged',new Date().toISOString());}
       this.store.setInvocationStatus(invocationId,status);if(!validation.ok)throw Object.assign(new Error(validation.error.message),{code:validation.error.code,response:result,toolResult:validation});if(ctx&&links)this.completeNode(ctx,invocationNode!,'completed',{usage:result.usage,finishReason:result.finishReason??null});return result;
-    } catch(error) { if(!(error&&typeof error==='object'&&'response' in error))this.store.failInvocation(invocationId);throw error; }
+    } catch(error) {
+      if(!(error&&typeof error==='object'&&'response' in error)){
+        this.store.failInvocation(invocationId);
+        if (signal.aborted) this.providerEvent(run,links,ctx,invocationId,'provider.invocation_cancelled',{});
+        else this.providerEvent(run,links,ctx,invocationId,'provider.invocation_failed',{normalizedFailureCode:toExecutionError(error instanceof Error?error:new Error(String(error))).kind});
+      }
+      throw error;
+    }
   }
 
   async runToolLoop(ctx: AttemptContext, run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, continuationStart = 0, sourceReadsStart = 0, finalizationStart = 0, pointsEnabled = false): Promise<ToolLoopResult> {
@@ -118,10 +131,10 @@ export class ActivityExecutor {
       // §5.6: the attempt signal gates every continuation.
       assertActive(ctx?.signal);
       const continuation=continuationStart+localContinuation;
-      const remaining=remainingMs(deadline);if(remaining<=0)throw new OpportunityDeadlineExceededError();let available=reason==='preparation_research'&&sourceReads>=run.config.limits.sourceReads?baseTools.filter((tool)=>tool!=='search_sources'&&tool!=='read_source'):baseTools;if(phase==='conference'&&conferenceReads>=8)available=available.filter((tool)=>!conferenceReadTools.has(tool));let result:ProviderCallResult;try{result=await this.invoke(run,delegate,reason,continuation,opportunityId,messages,executed,available,Math.min(run.config.provider.timeoutSeconds*1000,remaining),links,ctx);}catch(error){const failure=error as Error&{code?:string;response?:ProviderCallResult;toolResult?:ToolResult};if(!failure.response||!failure.toolResult||failure.toolResult.ok)throw error;if(correctionUsed||failure.toolResult.error.retryable===false)return{...this.safeResolution(reason,opportunityId),modelContinuations:localContinuation+1,sourceReads:sourceReads-sourceReadsStart,memoryWrites:[]};correctionUsed=true;const content=JSON.stringify(failure.toolResult);const correctionPayload=(callId:string,role:'tool'|'user',text:string)=>JSON.stringify({role,content:text,...(role==='tool'?{toolCallId:callId}:{})});if(failure.response.toolCalls.length){messages.push(assistantMessage(failure.response));for(const call of failure.response.toolCalls)messages.push(toolMessage(call.id,content));}else{messages.push({role:'user',content:JSON.stringify(failure.toolResult)});}const sessionInfo=this.store.activeSessionInfo(run.id,delegate.id,phase);const invocationId=this.invocationId(run,links,continuation);if(failure.response.toolCalls.length){for(const [index,call] of failure.response.toolCalls.entries())this.store.saveProviderMessage(`pmsg_correction_${invocationId}_${index}`,run.id,sessionInfo?.id??null,invocationId,1,'tool',content,correctionPayload(call.id,'tool',content),null,null,links.attemptId,links.activityId,'staged',new Date().toISOString());}else this.store.saveProviderMessage(`pmsg_correction_${invocationId}_user`,run.id,sessionInfo?.id??null,invocationId,1,'user',JSON.stringify(failure.toolResult),correctionPayload('','user',JSON.stringify(failure.toolResult)),null,null,links.attemptId,links.activityId,'staged',new Date().toISOString());continue;}
+      const remaining=remainingMs(deadline);if(remaining<=0)throw new OpportunityDeadlineExceededError();let available=reason==='preparation_research'&&sourceReads>=run.config.limits.sourceReads?baseTools.filter((tool)=>tool!=='search_sources'&&tool!=='read_source'):baseTools;if(phase==='conference'&&conferenceReads>=8)available=available.filter((tool)=>!conferenceReadTools.has(tool));let result:ProviderCallResult;try{result=await this.invoke(run,delegate,reason,continuation,opportunityId,messages,executed,available,Math.min(run.config.provider.timeoutSeconds*1000,remaining),links,ctx);}catch(error){const failure=error as Error&{code?:string;response?:ProviderCallResult;toolResult?:ToolResult};if(!failure.response||!failure.toolResult||failure.toolResult.ok)throw error;if(correctionUsed||failure.toolResult.error.retryable===false)return{...this.safeResolution(reason,opportunityId),modelContinuations:localContinuation+1,sourceReads:sourceReads-sourceReadsStart,memoryWrites:[]};correctionUsed=true;const content=JSON.stringify(failure.toolResult);const correctionPayload=(callId:string,role:'tool'|'user',text:string)=>JSON.stringify({role,content:text,...(role==='tool'?{toolCallId:callId}:{})});if(failure.response.toolCalls.length){messages.push(assistantMessage(failure.response));for(const call of failure.response.toolCalls)messages.push(toolMessage(call.id,content));}else{messages.push({role:'user',content:JSON.stringify(failure.toolResult)});}const sessionInfo=this.store.activeSessionInfo(run.id,delegate.id,phase);const invocationId=this.invocationId(run,links,continuation);if(failure.response.toolCalls.length){for(const [index,call] of failure.response.toolCalls.entries())this.store.saveProviderMessage(`pmsg_correction_${invocationId}_${index}`,run.id,sessionInfo?.id??null,invocationId,1,'tool',content,correctionPayload(call.id,'tool',content),null,null,links.attemptId,links.activityId,'staged',new Date().toISOString());}else this.store.saveProviderMessage(`pmsg_correction_${invocationId}_user`,run.id,sessionInfo?.id??null,invocationId,1,'user',JSON.stringify(failure.toolResult),correctionPayload('','user',JSON.stringify(failure.toolResult)),null,null,links.attemptId,links.activityId,'staged',new Date().toISOString());this.providerEvent(run,links,ctx,invocationId,'provider.retry_scheduled',{reason:'correction_required'});continue;}
       messages.push(assistantMessage(result));
       const replayed=result.toolCalls.filter((call)=>executed.has(call.id));
-      if(replayed.length){if(replayed.length!==result.toolCalls.length)throw Object.assign(new Error('A replayed tool call cannot be combined with a new call.'),{code:'duplicate_tool_call'});messages.push(assistantMessage(result));for(const call of replayed){const saved=this.store.toolCallResult(run.id,call.id);if(!saved)throw new Error('The original tool result is unavailable.');messages.push(toolMessage(call.id,saved));storeToolMessage(this.store,run.id,delegate.id,phase,call.id,saved,links);}continue;}
+      if(replayed.length){if(replayed.length!==result.toolCalls.length)throw Object.assign(new Error('A replayed tool call cannot be combined with a new call.'),{code:'duplicate_tool_call'});messages.push(assistantMessage(result));for(const call of replayed){const saved=this.store.toolCallResult(run.id,call.id);if(!saved)throw new Error('The original tool result is unavailable.');messages.push(toolMessage(call.id,saved));storeToolMessage(this.store,run.id,delegate.id,phase,call.id,saved,links);const replayedInvocation=this.store.toolCallInvocationId(run.id,call.id)??this.invocationId(run,links,continuation);this.toolEvent(run,links,replayedInvocation,call.id,call.name,call.arguments,'tool.call_replayed','replayed');}continue;}
       const validation=validateToolBatch(result.toolCalls as ToolCallInput[],reason,continuation,executed,available);
       if(!validation.ok)throw Object.assign(new Error(validation.error.message),{code:validation.error.code});
       for(const call of result.toolCalls)executed.add(call.id);
@@ -129,24 +142,31 @@ export class ActivityExecutor {
       if(resultData.terminal){const content=JSON.stringify(validation);for(const call of result.toolCalls){storeToolMessage(this.store,run.id,delegate.id,phase,call.id,content,links);messages.push(toolMessage(call.id,content));}return {...result,modelContinuations:localContinuation+1,sourceReads:sourceReads-sourceReadsStart,memoryWrites};}
       const mutation=result.toolCalls.find((call)=>call.name==='write_research_bank'||call.name==='write_conference_notes');
       if(mutation){
+        const mutationInvocationId=this.invocationId(run,links,continuation);
+        this.toolEvent(run,links,mutationInvocationId,mutation.id,mutation.name,mutation.arguments,'tool.call_started','running');
         const kind=mutation.name==='write_research_bank'?'research':'notebook';const stored=this.store.readMemory(kind,run.id,delegate.id);const priorWrites=memoryWrites.filter((write)=>write.kind===kind);const current={...stored,revision:stored.revision+priorWrites.length};const content=normalizeText(String(mutation.arguments.content??''));const codePoints=codePointLength(content);const limit=kind==='research'?run.config.limits.bankCodePoints:run.config.limits.notebookCodePoints;const mutationLimit=phase==='conference'&&kind==='notebook'?3:1;
         const toolResult:ToolResult=priorWrites.length>=mutationLimit||priorWrites.some((write)=>write.content===content)?toolError('duplicate_mutation','The Chair can accept only distinct permitted memory updates in this opportunity.',true):Number(mutation.arguments.expected_revision)!==current.revision?toolError('revision_conflict','The stored revision changed. Read the latest revision before you write again.',true):codePoints>limit?toolError('content_too_large','The submitted content exceeds the allowed size.',false):{ok:true,data:{staged:true,kind,revision:current.revision+1,codePoints}};
-        const invocationId=this.invocationId(run,links,continuation);this.store.updateToolCallResult(run.id,mutation.id,JSON.stringify(toolResult),invocationId);const contentResult=JSON.stringify(toolResult);messages.push(toolMessage(mutation.id,contentResult));const sessionInfo=this.store.activeSessionInfo(run.id,delegate.id,phase);this.store.saveProviderMessage(`pmsg_tool_${invocationId}_${mutation.id}`,run.id,sessionInfo?.id??null,invocationId,1,'tool',contentResult,JSON.stringify(toolMessage(mutation.id,contentResult)),null,null,links.attemptId,links.activityId,'staged',new Date().toISOString());
-        if(!toolResult.ok){if(correctionUsed||toolResult.error.retryable===false)return{...this.safeResolution(reason,opportunityId),modelContinuations:localContinuation+1,sourceReads:sourceReads-sourceReadsStart,memoryWrites:[]};correctionUsed=true;continue;}
+        this.toolEvent(run,links,mutationInvocationId,mutation.id,mutation.name,mutation.arguments,toolResult.ok?'tool.call_completed':'tool.call_failed',toolResult.ok?'completed':String(toolResult.error?.code));
+        this.store.updateToolCallResult(run.id,mutation.id,JSON.stringify(toolResult),mutationInvocationId);const contentResult=JSON.stringify(toolResult);messages.push(toolMessage(mutation.id,contentResult));const sessionInfo=this.store.activeSessionInfo(run.id,delegate.id,phase);this.store.saveProviderMessage(`pmsg_tool_${mutationInvocationId}_${mutation.id}`,run.id,sessionInfo?.id??null,mutationInvocationId,1,'tool',contentResult,JSON.stringify(toolMessage(mutation.id,contentResult)),null,null,links.attemptId,links.activityId,'staged',new Date().toISOString());
+        if(!toolResult.ok){if(correctionUsed||toolResult.error.retryable===false)return{...this.safeResolution(reason,opportunityId),modelContinuations:localContinuation+1,sourceReads:sourceReads-sourceReadsStart,memoryWrites:[]};this.providerEvent(run,links,ctx,mutationInvocationId,'provider.retry_scheduled',{reason:'mutation_correction'});correctionUsed=true;continue;}
         // §5.6: the attempt signal gates staging a memory mutation.
         assertActive(ctx?.signal);
-        memoryWrites.push({kind,delegateId:delegate.id,content,codePoints});if(kind==='research')return {...result,modelContinuations:localContinuation+1,sourceReads:sourceReads-sourceReadsStart,memoryWrites};continue;
+        memoryWrites.push({kind,delegateId:delegate.id,content,codePoints});ctx?.stagedWrites.push({kind,delegateId:delegate.id,content,codePoints});this.artifactEvent(run,links,mutationInvocationId,'artifact.write_staged',kind,delegate.id,{revision:current.revision+1,codePoints});if(kind==='research')return {...result,modelContinuations:localContinuation+1,sourceReads:sourceReads-sourceReadsStart,memoryWrites};continue;
       }
       if(!resultData.readOnly)return {...result,modelContinuations:localContinuation+1,sourceReads:sourceReads-sourceReadsStart,memoryWrites};
       const readBatch=result.toolCalls.filter((call)=>conferenceReadTools.has(call.name)).length;
-      if(phase==='conference'&&conferenceReads+readBatch>8){const toolResult=toolError('budget_exhausted','The available reading time for this opportunity has ended.',true);const budgetInvocationId=this.invocationId(run,links,continuation);for(const call of result.toolCalls)this.store.updateToolCallResult(run.id,call.id,JSON.stringify(toolResult),budgetInvocationId);const content=JSON.stringify(toolResult);for(const call of result.toolCalls){messages.push(toolMessage(call.id,content));storeToolMessage(this.store,run.id,delegate.id,phase,call.id,content,links);}if(correctionUsed)return{...this.safeResolution(reason,opportunityId),modelContinuations:localContinuation+1,sourceReads:sourceReads-sourceReadsStart,memoryWrites:[]};correctionUsed=true;continue;}
+      if(phase==='conference'&&conferenceReads+readBatch>8){const toolResult=toolError('budget_exhausted','The available reading time for this opportunity has ended.',true);const budgetInvocationId=this.invocationId(run,links,continuation);for(const call of result.toolCalls)this.store.updateToolCallResult(run.id,call.id,JSON.stringify(toolResult),budgetInvocationId);const content=JSON.stringify(toolResult);for(const call of result.toolCalls){messages.push(toolMessage(call.id,content));storeToolMessage(this.store,run.id,delegate.id,phase,call.id,content,links);}if(correctionUsed)return{...this.safeResolution(reason,opportunityId),modelContinuations:localContinuation+1,sourceReads:sourceReads-sourceReadsStart,memoryWrites:[]};this.providerEvent(run,links,ctx,budgetInvocationId,'provider.retry_scheduled',{reason:'budget_exhausted'});correctionUsed=true;continue;}
       conferenceReads+=readBatch;
       sourceReads+=result.toolCalls.filter((call)=>call.name==='search_sources'||call.name==='read_source').length;
       for(const call of result.toolCalls){
         // §5.6: the attempt signal gates each tool execution.
         assertActive(ctx?.signal);
-        const toolResult=this.executeReadOnlyTool(run,delegate,call as ToolCallInput,links);
         const invocationId=this.invocationId(run,links,continuation);
+        this.toolEvent(run,links,invocationId,call.id,call.name,call.arguments,'tool.call_started','running');
+        const toolResult=this.executeReadOnlyTool(run,delegate,call as ToolCallInput,links);
+        this.toolEvent(run,links,invocationId,call.id,call.name,call.arguments,toolResult.ok?'tool.call_completed':'tool.call_failed',toolResult.ok?'completed':String(toolResult.error?.code));
+        const readKind=call.name==='search_sources'||call.name==='read_source'?'source':call.name==='read_research_bank'?'research':call.name==='read_conference_notes'?'notebook':call.name==='read_transcript'?'transcript':'procedural_state';
+        this.artifactEvent(run,links,invocationId,'artifact.read',readKind,delegate.id,{toolName:call.name,ok:toolResult.ok});
         this.store.updateToolCallResult(run.id,call.id,JSON.stringify(toolResult),invocationId);
         const content=JSON.stringify(toolResult);
         messages.push(toolMessage(call.id,content));
@@ -190,7 +210,21 @@ export class ActivityExecutor {
     const parent = opts?.signal;
     if (parent) {
       if (parent.aborted) controller.abort(new Error('The coordinator stop signal was already aborted.'));
-      else parent.addEventListener('abort', () => controller.abort(STOP_NOW_REASON), { once: true });
+      else parent.addEventListener('abort', () => {
+        // §8.4: the cancel request is observable before the attempt aborts.
+        this.spine.emit({
+          runId: run.id,
+          eventType: 'step_attempt.cancel_requested',
+          authority: 'observational',
+          visibility: 'system',
+          channel: 'technical',
+          stepAttemptId: attemptId,
+          status: 'cancelling',
+          summary: `Stop requested for step attempt ${plan.intendedStepSeq}.`,
+          payload: { attemptId, intendedStepSeq: plan.intendedStepSeq, phaseBefore: plan.phaseBefore, resolutionType: plan.resolutionType, workerEpoch },
+        });
+        controller.abort(STOP_NOW_REASON);
+      }, { once: true });
     }
     const context: AttemptContext = {
       attemptId,
@@ -204,6 +238,7 @@ export class ActivityExecutor {
       signal: controller.signal,
       abort: (reason?: unknown) => { context.abortReason = reason; controller.abort(reason); },
       deadlineAt: Date.now() + run.config.provider.opportunityTimeoutSeconds * 1000,
+      stagedWrites: [],
     };
     const started = this.spine.emit({
       runId: run.id,
@@ -374,6 +409,7 @@ export class ActivityExecutor {
       });
     }
     this.store.clearActiveAttempt(ctx.runId, ctx.attemptId);
+    this.emitAbandonedArtifacts(ctx);
     // §6.1: the terminal lifecycle event is emitted LAST, after every
     // staged record is abandoned and every activity is settled.
     this.spine.emit({
@@ -397,6 +433,7 @@ export class ActivityExecutor {
     this.store.abandonAttemptRecords(ctx.runId, ctx.attemptId);
     this.store.abandonAttemptInvocations(ctx.runId, ctx.attemptId);
     this.store.clearActiveAttempt(ctx.runId, ctx.attemptId);
+    this.emitAbandonedArtifacts(ctx);
     this.spine.emit({
       runId: ctx.runId,
       eventType: 'step_attempt.abandoned',
@@ -455,6 +492,7 @@ export class ActivityExecutor {
       });
     }
     this.store.clearActiveAttempt(ctx.runId, ctx.attemptId);
+    this.emitAbandonedArtifacts(ctx);
     // §6.1: the terminal lifecycle event is emitted LAST, after every
     // staged record is abandoned and every activity is settled.
     this.spine.emit({
@@ -478,6 +516,38 @@ export class ActivityExecutor {
       if (rowStatus !== 'scheduled') continue;
       this.startActivity(ctx, activity);
       this.completeActivity(ctx, activity, { type: 'observation', summary: `${activity.activityType} completed.` });
+    }
+  }
+
+  /** §8.4: the commit phase begins (observational, before the transaction). */
+  emitCommitStarted(runId: string, ctx: AttemptContext): void {
+    this.spine.emit({
+      runId,
+      eventType: 'step_attempt.commit_started',
+      authority: 'observational',
+      visibility: 'system',
+      channel: 'technical',
+      stepAttemptId: ctx.attemptId,
+      status: 'committing',
+      summary: `Step attempt ${ctx.intendedStepSeq} is committing.`,
+      payload: { attemptId: ctx.attemptId, intendedStepSeq: ctx.intendedStepSeq, phaseBefore: ctx.phaseBefore, resolutionType: ctx.resolutionType, workerEpoch: ctx.workerEpoch },
+    });
+  }
+
+  /** §8.3: staged memory writes of a terminalized attempt are abandoned. */
+  private emitAbandonedArtifacts(ctx: AttemptContext): void {
+    for (const write of ctx.stagedWrites) {
+      this.spine.emit({
+        runId: ctx.runId,
+        eventType: 'artifact.write_abandoned',
+        authority: 'observational',
+        visibility: 'system',
+        channel: 'technical',
+        stepAttemptId: ctx.attemptId,
+        status: 'abandoned',
+        summary: `${write.kind} write abandoned for ${write.delegateId}.`,
+        payload: { kind: write.kind, delegateId: write.delegateId, attemptId: ctx.attemptId, codePoints: write.codePoints },
+      });
     }
   }
 
@@ -511,6 +581,57 @@ export class ActivityExecutor {
   private invocationId(run: RunView, links: ActivityLinks | undefined, continuation: number, providerAttempt = 1): string {
     const runHash = createHash('sha256').update(run.id).digest('hex').slice(0, 24);
     return `inv_${runHash}_${links?.attemptId ?? 'sat_unknown'}_${links?.activityId ?? 'act_unknown'}_c${continuation}_p${providerAttempt}`;
+  }
+
+  /** §8.1: provider lifecycle events carry ids + model + usage, never payloads. */
+  private providerEvent(run: RunView, links: ActivityLinks | undefined, ctx: AttemptContext | undefined, invocationId: string, eventType: 'provider.invocation_started' | 'provider.invocation_completed' | 'provider.invocation_failed' | 'provider.invocation_cancelled' | 'provider.retry_scheduled', extra: Record<string, unknown>): void {
+    this.spine.emit({
+      runId: run.id,
+      eventType,
+      authority: 'observational',
+      visibility: 'system',
+      channel: 'technical',
+      ...(links?.attemptId ? { stepAttemptId: links.attemptId } : {}),
+      ...(links?.activityId ? { activityId: links.activityId } : {}),
+      invocationId,
+      status: eventType === 'provider.invocation_failed' ? 'failed' : eventType === 'provider.invocation_cancelled' ? 'cancelled' : eventType === 'provider.invocation_completed' ? 'completed' : eventType === 'provider.retry_scheduled' ? 'scheduled' : 'running',
+      summary: `${eventType} for ${invocationId}.`,
+      payload: { invocationId, attemptId: links?.attemptId ?? null, activityId: links?.activityId ?? null, providerRequestOrdinal: 1, model: run.config.provider.model, ...extra },
+    });
+  }
+
+  /** §8.2: tool lifecycle events with the harness id + provider call id metadata. */
+  private toolEvent(run: RunView, links: ActivityLinks | undefined, invocationId: string, providerCallId: string, toolName: string, argumentsJson: unknown, eventType: 'tool.call_started' | 'tool.call_completed' | 'tool.call_failed' | 'tool.call_replayed', status: string): void {
+    this.spine.emit({
+      runId: run.id,
+      eventType,
+      authority: 'observational',
+      visibility: 'system',
+      channel: 'technical',
+      ...(links?.attemptId ? { stepAttemptId: links.attemptId } : {}),
+      ...(links?.activityId ? { activityId: links.activityId } : {}),
+      invocationId,
+      status,
+      summary: `${toolName} ${eventType.replace('tool.call_', '')}.`,
+      payload: { toolCallId: `tool_${invocationId}_${providerCallId}`, providerCallId, invocationId, activityId: links?.activityId ?? null, attemptId: links?.attemptId ?? null, toolName, argumentHash: sha256Canonical(argumentsJson), status },
+    });
+  }
+
+  /** §8.3: artifact reads and staged writes. */
+  private artifactEvent(run: RunView, links: ActivityLinks | undefined, invocationId: string, eventType: 'artifact.read' | 'artifact.write_staged', kind: string, delegateId: string, extra: Record<string, unknown> = {}): void {
+    this.spine.emit({
+      runId: run.id,
+      eventType,
+      authority: 'observational',
+      visibility: 'system',
+      channel: 'technical',
+      ...(links?.attemptId ? { stepAttemptId: links.attemptId } : {}),
+      ...(links?.activityId ? { activityId: links.activityId } : {}),
+      invocationId,
+      status: 'staged',
+      summary: `${eventType}: ${kind}.`,
+      payload: { kind, delegateId, invocationId, attemptId: links?.attemptId ?? null, activityId: links?.activityId ?? null, ...extra },
+    });
   }
 
   private rootNodeId(activityId: string): string | null {

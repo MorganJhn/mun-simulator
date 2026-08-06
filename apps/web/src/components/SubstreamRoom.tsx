@@ -1,0 +1,337 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { ArrowLeft, Send } from 'lucide-react';
+import type {
+  Delegate,
+  SubstreamActionBody,
+  SubstreamActionResponse,
+  SubstreamDetail,
+  SubstreamMessage,
+  SubstreamMessagesResponse,
+  SubstreamOpportunity,
+  SubstreamSubmissionBody,
+  SubstreamSubmissionResponse,
+  SubstreamSummary,
+} from '../types.js';
+import { formatClock, request, title } from '../lib.js';
+import { InlineNotice, SectionHeader, StatusIndicator } from './primitives.js';
+import { SubstreamMembers } from './SubstreamMembers.js';
+import { DocumentWorkspace } from './DocumentWorkspace.js';
+import { RoomTurnBudget } from './RoomTurnBudget.js';
+import { RoomAccessBadge } from './SubstreamLobby.js';
+import '../styles/substreams.css';
+
+export type SubstreamRoomProps = {
+  runId: string;
+  room: SubstreamSummary;
+  detail: SubstreamDetail | undefined;
+  detailLoading: boolean;
+  delegates: Delegate[];
+  representedDelegateId: string | undefined;
+  onRepresentedDelegateChange: (delegateId: string | undefined) => void;
+  onBack: () => void;
+  onChanged: () => void;
+};
+
+/** One room: header + session state, turn-opportunity banner, live message
+ * thread, members, working paper, and the cycle turn budget. Messages poll
+ * GET .../messages?after=<latest> every 4 s while the room is active; no
+ * other private room data is polled. */
+export function SubstreamRoom({ runId, room, detail, detailLoading, delegates, representedDelegateId, onRepresentedDelegateChange, onBack, onChanged }: SubstreamRoomProps) {
+  const status = detail?.room.status ?? room.status;
+  const session = detail?.session ?? undefined;
+  const cycle = session?.cycle;
+  const statusTone: 'active' | 'warning' | 'neutral' =
+    status === 'active' ? 'active' : status === 'forming' ? 'warning' : 'neutral';
+
+  // Incremental message thread: the poll cursor is the newest roomSeq we
+  // have seen; each poll returns only rows newer than it.
+  const [after, setAfter] = useState(0);
+  const [thread, setThread] = useState<SubstreamMessage[]>([]);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [submitPending, setSubmitPending] = useState<string | undefined>();
+  const [submitError, setSubmitError] = useState<Record<string, string>>({});
+  const [submitDone, setSubmitDone] = useState<Record<string, string>>({});
+  const [actionPending, setActionPending] = useState(false);
+  const [actionError, setActionError] = useState<string | undefined>();
+  const [actionDone, setActionDone] = useState<string | undefined>();
+
+  useEffect(() => {
+    setAfter(0);
+    setThread([]);
+    setDrafts({});
+    setSubmitError({});
+    setSubmitDone({});
+    setActionError(undefined);
+    setActionDone(undefined);
+    setActionPending(false);
+  }, [room.id]);
+
+  const messages = useQuery({
+    queryKey: ['substream-messages', runId, room.id, after, representedDelegateId],
+    queryFn: () => request<SubstreamMessagesResponse>(`/api/v2/runs/${runId}/substreams/${room.id}/messages?after=${after}&limit=200`, {
+      headers: representedDelegateId ? { 'X-MUN-Delegate': representedDelegateId } : {},
+    }),
+    enabled: Boolean(runId),
+    refetchInterval: status === 'active' ? 4000 : false,
+  });
+
+  // Merge a fetched page into the thread (dedupe by roomSeq, ascending) and
+  // advance the poll cursor; the room detail's initial messages seed the
+  // thread the same way.
+  const mergeMessages = useCallback((incoming: SubstreamMessage[] | undefined, latestRoomSeq: number) => {
+    if (incoming && incoming.length > 0) {
+      setThread((current) => {
+        const merged = current.slice();
+        for (const message of incoming) {
+          if (!merged.some((existing) => existing.roomSeq === message.roomSeq)) merged.push(message);
+        }
+        merged.sort((a, b) => a.roomSeq - b.roomSeq);
+        return merged;
+      });
+    }
+    setAfter((current) => (latestRoomSeq > current ? latestRoomSeq : current));
+  }, []);
+  useEffect(() => {
+    const page = messages.data;
+    if (!page) return;
+    mergeMessages(page.messages, page.latestRoomSeq);
+  }, [messages.data, mergeMessages]);
+  useEffect(() => {
+    if (!detail) return;
+    mergeMessages(detail.messages, detail.room.latestRoomSeq);
+  }, [detail, mergeMessages]);
+
+  const countryOf = (delegateId: string): string =>
+    delegates.find((delegate) => delegate.id === delegateId)?.country ?? delegateId;
+
+  const openTurns = useMemo(
+    () => (detail?.myOpportunities ?? []).filter((item) => item.actionKind === 'substream_room_turn' && item.status === 'open'),
+    [detail],
+  );
+  const members = detail?.members ?? [];
+
+  const submitTurn = async (opportunity: SubstreamOpportunity) => {
+    setSubmitPending(opportunity.id);
+    setSubmitError((current) => ({ ...current, [opportunity.id]: '' }));
+    try {
+      if (room.parentSessionId === null) {
+        setSubmitError((current) => ({ ...current, [opportunity.id]: 'The room has no parent session; submissions are not possible.' }));
+        return;
+      }
+      const raw = drafts[opportunity.id] ?? '';
+      let submission: Record<string, unknown>;
+      try {
+        submission = JSON.parse(raw) as Record<string, unknown>;
+      } catch {
+        setSubmitError((current) => ({ ...current, [opportunity.id]: 'Submission is not valid JSON.' }));
+        return;
+      }
+      if (typeof submission !== 'object' || submission === null || Array.isArray(submission)) {
+        setSubmitError((current) => ({ ...current, [opportunity.id]: 'Submission must be a JSON object.' }));
+        return;
+      }
+      const body: SubstreamSubmissionBody = {
+        expected_parent_session_id: room.parentSessionId,
+        expected_cycle: opportunity.cycle ?? cycle ?? 0,
+        expected_room_seq: detail?.room.latestRoomSeq ?? room.latestRoomSeq,
+        submission,
+      };
+      const result = await request<SubstreamSubmissionResponse>(`/api/v2/runs/${runId}/substreams/${room.id}/submissions`, {
+        method: 'POST',
+        headers: { 'Idempotency-Key': `sub-${opportunity.id}`, 'X-MUN-Delegate': opportunity.delegateId },
+        body: JSON.stringify(body),
+      });
+      setSubmitDone((current) => ({ ...current, [opportunity.id]: `Submitted as ${result.status}.` }));
+      onChanged();
+    } catch (error) {
+      setSubmitError((current) => ({ ...current, [opportunity.id]: error instanceof Error ? error.message : 'The submission failed.' }));
+    } finally {
+      setSubmitPending(undefined);
+    }
+  };
+
+  const applyAction = async (partial: Omit<SubstreamActionBody, 'expected_parent_session_id'>, key: string) => {
+    if (!representedDelegateId) return;
+    if (room.parentSessionId === null) {
+      setActionError('The room has no parent session; actions are not possible.');
+      return;
+    }
+    setActionPending(true);
+    setActionError(undefined);
+    setActionDone(undefined);
+    try {
+      const body: SubstreamActionBody = { expected_parent_session_id: room.parentSessionId, ...partial };
+      await request<SubstreamActionResponse>(`/api/v2/runs/${runId}/substreams/${room.id}/actions`, {
+        method: 'POST',
+        headers: { 'Idempotency-Key': key, 'X-MUN-Delegate': representedDelegateId },
+        body: JSON.stringify(body),
+      });
+      setActionDone('Applied.');
+      onChanged();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'The action failed.');
+    } finally {
+      setActionPending(false);
+    }
+  };
+
+  const requestToJoin = () => {
+    void applyAction({ expected_cycle: cycle ?? 0, action: { action: 'request_to_join' } }, `join-${room.id}-${representedDelegateId}`);
+  };
+  const acceptInvite = () => {
+    void applyAction({
+      expected_cycle: cycle ?? 0,
+      action: { action: 'respond_to_invite', invite_id: `rmem_${room.id}_${representedDelegateId}`, accept: true },
+    }, `invite-${room.id}-${representedDelegateId}`);
+  };
+
+  const actingMembership = members.find((member) => member.delegateId === representedDelegateId);
+
+  const canRequestJoin = !actingMembership && room.access !== 'invite_only';
+  const invitedPending = actingMembership?.role === 'invited' && actingMembership.status === 'pending';
+
+  if (detailLoading && !detail) {
+    return <div className="substream-room"><InlineNotice title="Loading room">Reading room state…</InlineNotice></div>;
+  }
+  if (!detail) {
+    return <div className="substream-room"><InlineNotice title="Room unavailable" tone="warning">The room detail could not be loaded.</InlineNotice></div>;
+  }
+
+  return (
+    <div className="substream-room">
+      <div className="substream-room__header">
+        <button type="button" className="btn btn--ghost btn--sm" onClick={onBack}><ArrowLeft size={14} />All rooms</button>
+        <span className="substream-room__title">{room.title}</span>
+        <span className="substream-room__kind">{title(room.kind)}</span>
+        <RoomAccessBadge access={room.access} />
+        <StatusIndicator tone={statusTone} label={title(status)} />
+        {session ? (
+          <span className="substream-room__session">
+            <strong>Cycle {session.cycle}</strong>
+            <span>{Math.floor(session.remainingSeconds / 60)}m {session.remainingSeconds % 60}s remaining</span>
+            {session.finalCycle ? <span className="access-badge access-badge--request_to_join">Final cycle</span> : null}
+          </span>
+        ) : null}
+        {delegates.length > 0 ? (
+          <span className="substream-join substream-join--header">
+            <label htmlFor={`act-as-${room.id}`}>Act as</label>
+            <select
+              id={`act-as-${room.id}`}
+              value={representedDelegateId ?? ''}
+              onChange={(event) => onRepresentedDelegateChange(event.target.value || undefined)}
+            >
+              {delegates.map((delegate) => (
+                <option key={delegate.id} value={delegate.id}>{delegate.country}</option>
+              ))}
+            </select>
+          </span>
+        ) : null}
+      </div>
+
+      {openTurns.length > 0 ? (
+        <div className="substream-section">
+          <SectionHeader title="Your turn" detail={`${openTurns.length} open opportunity${openTurns.length === 1 ? '' : 's'}`} />
+          {openTurns.map((opportunity) => (
+            <div key={opportunity.id} className="substream-opportunity">
+              <div className="substream-opportunity__head">
+                <span className="substream-opportunity__title">Room turn for {countryOf(opportunity.delegateId)}</span>
+                <span className="substream-opportunity__meta">
+                  {opportunity.cycle !== null ? `Cycle ${opportunity.cycle}` : ''}
+                  {opportunity.cycle !== null ? ' · ' : ''}expected room seq {detail.room.latestRoomSeq}
+                </span>
+              </div>
+              <div className="substream-submit">
+                <textarea
+                  aria-label={`Turn submission for ${countryOf(opportunity.delegateId)}`}
+                  aria-invalid={Boolean(submitError[opportunity.id])}
+                  value={drafts[opportunity.id] ?? defaultDraft(opportunity, room)}
+                  onChange={(event) => setDrafts((current) => ({ ...current, [opportunity.id]: event.target.value }))}
+                  spellCheck={false}
+                />
+                <div className="substream-submit__row">
+                  <button type="button" className="btn btn--sm btn--primary" disabled={submitPending === opportunity.id} onClick={() => void submitTurn(opportunity)}>
+                    <Send size={13} />Submit turn
+                  </button>
+                  {submitPending === opportunity.id ? <span className="substream-submit__done">Submitting…</span> : null}
+                  {submitDone[opportunity.id] ? <span className="substream-submit__done">{submitDone[opportunity.id]}</span> : null}
+                  {submitError[opportunity.id] ? <span className="substream-submit__error">{submitError[opportunity.id]}</span> : null}
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      <div className="substream-section">
+        <SectionHeader title="Messages" {...(thread.length > 0 ? { detail: `${thread.length} message${thread.length === 1 ? '' : 's'}` } : {})} />
+        {thread.length === 0 ? (
+          <InlineNotice title="No messages yet">Messages appear when delegates take turns in this room.</InlineNotice>
+        ) : (
+          <div className="substream-thread">
+            {thread.map((message) => (
+              <div key={message.roomSeq} className="substream-message">
+                <div className="substream-message__head">
+                  <span className="substream-message__sender">{countryOf(message.senderDelegateId)}</span>
+                  <span className="substream-message__time">{formatClock(message.createdAt)} · #{message.roomSeq}</span>
+                </div>
+                <p className="substream-message__text">{message.text}</p>
+                {message.addressedDelegateIds.length > 0 ? (
+                  <span className="substream-message__addressed">
+                    <strong>To:</strong> {message.addressedDelegateIds.map(countryOf).join(', ')}{message.responseRequested ? ' · response requested' : ''}
+                  </span>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="substream-section">
+        <SectionHeader title="Members" detail={`${members.length} member${members.length === 1 ? '' : 's'}`} />
+        <SubstreamMembers members={members} delegates={delegates} />
+      </div>
+
+      {detail.document ? (
+        <div className="substream-section">
+          <SectionHeader title="Workspace" />
+          <DocumentWorkspace document={detail.document} room={room} />
+        </div>
+      ) : null}
+
+      <div className="substream-section">
+        <SectionHeader title="Turn budget" {...(cycle !== undefined ? { detail: `Cycle ${cycle}` } : {})} />
+        <RoomTurnBudget budgets={detail.budgets} cycle={cycle} />
+      </div>
+
+      {canRequestJoin || invitedPending ? (
+        <div className="substream-join">
+          <span>Acting as {representedDelegateId ? countryOf(representedDelegateId) : '—'}</span>
+          {canRequestJoin ? (
+            <button type="button" className="btn btn--sm" disabled={actionPending} onClick={requestToJoin}>Request to join</button>
+          ) : null}
+          {invitedPending ? (
+            <button type="button" className="btn btn--sm" disabled={actionPending} onClick={acceptInvite}>Accept invite</button>
+          ) : null}
+          {actionDone ? <span className="substream-submit__done">{actionDone}</span> : null}
+          {actionError ? <span className="substream-submit__error">{actionError}</span> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** Prefill the submission editor with a valid post-message turn; the
+ * operator can extend it with room actions or a document batch. */
+function defaultDraft(opportunity: SubstreamOpportunity, room: SubstreamSummary): string {
+  return JSON.stringify(
+    {
+      opportunity_id: opportunity.id,
+      room_id: room.id,
+      terminal_action: 'post_room_message',
+      message: { text: '' },
+    },
+    null,
+    2,
+  );
+}

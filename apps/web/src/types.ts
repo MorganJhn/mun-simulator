@@ -585,3 +585,125 @@ export type DiagTab = 'state' | 'context' | 'calls' | 'integrity';
 
 /** Activity rail display policy per destination. */
 export type ActivityState = 'pinned' | 'hidden';
+
+// ---------------------------------------------------------------------------
+// Phase 4 — substreams / deliberation rooms (contract §C, §UI)
+// ---------------------------------------------------------------------------
+
+export type SubstreamRoomAccess = 'open' | 'request_to_join' | 'invite_only';
+export type SubstreamRoomPersistence = 'ephemeral' | 'persistent';
+
+/** GET /api/v2/runs/:runId/substreams — one lobby card (contract §C). */
+export type SubstreamSummary = {
+  id: string;
+  kind: string;
+  title: string;
+  purpose: string;
+  access: SubstreamRoomAccess;
+  persistence: SubstreamRoomPersistence;
+  status: string;
+  hostDelegateId: string | null;
+  memberCount: number;
+  maxMembers: number;
+  latestRoomSeq: number;
+  primaryDocumentId: string | null;
+  parentSessionId: string | null;
+  createdStepSeq: number;
+};
+
+export type SubstreamMember = {
+  roomId: string;
+  delegateId: string;
+  role: string;
+  status: string;
+  invitedByDelegateId: string | null;
+  joinedStepSeq: number | null;
+  leftStepSeq: number | null;
+};
+
+export type SubstreamMessage = {
+  roomSeq: number;
+  senderDelegateId: string;
+  text: string;
+  textHash: string;
+  basedOnRoomSeq: number | null;
+  replyToMessageId: string | null;
+  addressedDelegateIds: string[];
+  referencedDocumentIds: string[];
+  referencedClauseIds: string[];
+  responseRequested: boolean;
+  controllerType: string | null;
+  createdAt: string;
+};
+
+export type SubstreamBudget = {
+  roomId: string;
+  cycle: number;
+  turnBudget: number;
+  turnsConsumed: number;
+  staleRetriesUsed: number;
+};
+
+export type SubstreamDocument = {
+  id: string;
+  title: string;
+  topic: string;
+  currentRevision: number;
+  primaryRoomId: string | null;
+};
+
+export type SubstreamOpportunity = {
+  id: string;
+  windowId: string;
+  delegateId: string;
+  actionKind: string;
+  status: string;
+  cycle: number | null;
+  roomId: string | null;
+  createdAt: string;
+  submissionJson: string | null;
+};
+
+export type SubstreamSession = {
+  id: string;
+  cycle: number;
+  stage: string;
+  remainingSeconds: number;
+  finalCycle: boolean;
+};
+
+/** GET /api/v2/runs/:runId/substreams/:roomId (contract §C). */
+export type SubstreamDetail = {
+  room: SubstreamSummary;
+  session: SubstreamSession | null;
+  members: SubstreamMember[];
+  messages: SubstreamMessage[];
+  budgets: SubstreamBudget[];
+  document: SubstreamDocument | null;
+  myOpportunities: SubstreamOpportunity[];
+};
+
+export type SubstreamMessagesResponse = { messages: SubstreamMessage[]; latestRoomSeq: number };
+export type SubstreamMembersResponse = { members: SubstreamMember[] };
+export type SubstreamActionResponse = { room: SubstreamSummary; members: SubstreamMember[]; myMembership: SubstreamMember | null };
+export type SubstreamSubmissionResponse = { opportunityId: string; status: string };
+
+/** POST action bodies (snake_case, matching the API's request schema). */
+export type SubstreamRoomAction =
+  | { action: 'request_to_join' }
+  | { action: 'respond_to_invite'; invite_id: string; accept: boolean }
+  | { action: 'enter_room' }
+  | { action: 'leave_room' };
+
+export type SubstreamActionBody = {
+  expected_parent_session_id: string;
+  expected_cycle: number;
+  action: SubstreamRoomAction;
+};
+
+export type SubstreamSubmissionBody = {
+  expected_parent_session_id: string;
+  expected_cycle: number;
+  expected_room_seq: number;
+  submission: Record<string, unknown>;
+};

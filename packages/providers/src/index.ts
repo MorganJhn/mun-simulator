@@ -25,9 +25,12 @@ export class DeterministicMockAdapter implements ProviderAdapter {
   async countTokens(input: { text: string }): Promise<{ tokens: number }> { return { tokens: Math.ceil(Buffer.byteLength(input.text,'utf8') / 2) }; }
   async complete(input: ProviderCallInput): Promise<ProviderCallResult> {
     const suffix = `${input.country} synthetic note ${input.continuation}.`;
-    const leadDelegate=input.delegateId==='del_1'||input.delegateId.endsWith('_del_1');
-    const secondDelegate=input.delegateId==='del_2'||input.delegateId.endsWith('_del_2');
-    const thirdDelegate=input.delegateId==='del_3'||input.delegateId.endsWith('_del_3');
+    // Roster-position detection is id-format agnostic: legacy (`del_1`) and
+    // run-scoped (`del_<hash>_0001`) delegate ids both end in the position.
+    const leadDelegate=input.delegateId==='del_1'||input.delegateId.endsWith('_del_1')||input.delegateId.endsWith('_0001');
+    const secondDelegate=input.delegateId==='del_2'||input.delegateId.endsWith('_del_2')||input.delegateId.endsWith('_0002');
+    const thirdDelegate=input.delegateId==='del_3'||input.delegateId.endsWith('_del_3')||input.delegateId.endsWith('_0003');
+    const nextPosition=input.delegateId.replace(/_0001$/,'_0002').replace(/del_1$/,'del_2');
     if(this.profile==='fault_injection'&&input.opportunityId==='fault-timeout')throw new Error('Synthetic timeout.');
     if(this.profile==='fault_injection'&&input.opportunityId==='fault-transport')throw new Error('Synthetic transport failure.');
     if (input.reason === 'preparation_research' || input.reason === 'preparation_finalize') {
@@ -42,7 +45,7 @@ export class DeterministicMockAdapter implements ProviderAdapter {
     if (input.reason === 'floor_intent') { if (this.profile === 'no_action') return call(input,'end_turn',{ opportunity_id:input.opportunityId,outcome:'no_action' }); return call(input,'request_floor',{ opportunity_id:input.opportunityId }); }
     if (input.reason === 'recognized_speech') return call(input,'give_speech',{ opportunity_id:input.opportunityId,text:this.profile==='fault_injection'&&leadDelegate?'synthetic '.repeat(20_000):`The delegate of ${input.country} supports synthetic transparency measures for peaceful outer space use.` });
     if (input.reason === 'listen_to_utterance') { const priorNotes=(input.messages??[]).filter((message)=>message.role==='tool'&&message.content.includes('"staged":true')&&message.content.includes('"kind":"notebook"')).length;const content=`${input.country} synthetic listener note ${priorNotes+1}.`;if(this.profile==='fault_injection'&&leadDelegate&&input.continuation===1)return call(input,'write_conference_notes',{content:`${input.country} synthetic listener note 1.`,expected_revision:1});if(this.profile==='fault_injection'&&secondDelegate&&input.continuation===0)return call(input,'write_conference_notes',{content:'X'.repeat(8001),expected_revision:0});if(this.profile==='fault_injection'&&thirdDelegate&&input.continuation<2)return withCallId(call(input,input.continuation===0?'write_conference_notes':'write_conference_notes',{content,expected_revision:input.continuation}),`duplicate_${input.opportunityId}`);if(input.continuation>0)return call(input,'end_turn',{opportunity_id:input.opportunityId,outcome:'observation_complete'});return call(input,'write_conference_notes',{content,expected_revision:priorNotes}); }
-    if (input.reason === 'formal_point') { if(this.profile==='fault_injection'&&leadDelegate)return call(input,'raise_point',{opportunity_id:input.opportunityId,point_type:'information',target:'del_2',content:'Can the delegate clarify the verification measure?'});return call(input,'end_turn',{opportunity_id:input.opportunityId,outcome:'no_action'}); }
+    if (input.reason === 'formal_point') { if(this.profile==='fault_injection'&&leadDelegate)return call(input,'raise_point',{opportunity_id:input.opportunityId,point_type:'information',target:nextPosition,content:'Can the delegate clarify the verification measure?'});return call(input,'end_turn',{opportunity_id:input.opportunityId,outcome:'no_action'}); }
     if (input.reason === 'answer_directed_point') return call(input,'answer_point',{opportunity_id:input.opportunityId,point_event_id:input.opportunityId.replace('opp_point_answer_',''),text:'The delegation has no further response.'});
     return call(input,'end_turn',{ opportunity_id:input.opportunityId,outcome:'observation_complete' });
   }

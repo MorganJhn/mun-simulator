@@ -196,9 +196,9 @@ export class SqliteRunControlRepository implements RunControlRepository {
     this.db.prepare('UPDATE run_control SET worker_owner=?,worker_epoch=?,lease_expires_at=?,heartbeat_at=?,control_revision=control_revision+1,updated_at=? WHERE run_id=?')
       .run(owner, epoch, leaseExpiresAt, heartbeatAt, this.clock.now(), runId);
   }
-  heartbeat(runId: string, owner: string, expiresAt: string): boolean {
-    const result = this.db.prepare('UPDATE run_control SET heartbeat_at=?,lease_expires_at=?,updated_at=? WHERE run_id=? AND worker_owner=?')
-      .run(this.clock.now(), expiresAt, this.clock.now(), runId, owner);
+  heartbeat(runId: string, owner: string, epoch: number, expiresAt: string): boolean {
+    const result = this.db.prepare('UPDATE run_control SET heartbeat_at=?,lease_expires_at=?,updated_at=? WHERE run_id=? AND worker_owner=? AND worker_epoch=?')
+      .run(this.clock.now(), expiresAt, this.clock.now(), runId, owner, epoch);
     return result.changes === 1;
   }
   clearActiveAttempt(runId: string): void {
@@ -404,50 +404,37 @@ export class SqliteStreamMomentRepository implements StreamMomentRepository {
     // §10.4: compare-and-swap — only newer events may update a moment;
     // equal is idempotent, older is ignored without regressing the row.
     this.db.prepare(`
-      INSERT INTO stream_moments(id,run_id,first_stream_seq,last_stream_seq,revision,projection_version,kind,hierarchy_level,visibility,activity_id,step_attempt_id,committed_step_id,actor_id,status,title,summary,metadata_json,started_at,completed_at)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      INSERT INTO stream_moments(id,run_id,first_stream_seq,last_stream_seq,revision,projection_version,kind,hierarchy_level,visibility,activity_id,step_attempt_id,committed_step_id,actor_id,status,title,summary,metadata_json,started_at,completed_at,projector_name,projection_generation)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(id) DO UPDATE SET
-        last_stream_seq=excluded.last_stream_seq,
-        revision=excluded.revision,
-        projection_version=excluded.projection_version,
-        hierarchy_level=excluded.hierarchy_level,
-        visibility=excluded.visibility,
-        activity_id=excluded.activity_id,
-        step_attempt_id=excluded.step_attempt_id,
-        committed_step_id=excluded.committed_step_id,
-        actor_id=excluded.actor_id,
-        status=excluded.status,
-        title=excluded.title,
-        summary=excluded.summary,
-        metadata_json=excluded.metadata_json,
-        started_at=excluded.started_at,
-        completed_at=excluded.completed_at
+        last_stream_seq=excluded.last_stream_seq, revision=excluded.revision, projection_version=excluded.projection_version,
+        hierarchy_level=excluded.hierarchy_level, visibility=excluded.visibility, activity_id=excluded.activity_id,
+        step_attempt_id=excluded.step_attempt_id, committed_step_id=excluded.committed_step_id, actor_id=excluded.actor_id,
+        status=excluded.status, title=excluded.title, summary=excluded.summary, metadata_json=excluded.metadata_json,
+        started_at=excluded.started_at, completed_at=excluded.completed_at, projection_generation=excluded.projection_generation
       WHERE excluded.last_stream_seq > stream_moments.last_stream_seq
-    `).run(
-      moment.id, moment.runId, moment.firstStreamSeq, moment.lastStreamSeq, moment.revision, moment.projectionVersion,
+    `).run(moment.id, moment.runId, moment.firstStreamSeq, moment.lastStreamSeq, moment.revision, moment.projectionVersion,
       moment.kind, moment.hierarchyLevel, moment.visibility, moment.activityId ?? null, moment.stepAttemptId ?? null,
       moment.committedStepId ?? null, moment.actorId ?? null, moment.status, moment.title, moment.summary ?? null,
-      JSON.stringify(moment.metadata), moment.startedAt, moment.completedAt ?? null,
-    );
+      JSON.stringify(moment.metadata), moment.startedAt, moment.completedAt ?? null, 'committee-stream-v1', 0);
   }
   get(momentId: string): StreamMoment | undefined {
-    const row = this.db.prepare('SELECT * FROM stream_moments WHERE id=?').get(momentId) as Record<string, unknown> | undefined;
+    const row = this.db.prepare("SELECT * FROM stream_moments WHERE id=? AND projector_name='committee-stream-v1'").get(momentId) as Record<string, unknown> | undefined;
     return row ? this.mapRow(row) : undefined;
   }
-  listForRun(runId: string): StreamMoment[] {
-    return (this.db.prepare('SELECT * FROM stream_moments WHERE run_id=? ORDER BY first_stream_seq,last_stream_seq,id').all(runId) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
+  listForRun(runId: string, projectorName = 'committee-stream-v1'): StreamMoment[] {
+    return (this.db.prepare('SELECT * FROM stream_moments WHERE run_id=? AND projector_name=? ORDER BY first_stream_seq,last_stream_seq,id').all(runId, projectorName) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
   }
-  /** §10.2: snapshot pagination by stable moment ordering (offset, not stream seq). */
-  listPage(runId: string, offset: number, limit: number, publicOnly = false): StreamMoment[] {
+  listPage(runId: string, offset: number, limit: number, publicOnly = false, projectorName = 'committee-stream-v1'): StreamMoment[] {
     const filter = publicOnly ? " AND visibility IN ('public','system')" : '';
-    return (this.db.prepare(`SELECT * FROM stream_moments WHERE run_id=?${filter} ORDER BY first_stream_seq,last_stream_seq,id LIMIT ? OFFSET ?`).all(runId, limit, offset) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
+    return (this.db.prepare(`SELECT * FROM stream_moments WHERE run_id=? AND projector_name=?${filter} ORDER BY first_stream_seq,last_stream_seq,id LIMIT ? OFFSET ?`).all(runId, projectorName, limit, offset) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
   }
-  countForRun(runId: string, publicOnly = false): number {
+  countForRun(runId: string, publicOnly = false, projectorName = 'committee-stream-v1'): number {
     const filter = publicOnly ? " AND visibility IN ('public','system')" : '';
-    return (this.db.prepare(`SELECT COUNT(*) AS n FROM stream_moments WHERE run_id=?${filter}`).get(runId) as { n: number }).n;
+    return (this.db.prepare(`SELECT COUNT(*) AS n FROM stream_moments WHERE run_id=? AND projector_name=?${filter}`).get(runId, projectorName) as { n: number }).n;
   }
-  deleteForRun(runId: string): void {
-    this.db.prepare('DELETE FROM stream_moments WHERE run_id=?').run(runId);
+  deleteForRun(runId: string, projectorName = 'committee-stream-v1'): void {
+    this.db.prepare('DELETE FROM stream_moments WHERE run_id=? AND projector_name=?').run(runId, projectorName);
   }
   getProjectionState(runId: string, projectorName: string): { projectionVersion: number; lastStreamSeq: number; projectionGeneration: number; rebuildInProgress: boolean } | undefined {
     const row = this.db.prepare('SELECT projection_version,last_stream_seq,projection_generation,rebuild_in_progress FROM stream_projection_state WHERE run_id=? AND projector_name=?').get(runId, projectorName) as { projection_version: number; last_stream_seq: number; projection_generation: number; rebuild_in_progress: number } | undefined;

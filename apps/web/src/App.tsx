@@ -12,7 +12,7 @@ import { RunsPage } from './components/RunsPage.js';
 import { CreateRunSheet } from './components/CreateRunSheet.js';
 import { RunDetailsSheet } from './components/RunDetailsSheet.js';
 import { SettingsPage } from './components/SettingsPage.js';
-import { fallbackDraft, request, settingsStorageKey } from './lib.js';
+import { fallbackDraft, operatorToken, request, settingsStorageKey } from './lib.js';
 import type {
   ContextReading,
   ControlAction,
@@ -187,97 +187,139 @@ export function App() {
   // are coalesced: a connect replays up to 2000 events, and a step commit
   // alone fans out into hundreds of messages; per-message refetches would
   // storm the API.
+  // §F2: the live stream never carries a ?view flag. EventSource cannot set
+  // Authorization headers, so an operator build exchanges its principal for a
+  // short-lived signed stream ticket (scoped to run + view + expiry); a
+  // public build connects without one. Errors close the socket and reconnect
+  // with a fresh ticket, so an expired ticket never silently downgrades the
+  // stream to public.
   useEffect(() => {
     if (!runId) return;
-    const stream = new EventSource(`/api/v2/runs/${runId}/live?view=omniscient`);
-    let connected = false;
-    const pendingKeys = new Set<string>();
-    let flushTimer: number | undefined;
-    // Moment deltas are merged in batches too: a connect replays up to 2000
-    // events, and patching the cache per message would re-render the whole
-    // stream view hundreds of times (each patch changes the moments array).
-    const momentBuffer: StreamMoment[] = [];
-    let patchTimer: number | undefined;
-    const flushMoments = () => {
-      if (momentBuffer.length === 0) return;
-      const batch = momentBuffer.splice(0, momentBuffer.length);
-      queryClient.setQueryData<StreamSnapshot | undefined>(['stream', runId], (current) => {
-        if (!current) return current;
-        let next = current.moments.slice();
-        let latest = current.latestStreamSeq;
-        let changed = false;
-        for (const moment of batch) {
-          const index = next.findIndex((item) => item.id === moment.id);
-          if (index >= 0 && next[index]!.revision >= moment.revision) continue;
-          if (index >= 0) next[index] = moment;
-          else next.push(moment);
-          changed = true;
-          latest = Math.max(latest, moment.lastStreamSeq);
+    let disposed = false;
+    let stream: EventSource | null = null;
+    let retryTimer: number | undefined;
+    const attachStream = (source: EventSource) => {
+      let connected = false;
+      const pendingKeys = new Set<string>();
+      let flushTimer: number | undefined;
+      // Moment deltas are merged in batches: a connect replays a large
+      // backlog, and patching the cache per message would re-render the
+      // whole stream view hundreds of times (each patch changes the moments
+      // array).
+      const momentBuffer: StreamMoment[] = [];
+      let patchTimer: number | undefined;
+      const flushMoments = () => {
+        if (momentBuffer.length === 0) return;
+        const batch = momentBuffer.splice(0, momentBuffer.length);
+        queryClient.setQueryData<StreamSnapshot | undefined>(['stream', runId], (current) => {
+          if (!current) return current;
+          let next = current.moments.slice();
+          let latest = current.latestStreamSeq;
+          let changed = false;
+          for (const moment of batch) {
+            const index = next.findIndex((item) => item.id === moment.id);
+            if (index >= 0 && next[index]!.revision >= moment.revision) continue;
+            if (index >= 0) next[index] = moment;
+            else next.push(moment);
+            changed = true;
+            latest = Math.max(latest, moment.lastStreamSeq);
+          }
+          if (!changed) return current;
+          next.sort((a, b) => a.firstStreamSeq - b.firstStreamSeq || a.lastStreamSeq - b.lastStreamSeq);
+          return { ...current, moments: next, latestStreamSeq: latest };
+        });
+      };
+      const scheduleInvalidate = (key: string[]) => {
+        pendingKeys.add(JSON.stringify(key));
+        if (flushTimer !== undefined) return;
+        flushTimer = window.setTimeout(() => {
+          flushTimer = undefined;
+          const keys = [...pendingKeys].map((keyText) => JSON.parse(keyText) as string[]);
+          pendingKeys.clear();
+          for (const key of keys) void queryClient.invalidateQueries({ queryKey: key });
+        }, 250);
+      };
+      const handle = (message: MessageEvent<string>) => {
+        let data: { moment?: StreamMoment; streamSeq?: number } | undefined;
+        try {
+          data = JSON.parse(message.data) as { moment?: StreamMoment; streamSeq?: number };
+        } catch {
+          return;
         }
-        if (!changed) return current;
-        next.sort((a, b) => a.firstStreamSeq - b.firstStreamSeq || a.lastStreamSeq - b.lastStreamSeq);
-        return { ...current, moments: next, latestStreamSeq: latest };
-      });
+        if (!connected) {
+          connected = true;
+          scheduleInvalidate(['stream', runId]);
+          return;
+        }
+        const moment = data?.moment;
+        if (moment) {
+          momentBuffer.push(moment);
+          if (patchTimer === undefined) {
+            patchTimer = window.setTimeout(() => {
+              patchTimer = undefined;
+              flushMoments();
+            }, 250);
+          }
+        }
+        if (message.type === 'step.committed') {
+          scheduleInvalidate(['steps', runId]);
+          scheduleInvalidate(['step-detail', runId]);
+          scheduleInvalidate(['events', runId]);
+          // Committed v1 records the stream card model reads (Phase 9: the
+          // dual-write period is over; these stay as the audit source).
+          scheduleInvalidate(['invocations', runId]);
+          scheduleInvalidate(['tool-calls', runId]);
+          scheduleInvalidate(['context', runId]);
+          scheduleInvalidate(['traces', runId]);
+        } else if (message.type === 'run.status_changed' || message.type === 'run.control_updated') {
+          scheduleInvalidate(['run', runId]);
+          scheduleInvalidate(['events', runId]);
+          scheduleInvalidate(['invocations', runId]);
+        } else if (message.type === 'activity.updated') {
+          scheduleInvalidate(['activity', runId]);
+        } else if (message.type.startsWith('trace.node')) {
+          scheduleInvalidate(['activity-trace', runId]);
+        }
+      };
+      const eventTypes = ['stream.moment_added', 'stream.moment_updated', 'activity.updated', 'trace.node_added', 'trace.node_updated', 'trace.node_completed', 'step.committed', 'run.control_updated', 'run.status_changed'];
+      for (const eventType of eventTypes) source.addEventListener(eventType, handle);
+      return () => {
+        for (const eventType of eventTypes) source.removeEventListener(eventType, handle);
+        if (flushTimer !== undefined) window.clearTimeout(flushTimer);
+        if (patchTimer !== undefined) window.clearTimeout(patchTimer);
+      };
     };
-    const scheduleInvalidate = (key: string[]) => {
-      pendingKeys.add(JSON.stringify(key));
-      if (flushTimer !== undefined) return;
-      flushTimer = window.setTimeout(() => {
-        flushTimer = undefined;
-        const keys = [...pendingKeys].map((keyText) => JSON.parse(keyText) as string[]);
-        pendingKeys.clear();
-        for (const key of keys) void queryClient.invalidateQueries({ queryKey: key });
-      }, 250);
+    const openWith = (url: string) => {
+      if (disposed) return;
+      const source = new EventSource(url);
+      const detach = attachStream(source);
+      source.onerror = () => {
+        source.close();
+        detach();
+        if (!disposed && retryTimer === undefined) retryTimer = window.setTimeout(connect, 1000);
+      };
+      stream = source;
     };
-    const handle = (message: MessageEvent<string>) => {
-      let data: { moment?: StreamMoment; streamSeq?: number } | undefined;
-      try {
-        data = JSON.parse(message.data) as { moment?: StreamMoment; streamSeq?: number };
-      } catch {
+    const connect = () => {
+      if (disposed) return;
+      retryTimer = undefined;
+      const token = operatorToken();
+      if (!token) {
+        openWith(`/api/v2/runs/${runId}/live`);
         return;
       }
-      if (!connected) {
-        connected = true;
-        scheduleInvalidate(['stream', runId]);
-        return;
-      }
-      const moment = data?.moment;
-      if (moment) {
-        momentBuffer.push(moment);
-        if (patchTimer === undefined) {
-          patchTimer = window.setTimeout(() => {
-            patchTimer = undefined;
-            flushMoments();
-          }, 250);
-        }
-      }
-      if (message.type === 'step.committed') {
-        scheduleInvalidate(['steps', runId]);
-        scheduleInvalidate(['step-detail', runId]);
-        scheduleInvalidate(['events', runId]);
-        // Committed v1 records the stream card model reads (Phase 9: the
-        // dual-write period is over; these stay as the audit source).
-        scheduleInvalidate(['invocations', runId]);
-        scheduleInvalidate(['tool-calls', runId]);
-        scheduleInvalidate(['context', runId]);
-        scheduleInvalidate(['traces', runId]);
-      } else if (message.type === 'run.status_changed' || message.type === 'run.control_updated') {
-        scheduleInvalidate(['run', runId]);
-        scheduleInvalidate(['events', runId]);
-        scheduleInvalidate(['invocations', runId]);
-      } else if (message.type === 'activity.updated') {
-        scheduleInvalidate(['activity', runId]);
-      } else if (message.type.startsWith('trace.node')) {
-        scheduleInvalidate(['activity-trace', runId]);
-      }
+      void request<{ ticket: string }>(`/api/v1/runs/${runId}/stream-ticket`, { method: 'POST', body: JSON.stringify({}) })
+        .then(({ ticket }) => openWith(`/api/v2/runs/${runId}/live?ticket=${encodeURIComponent(ticket)}`))
+        .catch(() => {
+          if (!disposed && retryTimer === undefined) retryTimer = window.setTimeout(connect, 2000);
+        });
     };
-    const eventTypes = ['stream.moment_added', 'stream.moment_updated', 'activity.updated', 'trace.node_added', 'trace.node_updated', 'trace.node_completed', 'step.committed', 'run.control_updated', 'run.status_changed'];
-    for (const eventType of eventTypes) stream.addEventListener(eventType, handle);
+    connect();
     return () => {
-      for (const eventType of eventTypes) stream.removeEventListener(eventType, handle);
-      stream.close();
-      if (flushTimer !== undefined) window.clearTimeout(flushTimer);
-      if (patchTimer !== undefined) window.clearTimeout(patchTimer);
+      disposed = true;
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
+      stream?.close();
+      stream = null;
     };
   }, [runId]);
 

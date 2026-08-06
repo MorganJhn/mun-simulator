@@ -28,10 +28,10 @@ import { sha256Canonical } from '../../domain/src/canonical-json.js';
 // ---- Provider/tool orchestration migrated from SimulationEngine (phase 7, §13.1) ----
 type PendingMemoryWrite = {kind:'research'|'notebook';delegateId:string;content:string;codePoints:number};
 export type ToolLoopResult = ProviderCallResult & { modelContinuations:number;sourceReads:number;memoryWrites:PendingMemoryWrite[];budgetExhausted?:boolean };
-type ActivityLinks = { attemptId: string; activityId: string };
+type ActivityLinks = { attemptId: string; activityId: string; invocationId?: string };
 const assistantMessage=(result:ProviderCallResult):ProviderMessage=>({role:'assistant',content:result.content,...(result.toolCalls.length?{toolCalls:result.toolCalls.map((call)=>({id:call.id,name:call.name,arguments:call.arguments}))}:{})});
 const toolMessage=(toolCallId:string,content:string):ProviderMessage=>({role:'tool',content,toolCallId});
-const storeToolMessage=(store:HarnessDatabase,runId:string,delegateId:string,phase:'preparation'|'conference',providerCallId:string,content:string,links?:ActivityLinks):void=>{const sessionInfo=store.activeSessionInfo(runId,delegateId,phase);const invocation=store.toolCallInvocationId(runId,providerCallId);store.saveProviderMessage(`pmsg_tool_${invocation ?? 'legacy'}_${providerCallId}`,runId,sessionInfo?.id??null,invocation ?? null,1,'tool',content,JSON.stringify(toolMessage(providerCallId,content)),null,null,links?.attemptId??null,links?.activityId??null,'staged',new Date().toISOString());};
+const storeToolMessage=(store:HarnessDatabase,runId:string,delegateId:string,phase:'preparation'|'conference',providerCallId:string,content:string,links?:ActivityLinks):void=>{const sessionInfo=store.activeSessionInfo(runId,delegateId,phase);const invocation=links?.invocationId;if(!invocation)throw new Error('Tool message provenance requires an invocation id.');store.saveProviderMessage(`pmsg_tool_${invocation}_${providerCallId}`,runId,sessionInfo?.id??null,invocation,1,'tool',content,JSON.stringify(toolMessage(providerCallId,content)),null,null,links?.attemptId??null,links?.activityId??null,'staged',new Date().toISOString());};
 const conferenceReadTools=new Set(['read_research_bank','read_conference_notes','read_transcript','inspect_current_state']);
 
 export interface AttemptContext extends AttemptExecutionContext {
@@ -43,10 +43,9 @@ export interface AttemptContext extends AttemptExecutionContext {
   workerOwner: string;
   workerEpoch: number;
   firstStreamSeq: number;
-  /** Reason passed to `abort()`, when the attempt signal has aborted. */
   abortReason?: unknown;
-  /** §8.3: memory writes staged by this attempt (artifact lifecycle). */
   stagedWrites: Array<{ kind: 'research' | 'notebook'; delegateId: string; content: string; codePoints: number }>;
+  dispose(): void;
 }
 
 /** Sentinel reason for a `stop_now` abort (exported for coordinator use). */
@@ -157,6 +156,10 @@ export class ActivityExecutor {
       // §5.6: the attempt signal gates every continuation.
       assertActive(ctx?.signal);
       const continuation=continuationStart+localContinuation;
+      // §D1/§D2: every tool message in this continuation is provenance-linked
+      // to the deterministic invocation-lineage id (never reverse-resolved
+      // from the raw provider call id).
+      links.invocationId=this.invocationId(run,links,continuation);
       const remaining=remainingMs(deadline);if(remaining<=0)throw new OpportunityDeadlineExceededError();let available=reason==='preparation_research'&&sourceReads>=run.config.limits.sourceReads?baseTools.filter((tool)=>tool!=='search_sources'&&tool!=='read_source'):baseTools;if(phase==='conference'&&conferenceReads>=8)available=available.filter((tool)=>!conferenceReadTools.has(tool));let result:ProviderCallResult;try{result=await this.invoke(run,delegate,reason,continuation,opportunityId,messages,executed,available,Math.min(run.config.provider.timeoutSeconds*1000,remaining),links,ctx);}catch(error){const failure=error as Error&{code?:string;response?:ProviderCallResult;toolResult?:ToolResult};if(!failure.response||!failure.toolResult||failure.toolResult.ok)throw error;if(correctionUsed||failure.toolResult.error.retryable===false)return{...this.safeResolution(reason,opportunityId),modelContinuations:localContinuation+1,sourceReads:sourceReads-sourceReadsStart,memoryWrites:[]};correctionUsed=true;const content=JSON.stringify(failure.toolResult);const correctionPayload=(callId:string,role:'tool'|'user',text:string)=>JSON.stringify({role,content:text,...(role==='tool'?{toolCallId:callId}:{})});if(failure.response.toolCalls.length){messages.push(assistantMessage(failure.response));for(const call of failure.response.toolCalls)messages.push(toolMessage(call.id,content));}else{messages.push({role:'user',content:JSON.stringify(failure.toolResult)});}const sessionInfo=this.store.activeSessionInfo(run.id,delegate.id,phase);const invocationId=this.invocationId(run,links,continuation);if(failure.response.toolCalls.length){for(const [index,call] of failure.response.toolCalls.entries())this.store.saveProviderMessage(`pmsg_correction_${invocationId}_${index}`,run.id,sessionInfo?.id??null,invocationId,1,'tool',content,correctionPayload(call.id,'tool',content),null,null,links.attemptId,links.activityId,'staged',new Date().toISOString());}else this.store.saveProviderMessage(`pmsg_correction_${invocationId}_user`,run.id,sessionInfo?.id??null,invocationId,1,'user',JSON.stringify(failure.toolResult),correctionPayload('','user',JSON.stringify(failure.toolResult)),null,null,links.attemptId,links.activityId,'staged',new Date().toISOString());this.providerEvent(run,links,ctx,invocationId,'provider.retry_scheduled',{reason:'correction_required'});continue;}
       messages.push(assistantMessage(result));
       const replayed=result.toolCalls.filter((call)=>executed.has(call.id));
@@ -230,83 +233,24 @@ export class ActivityExecutor {
   /** §12.1: attempt row, step_attempt.started, scheduled activities, events. */
   openAttempt(run: RunView, plan: ResolutionPlan, opts?: { workerOwner?: string; signal?: AbortSignal }): AttemptContext {
     const workerEpoch = plan.workerEpoch;
-    const workerOwner = opts?.workerOwner ?? 'engine'; // §16.2: fenced coordinator workers pass their lease owner
+    const workerOwner = opts?.workerOwner ?? `test-${this.ids.stepAttemptId(run.id, plan.intendedStepSeq, workerEpoch, plan.retryOrdinal)}`;
     const retryOf = this.latestAttemptId(run.id, plan.intendedStepSeq, workerEpoch);
     const attemptId = this.ids.stepAttemptId(run.id, plan.intendedStepSeq, workerEpoch, plan.retryOrdinal);
-    // §4.2: one execution controller per step attempt. The coordinator's
-    // stop signal is forwarded so `stop_now` aborts every branch of this
-    // attempt; a terminal branch failure aborts through the same controller.
     const controller = new AbortController();
     const parent = opts?.signal;
+    let removeParentAbort = () => {};
     if (parent) {
-      if (parent.aborted) controller.abort(new Error('The coordinator stop signal was already aborted.'));
-      else parent.addEventListener('abort', () => {
-        // §8.4: the cancel request is observable before the attempt aborts.
-        this.spine.emit({
-          runId: run.id,
-          eventType: 'step_attempt.cancel_requested',
-          authority: 'observational',
-          visibility: 'system',
-          channel: 'technical',
-          stepAttemptId: attemptId,
-          status: 'cancelling',
-          summary: `Stop requested for step attempt ${plan.intendedStepSeq}.`,
-          payload: { attemptId, intendedStepSeq: plan.intendedStepSeq, phaseBefore: plan.phaseBefore, resolutionType: plan.resolutionType, workerEpoch },
-        });
-        controller.abort(STOP_NOW_REASON);
-      }, { once: true });
+      const forward = () => { this.spine.emit({ runId: run.id, eventType: 'step_attempt.cancel_requested', authority: 'observational', visibility: 'system', channel: 'technical', stepAttemptId: attemptId, status: 'cancelling', summary: `Stop requested for step attempt ${plan.intendedStepSeq}.`, payload: { attemptId, intendedStepSeq: plan.intendedStepSeq, phaseBefore: plan.phaseBefore, resolutionType: plan.resolutionType, workerEpoch } }); controller.abort(STOP_NOW_REASON); };
+      if (parent.aborted) forward(); else { parent.addEventListener('abort', forward, { once: true }); removeParentAbort = () => parent.removeEventListener('abort', forward); }
     }
-    const context: AttemptContext = {
-      attemptId,
-      runId: run.id,
-      intendedStepSeq: plan.intendedStepSeq,
-      phaseBefore: plan.phaseBefore,
-      resolutionType: plan.resolutionType,
-      workerOwner,
-      workerEpoch,
-      firstStreamSeq: 0,
-      signal: controller.signal,
-      abort: (reason?: unknown) => { context.abortReason = reason; controller.abort(reason); },
-      deadlineAt: Date.now() + run.config.provider.opportunityTimeoutSeconds * 1000,
-      stagedWrites: [],
-    };
-    const started = this.spine.emit({
-      runId: run.id,
-      eventType: 'step_attempt.started',
-      authority: 'observational',
-      visibility: 'system',
-      channel: 'technical',
-      stepAttemptId: attemptId,
-      status: 'running',
-      summary: `Step attempt ${plan.intendedStepSeq} started.`,
-      payload: { attemptId, intendedStepSeq: plan.intendedStepSeq, phaseBefore: plan.phaseBefore, resolutionType: plan.resolutionType, workerEpoch, ...(retryOf ? { retryOfAttemptId: retryOf } : {}) },
-    });
-    context.firstStreamSeq = started.streamSeq;
-    // §4.5: the attempt records the authoritative state it planned against;
-    // commit re-validates this hash before any shared state is committed.
-    const stateBeforeHash = sha256Canonical(this.store.state(run.id));
-    this.store.insertAttempt(attemptId, run.id, retryOf, plan.intendedStepSeq, plan.phaseBefore, plan.resolutionType, 'running', workerOwner, workerEpoch, started.streamSeq, null, started.occurredAt, null, null, stateBeforeHash, plan.retryOrdinal);
-    if (workerOwner !== 'engine') {
-      // §16.4: pause_after_step inspects the active attempt; the coordinator
-      // clears it on cancel/commit via clearActiveAttempt.
+    const context: AttemptContext = { attemptId, runId: run.id, intendedStepSeq: plan.intendedStepSeq, phaseBefore: plan.phaseBefore, resolutionType: plan.resolutionType, workerOwner, workerEpoch, firstStreamSeq: 0, signal: controller.signal, abort: (reason?: unknown) => { context.abortReason = reason; controller.abort(reason); }, deadlineAt: Date.now() + run.config.provider.opportunityTimeoutSeconds * 1000, stagedWrites: [], dispose: () => removeParentAbort() };
+    this.store.transaction(() => {
+      const started = this.spine.emit({ runId: run.id, eventType: 'step_attempt.started', authority: 'observational', visibility: 'system', channel: 'technical', stepAttemptId: attemptId, status: 'running', summary: `Step attempt ${plan.intendedStepSeq} started.`, payload: { attemptId, intendedStepSeq: plan.intendedStepSeq, phaseBefore: plan.phaseBefore, resolutionType: plan.resolutionType, workerEpoch, ...(retryOf ? { retryOfAttemptId: retryOf } : {}) } });
+      context.firstStreamSeq = started.streamSeq;
+      this.store.insertAttempt(attemptId, run.id, retryOf, plan.intendedStepSeq, plan.phaseBefore, plan.resolutionType, 'running', workerOwner, workerEpoch, started.streamSeq, null, started.occurredAt, null, null, sha256Canonical(this.store.state(run.id)), plan.retryOrdinal);
       this.store.setActiveAttempt(run.id, attemptId, workerOwner);
-    }
-    for (const activity of plan.activities) {
-      this.store.insertActivity(activity.id, run.id, attemptId, null, null, null, activity.opportunityId ?? null, activity.actorId, activity.activityType, activity.triggerType, activity.triggerRef ?? null, 'scheduled', null, null, null, started.streamSeq, null, started.occurredAt, null);
-      this.spine.emit({
-        runId: run.id,
-        eventType: 'activity.scheduled',
-        authority: 'observational',
-        visibility: 'omniscient',
-        channel: 'ambient',
-        stepAttemptId: attemptId,
-        activityId: activity.id,
-        ...(activity.actorId ? { actorId: activity.actorId } : {}),
-        status: 'scheduled',
-        summary: `${activity.activityType} scheduled.`,
-        payload: { activityId: activity.id, activityType: activity.activityType, actorId: activity.actorId, ordinal: activity.ordinal, triggerType: activity.triggerType, ...(activity.triggerRef ? { triggerRef: activity.triggerRef } : {}) },
-      });
-    }
+      for (const activity of plan.activities) { this.store.insertActivity(activity.id, run.id, attemptId, null, null, null, activity.opportunityId ?? null, activity.actorId, activity.activityType, activity.triggerType, activity.triggerRef ?? null, 'scheduled', null, null, null, started.streamSeq, null, started.occurredAt, null); this.spine.emit({ runId: run.id, eventType: 'activity.scheduled', authority: 'observational', visibility: 'omniscient', channel: 'ambient', stepAttemptId: attemptId, activityId: activity.id, ...(activity.actorId ? { actorId: activity.actorId } : {}), status: 'scheduled', summary: `${activity.activityType} scheduled.`, payload: { activityId: activity.id, activityType: activity.activityType, actorId: activity.actorId, ordinal: activity.ordinal, triggerType: activity.triggerType, ...(activity.triggerRef ? { triggerRef: activity.triggerRef } : {}) } }); }
+    });
     this.activityByKey = new Map(plan.activities.map((activity) => [this.activityKey(activity), activity]));
     return context;
   }
@@ -423,7 +367,7 @@ export class ActivityExecutor {
     // abandoned row can be relinked by a racing branch.
     this.store.abandonAttemptRecords(ctx.runId, ctx.attemptId);
     this.store.abandonAttemptInvocations(ctx.runId, ctx.attemptId);
-    const open = this.store.openActivities(ctx.attemptId, ['scheduled','running']);
+    const open = this.store.openActivities(ctx.attemptId, ['scheduled', 'running', 'waiting']);
     for (const activity of open) {
       // §9.4/§9.6.3: open trace nodes are cancelled with the activity.
       this.settleOpenNodes(ctx, activity.id, 'cancelled');
@@ -510,8 +454,9 @@ export class ActivityExecutor {
         payload: { activityId: row.id, activityType: row.activity_type, actorId: row.actor_id, triggerType: row.trigger_type },
       });
     }
-    const open = this.store.openActivities(ctx.attemptId, ['running','waiting']);
+    const open = this.store.openActivities(ctx.attemptId, ['running', 'waiting']);
     for (const row of open) {
+      this.settleOpenNodes(ctx, row.id, 'failed');
       this.store.failActivity(row.id, now, error.message);
       this.spine.emit({
         runId: ctx.runId,

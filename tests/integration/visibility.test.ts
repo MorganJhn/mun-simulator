@@ -1,10 +1,12 @@
 /**
- * Addendum §12: visibility enforcement and run isolation.
+ * Addendum §12/Phase 0 §F: visibility enforcement, principal authorization,
+ * and run isolation.
  *
- * §12.1-§12.3 X-MUN-View public|omniscient; public excludes delegate-private
- * events, omniscient trace events, provider calls, private context, memory,
- * and source accesses AT THE QUERY LEVEL (403 before touching the store);
- * §12.4 every entity query is scoped by run_id; §12.5 required tests.
+ * §F1 X-MUN-View / ?view are display preferences, never authorization:
+ * omniscient requires a trusted operator principal (Authorization: Bearer
+ * <MUN_OPERATOR_TOKEN>); everything else resolves to public and private
+ * endpoints reject with 403 BEFORE touching the store. §12.4 every entity
+ * query is scoped by run_id; §12.5 required tests.
  */
 import { describe, expect, it } from 'vitest';
 import { mkdtempSync } from 'node:fs';
@@ -13,6 +15,9 @@ import { join, resolve } from 'node:path';
 import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { buildServer } from '../../apps/api/src/server.js';
+
+const OPERATOR_TOKEN = 'visibility-test-operator-token';
+process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;
 
 async function setup() {
   const root = mkdtempSync(join(tmpdir(), 'mun-vis-'));
@@ -33,9 +38,10 @@ async function setup() {
   return { store, app, runA, runB, server, base };
 }
 
-async function get(base: string, path: string, view?: string): Promise<{ status: number; body: unknown }> {
+async function get(base: string, path: string, view?: string, operator = false): Promise<{ status: number; body: unknown }> {
   const headers: Record<string, string> = {};
   if (view !== undefined) headers['x-mun-view'] = view;
+  if (operator) headers['authorization'] = `Bearer ${OPERATOR_TOKEN}`;
   const response = await fetch(`${base}${path}`, { headers });
   const text = await response.text();
   let body: unknown = null;
@@ -64,7 +70,7 @@ describe('visibility enforcement and run isolation (§12)', () => {
   it('activity + trace of run A cannot be fetched through run B URL over HTTP', async () => {
     const { app, runA, runB, server, base } = await setup();
     const activityId = (app.store.db.prepare('SELECT id FROM activities WHERE run_id=? LIMIT 1').get(runA.id) as { id: string }).id;
-    const omni = { 'x-mun-view': 'omniscient' };
+    const omni = { 'x-mun-view': 'omniscient', authorization: `Bearer ${OPERATOR_TOKEN}` };
     const crossActivity = await fetch(`${base}/api/v2/runs/${runB.id}/activities/${activityId}`, { headers: omni });
     expect(crossActivity.status).toBe(404);
     const crossTrace = await fetch(`${base}/api/v2/runs/${runB.id}/activities/${activityId}/trace`, { headers: omni });
@@ -98,19 +104,27 @@ describe('visibility enforcement and run isolation (§12)', () => {
     await server.close();
   });
 
-  it('omniscient mode receives the permitted private diagnostics', async () => {
+  it('omniscient mode requires an operator principal and receives the permitted private diagnostics', async () => {
     const { app, runA, server, base } = await setup();
-    const invocations = await get(base, `/api/v1/runs/${runA.id}/invocations`, 'omniscient');
+    // §F1: the header alone must NOT elevate — no operator principal → 403.
+    const denied = await get(base, `/api/v1/runs/${runA.id}/invocations`, 'omniscient');
+    expect(denied.status).toBe(403);
+    expect((denied.body as { error?: { code?: string } }).error?.code).toBe('visibility_forbidden');
+    // An operator principal may request the private diagnostics.
+    const invocations = await get(base, `/api/v1/runs/${runA.id}/invocations`, 'omniscient', true);
     expect(invocations.status).toBe(200);
     expect((invocations.body as unknown[]).length).toBeGreaterThan(0);
-    const calls = await get(base, `/api/v1/runs/${runA.id}/provider-calls`, 'omniscient');
+    const calls = await get(base, `/api/v1/runs/${runA.id}/provider-calls`, 'omniscient', true);
     expect(calls.status).toBe(200);
     const delegateId = (app.store.delegates(runA.id)[0] as { id: string }).id;
-    const debug = await get(base, `/api/v1/runs/${runA.id}/delegates/${delegateId}/debug`, 'omniscient');
+    const debug = await get(base, `/api/v1/runs/${runA.id}/delegates/${delegateId}/debug`, 'omniscient', true);
     expect(debug.status).toBe(200);
     const stepId = (app.store.db.prepare('SELECT id FROM resolution_steps WHERE run_id=? LIMIT 1').get(runA.id) as { id: string }).id;
-    const step = await get(base, `/api/v2/runs/${runA.id}/steps/${stepId}`, 'omniscient');
+    const step = await get(base, `/api/v2/runs/${runA.id}/steps/${stepId}`, 'omniscient', true);
     expect(step.status).toBe(200);
+    // §F1: the query parameter is equally inert without a principal.
+    const queryDenied = await fetch(`${base}/api/v2/runs/${runA.id}/stream?after=0&limit=10&view=omniscient`);
+    expect(queryDenied.status).toBe(200); // public view is served, not elevated
     await server.close();
   });
 
@@ -132,7 +146,7 @@ describe('visibility enforcement and run isolation (§12)', () => {
 
   it('omniscient stream projection contains no private data; private events flow on the event stream (§22.15)', async () => {
     const { app, runA, server, base } = await setup();
-    const omni = await get(base, `/api/v2/runs/${runA.id}/stream?after=0&limit=500`, 'omniscient');
+    const omni = await get(base, `/api/v2/runs/${runA.id}/stream?after=0&limit=500`, 'omniscient', true);
     const publicStream = await get(base, `/api/v2/runs/${runA.id}/stream?after=0&limit=500`, 'public');
     const omniMoments = (omni.body as { moments: Array<{ visibility: string }> }).moments;
     const publicMoments = (publicStream.body as { moments: Array<{ visibility: string }> }).moments;

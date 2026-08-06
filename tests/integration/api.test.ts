@@ -6,11 +6,14 @@ import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { buildServer } from '../../apps/api/src/server.js';
 
+const OPERATOR_TOKEN = 'api-test-operator-token';
+process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;
+
 describe('HTTP API',()=>{
   it('creates and advances a run through the shared command layer',async()=>{
     const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'scenarios'),join(root,'exports'));const server=buildServer(app);
     const created=await server.inject({method:'POST',url:'/api/v1/runs',headers:{'idempotency-key':'api-create'},payload:{scenarioId:'smoke-paros',mode:'mock'}});expect(created.statusCode).toBe(201);const run=created.json() as {id:string};const listed=await server.inject({method:'GET',url:'/api/v1/runs'});expect(listed.statusCode).toBe(200);expect(listed.json()).toEqual([expect.objectContaining({id:run.id,config:expect.objectContaining({scenarioId:'smoke-paros'})})]);const fetched=await server.inject({method:'GET',url:`/api/v1/runs/${run.id}`});expect(fetched.statusCode).toBe(200);
-    const command=await server.inject({method:'POST',url:`/api/v1/runs/${run.id}/commands`,headers:{'idempotency-key':'api-step'},payload:{commandId:'api-step',type:'advance_one_step'}});expect(command.statusCode).toBe(200);const context=await server.inject({method:'GET',url:`/api/v1/runs/${run.id}/context`,headers:{'x-mun-view':'omniscient'}});expect(context.json()).toHaveLength(1);const repeated=await server.inject({method:'POST',url:`/api/v1/runs/${run.id}/commands`,headers:{'idempotency-key':'api-step'},payload:{commandId:'api-step',type:'advance_one_step'}});expect(repeated.body).toBe(command.body);await server.close();store.close();
+    const command=await server.inject({method:'POST',url:`/api/v1/runs/${run.id}/commands`,headers:{'idempotency-key':'api-step'},payload:{commandId:'api-step',type:'advance_one_step'}});expect(command.statusCode).toBe(200);const context=await server.inject({method:'GET',url:`/api/v1/runs/${run.id}/context`,headers:{'x-mun-view':'omniscient','authorization':`Bearer ${OPERATOR_TOKEN}`}});expect(context.json()).toHaveLength(1);const repeated=await server.inject({method:'POST',url:`/api/v1/runs/${run.id}/commands`,headers:{'idempotency-key':'api-step'},payload:{commandId:'api-step',type:'advance_one_step'}});expect(repeated.body).toBe(command.body);await server.close();store.close();
   },20_000);
   it('runs and lists provider capability probes through the required routes',async()=>{
     const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'scenarios'),join(root,'exports'));const server=buildServer(app);
@@ -43,7 +46,7 @@ describe('HTTP API',()=>{
   it('lists committed tool calls as run audit resources',async()=>{
     const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'scenarios'),join(root,'exports'));const run=await app.createRun({scenarioId:'smoke-paros'});const server=buildServer(app);
     await app.executeCommand(run.id,'tool-audit-step','advance_one_step');
-    const response=await server.inject({method:'GET',url:`/api/v1/runs/${run.id}/tool-calls`,headers:{'x-mun-view':'omniscient'}});
+    const response=await server.inject({method:'GET',url:`/api/v1/runs/${run.id}/tool-calls`,headers:{'x-mun-view':'omniscient','authorization':`Bearer ${OPERATOR_TOKEN}`}});
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual(expect.arrayContaining([expect.objectContaining({invocationId:expect.any(String),name:expect.any(String),status:expect.any(String),argumentsJson:expect.any(String),resultJson:expect.any(String)})]));
     await server.close();store.close();

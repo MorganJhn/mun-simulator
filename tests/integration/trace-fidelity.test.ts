@@ -17,6 +17,7 @@ import { SimulationEngine } from '../../packages/engine/src/index.js';
 import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput, type ProviderCallResult } from '../../packages/providers/src/index.js';
 import { abortReasonError } from '../../packages/domain/src/cancellation.js';
 import { buildV2TraceTree } from '../../apps/web/src/traceTree.v2.js';
+import { leasedAdvance } from '../../packages/test-support/src/index.js';
 
 type TraceRow = { id: string; parent_node_id: string | null; node_type: string; status: string; label: string };
 
@@ -44,7 +45,7 @@ describe('persisted trace fidelity (§9)', () => {
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'trace' });
-    await new SimulationEngine(store, scriptedProvider()).advance(run.id);
+    await leasedAdvance(store, new SimulationEngine(store, scriptedProvider()), run.id);
     const rows = traceRows(store, run.id);
     const rootNode = rows.find((row) => row.node_type === 'activity_root');
     expect(rootNode).toBeTruthy();
@@ -77,7 +78,7 @@ describe('persisted trace fidelity (§9)', () => {
       async probe() { return {}; },
       async complete(): Promise<ProviderCallResult> { throw new Error('provider exploded'); },
     };
-    await expect(new SimulationEngine(store, provider).advance(run.id)).rejects.toThrow();
+    await expect(leasedAdvance(store, new SimulationEngine(store, provider), run.id)).rejects.toThrow();
     const rows = traceRows(store, run.id);
     expect(rows.some((row) => row.node_type === 'failure')).toBe(true);
     expect(rows.every((row) => ['completed', 'failed', 'cancelled', 'abandoned'].includes(row.status))).toBe(true);
@@ -108,7 +109,7 @@ describe('persisted trace fidelity (§9)', () => {
       },
     };
     const controller = new AbortController();
-    const advancing = new SimulationEngine(store, provider).advance(run.id, { signal: controller.signal });
+    const advancing = leasedAdvance(store, new SimulationEngine(store, provider), run.id, { signal: controller.signal });
     for (let i = 0; i < 300; i += 1) {
       const started = store.db.prepare("SELECT COUNT(*) AS n FROM activity_trace_nodes WHERE run_id=? AND node_type='provider_invocation'").get(run.id) as { n: number };
       if (started.n > 0) break;
@@ -145,7 +146,7 @@ describe('persisted trace fidelity (§9)', () => {
     };
     // The worker is presumed dead: its advance hangs forever inside the
     // provider call, leaving an open attempt + running trace nodes.
-    void new SimulationEngine(store, provider).advance(run.id);
+    void leasedAdvance(store, new SimulationEngine(store, provider), run.id);
     for (let i = 0; i < 300; i += 1) {
       const started = store.db.prepare("SELECT COUNT(*) AS n FROM activity_trace_nodes WHERE run_id=? AND node_type='provider_invocation'").get(run.id) as { n: number };
       if (started.n > 0) break;
@@ -173,7 +174,7 @@ describe('persisted trace fidelity (§9)', () => {
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'trace-reason' });
-    await new SimulationEngine(store, scriptedProvider()).advance(run.id);
+    await leasedAdvance(store, new SimulationEngine(store, scriptedProvider()), run.id);
     const rows = traceRows(store, run.id);
     expect(rows.some((row) => row.node_type === 'reasoning' && row.status === 'completed')).toBe(false);
     expect(rows.some((row) => /reasoning/i.test(row.label))).toBe(false);
@@ -185,7 +186,7 @@ describe('persisted trace fidelity (§9)', () => {
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'trace-terminal' });
-    const completed = await new SimulationEngine(store, scriptedProvider()).advance(run.id);
+    const completed = await leasedAdvance(store, new SimulationEngine(store, scriptedProvider()), run.id);
     expect(completed).toMatchObject({ outcome: 'committed' });
     const open = store.db.prepare("SELECT COUNT(*) AS n FROM activity_trace_nodes WHERE run_id=? AND status IN ('running','pending')").get(run.id) as { n: number };
     expect(open.n).toBe(0);
@@ -197,7 +198,7 @@ describe('persisted trace fidelity (§9)', () => {
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'trace-frontend' });
-    await new SimulationEngine(store, scriptedProvider()).advance(run.id);
+    await leasedAdvance(store, new SimulationEngine(store, scriptedProvider()), run.id);
     const nodes = store.db.prepare('SELECT * FROM activity_trace_nodes WHERE run_id=? ORDER BY started_at,id').all(run.id) as Array<Record<string, unknown>>;
     const response: import('../../apps/web/src/types.js').ActivityTraceResponse = {
       runId: run.id,

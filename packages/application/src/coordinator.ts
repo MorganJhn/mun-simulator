@@ -6,6 +6,7 @@
  * desired_state is running. `stop_now` aborts the in-flight attempt; the
  * abort is observed at the commit point, so no shared state is committed.
  */
+import { randomUUID } from 'node:crypto';
 import type { HarnessDatabase } from '../../persistence/src/index.js';
 import type { WorkerLeaseRepository } from '../../ports/src/index.js';
 import type { RunControlView } from '../../domain/src/run-control.js';
@@ -80,7 +81,7 @@ export class RunCoordinator {
     // §16.2 worker acquisition: transactional, rejects unexpired owners,
     // increments worker_epoch, sets owner/expiry/heartbeat, emits
     // technical.worker_acquired.
-    const owner = `coordinator-${process.pid}`;
+    const owner = ['coordinator', String(process.pid), randomUUID(), runId, randomUUID()].join('-');
     const ttlMs = this.opts.leaseTtlMs ?? DEFAULT_LEASE_TTL_MS;
     const lease = this.leases.acquire({ runId, owner, ttlMs, now: new Date().toISOString() });
     if (!lease.ok) return;
@@ -89,7 +90,7 @@ export class RunCoordinator {
     const signal = new AbortController();
     this.signals.set(runId, signal);
     const heartbeat = setInterval(() => {
-      this.control.heartbeat(runId, owner, new Date(Date.now() + ttlMs).toISOString());
+      this.control.heartbeat(runId, owner, epoch, new Date(Date.now() + ttlMs).toISOString());
     }, this.opts.heartbeatMs ?? DEFAULT_HEARTBEAT_MS);
     try {
       const initial = this.control.view(runId);
@@ -121,8 +122,8 @@ export class RunCoordinator {
         this.lastResults.set(runId, result);
         const after = this.control.view(runId);
         if (!after) break;
-        // §16.4 post-step bookkeeping.
-        if (after.remainingStepBudget !== null) {
+        const committed = typeof result === 'object' && result !== null && (result as { outcome?: string }).outcome === 'committed';
+        if (committed && after.remainingStepBudget !== null) {
           this.control.update(runId, { remainingStepBudget: Math.max(0, after.remainingStepBudget - 1) });
         }
         // stop_now observed mid-step: the abort was checked at the commit

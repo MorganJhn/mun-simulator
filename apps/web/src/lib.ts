@@ -21,10 +21,23 @@ export const fallbackDraft = (): DraftSettings => ({
   },
 });
 
+const buildOperatorToken = (): string | undefined => {
+  if (typeof import.meta === 'undefined') return undefined;
+  const env = (import.meta as { env?: Record<string, string | undefined> }).env;
+  return env?.VITE_OPERATOR_TOKEN;
+};
+
+/** The operator token the UI authenticates with, if the build configured one. */
+export function operatorToken(): string | undefined {
+  return buildOperatorToken();
+}
+
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  // §12.3: the local operator UI explicitly requests the omniscient view;
-  // any remote deployment without the header defaults to public.
-  const headers = { 'Content-Type': 'application/json', 'X-MUN-View': 'omniscient', ...(init?.headers as Record<string, string> | undefined) };
+  // §12.3/§F1: omniscient is requested only alongside a trusted operator
+  // principal; a build without VITE_OPERATOR_TOKEN stays a public viewer and
+  // never asks for elevation.
+  const token = operatorToken();
+  const headers = { 'Content-Type': 'application/json', ...(token ? { 'X-MUN-View': 'omniscient', Authorization: `Bearer ${token}` } : {}), ...(init?.headers as Record<string, string> | undefined) };
   const response = await fetch(path, { ...init, headers });
   if (!response.ok) {
     const raw = await response.text();

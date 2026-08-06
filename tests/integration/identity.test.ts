@@ -17,8 +17,23 @@ import { HarnessApplication } from '../../packages/application/src/index.js';
 import { SimulationEngine } from '../../packages/engine/src/index.js';
 import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput, type ProviderCallResult } from '../../packages/providers/src/index.js';
 import type { RunConfig } from '../../packages/contracts/src/index.js';
+import { SqliteWorkerLeaseRepository } from '../../packages/persistence/src/index.js';
+import { randomUUID } from 'node:crypto';
 
 const generator = new DeterministicIdGenerator();
+
+/** §B2: direct engine advances acquire a real ephemeral lease. */
+async function leasedAdvance(store: HarnessDatabase, engine: SimulationEngine, runId: string): Promise<{ outcome: string }> {
+  const leases = new SqliteWorkerLeaseRepository(store.db);
+  const owner = `test-${randomUUID()}`;
+  const acquired = leases.acquire({ runId, owner, ttlMs: 30_000, now: new Date().toISOString() });
+  if (!acquired.ok) throw new Error('Test lease unavailable');
+  try {
+    return (await engine.advance(runId, { workerOwner: owner, workerEpoch: acquired.epoch })) as { outcome: string };
+  } finally {
+    leases.release(runId, owner, acquired.epoch);
+  }
+}
 
 function makeConfig(): RunConfig {
   return { scenarioId: 'smoke-paros', seed: 's', mode: 'mock', mockProfile: 'happy_path', rosterSize: 4, provider: { endpoint: 'mock', model: 'mock', reasoningEffort: 'low', timeoutSeconds: 30, opportunityTimeoutSeconds: 60, concurrency: 4 }, limits: { preparationContinuations: 4, sourceReads: 6, bankCodePoints: 4000, notebookCodePoints: 4000, conferenceContinuations: 6, speechRate: 120 } };
@@ -58,9 +73,9 @@ describe('collision-safe identities (§6)', () => {
     const firstInvocations = store.db.prepare('SELECT id FROM invocations WHERE run_id=? AND step_attempt_id=?').all(run.id, firstAttempt!.id) as Array<{ id: string }>;
     expect(firstInvocations.length).toBeGreaterThan(0);
     const happy = new SimulationEngine(store, new DeterministicMockAdapter('happy_path'));
-    const result = await happy.advance(run.id);
+    const result = await leasedAdvance(store, happy, run.id);
     expect(result).toMatchObject({ outcome: 'committed' });
-    const secondAttempt = store.db.prepare('SELECT id FROM step_attempts WHERE run_id=? AND worker_epoch=2').get(run.id) as { id: string } | undefined;
+    const secondAttempt = store.db.prepare('SELECT id FROM step_attempts WHERE run_id=? AND retry_ordinal=2').get(run.id) as { id: string } | undefined;
     expect(secondAttempt).toBeTruthy();
     const secondInvocations = store.db.prepare('SELECT id FROM invocations WHERE run_id=? AND step_attempt_id=?').all(run.id, secondAttempt!.id) as Array<{ id: string }>;
     expect(secondInvocations.length).toBeGreaterThan(0);
@@ -76,8 +91,9 @@ describe('collision-safe identities (§6)', () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-ident-msg-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const runId = makeRun(store, 'run_msg_replay');
+    const delegateId = store.delegates(runId)[0]!.id;
     const now = new Date().toISOString();
-    store.upsertInvocation('inv_1', runId, 'del_1', 'preparation_research', 'validated', null, null, '{}', now);
+    store.upsertInvocation('inv_1', runId, delegateId, 'preparation_research', 'validated', null, null, '{}', now);
     store.saveProviderMessage('pmsg_tool_inv_1_call_42', runId, null, 'inv_1', 1, 'tool', 'original result', '{"role":"tool","toolCallId":"call_42","content":"original result"}', null, null, null, null, 'staged', now);
     // A replay of the same logical message is a no-op, not a replacement.
     store.saveProviderMessage('pmsg_tool_inv_1_call_42', runId, null, 'inv_1', 1, 'tool', 'original result', '{"role":"tool","toolCallId":"call_42","content":"original result"}', null, null, null, null, 'staged', now);
@@ -91,13 +107,16 @@ describe('collision-safe identities (§6)', () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-ident-call-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const runId = makeRun(store, 'run_same_call');
+    const delegateIds = store.delegates(runId).map((delegate) => delegate.id);
+    const delA = delegateIds[0]!;
+    const delB = delegateIds[1]!;
     const now = new Date().toISOString();
     store.insertAttempt('sat_ident_a', runId, null, 1, 'preparation', 'research_assignment', 'running', 'engine', 1, 1, null, now, null, null, null, 1);
     store.insertAttempt('sat_ident_b', runId, null, 1, 'preparation', 'research_assignment', 'running', 'engine', 2, 1, null, now, null, null, null, 1);
-    store.insertActivity('act_ident_a', runId, 'sat_ident_a', null, null, null, 'opp', 'del_1', 'research', 'opportunity', null, 'running', null, null, null, 1, null, now, null);
-    store.insertActivity('act_ident_b', runId, 'sat_ident_b', null, null, null, 'opp', 'del_2', 'research', 'opportunity', null, 'running', null, null, null, 1, null, now, null);
-    store.upsertInvocation('inv_ident_a', runId, 'del_1', 'preparation_research', 'validated', 'sat_ident_a', 'act_ident_a', '{}', now);
-    store.upsertInvocation('inv_ident_b', runId, 'del_2', 'preparation_research', 'validated', 'sat_ident_b', 'act_ident_b', '{}', now);
+    store.insertActivity('act_ident_a', runId, 'sat_ident_a', null, null, null, 'opp', delA, 'research', 'opportunity', null, 'running', null, null, null, 1, null, now, null);
+    store.insertActivity('act_ident_b', runId, 'sat_ident_b', null, null, null, 'opp', delB, 'research', 'opportunity', null, 'running', null, null, null, 1, null, now, null);
+    store.upsertInvocation('inv_ident_a', runId, delA, 'preparation_research', 'validated', 'sat_ident_a', 'act_ident_a', '{}', now);
+    store.upsertInvocation('inv_ident_b', runId, delB, 'preparation_research', 'validated', 'sat_ident_b', 'act_ident_b', '{}', now);
     store.insertToolCall('tool_inv_ident_a_call-shared', runId, 'inv_ident_a', 'call-shared', 'read_research_bank', '{}', '{"ok":true}', 'completed', 'call-shared', 'sat_ident_a', 'act_ident_a', 'staged', now);
     store.insertToolCall('tool_inv_ident_b_call-shared', runId, 'inv_ident_b', 'call-shared', 'read_research_bank', '{}', '{"ok":true}', 'completed', 'call-shared', 'sat_ident_b', 'act_ident_b', 'staged', now);
     const rows = store.db.prepare("SELECT id,invocation_id,activity_id FROM tool_calls WHERE run_id=? AND provider_call_id='call-shared'").all(runId) as Array<{ id: string; invocation_id: string; activity_id: string }>;
@@ -110,16 +129,19 @@ describe('collision-safe identities (§6)', () => {
   it('legacy rows keep their identities when the migration runs', () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-ident-legacy-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    expect(store.schemaVersion()).toBe(17);
+    expect(store.schemaVersion()).toBe(19);
     const runId = makeRun(store, 'run_legacy');
+    const delegateIds = store.delegates(runId).map((delegate) => delegate.id);
+    const delLegacy = delegateIds[0]!;
+    const delNew = delegateIds[1]!;
     const now = new Date().toISOString();
-    store.upsertInvocation('run_legacy_inv_del_preparation_research_0', runId, 'del_1', 'preparation_research', 'validated', null, null, '{}', now);
+    store.upsertInvocation('run_legacy_inv_del_preparation_research_0', runId, delLegacy, 'preparation_research', 'validated', null, null, '{}', now);
     // Legacy tool-call id derived from the provider call id alone.
     store.insertToolCall('tool_call_42', runId, 'run_legacy_inv_del_preparation_research_0', 'call_42', 'read_research_bank', '{}', '{"ok":true}', 'completed', 'call_42', null, null, 'committed', now);
     store.saveProviderMessage('pmsg_tool_call_42', runId, null, 'run_legacy_inv_del_preparation_research_0', 1, 'tool', 'legacy', '{}', null, null, null, null, 'committed', now);
-    store.saveContextTelemetry('ctx_run_legacy_inv_del_preparation_research_0', runId, 'del_1', null, 'run_legacy_inv_del_preparation_research_0', 100, 'normal', 1, null, null, 'committed', now);
+    store.saveContextTelemetry('ctx_run_legacy_inv_del_preparation_research_0', runId, delLegacy, null, 'run_legacy_inv_del_preparation_research_0', 100, 'normal', 1, null, null, 'committed', now);
     // New-format rows coexist with the legacy rows for the same provider call id.
-    store.upsertInvocation('inv_abc_inv_ident_c1_p1', runId, 'del_2', 'preparation_research', 'validated', null, null, '{}', now);
+    store.upsertInvocation('inv_abc_inv_ident_c1_p1', runId, delNew, 'preparation_research', 'validated', null, null, '{}', now);
     store.insertToolCall('tool_inv_abc_inv_ident_c1_p1_call_42', runId, 'inv_abc_inv_ident_c1_p1', 'call_42', 'read_research_bank', '{}', '{"ok":true}', 'completed', 'call_42', null, null, 'committed', now);
     const toolRows = store.db.prepare("SELECT id FROM tool_calls WHERE run_id=? AND provider_call_id='call_42' ORDER BY created_at").all(runId) as Array<{ id: string }>;
     expect(toolRows.map((row) => row.id)).toEqual(['tool_call_42', 'tool_inv_abc_inv_ident_c1_p1_call_42']);

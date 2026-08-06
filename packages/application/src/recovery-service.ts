@@ -23,130 +23,67 @@ export class RecoveryService {
     private readonly repo: RunControlRepository,
   ) {}
 
-  /** §2.2: inspect run, control, attempt, and lease in one read transaction. */
+  /** Read a consistent recovery snapshot. Lease liveness is checked before the attempt pointer. */
   decide(runId: string, now = new Date()): RecoveryDecision {
     return this.store.transaction(() => {
       const run = this.store.getRun(runId);
       if (!run) throw Object.assign(new Error(`Run ${runId} not found.`), { code: 'run_not_found' });
+      if (run.status === 'completed') throw Object.assign(new Error('Completed runs are immutable.'), { code: RUN_COMPLETED });
       const control = this.repo.get(runId);
-      const activeAttemptId = control?.activeAttemptId ?? null;
-      if (!activeAttemptId) return { kind: 'no_recovery_needed', reason: 'no_active_attempt' };
-      const attempt = this.store.attemptStatus(activeAttemptId);
-      if (!attempt || attempt.status !== 'running') {
-        return { kind: 'no_recovery_needed', reason: attempt ? `attempt_${attempt.status}` : 'attempt_missing' };
-      }
-      const owner = control!.workerOwner;
-      const epoch = control!.workerEpoch;
-      const leaseExpiresAt = control!.leaseExpiresAt;
-      const leaseAlive = owner !== null && leaseExpiresAt !== null && Date.parse(leaseExpiresAt) > now.getTime();
-      if (leaseAlive && owner === attempt.worker_owner && epoch === attempt.worker_epoch) {
-        return { kind: 'reject_live_worker', attemptId: activeAttemptId, owner, epoch, leaseExpiresAt };
-      }
-      if (owner === null) {
-        return { kind: 'recover_dead_worker', attemptId: activeAttemptId, owner: '', epoch, reason: 'missing_worker' };
-      }
-      if (owner !== attempt.worker_owner) {
-        return { kind: 'recover_dead_worker', attemptId: activeAttemptId, owner, epoch, reason: 'owner_mismatch' };
-      }
-      return { kind: 'recover_dead_worker', attemptId: activeAttemptId, owner, epoch, reason: 'lease_expired' };
+      if (!control) throw Object.assign(new Error(`Run control ${runId} not found.`), { code: 'run_not_found' });
+      const live = control.workerOwner !== null && control.leaseExpiresAt !== null && Date.parse(control.leaseExpiresAt) > now.getTime();
+      if (live) return { kind: 'reject_live_worker', owner: control.workerOwner!, epoch: control.workerEpoch, leaseExpiresAt: control.leaseExpiresAt! };
+      const active = control.activeAttemptId;
+      if (!active) return { kind: 'pause_only' };
+      const attempt = this.store.attemptRow(runId, active);
+      if (!attempt) return { kind: 'clear_stale_control', activeAttemptId: active, reason: 'attempt_missing' };
+      if (attempt.status !== 'running') return { kind: 'clear_stale_control', activeAttemptId: active, reason: 'attempt_terminal' };
+      const reason = control.workerOwner === null ? 'missing_worker' : control.workerOwner !== attempt.worker_owner ? 'owner_mismatch' : control.workerEpoch !== attempt.worker_epoch ? 'epoch_mismatch' : 'lease_expired';
+      return { kind: 'abandon_running_attempt', attemptId: active, reason };
     });
   }
 
-  /**
-   * §2.3-§2.5: apply the recovery decision. Throws `run_worker_alive` (409)
-   * when a live worker holds the lease, `run_completed` (409) for completed
-   * runs, and `recovery_conflict` when state changed between decide and apply.
-   */
+  /** Decide and apply under one transaction; all successful recovery converges to paused. */
   recover(runId: string, now = new Date()): { decision: RecoveryDecision; statusChanged: boolean } {
-    const decision = this.decide(runId, now);
-    const run = this.store.getRun(runId);
-    if (!run) throw Object.assign(new Error(`Run ${runId} not found.`), { code: 'run_not_found' });
-    if (run.status === 'completed') {
-      throw Object.assign(new Error(`Run ${runId} is completed and cannot be recovered.`), { code: RUN_COMPLETED });
-    }
-    if (decision.kind === 'reject_live_worker') {
-      throw Object.assign(
-        new Error(`A live worker (${decision.owner}, epoch ${decision.epoch}) still holds the lease for run ${runId}.`),
-        { code: RUN_WORKER_ALIVE },
-      );
-    }
-    if (decision.kind === 'no_recovery_needed') {
-      // §2.5: a failed run must not remain failed after a resume/recovery
-      // command. Clear failure fields, transition to paused, and do NOT
-      // start execution — the user must issue play_next or start_auto.
-      if (run.status === 'failed') {
-        this.store.transaction(() => {
-          this.store.clearRunFailure(runId);
-          this.store.markRunPaused(runId);
-          this.repo.update(runId, { desiredState: 'paused', pauseAfterStep: false, stopRequested: false, remainingStepBudget: null });
-        });
-        this.spine.runStatusChanged(runId, 'failed', 'paused');
-        return { decision, statusChanged: true };
-      }
-      return { decision, statusChanged: false };
-    }
-    // recover_dead_worker: one transaction (§2.4), events after commit.
-    let statusChanged = false;
-    const finishedAt = now.toISOString();
+    let result: { decision: RecoveryDecision; statusChanged: boolean; priorStatus: string; abandonedActivities: string[] } | undefined;
     this.store.transaction(() => {
+      const run = this.store.getRun(runId);
+      if (!run) throw Object.assign(new Error(`Run ${runId} not found.`), { code: 'run_not_found' });
+      if (run.status === 'completed') throw Object.assign(new Error(`Run ${runId} is completed and cannot be recovered.`), { code: RUN_COMPLETED });
       const control = this.repo.get(runId);
-      if (!control || control.activeAttemptId !== decision.attemptId) {
-        throw Object.assign(new Error('Recovery raced with a new active attempt.'), { code: RECOVERY_CONFLICT });
+      if (!control) throw Object.assign(new Error(`Run control ${runId} not found.`), { code: 'run_not_found' });
+      const leaseAlive = control.workerOwner !== null && control.leaseExpiresAt !== null && Date.parse(control.leaseExpiresAt) > now.getTime();
+      if (leaseAlive) throw Object.assign(new Error(`A live worker (${control.workerOwner}, epoch ${control.workerEpoch}) still holds the lease for run ${runId}.`), { code: RUN_WORKER_ALIVE });
+      const activeAttemptId = control.activeAttemptId;
+      const attempt = activeAttemptId ? this.store.attemptRow(runId, activeAttemptId) : undefined;
+      let decision: RecoveryDecision;
+      if (!activeAttemptId) decision = { kind: 'pause_only' };
+      else if (!attempt) decision = { kind: 'clear_stale_control', activeAttemptId, reason: 'attempt_missing' };
+      else if (attempt.status !== 'running') decision = { kind: 'clear_stale_control', activeAttemptId, reason: 'attempt_terminal' };
+      else {
+        const reason = control.workerOwner === null ? 'missing_worker' : control.workerOwner !== attempt.worker_owner ? 'owner_mismatch' : control.workerEpoch !== attempt.worker_epoch ? 'epoch_mismatch' : 'lease_expired';
+        decision = { kind: 'abandon_running_attempt', attemptId: activeAttemptId, reason };
       }
-      if (control.workerOwner !== decision.owner || control.workerEpoch !== decision.epoch) {
-        throw Object.assign(new Error('Worker ownership changed during recovery.'), { code: RECOVERY_CONFLICT });
+      const finishedAt = now.toISOString();
+      const abandonedActivities: string[] = decision.kind === 'abandon_running_attempt' ? this.store.openActivities(decision.attemptId, ['scheduled', 'running', 'waiting']).map((item) => item.id) : [];
+      if (decision.kind === 'abandon_running_attempt') {
+        this.store.abandonAttempt(decision.attemptId, finishedAt);
+        this.store.abandonAttemptActivities(runId, decision.attemptId);
+        this.store.abandonAttemptTraceNodes(runId, decision.attemptId);
+        this.store.abandonAttemptInvocations(runId, decision.attemptId);
+        this.store.abandonAttemptRecords(runId, decision.attemptId);
       }
-      const attempt = this.store.attemptStatus(decision.attemptId);
-      if (!attempt || attempt.status !== 'running') {
-        throw Object.assign(new Error('The attempt is no longer running.'), { code: RECOVERY_CONFLICT });
-      }
-      this.store.abandonAttempt(decision.attemptId, finishedAt);
-      this.store.abandonAttemptActivities(runId, decision.attemptId);
-      this.store.abandonAttemptTraceNodes(runId, decision.attemptId);
-      this.store.abandonAttemptInvocations(runId, decision.attemptId);
-      this.store.abandonAttemptRecords(runId, decision.attemptId);
-      this.repo.update(runId, { activeAttemptId: null });
-      // §2.4 step 10: retain the fencing epoch as historical monotonic state.
-      this.repo.setWorker(runId, null, decision.epoch, null, null);
-      const runNow = this.store.getRun(runId);
-      if (runNow && runNow.status === 'failed') {
-        this.store.clearRunFailure(runId);
-        this.store.markRunPaused(runId);
-        statusChanged = true;
-      }
-      this.repo.update(runId, { desiredState: 'paused', pauseAfterStep: false, stopRequested: false, remainingStepBudget: null });
+      this.repo.update(runId, { activeAttemptId: null, desiredState: 'paused', pauseAfterStep: false, stopRequested: false, remainingStepBudget: null });
+      this.repo.setWorker(runId, null, control.workerEpoch, null, null);
+      const statusChanged = run.status !== 'paused';
+      if (run.status === 'failed') this.store.clearRunFailure(runId);
+      if (statusChanged) this.store.markRunPaused(runId);
+      result = { decision, statusChanged, priorStatus: run.status, abandonedActivities };
     });
-    // §2.4 step 14: emit recovery lifecycle events after commit.
-    this.spine.emit({
-      runId,
-      eventType: 'technical.recovery_started',
-      authority: 'observational',
-      visibility: 'system',
-      channel: 'technical',
-      summary: 'Recovery started for a dead worker.',
-      payload: { attemptId: decision.attemptId, reason: decision.reason },
-    });
-    this.spine.emit({
-      runId,
-      eventType: 'step_attempt.abandoned',
-      authority: 'observational',
-      visibility: 'system',
-      channel: 'technical',
-      stepAttemptId: decision.attemptId,
-      status: 'abandoned',
-      summary: `Step attempt abandoned during recovery: ${decision.reason.replaceAll('_', ' ')}.`,
-      payload: { attemptId: decision.attemptId, reason: decision.reason },
-    });
-    if (statusChanged) this.spine.runStatusChanged(runId, 'failed', 'paused');
-    this.spine.emit({
-      runId,
-      eventType: 'technical.recovery_completed',
-      authority: 'observational',
-      visibility: 'system',
-      channel: 'technical',
-      summary: 'Recovery completed; worker fields cleared.',
-      payload: { attemptId: decision.attemptId, reason: decision.reason, statusChanged },
-    });
-    return { decision, statusChanged };
+    if (result!.statusChanged) this.spine.runStatusChanged(runId, result!.priorStatus as 'running' | 'failed', 'paused');
+    for (const activityId of result!.abandonedActivities) this.spine.emit({ runId, eventType: 'activity.abandoned', authority: 'observational', visibility: 'system', channel: 'ambient', activityId, status: 'abandoned', summary: 'Activity abandoned during worker recovery.', payload: { activityId, reason: result!.decision.kind === 'abandon_running_attempt' ? result!.decision.reason : 'worker_dead' } });
+    if (result!.decision.kind === 'abandon_running_attempt') this.spine.emit({ runId, eventType: 'step_attempt.abandoned', authority: 'observational', visibility: 'system', channel: 'technical', stepAttemptId: result!.decision.attemptId, status: 'abandoned', summary: 'Step attempt abandoned during recovery.', payload: { attemptId: result!.decision.attemptId, reason: result!.decision.reason } });
+    this.spine.emit({ runId, eventType: 'technical.recovery_completed', authority: 'observational', visibility: 'system', channel: 'technical', payload: { decision: result!.decision.kind } });
+    return result!;
   }
 }

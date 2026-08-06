@@ -1,6 +1,20 @@
 import { expect, test } from '@playwright/test';
 import { advance, completeRun, createRun, openMore, pbpButtons } from './helpers.js';
 
+// e2e.ts sets this token for the API server; export listings are
+// operator_audit and therefore invisible to unauthenticated callers.
+const OPERATOR_HEADERS = { Authorization: 'Bearer e2e-operator-token', 'X-MUN-View': 'omniscient' };
+
+/** Poll the export listing until the async export command lands on disk. */
+async function waitForExports(page: import('@playwright/test').Page, runId: string): Promise<unknown[]> {
+  for (let guard = 0; guard < 40; guard += 1) {
+    const rows = (await (await page.request.get(`/api/v1/runs/${runId}/exports`, { headers: OPERATOR_HEADERS })).json()) as unknown[];
+    if (rows.length > 0) return rows;
+    await page.waitForTimeout(250);
+  }
+  return [];
+}
+
 test.describe('shell (corrective §4, §12-15)', () => {
   test('pins the three-column grid at 1600 and keeps shell heights', async ({ page }) => {
     await page.setViewportSize({ width: 1600, height: 1000 });
@@ -68,7 +82,9 @@ test.describe('shell (corrective §4, §12-15)', () => {
     await expect(page.getByRole('button', { name: 'Provider', exact: true })).toBeVisible();
     await page.goto('/#workspace');
     await openMore(page, 'Export run');
-    const exports = (await (await page.request.get(`/api/v1/runs/${run.id}/exports`)).json()) as unknown[];
+    // The UI issues the export command asynchronously; wait for the artifact
+    // listing instead of racing the command.
+    const exports = await waitForExports(page, run.id);
     expect(exports.length).toBeGreaterThan(0);
   });
 });
@@ -134,7 +150,7 @@ test.describe('play-by-play (corrective §22-25)', () => {
     await expect(page.locator('.stream-step-section[data-step="1"] .is-flash')).toHaveCount(1);
     // Export record issues the export command; an artifact lands on disk.
     await page.getByRole('button', { name: 'Export record' }).click();
-    const exports = (await (await page.request.get(`/api/v1/runs/${run.id}/exports`)).json()) as unknown[];
+    const exports = await waitForExports(page, run.id);
     expect(exports.length).toBeGreaterThan(0);
   });
 });

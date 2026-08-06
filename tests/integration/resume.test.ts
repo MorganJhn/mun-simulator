@@ -6,6 +6,7 @@ import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { SimulationEngine } from '../../packages/engine/src/index.js';
 import type { ProviderAdapter } from '../../packages/providers/src/index.js';
+import { leasedAdvance } from '../../packages/test-support/src/index.js';
 
 describe('resume recovery',()=>{
   it('abandons a dead worker attempt attempt-scoped without advancing committed state',async()=>{
@@ -30,10 +31,10 @@ describe('resume recovery',()=>{
   });
   it('does not retain an uncommitted provider response in the session history',async()=>{
     const root=mkdtempSync(join(tmpdir(),'mun-resume-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'scenarios'),join(root,'exports'));const run=await app.createRun({scenarioId:'smoke-paros'});const provider:ProviderAdapter={id:'transport-script',async countTokens(){return{tokens:1};},async probe(){return{};},async complete(){throw new Error('Transport failed.');}};
-    await expect(new SimulationEngine(store,provider).advance(run.id)).rejects.toThrow('Transport failed');store.abandonStaged(run.id);const delegate=store.delegates(run.id)[0]!;expect(store.activeSession(run.id,delegate.id,'preparation')?.history).toEqual([]);store.close();
+    await expect(leasedAdvance(store, new SimulationEngine(store, provider), run.id)).rejects.toThrow('Transport failed');store.abandonStaged(run.id);const delegate=store.delegates(run.id)[0]!;expect(store.activeSession(run.id,delegate.id,'preparation')?.history).toEqual([]);store.close();
   });
   it('compacts a conference session before the next provider opportunity',async()=>{
     const root=mkdtempSync(join(tmpdir(),'mun-context-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'scenarios'),join(root,'exports'));const run=await app.createRun({scenarioId:'smoke-paros'});const delegate=store.delegates(run.id)[0]!;store.db.prepare("UPDATE agent_sessions SET status='archived' WHERE run_id=?").run(run.id);store.addSession(run.id,delegate.id,'conference',1);const session=store.activeSessionInfo(run.id,delegate.id,'conference')!;store.db.prepare("UPDATE runs SET phase='motion_window',status='paused' WHERE id=?").run(run.id);store.db.prepare('INSERT INTO invocations(id,run_id,delegate_id,reason,status,payload_json,created_at) VALUES(?,?,?,?,?,?,?)').run('compaction-source',run.id,delegate.id,'motion_intent','committed','{}',new Date().toISOString());store.db.prepare("INSERT INTO context_telemetry(id,run_id,delegate_id,session_id,invocation_id,estimated_tokens,level,estimated,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)").run('ctx-high',run.id,delegate.id,session.id,'compaction-source',240000,'compact',1,'committed',new Date().toISOString());const provider:ProviderAdapter={id:'no-call',async countTokens(){return{tokens:1};},async probe(){return{};},async complete(){throw new Error('The compaction step must not call the provider.');}};
-    await expect(new SimulationEngine(store,provider).advance(run.id)).resolves.toMatchObject({phase:'motion_window'});expect(store.activeSessionInfo(run.id,delegate.id,'conference')).toMatchObject({id:`ses_${delegate.id}_conference_2`});expect(store.events(run.id).some((item)=>item.type==='session.compacted')).toBe(true);store.close();
+    await expect(leasedAdvance(store, new SimulationEngine(store, provider), run.id)).resolves.toMatchObject({phase:'motion_window'});expect(store.activeSessionInfo(run.id,delegate.id,'conference')).toMatchObject({id:`ses_${delegate.id}_conference_2`});expect(store.events(run.id).some((item)=>item.type==='session.compacted')).toBe(true);store.close();
   });
 });

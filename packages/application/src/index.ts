@@ -79,9 +79,7 @@ export class HarnessApplication {
   }
   /** §16.3/§16.4: apply a control action (short transaction) and wake the coordinator. */
   applyControl(runId: string, action: ControlAction, executionMode?: RunExecutionMode): void {
-    this.control.apply(runId, action, executionMode);
-    if (action === 'stop_now') this.coordinator.requestStop(runId);
-    else this.coordinator.ensureRunning(runId);
+    this.acceptControl(`ctl_${randomUUID()}`, runId, action, executionMode);
   }
   /**
    * §14.2/§14.3: accept a control intent atomically — the command record,
@@ -115,38 +113,28 @@ export class HarnessApplication {
     this.engines.set(id,this.engineFor(config));
     try{this.spine.runStatusChanged(id,'created',run.status);}catch{/* §15.2: publish is best-effort after the durable commit. */}
     return run; }
-  async createRunIdempotent(commandId:string,input:CreateRunInput):Promise<RunView>{
-    // §14.5/§16.2: canonical request hash; the key is reserved transactionally
-    // BEFORE any run record exists so concurrent requests with one key cannot
-    // create two runs.
-    const requestHash=sha256Canonical(input);
-    if(!this.store.reserveCreateRequest(commandId,requestHash)){
-      // The key is taken — by an earlier request or an in-flight bootstrap.
-      const cached=this.store.getCreateRequest(commandId);
-      if(cached){
-        if(cached.requestHash!==requestHash)throw Object.assign(new Error('The Idempotency-Key belongs to a different create request.'),{code:'idempotency_conflict'});
-        // A reservation may exist with no result yet (bootstrap in flight):
-        // fall through to the wait loop instead of dereferencing null.
-        if(cached.result!==null)return this.getRun((cached.result as {id:string}).id);
+  async createRunIdempotent(commandId: string, input: CreateRunInput): Promise<RunView> {
+    const requestHash = sha256Canonical(input);
+    if (!this.store.reserveCreateRequest(commandId, requestHash)) {
+      const cached = this.store.getCreateRequest(commandId);
+      if (!cached) throw Object.assign(new Error('The create reservation disappeared.'), { code: 'create_reservation_lost' });
+      if (cached.requestHash !== requestHash) throw Object.assign(new Error('The Idempotency-Key belongs to a different create request.'), { code: 'idempotency_conflict' });
+      if (cached.status === 'completed' && cached.result && typeof cached.result === 'object' && 'id' in cached.result) return this.getRun(String((cached.result as { id: string }).id));
+      if (cached.status === 'failed') throw Object.assign(new Error('The original create request failed.'), { code: 'create_failed', failure: cached.failure });
+      if (cached.leaseExpiresAt && Date.parse(cached.leaseExpiresAt) <= Date.now()) { this.store.releaseCreateRequest(commandId); return this.createRunIdempotent(commandId, input); }
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline) {
+        await new Promise((resolveTick) => setTimeout(resolveTick, 10));
+        const record = this.store.getCreateRequest(commandId);
+        if (!record) throw Object.assign(new Error('The create reservation disappeared.'), { code: 'create_reservation_lost' });
+        if (record.requestHash !== requestHash) throw Object.assign(new Error('The Idempotency-Key belongs to a different create request.'), { code: 'idempotency_conflict' });
+        if (record.status === 'completed' && record.result && typeof record.result === 'object' && 'id' in record.result) return this.getRun(String((record.result as { id: string }).id));
+        if (record.status === 'failed') throw Object.assign(new Error('The original create request failed.'), { code: 'create_failed', failure: record.failure });
+        if (record.leaseExpiresAt && Date.parse(record.leaseExpiresAt) <= Date.now()) { this.store.releaseCreateRequest(commandId); return this.createRunIdempotent(commandId, input); }
       }
-      // A concurrent bootstrap is mid-flight: wait for it to complete.
-      const deadline=Date.now()+10_000;
-      while(Date.now()<deadline){
-        await new Promise((resolveTick)=>setTimeout(resolveTick,10));
-        const completed=this.store.getCreateRequest(commandId);
-        if(completed){if(completed.requestHash!==requestHash)throw Object.assign(new Error('The Idempotency-Key belongs to a different create request.'),{code:'idempotency_conflict'});return this.getRun((completed.result as {id:string}).id);}
-      }
-      throw Object.assign(new Error('The create request is still being bootstrapped.'),{code:'idempotency_conflict'});
+      throw Object.assign(new Error('The create request is still being bootstrapped.'), { code: 'idempotency_conflict' });
     }
-    try{
-      // §14.5/§15.1: the idempotency record completes inside the bootstrap
-      // transaction — a crash mid-bootstrap rolls back the completion too.
-      return await this.createRun(input, commandId);
-    }catch(error){
-      // The bootstrap failed: release the reservation so the key can retry.
-      this.store.releaseCreateRequest(commandId);
-      throw error;
-    }
+    try { return await this.createRun(input, commandId); } catch (error) { this.store.releaseCreateRequest(commandId); throw error; }
   }
   private providerEndpoint(override?:string):string{const endpoint=override??process.env.MUN_PROVIDER_ENDPOINT??'https://opencode.ai/zen/go/v1';const url=new URL(endpoint);if(url.protocol!=='https:'&&!(url.protocol==='http:'&&(url.hostname==='127.0.0.1'||url.hostname==='localhost')))throw new Error('MUN_PROVIDER_ENDPOINT must use HTTPS, or HTTP on localhost.');return endpoint.replace(/\/$/,'');}
   runtimeSettings(): {provider:{id:'opencode-go-v1';apiKeyConfigured:boolean;endpoint:string;model:string;reasoningEffort:string;timeoutSeconds:number;opportunityTimeoutSeconds:number;concurrency:number};runtime:{host:string;port:number}} { const configuredConcurrency=Number(process.env.MUN_PROVIDER_CONCURRENCY??5);const concurrency=Number.isInteger(configuredConcurrency)&&configuredConcurrency>=1&&configuredConcurrency<=50?configuredConcurrency:5;const configuredPort=Number(process.env.MUN_PORT??4310);const port=Number.isInteger(configuredPort)&&configuredPort>=1&&configuredPort<=65535?configuredPort:4310;return {provider:{id:'opencode-go-v1',apiKeyConfigured:Boolean(process.env.OPENCODE_GO_API_KEY?.trim()),endpoint:this.providerEndpoint(),model:'deepseek-v4-flash',reasoningEffort:'high',timeoutSeconds:120,opportunityTimeoutSeconds:480,concurrency},runtime:{host:process.env.MUN_HOST??'127.0.0.1',port}};}
@@ -156,26 +144,40 @@ export class HarnessApplication {
   async runToPause(runId: string): Promise<RunView> { this.applyControl(runId, 'start_auto', 'boundary'); await this.coordinator.waitForIdle(runId); return this.getRun(runId); }
   /** Legacy CLI path: pause after the current step (deprecated: use v2 control). */
   async requestPause(runId: string): Promise<RunView> { this.applyControl(runId, 'pause_after_step'); return this.getRun(runId); }
-  /** Advance one step. The coordinator passes fencing opts (worker owner/epoch + abort signal); the raw path stays busy-guarded for direct callers. */
+  /** Advance one step. The coordinator passes fencing opts (worker owner/epoch + abort signal); the raw path acquires a real ephemeral lease and stays busy-guarded for direct callers. */
   async advanceOneStep(runId: string, opts?: AdvanceOptions): Promise<unknown> {
-    if (!opts) {
-      if (this.busy.has(runId)) { const error = Object.assign(new Error('The run is resolving another step.'), { code: 'run_busy' }); throw error; }
+    const direct = opts === undefined;
+    let lease: { owner: string; epoch: number } | undefined;
+    let heartbeat: ReturnType<typeof setInterval> | undefined;
+    if (direct) {
+      // §B2: the direct path must be fenced like any worker: busy-guard first
+      // (no lease is taken for a request that cannot run), then acquire a
+      // real run_control lease and refresh it for the step's duration.
+      if (this.busy.has(runId)) throw Object.assign(new Error('The run is resolving another step.'), { code: 'run_busy' });
       this.busy.add(runId);
+      const owner = `test-${randomUUID()}`;
+      const acquired = this.leases.acquire({ runId, owner, ttlMs: 30_000, now: new Date().toISOString() });
+      if (!acquired.ok) { this.busy.delete(runId); throw Object.assign(new Error('A worker lease is already held.'), { code: 'run_worker_alive' }); }
+      lease = { owner, epoch: acquired.epoch };
+      opts = { workerOwner: owner, workerEpoch: acquired.epoch, signal: new AbortController().signal };
+      heartbeat = setInterval(() => { this.control.heartbeat(runId, owner, acquired.epoch, new Date(Date.now() + 30_000).toISOString()); }, 5_000);
     }
     try {
       const run = this.store.getRun(runId); if (!run) throw new Error('Run not found');
-      const result = await this.engine(run).advance(runId, opts ? { ...(opts.workerOwner !== undefined ? { workerOwner: opts.workerOwner } : {}), ...(opts.workerEpoch !== undefined ? { workerEpoch: opts.workerEpoch } : {}), ...(opts.signal !== undefined ? { signal: opts.signal } : {}) } : undefined);
+      const result = await this.engine(run).advance(runId, { ...(opts?.workerOwner === undefined ? {} : { workerOwner: opts.workerOwner }), ...(opts?.workerEpoch === undefined ? {} : { workerEpoch: opts.workerEpoch }), ...(opts?.signal === undefined ? {} : { signal: opts.signal }) });
       this.spine.drain(runId);
       return result;
     } catch (error) {
-      // §7.6: a fencing rejection or cancellation must never fail the run.
       const failure = toExecutionError(error);
       if (failure.kind === 'fenced' || failure.kind === 'cancelled') throw error;
-      const failed = this.store.getRun(runId);
-      this.store.failRun(runId, error instanceof Error ? error.message : String(error));
+      const failed = this.store.getRun(runId); this.store.failRun(runId, error instanceof Error ? error.message : String(error));
       if (failed && failed.status !== 'failed') this.spine.runStatusChanged(runId, failed.status, 'failed');
       throw error;
-    } finally { if (!opts) this.busy.delete(runId); }
+    } finally {
+      if (heartbeat) clearInterval(heartbeat);
+      if (lease) this.leases.release(runId, lease.owner, lease.epoch);
+      if (direct) this.busy.delete(runId);
+    }
   }
   /** §2/§21.3: resume is RecoveryService-driven; no legacy run-wide staged abandonment. */
   async resumeRun(runId: string): Promise<RunView> {
@@ -186,7 +188,7 @@ export class HarnessApplication {
   listScenarios():Array<{id:string;name:string;committee:string;agenda:string;delegates:number}>{return readdirSync(this.scenarioRoot,{withFileTypes:true}).filter((entry)=>entry.isDirectory()).map((entry)=>loadScenario(this.scenarioRoot,entry.name)).sort((left,right)=>left.id.localeCompare(right.id)).map((scenario)=>({id:scenario.id,name:scenario.name,committee:scenario.committee,agenda:scenario.agenda,delegates:scenario.delegations.length}));}
   integrity(runId:string):ReturnType<HarnessDatabase['integrity']>{return this.store.integrity(runId,this.exportRoot);}
   createExports(runId:string,outputRoot=this.exportRoot):ReturnType<typeof createExports>{return createExports(this.store,runId,outputRoot);}
-  listExports(runId:string):unknown[]{return this.store.listExports(runId);}
+  listExports(runId: string, audience?: 'public' | 'operator_audit' | 'delegate_private'): unknown[] { return this.store.listExports(runId, audience); }
   readExport(runId:string,artifact:string):Buffer{const root=resolve(this.exportRoot);const directory=resolve(root,runId);const target=resolve(directory,artifact);const path=relative(directory,target);if(path.startsWith('..')||path.includes(`..${String.fromCharCode(47)}`)||!existsSync(target))throw new Error('Unsafe export path');const actualRoot=realpathSync(root);const actualTarget=realpathSync(target);if(relative(actualRoot,actualTarget).startsWith('..'))throw new Error('Unsafe export path');return readFileSync(actualTarget);}
   async executeCommand(runId: string, commandId: string, type: 'advance_one_step'|'run_to_pause'|'pause'|'resume'|'export'): Promise<unknown> {
     // §17: command records with canonical request hash; repeats replay.

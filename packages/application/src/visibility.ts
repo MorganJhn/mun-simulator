@@ -13,10 +13,19 @@
  * is honored only when it explicitly says `omniscient`.
  */
 export type MUNView = 'public' | 'omniscient';
-
-/** §12.3: resolve the request view; anything that is not explicit omniscient is public. */
-export function resolveView(header: unknown): MUNView {
-  return header === 'omniscient' ? 'omniscient' : 'public';
+export type RequestPrincipal =
+  | { kind: 'operator'; principalId: string; runScopes: '*' | string[] }
+  | { kind: 'delegate'; principalId: string; delegateIds: string[]; runScopes: string[] }
+  | { kind: 'spectator'; principalId: string | null };
+export function resolvePrincipal(headers: Record<string, unknown>): RequestPrincipal {
+  const token = headers.authorization;
+  const expected = process.env.MUN_OPERATOR_TOKEN;
+  if (expected && typeof token === 'string' && token === `Bearer ${expected}`) return { kind: 'operator', principalId: 'operator', runScopes: '*' };
+  return { kind: 'spectator', principalId: null };
+}
+export function resolveView(principal: RequestPrincipal, requested: MUNView): MUNView {
+  if (requested === 'omniscient' && principal.kind !== 'operator') throw Object.assign(new Error('Operator access is required.'), { code: 'visibility_forbidden' });
+  return requested;
 }
 
 /** Public mode may read only these moment/event visibilities (§12.2). */

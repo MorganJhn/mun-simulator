@@ -8,3 +8,4 @@ export class FaultInjector {
   failAt(boundary: string): void { this.boundaries.add(boundary); }
   check(boundary: string): void { if (this.boundaries.delete(boundary)) throw new Error(`Injected fault at ${boundary}`); }
 }
+export { leasedAdvance } from './leased-advance.js';

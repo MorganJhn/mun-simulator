@@ -104,10 +104,10 @@ const event = (runId: string, eventType = 'activity.started'): NewRuntimeEvent =
 });
 
 describe('migrations', () => {
-  it('applies all seventeen versions on a fresh database', () => {
+  it('applies all nineteen versions on a fresh database', () => {
     const store = openStore();
     const versions = (store.db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>).map((row) => row.version);
-    expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
+    expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
     for (const table of ['runtime_events', 'run_stream_sequences', 'step_attempts', 'activities', 'activity_trace_nodes', 'run_control', 'stream_moments', 'stream_projection_state']) {
       expect(store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)).toBeDefined();
     }
@@ -135,6 +135,10 @@ describe('migrations', () => {
     rewind.db.prepare('ALTER TABLE provider_messages ADD COLUMN staged INTEGER NOT NULL DEFAULT 0').run();
     rewind.db.prepare('ALTER TABLE context_telemetry ADD COLUMN staged INTEGER NOT NULL DEFAULT 0').run();
     rewind.db.prepare('ALTER TABLE application_commands DROP COLUMN failure_json').run();
+    // Phase 0 (018/019) columns on tables that survive the rewind must be
+    // restored to their v4 shape so the migrations reapply cleanly.
+    for (const column of ['status', 'lease_expires_at', 'completed_at', 'failure_json']) rewind.db.prepare(`ALTER TABLE create_run_requests DROP COLUMN ${column}`).run();
+    for (const column of ['audience', 'authorized_delegate_id', 'snapshot_step_seq']) rewind.db.prepare(`ALTER TABLE exports DROP COLUMN ${column}`).run();
     for (const column of ['attempt_id', 'first_stream_seq', 'last_stream_seq', 'phase_before', 'phase_after', 'state_before_hash', 'state_after_hash', 'effects_json']) {
       rewind.db.prepare(`ALTER TABLE resolution_steps DROP COLUMN ${column}`).run();
     }
@@ -143,7 +147,7 @@ describe('migrations', () => {
     // Reopen: migrations 5-12 must reapply over the legacy data.
     const upgraded = new HarnessDatabase(path);
     const versions = (upgraded.db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>).map((row) => row.version);
-    expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
+    expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
     expect(upgraded.db.prepare('SELECT step_seq FROM resolution_steps WHERE id=?').get(`${runId}_step_000001`)).toMatchObject({ step_seq: 1 });
     upgraded.close();
   });
@@ -274,8 +278,11 @@ describe('SqliteRunControlRepository', () => {
     expect(repo.get(runId)).toMatchObject({ desiredState: 'running', executionMode: 'continuous', pauseAfterStep: true, controlRevision: 1 });
     repo.setWorker(runId, 'w1', 3, '2024-01-01T00:01:00.000Z', '2024-01-01T00:00:00.000Z');
     expect(repo.get(runId)).toMatchObject({ workerOwner: 'w1', workerEpoch: 3, controlRevision: 2 });
-    expect(repo.heartbeat(runId, 'wrong', '2024-01-01T00:02:00.000Z')).toBe(false);
-    expect(repo.heartbeat(runId, 'w1', '2024-01-01T00:02:00.000Z')).toBe(true);
+    // §A6: heartbeat is fenced by epoch — a stale owner/epoch pair must not
+    // extend a lease that a newer worker owns.
+    expect(repo.heartbeat(runId, 'wrong', 3, '2024-01-01T00:02:00.000Z')).toBe(false);
+    expect(repo.heartbeat(runId, 'w1', 2, '2024-01-01T00:02:00.000Z')).toBe(false);
+    expect(repo.heartbeat(runId, 'w1', 3, '2024-01-01T00:02:00.000Z')).toBe(true);
     const attempt = makeAttempt(store, runId);
     repo.update(runId, { activeAttemptId: attempt.id });
     repo.clearActiveAttempt(runId);

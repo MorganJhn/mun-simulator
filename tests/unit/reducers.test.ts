@@ -83,7 +83,9 @@ describe('resolution reduction order', () => {
     const decision = reduceMotionWindow(run, state, delegates, answers);
     expect(decision.type).toBe('motion.window_closed');
     expect(decision.phase).toBe('motion_validation');
-    expect(state.motionIds).toEqual(['run_test_mot_000001']);
+    // §D4: motion ids embed the run hash, the motion-window step, and the
+    // delegate ordinal so repeated windows never collide.
+    expect(state.motionIds).toEqual(['mot_run_test_0000000002_000001']);
     expect(decision.events[0]).toMatchObject({ type: 'motion.submitted', actorId: 'del_1' });
   });
 

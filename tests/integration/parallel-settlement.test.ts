@@ -16,6 +16,7 @@ import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { SimulationEngine } from '../../packages/engine/src/index.js';
 import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput, type ProviderCallResult } from '../../packages/providers/src/index.js';
+import { leasedAdvance } from '../../packages/test-support/src/index.js';
 
 /** Provider with per-delegate gates and a configurable failing delegate. */
 class ControllableProvider implements ProviderAdapter {
@@ -48,10 +49,11 @@ async function setup(scenarioId = 'smoke-paros') {
   const provider = new ControllableProvider(new DeterministicMockAdapter('happy_path'));
   const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
   const run = await app.createRun({ scenarioId, mode: 'mock', mockProfile: 'happy_path', seed: 'parallel' });
+  const delegates = store.delegates(run.id).map((delegate) => delegate.id);
   const engine = new SimulationEngine(store, provider);
   // Jump straight to the parallel motion window.
   store.db.prepare("UPDATE runs SET phase='motion_window' WHERE id=?").run(run.id);
-  return { store, engine, provider, run, app };
+  return { store, engine, provider, run, app, delegates };
 }
 
 /** Poll until the engine has an open attempt (or timeout). */
@@ -65,20 +67,20 @@ async function waitForAttempt(engine: SimulationEngine): Promise<void> {
 
 describe('parallel resolution settlement', () => {
   it('waits for late siblings after a branch failure and commits nothing', async () => {
-    const { store, engine, provider, run } = await setup();
+    const { store, engine, provider, run, delegates } = await setup();
     // del_1 and del_3 wait on gates; del_2 fails immediately.
-    provider.block('del_1');
-    provider.block('del_3');
-    provider.failDelegate = 'del_2';
+    provider.block(delegates[0]!);
+    provider.block(delegates[2]!);
+    provider.failDelegate = delegates[1]!;
     let settled = false;
-    const advance = engine.advance(run.id).then(
+    const advance = leasedAdvance(store, engine, run.id).then(
       (value) => { settled = true; return value; },
       (error) => { settled = true; throw error; },
     );
     await waitForAttempt(engine);
     // Both gated branches must have started before del_2 fails.
-    for (let index = 0; index < 200 && !provider.calls.includes('del_1'); index += 1) await new Promise((r) => setTimeout(r, 10));
-    for (let index = 0; index < 200 && !provider.calls.includes('del_3'); index += 1) await new Promise((r) => setTimeout(r, 10));
+    for (let index = 0; index < 200 && !provider.calls.includes(delegates[0]!); index += 1) await new Promise((r) => setTimeout(r, 10));
+    for (let index = 0; index < 200 && !provider.calls.includes(delegates[2]!); index += 1) await new Promise((r) => setTimeout(r, 10));
     // The failing branch aborts the attempt controller.
     for (let index = 0; index < 200 && !engine.activeAttempt()?.signal.aborted; index += 1) await new Promise((r) => setTimeout(r, 10));
     const attempt = engine.activeAttempt();
@@ -88,8 +90,8 @@ describe('parallel resolution settlement', () => {
     await new Promise((resolveTick) => setTimeout(resolveTick, 60));
     expect(settled).toBe(false);
     // Release the late siblings; only then does the attempt finalize.
-    provider.unblock('del_1');
-    provider.unblock('del_3');
+    provider.unblock(delegates[0]!);
+    provider.unblock(delegates[2]!);
     await expect(advance).rejects.toThrow('Synthetic branch failure.');
     expect(settled).toBe(true);
     // No shared state was committed.
@@ -110,45 +112,47 @@ describe('parallel resolution settlement', () => {
   });
 
   it('never starts branches beyond a terminal failure and cancels them', async () => {
-    const { store, engine, provider, run } = await setup('paros-2024');
+    const { store, engine, provider, run, delegates } = await setup('paros-2024');
     // Concurrency 1: only del_1 runs; it fails; del_2..del_5 must never start.
     const config = store.getRun(run.id)!.config;
     store.db.prepare('UPDATE runs SET config_json=? WHERE id=?').run(JSON.stringify({ ...config, provider: { ...config.provider, concurrency: 1 } }), run.id);
-    provider.failDelegate = 'del_1';
-    await expect(engine.advance(run.id)).rejects.toThrow('Synthetic branch failure.');
-    expect(provider.calls).toEqual(['del_1']);
+    provider.failDelegate = delegates[0]!;
+    await expect(leasedAdvance(store, engine, run.id)).rejects.toThrow('Synthetic branch failure.');
+    expect(provider.calls).toEqual([delegates[0]!]);
     const attempt = store.db.prepare('SELECT id,status FROM step_attempts WHERE run_id=? ORDER BY started_at DESC LIMIT 1').get(run.id) as { id: string; status: string };
     expect(attempt.status).toBe('failed');
     // The failing branch's activity failed; never-started ones are cancelled.
     const activities = store.db.prepare('SELECT activity_type,status,actor_id FROM activities WHERE step_attempt_id=? ORDER BY started_stream_seq,id').all(attempt.id) as Array<{ activity_type: string; status: string; actor_id: string | null }>;
     expect(activities).toHaveLength(5);
-    const failedActivity = activities.find((activity) => activity.actor_id === 'del_1');
+    const failedActivity = activities.find((activity) => activity.actor_id === delegates[0]!);
     expect(failedActivity).toMatchObject({ status: 'failed' });
     for (const activity of activities) {
-      if (activity.actor_id === 'del_1') continue;
+      if (activity.actor_id === delegates[0]!) continue;
       expect(activity.status).toBe('cancelled');
     }
     store.close();
   });
 
   it('feeds the reducer settled answers in original planned order', async () => {
-    const { store, engine, provider, run } = await setup();
+    const { store, engine, provider, run, delegates } = await setup();
     // Reverse completion timing: del_3 finishes first, del_1 last.
-    provider.delay('del_1', 80);
-    provider.delay('del_2', 40);
-    provider.delay('del_3', 10);
-    const result = await engine.advance(run.id);
+    provider.delay(delegates[0]!, 80);
+    provider.delay(delegates[1]!, 40);
+    provider.delay(delegates[2]!, 10);
+    const result = await leasedAdvance(store, engine, run.id);
     expect(result).toMatchObject({outcome: 'committed', phase: 'motion_validation'});
     // Motion ids are allocated in delegate ordinal order: the reducer must
     // have received answers ordered by plan ordinal, not by completion time.
     const motions = store.db.prepare('SELECT id,delegate_id FROM motions WHERE run_id=? ORDER BY id').all(run.id) as Array<{ id: string; delegate_id: string }>;
-    expect(motions.map((motion) => motion.delegate_id)).toEqual(['del_1', 'del_2', 'del_3']);
+    expect(motions.map((motion) => motion.delegate_id)).toEqual(delegates.slice(0, 3));
+    const hash = store.db.prepare('SELECT id FROM motions WHERE run_id=? ORDER BY id LIMIT 1').get(run.id) as { id: string };
+    const prefix = hash.id.split('_0000000001_')[0]!;
     expect(motions.map((motion) => motion.id)).toEqual([
-      `${run.id}_mot_000001`,
-      `${run.id}_mot_000002`,
-      `${run.id}_mot_000003`,
+      `${prefix}_0000000001_000001`,
+      `${prefix}_0000000001_000002`,
+      `${prefix}_0000000001_000003`,
     ]);
-    expect(provider.calls).toEqual(['del_1', 'del_2', 'del_3']);
+    expect(provider.calls).toEqual(delegates.slice(0, 3));
     store.close();
   });
 });

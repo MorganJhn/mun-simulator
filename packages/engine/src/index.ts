@@ -102,7 +102,7 @@ export class SimulationEngine {
       }}
       throw error;
     }
-    finally { this.attempt = undefined; this.plan = undefined; }
+    finally { this.attempt?.dispose(); this.attempt = undefined; this.plan = undefined; }
   }
   private async dispatch(run: RunView, state: State): Promise<CommitResult> {
     switch (run.phase) {

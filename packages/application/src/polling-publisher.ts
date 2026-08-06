@@ -77,14 +77,14 @@ export class SqlitePollingPublisher implements LivePublisher {
           this.cursors.set(runId, this.options.store.latestSequence(runId));
           continue;
         }
-        const events = this.options.store.list(runId, from, 1000);
+        const deadline = Date.now() + 25;
         let cursor = from;
-        for (const event of events) {
-          // §11.3.3: apply projector updates before fanning out.
-          this.projector?.applyForSse(event);
-          // §11.3.4: one envelope per event.
-          this.fanout.publish(event);
-          cursor = event.streamSeq;
+        let count = 0;
+        while (Date.now() < deadline && count < 10_000) {
+          const events = this.options.store.list(runId, cursor, 1000);
+          if (!events.length) break;
+          for (const event of events) { this.projector?.applyForSse(event); this.fanout.publish(event); cursor = event.streamSeq; count += 1; }
+          if (events.length < 1000) break;
         }
         if (cursor > from) this.cursors.set(runId, cursor);
       }

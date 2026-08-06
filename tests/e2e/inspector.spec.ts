@@ -8,7 +8,9 @@
 import { expect, test, type Page } from '@playwright/test';
 import { createRun } from './helpers.js';
 
-const VIEW = { 'X-MUN-View': 'omniscient' };
+// e2e.ts sets this token for the API server; private diagnostics require it.
+const E2E_OPERATOR_TOKEN = 'e2e-operator-token';
+const VIEW = { 'X-MUN-View': 'omniscient', Authorization: `Bearer ${E2E_OPERATOR_TOKEN}` };
 
 async function playNext(page: Page, runId: string): Promise<void> {
   const commandId = `e2e-play-next-${Date.now()}-${Math.random()}`;

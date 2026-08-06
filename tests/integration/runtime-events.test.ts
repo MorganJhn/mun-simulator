@@ -9,13 +9,28 @@ import { describe, expect, it } from 'vitest';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { HarnessDatabase } from '../../packages/persistence/src/index.js';
+import { HarnessDatabase, SqliteWorkerLeaseRepository } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { SimulationEngine } from '../../packages/engine/src/index.js';
 import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput, type ProviderCallResult } from '../../packages/providers/src/index.js';
 import { abortReasonError } from '../../packages/domain/src/cancellation.js';
+import { randomUUID } from 'node:crypto';
 
 type EventRow = { event_type: string; payload_json: string; stream_seq: number; step_attempt_id: string | null; invocation_id: string | null };
+
+/** §B2: direct engine advances acquire a real ephemeral lease (the 'engine'
+ *  fencing bypass no longer exists). */
+async function leasedAdvance(store: HarnessDatabase, engine: SimulationEngine, runId: string, opts?: { signal?: AbortSignal }): Promise<{ outcome: string }> {
+  const leases = new SqliteWorkerLeaseRepository(store.db);
+  const owner = `test-${randomUUID()}`;
+  const acquired = leases.acquire({ runId, owner, ttlMs: 30_000, now: new Date().toISOString() });
+  if (!acquired.ok) throw new Error('Test lease unavailable');
+  try {
+    return (await engine.advance(runId, { workerOwner: owner, workerEpoch: acquired.epoch, ...(opts?.signal === undefined ? {} : { signal: opts.signal }) })) as { outcome: string };
+  } finally {
+    leases.release(runId, owner, acquired.epoch);
+  }
+}
 
 function events(store: HarnessDatabase, runId: string): EventRow[] {
   return store.db.prepare('SELECT event_type,payload_json,stream_seq,step_attempt_id,invocation_id FROM runtime_events WHERE run_id=? ORDER BY stream_seq').all(runId) as EventRow[];
@@ -43,7 +58,7 @@ describe('runtime-event coverage (§8)', () => {
     const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'events' });
     const engine = new SimulationEngine(store, scriptedProvider());
-    await engine.advance(run.id);
+    await leasedAdvance(store, engine, run.id);
     const rows = events(store, run.id);
     const started = rows.find((row) => row.event_type === 'provider.invocation_started');
     const completed = rows.find((row) => row.event_type === 'provider.invocation_completed');
@@ -143,7 +158,7 @@ describe('runtime-event coverage (§8)', () => {
         return { content: '', toolCalls: [{ id: 'finish', name: 'end_preparation', arguments: { outcome: 'complete' } }], rawRequest: {}, rawResponse: {}, usage: { inputTokens: 1, outputTokens: 1 } };
       },
     };
-    await new SimulationEngine(store, provider).advance(run.id);
+    await leasedAdvance(store, new SimulationEngine(store, provider), run.id);
     const rows = events(store, run.id);
     const retry = rows.find((row) => row.event_type === 'provider.retry_scheduled');
     expect(retry).toBeTruthy();
@@ -170,7 +185,7 @@ describe('runtime-event coverage (§8)', () => {
         return { content: '', toolCalls: [{ id: 'finish', name: 'end_preparation', arguments: { outcome: 'complete' } }], rawRequest: {}, rawResponse: {}, usage: { inputTokens: 1, outputTokens: 1 } };
       },
     };
-    await new SimulationEngine(store, provider).advance(run.id);
+    await leasedAdvance(store, new SimulationEngine(store, provider), run.id);
     const rows = events(store, run.id);
     const replayed = rows.find((row) => row.event_type === 'tool.call_replayed');
     expect(replayed).toBeTruthy();
@@ -203,7 +218,7 @@ describe('runtime-event coverage (§8)', () => {
     };
     const engine = new SimulationEngine(store, provider);
     // Commit path: staged then committed in the same step.
-    await engine.advance(run.id);
+    await leasedAdvance(store, engine, run.id);
     let rows = events(store, run.id);
     const staged = rows.find((row) => row.event_type === 'artifact.write_staged');
     const committed = rows.find((row) => row.event_type === 'artifact.write_committed');
@@ -247,7 +262,7 @@ describe('runtime-event coverage (§8)', () => {
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'events-commit' });
-    await new SimulationEngine(store, new DeterministicMockAdapter('happy_path')).advance(run.id);
+    await leasedAdvance(store, new SimulationEngine(store, new DeterministicMockAdapter('happy_path')), run.id);
     const rows = events(store, run.id);
     const commitStarted = rows.find((row) => row.event_type === 'step_attempt.commit_started');
     const stepCommitted = rows.find((row) => row.event_type === 'proceeding.step_committed');

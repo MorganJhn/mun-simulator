@@ -15,6 +15,9 @@ import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { buildServer } from '../../apps/api/src/server.js';
 
+const OPERATOR_TOKEN = 'runtime-spine-operator-token';
+process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;
+
 async function setup() {
   const root = mkdtempSync(join(tmpdir(), 'mun-spine-'));
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
@@ -105,7 +108,7 @@ describe('runtime event spine', () => {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 10_000);
       try {
-        const response = await fetch(`${base}/api/v1/runs/${run.id}/stream`, { headers: { 'last-event-id': String(after), 'X-MUN-View': 'omniscient' }, signal: controller.signal });
+        const response = await fetch(`${base}/api/v1/runs/${run.id}/stream`, { headers: { 'last-event-id': String(after), 'X-MUN-View': 'omniscient', authorization: `Bearer ${OPERATOR_TOKEN}` }, signal: controller.signal });
         const reader = response.body!.getReader();
         const decoder = new TextDecoder();
         let buffer = '';

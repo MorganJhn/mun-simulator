@@ -16,6 +16,7 @@ import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { SimulationEngine } from '../../packages/engine/src/index.js';
 import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput, type ProviderCallResult } from '../../packages/providers/src/index.js';
+import { leasedAdvance } from '../../packages/test-support/src/index.js';
 
 /** Provider that blocks every call until its input signal aborts. */
 class BlockingProvider implements ProviderAdapter {
@@ -97,9 +98,10 @@ describe('attempt terminalization', () => {
     const engine = new SimulationEngine(store, provider);
     const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'terminal-fail' });
+    const delegates = store.delegates(run.id).map((delegate) => delegate.id);
     store.db.prepare("UPDATE runs SET phase='motion_window' WHERE id=?").run(run.id);
-    provider.failDelegate = 'del_2';
-    await expect(engine.advance(run.id)).rejects.toThrow('Synthetic branch failure.');
+    provider.failDelegate = delegates[1]!;
+    await expect(leasedAdvance(store, engine, run.id)).rejects.toThrow('Synthetic branch failure.');
     const attempt = store.db.prepare('SELECT id,status FROM step_attempts WHERE run_id=? ORDER BY started_at DESC LIMIT 1').get(run.id) as { id: string; status: string };
     expect(attempt.status).toBe('failed');
     // Rows were written by the branch before it failed; terminalization
@@ -119,12 +121,13 @@ describe('attempt terminalization', () => {
     const engine = new SimulationEngine(store, provider);
     const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'terminal-retry' });
+    const delegates = store.delegates(run.id).map((delegate) => delegate.id);
     store.db.prepare("UPDATE runs SET phase='motion_window' WHERE id=?").run(run.id);
     // First attempt fails; second attempt (new worker epoch) retries the same step.
-    provider.failDelegate = 'del_1';
-    await expect(engine.advance(run.id)).rejects.toThrow('Synthetic branch failure.');
+    provider.failDelegate = delegates[0]!;
+    await expect(leasedAdvance(store, engine, run.id)).rejects.toThrow('Synthetic branch failure.');
     provider.failDelegate = null;
-    await expect(engine.advance(run.id)).resolves.toMatchObject({ phase: 'motion_validation' });
+    await expect(leasedAdvance(store, engine, run.id)).resolves.toMatchObject({ phase: 'motion_validation' });
     const attempts = store.db.prepare('SELECT id,worker_epoch,status FROM step_attempts WHERE run_id=? AND intended_step_seq=1 ORDER BY worker_epoch').all(run.id) as Array<{ id: string; worker_epoch: number; status: string }>;
     expect(attempts).toHaveLength(2);
     expect(attempts[0]).toMatchObject({ worker_epoch: 1, status: 'failed' });

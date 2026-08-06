@@ -63,7 +63,7 @@ export interface RunControlRepository {
   /** Worker ownership fields; increments control_revision. */
   setWorker(runId: string, owner: string | null, epoch: number, leaseExpiresAt: string | null, heartbeatAt: string | null): void;
   /** Heartbeat refresh without changing ownership. */
-  heartbeat(runId: string, owner: string, expiresAt: string): boolean;
+  heartbeat(runId: string, owner: string, epoch: number, expiresAt: string): boolean;
   clearActiveAttempt(runId: string): void;
 }
 
@@ -173,13 +173,11 @@ export interface StreamMomentRepository {
   upsert(moment: StreamMoment): void;
   get(momentId: string): StreamMoment | undefined;
   /** Chronological moments for a run, newest last. */
-  listForRun(runId: string): StreamMoment[];
-  /** Moments whose last stream sequence is beyond `after`, oldest first (§20.1). */
-  /** §10.2: snapshot pagination by stable moment ordering (offset, not stream seq). */
-  listPage(runId: string, offset: number, limit: number, publicOnly?: boolean): StreamMoment[];
-  countForRun(runId: string, publicOnly?: boolean): number;
-  deleteForRun(runId: string): void;
-  getProjectionState(runId: string, projectorName: string): { projectionVersion: number; lastStreamSeq: number } | undefined;
+  listForRun(runId: string, projectorName?: string): StreamMoment[];
+  listPage(runId: string, offset: number, limit: number, publicOnly?: boolean, projectorName?: string): StreamMoment[];
+  countForRun(runId: string, publicOnly?: boolean, projectorName?: string): number;
+  deleteForRun(runId: string, projectorName?: string): void;
+  getProjectionState(runId: string, projectorName: string): { projectionVersion: number; lastStreamSeq: number; projectionGeneration?: number; rebuildInProgress?: boolean } | undefined;
   setProjectionState(runId: string, projectorName: string, projectionVersion: number, lastStreamSeq: number): void;
 }
 

@@ -11,13 +11,28 @@ import { describe, expect, it } from 'vitest';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { HarnessDatabase } from '../../packages/persistence/src/index.js';
+import { HarnessDatabase, SqliteWorkerLeaseRepository } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { SimulationEngine } from '../../packages/engine/src/index.js';
 import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput, type ProviderCallResult } from '../../packages/providers/src/index.js';
 import type { RunConfig } from '../../packages/contracts/src/index.js';
+import { randomUUID } from 'node:crypto';
 
 const TERMINAL = ['completed', 'failed', 'cancelled', 'abandoned', 'skipped'];
+
+/** §B2: direct engine advances acquire a real ephemeral lease (the 'engine'
+ *  fencing bypass no longer exists). */
+async function leasedAdvance(store: HarnessDatabase, engine: SimulationEngine, runId: string): Promise<{ outcome: string }> {
+  const leases = new SqliteWorkerLeaseRepository(store.db);
+  const owner = `test-${randomUUID()}`;
+  const acquired = leases.acquire({ runId, owner, ttlMs: 30_000, now: new Date().toISOString() });
+  if (!acquired.ok) throw new Error('Test lease unavailable');
+  try {
+    return (await engine.advance(runId, { workerOwner: owner, workerEpoch: acquired.epoch })) as { outcome: string };
+  } finally {
+    leases.release(runId, owner, acquired.epoch);
+  }
+}
 
 async function base(): Promise<{ store: HarnessDatabase; app: HarnessApplication; run: { id: string } }> {
   const root = mkdtempSync(join(tmpdir(), 'mun-terminal-'));
@@ -104,7 +119,7 @@ describe('terminal-state guarantees (§7)', () => {
       },
     };
     const engine = new SimulationEngine(store, provider);
-    await engine.advance(run.id);
+    await leasedAdvance(store, engine, run.id);
     expect(store.events(run.id).some((item) => item.type === 'preparation.forced_closed')).toBe(true);
     // The finalization attempt itself is fully terminal.
     const rows = activities(store, run.id);
@@ -156,9 +171,18 @@ describe('terminal-state guarantees (§7)', () => {
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const config: RunConfig = { scenarioId: 'smoke-paros', seed: 's', mode: 'mock', mockProfile: 'happy_path', rosterSize: 4, provider: { endpoint: 'mock', model: 'mock', reasoningEffort: 'low', timeoutSeconds: 30, opportunityTimeoutSeconds: 60, concurrency: 4 }, limits: { preparationContinuations: 4, sourceReads: 6, bankCodePoints: 4000, notebookCodePoints: 4000, conferenceContinuations: 6, speechRate: 120 } };
     const run = store.createRun({ id: 'run_sched_guard', snapshotId: 'snap', scenario: { id: 'x', sources: [] } as unknown as import('../../packages/scenario/src/index.js').Scenario, mode: 'mock', seed: 's', config, countries: ['A', 'B', 'C', 'D'], state: { phase: 'preparation' } });
+    // §B2: the attempt must be backed by a real lease (no 'engine' bypass).
+    const leases = new SqliteWorkerLeaseRepository(store.db);
+    const owner = `test-${randomUUID()}`;
+    const acquired = leases.acquire({ runId: run.id, owner, ttlMs: 30_000, now: new Date().toISOString() });
+    expect(acquired.ok).toBe(true);
+    if (!acquired.ok) throw new Error('Test lease unavailable');
     const now = new Date().toISOString();
-    store.insertAttempt('sat_sched', run.id, null, 1, 'preparation', 'research_assignment', 'running', 'engine', 1, 1, null, now, null, null, null, 1);
+    store.insertAttempt('sat_sched', run.id, null, 1, 'preparation', 'research_assignment', 'running', owner, acquired.epoch, 1, null, now, null, null, null, 1);
+    store.db.prepare('UPDATE run_control SET active_attempt_id=? WHERE run_id=?').run('sat_sched', run.id);
     store.insertActivity('act_sched', run.id, 'sat_sched', null, null, null, 'opp', 'del_1', 'research_assignment', 'procedural', null, 'scheduled', null, null, null, 1, null, now, null);
+    // The fencing gate passes (lease, owner, epoch, active attempt all match);
+    // the open-activity gate must reject the commit.
     expect(() => store.commitStep(run.id, 'research_assignment', 'test', { phase: 'preparation', state: { phase: 'preparation' }, events: [], attempt: { id: 'sat_sched' } })).toThrow(/non-terminal activities/);
     const guard = store.db.prepare("SELECT COUNT(*) AS n FROM activities WHERE step_attempt_id='sat_sched' AND status='scheduled'").get() as { n: number };
     expect(guard.n).toBe(1);

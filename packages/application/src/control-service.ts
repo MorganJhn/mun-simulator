@@ -52,8 +52,8 @@ export class ControlService {
   }
 
   /** Delegate: refresh the worker lease expiry without changing ownership. */
-  heartbeat(runId: string, owner: string, expiresAt: string): boolean {
-    return this.repo.heartbeat(runId, owner, expiresAt);
+  heartbeat(runId: string, owner: string, epoch: number, expiresAt: string): boolean {
+    return this.repo.heartbeat(runId, owner, epoch, expiresAt);
   }
 
   /** Technical runtime event (e.g. technical.worker_acquired). */

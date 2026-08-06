@@ -11,7 +11,7 @@ import type { HarnessDatabase, CommitEffects } from '../../persistence/src/index
 import type { ProceduralPhase, RunView, TraceEvent } from '../../contracts/src/index.js';
 import type { AttemptContext, ActivityExecutor } from './activity-executor.js';
 import type { ResolutionPlan } from '../../domain/src/resolution-plan.js';
-
+import { sha256Canonical } from '../../domain/src/canonical-json.js';
 /** The engine's procedural state shape (shared with the resolution reducers). */
 export type ProceduralState = {
   prepared: string[];
@@ -81,10 +81,8 @@ export class StepCommitter {
       return { outcome: 'cancelled', attemptId: input.attempt.attemptId, retainedStepSeq: input.run.stepSeq, retainedPhase: input.run.phase };
     }
     if (input.attempt && input.plan) this.executor.completeSystemActivities(input.attempt, input.plan);
-    // §8.4: the commit begins before the atomic commit transaction.
-    if (input.attempt) {
-      this.executor.emitCommitStarted(input.run.id, input.attempt);
-    }
+    if (input.attempt) this.store.preflightCommit(input.run.id, input.attempt.attemptId, input.run.phase, input.run.stepSeq + 1, sha256Canonical(this.store.state(input.run.id)));
+    if (input.attempt) this.executor.emitCommitStarted(input.run.id, input.attempt);
     // §4: a stale/fenced worker is rejected INSIDE the commit transaction
     // (worker_fenced/stale_execution/stale_attempt_state); the run is left
     // unchanged and the engine classifies the error as fenced.

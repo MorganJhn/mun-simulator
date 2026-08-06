@@ -81,7 +81,7 @@ describe('unmoderated caucus integration', () => {
 
     // Room activity never extends the parent: every committed room event
     // sits inside the run's step range.
-    const roomEvents = store.db.prepare("SELECT step_seq FROM runtime_events WHERE run_id=? AND scope='substream'").all(run.id) as Array<{ step_seq: number }>;
+    const roomEvents = store.db.prepare("SELECT r.step_seq FROM runtime_events e JOIN resolution_steps r ON r.id = e.committed_step_id WHERE e.run_id=? AND e.scope='substream'").all(run.id) as Array<{ step_seq: number }>;
     expect(roomEvents.length).toBeGreaterThan(0);
     expect(roomEvents.every((event) => event.step_seq >= 1 && event.step_seq <= run.stepSeq)).toBe(true);
     store.close();

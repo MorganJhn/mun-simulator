@@ -43,6 +43,39 @@ const verifyStream=async()=>{const {mkdtempSync}=await import('node:fs');const {
   output({run:runId,status:done.status,checks,failed:failed.length?failed:undefined});
   if(failed.length)process.exitCode=5;
   verifyStore.close();};
+/** §Phase-7 documents:verify — a document-rich run to completion, then the
+ * document integrity invariants, the full integrity report (including the
+ * Phase-7 controller checks), and projection rebuild equivalence. The draft
+ * resolution is seeded through the same fenced-attempt commit machinery the
+ * e2e uses, and the committee is scripted to present it. */
+const verifyDocumentsCli=async()=>{const {mkdtempSync}=await import('node:fs');const {tmpdir}=await import('node:os');const {join}=await import('node:path');const root=mkdtempSync(join(tmpdir(),'mun-documents-verify-'));const verifyStore=new HarnessDatabase(join(root,'db.sqlite'));const verifyApp=new HarnessApplication(verifyStore,scenarioRoot,join(root,'exports'));const run=await verifyApp.createRun({scenarioId:'presentation-2024',mode:'mock',mockProfile:'happy_path',seed:'documents-verify'});const runId=run.id;const chair=verifyStore.delegates(runId)[0];if(!chair)throw new Error('No delegates');
+  const created=verifyApp.documents.createDocument({runId,delegateId:chair.id,documentType:'draft_resolution',title:'Transparency and verification measures',topic:'Transparency and verification measures',context:'preparation'});verifyApp.commitDocumentProposal(runId,'document.created','document.created',created.events,created.effects);
+  const documentId=created.effects.documentCreates?.[0]?.id;if(!documentId)throw new Error('No document id');
+  for(const sponsor of [verifyStore.delegates(runId)[0],verifyStore.delegates(runId)[1]]){if(!sponsor)continue;const role=verifyApp.documents.setRoles({runId,documentId,delegateId:sponsor.id,role:'sponsor',action:'add'});verifyApp.commitDocumentProposal(runId,'document.role_changed','document.role_changed',role.events,role.effects);}
+  const revision=verifyApp.documents.listRevisions(runId,documentId).find((item)=>item.revision===0);if(!revision)throw new Error('No revision 0');
+  const submitted=verifyApp.documents.submitDocument({runId,documentId,delegateId:chair.id,opportunityId:'opp_1',submittedRevision:0,contentHash:revision.contentHash});verifyApp.commitDocumentProposal(runId,'document.submitted','document.submitted',submitted.events,submitted.effects);
+  const approved=verifyApp.documents.reviewDraftResolution({runId,delegateId:chair.id,action:'approve_draft_resolution',documentId,expectedRevision:0,assignedSymbol:'A/RES/2026/1'});verifyApp.commitDocumentProposal(runId,'document.approved','document.approved',approved.events,approved.effects);
+  // Script the whole committee to present the approved document, then run to completion.
+  verifyApp.replaceMockScript(runId,Object.fromEntries(Array.from({length:12},(_,index)=>[index+1,{motionType:'present_draft_resolution' as const,draftResolutionId:documentId}])));
+  let done=await verifyApp.runToPause(runId);while(done.status!=='completed')done=await verifyApp.runToPause(runId);
+  const checks:Array<{check:string;ok:boolean;detail?:string}>=[];
+  const revisions=verifyStore.db.prepare('SELECT revision FROM committee_document_revisions WHERE document_id=? ORDER BY revision').all(documentId) as Array<{revision:number}>;
+  const continuous=revisions.every((row,index)=>row.revision===index);
+  checks.push({check:'document revision sequence continuous',ok:continuous,detail:continuous?`${revisions.length} revisions`:'gap in revision sequence'});
+  const badOps=verifyStore.db.prepare("SELECT COUNT(*) AS n FROM committee_document_operations o WHERE o.run_id=? AND o.document_id=? AND o.record_state='committed' AND o.operation_type IN ('edit_clause','edit_subclause') AND NOT EXISTS (SELECT 1 FROM committee_document_revisions r WHERE r.document_id=o.document_id AND r.revision=o.base_document_revision)").get(runId,documentId) as {n:number};
+  checks.push({check:'document operations target valid revisions',ok:badOps.n===0,detail:`${badOps.n} invalid operation targets`});
+  const documentRow=verifyStore.db.prepare('SELECT status,edit_mode FROM committee_documents WHERE run_id=? AND id=?').get(runId,documentId) as {status:string;edit_mode:string}|undefined;
+  checks.push({check:'approved draft resolution frozen',ok:documentRow?.status==='approved'&&documentRow.edit_mode==='frozen',detail:documentRow?`${documentRow.status}/${documentRow.edit_mode}`:'missing'});
+  const presentations=verifyStore.db.prepare("SELECT COUNT(*) AS n FROM trace_events WHERE run_id=? AND type='document.presentation_committed'").get(runId) as {n:number};
+  checks.push({check:'document presentation committed',ok:presentations.n>0,detail:`${presentations.n} presentation commits`});
+  const before=verifyApp.streamSnapshot(runId,0,200);await verifyApp.rebuildProjection(runId);const after=verifyApp.streamSnapshot(runId,0,200);
+  const canonical=(value:unknown)=>JSON.stringify(value,(key,item)=>key==='moments'?[...item as unknown[]].sort((a,b)=>String((a as {id:string}).id).localeCompare(String((b as {id:string}).id))):item);
+  checks.push({check:'projection rebuild equivalence',ok:canonical(before.moments)===canonical(after.moments)});
+  const integrity=verifyApp.integrity(runId);const integrityFailures=Object.entries(integrity.checks).filter(([,ok])=>!ok).map(([name])=>name);
+  checks.push({check:'integrity checks',ok:integrityFailures.length===0,...(integrityFailures.length?{detail:integrityFailures.join(', ')}:{})});
+  const failed=checks.filter((check)=>!check.ok);output({run:runId,status:done.status,checks,failed:failed.length?failed:undefined});
+  if(failed.length)process.exitCode=5;
+  verifyStore.close();};
 /** §19-§21 substream:verify — scripted substream-2024 run to completion, then
  * replay the authoritative substream events through the projector and compare
  * the rebuilt room projection with persisted state. One line per invariant,
@@ -98,4 +131,5 @@ else if(command==='stream'&&args[0]==='rebuild')output(await app.rebuildProjecti
 else if(command==='stream'&&args[0]==='moments')output(app.streamSnapshot(args[1]??'',0,200));
 else if(command==='verify'||command==='stream:verify')await verifyStream();
 else if(command==='substream:verify')await verifySubstreamsCli();
-else {console.error('Usage: serve | db migrate | db check <run-id> | scenario list | scenario validate <scenario-path> | provider probe --provider opencode-go | run create --scenario <id> --mode mock|provider --profile <profile> --seed <seed> | run step <run-id> | run auto <run-id> | run boundary <run-id> | run pause <run-id> | run stop <run-id> | run resume <run-id> | run inspect <run-id> | run export <run-id> | stream rebuild <run-id> | stream moments <run-id> | verify | substream:verify');process.exitCode=2;}
+else if(command==='documents:verify')await verifyDocumentsCli();
+else {console.error('Usage: serve | db migrate | db check <run-id> | scenario list | scenario validate <scenario-path> | provider probe --provider opencode-go | run create --scenario <id> --mode mock|provider --profile <profile> --seed <seed> | run step <run-id> | run auto <run-id> | run boundary <run-id> | run pause <run-id> | run stop <run-id> | run resume <run-id> | run inspect <run-id> | run export <run-id> | stream rebuild <run-id> | stream moments <run-id> | verify | substream:verify | documents:verify');process.exitCode=2;}

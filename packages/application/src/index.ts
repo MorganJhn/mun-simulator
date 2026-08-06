@@ -228,7 +228,7 @@ export class HarnessApplication {
   getRun(runId:string):RunView{const run=this.store.getRun(runId);if(!run)throw new Error('Run not found');return run;}
   listScenarios():Array<{id:string;name:string;committee:string;agenda:string;delegates:number}>{return readdirSync(this.scenarioRoot,{withFileTypes:true}).filter((entry)=>entry.isDirectory()).map((entry)=>loadScenario(this.scenarioRoot,entry.name)).sort((left,right)=>left.id.localeCompare(right.id)).map((scenario)=>({id:scenario.id,name:scenario.name,committee:scenario.committee,agenda:scenario.agenda,delegates:scenario.delegations.length}));}
   integrity(runId:string):ReturnType<HarnessDatabase['integrity']>{return this.store.integrity(runId,this.exportRoot);}
-  createExports(runId:string,outputRoot=this.exportRoot):ReturnType<typeof createExports>{return createExports(this.store,runId,outputRoot);}
+  createExports(runId:string,outputRoot=this.exportRoot,audience: 'public' | 'operator_audit' = 'operator_audit'):ReturnType<typeof createExports>{return createExports(this.store,runId,outputRoot,audience);}
   listExports(runId: string, audience?: 'public' | 'operator_audit' | 'delegate_private'): unknown[] { return this.store.listExports(runId, audience); }
   readExport(runId:string,artifact:string):Buffer{const root=resolve(this.exportRoot);const directory=resolve(root,runId);const target=resolve(directory,artifact);const path=relative(directory,target);if(path.startsWith('..')||path.includes(`..${String.fromCharCode(47)}`)||!existsSync(target))throw new Error('Unsafe export path');const actualRoot=realpathSync(root);const actualTarget=realpathSync(target);if(relative(actualRoot,actualTarget).startsWith('..'))throw new Error('Unsafe export path');return readFileSync(actualTarget);}
   /** §Phase-7: procedural Chair control — accept a command (idempotent by
@@ -266,9 +266,10 @@ export class HarnessApplication {
     const leases = new SqliteWorkerLeaseRepository(this.store.db);
     const acquired = leases.acquire({ runId, owner, ttlMs: 30_000, now });
     if (!acquired.ok) throw new Error('Run lease unavailable');
-    this.store.insertAttempt(attemptId, runId, null, run.stepSeq + 1, run.phase, type, 'running', owner, acquired.epoch, 0, null, now, null, null);
+    const state = this.store.state(runId);
+    this.store.insertAttempt(attemptId, runId, null, run.stepSeq + 1, run.phase, type, 'running', owner, acquired.epoch, 0, null, now, null, null, sha256Canonical(state));
     this.store.setActiveAttempt(runId, attemptId, owner);
-    this.store.commitStep(runId, type, summary, { phase: run.phase, state: this.store.state(runId), events, effects, attempt: { id: attemptId } });
+    this.store.commitStep(runId, type, summary, { phase: run.phase, state, events, effects, attempt: { id: attemptId } });
     leases.release(runId, owner, acquired.epoch);
   }
   positionPaper(runId: string, delegateId: string): { document: import('../../domain/src/documents.js').CommitteeDocumentView; revisions: ReturnType<DocumentService['listRevisions']> } | null {

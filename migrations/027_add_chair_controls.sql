@@ -145,5 +145,19 @@ CREATE TABLE IF NOT EXISTS delegate_action_submissions (
   CHECK (status IN ('received', 'validated', 'rejected', 'consumed'))
 );
 
+CREATE TABLE IF NOT EXISTS delegate_message_deliveries (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id),
+
+  message_id TEXT NOT NULL REFERENCES delegate_messages(id),
+  recipient_delegate_id TEXT REFERENCES run_delegates(id),
+  recipient_kind TEXT NOT NULL,
+  delivered_step_id TEXT NOT NULL REFERENCES resolution_steps(id),
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS delegate_message_deliveries_run
+ON delegate_message_deliveries(run_id, message_id);
+
 CREATE INDEX IF NOT EXISTS delegate_submissions_run_delegate
 ON delegate_action_submissions(run_id, delegate_id, status);

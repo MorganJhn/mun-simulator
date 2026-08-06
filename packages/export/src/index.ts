@@ -4,6 +4,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import { canonicalJson } from '../../domain/src/canonical-json.js';
 import { EXPORT_TABLES, type ExportTableKey, type HarnessDatabase } from '../../persistence/src/index.js';
 
+/** §Phase-7: tables carrying private committee content (direct notes,
+ * principal identities). A public export never includes them. */
+const PRIVATE_EXPORT_TABLES = new Set<ExportTableKey>(['delegateMessages', 'delegateMessageDeliveries', 'delegateActionSubmissions', 'delegateControlAssignments']);
+export type ExportAudience = 'public' | 'operator_audit';
+
 const hash = (value: string): string => createHash('sha256').update(value).digest('hex');
 const SCHEMA_VERSION = 2;
 /** §26: strip raw provider wire bodies — they may carry secrets and are not part of the audit record. */
@@ -24,7 +29,7 @@ const sanitizeMessage = (row: Record<string, unknown>): Record<string, unknown> 
  * §17.4 A unique export id per operation; export rows are never replaced.
  * §17.5 The export timestamp is the actual creation time.
  */
-export function createExports(store: HarnessDatabase, runId: string, root: string): { directory: string; files: string[] } {
+export function createExports(store: HarnessDatabase, runId: string, root: string, audience: ExportAudience = 'operator_audit'): { directory: string; files: string[] } {
   const exportId = `exp_${randomUUID().replaceAll('-', '')}`;
   const run = store.getRun(runId); if (!run) throw new Error('Run not found');
   const exportRoot = resolve(root);
@@ -51,7 +56,7 @@ export function createExports(store: HarnessDatabase, runId: string, root: strin
     // source of table name, record type, total order, and run scoping. Every
     // ordering ends in a unique id column or the complete declared composite
     // key, so repeated exports of the same database are byte-identical.
-    const exportKeys = Object.keys(EXPORT_TABLES) as ExportTableKey[];
+    const exportKeys = (Object.keys(EXPORT_TABLES) as ExportTableKey[]).filter((key) => audience !== 'public' || !PRIVATE_EXPORT_TABLES.has(key));
     const attempts = store.tableRows(runId, 'stepAttempts') as Array<Record<string, unknown>>;
     const committedAttempts = new Set(attempts.filter((row) => row.status === 'committed').map((row) => String(row.id)));
     const activities = store.tableRows(runId, 'activities') as Array<Record<string, unknown>>;
@@ -118,6 +123,6 @@ export function createExports(store: HarnessDatabase, runId: string, root: strin
     throw error;
   }
   // §17.4/§17.5: distinct metadata rows with the actual creation timestamp.
-  store.recordExport(runId, exportId, files, timestamp);
+  store.recordExport(runId, exportId, files, timestamp, audience);
   return { directory, files: [...files.keys()] };
 }

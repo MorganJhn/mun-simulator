@@ -249,7 +249,12 @@ export class ActivityExecutor {
     if (windowKind) {
       const sessionId = (this.store.state(run.id) as { activeSession: { id: string } | null }).activeSession?.id ?? null;
       const { window, created } = this.delegateControl!.openWindow(run.id, windowKind, windowKind === 'motion_intent' || windowKind === 'procedural_vote' ? 'all_required' : 'deadline', sessionId, ctx.intendedStepSeq);
-      if (created) openedWindow = window.id;
+      if (created) {
+        openedWindow = window.id;
+        // §Phase-7: durable opportunities are announced on the public
+        // stream — no private data (the window is not delegate-scoped).
+        this.spine.emit({ runId: run.id, eventType: 'delegate.opportunity_opened', authority: 'observational', visibility: 'public', channel: 'proceeding', scope: 'committee', stepAttemptId: ctx.attemptId, status: 'open', summary: `${windowKind} opportunity opened.`, payload: { windowId: window.id, kind: windowKind, opportunityId, intendedStepSeq: ctx.intendedStepSeq } });
+      }
     }
     let windowOutcome: 'settled' | 'cancelled' = 'settled';
     try{const result=await this.runToolLoopInner(run,delegate,reason,opportunityId,continuationStart,sourceReadsStart,finalizationStart,pointsEnabled,links,ctx);this.completeActivity(ctx,activity,{type:'terminal_action',ref:result.toolCalls[0]?.id??null,summary:`${reason} completed.`});return result;}catch(error){windowOutcome='cancelled';if(toExecutionError(error).kind!=='cancelled')this.failActivity(ctx,activity,error instanceof Error?error:new Error(String(error)));throw error;}

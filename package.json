@@ -21,6 +21,7 @@
     "mock:smoke": "tsx apps/cli/src/index.ts run:smoke",
     "stream:verify": "tsx apps/cli/src/index.ts verify",
     "substream:verify": "tsx apps/cli/src/index.ts substream:verify",
+    "documents:verify": "tsx apps/cli/src/index.ts documents:verify",
     "dev:api": "tsx apps/api/src/index.ts",
     "dev:web": "vite --config apps/web/vite.config.ts",
     "test:e2e:prod": "playwright test -c playwright.prod.config.ts"

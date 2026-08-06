@@ -88,6 +88,14 @@ export const EXPORT_TABLES = {
   roomWakes: { table: 'room_wakes', recordType: 'room_wake', orderBy: ['room_id', 'cycle', 'wake_ordinal', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
   documentWorkspaceLinks: { table: 'document_workspace_links', recordType: 'document_workspace_link', orderBy: ['document_id', 'linked_at_step_seq', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
   delegateActionOpportunities: { table: 'delegate_action_opportunities', recordType: 'delegate_action_opportunity', orderBy: ['window_id', 'delegate_id', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
+  // §Phase-7: Chair controls + controller-neutral delegate tables.
+  draftResolutionQuestions: { table: 'draft_resolution_questions', recordType: 'draft_resolution_question', orderBy: ['session_id', 'created_at', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
+  chairCommands: { table: 'chair_commands', recordType: 'chair_command', orderBy: ['created_at', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
+  participationWindows: { table: 'participation_windows', recordType: 'participation_window', orderBy: ['created_at', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
+  delegateActionSubmissions: { table: 'delegate_action_submissions', recordType: 'delegate_action_submission', orderBy: ['created_at', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
+  delegateControlAssignments: { table: 'delegate_control_assignments', recordType: 'delegate_control_assignment', orderBy: ['active_from_step_seq', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
+  delegateMessages: { table: 'delegate_messages', recordType: 'delegate_message', orderBy: ['created_at', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
+  delegateMessageDeliveries: { table: 'delegate_message_deliveries', recordType: 'delegate_message_delivery', orderBy: ['created_at', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
 } as const satisfies Record<string, ExportTableDescriptor>;
 
 export function migrate(path: string): HarnessDatabase { return new HarnessDatabase(path); }
@@ -760,7 +768,16 @@ export class HarnessDatabase {
       const replayed = candidates[Math.floor(new Xoshiro128StarStar(draw.seed).next() * candidates.length)];
       if (replayed !== (JSON.parse(draw.result) as string)) { randomDrawsReproduce = false; break; }
     }
-    const checks={foreignKeys:fk,quickCheck:quick,continuousSteps,continuousEvents,continuousPublicEvents:continuousPublic,eventsHaveCommittedStep:committed.n===0,cursorsWithinTranscript:cursor.n===0,snapshotHashes,sourceHashes,memoryRevisionHashes,exportHashes,committedAttemptsHaveOnlyTerminalActivities,noCommittedAttemptHasScheduledActivities,activityTypeMatchesResolutionPurpose,runHasScenarioSnapshot:hasScenarioSnapshot.n>0,runHasControlRow:hasControlRow.n>0,runHasStreamSequence:hasStreamSequence.n>0,runHasInitialSnapshot:hasInitialSnapshot.n>0,runHasAllDelegates:hasAllDelegates,runHasPreparationSessions:hasPreparationSessions.n>0,runSourcesComplete,activeAttemptMatchesControl,liveWorkerLeaseIsConsistent,completedRunHasNoRunningControl,failedRunRequiresRecovery,commitLeaseWasValid,attemptStateBeforeHashMatches,committedActivitiesHaveTerminalTraceNodes,globalIdsAreCollisionSafe,retryRowsArePreserved,streamCursorIsMonotonic,projectionVersionMatches,projectionRowsNeverRegress,entityQueriesAreRunScoped,publicProjectionContainsNoPrivateData,scenarioSnapshotHashValid,randomDrawsReproduce}; return { ok: Object.values(checks).every(Boolean), checks }; }
+    // §Phase-7 integrity: controller neutrality and durable opportunities.
+  const activeControllers=this.db.prepare("SELECT delegate_id,COUNT(*) AS n FROM delegate_control_assignments WHERE run_id=? AND status IN ('active','scheduled') GROUP BY delegate_id HAVING n>1").all(runId) as {delegate_id:string;n:number}[];
+  const oneActiveControllerPerDelegate=activeControllers.length===0;
+  // A worker never waits on a human: windows settle in the loop's finally,
+  // so an OPEN window whose opening step is already committed has leaked.
+  const windowLeaks=this.db.prepare("SELECT w.id FROM participation_windows w JOIN resolution_steps s ON s.id=w.opened_step_id JOIN runs r ON r.id=w.run_id WHERE w.run_id=? AND w.status='open' AND s.step_seq<r.step_seq").all(runId) as {id:string}[];
+  const humanOpportunityHasNoActiveWorkerAttempt=windowLeaks.length===0;
+  const publicEventRows=this.db.prepare("SELECT payload_json FROM trace_events WHERE run_id=? AND visibility='public'").all(runId) as {payload_json:string}[];
+  const publicEventsContainNoPrincipalIdentity=publicEventRows.every((row)=>!row.payload_json.includes('principalId')&&!row.payload_json.includes('principal_id'));
+  const checks={foreignKeys:fk,quickCheck:quick,continuousSteps,continuousEvents,continuousPublicEvents:continuousPublic,eventsHaveCommittedStep:committed.n===0,cursorsWithinTranscript:cursor.n===0,snapshotHashes,sourceHashes,memoryRevisionHashes,exportHashes,committedAttemptsHaveOnlyTerminalActivities,noCommittedAttemptHasScheduledActivities,activityTypeMatchesResolutionPurpose,runHasScenarioSnapshot:hasScenarioSnapshot.n>0,runHasControlRow:hasControlRow.n>0,runHasStreamSequence:hasStreamSequence.n>0,runHasInitialSnapshot:hasInitialSnapshot.n>0,runHasAllDelegates:hasAllDelegates,runHasPreparationSessions:hasPreparationSessions.n>0,runSourcesComplete,activeAttemptMatchesControl,liveWorkerLeaseIsConsistent,completedRunHasNoRunningControl,failedRunRequiresRecovery,commitLeaseWasValid,attemptStateBeforeHashMatches,committedActivitiesHaveTerminalTraceNodes,globalIdsAreCollisionSafe,retryRowsArePreserved,streamCursorIsMonotonic,projectionVersionMatches,projectionRowsNeverRegress,entityQueriesAreRunScoped,publicProjectionContainsNoPrivateData,scenarioSnapshotHashValid,randomDrawsReproduce,oneActiveControllerPerDelegate,humanOpportunityHasNoActiveWorkerAttempt,publicEventsContainNoPrincipalIdentity}; return { ok: Object.values(checks).every(Boolean), checks }; }
   private verifyExportHashes(runId:string,exports:Array<{path:string;content_hash:string}>,exportRoot:string):boolean{if(!exports.length)return true;const root=resolve(exportRoot);const directory=resolve(root,runId);if(relative(root,directory).startsWith('..')||!existsSync(directory))return false;const actualDirectory=realpathSync(directory);if(relative(realpathSync(root),actualDirectory).startsWith('..'))return false;return exports.every((item)=>{const target=resolve(directory,item.path);if(relative(directory,target).startsWith('..')||!existsSync(target))return false;const actual=realpathSync(target);if(relative(actualDirectory,actual).startsWith('..'))return false;return createHash('sha256').update(readFileSync(actual)).digest('hex')===item.content_hash;});}
   acquireLease(runId: string, owner: string, ttlSeconds = 30): boolean { const expires=new Date(Date.now()+ttlSeconds*1000).toISOString(); return this.transaction(()=>{const current=this.db.prepare('SELECT owner,expires_at FROM command_leases WHERE run_id=?').get(runId) as {owner:string;expires_at:string}|undefined;if(current&&current.owner!==owner&&Date.parse(current.expires_at)>Date.now())return false;this.db.prepare('INSERT INTO command_leases(run_id,owner,expires_at) VALUES(?,?,?) ON CONFLICT(run_id) DO UPDATE SET owner=excluded.owner,expires_at=excluded.expires_at').run(runId,owner,expires);return true;}); }
   releaseLease(runId: string, owner: string): void { this.db.prepare('DELETE FROM command_leases WHERE run_id=? AND owner=?').run(runId,owner); }
@@ -870,10 +887,11 @@ export class HarnessDatabase {
   scenarioSnapshot(runId: string): { id: string; scenario_id: string; hash: string; content: unknown } { const row = this.db.prepare('SELECT scenario_snapshots.id,scenario_snapshots.scenario_id,scenario_snapshots.hash,scenario_snapshots.content_json FROM runs JOIN scenario_snapshots ON scenario_snapshots.id=runs.scenario_snapshot_id WHERE runs.id=?').get(runId) as { id: string; scenario_id: string; hash: string; content_json: string } | undefined; if (!row) throw new Error('Run not found'); return { id: row.id, scenario_id: row.scenario_id, hash: row.hash, content: JSON.parse(row.content_json) }; }
   sourceDocuments(snapshotId: string): Array<{ id: string; title: string; text: string; hash: string }> { return this.db.prepare('SELECT id,title,text,hash FROM source_documents WHERE scenario_snapshot_id=? ORDER BY id').all(snapshotId) as Array<{ id: string; title: string; text: string; hash: string }>; }
   /** §17.4/§17.5: one distinct export row per operation — never INSERT OR REPLACE. */
-  recordExport(runId: string, exportId: string, files: Map<string, string>, createdAt: string): void {
-    const insert = this.db.prepare('INSERT INTO exports(id,run_id,path,content_hash,created_at) VALUES(?,?,?,?,?)');
+  recordExport(runId: string, exportId: string, files: Map<string, string>, createdAt: string, audience: 'public' | 'operator_audit' | 'delegate_private' = 'operator_audit'): void {
+    const insert = this.db.prepare('INSERT INTO exports(id,run_id,path,content_hash,created_at,audience,snapshot_step_seq) VALUES(?,?,?,?,?,?,?)');
+    const stepSeq = (this.db.prepare('SELECT step_seq FROM runs WHERE id=?').get(runId) as { step_seq: number } | undefined)?.step_seq ?? null;
     for (const [relative, content] of files) {
-      insert.run(`exp_${exportId}_${createHash('sha256').update(relative).digest('hex').slice(0, 12)}`, runId, `${exportId}/${relative}`, createHash('sha256').update(content).digest('hex'), createdAt);
+      insert.run(`exp_${exportId}_${createHash('sha256').update(relative).digest('hex').slice(0, 12)}`, runId, `${exportId}/${relative}`, createHash('sha256').update(content).digest('hex'), createdAt, audience, stepSeq);
     }
   }
   votesForRun(runId: string): unknown[] { return this.db.prepare('SELECT votes.* FROM votes JOIN ballots ON ballots.id=votes.ballot_id WHERE ballots.run_id=? ORDER BY ballots.created_step_seq,ballots.id,votes.delegate_id,votes.id').all(runId) as unknown[]; }
@@ -950,6 +968,13 @@ export class HarnessDatabase {
   }
   listChairCommands(runId: string): Array<Record<string, unknown>> {
     return this.db.prepare('SELECT id,command_type AS commandType,payload_json AS payloadJson,expected_step_seq AS expectedStepSeq,expected_phase AS expectedPhase,status,created_at AS createdAt,completed_at AS completedAt FROM chair_commands WHERE run_id=? ORDER BY created_at,id').all(runId) as Array<Record<string, unknown>>;
+  }
+  insertDelegateMessageDelivery(record: { id: string; runId: string; messageId: string; recipientDelegateId: string | null; recipientKind: string; deliveredStepId: string }): void {
+    this.db.prepare('INSERT INTO delegate_message_deliveries(id,run_id,message_id,recipient_delegate_id,recipient_kind,delivered_step_id,created_at) VALUES(?,?,?,?,?,?,?)')
+      .run(record.id, record.runId, record.messageId, record.recipientDelegateId, record.recipientKind, record.deliveredStepId, now());
+  }
+  delegateMessageDeliveryRows(runId: string): Array<Record<string, unknown>> {
+    return this.db.prepare('SELECT * FROM delegate_message_deliveries WHERE run_id=? ORDER BY created_at,id').all(runId) as Array<Record<string, unknown>>;
   }
   insertDelegateMessage(record: { id: string; runId: string; contextKind: string; contextId: string | null; senderDelegateId: string; recipientKind: string; recipientJson: string; subject: string | null; text: string; textHash: string; authorControllerType: string; authorPrincipalId: string | null; authorInvocationId: string | null; authorCommandId: string | null; committedStepId: string }): void {
     this.db.prepare('INSERT INTO delegate_messages(id,run_id,context_kind,context_id,sender_delegate_id,recipient_kind,recipient_json,subject,text,text_hash,author_controller_type,author_principal_id,author_invocation_id,author_command_id,committed_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')

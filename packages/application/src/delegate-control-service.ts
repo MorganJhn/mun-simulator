@@ -240,6 +240,10 @@ export class DelegateControlService {
       authorCommandId: null,
       committedStepId: stepId,
     });
+    // Delivery log — one row per note, anchored to the same committed step.
+    let recipientDelegateId: string | null = null;
+    try { const parsed = JSON.parse(input.recipientJson) as { delegateId?: string }; if (typeof parsed.delegateId === 'string') recipientDelegateId = parsed.delegateId; } catch { /* recipient_json may be a bare label */ }
+    this.store.insertDelegateMessageDelivery({ id: `dly_${id}`, runId, messageId: id, recipientDelegateId, recipientKind: input.recipientKind, deliveredStepId: stepId });
     return this.store.delegateMessageRows(runId, input.senderDelegateId).find((row) => row.id === id)!;
   }
 

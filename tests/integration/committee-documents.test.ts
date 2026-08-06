@@ -286,10 +286,10 @@ describe('committee documents (§Phase-3)', () => {
     commitDirect(store, run.id, 'document_consolidation', 'document_consolidation', second.events, second.effects);
 
     // The export fixture exposes the same rows the audit export ships.
-    const documents = store.tableRows(run.id, 'committee_documents', ['id']) as Array<{ id: string }>;
+    const documents = store.tableRows(run.id, 'committeeDocuments') as Array<{ id: string }>;
     expect(documents.map((row) => row.id)).toContain(documentId);
-    const revisions = store.tableRows(run.id, 'committee_document_revisions', ['revision', 'id']) as Array<{ document_id: string; revision: number; content_json: string; content_hash: string; committed_step_id: string }>;
-    const operations = store.tableRows(run.id, 'committee_document_operations', ['id']) as Array<{ document_id: string; operation_json: string; status: string; committed_step_id: string }>;
+    const revisions = store.tableRows(run.id, 'committeeDocumentRevisions') as Array<{ document_id: string; revision: number; content_json: string; content_hash: string; committed_step_id: string }>;
+    const operations = store.tableRows(run.id, 'committeeDocumentOperations') as Array<{ document_id: string; operation_json: string; status: string; committed_step_id: string }>;
     const docRevisions = revisions.filter((row) => row.document_id === documentId);
     expect(docRevisions.map((row) => row.revision)).toEqual([0, 1, 2]);
 

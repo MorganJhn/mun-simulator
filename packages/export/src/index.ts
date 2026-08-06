@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { dirname, join, relative, resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { canonicalJson } from '../../domain/src/canonical-json.js';
-import type { HarnessDatabase } from '../../persistence/src/index.js';
+import { EXPORT_TABLES, type ExportTableKey, type HarnessDatabase } from '../../persistence/src/index.js';
 
 const hash = (value: string): string => createHash('sha256').update(value).digest('hex');
 const SCHEMA_VERSION = 2;
@@ -47,28 +47,14 @@ export function createExports(store: HarnessDatabase, runId: string, root: strin
     const databaseSchemaVersion = store.schemaVersion();
     // §17.3: self-contained — the snapshot record carries the FULL content.
     const records: Array<{ type: string; data: unknown }> = [{ type: 'run', data: run }, { type: 'scenario_snapshot', data: snapshot }, { type: 'delegates', data: store.delegates(runId) }];
-    // §remediation review: every entry carries an allowlisted COMPOUND
-    // ordering whose final column is the unique `id` — a total order, so
-    // repeated exports of the same database are byte-identical.
-    const tableRecords: [string, string, readonly string[]][] = [
-      ['step', 'resolution_steps', ['step_seq', 'id']], ['event', 'trace_events', ['event_seq', 'id']], ['state_snapshot', 'procedural_snapshots', ['step_seq']],
-      // §remediation Part VII: legacy records are retained as-is...
-      ['session', 'agent_sessions', ['generation', 'id']],
-      ['motion', 'motions', ['created_step_seq', 'id']],
-      // ...and the authoritative Phase 1-3 records ride alongside them.
-      ['committee_session', 'committee_sessions', ['created_at', 'id']],
-      ['motion_v2', 'motions_v2', ['created_step_seq', 'id']],
-      ['committee_document', 'committee_documents', ['created_at', 'id']],
-      ['committee_document_revision', 'committee_document_revisions', ['revision', 'id']],
-      ['committee_document_operation', 'committee_document_operations', ['created_at', 'id']],
-      ['committee_document_conflict', 'committee_document_conflicts', ['id']],
-      ['committee_document_lock', 'committee_document_locks', ['locked_at_step_seq', 'id']],
-      ['committee_document_role', 'committee_document_roles', ['created_at', 'document_id', 'delegate_id', 'role']],
-      ['committee_document_comment', 'committee_document_comments', ['created_at', 'id']],
-      ['invocation', 'invocations', ['created_at', 'id']], ['provider_message', 'provider_messages', ['message_order', 'id']], ['context_telemetry', 'context_telemetry', ['created_at', 'id']], ['tool_call', 'tool_calls', ['created_at', 'id']], ['research_revision', 'research_revisions', ['revision', 'id']], ['notebook_revision', 'notebook_revisions', ['revision', 'id']], ['source_access', 'source_accesses', ['created_at', 'id']], ['ballot', 'ballots', ['created_step_seq', 'id']], ['random_draw', 'random_draws', ['step_seq', 'id']], ['step_attempt', 'step_attempts', ['intended_step_seq', 'id']], ['activity', 'activities', ['started_stream_seq', 'id']], ['activity_trace_node', 'activity_trace_nodes', ['ordinal', 'id']], ['runtime_event', 'runtime_events', ['stream_seq', 'id']], ['stream_moment', 'stream_moments', ['last_stream_seq', 'id']], ['run_control', 'run_control', ['run_id']]];
-    const attempts = store.tableRows(runId, 'step_attempts', ['intended_step_seq', 'id']) as Array<Record<string, unknown>>;
+    // §Step 4A: the persistence-owned EXPORT_TABLES registry is the single
+    // source of table name, record type, total order, and run scoping. Every
+    // ordering ends in a unique id column or the complete declared composite
+    // key, so repeated exports of the same database are byte-identical.
+    const exportKeys = Object.keys(EXPORT_TABLES) as ExportTableKey[];
+    const attempts = store.tableRows(runId, 'stepAttempts') as Array<Record<string, unknown>>;
     const committedAttempts = new Set(attempts.filter((row) => row.status === 'committed').map((row) => String(row.id)));
-    const activities = store.tableRows(runId, 'activities', ['started_stream_seq', 'id']) as Array<Record<string, unknown>>;
+    const activities = store.tableRows(runId, 'activities') as Array<Record<string, unknown>>;
     const activityAuthoritative = new Map<string, boolean>();
     for (const row of activities) activityAuthoritative.set(String(row.id), typeof row.step_attempt_id === 'string' && committedAttempts.has(String(row.step_attempt_id)));
     const authoritativeFor = (type: string, row: Record<string, unknown>): boolean => {
@@ -77,14 +63,18 @@ export function createExports(store: HarnessDatabase, runId: string, root: strin
       if (type === 'activity_trace_node') return activityAuthoritative.get(String(row.activity_id)) ?? false;
       if (type === 'runtime_event') return row.authority === 'authoritative';
       if (type === 'invocation') return row.status === 'committed';
+      // §Step 4A §14: committed = authoritative for every record_state
+      // carrier (room tables, document operations). Room lifecycle tables
+      // without record_state are written only inside a committed step.
       if (typeof row.record_state === 'string') return row.record_state === 'committed';
       return true;
     };
-    for (const [type, table, order] of tableRecords) {
-      const rows = store.tableRows(runId, table, order);
+    for (const key of exportKeys) {
+      const descriptor = EXPORT_TABLES[key];
+      const rows = store.tableRows(runId, key);
       for (const raw of rows) {
-        const row = type === 'provider_message' ? sanitizeMessage(raw as Record<string, unknown>) : raw as Record<string, unknown>;
-        records.push({ type, data: { ...row, authoritative: authoritativeFor(type, row) } });
+        const row = descriptor.recordType === 'provider_message' ? sanitizeMessage(raw as Record<string, unknown>) : raw as Record<string, unknown>;
+        records.push({ type: descriptor.recordType, data: { ...row, authoritative: authoritativeFor(descriptor.recordType, row) } });
       }
     }
     // §17.3: the embedded source documents (content-addressed by hash).
@@ -96,7 +86,7 @@ export function createExports(store: HarnessDatabase, runId: string, root: strin
     for (const delegate of store.delegates(runId)) {
       const research = store.readMemory('research', runId, delegate.id);
       const notes = store.readMemory('notebook', runId, delegate.id);
-      const messages = (store.db.prepare('SELECT provider_messages.* FROM provider_messages JOIN invocations ON invocations.id=provider_messages.invocation_id WHERE provider_messages.run_id=? AND invocations.delegate_id=? ORDER BY provider_messages.created_at,message_order').all(runId, delegate.id) as Array<Record<string, unknown>>).map(sanitizeMessage);
+      const messages = (store.db.prepare('SELECT provider_messages.* FROM provider_messages JOIN invocations ON invocations.id=provider_messages.invocation_id WHERE provider_messages.run_id=? AND invocations.delegate_id=? ORDER BY provider_messages.created_at,message_order,id').all(runId, delegate.id) as Array<Record<string, unknown>>).map(sanitizeMessage);
       files.set(`delegates/${delegate.id}/research-bank.md`, `<!-- delegate: ${delegate.country}; revision: ${research.revision}; code-points: ${research.codePoints} -->\n${research.content}\n`);
       files.set(`delegates/${delegate.id}/conference-notebook.md`, `<!-- delegate: ${delegate.country}; revision: ${notes.revision}; code-points: ${notes.codePoints} -->\n${notes.content}\n`);
       files.set(`delegates/${delegate.id}/session-trace.jsonl`, messages.map((message, index) => canonicalJson({ schema_version: SCHEMA_VERSION, run_id: runId, record_type: 'provider_message', ordinal: index + 1, data: message })).join('\n') + (messages.length ? '\n' : ''));

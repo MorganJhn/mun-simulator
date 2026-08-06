@@ -278,6 +278,15 @@ export class HarnessDatabase {
       // serialized message append executes the CAS guard against
       // latest_room_seq inside this outer transaction.
       for (const create of effects.roomCreates ?? []) {
+        // The working paper must exist BEFORE the room row: the room's
+        // primary_document_id has a foreign key to committee_documents.
+        if (create.workingPaper) {
+          const paper = create.workingPaper;
+          this.db.prepare('INSERT INTO committee_documents(id,run_id,document_type,status,edit_mode,title,topic,owner_delegate_id,primary_room_id,created_by_delegate_id,created_step_id,current_revision,submitted_revision,submitted_content_hash,submitted_step_id,reviewed_step_id,approved_step_id,rejection_code,rejection_summary,visibility_scope,workflow_kind,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,0,NULL,NULL,NULL,NULL,NULL,NULL,NULL,?,?,?,?)')
+            .run(paper.id, runId, 'working_paper', 'draft', 'editable', paper.title, paper.topic, create.hostDelegateId, create.id, create.createdByDelegateId, stepId, 'committee', 'standard', timestamp, timestamp);
+          this.db.prepare('INSERT INTO committee_document_revisions(id,document_id,revision,parent_revision,content_json,content_hash,settlement_cycle,committed_step_id,created_at) VALUES(?,?,0,NULL,?,?,NULL,?,?)')
+            .run(`${paper.id}_r${String(0).padStart(8, '0')}`, paper.id, JSON.stringify(paper.content), sha256Canonical(paper.content), stepId, timestamp);
+        }
         this.db.prepare("INSERT INTO deliberation_rooms(id,run_id,kind,title,purpose,access,persistence,status,created_by_delegate_id,host_delegate_id,parent_session_id,primary_document_id,max_members,latest_room_seq,turns_used,total_turn_limit,idle_cycles,created_step_seq,closed_step_seq,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,?,0,?,NULL,'committed',?)")
           .run(create.id, runId, create.kind, create.title, create.purpose, create.access, create.persistence, create.status, create.createdByDelegateId, create.hostDelegateId, create.parentSessionId, create.primaryDocumentId, create.maxMembers, create.totalTurnLimit, create.createdStepSeq, timestamp);
         const members = [create.hostDelegateId, ...create.members.filter((delegateId) => delegateId !== create.hostDelegateId)];
@@ -291,10 +300,6 @@ export class HarnessDatabase {
           .run(`rcyc_${create.id}_${String(1).padStart(6, '0')}`, runId, create.id, create.totalTurnLimit, create.createdStepSeq);
         if (create.workingPaper) {
           const paper = create.workingPaper;
-          this.db.prepare('INSERT INTO committee_documents(id,run_id,document_type,status,edit_mode,title,topic,owner_delegate_id,primary_room_id,created_by_delegate_id,created_step_id,current_revision,submitted_revision,submitted_content_hash,submitted_step_id,reviewed_step_id,approved_step_id,rejection_code,rejection_summary,visibility_scope,workflow_kind,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,0,NULL,NULL,NULL,NULL,NULL,NULL,NULL,?,?,?,?)')
-            .run(paper.id, runId, 'working_paper', 'draft', 'editable', paper.title, paper.topic, create.hostDelegateId, create.id, create.createdByDelegateId, stepId, 'committee', 'standard', timestamp, timestamp);
-          this.db.prepare('INSERT INTO committee_document_revisions(id,document_id,revision,parent_revision,content_json,content_hash,settlement_cycle,committed_step_id,created_at) VALUES(?,?,0,NULL,?,?,NULL,?,?)')
-            .run(`${paper.id}_r${String(0).padStart(8, '0')}`, paper.id, JSON.stringify(paper.content), sha256Canonical(paper.content), stepId, timestamp);
           this.db.prepare('INSERT INTO document_workspace_links(id,run_id,document_id,room_id,is_primary,linked_at_step_seq,unlinked_at_step_seq,created_at) VALUES(?,?,?,?,1,?,NULL,?)')
             .run(`wlink_${runId}_${paper.id}_${create.id}`, runId, paper.id, create.id, create.createdStepSeq, timestamp);
           this.db.prepare("UPDATE committee_documents SET primary_room_id=? WHERE id=?").run(create.id, paper.id);
@@ -384,6 +389,10 @@ export class HarnessDatabase {
           this.db.prepare("UPDATE document_workspace_links SET unlinked_at_step_seq=? WHERE document_id=? AND room_id=? AND unlinked_at_step_seq IS NULL").run(link.unlinkedAtStepSeq, link.documentId, link.roomId);
         }
         roomRuntimeInputs.push({ runId, eventType: 'substream.workspace_linked', authority: 'authoritative', visibility: 'system', channel: 'ambient', scope: 'substream', scopeId: link.roomId, committedStepId: stepId, status: 'committed', summary: 'A document workspace link changed.', payload: { documentId: link.documentId, roomId: link.roomId, isPrimary: link.isPrimary, unlinkedAtStepSeq: link.unlinkedAtStepSeq } });
+      }
+      for (const create of effects.opportunityCreates ?? []) {
+        this.db.prepare('INSERT INTO delegate_action_opportunities(id,run_id,window_id,delegate_id,action_kind,context_snapshot_id,context_hash,status,cycle,room_id,created_step_seq,updated_step_seq,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,?,?) ON CONFLICT(id) DO NOTHING')
+          .run(create.id, create.runId, create.windowId, create.delegateId, create.actionKind, create.contextSnapshotId, create.contextHash, create.status, create.cycle, create.roomId, create.createdStepSeq, timestamp, timestamp);
       }
       for (const update of effects.opportunityUpdates ?? []) {
         const changed = this.db.prepare("UPDATE delegate_action_opportunities SET status=?,submission_json=COALESCE(?,submission_json),updated_step_seq=?,updated_at=? WHERE id=? AND run_id=?").run(update.status, update.submissionJson ?? null, update.stepSeq, timestamp, update.id, update.runId);

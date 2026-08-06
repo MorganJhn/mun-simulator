@@ -76,7 +76,8 @@ export type ActivityEventType =
   | 'activity.completed'
   | 'activity.failed'
   | 'activity.cancelled'
-  | 'activity.abandoned';
+  | 'activity.abandoned'
+  | 'activity.skipped';
 
 export interface ActivityEventPayload {
   activityId: string;
@@ -85,6 +86,8 @@ export interface ActivityEventPayload {
   ordinal: number;
   triggerType: string;
   triggerRef?: string;
+  /** Present on activity.skipped events (§7.3). */
+  reason?: 'procedure_not_applicable' | 'window_disabled' | 'time_expired' | 'actor_unavailable' | 'short_circuited';
 }
 
 /** §9.3 trace events. */

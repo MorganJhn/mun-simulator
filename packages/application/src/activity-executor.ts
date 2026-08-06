@@ -481,6 +481,25 @@ export class ActivityExecutor {
     }
   }
 
+  /** §7.3: mark a planned activity skipped with a structured reason. */
+  skipActivity(ctx: AttemptContext, activity: PlannedActivity, reason: 'procedure_not_applicable' | 'window_disabled' | 'time_expired' | 'actor_unavailable' | 'short_circuited'): void {
+    const now = new Date().toISOString();
+    this.activities.updateStatus({ activityId: activity.id, status: 'skipped', completedAt: now, endedStreamSeq: null, summary: reason });
+    this.spine.emit({
+      runId: ctx.runId,
+      eventType: 'activity.skipped',
+      authority: 'observational',
+      visibility: 'omniscient',
+      channel: 'ambient',
+      stepAttemptId: ctx.attemptId,
+      activityId: activity.id,
+      ...(activity.actorId ? { actorId: activity.actorId } : {}),
+      status: 'skipped',
+      summary: `${activity.activityType} skipped: ${reason}.`,
+      payload: { activityId: activity.id, activityType: activity.activityType, actorId: activity.actorId, ordinal: activity.ordinal, triggerType: activity.triggerType, reason },
+    });
+  }
+
   private guard(ctx: AttemptContext): void {
     const status = this.activities.attemptState(ctx.attemptId);
     if (status !== 'running') throw new Error(`Attempt ${ctx.attemptId} is ${status ?? 'unknown'}; no further activity writes are allowed.`);

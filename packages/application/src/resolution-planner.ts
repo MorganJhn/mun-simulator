@@ -78,12 +78,23 @@ interface StateView {
   preparationContinuations?: Record<string, number>;
   preparationFinalizations?: Record<string, number>;
   currentSpeaker?: string | null;
+  caucusRemaining?: number;
+  selectedMotion?: { totalSeconds?: number; speakerSeconds?: number; topic?: string; fallback?: boolean } | null;
   pendingPoint?: { eventId: string; delegateId: string; target: string; pointType: string; content: string } | null;
 }
 
 /** Compaction step: one delegate activity, system-triggered. */
 export function planCompaction(run: RunView, delegate: DelegateView, workerEpoch: number, retryOrdinal = 1): ResolutionPlan {
-  const activities = [delegateActivity(run, workerEpoch, 1, retryOrdinal, delegate, 'motion_intent', `opp_compact_${run.stepSeq + 1}_${delegate.id}`)];
+  // §7.4: compaction is its own activity type; never prepare_motion.
+  const activity: PlannedActivity = {
+    id: ids.activityId(run.id, run.stepSeq + 1, workerEpoch, 1, retryOrdinal),
+    actorId: delegate.id,
+    activityType: 'compact_delegate_session',
+    triggerType: 'context_compaction',
+    triggerRef: `opp_compact_${run.stepSeq + 1}_${delegate.id}`,
+    ordinal: 1,
+    required: true,
+  };
   return {
     runId: run.id,
     intendedStepSeq: run.stepSeq + 1,
@@ -92,7 +103,7 @@ export function planCompaction(run: RunView, delegate: DelegateView, workerEpoch
     commitPolicy: 'ordered_single',
     workerEpoch,
     retryOrdinal,
-    activities: activities.map((activity, index) => ({ ...activity, ordinal: index + 1, id: ids.activityId(run.id, run.stepSeq + 1, workerEpoch, index + 1, retryOrdinal), triggerType: 'context_compaction' })),
+    activities: [activity],
   };
 }
 
@@ -138,9 +149,13 @@ export function planNextStep(input: {
     case 'motion_ballot':
       for (const delegate of delegates) add(delegateActivity(run, workerEpoch, activities.length + 1, retryOrdinal, delegate, 'procedural_vote', `opp_vote_${run.stepSeq + 1}_${delegate.id}`));
       break;
-    case 'floor_window':
+    case 'floor_window': {
+      // §7.2: an expired caucus leaves no real work; plan one chair ruling.
+      const expired = (state.caucusRemaining ?? 0) < (state.selectedMotion?.speakerSeconds ?? 60);
+      if (expired) { add(systemActivity(run, workerEpoch, 1, retryOrdinal, 'chair_ruling', 'floor.expired')); break; }
       for (const delegate of delegates) add(delegateActivity(run, workerEpoch, activities.length + 1, retryOrdinal, delegate, 'floor_intent', `opp_floor_${run.stepSeq + 1}_${delegate.id}`));
       break;
+    }
     case 'speech': {
       const speaker = delegates.find((item) => item.id === state.currentSpeaker);
       if (speaker) add(delegateActivity(run, workerEpoch, 1, retryOrdinal, speaker, 'recognized_speech', `opp_speech_${run.stepSeq + 1}_${speaker.id}`));
@@ -153,9 +168,12 @@ export function planNextStep(input: {
         add(delegateActivity(run, workerEpoch, activities.length + 1, retryOrdinal, delegate, 'listen_to_utterance', `opp_listen_${run.stepSeq + 1}_${delegate.id}`));
       }
       break;
-    case 'formal_point_window':
+    case 'formal_point_window': {
+      // §7.2: points disabled by procedure leave no real work.
+      if (!input.scenario.procedure.allowPointsOfInformation) { add(systemActivity(run, workerEpoch, 1, retryOrdinal, 'chair_ruling', 'points.disabled')); break; }
       for (const delegate of delegates) add(delegateActivity(run, workerEpoch, activities.length + 1, retryOrdinal, delegate, 'formal_point', `opp_point_${run.stepSeq + 1}_${delegate.id}`));
       break;
+    }
     case 'point_response': {
       const target = state.pendingPoint?.target;
       const delegate = delegates.find((item) => item.id === target);

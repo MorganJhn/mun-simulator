@@ -23,11 +23,11 @@ export type ActivityType =
   | 'update_notes'
   | 'raise_point'
   | 'answer_point'
-  | 'compact_session'
+  | 'compact_delegate_session'
   | 'chair_ruling'
   | 'complete_run';
 
-export type ActivityStatus = 'scheduled' | 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled' | 'abandoned';
+export type ActivityStatus = 'scheduled' | 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled' | 'abandoned' | 'skipped';
 
 export type ActivityOutcomeType = 'terminal_action' | 'observation' | 'no_action' | 'failure';
 

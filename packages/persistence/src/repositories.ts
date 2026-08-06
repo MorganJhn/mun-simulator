@@ -619,6 +619,17 @@ export class SqliteDocumentRepository implements DocumentRepository, DocumentOpe
     `).all(runId) as Array<{ id: string }>;
     return rows.map((row) => row.id);
   }
+
+  sponsorDelegateIds(runId: string, documentId: string): string[] {
+    const rows = this.db.prepare(`
+      SELECT roles.delegate_id
+      FROM committee_document_roles roles
+      JOIN run_delegates delegates ON delegates.id = roles.delegate_id AND delegates.run_id = ?
+      WHERE roles.document_id = ? AND roles.role = 'sponsor'
+      ORDER BY delegates.roster_position, roles.delegate_id
+    `).all(runId, documentId) as Array<{ delegate_id: string }>;
+    return rows.map((row) => row.delegate_id);
+  }
 }
 
 function operationTargetOf(operation: { type: string; clauseId?: string; subclauseId?: string }): string | null {

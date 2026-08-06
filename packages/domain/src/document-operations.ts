@@ -101,7 +101,7 @@ export type OperationValidation =
 
 const fail = (code: string, message: string): OperationValidation => ({ ok: false, code, message });
 
-function findClause(content: ResolutionDocumentContent, clauseId: string): { section: 'preambulatory' | 'operative'; clause: ResolutionClause } | undefined {
+export function findClause(content: ResolutionDocumentContent, clauseId: string): { section: 'preambulatory' | 'operative'; clause: ResolutionClause } | undefined {
   for (const section of ['preambulatory', 'operative'] as const) {
     const clause = content[section === 'preambulatory' ? 'preambulatoryClauses' : 'operativeClauses'].find((item) => item.id === clauseId);
     if (clause) return { section, clause };

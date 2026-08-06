@@ -1,10 +1,11 @@
-import type { DelegateView, InvocationReason, ProceduralPhase, RunView, TraceEvent } from '../../contracts/src/index.js';
+import type { DelegateView, InvocationReason, MotionView, ProceduralPhase, RunView, TraceEvent } from '../../contracts/src/index.js';
 import { ActivityExecutor, type AttemptContext } from '../../application/src/activity-executor.js';
 import { settleActivities, toExecutionError, STOP_NOW_REASON, type ActivitySettlement } from '../../application/src/execution.js';
 import { StepCommitter, type CommitResult, type ProceduralState } from '../../application/src/step-committer.js';
 import { reduceBallot, reduceMotionValidation, reduceMotionWindow, reducePreparation, reduceReset, type StepDecision } from '../../application/src/resolution-reducer.js';
 import { planCompaction, planNextStep } from '../../application/src/resolution-planner.js';
 import { registeredSessionKinds, sessionHandlerFor } from '../../application/src/session-registry.js';
+import type { PresentationDocumentResolution, DraftResolutionPresentationSession } from '../../domain/src/session.js';
 import { buildRoomPlanContext } from '../../application/src/deliberation-room-context.js';
 import type { RoomPlanContext } from '../../application/src/deliberation-room-context.js';
 import { RuntimeEventService } from '../../application/src/runtime-event-service.js';
@@ -157,6 +158,7 @@ export class SimulationEngine {
         visibleEventIds: new Set(this.store.events(run.id, 'public').map((item) => item.id)),
         ...(this.plan ? { plan: this.plan } : {}),
         ...(this.roomContext ? { rooms: this.roomContext } : {}),
+        ...(session.kind === 'draft_resolution_presentation' ? { documentContent: this.documents.currentRevision(run.id, (session as DraftResolutionPresentationSession).draftResolutionId).content } : {}),
       },
     });
     return this.applyCommit(run, state, decision);
@@ -207,7 +209,7 @@ export class SimulationEngine {
     const { answers, cancelled } = await this.executeParallel(delegates, run, (delegate) => this.executor.runToolLoop(this.attempt!,run, delegate, 'procedural_vote', `opp_vote_${run.stepSeq+1}_${delegate.id}`));
     if (cancelled) return this.cancelledResult(run);
     const choices = answers.map((answer) => String(answer.toolCalls[0]?.arguments.choice ?? 'no'));
-    return this.applyCommit(run,state,reduceBallot(run,state,delegates,choices,(id)=>this.store.get(run.id,id),this.store.scenario(run.id).procedure.fallbackCaucus));
+    return this.applyCommit(run,state,reduceBallot(run,state,delegates,choices,(id)=>this.store.get(run.id,id),this.store.scenario(run.id).procedure.fallbackCaucus,(motion)=>this.resolvePresentationDocument(motion)));
   }
   /** §4.6: cancelled result — no step ID, retained committed state only. */
   private cancelledResult(run: RunView): CommitResult {
@@ -223,6 +225,30 @@ export class SimulationEngine {
   private applyCommit(run:RunView,state:State,decision:StepDecision):CommitResult{
     if(run.phase!==decision.phase)assertTransition(run.phase,decision.phase);
     return this.committer.commit({run,state,type:decision.type,summary:decision.summary,events:decision.events,phase:decision.phase,...(decision.status===undefined?{}:{status:decision.status}),...(decision.effects===undefined?{}:{effects:decision.effects}),...(this.attempt?{attempt:this.attempt}:{}),...(this.plan?{plan:this.plan}:{}),...(this.attempt?.signal?{signal:this.attempt.signal}:{})});
+  }
+  /** §Phase-6: engine-resolved document facts for a presentation
+   * session (approved FROZEN revision + active sponsors + scenario
+   * budget). The reducer stays pure; eligibility violations here surface
+   * as engine failures (the motion validator already gated approval). */
+  private resolvePresentationDocument(motion: MotionView): PresentationDocumentResolution {
+    const draftResolutionId = (motion.payload as { draftResolutionId: string }).draftResolutionId;
+    const document = this.documents.get(motion.runId, draftResolutionId);
+    if (!document || document.documentType !== 'draft_resolution' || document.status !== 'approved' || document.editMode !== 'frozen' || document.submittedRevision === null) {
+      throw new Error(`Draft resolution ${draftResolutionId} is not approved and frozen; it cannot be presented.`);
+    }
+    const roster = new Set(this.store.delegates(motion.runId).map((delegate) => delegate.id));
+    const sponsors = this.documents.sponsorDelegateIds(motion.runId, draftResolutionId).filter((id) => roster.has(id));
+    const scenario = this.store.scenario(motion.runId);
+    return {
+      draftResolutionId,
+      approvedRevision: document.submittedRevision,
+      presentingSponsorIds: sponsors,
+      leadSponsorId: sponsors[0] ?? null,
+      maxQuestions: scenario.procedure.presentation.maxQuestions,
+      presentationSeconds: scenario.procedure.presentation.presentationSeconds,
+      questionSeconds: scenario.procedure.presentation.questionSeconds,
+      answerMode: scenario.procedure.presentation.answerMode,
+    };
   }
   private transition(run:RunView,state:State,phase:ProceduralPhase,type:string,events:ReturnType<typeof event>[],status?:RunView['status'],effects?:CommitEffects):CommitResult{
     return this.applyCommit(run,state,{type,summary:type,events,phase,...(status===undefined?{}:{status}),...(effects===undefined?{}:{effects})});

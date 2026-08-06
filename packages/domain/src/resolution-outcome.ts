@@ -92,6 +92,33 @@ export interface CommitEffects {
   documentWorkspaceLinks?: PendingDocumentWorkspaceLink[];
   opportunityCreates?: PendingOpportunityCreate[];
   opportunityUpdates?: PendingOpportunityUpdate[];
+
+  /** Phase 6: draft-resolution presentation questions — one row per
+   * question; updates flip the status machine. Applied atomically inside
+   * the committing step. */
+  draftQuestions?: Array<{
+    id: string;
+    runId: string;
+    sessionId: string;
+    documentId: string;
+    requesterDelegateId: string;
+    questionText: string;
+    questionHash: string;
+    clauseId: string | null;
+    status: 'submitted';
+    createdStepSeq: number;
+  }>;
+  draftQuestionUpdates?: Array<{
+    id: string;
+    runId: string;
+    status: 'selected' | 'answered' | 'unanswered' | 'not_selected' | 'withdrawn';
+    stepSeq: number;
+    selectedStepId?: string;
+    answeredStepId?: string;
+    answerDelegateId?: string;
+    answerText?: string;
+    answerHash?: string;
+  }>;
 }
 
 /** § Phase 3: a new document plus its bootstrap revision (revision 0). */

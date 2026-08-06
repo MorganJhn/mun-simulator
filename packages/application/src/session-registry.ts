@@ -11,12 +11,14 @@ import type { RunView, DelegateView } from '../../contracts/src/index.js';
 import type { ResolutionPlan } from '../../domain/src/resolution-plan.js';
 import type { ActivityOutcome } from '../../domain/src/resolution-outcome.js';
 import type { ActiveSession, CommitteeCompletionPolicy, CotwEmptyFloorPolicy, SessionKind } from '../../domain/src/session.js';
+import type { ResolutionDocumentContent } from '../../domain/src/documents.js';
 import type { ProceduralState } from './step-committer.js';
 import type { StepDecision } from './resolution-reducer.js';
 import type { RoomPlanContext } from './deliberation-room-context.js';
 import { moderatedCaucusHandler } from './sessions/moderated-caucus.js';
 import { unmoderatedCaucusHandler } from './sessions/unmoderated-caucus.js';
 import { cotwSessionHandler } from './sessions/cotw.js';
+import { presentationSessionHandler } from './sessions/draft-resolution-presentation.js';
 
 export interface SessionPlanInput<
   TSession extends ActiveSession = ActiveSession,
@@ -47,6 +49,9 @@ export interface SessionReduceContext {
   /** §Phase-5: public event ids the reducers may cite as speech references
    * (same-run, public-visibility events committed so far). */
   visibleEventIds?: ReadonlySet<string>;
+  /** §Phase-6: the approved FROZEN revision content of the active
+   * presentation document (clause-reference validation; never mutated). */
+  documentContent?: ResolutionDocumentContent;
   /** §Phase-4: the plan being settled (room-turn dispatch records ride in
    * activity triggerRefs) and the committed room facts. */
   plan?: ResolutionPlan;
@@ -87,6 +92,7 @@ const handlers = new Map<SessionKind, SessionHandler>([
   ['moderated_caucus', moderatedCaucusHandler],
   ['unmoderated_caucus', unmoderatedCaucusHandler],
   ['consultation_of_whole', cotwSessionHandler],
+  ['draft_resolution_presentation', presentationSessionHandler],
 ]);
 
 export function sessionHandlerFor(

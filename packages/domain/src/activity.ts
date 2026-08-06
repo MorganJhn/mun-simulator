@@ -31,7 +31,10 @@ export type ActivityType =
   | 'settle_deliberation_cycle'
   | 'request_cotw_floor'
   | 'deliver_cotw_speech'
-  | 'listen_to_cotw_speech';
+  | 'listen_to_cotw_speech'
+  | 'present_draft_resolution'
+  | 'ask_draft_resolution_question'
+  | 'answer_draft_resolution_question';
 
 export type ActivityStatus = 'scheduled' | 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled' | 'abandoned' | 'skipped';
 

@@ -13,7 +13,7 @@ export type RunStatus = Static<typeof RunStatus>;
 export type ProceduralPhase = Static<typeof ProceduralPhase>;
 export type Visibility = 'public' | 'delegate_private' | 'system' | 'debug';
 export type MockProfile = 'happy_path' | 'no_action' | 'fault_injection';
-export type InvocationReason = 'preparation_research' | 'preparation_finalize' | 'motion_intent' | 'procedural_vote' | 'floor_intent' | 'recognized_speech' | 'listen_to_utterance' | 'formal_point' | 'answer_directed_point' | 'substream_room_turn' | 'substream_direct_response' | 'substream_document_conflict' | 'cotw_floor_intent' | 'cotw_speech' | 'cotw_listen';
+export type InvocationReason = 'preparation_research' | 'preparation_finalize' | 'motion_intent' | 'procedural_vote' | 'floor_intent' | 'recognized_speech' | 'listen_to_utterance' | 'formal_point' | 'answer_directed_point' | 'substream_room_turn' | 'substream_direct_response' | 'substream_document_conflict' | 'cotw_floor_intent' | 'cotw_speech' | 'cotw_listen' | 'draft_resolution_presentation' | 'draft_resolution_question' | 'draft_resolution_answer';
 export interface RunConfig { scenarioId: string; seed: string; mode: 'mock' | 'provider'; mockProfile: MockProfile; rosterSize: number; provider: { endpoint:string; model: string; reasoningEffort: string; timeoutSeconds: number; opportunityTimeoutSeconds:number; concurrency: number }; limits: { preparationContinuations: number; sourceReads: number; bankCodePoints: number; notebookCodePoints: number; conferenceContinuations: number; speechRate: number }; /** §Phase-4: deterministic mock scripting (e.g. the unmoderated motion) for API/CLI runs. */ mockScripting?: { motionByRosterPosition?: Partial<Record<number, MotionInput>> }; }
 export type MotionType = 'moderated_caucus' | 'unmoderated_caucus' | 'consultation_of_whole' | 'present_draft_resolution';
 export type MotionInput =
@@ -88,7 +88,7 @@ export const ProviderProbeSchema = Type.Object({
   mode: Type.Optional(Type.Union([Type.Literal('mock'), Type.Literal('provider')])), mockProfile: Type.Optional(Type.Union([Type.Literal('happy_path'), Type.Literal('no_action'), Type.Literal('fault_injection')])), endpoint: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })), model: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })), reasoningEffort: Type.Optional(Type.String({ minLength: 1, maxLength: 64 }))
 }, { additionalProperties: false });
 export const CommandSchema = Type.Object({ commandId: Type.String({ minLength: 1, maxLength: 128 }), type: Type.Union([Type.Literal('advance_one_step'), Type.Literal('run_to_pause'), Type.Literal('pause'), Type.Literal('resume'), Type.Literal('export')]) }, { additionalProperties: false });
-export const TOOL_NAMES = ['search_sources', 'read_source', 'read_research_bank', 'write_research_bank', 'end_preparation', 'read_conference_notes', 'write_conference_notes', 'read_transcript', 'inspect_current_state', 'raise_motion', 'request_floor', 'give_speech', 'raise_point', 'answer_point', 'cast_vote', 'end_turn', 'submit_room_turn', 'request_cotw_floor', 'give_cotw_speech'] as const;
+export const TOOL_NAMES = ['search_sources', 'read_source', 'read_research_bank', 'write_research_bank', 'end_preparation', 'read_conference_notes', 'write_conference_notes', 'read_transcript', 'inspect_current_state', 'raise_motion', 'request_floor', 'give_speech', 'raise_point', 'answer_point', 'cast_vote', 'end_turn', 'submit_room_turn', 'request_cotw_floor', 'give_cotw_speech', 'present_draft_resolution', 'ask_draft_resolution_question', 'answer_draft_resolution_question'] as const;
 export type ToolName = typeof TOOL_NAMES[number];
 export const RunIdParamsSchema = Type.Object({ runId: OpaqueId() }, { additionalProperties: false });
 export const MotionIdParamsSchema = Type.Object({ runId: OpaqueId(), motionId: OpaqueId() }, { additionalProperties: false });
@@ -232,6 +232,27 @@ export const ToolSchemas = {
     opportunity_id: OpaqueId(),
     text: Type.String({ minLength: 1, maxLength: 12000 }),
     references: Type.Array(Type.Object({ event_id: OpaqueId() }, { additionalProperties: false }), { maxItems: 12 }),
+  }, { additionalProperties: false }),
+  // §Phase-6: draft-resolution presentation tools.
+  present_draft_resolution: Type.Object({
+    opportunity_id: OpaqueId(),
+    draft_resolution_id: OpaqueId(),
+    revision: Type.Integer({ minimum: 0 }),
+    text: Type.String({ minLength: 1, maxLength: 16000 }),
+    highlighted_clause_ids: Type.Array(OpaqueId(), { maxItems: 24 }),
+  }, { additionalProperties: false }),
+  ask_draft_resolution_question: Type.Object({
+    opportunity_id: OpaqueId(),
+    draft_resolution_id: OpaqueId(),
+    clause_id: Type.Optional(OpaqueId()),
+    text: Type.String({ minLength: 1, maxLength: 2000 }),
+  }, { additionalProperties: false }),
+  answer_draft_resolution_question: Type.Object({
+    opportunity_id: OpaqueId(),
+    draft_resolution_id: OpaqueId(),
+    question_id: OpaqueId(),
+    text: Type.String({ minLength: 1, maxLength: 8000 }),
+    cited_clause_ids: Type.Array(OpaqueId(), { maxItems: 24 }),
   }, { additionalProperties: false }),
   // §Phase-4: one submission ends the room turn. The message/document batch
   // are optional; room_actions carry administration; terminal_action decides

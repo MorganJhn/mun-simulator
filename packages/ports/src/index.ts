@@ -261,6 +261,10 @@ export interface DocumentRepository {
    * pointers and the approval step stamped. Ordered by id (deterministic).
    * The engine consumes this instead of a placeholder empty set. */
   listApprovedDraftResolutionIds(runId: string): string[];
+
+  /** §Phase-6: delegate ids holding a 'sponsor' role on the document, in
+   * roster order (join with run_delegates; deterministic). */
+  sponsorDelegateIds(runId: string, documentId: string): string[];
 }
 
 /** § Phase 3: resolved-duplicate suppression — a materially identical

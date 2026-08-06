@@ -10,7 +10,7 @@ import type { DelegateView, MotionView, ProceduralPhase, RunView, TraceEvent } f
 import type { CommitEffects } from '../../persistence/src/index.js';
 import { motionEventText, motionIdFor, motionInputFromTool, motionPayloadHash, orderMotions, validateMotion, type MotionPrecedenceRule, type MotionValidationContext } from '../../domain/src/motions.js';
 import { requiredYes } from '../../domain/src/procedure.js';
-import { sessionFromPassedMotion } from '../../domain/src/session.js';
+import { sessionFromPassedMotion, type PresentationDocumentResolution } from '../../domain/src/session.js';
 import { deterministicPick } from '../../domain/src/prng.js';
 import type { ModeratedCaucusSession, SessionOrigin } from '../../domain/src/session.js';
 import type { ToolLoopResult } from './activity-executor.js';
@@ -210,7 +210,7 @@ export function reduceReset(state: ProceduralState, delegates: DelegateView[]): 
   };
   return { type: 'conference.reset_completed', summary: 'conference.reset_completed', phase: 'motion_window', events: [event('system', 'conference.reset_completed', 'Preparation sessions were archived. Conference sessions started with empty notebooks.')], effects };
 }
-export function reduceBallot(run: RunView, state: ProceduralState, delegates: DelegateView[], choices: string[], lookupMotion: (id: string) => MotionView | undefined, fallbackCaucus: { topic: string; totalDurationSeconds: number; speakerTimeSeconds: number }): StepDecision {
+export function reduceBallot(run: RunView, state: ProceduralState, delegates: DelegateView[], choices: string[], lookupMotion: (id: string) => MotionView | undefined, fallbackCaucus: { topic: string; totalDurationSeconds: number; speakerTimeSeconds: number }, resolvePresentation?: (motion: MotionView) => PresentationDocumentResolution): StepDecision {
     const yes = choices.filter((choice) => choice === 'yes').length;
     const ballotId = `${run.id}_bal_${String(run.stepSeq + 1).padStart(6, '0')}`;
     const passed = yes >= requiredYes(delegates.length);
@@ -225,7 +225,7 @@ export function reduceBallot(run: RunView, state: ProceduralState, delegates: De
       const motion = lookupMotion(state.selectedMotionId!);
       if (!motion) throw new Error('The passed motion is unavailable.');
       state.sessionCount += 1;
-      const session = sessionFromPassedMotion(motion, state.sessionCount, run.stepSeq + 1);
+      const session = sessionFromPassedMotion(motion, state.sessionCount, run.stepSeq + 1, resolvePresentation);
       state.activeSession = session;
       return { type: 'motion.ballot_closed', summary: 'motion.ballot_closed', phase: 'session_execution', events: [...events, event('public', 'chair.ballot_result', 'The motion passes.')], effects: { ballots: [ballot], sessionOpens: [{ session }] } };
     }

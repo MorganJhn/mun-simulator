@@ -71,6 +71,26 @@ function citeableEventsFromMessages(messages?: ProviderMessage[]): Array<{ id: s
   return [];
 }
 
+/** §Phase-6: parse the PRESENTATION_CONTEXT line (frozen document facts)
+ * out of the invocation prompt. */
+function presentationContextFromMessages(messages?: ProviderMessage[]): Record<string, unknown> | null {
+  if (!messages) return null;
+  for (const message of messages) {
+    if (message.role !== 'user') continue;
+    const start = message.content.indexOf('PRESENTATION_CONTEXT ');
+    if (start === -1) continue;
+    const body = message.content.slice(start + 'PRESENTATION_CONTEXT '.length);
+    const end = body.indexOf('\n');
+    const json = end === -1 ? body : body.slice(0, end);
+    try {
+      return JSON.parse(json) as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 /** Sibling delegate id for the same run (position + 1), matching both
  * legacy (`del_N`) and run-scoped (`del_<hash>_NNNN`) id formats. */
 function delegateIdForPosition(delegateId: string, position: number): string {
@@ -153,6 +173,38 @@ export class DeterministicMockAdapter implements ProviderAdapter {
       if (this.profile === 'fault_injection' && leadDelegate && input.continuation === 1) return call(input,'write_conference_notes',{content:`${input.country} synthetic listener note 1.`,expected_revision:1});
       if (this.profile === 'fault_injection' && secondDelegate && input.continuation === 0) return call(input,'write_conference_notes',{content:'X'.repeat(8001),expected_revision:0});
       return call(input,'end_turn',{opportunity_id:input.opportunityId,outcome:'observation_complete'});
+    }
+    // §Phase-6: draft-resolution presentation. The lead sponsor presents
+    // the frozen revision; non-sponsors ask deterministic questions (one
+    // exact duplicate in the fault profile); the answering sponsor cites
+    // the selected question.
+    if (input.reason === 'draft_resolution_presentation') {
+      const context = presentationContextFromMessages(input.messages);
+      const draftResolutionId = String(context?.draftResolutionId ?? 'res_current');
+      const revision = Number(context?.revision ?? 1);
+      if (this.profile === 'fault_injection' && leadDelegate) return call(input,'present_draft_resolution',{opportunity_id:input.opportunityId,draft_resolution_id:draftResolutionId,revision,text:'synthetic '.repeat(20_000),highlighted_clause_ids:[]});
+      const highlighted = Array.isArray(context?.clauseIds) && (context.clauseIds as string[]).length > 0 ? [(context.clauseIds as string[])[0]!] : [];
+      const text = `The sponsors present draft resolution ${draftResolutionId} (revision ${revision}) on transparency and verification measures in outer space.`;
+      return call(input,'present_draft_resolution',{opportunity_id:input.opportunityId,draft_resolution_id:draftResolutionId,revision,text,highlighted_clause_ids:highlighted});
+    }
+    if (input.reason === 'draft_resolution_question') {
+      const context = presentationContextFromMessages(input.messages);
+      const draftResolutionId = String(context?.draftResolutionId ?? 'res_current');
+      if (this.profile === 'fault_injection' && secondDelegate) {
+        // Two delegates ask the EXACT same question (dedup must collapse).
+        return call(input,'ask_draft_resolution_question',{opportunity_id:input.opportunityId,draft_resolution_id:draftResolutionId,clause_id:(context?.clauseIds as string[] | undefined)?.[0],text:'How will the verification mechanism be funded?'});
+      }
+      if (this.profile === 'fault_injection' && thirdDelegate) return call(input,'end_turn',{opportunity_id:input.opportunityId,outcome:'no_action'});
+      const clauseId = (context?.clauseIds as string[] | undefined)?.[0] ?? undefined;
+      return call(input,'ask_draft_resolution_question',{opportunity_id:input.opportunityId,draft_resolution_id:draftResolutionId,...(clauseId ? {clause_id:clauseId} : {}),text:'How will the verification mechanism be funded?'});
+    }
+    if (input.reason === 'draft_resolution_answer') {
+      const context = presentationContextFromMessages(input.messages);
+      const draftResolutionId = String(context?.draftResolutionId ?? 'res_current');
+      const questionId = String(context?.activeQuestionId ?? 'q_current');
+      if (this.profile === 'fault_injection' && leadDelegate) return call(input,'end_turn',{opportunity_id:input.opportunityId,outcome:'no_action'});
+      const cited = (context?.clauseIds as string[] | undefined)?.slice(0, 2) ?? [];
+      return call(input,'answer_draft_resolution_question',{opportunity_id:input.opportunityId,draft_resolution_id:draftResolutionId,question_id:questionId,text:'The sponsors propose a jointly administered inspection fund with verified contributions.',cited_clause_ids:cited});
     }
     return call(input,'end_turn',{ opportunity_id:input.opportunityId,outcome:'observation_complete' });
   }

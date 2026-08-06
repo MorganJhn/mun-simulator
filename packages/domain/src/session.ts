@@ -141,7 +141,49 @@ export interface ConsultationOfWholeSession
   emptyFloorCount: number;
 }
 
-export type ActiveSession = ModeratedCaucusSession | UnmoderatedCaucusSession | ConsultationOfWholeSession;
+/** §Phase-6: a draft-resolution presentation presents an approved FROZEN
+ * draft resolution and conducts bounded, deterministic questions. The
+ * document never changes during the session. Selection is deterministic
+ * (lowest prior selected-question count, prior requester excluded when
+ * alternatives exist, seeded draw among ties); the answer follows the
+ * scenario's answer mode. */
+export interface DraftResolutionPresentationSession
+  extends ActiveSessionBase {
+  kind: 'draft_resolution_presentation';
+
+  stage:
+    | 'opening'
+    | 'presentation'
+    | 'question_window'
+    | 'question_recognition'
+    | 'question_response'
+    | 'closing';
+
+  draftResolutionId: string;
+  approvedRevision: number;
+
+  presentingSponsorIds: string[];
+  leadSponsorId: string | null;
+
+  presentationCompleted: boolean;
+
+  questionCount: number;
+  maxQuestions: number;
+  /** Per-requester count of SELECTED questions (fairness rule). */
+  selectedQuestionCounts: Record<string, number>;
+  pendingQuestionIds: string[];
+  activeQuestionId: string | null;
+  /** Deterministic answer mode (scenario config; default lead_sponsor). */
+  answerMode: 'lead_sponsor' | 'any_sponsor' | 'round_robin';
+  /** Seconds budgeted for the presentation itself (scenario config). */
+  presentationSeconds: number;
+  /** Seconds budgeted per answered question (scenario config). */
+  questionSeconds: number;
+  /** The immediately-prior requester (fairness exclusion). */
+  previousRequesterId: string | null;
+}
+
+export type ActiveSession = ModeratedCaucusSession | UnmoderatedCaucusSession | ConsultationOfWholeSession | DraftResolutionPresentationSession;
 
 /**
  * §remediation: explicit scenario completion policy. The Phase-1 constant
@@ -279,6 +321,55 @@ export function cotwSessionFromMotion(motion: MotionView, sessionOrdinal: number
   };
 }
 
+/** §Phase-6: document facts the engine resolves at ballot time for a
+ * presentation motion (approved frozen revision + active sponsors). */
+export interface PresentationDocumentResolution {
+  draftResolutionId: string;
+  approvedRevision: number;
+  presentingSponsorIds: string[];
+  leadSponsorId: string | null;
+  maxQuestions: number;
+  presentationSeconds: number;
+  questionSeconds: number;
+  answerMode: 'lead_sponsor' | 'any_sponsor' | 'round_robin';
+}
+
+/** §Phase-6: a draft-resolution presentation opened from a passed motion.
+ * The clock is the presentation budget plus the question budget; time is
+ * commit-only (a committed presentation consumes presentationSeconds; each
+ * answered question consumes questionSeconds). */
+export function presentationSessionFromMotion(motion: MotionView, sessionOrdinal: number, stepSeq: number, doc: PresentationDocumentResolution): DraftResolutionPresentationSession {
+  if (motion.motionType !== 'present_draft_resolution') throw new SessionKindNotImplementedError(sessionKindForMotion(motion.motionType));
+  const totalSeconds = doc.presentationSeconds + doc.maxQuestions * doc.questionSeconds;
+  return {
+    id: `${motion.runId}_ses_${String(sessionOrdinal).padStart(6, '0')}`,
+    kind: 'draft_resolution_presentation',
+    stage: 'opening',
+    status: 'opening',
+    topic: 'Presentation of the draft resolution',
+    totalSeconds,
+    remainingSeconds: totalSeconds,
+    draftResolutionId: doc.draftResolutionId,
+    approvedRevision: doc.approvedRevision,
+    presentingSponsorIds: doc.presentingSponsorIds,
+    leadSponsorId: doc.leadSponsorId,
+    presentationCompleted: false,
+    questionCount: 0,
+    maxQuestions: doc.maxQuestions,
+    selectedQuestionCounts: {},
+    pendingQuestionIds: [],
+    activeQuestionId: null,
+    answerMode: doc.answerMode,
+    presentationSeconds: doc.presentationSeconds,
+    questionSeconds: doc.questionSeconds,
+    previousRequesterId: null,
+    origin: { type: 'passed_motion', motionId: motion.id },
+    suspendedPhase: 'motion_ballot',
+    returnPhase: 'motion_window',
+    openedStepSeq: stepSeq,
+  };
+}
+
 /**
  * §Phase-2: passed motion → the session its kind owns. Kinds without a
  * stage machine yet throw {@link SessionKindNotImplementedError}.
@@ -286,8 +377,17 @@ export function cotwSessionFromMotion(motion: MotionView, sessionOrdinal: number
  * `sessionOrdinal` is the run's next session count (1-based) — session ids
  * are `${runId}_ses_<ordinal>` regardless of the opening step, keeping the
  * Phase-1 id invariant.
+ *
+ * §Phase-6: presentation sessions need the engine-resolved document facts
+ * (approved revision, sponsors, question budget) — `resolvePresentation`
+ * supplies them; the reducer stays pure.
  */
-export function sessionFromPassedMotion(motion: MotionView, sessionOrdinal: number, stepSeq: number): ActiveSession {
+export function sessionFromPassedMotion(
+  motion: MotionView,
+  sessionOrdinal: number,
+  stepSeq: number,
+  resolvePresentation?: (motion: MotionView) => PresentationDocumentResolution,
+): ActiveSession {
   switch (motion.motionType) {
     case 'moderated_caucus':
       return moderatedSessionFromMotion(motion, sessionOrdinal, stepSeq);
@@ -295,8 +395,10 @@ export function sessionFromPassedMotion(motion: MotionView, sessionOrdinal: numb
       return unmoderatedSessionFromMotion(motion, sessionOrdinal, stepSeq);
     case 'consultation_of_whole':
       return cotwSessionFromMotion(motion, sessionOrdinal, stepSeq);
-    case 'present_draft_resolution':
-      throw new SessionKindNotImplementedError(sessionKindForMotion(motion.motionType));
+    case 'present_draft_resolution': {
+      if (!resolvePresentation) throw new SessionKindNotImplementedError(sessionKindForMotion(motion.motionType));
+      return presentationSessionFromMotion(motion, sessionOrdinal, stepSeq, resolvePresentation(motion));
+    }
     default:
       throw new SessionKindNotImplementedError(sessionKindForMotion(motion.motionType));
   }

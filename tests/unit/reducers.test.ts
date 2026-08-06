@@ -144,8 +144,9 @@ describe('session registry', () => {
     expect(hasSessionHandler('unmoderated_caucus')).toBe(true);
     // §Phase-5: the consultation-of-the-whole stage machine is registered.
     expect(hasSessionHandler('consultation_of_whole')).toBe(true);
-    expect(hasSessionHandler('draft_resolution_presentation')).toBe(false);
-    expect(registeredSessionKinds()).toEqual(new Set(['moderated_caucus', 'unmoderated_caucus', 'consultation_of_whole']));
+    // §Phase-6: the draft-resolution presentation stage machine is registered.
+    expect(hasSessionHandler('draft_resolution_presentation')).toBe(true);
+    expect(registeredSessionKinds()).toEqual(new Set(['moderated_caucus', 'unmoderated_caucus', 'consultation_of_whole', 'draft_resolution_presentation']));
   });
 
   it('returns the moderated-caucus handler for the registered kind', () => {
@@ -153,7 +154,10 @@ describe('session registry', () => {
     expect(handler.kind).toBe('moderated_caucus');
     expect(handler.plan).toBeTypeOf('function');
     expect(handler.reduce).toBeTypeOf('function');
-    expect(() => sessionHandlerFor('draft_resolution_presentation')).toThrow('No session handler for draft_resolution_presentation');
+    const presentation = sessionHandlerFor('draft_resolution_presentation');
+    expect(presentation.kind).toBe('draft_resolution_presentation');
+    expect(presentation.plan).toBeTypeOf('function');
+    expect(presentation.reduce).toBeTypeOf('function');
   });
 
   it('plans each stage deterministically with roster-ordered ordinals', () => {

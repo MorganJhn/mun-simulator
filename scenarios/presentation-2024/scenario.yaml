@@ -1,0 +1,34 @@
+schema_version: 1
+id: presentation-2024
+title: Draft Resolution Presentation 2024
+committee:
+  name: United Nations General Assembly First Committee
+  short_name: UNGA First Committee
+agenda: Preventing an arms race in outer space
+knowledge_cutoff: 2024-12-31
+default_seed: presentation-v0
+roster: [China, France, India, Russia, United States, Japan, Brazil, Germany, United Kingdom, Nigeria, Canada, Australia]
+procedure:
+  allowed_motions: [moderated_caucus, unmoderated_caucus, consultation_of_whole, present_draft_resolution]
+  allow_points_of_information: false
+  completion:
+    max_sessions: 2
+  fallback_caucus:
+    topic: Transparency and verification measures for reducing threats in outer space
+    total_duration_seconds: 300
+    speaker_time_seconds: 60
+  bounds:
+    unmoderated_caucus:
+      min_total_seconds: 120
+      max_total_seconds: 600
+    consultation_of_whole:
+      min_total_seconds: 60
+      max_total_seconds: 600
+      min_turn_seconds: 15
+      max_turn_seconds: 120
+  cotw_empty_floor: allow_one_retry
+  presentation:
+    presentation_seconds: 120
+    question_seconds: 30
+    max_questions: 2
+    answer_mode: lead_sponsor

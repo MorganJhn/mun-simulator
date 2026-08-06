@@ -109,7 +109,7 @@ describe('generic motions (§Phase-2)', () => {
     legacy.prepare('INSERT INTO motions(id,run_id,delegate_id,topic,total_seconds,speaker_seconds,valid,ruling,created_step_seq) VALUES(?,?,?,?,?,?,?,?,?)').run('mot_invalid', 'run_legacy', 'del_legacy', 'Bad topic', 60, 15, 0, 'The Chair requires a caucus duration from 180 through 480 seconds.', 3);
     legacy.close();
     const store = new HarnessDatabase(dbPath);
-    expect(store.schemaVersion()).toBe(25);
+    expect(store.schemaVersion()).toBe(26);
     const rows = store.db.prepare('SELECT id,motion_type,payload_json,payload_hash,validity,ruling_code,ruling_summary,proposer_delegate_id,created_step_seq FROM motions_v2 WHERE run_id=?').all('run_legacy') as Array<Record<string, unknown>>;
     expect(rows).toHaveLength(2);
     const valid = rows.find((row) => row.id === 'mot_legacy')!;
@@ -265,7 +265,7 @@ describe('generic motions (§Phase-2)', () => {
     store.close();
   });
 
-  it('§remediation: an approved presentation passes the document gate and hits only the capability ruling', async () => {
+  it('§remediation: an approved presentation passes the document gate and opens its session', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-matrix-approved-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
@@ -295,12 +295,14 @@ describe('generic motions (§Phase-2)', () => {
     store.db.prepare("UPDATE runs SET phase='motion_window' WHERE id=?").run(run.id);
     await leasedAdvance(store, engine, run.id);
     const presentation = store.listMotions(run.id).find((motion) => motion.motionType === 'present_draft_resolution')!;
-    // The document prerequisite PASSES; only the capability check fails.
-    expect(presentation).toMatchObject({ motionType: 'present_draft_resolution', validity: 'invalid', rulingCode: 'session_kind_not_implemented' });
-    // The run stays healthy: the empty valid window falls back to the caucus.
-    const validation = await leasedAdvance(store, engine, run.id);
-    expect((validation as { phase?: string }).phase).toBe('session_execution');
-    expect(store.sessionHistory(run.id)[0]).toMatchObject({ originType: 'scenario_fallback' });
+    // §Phase-6: the presentation handler is registered — the document gate
+    // passes and the motion is valid, so the ballot opens its session.
+    expect(presentation).toMatchObject({ motionType: 'present_draft_resolution', validity: 'valid', rulingCode: null });
+    await leasedAdvance(store, engine, run.id);
+    await leasedAdvance(store, engine, run.id);
+    const history = store.sessionHistory(run.id);
+    expect(history[0]).toMatchObject({ originType: 'passed_motion', kind: 'draft_resolution_presentation' });
+    expect(store.sessionRow(history[0]!.id)!.originRefId).toBe(presentation.id);
     store.close();
   });
 

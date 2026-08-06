@@ -55,6 +55,9 @@ const reasonForActivityType = (activityType: string): InvocationReason => {
     case 'request_cotw_floor': return 'cotw_floor_intent';
     case 'deliver_cotw_speech': return 'cotw_speech';
     case 'listen_to_cotw_speech': return 'cotw_listen';
+    case 'present_draft_resolution': return 'draft_resolution_presentation';
+    case 'ask_draft_resolution_question': return 'draft_resolution_question';
+    case 'answer_draft_resolution_question': return 'draft_resolution_answer';
     default: throw new Error(`No invocation reason for activity type ${activityType}.`);
   }
 };
@@ -101,6 +104,9 @@ export class ActivityExecutor {
     request_cotw_floor: 'cotw_floor_intent',
     deliver_cotw_speech: 'cotw_speech',
     listen_to_cotw_speech: 'cotw_listen',
+    present_draft_resolution: 'draft_resolution_presentation',
+    ask_draft_resolution_question: 'draft_resolution_question',
+    answer_draft_resolution_question: 'draft_resolution_answer',
   };
   private activityByKey = new Map<string, PlannedActivity>();
 
@@ -222,7 +228,7 @@ export class ActivityExecutor {
 
   async runToolLoopInner(run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, continuationStart = 0, sourceReadsStart = 0, finalizationStart = 0, pointsEnabled = false, links: ActivityLinks, ctx?: AttemptContext): Promise<ToolLoopResult> {
     const phase=reason.startsWith('preparation')?'preparation':'conference';
-    const scenario=this.store.scenario(run.id);const session=this.store.activeSessionInfo(run.id,delegate.id,phase);const unseen=this.store.events(run.id,'public').filter((item)=>(item.publicSeq??0)>(session?.cursor??0)).map((item)=>item.content);const baseTools=toolsFor(reason,pointsEnabled);const allowedTools=reason==='preparation_research'&&sourceReadsStart>=run.config.limits.sourceReads?baseTools.filter((tool)=>tool!=='search_sources'&&tool!=='read_source'):baseTools;const mandatory=reason==='procedural_vote'||reason==='recognized_speech'||reason==='listen_to_utterance'||reason==='answer_directed_point'||reason==='cotw_speech';
+    const scenario=this.store.scenario(run.id);const session=this.store.activeSessionInfo(run.id,delegate.id,phase);const unseen=this.store.events(run.id,'public').filter((item)=>(item.publicSeq??0)>(session?.cursor??0)).map((item)=>item.content);const baseTools=toolsFor(reason,pointsEnabled);const allowedTools=reason==='preparation_research'&&sourceReadsStart>=run.config.limits.sourceReads?baseTools.filter((tool)=>tool!=='search_sources'&&tool!=='read_source'):baseTools;const mandatory=reason==='procedural_vote'||reason==='recognized_speech'||reason==='listen_to_utterance'||reason==='answer_directed_point'||reason==='cotw_speech'||reason==='draft_resolution_presentation'||reason==='draft_resolution_answer';
     // §Phase-4: room turns carry their committed room context inline so the
     // deterministic mock can script from state alone (no invented ids).
     let roomContextLine = '';
@@ -235,6 +241,21 @@ export class ActivityExecutor {
     if (reason === 'cotw_speech') {
       const citeable = this.store.events(run.id, 'public').slice(-12).map((item) => ({ id: item.id, type: item.type }));
       if (citeable.length > 0) roomContextLine = `COTW_CITEABLE ${JSON.stringify(citeable)}\n\n`;
+    }
+    // §Phase-6: draft-resolution presentation sessions embed the frozen
+    // document facts (approved revision, clause ids, sponsors, active
+    // question) so the deterministic mock can script from state alone.
+    if (reason === 'draft_resolution_presentation' || reason === 'draft_resolution_question' || reason === 'draft_resolution_answer') {
+      const session = this.store.state(run.id).activeSession as { draftResolutionId?: string; approvedRevision?: number; presentingSponsorIds?: string[]; leadSponsorId?: string | null; activeQuestionId?: string | null } | null;
+      if (session?.draftResolutionId) {
+        const document = new SqliteDocumentRepository(this.store.db).get(run.id, session.draftResolutionId);
+        let clauseIds: string[] = [];
+        if (document) {
+          const content = new SqliteDocumentRepository(this.store.db).currentRevision(run.id, session.draftResolutionId).content;
+          clauseIds = [...content.preambulatoryClauses, ...content.operativeClauses].map((clause) => clause.id);
+        }
+        roomContextLine = `PRESENTATION_CONTEXT ${JSON.stringify({ draftResolutionId: session.draftResolutionId, revision: session.approvedRevision ?? 0, clauseIds, sponsorIds: session.presentingSponsorIds ?? [], leadSponsorId: session.leadSponsorId ?? null, activeQuestionId: session.activeQuestionId ?? null })}\n\n`;
+      }
     }
     const messages:ProviderMessage[]=[
       {role:'system',content:buildProtocolPrompt()},
@@ -302,7 +323,7 @@ export class ActivityExecutor {
     return {...this.safeResolution(reason,opportunityId),modelContinuations:maxContinuations,sourceReads:sourceReads-sourceReadsStart,memoryWrites:[],budgetExhausted:true};
   }
 
-  safeResolution(reason:InvocationReason,opportunityId:string):ProviderCallResult{const callFor:Record<InvocationReason,{name:string;arguments:Record<string,unknown>}>={preparation_research:{name:'end_preparation',arguments:{outcome:'complete'}},preparation_finalize:{name:'end_preparation',arguments:{outcome:'complete'}},motion_intent:{name:'end_turn',arguments:{opportunity_id:opportunityId,outcome:'no_action'}},procedural_vote:{name:'cast_vote',arguments:{opportunity_id:opportunityId,ballot_id:'ballot_current',choice:'no'}},floor_intent:{name:'end_turn',arguments:{opportunity_id:opportunityId,outcome:'no_action'}},recognized_speech:{name:'give_speech',arguments:{opportunity_id:opportunityId,text:''}},listen_to_utterance:{name:'end_turn',arguments:{opportunity_id:opportunityId,outcome:'observation_complete'}},formal_point:{name:'end_turn',arguments:{opportunity_id:opportunityId,outcome:'no_action'}},answer_directed_point:{name:'answer_point',arguments:{opportunity_id:opportunityId,point_event_id:'point_current',text:'The Chair records no further response.'}},substream_room_turn:{name:'submit_room_turn',arguments:{opportunity_id:opportunityId,room_id:'room_current',room_actions:[],terminal_action:'yield_room_turn'}},substream_direct_response:{name:'submit_room_turn',arguments:{opportunity_id:opportunityId,room_id:'room_current',room_actions:[],terminal_action:'yield_room_turn'}},substream_document_conflict:{name:'submit_room_turn',arguments:{opportunity_id:opportunityId,room_id:'room_current',room_actions:[],terminal_action:'yield_room_turn'}},cotw_floor_intent:{name:'end_turn',arguments:{opportunity_id:opportunityId,outcome:'no_action'}},cotw_speech:{name:'give_cotw_speech',arguments:{opportunity_id:opportunityId,text:'',references:[]}},cotw_listen:{name:'end_turn',arguments:{opportunity_id:opportunityId,outcome:'observation_complete'}}};const call=callFor[reason];return{content:'',toolCalls:[{id:`safe_${reason}_${opportunityId}`,name:call.name,arguments:call.arguments}],rawRequest:{},rawResponse:{safeOutcome:true},usage:{inputTokens:0,outputTokens:0}};}
+  safeResolution(reason:InvocationReason,opportunityId:string):ProviderCallResult{const callFor:Record<InvocationReason,{name:string;arguments:Record<string,unknown>}>={preparation_research:{name:'end_preparation',arguments:{outcome:'complete'}},preparation_finalize:{name:'end_preparation',arguments:{outcome:'complete'}},motion_intent:{name:'end_turn',arguments:{opportunity_id:opportunityId,outcome:'no_action'}},procedural_vote:{name:'cast_vote',arguments:{opportunity_id:opportunityId,ballot_id:'ballot_current',choice:'no'}},floor_intent:{name:'end_turn',arguments:{opportunity_id:opportunityId,outcome:'no_action'}},recognized_speech:{name:'give_speech',arguments:{opportunity_id:opportunityId,text:''}},listen_to_utterance:{name:'end_turn',arguments:{opportunity_id:opportunityId,outcome:'observation_complete'}},formal_point:{name:'end_turn',arguments:{opportunity_id:opportunityId,outcome:'no_action'}},answer_directed_point:{name:'answer_point',arguments:{opportunity_id:opportunityId,point_event_id:'point_current',text:'The Chair records no further response.'}},substream_room_turn:{name:'submit_room_turn',arguments:{opportunity_id:opportunityId,room_id:'room_current',room_actions:[],terminal_action:'yield_room_turn'}},substream_direct_response:{name:'submit_room_turn',arguments:{opportunity_id:opportunityId,room_id:'room_current',room_actions:[],terminal_action:'yield_room_turn'}},substream_document_conflict:{name:'submit_room_turn',arguments:{opportunity_id:opportunityId,room_id:'room_current',room_actions:[],terminal_action:'yield_room_turn'}},cotw_floor_intent:{name:'end_turn',arguments:{opportunity_id:opportunityId,outcome:'no_action'}},cotw_speech:{name:'give_cotw_speech',arguments:{opportunity_id:opportunityId,text:'',references:[]}},cotw_listen:{name:'end_turn',arguments:{opportunity_id:opportunityId,outcome:'observation_complete'}},draft_resolution_presentation:{name:'present_draft_resolution',arguments:{opportunity_id:opportunityId,draft_resolution_id:'res_current',revision:1,text:'',highlighted_clause_ids:[]}},draft_resolution_question:{name:'end_turn',arguments:{opportunity_id:opportunityId,outcome:'no_action'}},draft_resolution_answer:{name:'answer_draft_resolution_question',arguments:{opportunity_id:opportunityId,draft_resolution_id:'res_current',question_id:'q_current',text:'',cited_clause_ids:[]}}};const call=callFor[reason];return{content:'',toolCalls:[{id:`safe_${reason}_${opportunityId}`,name:call.name,arguments:call.arguments}],rawRequest:{},rawResponse:{safeOutcome:true},usage:{inputTokens:0,outputTokens:0}};}
 
   executeReadOnlyTool(run: RunView, delegate: DelegateView, call: ToolCallInput, links?: ActivityLinks): ToolResult {
     const tools=new DelegateToolExecutor(this.store,run.id,delegate.id,links);

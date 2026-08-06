@@ -148,6 +148,7 @@ export class HarnessDatabase {
     23: '023_repair_phase2_motion_backfill.sql',
     24: '024_add_runtime_event_scope.sql',
     25: '025_add_deliberation_rooms.sql',
+    26: '026_add_draft_resolution_questions.sql',
   };
   private applyMigrations(): void {
     this.db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
@@ -563,6 +564,14 @@ export class HarnessDatabase {
       if (changed.changes !== 1) throw new Error(`Opportunity ${update.id} does not exist; cannot update.`);
       roomRuntimeInputs.push({ runId, eventType: 'substream.opportunity_updated', authority: 'authoritative', visibility: 'system', channel: 'ambient', scope: 'substream', scopeId: update.runId, ...(committedStepId === undefined ? {} : { committedStepId }), status: 'committed', summary: 'A delegate action opportunity changed.', payload: { opportunityId: update.id, status: update.status } });
     }
+    for (const question of effects.draftQuestions ?? []) {
+      this.db.prepare('INSERT INTO draft_resolution_questions(id,run_id,session_id,document_id,requester_delegate_id,question_text,question_hash,clause_id,status,selected_step_id,answered_step_id,answer_delegate_id,answer_text,answer_hash,created_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,NULL,NULL,NULL,NULL,NULL,?,?) ON CONFLICT(id) DO NOTHING')
+        .run(question.id, question.runId, question.sessionId, question.documentId, question.requesterDelegateId, question.questionText, question.questionHash, question.clauseId, question.status, committedStepId, timestamp);
+    }
+    for (const update of effects.draftQuestionUpdates ?? []) {
+      const changed = this.db.prepare("UPDATE draft_resolution_questions SET status=?,selected_step_id=COALESCE(?,selected_step_id),answered_step_id=COALESCE(?,answered_step_id),answer_delegate_id=COALESCE(?,answer_delegate_id),answer_text=COALESCE(?,answer_text),answer_hash=COALESCE(?,answer_hash) WHERE id=? AND run_id=?").run(update.status, update.selectedStepId ?? null, update.answeredStepId ?? null, update.answerDelegateId ?? null, update.answerText ?? null, update.answerHash ?? null, update.id, update.runId);
+      if (changed.changes !== 1) throw new Error(`Draft question ${update.id} does not exist; cannot update.`);
+    }
   }
   events(runId: string, visibility?: Visibility): TraceEvent[] { const rows = (visibility ? this.db.prepare('SELECT * FROM trace_events WHERE run_id=? AND visibility=? ORDER BY event_seq').all(runId, visibility) : this.db.prepare('SELECT * FROM trace_events WHERE run_id=? ORDER BY event_seq').all(runId)) as Record<string, unknown>[]; return rows.map((r) => ({ id:r.id as string, stepId:r.step_id as string,eventSeq:r.event_seq as number,publicSeq:r.public_seq as number|null,visibility:r.visibility as Visibility,type:r.type as string,actorId:r.actor_id as string|null,content:r.content as string,payload:JSON.parse(r.payload_json as string) as Record<string,unknown>,createdAt:r.created_at as string })); }
   saveMemory(kind: 'research' | 'notebook', runId: string, delegateId: string, content: string, codePoints: number, stepSeq: number): number { const table = kind === 'research' ? 'research_revisions' : 'notebook_revisions'; const row = this.db.prepare(`SELECT COALESCE(MAX(revision),-1) revision FROM ${table} WHERE run_id=? AND delegate_id=?`).get(runId,delegateId) as {revision:number}; const revision = row.revision + 1; this.db.prepare(`INSERT INTO ${table}(run_id,delegate_id,revision,content,code_points,hash,parent_revision,committed_step_seq) VALUES(?,?,?,?,?,?,?,?)`).run(runId,delegateId,revision,content,codePoints,createHash('sha256').update(content).digest('hex'),revision-1,stepSeq); return revision; }
@@ -884,6 +893,11 @@ export class HarnessDatabase {
   }
   roomRows(runId: string): Array<Record<string, unknown>> {
     return this.db.prepare('SELECT * FROM deliberation_rooms WHERE run_id=? ORDER BY created_step_seq,id').all(runId) as Array<Record<string, unknown>>;
+  }
+  /** §Phase-6: draft-resolution questions for a run (or one session). */
+  draftQuestionRows(runId: string, sessionId?: string): Array<Record<string, unknown>> {
+    if (sessionId) return this.db.prepare('SELECT * FROM draft_resolution_questions WHERE run_id=? AND session_id=? ORDER BY created_at,id').all(runId, sessionId) as Array<Record<string, unknown>>;
+    return this.db.prepare('SELECT * FROM draft_resolution_questions WHERE run_id=? ORDER BY created_at,id').all(runId) as Array<Record<string, unknown>>;
   }
   roomMessages(runId: string, roomId?: string): Array<Record<string, unknown>> {
     return roomId === undefined

@@ -46,6 +46,17 @@ export class CommitteeStreamProjector {
     return this.moments.getProjectionState(runId, PROJECTOR_NAME)?.lastStreamSeq ?? 0;
   }
 
+  /** The projection generation currently active for a run (0 before any rebuild). */
+  private generation(runId: string): number {
+    return this.moments.getProjectionState(runId, PROJECTOR_NAME)?.projectionGeneration ?? 0;
+  }
+
+  /** §10.5: every moment write carries the active generation — live writes
+   * after a rebuild inherit the generation the rebuild allocated. */
+  private write(moment: StreamMoment): void {
+    this.moments.upsert(moment, this.generation(moment.runId));
+  }
+
   /** Read one materialized moment (for SSE payloads). */
   moment(momentId: string): StreamMoment | undefined { return this.moments.get(momentId); }
 
@@ -99,15 +110,15 @@ export class CommitteeStreamProjector {
 
   /** §11.3/§10.7: wipe the projection for one run and replay the whole stream. */
   rebuild(runId: string): { appliedEvents: number; lastStreamSeq: number; projectionVersion: number; alreadyInProgress: boolean } {
-    // §10.7: claim the per-run rebuild lease inside the same transaction as
-    // the wipe+replay; a concurrent rebuild cannot race a live projection.
-    if (!this.moments.claimRebuild(runId, PROJECTOR_NAME)) {
-      // Another rebuild holds the lease; its replay produces the projection.
-      return { appliedEvents: 0, lastStreamSeq: this.spine.latestSeq(runId), projectionVersion: PROJECTION_VERSION, alreadyInProgress: true };
-    }
+    // §10.7: the claim (lease + next generation), wipe, replay, offset
+    // advance, and release are ONE transaction — no observable interval with
+    // rebuild_in_progress set while old moments still exist.
+    let alreadyInProgress = false;
     let applied = 0;
     let latest = 0;
     this.store.transaction(() => {
+      alreadyInProgress = !this.moments.claimRebuild(runId, PROJECTOR_NAME);
+      if (alreadyInProgress) return; // a competing rebuild owns the lease.
       this.moments.deleteForRun(runId);
       this.moments.setProjectionState(runId, PROJECTOR_NAME, PROJECTION_VERSION, 0);
       latest = this.spine.latestSeq(runId);
@@ -119,6 +130,9 @@ export class CommitteeStreamProjector {
       }
       this.moments.releaseRebuild(runId, PROJECTOR_NAME);
     });
+    if (alreadyInProgress) {
+      return { appliedEvents: 0, lastStreamSeq: this.spine.latestSeq(runId), projectionVersion: PROJECTION_VERSION, alreadyInProgress: true };
+    }
     this.spine.emit({
       runId,
       eventType: 'technical.projection_rebuilt',
@@ -199,7 +213,7 @@ export class CommitteeStreamProjector {
         ...(event.summary ? { summary: event.summary } : {}),
       });
       updated.metadata = { ...updated.metadata, stepSeq };
-      this.moments.upsert(updated);
+      this.write(updated);
       return { updated: momentId };
     }
     const moment: StreamMoment = {
@@ -228,7 +242,7 @@ export class CommitteeStreamProjector {
       startedAt: event.occurredAt,
       ...(status === 'completed' || status === 'failed' || status === 'cancelled' ? { completedAt: event.occurredAt } : {}),
     };
-    this.moments.upsert(moment);
+    this.write(moment);
     return { created: momentId };
   }
 
@@ -261,7 +275,7 @@ export class CommitteeStreamProjector {
         summary: `${metadata.listenerActivityIds.length} listener(s)`,
       });
       updated.metadata = metadata as unknown as Record<string, unknown>;
-      this.moments.upsert(updated);
+      this.write(updated);
       return { updated: momentId };
     }
     const moment: StreamMoment = {
@@ -284,7 +298,7 @@ export class CommitteeStreamProjector {
       startedAt: event.occurredAt,
       ...(clusterStatus === 'completed' || clusterStatus === 'failed' ? { completedAt: event.occurredAt } : {}),
     };
-    this.moments.upsert(moment);
+    this.write(moment);
     return { created: momentId };
   }
 
@@ -303,7 +317,7 @@ export class CommitteeStreamProjector {
     if (existing) {
       const updated = this.withRevision(existing, { lastStreamSeq: event.streamSeq });
       updated.metadata = { ...updated.metadata, stepSeq };
-      this.moments.upsert(updated);
+      this.write(updated);
       return { updated: momentId };
     }
     const prominent = payload.type === 'speech.delivered';
@@ -325,7 +339,7 @@ export class CommitteeStreamProjector {
       startedAt: event.occurredAt,
       completedAt: event.occurredAt,
     };
-    this.moments.upsert(moment);
+    this.write(moment);
     return { created: momentId };
   }
 
@@ -356,7 +370,7 @@ export class CommitteeStreamProjector {
     if (existing) {
       const updated = this.withRevision(existing, { lastStreamSeq: event.streamSeq });
       updated.metadata = metadata as unknown as Record<string, unknown>;
-      this.moments.upsert(updated);
+      this.write(updated);
       return { updated: momentId };
     }
     const moment: StreamMoment = {
@@ -378,7 +392,7 @@ export class CommitteeStreamProjector {
       startedAt: event.occurredAt,
       completedAt: event.occurredAt,
     };
-    this.moments.upsert(moment);
+    this.write(moment);
     return { created: momentId };
   }
 
@@ -410,7 +424,7 @@ export class CommitteeStreamProjector {
       startedAt: event.occurredAt,
       completedAt: event.occurredAt,
     };
-    this.moments.upsert(moment);
+    this.write(moment);
     return { created: momentId };
   }
 
@@ -432,7 +446,7 @@ export class CommitteeStreamProjector {
         ...(status === 'completed' || status === 'failed' || status === 'cancelled' ? { completedAt: event.occurredAt } : {}),
         ...(event.summary ? { summary: event.summary } : {}),
       });
-      this.moments.upsert(updated);
+      this.write(updated);
       return { updated: momentId };
     }
     const payload = event.payload as { intendedStepSeq?: number; resolutionType?: string; workerEpoch?: number };
@@ -454,7 +468,7 @@ export class CommitteeStreamProjector {
       startedAt: event.occurredAt,
       ...(status === 'completed' || status === 'failed' || status === 'cancelled' ? { completedAt: event.occurredAt } : {}),
     };
-    this.moments.upsert(moment);
+    this.write(moment);
     return { created: momentId };
   }
 

@@ -170,7 +170,8 @@ export interface RuntimeEventStore {
 }
 
 export interface StreamMomentRepository {
-  upsert(moment: StreamMoment): void;
+  /** Write a moment under an explicit projection generation (§10.5). */
+  upsert(moment: StreamMoment, generation: number): void;
   get(momentId: string): StreamMoment | undefined;
   /** Chronological moments for a run, newest last. */
   listForRun(runId: string, projectorName?: string): StreamMoment[];

@@ -400,9 +400,12 @@ export class SqliteTraceRepository implements TraceRepository {
 
 export class SqliteStreamMomentRepository implements StreamMomentRepository {
   constructor(private readonly db: Sqlite) {}
-  upsert(moment: StreamMoment): void {
+  upsert(moment: StreamMoment, generation: number): void {
     // §10.4: compare-and-swap — only newer events may update a moment;
     // equal is idempotent, older is ignored without regressing the row.
+    // The generation is an explicit write-time contract: every moment (live
+    // or rebuilt) carries the projection generation it was written under, so
+    // the integrity check can prove no stale-generation rows survive.
     this.db.prepare(`
       INSERT INTO stream_moments(id,run_id,first_stream_seq,last_stream_seq,revision,projection_version,kind,hierarchy_level,visibility,activity_id,step_attempt_id,committed_step_id,actor_id,status,title,summary,metadata_json,started_at,completed_at,projector_name,projection_generation)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -416,7 +419,7 @@ export class SqliteStreamMomentRepository implements StreamMomentRepository {
     `).run(moment.id, moment.runId, moment.firstStreamSeq, moment.lastStreamSeq, moment.revision, moment.projectionVersion,
       moment.kind, moment.hierarchyLevel, moment.visibility, moment.activityId ?? null, moment.stepAttemptId ?? null,
       moment.committedStepId ?? null, moment.actorId ?? null, moment.status, moment.title, moment.summary ?? null,
-      JSON.stringify(moment.metadata), moment.startedAt, moment.completedAt ?? null, 'committee-stream-v1', 0);
+      JSON.stringify(moment.metadata), moment.startedAt, moment.completedAt ?? null, 'committee-stream-v1', generation);
   }
   get(momentId: string): StreamMoment | undefined {
     const row = this.db.prepare("SELECT * FROM stream_moments WHERE id=? AND projector_name='committee-stream-v1'").get(momentId) as Record<string, unknown> | undefined;
@@ -440,14 +443,16 @@ export class SqliteStreamMomentRepository implements StreamMomentRepository {
     const row = this.db.prepare('SELECT projection_version,last_stream_seq,projection_generation,rebuild_in_progress FROM stream_projection_state WHERE run_id=? AND projector_name=?').get(runId, projectorName) as { projection_version: number; last_stream_seq: number; projection_generation: number; rebuild_in_progress: number } | undefined;
     return row ? { projectionVersion: row.projection_version, lastStreamSeq: row.last_stream_seq, projectionGeneration: row.projection_generation, rebuildInProgress: row.rebuild_in_progress === 1 } : undefined;
   }
-  /** §10.7: transactionally claim the per-run rebuild lease; false if another rebuild holds it. */
+  /** §10.7: transactionally claim the per-run rebuild lease AND allocate the
+   * next projection generation in one statement; false if another rebuild
+   * holds the lease (a competing claim never advances the generation). */
   claimRebuild(runId: string, projectorName: string): boolean {
     this.db.prepare('INSERT INTO stream_projection_state(run_id,projector_name,projection_version,last_stream_seq,projection_generation,rebuild_in_progress,updated_at) VALUES(?,?,0,0,0,0,?) ON CONFLICT(run_id,projector_name) DO NOTHING').run(runId, projectorName, new Date().toISOString());
-    const claimed = this.db.prepare('UPDATE stream_projection_state SET rebuild_in_progress=1,updated_at=? WHERE run_id=? AND projector_name=? AND rebuild_in_progress=0').run(new Date().toISOString(), runId, projectorName);
+    const claimed = this.db.prepare('UPDATE stream_projection_state SET rebuild_in_progress=1,projection_generation=projection_generation+1,updated_at=? WHERE run_id=? AND projector_name=? AND rebuild_in_progress=0').run(new Date().toISOString(), runId, projectorName);
     return claimed.changes > 0;
   }
   releaseRebuild(runId: string, projectorName: string): void {
-    this.db.prepare('UPDATE stream_projection_state SET rebuild_in_progress=0,projection_generation=projection_generation+1,updated_at=? WHERE run_id=? AND projector_name=?').run(new Date().toISOString(), runId, projectorName);
+    this.db.prepare('UPDATE stream_projection_state SET rebuild_in_progress=0,updated_at=? WHERE run_id=? AND projector_name=?').run(new Date().toISOString(), runId, projectorName);
   }
   isRebuilding(runId: string, projectorName: string): boolean {
     const row = this.db.prepare('SELECT rebuild_in_progress FROM stream_projection_state WHERE run_id=? AND projector_name=?').get(runId, projectorName) as { rebuild_in_progress: number } | undefined;

@@ -354,7 +354,7 @@ export class HarnessApplication {
     };
   }
   /** §11.3: rebuild the projection for one run. */
-  rebuildProjection(runId: string): { appliedEvents: number; lastStreamSeq: number; projectionVersion: number } { return this.projector.rebuild(runId); }
+  rebuildProjection(runId: string): { appliedEvents: number; lastStreamSeq: number; projectionVersion: number; alreadyInProgress: boolean } { return this.projector.rebuild(runId); }
   traces(runId:string):InvocationTrace[]{return parseRunTraces({messages:this.store.traceMessages(runId) as never, toolCalls:this.store.traceToolCalls(runId) as never, invocations:this.store.traceInvocations(runId) as never, context:this.store.traceContext(runId) as never, sessions:this.store.traceSessions(runId) as never});}
   listProviderProbes():unknown[]{return this.store.listProviderProbes();}
   async probeProvider(input: ProviderProbeInput = {}): Promise<Record<string,unknown>> { const mode=input.mode??'mock'; const profile=input.mockProfile??'happy_path'; const model=input.model??'deepseek-v4-flash'; const reasoningEffort=input.reasoningEffort??'high'; const endpoint=this.providerEndpoint(input.endpoint);const adapter=mode==='mock'?new DeterministicMockAdapter(profile):new OpenCodeGoAdapter(process.env.OPENCODE_GO_API_KEY??'',endpoint,model); const capability=await adapter.probe({reasoningEffort}); const configHash=this.providerConfigHash(adapter.id,mode,profile,endpoint,model,reasoningEffort); this.store.saveProviderProbe(`probe_${createHash('sha256').update(configHash).digest('hex').slice(0,20)}`,adapter.id,model,configHash,mode==='mock'?'local':new URL(endpoint).origin,JSON.stringify(capability),new Date().toISOString()); return capability; }

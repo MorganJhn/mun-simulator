@@ -1,8 +1,7 @@
 # Phase 0 Remediation Gate — Handoff for GPT Sol
 
-Branch `main`, one uncommitted Phase 0 change set on top of `f0737d5`.
-This document lists what is done, what is verified, and the open problems
-that need debugging.
+Branch `main`, Phase 0 committed and pushed (`58590cf`). This document
+lists what is done, what is verified, and the problems debugged since.
 
 ## Context
 
@@ -22,14 +21,15 @@ matrix. Phase 0 must be green before Phases 1–7 begin.
 - `pnpm typecheck` — clean
 - `pnpm lint` — clean
 - `pnpm test` (unit) — 12 files, 70 tests
-- `pnpm test:integration` — 29 files, 179 tests (includes the new
-  `remediation-regressions.test.ts` 19-test matrix and `stream-ticket.test.ts`)
+- `pnpm test:integration` — 30 files, 183 tests (includes the new
+  `remediation-regressions.test.ts` 19-test matrix, `stream-ticket.test.ts`,
+  and `projection-generation.test.ts`)
 - `pnpm build` — clean
 - `pnpm scenario:validate` — both scenarios valid
 - `pnpm mock:smoke` — run completes, exports written
-- e2e (`pnpm playwright test tests/e2e/shell.spec.ts tests/e2e/inspector.spec.ts --workers=1`)
-  — 15/15 pass in ~1.3 min
-- `pnpm stream:verify` — **FAILS, see Problem 1**
+- e2e full suite (`pnpm test:e2e -- --workers=1`) — 52/52 pass in ~5 min
+  (shell, inspector, diagnostics, committee, controls, all specs)
+- `pnpm stream:verify` — exit 0 (Problem 1 fixed, see below)
 
 ## What was completed in this session (in addition to the prior worker's work)
 
@@ -77,60 +77,47 @@ matrix. Phase 0 must be green before Phases 1–7 begin.
 8. Server error handler logs the stack when `MUN_LOG_LEVEL=debug`
    (`[api error]` line) — useful for debugging, gated off by default.
 
-## Problem 1 (BLOCKING) — `projectionVersionMatches` integrity check fails
+## Problem 1 (RESOLVED) — `projectionVersionMatches` integrity check fails
 
-**Symptom**: `pnpm stream:verify` exits 5 with:
+**Fixed** in the Phase 0 generation commit (see git log): the projection generation is now part
+of the normal moment-write contract.
 
-```
-"check": "integrity checks", "ok": false, "detail": "projectionVersionMatches"
-```
+- `SqliteStreamMomentRepository.upsert(moment, generation)` takes the
+  generation explicitly (was hardcoded `0` for every write).
+- `claimRebuild()` atomically claims the lease AND allocates the next
+  generation (single `UPDATE … SET rebuild_in_progress=1,
+  projection_generation=projection_generation+1 WHERE … AND
+  rebuild_in_progress=0`; row ensured by `INSERT … ON CONFLICT DO NOTHING`).
+- `releaseRebuild()` only clears `rebuild_in_progress` — no generation bump.
+- `stream-projector.ts`: a private `write(moment)` wrapper resolves the
+  active generation from `stream_projection_state` (0 before any rebuild) and
+  passes it to `upsert`; all 8 moment-write sites go through it, so live
+  writes after a rebuild inherit the rebuilt generation.
+- `rebuild()` now performs claim + wipe + replay + offset advance + release
+  inside ONE transaction; a refused (competing) claim returns
+  `alreadyInProgress: true` without wiping or bumping.
 
-All other verify checks pass (1181 events, rebuild equivalence ok, etc.).
+Covered by `tests/integration/projection-generation.test.ts` (4 tests):
+generation 0 before any rebuild, generation 1 everywhere after the first
+rebuild (state + every moment), a live write after a rebuild still writes
+generation 1, a second rebuild allocates generation 2 everywhere, and a
+competing claim neither wipes nor advances the generation; `integrity(runId).projectionVersionMatches`
+true after each stage.
 
-**Root cause** (reproduced in a scratch test before removal): after
-`rebuildProjection` the projector state row says generation 1 while the
-moments still carry generation 0:
+`pnpm stream:verify` exits 0.
 
-```
-state after:  [{"pn":"committee-stream-v1","v":2,"g":1}]
-moments after:[{"v":2,"g":0,"n":120}]
-```
+## Problem 2 (RESOLVED) — full e2e suite now green
 
-Integrity check (`packages/persistence/src/index.ts`, ~line 327):
-`moments.every(row => row.v === state.projection_version && row.g === state.projection_generation)`
-→ fails.
-
-Mechanism: `SqliteStreamMoments.claimRebuild` (packages/persistence/src/repositories.ts
-~line 450) bumps `stream_projection_state.projection_generation + 1`, but the
-moment upsert writes `projection_generation` from a value that is not the
-bumped state generation (look at the `upsertMoment` callers in
-`packages/application/src/stream-projector.ts` — the generation passed in
-appears to be 0 or stale). Either the upsert must write the current state
-generation, or the rebuild must stamp all moments to the new generation after
-replay. Note the live projection path (~line 67/86, `setProjectionState` with
-`PROJECTION_VERSION`) has the same shape — check whether live-written moments
-also disagree with the state generation after a bump.
-
-Reproduction (deterministic):
-```
-pnpm stream:verify        # exits 5, prints the failing check
-```
-or, in a test: full mock run → `app.rebuildProjection(runId)` →
-`app.integrity(runId)` → `projectionVersionMatches` false.
-
-## Problem 2 (VERIFICATION GAP) — full e2e suite not yet run green
-
-Only `shell.spec.ts` + `inspector.spec.ts` are verified (15/15). The full
-suite (`pnpm test:e2e -- --workers=1`) previously showed failures in
-`diagnostics.spec.ts`, `committee.spec.ts`, and `controls.spec.ts` **before**
-the operator-UI/ticket changes (the run was interrupted by the 1500 s
-timeout, "26 passed"). After the F1/F2 fixes, the full suite has NOT been
-re-run. Diagnostics/committee/controls specs may depend on private data now
-gated behind the operator principal — check whether they need the operator
-token/vite define (the vite define already injects the token for the whole
-e2e build, so they may pass as-is). Run with `--workers=1`; kill stale
-servers on 4412/4413 first (`pkill -f e2e.ts; pkill -f vite`). The full suite
-takes ~25 min on this machine.
+Full suite `pnpm test:e2e -- --workers=1`: **52/52 pass in ~5 min** (the
+operator-UI/ticket changes actually made the suite faster). One test was
+fixed: `controls.spec.ts` "resume during a live worker is rejected (§20.2.7)"
+still asserted the pre-Phase 0 behavior (resume of an unexpired-lease run
+succeeds, 202 + PAUSED). Lease liveness is checked before the attempt
+pointer, so an unexpired lease with no active attempt is a live worker:
+resume is refused with HTTP 409 `run_worker_alive` and the run is untouched.
+The test now asserts that rejection (the behavior its title promises; the
+live-worker rejection itself is integration-covered in
+`tests/integration/recovery.test.ts`).
 
 ## Notes / minor
 
@@ -145,12 +132,8 @@ takes ~25 min on this machine.
   progress via the live stream, so the ticket flow is load-bearing for pbp
   updates (verified by "run_to_pause queues and stops at a pause boundary").
 
-## Recommended next steps for GPT Sol
+## Recommended next steps
 
-1. Fix Problem 1 (projection generation stamping), re-run `pnpm stream:verify`
-   until exit 0.
-2. Re-run the full e2e suite once (`--workers=1`, ~25 min) and fix whatever
-   remains in diagnostics/committee/controls.
-3. Re-run `pnpm test:integration`, `pnpm test`, `pnpm lint`, `pnpm typecheck`,
-   `pnpm build` after the fix, then commit Phase 0 and proceed to Phase 1
-   (migrations start at 020).
+1. Commit the generation fix (this handoff update + the two source files +
+   the two tests) and push; Phase 0 gate is green.
+2. Proceed to Phase 1 (migrations start at 020).

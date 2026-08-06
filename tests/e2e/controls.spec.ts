@@ -102,16 +102,20 @@ test.describe('v2 control through the UI (addendum §20.2)', () => {
   test('resume during a live worker is rejected (§20.2.7 — integration-covered)', async ({ page }) => {
     // A genuine live worker (running attempt + unexpired lease) is created in
     // tests/integration/recovery.test.ts; the e2e mock cannot hold a real
-    // worker. Here we verify the same rejection surfaces over HTTP: a run
-    // whose lease is unexpired but has no active attempt is recovered
-    // (dead-worker path), and a completed run refuses resume entirely.
+    // worker. Here we verify the same rejection surfaces over HTTP: lease
+    // liveness is checked before the attempt pointer, so an unexpired lease
+    // with no active attempt is still a live worker and resume must be
+    // refused with run_worker_alive (never recovered).
     const run = await createRun(page, 'e2e-live-resume');
     const database = db();
     database.prepare("UPDATE run_control SET desired_state='running', worker_owner='e2e-worker', worker_epoch=7, lease_expires_at=? WHERE run_id=?").run(new Date(Date.now() + 60_000).toISOString(), run.id);
     database.close();
     const resumed = await postControl(page, run.id, 'resume');
-    expect(resumed.status).toBe(202);
-    await expect(page.locator('.header-status')).toHaveText('PAUSED', { timeout: 20000 });
+    expect(resumed.status).toBe(409);
+    expect((resumed.body as { error?: { code?: string } }).error?.code).toBe('run_worker_alive');
+    // The run is untouched: still paused, no attempt abandoned.
+    const runView = await runStatus(page, run.id);
+    expect(runView.status).toBe('paused');
   });
 
   test('completed run rejects all mutating controls (§20.2.8)', async ({ page }) => {

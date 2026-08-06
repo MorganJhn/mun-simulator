@@ -139,7 +139,7 @@ describe('stream pagination + projector concurrency (§10)', () => {
     const row = app.store.db.prepare('SELECT id FROM stream_moments WHERE run_id=? AND activity_id=?').get(run.id, 'act_x') as { id: string };
     const current = app.projector.moment(row.id)!;
     // A stale projector writes an OLDER event (seq 0) with a regressed title.
-    repo.upsert({ ...current, lastStreamSeq: 0, title: 'regressed', status: 'running' });
+    repo.upsert({ ...current, lastStreamSeq: 0, title: 'regressed', status: 'running' }, 0);
     const after = app.projector.moment(row.id)!;
     expect(after.title).toBe(current.title);
     expect(after.status).toBe(current.status);

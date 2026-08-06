@@ -320,9 +320,9 @@ describe('SqliteStreamMomentRepository', () => {
     const store = openStore();
     const runId = makeRun(store);
     const repo = new SqliteStreamMomentRepository(store.db);
-    repo.upsert(moment(runId, 'smo_a', 2, 4, 1));
-    repo.upsert(moment(runId, 'smo_b', 1, 1, 1));
-    repo.upsert(moment(runId, 'smo_a', 2, 8, 2));
+    repo.upsert(moment(runId, 'smo_a', 2, 4, 1), 0);
+    repo.upsert(moment(runId, 'smo_b', 1, 1, 1), 0);
+    repo.upsert(moment(runId, 'smo_a', 2, 8, 2), 0);
     expect(repo.get('smo_a')).toMatchObject({ revision: 2, lastStreamSeq: 8 });
     expect(repo.listForRun(runId).map((item) => item.id)).toEqual(['smo_b', 'smo_a']);
     repo.deleteForRun(runId);

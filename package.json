@@ -14,7 +14,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:integration": "vitest run -c vitest.integration.config.ts",
-    "test:e2e": "playwright test --pass-with-no-tests",
+    "test:e2e": "playwright test",
     "build": "tsc -p tsconfig.build.json && vite build --config apps/web/vite.config.ts",
     "db:migrate": "tsx apps/cli/src/index.ts db:migrate",
     "scenario:validate": "tsx apps/cli/src/index.ts scenario:validate",
@@ -23,7 +23,7 @@
     "substream:verify": "tsx apps/cli/src/index.ts substream:verify",
     "dev:api": "tsx apps/api/src/index.ts",
     "dev:web": "vite --config apps/web/vite.config.ts",
-    "test:e2e:prod": "playwright test -c playwright.prod.config.ts --pass-with-no-tests"
+    "test:e2e:prod": "playwright test -c playwright.prod.config.ts"
   },
   "devDependencies": {
     "@eslint/js": "^9.32.0",

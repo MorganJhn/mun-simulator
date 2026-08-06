@@ -42,7 +42,7 @@ const verifyStream=async()=>{const {mkdtempSync}=await import('node:fs');const {
   output({run:runId,status:done.status,checks,failed:failed.length?failed:undefined});
   if(failed.length)process.exitCode=5;
   verifyStore.close();};
-const createRun=async()=>{const seed=flag('--seed');const model=flag('--model');const reasoningEffort=flag('--reasoning');return output(await app.createRun({scenarioId:flag('--scenario')??'paros-2024',mode:flag('--mode')==='provider'?'provider':'mock',mockProfile:(flag('--profile')??'happy_path') as 'happy_path'|'no_action'|'fault_injection',...(seed===undefined?{}:{seed}),...(model===undefined?{}:{model}),...(reasoningEffort===undefined?{}:{reasoningEffort})}));};
+const createRun=async()=>{const seed=flag('--seed');const model=flag('--model');const reasoningEffort=flag('--reasoning');const substream=flag('--substream')!==undefined;return output(await app.createRun({scenarioId:flag('--scenario')??'paros-2024',mode:flag('--mode')==='provider'?'provider':'mock',mockProfile:(flag('--profile')??'happy_path') as 'happy_path'|'no_action'|'fault_injection',...(seed===undefined?{}:{seed}),...(model===undefined?{}:{model}),...(reasoningEffort===undefined?{}:{reasoningEffort}),...(substream?{mockScripting:{motionByRosterPosition:Object.fromEntries(Array.from({length:12},(_,index)=>[index+1,{motionType:'unmoderated_caucus' as const,purpose:'Draft the verification annex',totalDurationSeconds:300}]))}}:{})}));};
 /**
  * §21.1/§21.2: every CLI control command goes through the SAME v2
  * acceptControl/coordinator path as the API — never a direct unfenced
@@ -57,7 +57,7 @@ const runAuto=async(runId:string)=>{app.acceptControl(`cli_${Date.now()}_${Math.
 const runBoundary=async(runId:string)=>{app.acceptControl(`cli_${Date.now()}_${Math.random()}`,runId,'start_auto','boundary');await app.coordinator.waitForIdle(runId);return app.getRun(runId);};
 const runPause=async(runId:string)=>{app.acceptControl(`cli_${Date.now()}_${Math.random()}`,runId,'pause_after_step');return app.getRun(runId);};
 const runStop=async(runId:string)=>{app.acceptControl(`cli_${Date.now()}_${Math.random()}`,runId,'stop_now');return app.getRun(runId);};
-const scenarioValidate=(path?:string)=>{if(path){const resolved=resolve(path);const scenario=loadScenario(dirname(resolved),basename(resolved));console.log(`${scenario.id}: valid (${scenario.delegations.length} delegates)`);return;}for(const id of ['paros-2024','smoke-paros','motion-matrix']){const scenario=loadScenario(scenarioRoot,id);console.log(`${scenario.id}: valid (${scenario.delegations.length} delegates)`);}};
+const scenarioValidate=(path?:string)=>{if(path){const resolved=resolve(path);const scenario=loadScenario(dirname(resolved),basename(resolved));console.log(`${scenario.id}: valid (${scenario.delegations.length} delegates)`);return;}for(const id of ['paros-2024','smoke-paros','motion-matrix','substream-2024']){const scenario=loadScenario(scenarioRoot,id);console.log(`${scenario.id}: valid (${scenario.delegations.length} delegates)`);}};
 const serve=async()=>{const host=process.env.MUN_HOST??'127.0.0.1';if(host!=='127.0.0.1'&&host!=='localhost'&&host!=='::1')console.warn(`WARNING: ${host} is an unsupported remote bind. This API has no authentication.`);const server=buildServer(app);await server.listen({host,port:Number(process.env.MUN_PORT??4310)});};
 const [command,...args]=argv;
 if(command==='serve')await serve();

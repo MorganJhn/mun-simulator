@@ -140,10 +140,11 @@ function reduceStage(session: ModeratedCaucusSession, state: ProceduralState, de
 describe('session registry', () => {
   it('§remediation: exposes registry capabilities without leaking the mutable map', () => {
     expect(hasSessionHandler('moderated_caucus')).toBe(true);
-    expect(hasSessionHandler('unmoderated_caucus')).toBe(false);
+    // §Phase-4: the unmoderated-caucus stage machine is registered.
+    expect(hasSessionHandler('unmoderated_caucus')).toBe(true);
     expect(hasSessionHandler('consultation_of_whole')).toBe(false);
     expect(hasSessionHandler('draft_resolution_presentation')).toBe(false);
-    expect(registeredSessionKinds()).toEqual(new Set(['moderated_caucus']));
+    expect(registeredSessionKinds()).toEqual(new Set(['moderated_caucus', 'unmoderated_caucus']));
   });
 
   it('returns the moderated-caucus handler for the registered kind', () => {
@@ -151,7 +152,7 @@ describe('session registry', () => {
     expect(handler.kind).toBe('moderated_caucus');
     expect(handler.plan).toBeTypeOf('function');
     expect(handler.reduce).toBeTypeOf('function');
-    expect(() => sessionHandlerFor('unmoderated_caucus')).toThrow('No session handler for unmoderated_caucus');
+    expect(() => sessionHandlerFor('consultation_of_whole')).toThrow('No session handler for consultation_of_whole');
   });
 
   it('plans each stage deterministically with roster-ordered ordinals', () => {

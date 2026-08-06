@@ -29,6 +29,35 @@ export function rosterPositionOf(delegateId: string): number | null {
   return Number.isSafeInteger(value) ? value : null;
 }
 
+/** Parse the ROOM_CONTEXT JSON line out of the mock's own user message
+ * (the executor embeds committed room state — see roomContextPromptFor). */
+function roomContextFromMessages(messages?: ProviderMessage[]): Record<string, unknown> | null {
+  if (!messages) return null;
+  for (const message of messages) {
+    if (message.role !== 'user') continue;
+    const start = message.content.indexOf('ROOM_CONTEXT ');
+    if (start === -1) continue;
+    // The context JSON is one line; the invocation prompt follows it.
+    const body = message.content.slice(start + 'ROOM_CONTEXT '.length);
+    const end = body.indexOf('\n');
+    const json = end === -1 ? body : body.slice(0, end);
+    try {
+      return JSON.parse(json) as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/** Sibling delegate id for the same run (position + 1), matching both
+ * legacy (`del_N`) and run-scoped (`del_<hash>_NNNN`) id formats. */
+function delegateIdForPosition(delegateId: string, position: number): string {
+  const match = /^(del_[0-9a-f]+_)\d{4}$/.exec(delegateId);
+  if (match) return `${match[1]}${String(position).padStart(4, '0')}`;
+  return `del_${position}`;
+}
+
 /** §remediation Part VIII: convert a camelCase MotionInput into the
  * raise_motion tool arguments (the mirror of motionInputFromTool). */
 export function motionArgumentsFor(input: MotionInput): Record<string, unknown> {
@@ -82,7 +111,66 @@ export class DeterministicMockAdapter implements ProviderAdapter {
     if (input.reason === 'listen_to_utterance') { const priorNotes=(input.messages??[]).filter((message)=>message.role==='tool'&&message.content.includes('"staged":true')&&message.content.includes('"kind":"notebook"')).length;const content=`${input.country} synthetic listener note ${priorNotes+1}.`;if(this.profile==='fault_injection'&&leadDelegate&&input.continuation===1)return call(input,'write_conference_notes',{content:`${input.country} synthetic listener note 1.`,expected_revision:1});if(this.profile==='fault_injection'&&secondDelegate&&input.continuation===0)return call(input,'write_conference_notes',{content:'X'.repeat(8001),expected_revision:0});if(this.profile==='fault_injection'&&thirdDelegate&&input.continuation<2)return withCallId(call(input,input.continuation===0?'write_conference_notes':'write_conference_notes',{content,expected_revision:input.continuation}),`duplicate_${input.opportunityId}`);if(input.continuation>0)return call(input,'end_turn',{opportunity_id:input.opportunityId,outcome:'observation_complete'});return call(input,'write_conference_notes',{content,expected_revision:priorNotes}); }
     if (input.reason === 'formal_point') { if(this.profile==='fault_injection'&&leadDelegate)return call(input,'raise_point',{opportunity_id:input.opportunityId,point_type:'information',target:nextPosition,content:'Can the delegate clarify the verification measure?'});return call(input,'end_turn',{opportunity_id:input.opportunityId,outcome:'no_action'}); }
     if (input.reason === 'answer_directed_point') return call(input,'answer_point',{opportunity_id:input.opportunityId,point_event_id:input.opportunityId.replace('opp_point_answer_',''),text:'The delegation has no further response.'});
+    if (input.reason === 'substream_room_turn') return this.roomTurn(input);
     return call(input,'end_turn',{ opportunity_id:input.opportunityId,outcome:'observation_complete' });
+  }
+
+  /** §Phase-4: scripted room turns. The mock reads only ROOM_CONTEXT from
+   * its messages (committed state), so every reply is deterministic:
+   * - roomless turns: roster 1/3/5 create the three rooms (document
+   *   workspace with a working paper, negotiation, bloc) with the next
+   *   roster delegate as co-member; everyone else yields.
+   * - member turns: the final cycle's first turn of roster 1 proposes
+   *   document operations on the room's working paper; later turns post
+   *   deterministic messages (first message asks a response), and a
+   *   delegate at the consecutive-turn limit yields. */
+  private roomTurn(input: ProviderCallInput): ProviderCallResult {
+    const context = roomContextFromMessages(input.messages);
+    if (!context) return call(input, 'submit_room_turn', { opportunity_id: input.opportunityId, room_id: input.delegateId, room_actions: [], terminal_action: 'yield_room_turn' });
+    const position = rosterPositionOf(input.delegateId);
+    if (context.roomId === '_none_' || !context.activeMember) {
+      if (position === 1) return call(input, 'submit_room_turn', { opportunity_id: input.opportunityId, room_id: '_none_', room_actions: [{ action: 'create_room', kind: 'document_workspace', title: 'Working paper on orbital transparency', purpose: 'Consolidate the committee working paper.', access: 'open', persistence: 'persistent', members: [delegateIdForPosition(input.delegateId, 2)] }], terminal_action: 'administer_room' });
+      if (position === 3) return call(input, 'submit_room_turn', { opportunity_id: input.opportunityId, room_id: '_none_', room_actions: [{ action: 'create_room', kind: 'negotiation', title: 'Bilateral verification dialogue', purpose: 'Negotiate the verification annex.', access: 'request_to_join', persistence: 'ephemeral', members: [delegateIdForPosition(input.delegateId, 4)] }], terminal_action: 'administer_room' });
+      if (position === 5) return call(input, 'submit_room_turn', { opportunity_id: input.opportunityId, room_id: '_none_', room_actions: [{ action: 'create_room', kind: 'bloc', title: 'Space security bloc', purpose: 'Coordinate the space security position.', access: 'invite_only', persistence: 'ephemeral', members: [delegateIdForPosition(input.delegateId, 6)] }], terminal_action: 'administer_room' });
+      return call(input, 'submit_room_turn', { opportunity_id: input.opportunityId, room_id: '_none_', room_actions: [], terminal_action: 'yield_room_turn' });
+    }
+    const otherMembers = Array.isArray(context.memberIds) ? context.memberIds.filter((id): id is string => typeof id === 'string' && id !== input.delegateId) : [];
+    const docOps = context.finalCycle === true && position === 1 && context.primaryDocumentId !== null && Number(context.currentDocumentRevision ?? 0) === 0;
+    if (docOps) {
+      const clauseId = `cl_${context.roomId}_1`;
+      return call(input, 'submit_room_turn', {
+        opportunity_id: input.opportunityId,
+        room_id: context.roomId,
+        room_actions: [],
+        document_operation_batch: {
+          document_id: String(context.primaryDocumentId),
+          expected_document_revision: 0,
+          operations: [
+            { type: 'add_clause', clause_id: clauseId, section: 'preambulatory', after_clause_id: null, text: 'Noting the need for verifiable transparency measures in orbit,' },
+            { type: 'add_clause', clause_id: `${clauseId}_2`, section: 'operative', after_clause_id: null, text: 'Recommends the establishment of a joint inspection mechanism,' },
+          ],
+          rationale: 'The working paper requires concrete verification language.',
+        },
+        terminal_action: 'propose_document_operations',
+      });
+    }
+    if (Number(context.consecutiveTurns ?? 0) >= 2) {
+      return call(input, 'submit_room_turn', { opportunity_id: input.opportunityId, room_id: context.roomId, room_actions: [], terminal_action: 'yield_room_turn' });
+    }
+    const firstMessage = Number(context.latestRoomSeq ?? 0) === 0;
+    return call(input, 'submit_room_turn', {
+      opportunity_id: input.opportunityId,
+      room_id: context.roomId,
+      room_actions: [],
+      message: {
+        text: firstMessage ? `${input.country} proposes that the working paper include concrete verification measures.` : `${input.country} reiterates support for the verification annex and urges an early draft.`,
+        based_on_room_seq: Number(context.latestRoomSeq ?? 0),
+        ...(context.latestMessageId ? { reply_to_message_id: context.latestMessageId } : {}),
+        ...(otherMembers.length > 0 ? { addressed_delegate_ids: [otherMembers[0]!] } : {}),
+        response_requested: firstMessage,
+      },
+      terminal_action: 'post_room_message',
+    });
   }
 }
 export class OpenCodeGoAdapter implements ProviderAdapter {

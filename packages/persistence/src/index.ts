@@ -39,6 +39,7 @@ export class HarnessDatabase {
     13: '013_attempt_identity_retry_ordinal.sql',
     14: '014_collision_safe_identities.sql',
     15: '015_activity_terminal_states.sql',
+    16: '016_projection_generation.sql',
   };
   private applyMigrations(): void {
     this.db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');

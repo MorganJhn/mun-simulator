@@ -255,13 +255,35 @@ export type StreamMoment = {
   completedAt?: string;
 };
 
-/** GET /api/v2/runs/:runId/stream (§20.1). */
+/** GET /api/v2/runs/:runId/stream (§20.1, §10.2): full-state snapshot,
+ * paginated by stable moment ordering. `after` is an OFFSET, not a stream
+ * sequence — incremental updates have their own cursor. */
 export type StreamSnapshot = {
+  runId: string;
+  offset: number;
+  limit: number;
+  total: number;
+  hasMore: boolean;
+  latestStreamSeq: number;
+  moments: StreamMoment[];
+};
+
+/** GET /api/v2/runs/:runId/stream-updates (§10.2): incremental feed paged by
+ * runtime-event sequence — the ONLY incremental cursor. */
+export type StreamUpdatePage = {
   runId: string;
   after: number;
   latestStreamSeq: number;
-  moments: StreamMoment[];
-  runtimeEvents: unknown[];
+  updates: Array<{
+    streamSeq: number;
+    momentDelta?: {
+      kind: 'added' | 'updated';
+      moment: StreamMoment;
+    };
+    runtimeEvent?: unknown;
+  }>;
+  nextAfter: number;
+  hasMore: boolean;
 };
 
 /** GET /api/v2/runs/:runId/activities/:activityId (§20.3). */

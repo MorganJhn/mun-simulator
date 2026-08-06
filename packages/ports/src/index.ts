@@ -174,7 +174,9 @@ export interface StreamMomentRepository {
   /** Chronological moments for a run, newest last. */
   listForRun(runId: string): StreamMoment[];
   /** Moments whose last stream sequence is beyond `after`, oldest first (§20.1). */
-  listAfter(runId: string, afterStreamSeq: number, limit: number): StreamMoment[];
+  /** §10.2: snapshot pagination by stable moment ordering (offset, not stream seq). */
+  listPage(runId: string, offset: number, limit: number): StreamMoment[];
+  countForRun(runId: string): number;
   deleteForRun(runId: string): void;
   getProjectionState(runId: string, projectorName: string): { projectionVersion: number; lastStreamSeq: number } | undefined;
   setProjectionState(runId: string, projectorName: string, projectionVersion: number, lastStreamSeq: number): void;

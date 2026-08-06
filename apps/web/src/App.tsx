@@ -125,10 +125,29 @@ export function App() {
   const calls = useQuery({ queryKey: ['calls', runId], queryFn: () => request<ProviderMessage[]>(`/api/v1/runs/${runId}/provider-calls`), enabled: Boolean(runId) });
   const toolCalls = useQuery({ queryKey: ['tool-calls', runId], queryFn: () => request<ToolCallRecord[]>(`/api/v1/runs/${runId}/tool-calls`), enabled: Boolean(runId) });
   const traces = useQuery({ queryKey: ['traces', runId], queryFn: () => request<InvocationTrace[]>(`/api/v1/runs/${runId}/traces`), enabled: Boolean(runId) });
-  const stream = useQuery({ queryKey: ['stream', runId], queryFn: () => request<StreamSnapshot>(`/api/v2/runs/${runId}/stream?after=0&limit=500`), enabled: Boolean(runId) });
+  // §10.3: page ALL initial moments (the server clamps a page to 200); never
+  // silently keep only the latest N.
+  const stream = useQuery({ queryKey: ['stream', runId], queryFn: () => fetchAllMoments(runId!), enabled: Boolean(runId) });
   // §3.4: the persistent control view is the lifecycle source of truth; the
   // UI polls it so reload and active execution reconstruct exactly.
   const control = useQuery({ queryKey: ['control', runId], queryFn: () => request<RunControlView>(`/api/v2/runs/${runId}/control`), enabled: Boolean(runId), refetchInterval: 1500 });
+
+  // §10.3: fetch the full snapshot by paging until hasMore=false.
+  const fetchAllMoments = async (targetRunId: string): Promise<StreamSnapshot> => {
+    const pageSize = 200;
+    let offset = 0;
+    const all: StreamMoment[] = [];
+    let latest = 0;
+    for (;;) {
+      const page = await request<StreamSnapshot>(`/api/v2/runs/${targetRunId}/stream?after=${offset}&limit=${pageSize}`);
+      all.push(...page.moments);
+      latest = page.latestStreamSeq;
+      if (!page.hasMore || page.moments.length === 0) {
+        return { runId: targetRunId, offset, limit: pageSize, total: page.total, hasMore: false, latestStreamSeq: latest, moments: all };
+      }
+      offset += page.moments.length;
+    }
+  };
 
   const activeRun = run.data ?? selectedRun;
   const roster = delegates.data ?? [];
@@ -191,7 +210,7 @@ export function App() {
         }
         if (!changed) return current;
         next.sort((a, b) => a.firstStreamSeq - b.firstStreamSeq || a.lastStreamSeq - b.lastStreamSeq);
-        return { ...current, moments: next.slice(-500), latestStreamSeq: latest };
+        return { ...current, moments: next, latestStreamSeq: latest };
       });
     };
     const scheduleInvalidate = (key: string[]) => {

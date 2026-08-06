@@ -17,6 +17,25 @@ import { RunCoordinator, type AdvanceOptions } from './coordinator.js';
 import type { LivePublisher, WorkerLeaseRepository } from '../../ports/src/index.js';
 import type { MockProfile, RunConfig, RunView } from '../../contracts/src/index.js';
 import type { ControlAction, RunControlView, RunExecutionMode } from '../../domain/src/run-control.js';
+import type { RuntimeEvent } from '../../domain/src/runtime-event.js';
+import type { StreamMoment } from '../../domain/src/stream-moment.js';
+
+/** §10.2: incremental stream feed paged by runtime-event sequence. */
+export interface StreamUpdatePage {
+  runId: string;
+  after: number;
+  latestStreamSeq: number;
+  updates: Array<{
+    streamSeq: number;
+    momentDelta?: {
+      kind: 'added' | 'updated';
+      moment: StreamMoment;
+    };
+    runtimeEvent?: RuntimeEvent;
+  }>;
+  nextAfter: number;
+  hasMore: boolean;
+}
 
 export class HarnessApplication {
   private readonly engines = new Map<string,SimulationEngine>(); private readonly busy = new Set<string>();
@@ -142,13 +161,36 @@ export class HarnessApplication {
   listProviderCalls(runId:string):unknown[]{return this.store.listProviderMessages(runId);}
   listToolCalls(runId:string):unknown[]{return this.store.listToolCalls(runId);}
   listContext(runId:string):unknown[]{return this.store.listContext(runId);}
-  /** §20.1: catch-up stream snapshot (moments, optionally raw events). */
-  streamSnapshot(runId: string, after: number, limit: number, includeEvents = false): { runId: string; after: number; latestStreamSeq: number; moments: unknown[]; runtimeEvents: unknown[] } {
+  /** §10.2: full-state snapshot with normal pagination by stable moment ordering. */
+  streamSnapshot(runId: string, offset: number, limit: number): { runId: string; offset: number; limit: number; total: number; hasMore: boolean; latestStreamSeq: number; moments: unknown[] } {
+    // Sync first: a projection-version mismatch triggers a rebuild, which
+    // emits a technical notice and advances the stream — read latest after.
+    this.projector.syncTo(runId, this.spine.latestSeq(runId));
     const latest = this.spine.latestSeq(runId);
-    this.projector.syncTo(runId, latest);
-    const moments = new SqliteStreamMomentRepository(this.store.db).listAfter(runId, after, limit);
-    const runtimeEvents = includeEvents ? (this.spine.store.list(runId, after, limit) as unknown[]) : [];
-    return { runId, after, latestStreamSeq: latest, moments, runtimeEvents };
+    const repo = new SqliteStreamMomentRepository(this.store.db);
+    const total = repo.countForRun(runId);
+    const moments = repo.listPage(runId, offset, limit);
+    return { runId, offset, limit, total, hasMore: offset + moments.length < total, latestStreamSeq: latest, moments };
+  }
+
+  /** §10.2: incremental stream updates paged by the runtime-event sequence. */
+  streamUpdates(runId: string, after: number, limit: number): StreamUpdatePage {
+    const latest = this.spine.latestSeq(runId);
+    const events = this.spine.store.list(runId, after, limit);
+    const updates: StreamUpdatePage['updates'] = [];
+    for (const event of events) {
+      const delta = this.projector.applyForSse(event);
+      const created = delta.created ? this.projector.moment(delta.created) : undefined;
+      const updated = delta.updated ? this.projector.moment(delta.updated) : undefined;
+      const momentDelta = created !== undefined
+        ? { kind: 'added' as const, moment: created }
+        : updated !== undefined
+          ? { kind: 'updated' as const, moment: updated }
+          : undefined;
+      updates.push({ streamSeq: event.streamSeq, ...(momentDelta === undefined ? {} : { momentDelta }), runtimeEvent: event });
+    }
+    const nextAfter = updates.length > 0 ? updates[updates.length - 1]!.streamSeq : after;
+    return { runId, after, latestStreamSeq: latest, updates, nextAfter, hasMore: latest > nextAfter };
   }
   /** §20.3: activity detail with attempt, invocations, effects, outcome. */
   activityDetail(runId: string, activityId: string): Record<string, unknown> {

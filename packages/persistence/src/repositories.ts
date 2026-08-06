@@ -399,6 +399,8 @@ export class SqliteTraceRepository implements TraceRepository {
 export class SqliteStreamMomentRepository implements StreamMomentRepository {
   constructor(private readonly db: Sqlite) {}
   upsert(moment: StreamMoment): void {
+    // §10.4: compare-and-swap — only newer events may update a moment;
+    // equal is idempotent, older is ignored without regressing the row.
     this.db.prepare(`
       INSERT INTO stream_moments(id,run_id,first_stream_seq,last_stream_seq,revision,projection_version,kind,hierarchy_level,visibility,activity_id,step_attempt_id,committed_step_id,actor_id,status,title,summary,metadata_json,started_at,completed_at)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -418,6 +420,7 @@ export class SqliteStreamMomentRepository implements StreamMomentRepository {
         metadata_json=excluded.metadata_json,
         started_at=excluded.started_at,
         completed_at=excluded.completed_at
+      WHERE excluded.last_stream_seq > stream_moments.last_stream_seq
     `).run(
       moment.id, moment.runId, moment.firstStreamSeq, moment.lastStreamSeq, moment.revision, moment.projectionVersion,
       moment.kind, moment.hierarchyLevel, moment.visibility, moment.activityId ?? null, moment.stepAttemptId ?? null,
@@ -432,15 +435,32 @@ export class SqliteStreamMomentRepository implements StreamMomentRepository {
   listForRun(runId: string): StreamMoment[] {
     return (this.db.prepare('SELECT * FROM stream_moments WHERE run_id=? ORDER BY first_stream_seq,last_stream_seq,id').all(runId) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
   }
-  listAfter(runId: string, afterStreamSeq: number, limit: number): StreamMoment[] {
-    return (this.db.prepare('SELECT * FROM stream_moments WHERE run_id=? AND last_stream_seq>? ORDER BY first_stream_seq,last_stream_seq,id LIMIT ?').all(runId, afterStreamSeq, limit) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
+  /** §10.2: snapshot pagination by stable moment ordering (offset, not stream seq). */
+  listPage(runId: string, offset: number, limit: number): StreamMoment[] {
+    return (this.db.prepare('SELECT * FROM stream_moments WHERE run_id=? ORDER BY first_stream_seq,last_stream_seq,id LIMIT ? OFFSET ?').all(runId, limit, offset) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
+  }
+  countForRun(runId: string): number {
+    return (this.db.prepare('SELECT COUNT(*) AS n FROM stream_moments WHERE run_id=?').get(runId) as { n: number }).n;
   }
   deleteForRun(runId: string): void {
     this.db.prepare('DELETE FROM stream_moments WHERE run_id=?').run(runId);
   }
-  getProjectionState(runId: string, projectorName: string): { projectionVersion: number; lastStreamSeq: number } | undefined {
-    const row = this.db.prepare('SELECT projection_version,last_stream_seq FROM stream_projection_state WHERE run_id=? AND projector_name=?').get(runId, projectorName) as { projection_version: number; last_stream_seq: number } | undefined;
-    return row ? { projectionVersion: row.projection_version, lastStreamSeq: row.last_stream_seq } : undefined;
+  getProjectionState(runId: string, projectorName: string): { projectionVersion: number; lastStreamSeq: number; projectionGeneration: number; rebuildInProgress: boolean } | undefined {
+    const row = this.db.prepare('SELECT projection_version,last_stream_seq,projection_generation,rebuild_in_progress FROM stream_projection_state WHERE run_id=? AND projector_name=?').get(runId, projectorName) as { projection_version: number; last_stream_seq: number; projection_generation: number; rebuild_in_progress: number } | undefined;
+    return row ? { projectionVersion: row.projection_version, lastStreamSeq: row.last_stream_seq, projectionGeneration: row.projection_generation, rebuildInProgress: row.rebuild_in_progress === 1 } : undefined;
+  }
+  /** §10.7: transactionally claim the per-run rebuild lease; false if another rebuild holds it. */
+  claimRebuild(runId: string, projectorName: string): boolean {
+    this.db.prepare('INSERT INTO stream_projection_state(run_id,projector_name,projection_version,last_stream_seq,projection_generation,rebuild_in_progress,updated_at) VALUES(?,?,0,0,0,0,?) ON CONFLICT(run_id,projector_name) DO NOTHING').run(runId, projectorName, new Date().toISOString());
+    const claimed = this.db.prepare('UPDATE stream_projection_state SET rebuild_in_progress=1,updated_at=? WHERE run_id=? AND projector_name=? AND rebuild_in_progress=0').run(new Date().toISOString(), runId, projectorName);
+    return claimed.changes > 0;
+  }
+  releaseRebuild(runId: string, projectorName: string): void {
+    this.db.prepare('UPDATE stream_projection_state SET rebuild_in_progress=0,projection_generation=projection_generation+1,updated_at=? WHERE run_id=? AND projector_name=?').run(new Date().toISOString(), runId, projectorName);
+  }
+  isRebuilding(runId: string, projectorName: string): boolean {
+    const row = this.db.prepare('SELECT rebuild_in_progress FROM stream_projection_state WHERE run_id=? AND projector_name=?').get(runId, projectorName) as { rebuild_in_progress: number } | undefined;
+    return row?.rebuild_in_progress === 1;
   }
   setProjectionState(runId: string, projectorName: string, projectionVersion: number, lastStreamSeq: number): void {
     this.db.prepare('INSERT INTO stream_projection_state(run_id,projector_name,projection_version,last_stream_seq,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(run_id,projector_name) DO UPDATE SET projection_version=excluded.projection_version,last_stream_seq=excluded.last_stream_seq,updated_at=excluded.updated_at')

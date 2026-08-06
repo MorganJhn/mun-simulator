@@ -1,0 +1,241 @@
+/**
+ * Step 4A §C — v2 substream API + human action/submission path.
+ *
+ * Builds the API app + service against a completed scripted substream-2024
+ * run and exercises the contract surface:
+ *  - the public lobby hides invite_only rooms; the operator lobby lists all;
+ *  - an active member delegate sees room messages, a non-member sees none;
+ *  - applyAction request_to_join creates a pending join_requested membership
+ *    through the shared commitRoomEffects machinery;
+ *  - submitTurn flips a fresh open opportunity to 'submitted' (row created
+ *    directly via SQL on the completed run — all scripted opportunities are
+ *    consumed at completion), and a repeated POST with the same
+ *    Idempotency-Key replays the first result.
+ */
+import { describe, expect, it } from 'vitest';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { HarnessDatabase } from '../../packages/persistence/src/index.js';
+import { HarnessApplication, SubstreamService } from '../../packages/application/src/index.js';
+import { buildServer } from '../../apps/api/src/server.js';
+
+const OPERATOR_TOKEN = 'substream-api-test-token';
+process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;
+const SCENARIOS = resolve(process.cwd(), 'scenarios');
+
+/** The scripted substream-2024 mock run recipe shared by the CLI and tests. */
+function substreamScripting(): Record<number, { motionType: 'unmoderated_caucus'; purpose: string; totalDurationSeconds: number }> {
+  return Object.fromEntries(
+    Array.from({ length: 12 }, (_, index) => [
+      index + 1,
+      { motionType: 'unmoderated_caucus' as const, purpose: 'Draft the verification annex', totalDurationSeconds: 300 },
+    ]),
+  );
+}
+
+async function completedRun(): Promise<{ store: HarnessDatabase; app: HarnessApplication; runId: string }> {
+  const root = mkdtempSync(join(tmpdir(), 'mun-substream-api-'));
+  const store = new HarnessDatabase(join(root, 'db.sqlite'));
+  const app = new HarnessApplication(store, SCENARIOS, join(root, 'exports'));
+  const run = await app.createRun({
+    scenarioId: 'substream-2024',
+    mode: 'mock',
+    mockProfile: 'happy_path',
+    seed: 'substream-e2e',
+    mockScripting: { motionByRosterPosition: substreamScripting() },
+  });
+  let done = await app.runToPause(run.id);
+  let guard = 0;
+  while (done.status !== 'completed') {
+    done = await app.runToPause(run.id);
+    if (++guard > 900) throw new Error('run did not complete');
+  }
+  return { store, app, runId: run.id };
+}
+
+describe('substream v2 API (§C)', () => {
+  it('public lobby hides invite_only rooms; the operator lobby lists all', async () => {
+    const { store, app, runId } = await completedRun();
+    const server = buildServer(app);
+    try {
+      const publicLobby = await server.inject({ method: 'GET', url: `/api/v2/runs/${runId}/substreams` });
+      expect(publicLobby.statusCode).toBe(200);
+      const publicRooms = (publicLobby.json() as { rooms: Array<{ id: string; access: string }> }).rooms;
+      expect(publicRooms.length).toBeGreaterThanOrEqual(2);
+      expect(publicRooms.every((room) => room.access !== 'invite_only')).toBe(true);
+
+      const operatorLobby = await server.inject({ method: 'GET', url: `/api/v2/runs/${runId}/substreams`, headers: { 'x-mun-view': 'omniscient', authorization: `Bearer ${OPERATOR_TOKEN}` } });
+      expect(operatorLobby.statusCode).toBe(200);
+      const operatorRooms = (operatorLobby.json() as { rooms: Array<{ id: string; access: string }> }).rooms;
+      expect(operatorRooms.length).toBe(store.roomRows(runId).length);
+      expect(operatorRooms.some((room) => room.access === 'invite_only')).toBe(true);
+    } finally {
+      await server.close();
+      store.close();
+    }
+  });
+
+  it('member delegate sees messages; a non-member sees none', async () => {
+    const { store, app, runId } = await completedRun();
+    const server = buildServer(app);
+    try {
+      const room = store.roomRows(runId)[0]!;
+      const roomId = String(room.id);
+      const members = store.roomMemberships(runId, roomId).filter((row) => String(row.status) === 'active');
+      expect(members.length).toBeGreaterThan(0);
+      const memberId = String(members[0]!.delegate_id);
+      const nonMemberId = store.delegates(runId).find((delegate) => delegate.id !== memberId && !store.roomMemberships(runId, roomId).some((row) => String(row.delegate_id) === delegate.id))!.id;
+      const allMessages = store.roomMessages(runId, roomId);
+      expect(allMessages.length).toBeGreaterThan(0);
+
+      const asMember = await server.inject({ method: 'GET', url: `/api/v2/runs/${runId}/substreams/${roomId}/messages`, headers: { 'x-mun-delegate': memberId } });
+      expect(asMember.statusCode).toBe(200);
+      expect((asMember.json() as { messages: unknown[] }).messages.length).toBe(allMessages.length);
+
+      const asNonMember = await server.inject({ method: 'GET', url: `/api/v2/runs/${runId}/substreams/${roomId}/messages`, headers: { 'x-mun-delegate': nonMemberId } });
+      expect(asNonMember.statusCode).toBe(200);
+      expect((asNonMember.json() as { messages: unknown[] }).messages).toEqual([]);
+
+      const asPublic = await server.inject({ method: 'GET', url: `/api/v2/runs/${runId}/substreams/${roomId}/messages` });
+      expect(asPublic.statusCode).toBe(200);
+      expect((asPublic.json() as { messages: unknown[] }).messages).toEqual([]);
+
+      // An invite_only room stays hidden from a non-member viewer.
+      const inviteOnly = store.roomRows(runId).find((row) => String(row.access) === 'invite_only')!;
+      const hidden = await server.inject({ method: 'GET', url: `/api/v2/runs/${runId}/substreams/${String(inviteOnly.id)}` });
+      expect(hidden.statusCode).toBe(403);
+    } finally {
+      await server.close();
+      store.close();
+    }
+  });
+
+  it('applyAction request_to_join creates a pending membership through the shared effect machinery', async () => {
+    const { store, app, runId } = await completedRun();
+    try {
+      const service = new SubstreamService(store);
+      const room = store.roomRows(runId)[0]!;
+      const roomId = String(room.id);
+      // Human actions require an active or forming room; the completed run's
+      // rooms are closed/dormant, so re-open one for the action path.
+      store.db.prepare("UPDATE deliberation_rooms SET status='active' WHERE id=?").run(roomId);
+      const candidate = store.delegates(runId).find((delegate) => !store.roomMemberships(runId, roomId).some((row) => String(row.delegate_id) === delegate.id))!;
+      const sessionRow = store.sessionRow(String(room.parent_session_id))!;
+      const cycle = (sessionRow.config as { cycle: number }).cycle;
+
+      const result = service.applyAction(runId, roomId, candidate.id, {
+        expectedParentSessionId: String(room.parent_session_id),
+        expectedCycle: cycle,
+        action: { action: 'request_to_join' },
+      });
+      expect(result.myMembership).toMatchObject({ roomId, delegateId: candidate.id, role: 'join_requested', status: 'pending' });
+      const row = store.roomMemberships(runId, roomId).find((membership) => String(membership.delegate_id) === candidate.id);
+      expect(row).toBeDefined();
+      expect(String(row!.role)).toBe('join_requested');
+      expect(String(row!.status)).toBe('pending');
+      // The shared machinery also appended the authoritative runtime event.
+      const spineEvents = store.runtimeEventsRange(runId, 0, Number.MAX_SAFE_INTEGER);
+      expect(spineEvents.some((event) => String((event as { eventType: string }).eventType) === 'substream.membership_changed')).toBe(true);
+
+      // A duplicate request is a state conflict, not a silent no-op.
+      expect(() =>
+        service.applyAction(runId, roomId, candidate.id, {
+          expectedParentSessionId: String(room.parent_session_id),
+          expectedCycle: cycle,
+          action: { action: 'request_to_join' },
+        }),
+      ).toThrowError(/already has a membership/);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('submitTurn flips an open opportunity to submitted; the idempotency replay returns the first result', async () => {
+    const { store, app, runId } = await completedRun();
+    const server = buildServer(app);
+    try {
+      const service = new SubstreamService(store);
+      const room = store.roomRows(runId)[0]!;
+      const roomId = String(room.id);
+      const member = store.roomMemberships(runId, roomId).find((row) => String(row.status) === 'active')!;
+      const delegateId = String(member.delegate_id);
+      const sessionRow = store.sessionRow(String(room.parent_session_id))!;
+      const cycle = (sessionRow.config as { cycle: number }).cycle;
+      const opportunityId = `opp_${runId}_test_${delegateId}`;
+
+      // All scripted opportunities are consumed at completion — create a
+      // fresh open row for the room directly via SQL.
+      store.db.prepare(
+        "INSERT INTO delegate_action_opportunities(id,run_id,window_id,delegate_id,action_kind,context_snapshot_id,context_hash,status,cycle,room_id,created_step_seq,updated_step_seq,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'open',?,?,?,NULL,?,NULL)",
+      ).run(opportunityId, runId, `win_${runId}_000001_0000000100`, delegateId, 'substream_room_turn', `snap_${opportunityId}`, 'ctx-hash', cycle, roomId, 0, new Date().toISOString());
+
+      const submission = { opportunity_id: opportunityId, room_id: roomId, room_actions: [], terminal_action: 'yield_room_turn' as const };
+      const body = {
+        expected_parent_session_id: String(room.parent_session_id),
+        expected_cycle: cycle,
+        expected_room_seq: Number(room.latest_room_seq),
+        submission,
+      };
+      const headers = { 'idempotency-key': `sub-${opportunityId}`, 'x-mun-view': 'omniscient', authorization: `Bearer ${OPERATOR_TOKEN}`, 'x-mun-delegate': delegateId };
+
+      const first = await server.inject({ method: 'POST', url: `/api/v2/runs/${runId}/substreams/${roomId}/submissions`, headers, payload: body });
+      expect(first.statusCode).toBe(200);
+      expect(first.json()).toEqual({ opportunityId, status: 'submitted' });
+
+      const flipped = store.db.prepare('SELECT status,submission_json FROM delegate_action_opportunities WHERE id=?').get(opportunityId) as { status: string; submission_json: string | null };
+      expect(flipped.status).toBe('submitted');
+      expect(flipped.submission_json).toContain('yield_room_turn');
+
+      // The same Idempotency-Key replays the first result without touching
+      // the (now consumed) opportunity.
+      const second = await server.inject({ method: 'POST', url: `/api/v2/runs/${runId}/substreams/${roomId}/submissions`, headers, payload: body });
+      expect(second.statusCode).toBe(200);
+      expect(second.body).toBe(first.body);
+
+      // A DIFFERENT key on the consumed opportunity is an opportunity
+      // conflict — the CAS guard rejects it.
+      const third = await server.inject({ method: 'POST', url: `/api/v2/runs/${runId}/substreams/${roomId}/submissions`, headers: { ...headers, 'idempotency-key': `sub2-${opportunityId}` }, payload: body });
+      expect(third.statusCode).toBe(409);
+      expect(third.json()).toMatchObject({ error: { code: 'opportunity_conflict' } });
+
+      // Direct service validation matches: the turn is no longer open.
+      expect(() =>
+        service.submitTurn(runId, roomId, delegateId, {
+          expectedParentSessionId: String(room.parent_session_id),
+          expectedCycle: cycle,
+          expectedRoomSeq: Number(room.latest_room_seq),
+          submission,
+        }),
+      ).toThrowError(/not open/);
+    } finally {
+      await server.close();
+      store.close();
+    }
+  });
+
+  it('POSTs reject a missing or unknown acting delegate and non-operator views', async () => {
+    const { store, app, runId } = await completedRun();
+    const server = buildServer(app);
+    try {
+      const room = store.roomRows(runId)[0]!;
+      const roomId = String(room.id);
+      const url = `/api/v2/runs/${runId}/substreams/${roomId}/actions`;
+
+      const noOperator = await server.inject({ method: 'POST', url, headers: { 'x-mun-delegate': store.delegates(runId)[0]!.id }, payload: { expected_parent_session_id: String(room.parent_session_id), expected_cycle: 1, action: { action: 'request_to_join' } } });
+      expect(noOperator.statusCode).toBe(403);
+
+      const noDelegate = await server.inject({ method: 'POST', url, headers: { 'idempotency-key': 'k1', 'x-mun-view': 'omniscient', authorization: `Bearer ${OPERATOR_TOKEN}` }, payload: { expected_parent_session_id: String(room.parent_session_id), expected_cycle: 1, action: { action: 'request_to_join' } } });
+      expect(noDelegate.statusCode).toBe(400);
+
+      const unknownDelegate = await server.inject({ method: 'POST', url, headers: { 'idempotency-key': 'k2', 'x-mun-view': 'omniscient', authorization: `Bearer ${OPERATOR_TOKEN}`, 'x-mun-delegate': 'del_unknown' }, payload: { expected_parent_session_id: String(room.parent_session_id), expected_cycle: 1, action: { action: 'request_to_join' } } });
+      expect(unknownDelegate.statusCode).toBe(400);
+
+      const missingRoom = await server.inject({ method: 'GET', url: `/api/v2/runs/${runId}/substreams/room_does_not_exist` });
+      expect(missingRoom.statusCode).toBe(404);
+    } finally {
+      await server.close();
+      store.close();
+    }
+  });
+});

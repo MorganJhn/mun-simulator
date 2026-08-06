@@ -43,6 +43,20 @@ const verifyStream=async()=>{const {mkdtempSync}=await import('node:fs');const {
   if(failed.length)process.exitCode=5;
   verifyStore.close();};
 const createRun=async()=>{const seed=flag('--seed');const model=flag('--model');const reasoningEffort=flag('--reasoning');return output(await app.createRun({scenarioId:flag('--scenario')??'paros-2024',mode:flag('--mode')==='provider'?'provider':'mock',mockProfile:(flag('--profile')??'happy_path') as 'happy_path'|'no_action'|'fault_injection',...(seed===undefined?{}:{seed}),...(model===undefined?{}:{model}),...(reasoningEffort===undefined?{}:{reasoningEffort})}));};
+/**
+ * §21.1/§21.2: every CLI control command goes through the SAME v2
+ * acceptControl/coordinator path as the API — never a direct unfenced
+ * advanceOneStep call. `run step` executes exactly one step (play_next +
+ * budget 1) and waits for the coordinator to idle; `run auto` starts
+ * continuous execution; `run boundary` runs to the next natural boundary;
+ * `run pause`/`run stop` map 1:1 to the v2 actions; `run resume` uses the
+ * RecoveryService (never the legacy run-wide abandonStaged).
+ */
+const runStep=async(runId:string)=>{const commandId=`cli_${Date.now()}_${Math.random()}`;app.acceptControl(commandId,runId,'play_next');await app.coordinator.waitForIdle(runId);return app.getRun(runId);};
+const runAuto=async(runId:string)=>{app.acceptControl(`cli_${Date.now()}_${Math.random()}`,runId,'start_auto','continuous');return app.getRun(runId);};
+const runBoundary=async(runId:string)=>{app.acceptControl(`cli_${Date.now()}_${Math.random()}`,runId,'start_auto','boundary');await app.coordinator.waitForIdle(runId);return app.getRun(runId);};
+const runPause=async(runId:string)=>{app.acceptControl(`cli_${Date.now()}_${Math.random()}`,runId,'pause_after_step');return app.getRun(runId);};
+const runStop=async(runId:string)=>{app.acceptControl(`cli_${Date.now()}_${Math.random()}`,runId,'stop_now');return app.getRun(runId);};
 const scenarioValidate=(path?:string)=>{if(path){const resolved=resolve(path);const scenario=loadScenario(dirname(resolved),basename(resolved));console.log(`${scenario.id}: valid (${scenario.delegations.length} delegates)`);return;}for(const id of ['paros-2024','smoke-paros']){const scenario=loadScenario(scenarioRoot,id);console.log(`${scenario.id}: valid (${scenario.delegations.length} delegates)`);}};
 const serve=async()=>{const host=process.env.MUN_HOST??'127.0.0.1';if(host!=='127.0.0.1'&&host!=='localhost'&&host!=='::1')console.warn(`WARNING: ${host} is an unsupported remote bind. This API has no authentication.`);const server=buildServer(app);await server.listen({host,port:Number(process.env.MUN_PORT??4310)});};
 const [command,...args]=argv;
@@ -56,21 +70,25 @@ else if(command==='provider:probe'){const model=flag('--model');const reasoningE
 else if(command==='provider'&&args[0]==='probe'){const model=flag('--model');const reasoningEffort=flag('--reasoning');output(await app.probeProvider({mode:flag('--provider')==='opencode-go'?'provider':'mock',...(model===undefined?{}:{model}),...(reasoningEffort===undefined?{}:{reasoningEffort})}));}
 else if(command==='run:smoke')await runSmoke();
 else if(command==='run:create')await createRun();
-else if(command==='run:advance')output(await app.advanceOneStep(args[0]??''));
 else if(command==='run:list')output(store.listRuns());
 else if(command==='run:show')output(app.getRun(args[0]??''));
 else if(command==='run:resume')output(await app.resumeRun(args[0]??''));
-else if(command==='run:pause')output(await app.requestPause(args[0]??''));
 else if(command==='run:events')output(store.events(args[0]??''));
 else if(command==='run:export')output(app.createExports(args[0]??'',flag('--output')===undefined?undefined:resolve(flag('--output')!)));
 else if(command==='run'&&args[0]==='create')await createRun();
-else if(command==='run'&&args[0]==='step')output(await app.advanceOneStep(args[1]??''));
-else if(command==='run'&&args[0]==='to-pause')output(await app.runToPause(args[1]??''));
-else if(command==='run'&&args[0]==='pause')output(await app.requestPause(args[1]??''));
+// §21.2 mapping: run step -> play_next; run auto -> start_auto continuous;
+// run boundary -> start_auto boundary; run pause -> pause_after_step;
+// run stop -> stop_now; run resume -> RecoveryService.
+else if(command==='run'&&args[0]==='step')output(await runStep(args[1]??''));
+else if(command==='run'&&args[0]==='auto')output(await runAuto(args[1]??''));
+else if(command==='run'&&args[0]==='boundary')output(await runBoundary(args[1]??''));
+else if(command==='run'&&args[0]==='to-pause')output(await runBoundary(args[1]??''));
+else if(command==='run'&&args[0]==='pause')output(await runPause(args[1]??''));
+else if(command==='run'&&args[0]==='stop')output(await runStop(args[1]??''));
 else if(command==='run'&&args[0]==='resume')output(await app.resumeRun(args[1]??''));
 else if(command==='run'&&args[0]==='inspect'){const runId=args[1]??'';output({run:app.getRun(runId),state:app.getState(runId),events:store.events(runId),integrity:app.integrity(runId)});}
 else if(command==='run'&&args[0]==='export')output(app.createExports(args[1]??'',flag('--output')===undefined?undefined:resolve(flag('--output')!)));
 else if(command==='stream'&&args[0]==='rebuild')output(await app.rebuildProjection(args[1]??''));
 else if(command==='stream'&&args[0]==='moments')output(app.streamSnapshot(args[1]??'',0,200));
 else if(command==='verify'||command==='stream:verify')await verifyStream();
-else {console.error('Usage: serve | db migrate | db check <run-id> | scenario list | scenario validate <scenario-path> | provider probe --provider opencode-go | run create --scenario <id> --mode mock|provider --profile <profile> --seed <seed> | run step <run-id> | run to-pause <run-id> | run pause <run-id> | run resume <run-id> | run inspect <run-id> | run export <run-id> | stream rebuild <run-id> | stream moments <run-id> | verify');process.exitCode=2;}
+else {console.error('Usage: serve | db migrate | db check <run-id> | scenario list | scenario validate <scenario-path> | provider probe --provider opencode-go | run create --scenario <id> --mode mock|provider --profile <profile> --seed <seed> | run step <run-id> | run auto <run-id> | run boundary <run-id> | run pause <run-id> | run stop <run-id> | run resume <run-id> | run inspect <run-id> | run export <run-id> | stream rebuild <run-id> | stream moments <run-id> | verify');process.exitCode=2;}

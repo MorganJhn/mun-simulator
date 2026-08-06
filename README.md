@@ -41,7 +41,13 @@ The CLI uses the same application layer as the API:
 ```sh
 pnpm tsx apps/cli/src/index.ts scenario list
 pnpm tsx apps/cli/src/index.ts run create --scenario paros-2024 --mode mock --profile happy_path --seed local-seed
-pnpm tsx apps/cli/src/index.ts run to-pause <run-id>
+pnpm tsx apps/cli/src/index.ts run step <run-id>
+pnpm tsx apps/cli/src/index.ts run auto <run-id>
+pnpm tsx apps/cli/src/index.ts run boundary <run-id>
+pnpm tsx apps/cli/src/index.ts run pause <run-id>
+pnpm tsx apps/cli/src/index.ts run stop <run-id>
+pnpm tsx apps/cli/src/index.ts run resume <run-id>
+pnpm tsx apps/cli/src/index.ts run export <run-id>
 pnpm tsx apps/cli/src/index.ts run export <run-id>
 pnpm tsx apps/cli/src/index.ts db integrity <run-id>
 pnpm tsx apps/cli/src/index.ts verify

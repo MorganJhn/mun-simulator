@@ -3,10 +3,10 @@ import { DeterministicMockAdapter, serializeMessages } from '../../packages/prov
 
 describe('deterministic provider adapter',()=>{
   it('returns the same normalized tool call for the same invocation',async()=>{
-    const adapter=new DeterministicMockAdapter('happy_path');const input={runSeed:'seed',delegateId:'del_1',country:'China',reason:'motion_intent' as const,continuation:0,opportunityId:'opp'};expect(await adapter.complete(input)).toEqual(await adapter.complete(input));expect((await adapter.probe()).toolCall).toBe(true);
+    const adapter=new DeterministicMockAdapter('happy_path');const input={runSeed:'seed',delegateId:'del_1',country:'China',reason:'motion_intent' as const,continuation:0,opportunityId:'opp',signal:new AbortController().signal,deadlineAt:Date.now()+60_000,perRequestTimeoutMs:60_000};expect(await adapter.complete(input)).toEqual(await adapter.complete(input));expect((await adapter.probe()).toolCall).toBe(true);
   });
   it('scripts every required fault category without network access',async()=>{
-    const adapter=new DeterministicMockAdapter('fault_injection');const base={runSeed:'seed',country:'China',continuation:0,opportunityId:'fault-opportunity'};
+    const adapter=new DeterministicMockAdapter('fault_injection');const base={runSeed:'seed',country:'China',continuation:0,opportunityId:'fault-opportunity',signal:new AbortController().signal,deadlineAt:Date.now()+60_000,perRequestTimeoutMs:60_000};
     await expect(adapter.complete({...base,delegateId:'del_1',reason:'preparation_research'})).resolves.toMatchObject({toolCalls:[{name:'write_research_bank',arguments:{expected_revision:'invalid'}}]});
     await expect(adapter.complete({...base,delegateId:'del_2',reason:'preparation_research'})).resolves.toMatchObject({content:'Synthetic free text without a tool call.',toolCalls:[]});
     await expect(adapter.complete({...base,delegateId:'del_3',reason:'preparation_research'})).resolves.toMatchObject({toolCalls:[{name:'write_research_bank',arguments:{content:expect.stringMatching(/^X{16001}$/)}}]});

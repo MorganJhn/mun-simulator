@@ -1,6 +1,6 @@
 import type { DelegateView, InvocationReason, ProceduralPhase, RunView, TraceEvent } from '../../contracts/src/index.js';
 import { ActivityExecutor, type AttemptContext } from '../../application/src/activity-executor.js';
-import { settleActivities, STOP_NOW_REASON, type ActivitySettlement } from '../../application/src/execution.js';
+import { settleActivities, toExecutionError, STOP_NOW_REASON, type ActivitySettlement } from '../../application/src/execution.js';
 import { StepCommitter, type CommitResult, type ProceduralState } from '../../application/src/step-committer.js';
 import { fallbackMotion, reduceBallot, reduceFloorWindow, reduceFormalPoints, reduceListenerBatch, reduceMotionValidation, reduceMotionWindow, reducePointResponse, reducePreparation, reduceReset, reduceSpeech, type StepDecision } from '../../application/src/resolution-reducer.js';
 import { planCompaction, planNextStep } from '../../application/src/resolution-planner.js';
@@ -79,7 +79,7 @@ export class SimulationEngine {
       this.plan = plan;
       const result = compactDelegate ? this.compactSession(run, state, compactDelegate) : await this.dispatch(run, state);
       return result;
-    } catch(error){const hardStop=error as Error&{code?:string;delegateId?:string;kind?:string};const hardStopKind=hardStop.kind==='context_hard_stop'||hardStop.code==='context_hard_stop';if(this.attempt)this.executor.failAttempt(this.attempt,error instanceof Error?error:new Error(String(error)));if(hardStopKind&&hardStop.delegateId){const delegate=this.store.delegates(runId).find((item)=>item.id===hardStop.delegateId);if(delegate){this.store.abandonStaged(runId);const plan=planCompaction(run,delegate,this.nextWorkerEpoch(runId,run.stepSeq+1));this.attempt=this.executor.openAttempt(run,plan);this.plan=plan;const result=this.compactSession(run,state,delegate);return result;}}throw error;}
+    } catch(error){const failure=toExecutionError(error);if(failure.kind==='cancelled'){if(this.attempt)this.executor.cancelAttempt(this.attempt);return this.cancelledResult(run);}const hardStop=error as Error&{code?:string;delegateId?:string;kind?:string};const hardStopKind=hardStop.kind==='context_hard_stop'||hardStop.code==='context_hard_stop';if(this.attempt)this.executor.failAttempt(this.attempt,error instanceof Error?error:new Error(String(error)));if(hardStopKind&&hardStop.delegateId){const delegate=this.store.delegates(runId).find((item)=>item.id===hardStop.delegateId);if(delegate){this.store.abandonStaged(runId);const plan=planCompaction(run,delegate,this.nextWorkerEpoch(runId,run.stepSeq+1));this.attempt=this.executor.openAttempt(run,plan);this.plan=plan;const result=this.compactSession(run,state,delegate);return result;}}throw error;}
     finally { this.attempt = undefined; this.plan = undefined; }
   }
   private async dispatch(run: RunView, state: State): Promise<{stepId:string;stepSeq:number;phase:ProceduralPhase}> {

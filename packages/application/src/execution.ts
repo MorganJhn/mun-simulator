@@ -9,6 +9,8 @@
  * finishes may the attempt be failed or cancelled.
  */
 
+import { OpportunityDeadlineExceededError, abortReasonError } from '../../domain/src/cancellation.js';
+
 // ---------------------------------------------------------------------------
 // Error classification
 // ---------------------------------------------------------------------------
@@ -64,6 +66,11 @@ const CODE_KINDS: Record<string, ExecutionFailureKind> = {
 
 const TRANSPORT_MARKERS = ['fetch failed', 'network', 'ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'ETIMEDOUT', 'EAI_AGAIN', 'Unexpected token', 'socket hang up'];
 
+/** Throw a typed cancellation error when the attempt signal has aborted. */
+export function assertActive(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw abortReasonError(signal.reason);
+}
+
 /** Classify any thrown value into an `ExecutionError`. */
 export function toExecutionError(error: unknown): ExecutionError {
   if (error instanceof ExecutionError) return error;
@@ -71,6 +78,9 @@ export function toExecutionError(error: unknown): ExecutionError {
   const code = (err as Error & { code?: string }).code;
   const delegateId = (err as Error & { delegateId?: string }).delegateId;
   const options = { cause: err, ...(code !== undefined ? { code } : {}), ...(delegateId !== undefined ? { delegateId } : {}) };
+  if (err instanceof OpportunityDeadlineExceededError || err.name === 'OpportunityDeadlineExceededError') {
+    return new ExecutionError('provider_timeout', err.message, options);
+  }
   if (err.name === 'AbortError' || err.name === 'TimeoutError' || code === 'ABORT_ERR') {
     return new ExecutionError(code === 'ABORT_ERR' ? 'provider_transport' : 'cancelled', err.message, options);
   }

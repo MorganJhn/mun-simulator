@@ -163,16 +163,20 @@ type DeltaField = { label: string; render: (s: ProceduralState, delegates: Deleg
 
 const DELTA_FIELDS: DeltaField[] = [
   {
-    label: 'Caucus topic',
-    render: (s) => s.selectedMotion?.topic ?? '—',
+    label: 'Session topic',
+    render: (s) => s.activeSession?.topic ?? '—',
+  },
+  {
+    label: 'Session stage',
+    render: (s) => s.activeSession?.stage ?? '—',
   },
   {
     label: 'Current speaker',
-    render: (s, delegates) => (s.currentSpeaker ? delegateName(s.currentSpeaker, delegates) : '—'),
+    render: (s, delegates) => (s.activeSession?.currentSpeakerId ? delegateName(s.activeSession.currentSpeakerId, delegates) : '—'),
   },
   {
     label: 'Caucus remaining (s)',
-    render: (s) => (s.caucusRemaining === undefined ? '—' : String(s.caucusRemaining)),
+    render: (s) => (s.activeSession?.remainingSeconds === undefined ? '—' : String(s.activeSession.remainingSeconds)),
   },
   {
     label: 'Motion cursor',
@@ -188,7 +192,7 @@ const DELTA_FIELDS: DeltaField[] = [
   },
   {
     label: 'Selected motion id',
-    render: (s) => (s.selectedMotion?.id ? compactId(s.selectedMotion.id) : '—'),
+    render: (s) => (s.selectedMotionId ? compactId(s.selectedMotionId) : '—'),
   },
   {
     label: 'Pending point',
@@ -245,33 +249,33 @@ function StateTab(props: {
       ),
     },
   ];
-  if (state?.selectedMotion) {
-    procedureItems.push({ term: 'Caucus topic', detail: state.selectedMotion.topic || '—' });
-    procedureItems.push({ term: 'Total duration', detail: `${state.selectedMotion.totalSeconds} s`, mono: true });
-    procedureItems.push({ term: 'Speaker time', detail: `${state.selectedMotion.speakerSeconds} s`, mono: true });
+  if (state?.activeSession) {
+    procedureItems.push({ term: 'Session topic', detail: state.activeSession.topic || '—' });
+    procedureItems.push({ term: 'Total duration', detail: `${state.activeSession.totalSeconds} s`, mono: true });
+    procedureItems.push({ term: 'Remaining', detail: `${state.activeSession.remainingSeconds} s`, mono: true });
+    if (state.activeSession.speakerSeconds !== undefined) {
+      procedureItems.push({ term: 'Speaker time', detail: `${state.activeSession.speakerSeconds} s`, mono: true });
+    }
+    procedureItems.push({
+      term: 'Session stage',
+      detail: <span className="mono">{state.activeSession.stage}</span>,
+      mono: true,
+    });
   }
-  if (state?.currentSpeaker) {
+  if (state?.activeSession?.currentSpeakerId) {
     procedureItems.push({
       term: 'Current speaker',
-      detail: delegateName(state.currentSpeaker, delegates),
+      detail: delegateName(state.activeSession.currentSpeakerId, delegates),
     });
   }
 
   const motionItems: DefItem[] = [];
-  if (state?.selectedMotion) {
+  if (state?.selectedMotionId) {
     motionItems.push({
       term: 'Motion ID',
-      detail: compactId(state.selectedMotion.id),
+      detail: compactId(state.selectedMotionId),
       mono: true,
-      copy: state.selectedMotion.id,
-    });
-    motionItems.push({ term: 'Topic', detail: <span className="diag-topic">{state.selectedMotion.topic || '—'}</span>, wide: true });
-    motionItems.push({ term: 'Total time', detail: `${state.selectedMotion.totalSeconds} s`, mono: true });
-    motionItems.push({ term: 'Speaker time', detail: `${state.selectedMotion.speakerSeconds} s`, mono: true });
-    motionItems.push({
-      term: 'Chair fallback',
-      detail: state.selectedMotion.fallback ? 'Yes (deterministic)' : 'No',
-      mono: true,
+      copy: state.selectedMotionId,
     });
   }
   if (state?.orderedMotionIds?.length || state?.motionIds?.length) {
@@ -287,16 +291,11 @@ function StateTab(props: {
   const speakerItems: DefItem[] = [
     {
       term: 'Current speaker',
-      detail: state?.currentSpeaker ? delegateName(state.currentSpeaker, delegates) : '—',
+      detail: state?.activeSession?.currentSpeakerId ? delegateName(state.activeSession.currentSpeakerId, delegates) : '—',
     },
     {
       term: 'Prior speaker',
-      detail: state?.priorSpeaker ? delegateName(state.priorSpeaker, delegates) : '—',
-    },
-    {
-      term: 'Caucus remaining',
-      detail: state?.caucusRemaining === undefined ? '—' : `${state.caucusRemaining} s`,
-      mono: true,
+      detail: state?.activeSession?.priorSpeakerId ? delegateName(state.activeSession.priorSpeakerId, delegates) : '—',
     },
   ];
 
@@ -307,14 +306,14 @@ function StateTab(props: {
       mono: true,
     },
     {
-      term: 'Selected motion',
-      detail: state?.selectedMotion ? compactId(state.selectedMotion.id) : '—',
+      term: 'Selected motion ID',
+      detail: state?.selectedMotionId ? compactId(state.selectedMotionId) : '—',
       mono: true,
-      ...(state?.selectedMotion ? { copy: state.selectedMotion.id } : {}),
+      ...(state?.selectedMotionId ? { copy: state.selectedMotionId } : {}),
     },
     {
-      term: 'Deterministic fallback',
-      detail: state?.selectedMotion?.fallback ? 'Yes' : 'No',
+      term: 'Session count',
+      detail: String(state?.sessionCount ?? 0),
       mono: true,
     },
   ];

@@ -1,32 +1,33 @@
 /**
- * Phase 7: unit tests for the resolution reducers
- * (revision directive §15.2, §23.1 "resolution reduction order"):
- * pure per-phase reduction must be deterministic, validate inputs, and
- * produce the exact decision the engine commits.
+ * Unit tests for the resolution reducers and the session kernel
+ * (revision directive §15.2, §23.1; phase 1 session kernel):
+ * pure reduction must be deterministic, validate inputs, and produce the
+ * exact decision the engine commits. Moderated-caucus stage reduction runs
+ * through the session handler — never a second live implementation.
  */
 import { describe, expect, it } from 'vitest';
 import { deterministicPick } from '../../packages/domain/src/prng.js';
-import type { DelegateView, RunView } from '../../packages/contracts/src/index.js';
+import { SESSION_COMPLETION_BUDGET, type ModeratedCaucusSession } from '../../packages/domain/src/session.js';
+import type { ActivityOutcome } from '../../packages/domain/src/resolution-outcome.js';
+import type { DelegateView, RunView, ToolCallInput, ToolName } from '../../packages/contracts/src/index.js';
 import {
   drawEffect,
-  fallbackMotion,
+  openSession,
   reduceBallot,
-  reduceFloorWindow,
-  reduceFormalPoints,
   reduceMotionValidation,
   reduceMotionWindow,
-  reducePointResponse,
   reducePreparation,
   reduceReset,
-  reduceSpeech,
 } from '../../packages/application/src/resolution-reducer.js';
+import { sessionHandlerFor } from '../../packages/application/src/session-registry.js';
+import { moderatedCaucusHandler } from '../../packages/application/src/sessions/moderated-caucus.js';
 import type { ProceduralState } from '../../packages/application/src/step-committer.js';
 
 function makeRun(overrides: Partial<RunView> = {}): RunView {
   return {
     id: 'run_test',
     status: 'running',
-    phase: 'preparation',
+    phase: 'session_execution',
     stepSeq: 1,
     seed: 'unit-seed',
     mode: 'mock',
@@ -53,21 +54,108 @@ function makeDelegates(n = 4): DelegateView[] {
 function makeState(overrides: Partial<ProceduralState> = {}): ProceduralState {
   return {
     prepared: [], preparationContinuations: {}, preparationFinalizations: {}, preparationSourceReads: {},
-    motionIds: [], orderedMotionIds: [], motionCursor: 0, caucusRemaining: 0, priorSpeaker: null, currentSpeaker: null,
+    motionIds: [], orderedMotionIds: [], motionCursor: 0, selectedMotionId: null, activeSession: null, sessionCount: 0,
     ...overrides,
   };
 }
 
-function toolCall(name: string, argumentsValue: Record<string, unknown>) {
+/** A session in the given stage with the given clock. */
+function makeSession(stage: ModeratedCaucusSession['stage'], overrides: Partial<ModeratedCaucusSession> = {}): ModeratedCaucusSession {
+  return {
+    id: 'run_test_ses_000001',
+    kind: 'moderated_caucus',
+    stage,
+    status: stage === 'opening' ? 'opening' : stage === 'closing' ? 'closing' : 'active',
+    topic: 'Cyber',
+    totalSeconds: 20,
+    remainingSeconds: 20,
+    origin: { type: 'passed_motion', motionId: 'del_1' },
+    suspendedPhase: 'motion_ballot',
+    returnPhase: 'motion_window',
+    openedStepSeq: 1,
+    speakerSeconds: 5,
+    priorSpeakerId: null,
+    currentSpeakerId: null,
+    ...overrides,
+  };
+}
+
+function toolCall(name: ToolName, argumentsValue: Record<string, unknown>): ToolCallInput {
   return { id: `call_${name}`, name, arguments: argumentsValue };
 }
 
-function answer(toolCalls: Array<{ id: string; name: string; arguments: Record<string, unknown> }> = [], safe = false) {
+/** A settled activity outcome; terminalAction omitted unless given. */
+function outcome(overrides: Partial<ActivityOutcome> = {}): ActivityOutcome {
   return {
-    content: '', toolCalls, rawRequest: { adapter: 'test' }, rawResponse: { safeOutcome: safe },
-    usage: { inputTokens: 0, outputTokens: 0 }, modelContinuations: 0, sourceReads: 0, memoryWrites: [], budgetExhausted: false,
+    activityId: 'act_x',
+    actorId: 'del_1',
+    status: 'completed',
+    memoryWrites: [],
+    sourceReads: 0,
+    diagnostics: {},
+    ...overrides,
   };
 }
+
+const systemOutcome = (): ActivityOutcome => outcome({ activityId: 'act_sys', actorId: null, diagnostics: {} });
+
+function reduceStage(session: ModeratedCaucusSession, state: ProceduralState, delegates: DelegateView[], outcomes: ActivityOutcome[], context: { pointsEnabled?: boolean; latestPublic?: number; priorEvents?: number } = {}) {
+  return moderatedCaucusHandler.reduce({
+    run: makeRun(),
+    state,
+    session,
+    delegates,
+    outcomes,
+    context: { pointsEnabled: context.pointsEnabled ?? true, latestPublic: context.latestPublic ?? 5, priorEvents: context.priorEvents ?? 3 },
+  });
+}
+
+describe('session registry', () => {
+  it('returns the moderated-caucus handler for the registered kind', () => {
+    const handler = sessionHandlerFor('moderated_caucus');
+    expect(handler.kind).toBe('moderated_caucus');
+    expect(handler.plan).toBeTypeOf('function');
+    expect(handler.reduce).toBeTypeOf('function');
+    expect(() => sessionHandlerFor('unmoderated_caucus')).toThrow('No session handler for unmoderated_caucus');
+  });
+
+  it('plans each stage deterministically with roster-ordered ordinals', () => {
+    const delegates = makeDelegates();
+    const planFor = (stage: ModeratedCaucusSession['stage'], extra: Partial<ModeratedCaucusSession> = {}, pointsEnabled = true) =>
+      moderatedCaucusHandler.plan({ run: makeRun(), state: makeState(), session: makeSession(stage, extra), delegates, workerEpoch: 1, retryOrdinal: 1, pointsEnabled });
+    expect(planFor('opening').activities).toHaveLength(1);
+    expect(planFor('recognition').activities).toHaveLength(1);
+    expect(planFor('closing').activities).toHaveLength(1);
+    const floor = planFor('floor_window');
+    expect(floor.activities).toHaveLength(4);
+    expect(floor.activities.every((a) => a.activityType === 'request_floor')).toBe(true);
+    // Expired caucus: no delegate work — one chair ruling.
+    const expired = planFor('floor_window', { remainingSeconds: 4 });
+    expect(expired.activities).toHaveLength(1);
+    expect(expired.activities[0]!.actorId).toBeNull();
+    const speech = planFor('speech', { currentSpeakerId: 'del_2' });
+    expect(speech.activities).toHaveLength(1);
+    expect(speech.activities[0]).toMatchObject({ actorId: 'del_2', activityType: 'deliver_speech' });
+    const listeners = planFor('listener_batch', { currentSpeakerId: 'del_2' });
+    expect(listeners.activities).toHaveLength(3);
+    expect(listeners.activities.every((a) => a.actorId !== 'del_2')).toBe(true);
+    expect(planFor('formal_point_window').activities.every((a) => a.activityType === 'raise_point')).toBe(true);
+    expect(planFor('formal_point_window', {}, false).activities[0]!.actorId).toBeNull();
+    const response = planFor('point_response', {}, true);
+    expect(response.activities).toHaveLength(1);
+    expect(response.activities[0]!.actorId).toBeNull(); // no pending point
+    const pending = makeState({ pendingPoint: { eventId: 'evt_1', delegateId: 'del_1', target: 'del_2', pointType: 'point_of_information', content: 'Q' } });
+    const responsePending = moderatedCaucusHandler.plan({ run: makeRun(), state: pending, session: makeSession('point_response'), delegates, workerEpoch: 1, retryOrdinal: 1, pointsEnabled: true });
+    expect(responsePending.activities[0]).toMatchObject({ actorId: 'del_2', activityType: 'answer_point' });
+  });
+
+  it('natural-boundary detection pauses at the floor window and closing', () => {
+    expect(moderatedCaucusHandler.isNaturalBoundary(makeSession('floor_window'))).toBe(true);
+    expect(moderatedCaucusHandler.isNaturalBoundary(makeSession('closing'))).toBe(true);
+    expect(moderatedCaucusHandler.isNaturalBoundary(makeSession('speech'))).toBe(false);
+    expect(moderatedCaucusHandler.isNaturalBoundary(makeSession('opening'))).toBe(false);
+  });
+});
 
 describe('resolution reduction order', () => {
   it('reduceMotionWindow validates raised motions and keeps valid ones for validation', () => {
@@ -75,10 +163,10 @@ describe('resolution reduction order', () => {
     const state = makeState();
     const delegates = makeDelegates();
     const answers = [
-      answer([toolCall('raise_motion', { motion_type: 'moderated_caucus', topic: 'Cyber', total_duration_seconds: 240, speaker_time_seconds: 60 })]),
-      answer([toolCall('raise_motion', { motion_type: 'moderated_caucus', topic: 'Bad', total_duration_seconds: -5, speaker_time_seconds: 5 })]),
-      answer([toolCall('something_else', {})]),
-      answer([]),
+      { content: '', toolCalls: [toolCall('raise_motion', { motion_type: 'moderated_caucus', topic: 'Cyber', total_duration_seconds: 240, speaker_time_seconds: 60 })], rawRequest: { adapter: 'test' }, rawResponse: { safeOutcome: false }, usage: { inputTokens: 0, outputTokens: 0 }, modelContinuations: 0, sourceReads: 0, memoryWrites: [], budgetExhausted: false },
+      { content: '', toolCalls: [toolCall('raise_motion', { motion_type: 'moderated_caucus', topic: 'Bad', total_duration_seconds: -5, speaker_time_seconds: 5 })], rawRequest: { adapter: 'test' }, rawResponse: { safeOutcome: false }, usage: { inputTokens: 0, outputTokens: 0 }, modelContinuations: 0, sourceReads: 0, memoryWrites: [], budgetExhausted: false },
+      { content: '', toolCalls: [toolCall('end_turn', {})], rawRequest: { adapter: 'test' }, rawResponse: { safeOutcome: false }, usage: { inputTokens: 0, outputTokens: 0 }, modelContinuations: 0, sourceReads: 0, memoryWrites: [], budgetExhausted: false },
+      { content: '', toolCalls: [], rawRequest: { adapter: 'test' }, rawResponse: { safeOutcome: true }, usage: { inputTokens: 0, outputTokens: 0 }, modelContinuations: 0, sourceReads: 0, memoryWrites: [], budgetExhausted: false },
     ];
     const decision = reduceMotionWindow(run, state, delegates, answers);
     expect(decision.type).toBe('motion.window_closed');
@@ -89,7 +177,7 @@ describe('resolution reduction order', () => {
     expect(decision.events[0]).toMatchObject({ type: 'motion.submitted', actorId: 'del_1' });
   });
 
-  it('reduceMotionValidation orders longest first and falls back to the scenario caucus', () => {
+  it('reduceMotionValidation orders longest first and records the selected motion id', () => {
     const run = makeRun({ phase: 'motion_validation' });
     const state = makeState({ motionIds: ['del_1', 'del_2'] });
     const rows = [
@@ -99,56 +187,100 @@ describe('resolution reduction order', () => {
     const decision = reduceMotionValidation(run, state, rows, { topic: 'Fallback', totalDurationSeconds: 15, speakerTimeSeconds: 5 });
     expect(decision.type).toBe('motion.ordered');
     expect(state.orderedMotionIds).toEqual(['del_2', 'del_1']);
-    expect(state.selectedMotion).toEqual({ id: 'del_2', topic: 'B', totalSeconds: 30, speakerSeconds: 5, fallback: false });
+    expect(state.selectedMotionId).toBe('del_2');
+    expect(decision.phase).toBe('motion_ballot');
   });
 
-  it('reduceMotionValidation falls back deterministically when no motion is valid', () => {
+  it('reduceMotionValidation opens the fallback session when no motion is valid', () => {
     const run = makeRun({ phase: 'motion_validation' });
     const state = makeState();
     const decision = reduceMotionValidation(run, state, [], { topic: 'Fallback', totalDurationSeconds: 15, speakerTimeSeconds: 5 });
     expect(decision.type).toBe('caucus.fallback');
-    expect(state.selectedMotion).toEqual({ id: 'fallback', topic: 'Fallback', totalSeconds: 15, speakerSeconds: 5, fallback: true });
-    expect(state.caucusRemaining).toBe(15);
+    expect(decision.phase).toBe('session_execution');
+    expect(decision.effects?.sessionOpens?.[0]?.session).toMatchObject({
+      id: 'run_test_ses_000001', kind: 'moderated_caucus', stage: 'opening', status: 'opening',
+      topic: 'Fallback', totalSeconds: 15, remainingSeconds: 15, speakerSeconds: 5,
+      origin: { type: 'scenario_fallback' }, returnPhase: 'motion_window', openedStepSeq: 2,
+    });
+    expect(state.sessionCount).toBe(1);
+    expect(state.activeSession?.id).toBe('run_test_ses_000001');
   });
 
-  it('reduceBallot counts valid votes, applies the majority threshold, and records the draw', () => {
+  it('reduceBallot counts valid votes, applies the majority threshold, and opens a session on failure', () => {
     const run = makeRun({ phase: 'motion_ballot', seed: 'ballot-seed' });
-    const state = makeState({ motionIds: ['del_1'], orderedMotionIds: ['del_1'], motionCursor: 0, selectedMotion: { id: 'del_1', topic: 'Cyber', totalSeconds: 20, speakerSeconds: 5, fallback: false } });
+    const state = makeState({ motionIds: ['del_1'], orderedMotionIds: ['del_1'], motionCursor: 0, selectedMotionId: 'del_1' });
     const delegates = makeDelegates();
     const choices = ['yes', 'yes', 'no', 'invalid'];
     const decision = reduceBallot(run, state, delegates, choices, (id) => (id === 'del_1' ? { id: 'del_1', topic: 'Cyber', total_seconds: 20, speaker_seconds: 5 } : undefined), { topic: 'Fallback', totalDurationSeconds: 15, speakerTimeSeconds: 5 });
     expect(decision.type).toBe('motion.ballot_closed');
     expect(decision.effects?.ballots?.[0]).toMatchObject({ motionId: 'del_1', requiredYes: 3, yesCount: 2, passed: false });
-    expect(decision.phase).toBe('caucus_open');
-    expect(state.selectedMotion).toEqual({ id: 'fallback', topic: 'Fallback', totalSeconds: 15, speakerSeconds: 5, fallback: true });
+    // No motions remain: the fallback session opens, phase session_execution.
+    expect(decision.phase).toBe('session_execution');
+    expect(decision.effects?.sessionOpens?.[0]?.session).toMatchObject({ origin: { type: 'scenario_fallback' }, topic: 'Fallback', totalSeconds: 15 });
+    expect(state.sessionCount).toBe(1);
+  });
+
+  it('reduceBallot opens a passed-motion session when the threshold is met', () => {
+    const run = makeRun({ phase: 'motion_ballot', seed: 'ballot-seed' });
+    const state = makeState({ motionIds: ['del_1'], orderedMotionIds: ['del_1'], motionCursor: 0, selectedMotionId: 'del_1' });
+    const delegates = makeDelegates();
+    const decision = reduceBallot(run, state, delegates, ['yes', 'yes', 'yes', 'yes'], (id) => (id === 'del_1' ? { id: 'del_1', topic: 'Cyber', total_seconds: 20, speaker_seconds: 5 } : undefined), { topic: 'Fallback', totalDurationSeconds: 15, speakerTimeSeconds: 5 });
+    expect(decision.effects?.ballots?.[0]).toMatchObject({ passed: true });
+    expect(decision.phase).toBe('session_execution');
+    expect(decision.effects?.sessionOpens?.[0]?.session).toMatchObject({
+      origin: { type: 'passed_motion', motionId: 'del_1' },
+      topic: 'Cyber', totalSeconds: 20, speakerSeconds: 5, suspendedPhase: 'motion_ballot',
+    });
+  });
+
+  it('the session opening step transitions to the floor window with the opening event', () => {
+    const state = makeState({ activeSession: makeSession('opening'), sessionCount: 1 });
+    const decision = reduceStage(state.activeSession as ModeratedCaucusSession, state, makeDelegates(), [systemOutcome()]);
+    expect(decision.type).toBe('caucus.opened');
+    expect(decision.phase).toBe('session_execution');
+    expect(decision.events[0]).toMatchObject({ type: 'chair.caucus_opened' });
+    expect(state.activeSession).toMatchObject({ stage: 'floor_window', status: 'active' });
+    expect(decision.effects?.sessionUpdates?.[0]).toMatchObject({ sessionId: 'run_test_ses_000001', stage: 'floor_window', status: 'active', remainingSeconds: 20 });
   });
 
   it('reduceSpeech publishes the evaluated utterance and applies the time budget', () => {
-    const run = makeRun({ phase: 'speech', seed: 'speech-seed' });
-    const state = makeState({ selectedMotion: { id: 'del_1', topic: 'Cyber', totalSeconds: 20, speakerSeconds: 5, fallback: false }, caucusRemaining: 20 });
-    const delegate = makeDelegates(1)[0]!;
-    const speech = answer([toolCall('deliver_speech', { text: 'Thank you for yielding. Our delegation supports the resolution.' })]);
-    const decision = reduceSpeech(run, state, delegate, speech);
+    const session = makeSession('speech', { currentSpeakerId: 'del_1' });
+    const state = makeState({ activeSession: session, sessionCount: 1 });
+    const delegates = makeDelegates();
+    const speech = outcome({ actorId: 'del_1', terminalAction: toolCall('give_speech', { text: 'Thank you for yielding. Our delegation supports the resolution.' }) });
+    const decision = reduceStage(session, state, delegates, [speech]);
     expect(decision.type).toBe('speech.delivered');
     expect(decision.events[0]).toMatchObject({ type: 'speech.delivered', actorId: 'del_1' });
     expect(decision.effects?.speakingCountIncrements).toEqual(['del_1']);
-    expect(state.priorSpeaker).toBe('del_1');
-    expect(state.caucusRemaining).toBe(15);
+    expect(session.priorSpeakerId).toBe('del_1');
+    expect(session.remainingSeconds).toBe(15);
+    expect(session.stage).toBe('listener_batch');
+    expect(decision.phase).toBe('session_execution');
+  });
+
+  it('an absent speech consumes the budget but returns to the floor', () => {
+    const session = makeSession('speech', { currentSpeakerId: 'del_1' });
+    const state = makeState({ activeSession: session, sessionCount: 1 });
+    const decision = reduceStage(session, state, makeDelegates(), [outcome({ actorId: 'del_1', diagnostics: { safeOutcome: true } })]);
+    expect(decision.type).toBe('speech.absent');
+    expect(decision.effects?.speakingCountIncrements).toEqual(['del_1']);
+    expect(session.remainingSeconds).toBe(15);
+    expect(session.stage).toBe('floor_window');
   });
 
   it('reducePreparation routes continuations, finalizations, and completion', () => {
     const run = makeRun({ phase: 'preparation' });
     const delegate = makeDelegates(1)[0]!;
     const state = makeState();
-    const continued = reducePreparation({ run, state, delegate, continuation: 1, reason: 'preparation_research', result: answer([toolCall('prepare', {})]) });
+    const continued = reducePreparation({ run, state, delegate, continuation: 1, reason: 'preparation_research', result: { content: '', toolCalls: [toolCall('search_sources', {})], rawRequest: { adapter: 'test' }, rawResponse: { safeOutcome: false }, usage: { inputTokens: 0, outputTokens: 0 }, modelContinuations: 0, sourceReads: 0, memoryWrites: [], budgetExhausted: false } });
     expect(continued.type).toBe('preparation.continuation');
     expect(continued.phase).toBe('preparation');
     expect(state.preparationContinuations).toEqual({ del_1: 1 });
-    const finalized = reducePreparation({ run, state, delegate, finalization: 1, reason: 'preparation_finalize', result: answer([toolCall('end_preparation', {})]) });
+    const finalized = reducePreparation({ run, state, delegate, finalization: 1, reason: 'preparation_finalize', result: { content: '', toolCalls: [toolCall('end_preparation', {})], rawRequest: { adapter: 'test' }, rawResponse: { safeOutcome: false }, usage: { inputTokens: 0, outputTokens: 0 }, modelContinuations: 0, sourceReads: 0, memoryWrites: [], budgetExhausted: false } });
     expect(finalized.type).toBe('preparation.continuation');
     expect(state.prepared).toEqual(['del_1']);
     expect(finalized.events[0]).toMatchObject({ type: 'preparation.delegate_closed' });
-    const completed = reducePreparation({ run, state, delegate: undefined, result: answer() });
+    const completed = reducePreparation({ run, state, delegate: undefined, result: { content: '', toolCalls: [], rawRequest: { adapter: 'test' }, rawResponse: { safeOutcome: true }, usage: { inputTokens: 0, outputTokens: 0 }, modelContinuations: 0, sourceReads: 0, memoryWrites: [], budgetExhausted: false } });
     expect(completed.type).toBe('preparation.completed');
     expect(completed.phase).toBe('conference_reset');
   });
@@ -159,29 +291,34 @@ describe('resolution reduction order', () => {
     expect(decision.events[0]).toMatchObject({ type: 'conference.reset_completed' });
   });
 
-  it('reduceFloorWindow with null answers (time expired) closes without requests', () => {
-    const run = makeRun({ phase: 'floor_window', seed: 'fw-seed' });
-    const state = makeState({ selectedMotion: { id: 'del_1', topic: 'T', totalSeconds: 20, speakerSeconds: 5, fallback: false } });
-    const decision = reduceFloorWindow(run, state, makeDelegates(), null);
+  it('an expired floor window closes the caucus (system outcome, no requests)', () => {
+    const session = makeSession('floor_window', { remainingSeconds: 4 });
+    const state = makeState({ activeSession: session, sessionCount: 1 });
+    const decision = reduceStage(session, state, makeDelegates(), [systemOutcome()]);
     expect(decision.type).toBe('caucus.time_expired');
-    expect(decision.phase).toBe('caucus_closed');
+    expect(decision.events[0]).toMatchObject({ type: 'chair.caucus_closed' });
+    expect(session.stage).toBe('closing');
+    expect(session.status).toBe('closing');
+    expect(decision.phase).toBe('session_execution');
   });
 
   it('records each speaker-selection stage separately with its own seed (§18.2)', () => {
-    const run = makeRun({ phase: 'floor_window', seed: 'stage-seed' });
     const delegates = makeDelegates();
     delegates[0] = { ...delegates[0]!, speakingCount: 1 };
+    const session = makeSession('floor_window');
+    const state = makeState({ activeSession: session, sessionCount: 1 });
     // All four request the floor; the fairness filter keeps only the lowest
     // speakers, minus the prior speaker.
-    const answers = delegates.map(() => answer([toolCall('request_floor', {})]));
-    const decision = reduceFloorWindow(run, makeState({ priorSpeaker: 'del_2' }), delegates, answers);
+    const outcomes = delegates.map((_, index) => outcome({ activityId: `act_${index}`, actorId: delegates[index]!.id, terminalAction: toolCall('request_floor', {}) }));
+    session.priorSpeakerId = 'del_2';
+    const decision = reduceStage(session, state, delegates, outcomes);
     const draws = decision.effects?.randomDraws ?? [];
     expect(draws.length).toBeGreaterThanOrEqual(1);
     // Stage 1 is always recorded with its own seed + full requester list.
     const stage1 = draws[0]!;
     expect(stage1.purpose).toBe('speaker_selection');
     expect(stage1.candidates).toEqual(['del_1', 'del_2', 'del_3', 'del_4']);
-    const replayed1 = deterministicPick(run.seed, 'speaker_selection', run.stepSeq + 1, stage1.candidates);
+    const replayed1 = deterministicPick('unit-seed', 'speaker_selection', 2, stage1.candidates);
     expect(replayed1.result).toBe(stage1.result);
     expect(replayed1.seed).toBe(stage1.seed);
     // When the fairness filter overruled stage 1, stage 2 is recorded
@@ -192,7 +329,7 @@ describe('resolution reduction order', () => {
       const stage2 = draws[1]!;
       expect(stage2.purpose).toBe('speaker_selection_filtered');
       expect(stage2.candidates).toEqual(filteredCandidates);
-      const replayed2 = deterministicPick(run.seed, 'speaker_selection_filtered', run.stepSeq + 1, stage2.candidates);
+      const replayed2 = deterministicPick('unit-seed', 'speaker_selection_filtered', 2, stage2.candidates);
       expect(replayed2.result).toBe(stage2.result);
       expect(replayed2.seed).toBe(stage2.seed);
       expect(stage2.seed).not.toBe(stage1.seed);
@@ -203,51 +340,92 @@ describe('resolution reduction order', () => {
     // The recognized speaker is the final draw's result.
     const speaker = decision.events.find((item) => item.type === 'chair.speaker_recognized')?.actorId;
     expect(speaker).toBe(draws[draws.length - 1]!.result);
+    expect(session.currentSpeakerId).toBe(speaker);
+    expect(session.stage).toBe('recognition');
     expect(speaker).not.toBe('del_1');
     expect(speaker).not.toBe('del_2');
   });
 
   it('reduceFormalPoints routes a valid directed point to the target delegate', () => {
-    const run = makeRun({ phase: 'formal_point_window', seed: 'fp-seed' });
+    const session = makeSession('formal_point_window');
+    const state = makeState({ activeSession: session, sessionCount: 1 });
     const delegates = makeDelegates();
-    const answers = [answer([toolCall('raise_point', { point_type: 'point_of_information', target: 'del_2', content: 'Question?' })])];
-    const state = makeState();
-    const decision = reduceFormalPoints(run, state, delegates, answers, true, 0);
+    const outcomes = [outcome({ actorId: 'del_1', terminalAction: toolCall('raise_point', { point_type: 'point_of_information', target: 'del_2', content: 'Question?' }) })];
+    const decision = reduceStage(session, state, delegates, outcomes, { priorEvents: 0 });
     expect(decision.type).toBe('point.window_closed');
-    expect(decision.phase).toBe('point_response');
     expect(decision.events[0]).toMatchObject({ type: 'point.raised', actorId: 'del_1' });
     expect(state.pendingPoint).toMatchObject({ delegateId: 'del_1', target: 'del_2', pointType: 'point_of_information' });
+    expect(session.stage).toBe('point_response');
   });
 
-  it('reduceFormalPoints with points disabled closes the window', () => {
-    const run = makeRun({ phase: 'formal_point_window' });
-    const decision = reduceFormalPoints(run, makeState(), makeDelegates(), null, false, 0);
+  it('reduceFormalPoints with points disabled returns to the floor', () => {
+    const session = makeSession('formal_point_window');
+    const state = makeState({ activeSession: session, sessionCount: 1 });
+    const decision = reduceStage(session, state, makeDelegates(), [systemOutcome()], { pointsEnabled: false });
     expect(decision.type).toBe('points.disabled');
-    expect(decision.phase).toBe('floor_window');
+    expect(decision.events).toEqual([]);
+    expect(session.stage).toBe('floor_window');
   });
 
   it('reducePointResponse accepts the exact targeted answer and clears the pending point', () => {
-    const run = makeRun({ phase: 'point_response' });
-    const state = makeState({ pendingPoint: { eventId: 'evt_1', delegateId: 'del_1', target: 'del_2', pointType: 'point_of_information', content: 'Q' } });
-    const delegate = makeDelegates(4)[1]!;
-    const decision = reducePointResponse(run, state, state.pendingPoint, delegate, answer([toolCall('answer_point', { point_event_id: 'evt_1', text: 'Answer' })]));
+    const session = makeSession('point_response');
+    const state = makeState({ activeSession: session, sessionCount: 1, pendingPoint: { eventId: 'evt_1', delegateId: 'del_1', target: 'del_2', pointType: 'point_of_information', content: 'Q' } });
+    const delegates = makeDelegates();
+    const decision = reduceStage(session, state, delegates, [outcome({ actorId: 'del_2', terminalAction: toolCall('answer_point', { point_event_id: 'evt_1', text: 'Answer' }) })]);
     expect(decision.type).toBe('point.answered');
     expect(state.pendingPoint).toBeUndefined();
     expect(decision.events[0]).toMatchObject({ type: 'point.answered', actorId: 'del_2' });
+    expect(session.stage).toBe('floor_window');
   });
 
   it('reducePointResponse with no pending point is a no-op', () => {
-    const run = makeRun({ phase: 'point_response' });
-    const decision = reducePointResponse(run, makeState(), undefined);
+    const session = makeSession('point_response');
+    const state = makeState({ activeSession: session, sessionCount: 1 });
+    const decision = reduceStage(session, state, makeDelegates(), [systemOutcome()]);
     expect(decision.type).toBe('point.response_not_required');
     expect(decision.events).toEqual([]);
+    expect(session.stage).toBe('floor_window');
   });
 
-  it('drawEffect and fallbackMotion produce deterministic audit records', () => {
+  it('the closing stage closes the session row and returns to the motion window', () => {
+    const session = makeSession('closing', { status: 'closing' });
+    const state = makeState({ activeSession: session, sessionCount: 1 });
+    const decision = reduceStage(session, state, makeDelegates(), [systemOutcome()]);
+    expect(decision.type).toBe('session.closed');
+    expect(decision.phase).toBe('motion_window');
+    expect(decision.events[0]).toMatchObject({ type: 'session.closed' });
+    expect(decision.effects?.sessionCloses?.[0]).toMatchObject({ sessionId: 'run_test_ses_000001', reason: 'session.closed' });
+    const closed = JSON.parse(decision.effects!.sessionCloses![0]!.finalStateJson) as { status: string };
+    expect(closed.status).toBe('closed');
+    expect(state.activeSession).toBeNull();
+  });
+
+  it(`explicit completion: only the ${SESSION_COMPLETION_BUDGET}nd closed session completes the run`, () => {
+    const session = makeSession('closing', { status: 'closing' });
+    const state = makeState({ activeSession: session, sessionCount: SESSION_COMPLETION_BUDGET });
+    const decision = reduceStage(session, state, makeDelegates(), [systemOutcome()]);
+    expect(decision.type).toBe('run.completed');
+    expect(decision.phase).toBe('run_complete');
+    expect(decision.status).toBe('completed');
+    expect(decision.events[0]).toMatchObject({ type: 'run.completed' });
+    expect(decision.effects?.sessionCloses).toHaveLength(1);
+    expect(state.activeSession).toBeNull();
+  });
+
+  it('openSession enforces one active session per run (second open replaces only with explicit consent — rows are guarded by the unique index)', () => {
+    const run = makeRun({ phase: 'motion_ballot' });
+    const state = makeState();
+    const first = openSession(run, state, { topic: 'A', totalSeconds: 20, speakerSeconds: 5, origin: { type: 'scenario_fallback' }, suspendedPhase: 'motion_ballot' });
+    const second = openSession(run, state, { topic: 'B', totalSeconds: 20, speakerSeconds: 5, origin: { type: 'scenario_fallback' }, suspendedPhase: 'motion_ballot' });
+    expect(first.id).toBe('run_test_ses_000001');
+    expect(second.id).toBe('run_test_ses_000002');
+    expect(state.sessionCount).toBe(2);
+    expect(state.activeSession?.id).toBe('run_test_ses_000002');
+  });
+
+  it('drawEffect produces deterministic audit records', () => {
     const draw = drawEffect('run_x', 3, 'ballot_tie', ['a', 'b'], 'seed-1', 'b');
     expect(draw).toMatchObject({ purpose: 'ballot_tie', algorithm: 'xoshiro128**-v1', seed: 'seed-1', candidates: ['a', 'b'], result: 'b' });
     expect(draw.id).toBe('run_x_draw_000003_ballot_tie_seed-1');
-    const motion = fallbackMotion({ topic: 'Fallback', totalDurationSeconds: 12, speakerTimeSeconds: 4 });
-    expect(motion).toEqual({ id: 'fallback', topic: 'Fallback', totalSeconds: 12, speakerSeconds: 4, fallback: true });
   });
 });

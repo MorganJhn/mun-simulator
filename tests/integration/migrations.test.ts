@@ -42,6 +42,7 @@ const MIGRATIONS = [
   '017_create_request_reservation.sql',
   '018_phase0_residual_integrity.sql',
   '019_export_audience.sql',
+  '020_add_committee_sessions.sql',
 ];
 
 const sha256Hex = (text: string): string => createHash('sha256').update(text).digest('hex');
@@ -132,7 +133,7 @@ describe('schema migrations', () => {
     store.close();
   });
 
-  it('schema-11 database upgrades to 19, preserves every legacy row, and stays functional', async () => {
+  it('schema-11 database upgrades to 20, preserves every legacy row, and stays functional', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-mig-up-'));
     const dbPath = join(root, 'db.sqlite');
     const legacy = applyUpTo(dbPath, 11);

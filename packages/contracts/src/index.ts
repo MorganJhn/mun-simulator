@@ -7,8 +7,7 @@ export const RunStatus = Type.Union([
 export const ProceduralPhase = Type.Union([
   Type.Literal('preparation'), Type.Literal('preparation_finalization'), Type.Literal('conference_reset'),
   Type.Literal('motion_window'), Type.Literal('motion_validation'), Type.Literal('motion_ballot'),
-  Type.Literal('caucus_open'), Type.Literal('floor_window'), Type.Literal('speaker_recognition'),
-  Type.Literal('speech'), Type.Literal('listener_batch'), Type.Literal('formal_point_window'), Type.Literal('point_response'), Type.Literal('caucus_closed'), Type.Literal('run_complete')
+  Type.Literal('session_execution'), Type.Literal('document_review'), Type.Literal('run_complete')
 ]);
 export type RunStatus = Static<typeof RunStatus>;
 export type ProceduralPhase = Static<typeof ProceduralPhase>;
@@ -171,3 +170,11 @@ export type {
   RunDesiredState,
   RunExecutionMode,
 } from '../../domain/src/run-control.js';
+export type {
+  ActiveSession,
+  ActiveSessionBase,
+  ModeratedCaucusSession,
+  SessionKind,
+  SessionOrigin,
+  SessionStatus,
+} from '../../domain/src/session.js';

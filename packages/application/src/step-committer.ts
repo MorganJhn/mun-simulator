@@ -9,10 +9,14 @@
  */
 import type { HarnessDatabase, CommitEffects } from '../../persistence/src/index.js';
 import type { ProceduralPhase, RunView, TraceEvent } from '../../contracts/src/index.js';
+import type { ActiveSession } from '../../domain/src/session.js';
 import type { AttemptContext, ActivityExecutor } from './activity-executor.js';
 import type { ResolutionPlan } from '../../domain/src/resolution-plan.js';
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
-/** The engine's procedural state shape (shared with the resolution reducers). */
+/** The engine's procedural state shape (shared with the resolution reducers).
+ * §Phase-1: moderated-caucus internals moved into `activeSession`; the run
+ * phase stays coarse ('session_execution'). Session history is NOT embedded
+ * here — `committee_sessions` rows persist it. */
 export type ProceduralState = {
   prepared: string[];
   preparationContinuations: Record<string, number>;
@@ -21,10 +25,9 @@ export type ProceduralState = {
   motionIds: string[];
   orderedMotionIds: string[];
   motionCursor: number;
-  selectedMotion?: { id: string; totalSeconds: number; speakerSeconds: number; topic: string; fallback: boolean };
-  caucusRemaining: number;
-  priorSpeaker: string | null;
-  currentSpeaker: string | null;
+  selectedMotionId: string | null;
+  activeSession: ActiveSession | null;
+  sessionCount: number;
   pendingPoint?: { eventId: string; delegateId: string; target: string; pointType: string; content: string };
 };
 

@@ -439,6 +439,29 @@ export type ExportArtifact = {
   createdAt: string;
 };
 
+export type SessionOrigin =
+  | { type: 'passed_motion'; motionId: string }
+  | { type: 'chair_command'; chairCommandId: string }
+  | { type: 'scenario_fallback' };
+
+export type ActiveSession = {
+  id: string;
+  kind: 'moderated_caucus' | 'unmoderated_caucus' | 'consultation_of_whole' | 'draft_resolution_presentation';
+  stage: string;
+  status: 'opening' | 'active' | 'closing' | 'closed';
+  topic: string;
+  totalSeconds: number;
+  remainingSeconds: number;
+  origin: SessionOrigin;
+  suspendedPhase: string;
+  returnPhase: string;
+  openedStepSeq: number;
+  speakerSeconds?: number;
+  priorSpeakerId?: string | null;
+  currentSpeakerId?: string | null;
+  [key: string]: unknown;
+};
+
 export type ProceduralState = {
   prepared?: string[];
   preparationContinuations?: Record<string, number>;
@@ -447,16 +470,9 @@ export type ProceduralState = {
   motionIds?: string[];
   orderedMotionIds?: string[];
   motionCursor?: number;
-  selectedMotion?: {
-    id: string;
-    totalSeconds: number;
-    speakerSeconds: number;
-    topic: string;
-    fallback: boolean;
-  };
-  caucusRemaining?: number;
-  priorSpeaker?: string | null;
-  currentSpeaker?: string | null;
+  selectedMotionId?: string | null;
+  activeSession?: ActiveSession | null;
+  sessionCount?: number;
   pendingPoint?: {
     eventId: string;
     delegateId: string;

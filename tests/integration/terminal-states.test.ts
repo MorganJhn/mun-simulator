@@ -46,22 +46,30 @@ function activities(store: HarnessDatabase, runId: string): Array<{ status: stri
   return store.db.prepare('SELECT status,activity_type,step_attempt_id FROM activities WHERE run_id=?').all(runId) as Array<{ status: string; activity_type: string; step_attempt_id: string }>;
 }
 
+
+/** §Phase-1: put the run into a session stage (session_execution + activeSession + row). */
+function enterSessionStage(store: HarnessDatabase, runId: string, stage: string, overrides: { currentSpeakerId?: string | null; remainingSeconds?: number } = {}): void {
+  const state = store.state(runId) as Record<string, unknown>;
+  const sessionId = `${runId}_ses_000001`;
+  const remainingSeconds = overrides.remainingSeconds ?? 240;
+  state.activeSession = { id: sessionId, kind: 'moderated_caucus', stage, status: 'active', topic: 'Test', totalSeconds: 300, remainingSeconds, origin: { type: 'scenario_fallback' }, suspendedPhase: 'motion_validation', returnPhase: 'motion_window', openedStepSeq: 1, speakerSeconds: 60, priorSpeakerId: null, currentSpeakerId: overrides.currentSpeakerId ?? null };
+  state.sessionCount = 1;
+  store.db.prepare('INSERT INTO committee_sessions(id,run_id,session_kind,status,stage,topic,total_seconds,remaining_seconds,origin_type,origin_ref_id,suspended_phase,return_phase,config_json,opened_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING').run(sessionId, runId, 'moderated_caucus', 'active', stage, 'Test', 300, remainingSeconds, 'scenario_fallback', null, 'motion_validation', 'motion_window', JSON.stringify(state.activeSession), null, new Date().toISOString());
+  store.db.prepare("UPDATE runs SET phase='session_execution',state_json=? WHERE id=?").run(JSON.stringify(state), runId);
+}
+
 describe('terminal-state guarantees (§7)', () => {
   it('expired floor window commits with no scheduled delegate activities', async () => {
     const { store, app, run } = await base();
     const delegates = store.delegates(run.id);
-    const state = {
-      ...store.state(run.id),
-      prepared: delegates.map((delegate) => delegate.id),
-      preparationContinuations: {},
-      preparationFinalizations: {},
-      preparationSourceReads: {},
-      motionIds: [], orderedMotionIds: [], motionCursor: 0,
-      selectedMotion: { id: 'fallback', topic: 'Test', totalSeconds: 300, speakerSeconds: 60, fallback: true },
-      caucusRemaining: 10, // < speakerSeconds => expired
-      priorSpeaker: null, currentSpeaker: null,
-    };
-    store.db.prepare("UPDATE runs SET phase='floor_window',state_json=? WHERE id=?").run(JSON.stringify(state), run.id);
+    const state = store.state(run.id);
+    state.prepared = delegates.map((delegate) => delegate.id);
+    state.preparationContinuations = {};
+    state.preparationFinalizations = {};
+    state.preparationSourceReads = {};
+    state.motionIds = []; state.orderedMotionIds = []; state.motionCursor = 0;
+    // remainingSeconds < speakerSeconds => the floor window is expired.
+    enterSessionStage(store, run.id, 'floor_window', { remainingSeconds: 10 });
     const result = await app.advanceOneStep(run.id);
     expect(result).toMatchObject({ outcome: 'committed' });
     const rows = activities(store, run.id);
@@ -79,15 +87,11 @@ describe('terminal-state guarantees (§7)', () => {
   it('points-disabled step commits with no scheduled point activities', async () => {
     const { store, app, run } = await base();
     const delegates = store.delegates(run.id);
-    const state = {
-      ...store.state(run.id),
-      prepared: delegates.map((delegate) => delegate.id),
-      preparationContinuations: {}, preparationFinalizations: {}, preparationSourceReads: {},
-      motionIds: [], orderedMotionIds: [], motionCursor: 0,
-      selectedMotion: { id: 'fallback', topic: 'Test', totalSeconds: 300, speakerSeconds: 60, fallback: true },
-      caucusRemaining: 240, priorSpeaker: null, currentSpeaker: null,
-    };
-    store.db.prepare("UPDATE runs SET phase='formal_point_window',state_json=? WHERE id=?").run(JSON.stringify(state), run.id);
+    const state = store.state(run.id);
+    state.prepared = delegates.map((delegate) => delegate.id);
+    state.preparationContinuations = {}; state.preparationFinalizations = {}; state.preparationSourceReads = {};
+    state.motionIds = []; state.orderedMotionIds = []; state.motionCursor = 0;
+    enterSessionStage(store, run.id, 'formal_point_window');
     const result = await app.advanceOneStep(run.id);
     expect(result).toMatchObject({ outcome: 'committed' });
     const rows = activities(store, run.id);
@@ -192,15 +196,11 @@ describe('terminal-state guarantees (§7)', () => {
   it('skipped is a supported terminal status with a structured reason', async () => {
     const { store, app, run } = await base();
     const delegates = store.delegates(run.id);
-    const state = {
-      ...store.state(run.id),
-      prepared: delegates.map((delegate) => delegate.id),
-      preparationContinuations: {}, preparationFinalizations: {}, preparationSourceReads: {},
-      motionIds: [], orderedMotionIds: [], motionCursor: 0,
-      selectedMotion: { id: 'fallback', topic: 'Test', totalSeconds: 300, speakerSeconds: 60, fallback: true },
-      caucusRemaining: 240, priorSpeaker: null, currentSpeaker: null,
-    };
-    store.db.prepare("UPDATE runs SET phase='formal_point_window',state_json=? WHERE id=?").run(JSON.stringify(state), run.id);
+    const state = store.state(run.id);
+    state.prepared = delegates.map((delegate) => delegate.id);
+    state.preparationContinuations = {}; state.preparationFinalizations = {}; state.preparationSourceReads = {};
+    state.motionIds = []; state.orderedMotionIds = []; state.motionCursor = 0;
+    enterSessionStage(store, run.id, 'formal_point_window');
     const result = await app.advanceOneStep(run.id);
     expect(result).toMatchObject({ outcome: 'committed' });
     // A directly marked skipped row is terminal for the §7.5 checks.

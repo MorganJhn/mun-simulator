@@ -9,7 +9,7 @@ import type {
   RunSnapshot,
   ViewCursor,
 } from './types.js';
-import { eventLabel, nextStepLabel, phaseLabel } from './present.js';
+import { displayPhase, eventLabel, nextStepLabel } from './present.js';
 import { invocationStep } from './committeeWorkspace.model.js';
 
 // ---------------------------------------------------------------------------
@@ -48,8 +48,9 @@ export function selectDisplayCurrentSpeaker(
 ): string | null {
   if (!run) return null;
   if (run.status === 'completed' || run.status === 'failed') return null;
-  if (!state?.currentSpeaker) return null;
-  return delegates.find((delegate) => delegate.id === state.currentSpeaker)?.country ?? state.currentSpeaker;
+  const speaker = state?.activeSession?.currentSpeakerId;
+  if (!speaker) return null;
+  return delegates.find((delegate) => delegate.id === speaker)?.country ?? speaker;
 }
 
 /** Active delegates = distinct participants in the latest committed opportunity. */
@@ -132,7 +133,7 @@ export function deriveRunSnapshot(  run: Run | undefined,
   } else if (lifecycleState === 'failed') {
     currentStepLabel = lastStep ? `Step ${stepSeq} · ${eventLabel(lastStep.type)}` : 'Run failed';
   } else if (lifecycleState === 'running' || lifecycleState === 'pause_queued' || lifecycleState === 'stopping') {
-    currentStepLabel = run ? `Step ${stepSeq + 1} · ${phaseLabel(run.phase)}` : 'No step committed yet';
+    currentStepLabel = run ? `Step ${stepSeq + 1} · ${displayPhase(run, state)}` : 'No step committed yet';
   } else if (lastStep) {
     currentStepLabel = `Step ${stepSeq} · ${eventLabel(lastStep.type)}`;
   } else {
@@ -144,7 +145,7 @@ export function deriveRunSnapshot(  run: Run | undefined,
     ? null
     : terminal || runComplete
       ? 'No further step'
-      : nextStepLabel(run);
+      : nextStepLabel(run, state);
 
   return {
     currentStep: stepSeq,

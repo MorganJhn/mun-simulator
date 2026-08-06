@@ -24,5 +24,15 @@ export function evaluateSpeech(text: string, speakerSeconds: number, wordsPerMin
   if (words > targetWords) return { kind: 'cutoff', targetWords, published: truncateWords(text, targetWords) };
   return { kind: 'publish', targetWords, published: text };
 }
-const NEXT: Record<ProceduralPhase, ProceduralPhase[]> = { preparation: ['preparation', 'preparation_finalization', 'conference_reset'], preparation_finalization: ['preparation_finalization', 'conference_reset'], conference_reset: ['motion_window'], motion_window: ['motion_validation'], motion_validation: ['motion_ballot', 'caucus_open'], motion_ballot: ['motion_ballot', 'caucus_open'], caucus_open: ['floor_window', 'caucus_closed'], floor_window: ['speaker_recognition', 'caucus_closed'], speaker_recognition: ['speech'], speech: ['listener_batch', 'floor_window'], listener_batch: ['floor_window', 'formal_point_window', 'caucus_closed'], formal_point_window: ['floor_window', 'point_response'], point_response: ['floor_window'], caucus_closed: ['run_complete'], run_complete: [] };
+const NEXT: Record<ProceduralPhase, ProceduralPhase[]> = {
+  preparation: ['preparation', 'preparation_finalization', 'conference_reset'],
+  preparation_finalization: ['preparation_finalization', 'conference_reset'],
+  conference_reset: ['motion_window'],
+  motion_window: ['motion_validation'],
+  motion_validation: ['motion_ballot', 'session_execution'],
+  motion_ballot: ['motion_ballot', 'session_execution'],
+  session_execution: ['session_execution', 'motion_window', 'document_review', 'run_complete'],
+  document_review: ['document_review', 'motion_window', 'session_execution', 'run_complete'],
+  run_complete: [],
+};
 export function assertTransition(from: ProceduralPhase, to: ProceduralPhase): void { if (!NEXT[from].includes(to)) throw new Error(`Illegal phase transition: ${from} -> ${to}`); }

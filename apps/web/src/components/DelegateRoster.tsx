@@ -62,9 +62,9 @@ export function rosterItemFor(
     base.activityLabel = latest?.status === 'failed' ? 'Failed' : `Completed · ${delegate.speakingCount} ${delegate.speakingCount === 1 ? 'speech' : 'speeches'}`;
     return base;
   }
-  if (state?.currentSpeaker === delegate.id) {
+  if (state?.activeSession?.currentSpeakerId === delegate.id) {
     base.lifecycle = 'active';
-    base.activityLabel = run?.phase === 'speech' ? 'Speaking' : 'Recognized';
+    base.activityLabel = state.activeSession.stage === 'speech' ? 'Speaking' : 'Recognized';
     if (running) {
       base.activityId = running.id;
       base.activityStartedAt = running.created_at;

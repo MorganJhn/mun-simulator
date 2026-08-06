@@ -129,7 +129,7 @@ describe('collision-safe identities (§6)', () => {
   it('legacy rows keep their identities when the migration runs', () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-ident-legacy-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    expect(store.schemaVersion()).toBe(19);
+    expect(store.schemaVersion()).toBe(20);
     const runId = makeRun(store, 'run_legacy');
     const delegateIds = store.delegates(runId).map((delegate) => delegate.id);
     const delLegacy = delegateIds[0]!;

@@ -6,6 +6,7 @@
  */
 import type { ProceduralPhase, RunStatus, ToolCallInput } from '../../contracts/src/index.js';
 import type { TraceEvent } from '../../contracts/src/index.js';
+import type { ActiveSession, SessionStatus } from './session.js';
 
 export interface PendingMemoryWrite {
   kind: 'research' | 'notebook';
@@ -32,6 +33,23 @@ export interface CommitEffects {
   archivePreparationSessions?: boolean;
   startConferenceSessions?: string[];
   compactSessions?: Array<{ delegateId: string; brief: string }>;
+
+  /** Phase 1: committee session lifecycle effects (session kernel). */
+  sessionOpens?: Array<{
+    session: ActiveSession;
+  }>;
+  sessionUpdates?: Array<{
+    sessionId: string;
+    stage: string;
+    remainingSeconds: number;
+    stateJson: string;
+    status?: SessionStatus;
+  }>;
+  sessionCloses?: Array<{
+    sessionId: string;
+    reason: string;
+    finalStateJson: string;
+  }>;
 }
 
 export interface StructuredFailure {

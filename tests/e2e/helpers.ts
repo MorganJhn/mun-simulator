@@ -25,13 +25,15 @@ export async function advance(page: Page, type: 'advance_one_step' | 'run_to_pau
   expect(response.ok()).toBe(true);
 }
 
-/** Wait for the run to reach a terminal state, driving it with run_to_pause. */
+/** Wait for the run to reach a terminal state, driving it with run_to_pause.
+ *  A continuous run now spans two committee sessions (~60 steps); the budget
+ *  must cover the whole procedure. */
 export async function completeRun(page: Page, id: string): Promise<void> {
-  for (let attempt = 0; attempt < 12; attempt += 1) {
+  for (let attempt = 0; attempt < 90; attempt += 1) {
     const run = (await (await page.request.get(`/api/v1/runs/${id}`)).json()) as { status: string };
     if (run.status === 'completed' || run.status === 'failed') return;
     await advance(page, 'run_to_pause', id);
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(600);
   }
   throw new Error('run did not complete');
 }

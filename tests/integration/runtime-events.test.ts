@@ -237,8 +237,15 @@ describe('runtime-event coverage (§8)', () => {
       store2.addSession(run2.id, delegate.id, 'conference', 1);
     }
     const speaker2 = delegates2.at(-1)!;
-    const preparedState2 = { ...store2.state(run2.id), prepared: delegates2.map((delegate) => delegate.id), preparationContinuations: {}, preparationFinalizations: {}, preparationSourceReads: {}, motionIds: [], orderedMotionIds: [], motionCursor: 0, selectedMotion: { id: 'fallback', topic: 'T', totalSeconds: 300, speakerSeconds: 60, fallback: true }, caucusRemaining: 240, priorSpeaker: null, currentSpeaker: speaker2.id };
-    store2.db.prepare("UPDATE runs SET phase='listener_batch',state_json=? WHERE id=?").run(JSON.stringify(preparedState2), run2.id);
+    const preparedState2 = store2.state(run2.id);
+    preparedState2.prepared = delegates2.map((delegate) => delegate.id);
+    preparedState2.preparationContinuations = {}; preparedState2.preparationFinalizations = {}; preparedState2.preparationSourceReads = {};
+    preparedState2.motionIds = []; preparedState2.orderedMotionIds = []; preparedState2.motionCursor = 0;
+    // §Phase-1: the listener batch is a session stage.
+    preparedState2.activeSession = { id: `${run2.id}_ses_000001`, kind: 'moderated_caucus', stage: 'listener_batch', status: 'active', topic: 'T', totalSeconds: 300, remainingSeconds: 240, origin: { type: 'scenario_fallback' }, suspendedPhase: 'motion_validation', returnPhase: 'motion_window', openedStepSeq: 1, speakerSeconds: 60, priorSpeakerId: null, currentSpeakerId: speaker2.id };
+    preparedState2.sessionCount = 1;
+    store2.db.prepare('INSERT INTO committee_sessions(id,run_id,session_kind,status,stage,topic,total_seconds,remaining_seconds,origin_type,origin_ref_id,suspended_phase,return_phase,config_json,opened_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(`${run2.id}_ses_000001`, run2.id, 'moderated_caucus', 'active', 'listener_batch', 'T', 300, 240, 'scenario_fallback', null, 'motion_validation', 'motion_window', JSON.stringify(preparedState2.activeSession), null, new Date().toISOString());
+    store2.db.prepare("UPDATE runs SET phase='session_execution',state_json=? WHERE id=?").run(JSON.stringify(preparedState2), run2.id);
     const failing2: ProviderAdapter = {
       id: 'fail-after-write',
       async countTokens() { return { tokens: 1 }; },

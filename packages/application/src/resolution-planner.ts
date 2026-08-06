@@ -10,6 +10,8 @@ import type { DelegateView, ProceduralPhase, RunView } from '../../contracts/src
 import type { Scenario } from '../../scenario/src/index.js';
 import type { ActivityType } from '../../domain/src/activity.js';
 import type { PlannedActivity, ResolutionPlan } from '../../domain/src/resolution-plan.js';
+import { sessionHandlerFor } from './session-registry.js';
+import type { ProceduralState } from './step-committer.js';
 
 const ids = new DeterministicIdGenerator();
 
@@ -33,14 +35,8 @@ const systemActivityType: Record<ProceduralPhase, ActivityType> = {
   motion_window: 'chair_ruling',
   motion_validation: 'validate_and_order_motions',
   motion_ballot: 'chair_ruling',
-  caucus_open: 'open_caucus',
-  floor_window: 'chair_ruling',
-  speaker_recognition: 'recognize_speaker',
-  speech: 'chair_ruling',
-  listener_batch: 'chair_ruling',
-  formal_point_window: 'chair_ruling',
-  point_response: 'chair_ruling',
-  caucus_closed: 'chair_ruling',
+  session_execution: 'chair_ruling',
+  document_review: 'chair_ruling',
   run_complete: 'complete_run',
 };
 
@@ -51,14 +47,7 @@ export function resolutionTypeFor(phase: ProceduralPhase): string {
     case 'motion_window': return 'motion_window';
     case 'motion_validation': return 'motion_validation';
     case 'motion_ballot': return 'motion_ballot';
-    case 'caucus_open': return 'caucus_open';
-    case 'floor_window': return 'floor_window';
-    case 'speaker_recognition': return 'speaker_recognition';
-    case 'speech': return 'speech';
-    case 'listener_batch': return 'listener_batch';
-    case 'formal_point_window': return 'formal_point_window';
-    case 'point_response': return 'point_response';
-    case 'caucus_closed': return 'completion';
+    case 'session_execution': return 'session_execution';
     default: return phase;
   }
 }
@@ -77,9 +66,7 @@ interface StateView {
   prepared?: string[];
   preparationContinuations?: Record<string, number>;
   preparationFinalizations?: Record<string, number>;
-  currentSpeaker?: string | null;
-  caucusRemaining?: number;
-  selectedMotion?: { totalSeconds?: number; speakerSeconds?: number; topic?: string; fallback?: boolean } | null;
+  activeSession?: { kind?: string; stage?: string } | null;
   pendingPoint?: { eventId: string; delegateId: string; target: string; pointType: string; content: string } | null;
 }
 
@@ -110,14 +97,14 @@ export function planCompaction(run: RunView, delegate: DelegateView, workerEpoch
 /** Deterministic plan for the next step (§14 phase mappings). */
 export function planNextStep(input: {
   run: RunView;
-  state: Record<string, unknown>;
+  state: ProceduralState;
   delegates: DelegateView[];
   scenario: Scenario;
   workerEpoch: number;
   retryOrdinal?: number;
 }): ResolutionPlan {
   const { run, delegates, workerEpoch, retryOrdinal = 1 } = input;
-  const state = input.state as StateView;
+  const state = input.state as StateView & ProceduralState;
   const phase = run.phase;
   const activities: PlannedActivity[] = [];
   const add = (activity: PlannedActivity) => { activities.push({ ...activity, ordinal: activities.length + 1, id: ids.activityId(run.id, run.stepSeq + 1, workerEpoch, activities.length + 1, retryOrdinal) }); };
@@ -139,8 +126,6 @@ export function planNextStep(input: {
     }
     case 'conference_reset':
     case 'motion_validation':
-    case 'caucus_open':
-    case 'speaker_recognition':
       add(systemActivity(run, workerEpoch, 1, retryOrdinal, systemActivityType[phase]));
       break;
     case 'motion_window':
@@ -149,41 +134,20 @@ export function planNextStep(input: {
     case 'motion_ballot':
       for (const delegate of delegates) add(delegateActivity(run, workerEpoch, activities.length + 1, retryOrdinal, delegate, 'procedural_vote', `opp_vote_${run.stepSeq + 1}_${delegate.id}`));
       break;
-    case 'floor_window': {
-      // §7.2: an expired caucus leaves no real work; plan one chair ruling.
-      const expired = (state.caucusRemaining ?? 0) < (state.selectedMotion?.speakerSeconds ?? 60);
-      if (expired) { add(systemActivity(run, workerEpoch, 1, retryOrdinal, 'chair_ruling', 'floor.expired')); break; }
-      for (const delegate of delegates) add(delegateActivity(run, workerEpoch, activities.length + 1, retryOrdinal, delegate, 'floor_intent', `opp_floor_${run.stepSeq + 1}_${delegate.id}`));
-      break;
+    case 'session_execution': {
+      // §Phase-1: the active session's handler owns the stage machine.
+      const session = state.activeSession;
+      if (!session) throw new Error('session_execution requires activeSession');
+      return sessionHandlerFor(session.kind).plan({
+        run,
+        state,
+        session,
+        delegates,
+        workerEpoch,
+        retryOrdinal,
+        pointsEnabled: input.scenario.procedure.allowPointsOfInformation,
+      });
     }
-    case 'speech': {
-      const speaker = delegates.find((item) => item.id === state.currentSpeaker);
-      if (speaker) add(delegateActivity(run, workerEpoch, 1, retryOrdinal, speaker, 'recognized_speech', `opp_speech_${run.stepSeq + 1}_${speaker.id}`));
-      else add(systemActivity(run, workerEpoch, 1, retryOrdinal, 'chair_ruling', 'speech.absent'));
-      break;
-    }
-    case 'listener_batch':
-      for (const delegate of delegates) {
-        if (delegate.id === state.currentSpeaker) continue;
-        add(delegateActivity(run, workerEpoch, activities.length + 1, retryOrdinal, delegate, 'listen_to_utterance', `opp_listen_${run.stepSeq + 1}_${delegate.id}`));
-      }
-      break;
-    case 'formal_point_window': {
-      // §7.2: points disabled by procedure leave no real work.
-      if (!input.scenario.procedure.allowPointsOfInformation) { add(systemActivity(run, workerEpoch, 1, retryOrdinal, 'chair_ruling', 'points.disabled')); break; }
-      for (const delegate of delegates) add(delegateActivity(run, workerEpoch, activities.length + 1, retryOrdinal, delegate, 'formal_point', `opp_point_${run.stepSeq + 1}_${delegate.id}`));
-      break;
-    }
-    case 'point_response': {
-      const target = state.pendingPoint?.target;
-      const delegate = delegates.find((item) => item.id === target);
-      if (delegate) add(delegateActivity(run, workerEpoch, 1, retryOrdinal, delegate, 'answer_directed_point', `opp_point_answer_${state.pendingPoint!.eventId}`));
-      else add(systemActivity(run, workerEpoch, 1, retryOrdinal, 'chair_ruling', 'point.response_not_required'));
-      break;
-    }
-    case 'caucus_closed':
-      add(systemActivity(run, workerEpoch, 1, retryOrdinal, 'complete_run'));
-      break;
     default:
       add(systemActivity(run, workerEpoch, 1, retryOrdinal, systemActivityType[phase] ?? 'chair_ruling'));
   }

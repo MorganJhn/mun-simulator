@@ -122,25 +122,25 @@ export function phaseLabel(phase: string | undefined): string {
       return 'Motions ordered';
     case 'motion_ballot':
       return 'Ballot';
-    case 'caucus_open':
-      return 'Caucus open';
-    case 'floor_window':
-      return 'Floor requests';
-    case 'speaker_recognition':
-      return 'Recognition';
-    case 'speech':
-      return 'Speech';
-    case 'listener_batch':
-      return 'Listeners';
-    case 'formal_point_window':
-      return 'Points';
-    case 'point_response':
-      return 'Points';
+    case 'session_execution':
+      return 'Session';
+    case 'document_review':
+      return 'Documents';
     case 'run_complete':
       return 'Complete';
     default:
       return title(phase);
   }
+}
+
+/** §Phase-1 presentation adapter: the session stage augments the coarse run
+ * phase — e.g. `moderated_caucus:speech`. Never persisted. */
+export function displayPhase(
+  run: { phase?: string } | undefined,
+  state: { activeSession?: { kind?: string; stage?: string } | null } | undefined,
+): string {
+  if (run?.phase !== 'session_execution' || !state?.activeSession) return run?.phase ?? '—';
+  return [String(state.activeSession.kind), String(state.activeSession.stage)].join(':');
 }
 
 export function contextPct(tokens: number, ceiling = CONTEXT_CEILING): number {
@@ -169,13 +169,14 @@ export function truncate(value: string, max: number): string {
 export function delegateStatus(
   delegate: { id: string },
   run: Run | undefined,
-  state: { currentSpeaker?: string | null; prepared?: string[] } | undefined,
+  state: { activeSession?: { currentSpeakerId?: string | null; stage?: string } | null; prepared?: string[] } | undefined,
   invocations: Array<{ delegate_id: string; status: string; reason: string }>,
 ): string {
   if (run?.status === 'completed') return 'completed';
-  if (state?.currentSpeaker === delegate.id) {
-    if (run?.phase === 'speech') return 'speaking';
-    if (run?.phase === 'listener_batch') return 'completed speech';
+  const stage = run?.phase === 'session_execution' ? state?.activeSession?.stage : undefined;
+  if (state?.activeSession?.currentSpeakerId === delegate.id) {
+    if (stage === 'speech') return 'speaking';
+    if (stage === 'listener_batch') return 'completed speech';
     return 'recognized';
   }
   const latest = invocations.filter((item) => item.delegate_id === delegate.id).at(-1);
@@ -212,11 +213,11 @@ export function clockText(run: Run | undefined, state: ProceduralState | undefin
     return `Elapsed ${formatSeconds(Math.max(0, (end - start) / 1000))}`;
   }
   const inMotions = run.phase === 'motion_ballot' || run.phase === 'motion_validation' || run.phase === 'motion_window';
-  const inCaucus = ['caucus_open', 'floor_window', 'speaker_recognition', 'speech', 'listener_batch', 'formal_point_window', 'point_response'].includes(run.phase);
-  if ((inMotions || inCaucus) && state?.selectedMotion) {
-    if (state.caucusRemaining === undefined) return undefined;
-    return `${formatSeconds(Math.ceil(state.caucusRemaining))} remaining`;
+  const inSession = run.phase === 'session_execution';
+  if (inSession && state?.activeSession) {
+    return `${formatSeconds(Math.ceil(state.activeSession.remainingSeconds))} remaining`;
   }
+  if (inMotions && state?.selectedMotionId) return undefined;
   return undefined;
 }
 
@@ -510,11 +511,12 @@ export function stepPhaseGroup(stepType: string): string {
   return 'MODERATED CAUCUS';
 }
 
-/** Next-step label derived from the run phase (§A5, §25.6). */
-export function nextStepLabel(run: Run | undefined): string {
+/** Next-step label derived from the run phase and session stage (§A5, §25.6). */
+export function nextStepLabel(run: Run | undefined, state?: { activeSession?: { stage?: string } | null }): string {
   if (!run) return 'No further step';
   if (run.status === 'completed' || run.status === 'failed' || run.phase === 'run_complete') return 'No further step';
-  if (run.phase === 'caucus_closed') return 'Session completion';
+  if (run.phase === 'session_execution' && state?.activeSession?.stage === 'closing') return 'Session completion';
+  if (run.phase === 'session_execution') return displayPhase(run, state);
   return phaseLabel(run.phase);
 }
 

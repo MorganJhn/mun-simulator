@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { HarnessDatabase, SqliteActivityRepository } from '../../persistence/src/index.js';
 import { DeterministicIdGenerator } from '../../persistence/src/index.js';
 import { ToolSchemas } from '../../contracts/src/index.js';
-import type { DelegateView, InvocationReason, RunView, ToolCallInput, ToolResult } from '../../contracts/src/index.js';
+import type { DelegateView, InvocationReason, RunView, ToolCallInput, ToolName, ToolResult } from '../../contracts/src/index.js';
 import type { ActivityOutcomeType, TraceNodeStatus, TraceNodeType } from '../../domain/src/activity.js';
 import type { PlannedActivity, ResolutionPlan } from '../../domain/src/resolution-plan.js';
 import { contextLevel } from '../../domain/src/context.js';
@@ -20,7 +20,8 @@ import { buildAssignmentPrompt, buildInvocationPrompt, buildProtocolPrompt, PROM
 import type { ProviderAdapter, ProviderCallResult, ProviderMessage } from '../../providers/src/index.js';
 import { DelegateToolExecutor } from './tool-executor.js';
 import type { RuntimeEventService } from './runtime-event-service.js';
-import { assertActive, toExecutionError, STOP_NOW_REASON, type AttemptExecutionContext } from './execution.js';
+import { assertActive, toExecutionError, STOP_NOW_REASON, settleActivities, type ActivitySettlement, type AttemptExecutionContext } from './execution.js';
+import type { ActivityOutcome } from '../../domain/src/resolution-outcome.js';
 import { OpportunityDeadlineExceededError, remainingMs } from '../../domain/src/cancellation.js';
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
 
@@ -33,6 +34,23 @@ const assistantMessage=(result:ProviderCallResult):ProviderMessage=>({role:'assi
 const toolMessage=(toolCallId:string,content:string):ProviderMessage=>({role:'tool',content,toolCallId});
 const storeToolMessage=(store:HarnessDatabase,runId:string,delegateId:string,phase:'preparation'|'conference',providerCallId:string,content:string,links?:ActivityLinks):void=>{const sessionInfo=store.activeSessionInfo(runId,delegateId,phase);const invocation=links?.invocationId;if(!invocation)throw new Error('Tool message provenance requires an invocation id.');store.saveProviderMessage(`pmsg_tool_${invocation}_${providerCallId}`,runId,sessionInfo?.id??null,invocation,1,'tool',content,JSON.stringify(toolMessage(providerCallId,content)),null,null,links?.attemptId??null,links?.activityId??null,'staged',new Date().toISOString());};
 const conferenceReadTools=new Set(['read_research_bank','read_conference_notes','read_transcript','inspect_current_state']);
+
+/** §Phase-1: activity type → invocation reason (inverse of the planner's
+ * delegateActivityType) for the common session execution path. */
+const reasonForActivityType = (activityType: string): InvocationReason => {
+  switch (activityType) {
+    case 'research_assignment': return 'preparation_research';
+    case 'preparation_finalization': return 'preparation_finalize';
+    case 'prepare_motion': return 'motion_intent';
+    case 'cast_vote': return 'procedural_vote';
+    case 'request_floor': return 'floor_intent';
+    case 'deliver_speech': return 'recognized_speech';
+    case 'listen_to_speech': return 'listen_to_utterance';
+    case 'raise_point': return 'formal_point';
+    case 'answer_point': return 'answer_directed_point';
+    default: throw new Error(`No invocation reason for activity type ${activityType}.`);
+  }
+};
 
 export interface AttemptContext extends AttemptExecutionContext {
   attemptId: string;
@@ -133,6 +151,55 @@ export class ActivityExecutor {
       }
       throw error;
     }
+  }
+
+  /**
+   * §Phase-1: the common session execution path — one plan, one all-settled
+   * barrier. System activities settle locally (no provider work); delegate
+   * activities run the provider/tool loop with the reason their activity
+   * type implies. Mirrors the engine's executeParallel semantics: stop_now
+   * cancels the attempt and commits nothing; a rejected branch throws.
+   */
+  async executePlan(ctx: AttemptContext, plan: ResolutionPlan, run: RunView): Promise<{ outcomes: ActivityOutcome[]; cancelled: boolean }> {
+    const delegates = this.store.delegates(run.id);
+    const settlements = await settleActivities(plan.activities, run.config.provider.concurrency, ctx, async (activity) => {
+      if (activity.actorId === null) {
+        this.startActivity(ctx, activity);
+        this.completeActivity(ctx, activity, { type: 'observation', summary: `${activity.activityType} completed.` });
+        return { activityId: activity.id, actorId: null, status: 'completed' as const, memoryWrites: [], sourceReads: 0, diagnostics: {} };
+      }
+      const delegate = delegates.find((item) => item.id === activity.actorId);
+      if (!delegate) throw new Error(`No delegate for activity ${activity.id}.`);
+      const opportunityId = activity.opportunityId;
+      if (!opportunityId) throw new Error(`Delegate activity ${activity.id} lacks an opportunity id.`);
+      // §Phase-1: point activities need the point tool in their opportunity.
+      const pointsEnabled = activity.activityType === 'raise_point' || activity.activityType === 'answer_point';
+      const result = await this.runToolLoop(ctx, run, delegate, reasonForActivityType(activity.activityType), opportunityId, 0, 0, 0, pointsEnabled);
+      return {
+        activityId: activity.id,
+        actorId: delegate.id,
+        status: 'completed' as const,
+        ...(result.toolCalls[0] ? { terminalAction: { id: result.toolCalls[0].id, name: result.toolCalls[0].name as ToolName, arguments: result.toolCalls[0].arguments } } : {}),
+        memoryWrites: result.memoryWrites,
+        sourceReads: result.sourceReads,
+        diagnostics: { safeOutcome: result.rawResponse.safeOutcome === true, modelContinuations: result.modelContinuations, budgetExhausted: result.budgetExhausted },
+      };
+    });
+    if (ctx.signal.aborted && ctx.abortReason === STOP_NOW_REASON) {
+      this.cancelAttempt(ctx);
+      return { outcomes: [], cancelled: true };
+    }
+    const rejected = settlements.find((entry): entry is Extract<ActivitySettlement<ActivityOutcome>, { status: 'rejected' }> => entry.status === 'rejected');
+    if (rejected) throw rejected.error;
+    if (ctx.signal.aborted) {
+      this.cancelAttempt(ctx);
+      return { outcomes: [], cancelled: true };
+    }
+    const outcomes = settlements.map((entry): ActivityOutcome => {
+      if (entry.status !== 'fulfilled') throw new Error(`Unexpected ${entry.status} branch settlement; the attempt cannot commit.`);
+      return entry.value;
+    });
+    return { outcomes, cancelled: false };
   }
 
   async runToolLoop(ctx: AttemptContext, run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, continuationStart = 0, sourceReadsStart = 0, finalizationStart = 0, pointsEnabled = false): Promise<ToolLoopResult> {

@@ -44,6 +44,7 @@ export class HarnessDatabase {
     17: '017_create_request_reservation.sql',
     18: '018_phase0_residual_integrity.sql',
     19: '019_export_audience.sql',
+    20: '020_add_committee_sessions.sql',
   };
   private applyMigrations(): void {
     this.db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
@@ -147,6 +148,21 @@ export class HarnessDatabase {
       if(effects.archivePreparationSessions)this.db.prepare("UPDATE agent_sessions SET status='archived' WHERE run_id=? AND phase='preparation' AND status='active'").run(runId);
       for(const delegateId of effects.startConferenceSessions??[])this.db.prepare('INSERT INTO agent_sessions(id,run_id,delegate_id,phase,generation,status,prompt_version,event_cursor,history_json) VALUES(?,?,?,?,?,?,?,0,?)').run(`ses_${delegateId}_conference_1`,runId,delegateId,'conference',1,'active','v1','[]');
       for(const compaction of effects.compactSessions??[]){const active=this.db.prepare("SELECT id,event_cursor,generation FROM agent_sessions WHERE run_id=? AND delegate_id=? AND phase='conference' AND status='active' ORDER BY generation DESC LIMIT 1").get(runId,compaction.delegateId) as {id:string;event_cursor:number;generation:number}|undefined;if(!active)throw new Error('Conference session is unavailable for compaction.');this.db.prepare("UPDATE agent_sessions SET status='archived' WHERE id=?").run(active.id);const generation=active.generation+1;this.db.prepare('INSERT INTO agent_sessions(id,run_id,delegate_id,phase,generation,status,prompt_version,event_cursor,history_json) VALUES(?,?,?,?,?,?,?, ?,?)').run(`ses_${compaction.delegateId}_conference_${generation}`,runId,compaction.delegateId,'conference',generation,'active','v1',active.event_cursor,JSON.stringify([{role:'system',content:compaction.brief}]));}
+      // §Phase-1: committee session lifecycle effects — opened/updated/closed
+      // rows are written in the SAME transaction as the committed step.
+      for (const open of effects.sessionOpens ?? []) {
+        const session = open.session;
+        const originRefId = session.origin.type === 'passed_motion' ? session.origin.motionId : session.origin.type === 'chair_command' ? session.origin.chairCommandId : null;
+        this.db.prepare('INSERT INTO committee_sessions(id,run_id,session_kind,status,stage,topic,total_seconds,remaining_seconds,origin_type,origin_ref_id,suspended_phase,return_phase,config_json,opened_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(session.id, runId, session.kind, session.status, session.stage, session.topic, session.totalSeconds, session.remainingSeconds, session.origin.type, originRefId, session.suspendedPhase, session.returnPhase, JSON.stringify(session), stepId, timestamp);
+      }
+      for (const update of effects.sessionUpdates ?? []) {
+        const changed = this.db.prepare("UPDATE committee_sessions SET stage=?,remaining_seconds=?,config_json=?,status=COALESCE(?,status) WHERE id=? AND status IN ('opening','active','closing')").run(update.stage, update.remainingSeconds, update.stateJson, update.status ?? null, update.sessionId);
+        if (changed.changes !== 1) throw new Error(`Session ${update.sessionId} is not open; cannot apply a stage update.`);
+      }
+      for (const close of effects.sessionCloses ?? []) {
+        const changed = this.db.prepare("UPDATE committee_sessions SET status='closed',final_state_json=?,closed_step_id=?,completed_at=? WHERE id=? AND status IN ('opening','active','closing')").run(close.finalStateJson, stepId, timestamp, close.sessionId);
+        if (changed.changes !== 1) throw new Error(`Session ${close.sessionId} is not open; cannot close it.`);
+      }
       // §6.3: every committed step has one owning attempt; session-history
       // folding is strictly attempt-scoped — never swept by run alone.
       if (!next.attempt) throw new Error('A committed step requires its owning step attempt.');
@@ -218,6 +234,16 @@ export class HarnessDatabase {
   activeSession(runId:string,delegateId:string,phase:'preparation'|'conference'):{cursor:number;history:Array<{role:'system'|'user'|'assistant'|'tool';content:string;toolCalls?:Array<{id:string;name:string;arguments:Record<string,unknown>}>;toolCallId?:string}>}|undefined{const session=this.activeSessionInfo(runId,delegateId,phase);return session&&{cursor:session.cursor,history:session.history};}
   appendSessionHistory(runId:string,delegateId:string,phase:'preparation'|'conference',message:unknown):void{const row=this.db.prepare('SELECT id,history_json FROM agent_sessions WHERE run_id=? AND delegate_id=? AND phase=? AND status=\'active\' ORDER BY generation DESC LIMIT 1').get(runId,delegateId,phase) as {id:string;history_json:string}|undefined;if(!row)return;const history=JSON.parse(row.history_json) as unknown[];history.push(message);this.db.prepare('UPDATE agent_sessions SET history_json=? WHERE id=?').run(JSON.stringify(history),row.id);}
   advanceSessionCursor(runId:string,delegateId:string,publicSeq:number):void{this.db.prepare("UPDATE agent_sessions SET event_cursor=MAX(event_cursor,?) WHERE run_id=? AND delegate_id=? AND phase='conference' AND status='active'").run(publicSeq,runId,delegateId);}
+  /** §Phase-1: one persisted committee session row with parsed JSON columns. */
+  sessionRow(id: string): { id: string; runId: string; kind: string; status: string; stage: string; topic: string; totalSeconds: number; remainingSeconds: number; originType: string; originRefId: string | null; suspendedPhase: string; returnPhase: string; config: Record<string, unknown>; finalState: Record<string, unknown> | null; openedStepId: string | null; closedStepId: string | null; createdAt: string; completedAt: string | null } | undefined {
+    const row = this.db.prepare('SELECT * FROM committee_sessions WHERE id=?').get(id) as Record<string, unknown> | undefined;
+    if (!row) return undefined;
+    return { id: String(row.id), runId: String(row.run_id), kind: String(row.session_kind), status: String(row.status), stage: String(row.stage), topic: String(row.topic), totalSeconds: Number(row.total_seconds), remainingSeconds: Number(row.remaining_seconds), originType: String(row.origin_type), originRefId: row.origin_ref_id === null ? null : String(row.origin_ref_id), suspendedPhase: String(row.suspended_phase), returnPhase: String(row.return_phase), config: JSON.parse(String(row.config_json)) as Record<string, unknown>, finalState: row.final_state_json === null ? null : (JSON.parse(String(row.final_state_json)) as Record<string, unknown>), openedStepId: row.opened_step_id === null ? null : String(row.opened_step_id), closedStepId: row.closed_step_id === null ? null : String(row.closed_step_id), createdAt: String(row.created_at), completedAt: row.completed_at === null ? null : String(row.completed_at) };
+  }
+  /** §Phase-1: full session history for a run in open order (oldest first). */
+  sessionHistory(runId: string): Array<{ id: string; kind: string; status: string; stage: string; topic: string; totalSeconds: number; remainingSeconds: number; originType: string; suspendedPhase: string; returnPhase: string; openedStepId: string | null; closedStepId: string | null; createdAt: string; completedAt: string | null }> {
+    return (this.db.prepare('SELECT id,session_kind,status,stage,topic,total_seconds,remaining_seconds,origin_type,suspended_phase,return_phase,opened_step_id,closed_step_id,created_at,completed_at FROM committee_sessions WHERE run_id=? ORDER BY created_at,id').all(runId) as Record<string, unknown>[]).map((row) => ({ id: String(row.id), kind: String(row.session_kind), status: String(row.status), stage: String(row.stage), topic: String(row.topic), totalSeconds: Number(row.total_seconds), remainingSeconds: Number(row.remaining_seconds), originType: String(row.origin_type), suspendedPhase: String(row.suspended_phase), returnPhase: String(row.return_phase), openedStepId: row.opened_step_id === null ? null : String(row.opened_step_id), closedStepId: row.closed_step_id === null ? null : String(row.closed_step_id), createdAt: String(row.created_at), completedAt: row.completed_at === null ? null : String(row.completed_at) }));
+  }
   /** Valid motions ordered by the motion-validation rule (§15.2). */
   validMotions(runId: string): Array<{ id: string; topic: string; total_seconds: number; speaker_seconds: number }> {
     return this.db.prepare('SELECT id,topic,total_seconds,speaker_seconds FROM motions WHERE run_id=? AND valid=1 ORDER BY total_seconds DESC,speaker_seconds ASC,id ASC').all(runId) as Array<{ id: string; topic: string; total_seconds: number; speaker_seconds: number }>;
@@ -467,7 +493,7 @@ export class HarnessDatabase {
     }
   }
   votesForRun(runId: string): unknown[] { return this.db.prepare('SELECT votes.* FROM votes JOIN ballots ON ballots.id=votes.ballot_id WHERE ballots.run_id=? ORDER BY ballots.created_step_seq,votes.delegate_id').all(runId) as unknown[]; }
-  tableRows(runId: string, table: string, orderBy: string): unknown[] { const allowed = ['resolution_steps','trace_events','procedural_snapshots','agent_sessions','invocations','provider_messages','context_telemetry','tool_calls','research_revisions','notebook_revisions','source_accesses','motions','ballots','random_draws','step_attempts','activities','activity_trace_nodes','runtime_events','stream_moments','run_control']; if (!allowed.includes(table)) throw new Error('Table not exportable'); if (!/^[a-z_]+$/.test(orderBy)) throw new Error('Invalid order'); return this.db.prepare(`SELECT * FROM ${table} WHERE run_id=? ORDER BY ${orderBy}`).all(runId) as unknown[]; }
+  tableRows(runId: string, table: string, orderBy: string): unknown[] { const allowed = ['resolution_steps','trace_events','procedural_snapshots','agent_sessions','invocations','provider_messages','context_telemetry','tool_calls','research_revisions','notebook_revisions','source_accesses','motions','ballots','random_draws','step_attempts','activities','activity_trace_nodes','runtime_events','stream_moments','run_control','committee_sessions']; if (!allowed.includes(table)) throw new Error('Table not exportable'); if (!/^[a-z_]+$/.test(orderBy)) throw new Error('Invalid order'); return this.db.prepare(`SELECT * FROM ${table} WHERE run_id=? ORDER BY ${orderBy}`).all(runId) as unknown[]; }
 
 }
 

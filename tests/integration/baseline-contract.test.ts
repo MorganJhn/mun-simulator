@@ -26,12 +26,21 @@ type BaselineProfile = {
 };
 
 async function completeBounded(app: HarnessApplication, runId: string): Promise<void> {
-  for (let index = 0; index < 120; index += 1) {
+  // advanceOneStep ignores desired_state, so a created run reads 'paused'
+  // and must still be advanced: only terminal statuses stop the loop.
+  for (let index = 0; index < 200; index += 1) {
     const run = app.getRun(runId);
-    if (run.status === 'completed' || run.status === 'paused') return;
+    if (run.status === 'completed' || run.status === 'failed') return;
     await app.advanceOneStep(runId);
   }
-  throw new Error(`The mock run did not stop within 120 steps. Phase: ${app.getRun(runId).phase}.`);
+  throw new Error(`The mock run did not stop within 200 steps. Phase: ${app.getRun(runId).phase}.`);
+}
+
+function stateHashOfNormalized(store: HarnessDatabase, runId: string, runHash: string): string | null {
+  const last = store.db
+    .prepare('SELECT state_json FROM procedural_snapshots WHERE run_id=? ORDER BY step_seq DESC LIMIT 1')
+    .get(runId) as { state_json: string } | undefined;
+  return last ? createHash('sha256').update(JSON.stringify(JSON.parse(last.state_json)).split(runId).join('RUN_ID').split(runHash).join('RUN_HASH')).digest('hex') : null;
 }
 
 function stateHashOf(store: HarnessDatabase, runId: string): string | null {
@@ -39,6 +48,15 @@ function stateHashOf(store: HarnessDatabase, runId: string): string | null {
     .prepare('SELECT state_json FROM procedural_snapshots WHERE run_id=? ORDER BY step_seq DESC LIMIT 1')
     .get(runId) as { state_json: string } | undefined;
   return last ? createHash('sha256').update(JSON.stringify(JSON.parse(last.state_json))).digest('hex') : null;
+}
+
+
+/** §Phase-1: the fixture is a canonical record modulo the run's own identity —
+ * run-scoped ids (del_<runHash24>_…) differ per run, so both sides normalize
+ * the run id and its 24-hex hash marker to placeholders before comparing. */
+function normalizeRunIdentities(runId: string, ...values: Array<string | null>): Array<string | null> {
+  const runHash = createHash('sha256').update(runId).digest('hex').slice(0, 24);
+  return values.map((value) => (value === null ? null : value.split(runId).join('RUN_ID').split(runHash).join('RUN_HASH')));
 }
 
 const fixtures = JSON.parse(
@@ -65,16 +83,21 @@ describe('mock behavior freeze', () => {
       });
       expect(steps.map((step) => ({ stepSeq: step.stepSeq, type: step.type, status: step.status }))).toEqual(expected.steps);
       expect(
-        events.map((item) => ({
-          eventSeq: item.eventSeq,
-          publicSeq: item.publicSeq,
-          visibility: item.visibility,
-          type: item.type,
-          actorId: item.actorId,
-          content: item.content,
-        })),
+        events.map((item) => {
+          const [actorId, content] = normalizeRunIdentities(run.id, item.actorId, item.content);
+          return {
+            eventSeq: item.eventSeq,
+            publicSeq: item.publicSeq,
+            visibility: item.visibility,
+            type: item.type,
+            actorId,
+            content,
+          };
+        }),
       ).toEqual(expected.events);
-      expect(stateHashOf(store, run.id)).toBe(expected.stateHash);
+      const runHash = createHash('sha256').update(run.id).digest('hex').slice(0, 24);
+      const normalizedState = stateHashOf(store, run.id);
+      expect(normalizedState ? stateHashOfNormalized(store, run.id, runHash) : normalizedState).toBe(expected.stateHash);
       store.close();
     });
   }

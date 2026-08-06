@@ -94,8 +94,9 @@ export function eventMatchesFilter(event: TraceEvent, filter: EventFilter): bool
 }
 
 export function currentSpeakerName(state: ProceduralState | undefined, delegates: Array<{ id: string; country: string }> | undefined): string {
-  if (!state?.currentSpeaker) return '—';
-  return delegates?.find((delegate) => delegate.id === state.currentSpeaker)?.country ?? state.currentSpeaker;
+  const speaker = state?.activeSession?.currentSpeakerId;
+  if (!speaker) return '—';
+  return delegates?.find((delegate) => delegate.id === speaker)?.country ?? speaker;
 }
 
 export function copyText(value: string): Promise<void> {

@@ -14,6 +14,7 @@ import { SettingsPage } from './components/SettingsPage.js';
 import { fallbackDraft, request, settingsStorageKey } from './lib.js';
 import type {
   ContextReading,
+  ControlAction,
   Delegate,
   DelegateDebug,
   DiagTab,
@@ -25,6 +26,7 @@ import type {
   ProviderMessage,
   ResolutionStep,
   Run,
+  RunControlView,
   RuntimeSettings,
   ScenarioSummary,
   StreamMoment,
@@ -124,6 +126,9 @@ export function App() {
   const toolCalls = useQuery({ queryKey: ['tool-calls', runId], queryFn: () => request<ToolCallRecord[]>(`/api/v1/runs/${runId}/tool-calls`), enabled: Boolean(runId) });
   const traces = useQuery({ queryKey: ['traces', runId], queryFn: () => request<InvocationTrace[]>(`/api/v1/runs/${runId}/traces`), enabled: Boolean(runId) });
   const stream = useQuery({ queryKey: ['stream', runId], queryFn: () => request<StreamSnapshot>(`/api/v2/runs/${runId}/stream?after=0&limit=500`), enabled: Boolean(runId) });
+  // §3.4: the persistent control view is the lifecycle source of truth; the
+  // UI polls it so reload and active execution reconstruct exactly.
+  const control = useQuery({ queryKey: ['control', runId], queryFn: () => request<RunControlView>(`/api/v2/runs/${runId}/control`), enabled: Boolean(runId), refetchInterval: 1500 });
 
   const activeRun = run.data ?? selectedRun;
   const roster = delegates.data ?? [];
@@ -279,14 +284,16 @@ export function App() {
       if (type === 'export') {
         await request(`/api/v1/runs/${targetRunId}/commands`, { method: 'POST', headers: { 'Idempotency-Key': commandId }, body: JSON.stringify({ commandId, type }) });
       } else {
-        // §16.3: one persistent control endpoint; the v1 command layer is
-        // deprecated for UI use (kept for e2e/legacy consumers, §21.2).
-        const action = type === 'advance_one_step' ? 'play_next' : type === 'run_to_pause' ? 'start_auto' : type === 'pause' ? 'pause_after_step' : 'resume';
-        await request(`/api/v2/runs/${targetRunId}/control`, { method: 'POST', headers: { 'Idempotency-Key': commandId }, body: JSON.stringify({ action }) });
+        // §3.1: primary controls map exactly to v2 actions; start_auto is
+        // continuous by default. run_to_pause/boundary is a distinct action
+        // (start_auto + executionMode=boundary), never "pause after step".
+        const action = type as ControlAction | 'run_to_pause';
+        const body = action === 'start_auto' ? { action, executionMode: 'continuous' } : action === 'run_to_pause' ? { action: 'start_auto', executionMode: 'boundary' } : { action };
+        await request(`/api/v2/runs/${targetRunId}/control`, { method: 'POST', headers: { 'Idempotency-Key': commandId }, body: JSON.stringify(body) });
       }
       // §21.1: invalidate only the affected run's resources, never globally.
       void queryClient.invalidateQueries({ queryKey: ['runs'] });
-      const keys: string[][] = [['run', targetRunId], ['events', targetRunId], ['steps', targetRunId], ['stream', targetRunId], ['state', targetRunId], ['delegates', targetRunId], ['invocations', targetRunId], ['tool-calls', targetRunId], ['context', targetRunId], ['traces', targetRunId], ['activity', targetRunId], ['activity-trace', targetRunId], ['step-detail', targetRunId], ['exports', targetRunId]];
+      const keys: string[][] = [['run', targetRunId], ['events', targetRunId], ['steps', targetRunId], ['stream', targetRunId], ['state', targetRunId], ['delegates', targetRunId], ['invocations', targetRunId], ['tool-calls', targetRunId], ['context', targetRunId], ['traces', targetRunId], ['activity', targetRunId], ['activity-trace', targetRunId], ['step-detail', targetRunId], ['exports', targetRunId], ['control', targetRunId]];
       for (const key of keys) void queryClient.invalidateQueries({ queryKey: key });
     } catch (error) {
       setCommandError(error instanceof Error ? error.message : 'The command did not complete.');
@@ -295,7 +302,7 @@ export function App() {
     }
   };
 
-  const command = (type: 'advance_one_step' | 'run_to_pause' | 'pause' | 'export' | 'resume') => {
+  const command = (type: ControlAction | 'run_to_pause' | 'export') => {
     if (runId) void runCommand(runId, type);
   };
 
@@ -364,9 +371,9 @@ export function App() {
       if (isTextInput(event.target) || page !== 'workspace' || paletteOpen) return;
       const runnable = activeRun?.status === 'paused' || activeRun?.status === 'running';
       if (!runnable || pending !== undefined) return;
-      if (event.key === ' ' && !event.shiftKey) { event.preventDefault(); command('advance_one_step'); }
-      if (event.key === 'Enter' && event.shiftKey) { event.preventDefault(); command('run_to_pause'); }
-      if (event.key.toLowerCase() === 'p' && activeRun?.status === 'running') { event.preventDefault(); command('pause'); }
+      if (event.key === ' ' && !event.shiftKey) { event.preventDefault(); command('play_next'); }
+      if (event.key === 'Enter' && event.shiftKey) { event.preventDefault(); command('pause_after_step'); }
+      if (event.key.toLowerCase() === 'p' && activeRun?.status === 'running') { event.preventDefault(); command('stop_now'); }
     };
     window.addEventListener('keydown', handle);
     return () => window.removeEventListener('keydown', handle);
@@ -471,6 +478,7 @@ export function App() {
         {page === 'workspace' ? (
           <CommitteeWorkspacePage
             run={activeRun}
+            control={control.data}
             state={currentState}
             delegates={roster}
             moments={stream.data?.moments ?? []}

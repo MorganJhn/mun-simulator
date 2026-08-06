@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Dialog } from './primitives.js';
-import type { DiagTab, Page, Run } from '../types.js';
+import type { ControlAction, DiagTab, Page, Run } from '../types.js';
 
 export type CommandPaletteProps = {
   open: boolean;
@@ -14,7 +14,7 @@ export type CommandPaletteProps = {
   onClose: () => void;
   run?: Run | undefined;
   pending?: string | undefined;
-  onCommand: (type: 'advance_one_step' | 'run_to_pause' | 'pause' | 'export') => void;
+  onCommand: (type: ControlAction | 'run_to_pause' | 'export') => void;
   onNavigate: (page: Page) => void;
   onDiagTab: (tab: DiagTab) => void;
 };
@@ -42,7 +42,7 @@ export function CommandPalette({
   const [selected, setSelected] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
   const hasRun = Boolean(run);
-  const editing = (type: 'advance_one_step' | 'run_to_pause' | 'pause') => () => onCommand(type);
+  const editing = (type: ControlAction | 'run_to_pause') => () => onCommand(type);
 
   const commands = useMemo<PaletteCommand[]>(() => {
     const runState = run?.status;
@@ -79,23 +79,28 @@ export function CommandPalette({
       {
         label: 'Run next step', keywords: 'advance step commit space', hint: 'Space', icon: <Play size={16} />, group: 'Run controls',
         enabled: runnable, note: runnable ? undefined : 'Available on a paused or running run.',
-        run: editing('advance_one_step'),
+        run: editing('play_next'),
       },
       {
-        label: 'Pause after step', keywords: 'pause after step run to pause boundary', hint: 'Shift+Enter', icon: <PauseCircle size={16} />, group: 'Run controls',
+        label: 'Pause after current step', keywords: 'pause after step', hint: 'Shift+Enter', icon: <PauseCircle size={16} />, group: 'Run controls',
         enabled: runnable, note: runnable ? undefined : 'Available on a paused or running run.',
-        run: editing('run_to_pause'),
+        run: editing('pause_after_step'),
       },
       {
         label: 'Stop now', keywords: 'stop immediate pause', hint: 'P', icon: <Square size={15} />, group: 'Run controls',
         enabled: Boolean(hasRun && runState === 'running' && pending === undefined),
         note: runState === 'running' && pending === undefined ? undefined : 'Stop applies while the run is executing.',
-        run: editing('pause'),
+        run: editing('stop_now'),
       },
       {
         label: 'Auto-run', keywords: 'auto run continuous', icon: <Zap size={16} />, group: 'Run controls',
-        enabled: false, note: 'Auto-run requires runtime support and is unavailable.',
-        run: () => undefined,
+        enabled: runnable, note: runnable ? undefined : 'Available on a paused or running run.',
+        run: editing('start_auto'),
+      },
+      {
+        label: 'Run to next natural boundary', keywords: 'run to pause boundary legacy', icon: <PauseCircle size={14} />, group: 'Run controls',
+        enabled: runnable, note: runnable ? undefined : 'Available on a paused or running run.',
+        run: editing('run_to_pause'),
       },
       {
         label: 'Export run', keywords: 'export trace diagnostics', icon: <RotateCcw size={16} />, group: 'Utilities',

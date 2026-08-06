@@ -4,6 +4,7 @@ import type {
   ProceduralState,
   ResolutionStep,
   Run,
+  RunControlView,
   RunLifecycleState,
   RunSnapshot,
   ViewCursor,
@@ -12,21 +13,30 @@ import { eventLabel, nextStepLabel, phaseLabel } from './present.js';
 import { invocationStep } from './committeeWorkspace.model.js';
 
 // ---------------------------------------------------------------------------
-// Corrective spec Part II/§59: explicit selectors for temporal semantics.
-// The backend exposes only running|paused|completed|failed (contract B2/B3);
-// everything else is derived honestly from the UI's own command state.
+// §3.4-§3.6: explicit selectors for temporal semantics. Lifecycle derives
+// from the persistent v2 control view (activeAttemptId, desiredState,
+// stopRequested, pauseAfterStep) — the backend control row is the source of
+// truth, not runs.status or local pending state.
 // ---------------------------------------------------------------------------
 
-/** Lifecycle from backend status + the web app's in-flight command. */
-export function deriveLifecycleState(run: Run | undefined, pending: string | undefined, committedSteps: number): RunLifecycleState {
+/** §3.5: lifecycle from persistent control state — never from local pending
+ * state alone. pending only accelerates feedback between POST and the next
+ * control poll; on reload the control view reconstructs the exact state. */
+export function deriveLifecycleState(run: Run | undefined, control: RunControlView | undefined, pending: string | undefined, committedSteps: number): RunLifecycleState {
   if (!run) return 'idle';
-  if (pending === 'run_to_pause') return 'pause_queued';
-  if (pending === 'pause') return 'stopping';
-  if (pending === 'advance_one_step') return 'running';
   if (run.status === 'completed') return 'completed';
   if (run.status === 'failed') return 'failed';
-  if (run.status === 'running') return 'running';
-  // 'paused' covers both a fresh run (idle) and a paused run.
+  if (control) {
+    if (control.stopRequested) return 'stopping';
+    if (control.pauseAfterStep && control.activeAttemptId) return 'pause_queued';
+    if (control.activeAttemptId) return 'running';
+    if (control.desiredState === 'running') return 'starting';
+  }
+  if (pending !== undefined) {
+    if (pending === 'play_next' || pending === 'start_auto') return 'starting';
+    if (pending === 'stop_now') return 'stopping';
+    if (pending === 'pause_after_step') return 'pause_queued';
+  }
   return committedSteps === 0 ? 'idle' : 'paused';
 }
 
@@ -56,24 +66,26 @@ export type ControlEnablement = {
   autoRun: boolean;
 };
 
-/** Enablement matrix (spec §25); auto-run is always off: the engine has no
- * continuous-execution command (contract A2/B5). Recovery for failed/stopped
- * runs happens through Run details (resume), not the step controls (B6). */
+/** §3.6: enablement matrix from the persistent control lifecycle. Auto-run
+ * is enabled at idle/paused; stop is enabled whenever an attempt is active;
+ * a queued pause keeps stop enabled. */
 export function selectControlEnablement(lifecycle: RunLifecycleState, hasNext: boolean): ControlEnablement {
   switch (lifecycle) {
     case 'idle':
-      return { pauseAfterStep: false, runNextStep: hasNext, stopNow: false, autoRun: false };
+      return { pauseAfterStep: false, runNextStep: hasNext, stopNow: false, autoRun: hasNext };
+    case 'starting':
     case 'running':
       return { pauseAfterStep: true, runNextStep: false, stopNow: true, autoRun: false };
     case 'pause_queued':
       return { pauseAfterStep: false, runNextStep: false, stopNow: true, autoRun: false };
     case 'paused':
-      return { pauseAfterStep: false, runNextStep: hasNext, stopNow: false, autoRun: false };
+      return { pauseAfterStep: false, runNextStep: hasNext, stopNow: false, autoRun: hasNext };
     case 'stopping':
     case 'stopped':
     case 'completed':
       return { pauseAfterStep: false, runNextStep: false, stopNow: false, autoRun: false };
     case 'failed':
+      // §3.6: failed enables resume (Run details), never execution controls.
       return { pauseAfterStep: false, runNextStep: false, stopNow: false, autoRun: false };
   }
 }
@@ -99,6 +111,7 @@ export function selectShouldCollapseLeftRail(compact: boolean, inspectorOpen: bo
 
 /** Spec §51: one snapshot for the play-by-play control panel. */
 export function deriveRunSnapshot(  run: Run | undefined,
+  control: RunControlView | undefined,
   state: ProceduralState | undefined,
   delegates: Delegate[],
   steps: ResolutionStep[],
@@ -106,7 +119,7 @@ export function deriveRunSnapshot(  run: Run | undefined,
   pending: string | undefined,
 ): RunSnapshot {
   const committedSteps = steps.length;
-  const lifecycleState = deriveLifecycleState(run, pending, committedSteps);
+  const lifecycleState = deriveLifecycleState(run, control, pending, committedSteps);
   const stepSeq = run?.stepSeq ?? 0;
   const lastStep = steps.at(-1);
   const finalStep = lastStep ? lastStep.stepSeq : null;

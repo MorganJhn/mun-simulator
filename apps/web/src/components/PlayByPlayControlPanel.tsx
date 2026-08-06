@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, PauseCircle, Play, RotateCcw, Square, Zap } from 'lucide-react';
-import type { Delegate, Invocation, ProceduralState, ResolutionStep, Run } from '../types.js';
+import type { ControlAction, Delegate, Invocation, ProceduralState, ResolutionStep, Run, RunControlView } from '../types.js';
 import { formatClock } from '../lib.js';
 import { deriveRunSnapshot, selectControlEnablement } from '../committeeWorkspace.selectors.js';
 import { invocationStep } from '../committeeWorkspace.model.js';
@@ -9,12 +9,13 @@ import '../styles/workspace.css';
 
 export type PlayByPlayControlPanelProps = {
   run?: Run | undefined;
+  control?: RunControlView | undefined;
   state?: ProceduralState | undefined;
   delegates: Delegate[];
   steps: ResolutionStep[];
   invocations: Invocation[];
   pending?: string | undefined;
-  onCommand: (type: 'advance_one_step' | 'run_to_pause' | 'pause' | 'export') => void;
+  onCommand: (type: ControlAction | 'export') => void;
   onOpenRunDetails?: (() => void) | undefined;
   onRewind?: ((step: number) => void) | undefined;
 };
@@ -43,16 +44,16 @@ function StepElapsed({ run, invocations }: { run: Run; invocations: Invocation[]
 }
 
 /**
- * Left play-by-play console (corrective spec §22-25): a current-to-next
- * orchestration sequence, execution context, and the four execution
- * controls with the §25 enablement matrix. Auto-run stays disabled: the
- * engine has no continuous-execution command (contract A2/B5). Stop maps
- * to the engine's pause command, which lets the current step settle
- * (contract A3/A18); the product contract therefore allows immediate stop
- * without a confirmation popover (spec §24.3 exception).
+ * Left play-by-play console (addendum §3): a current-to-next orchestration
+ * sequence, execution context, and the execution controls. §3.1 mapping:
+ * Run next step -> play_next; Pause after current step -> pause_after_step;
+ * Stop now -> stop_now; Auto-run -> start_auto (continuous). Lifecycle
+ * derives from the persistent control view (§3.4-§3.5), and the enablement
+ * matrix follows §3.6. Boundary execution (start_auto + boundary) is a
+ * distinct action, never labeled "Pause after current step".
  */
-export function PlayByPlayControlPanel({ run, state, delegates, steps, invocations, pending, onCommand, onOpenRunDetails, onRewind }: PlayByPlayControlPanelProps) {
-  const snapshot = deriveRunSnapshot(run, state, delegates, steps, invocations, pending);
+export function PlayByPlayControlPanel({ run, control, state, delegates, steps, invocations, pending, onCommand, onOpenRunDetails, onRewind }: PlayByPlayControlPanelProps) {
+  const snapshot = deriveRunSnapshot(run, control, state, delegates, steps, invocations, pending);
   const lifecycle = snapshot.lifecycleState;
   const enablement = selectControlEnablement(lifecycle, snapshot.nextStep !== null);
   const modeLabel = run ? (run.mode === 'provider' ? 'Provider' : 'Mock') : '—';
@@ -71,6 +72,8 @@ export function PlayByPlayControlPanel({ run, state, delegates, steps, invocatio
         return 'Stopping…';
       case 'running':
         return 'Running';
+      case 'starting':
+        return 'Starting';
       case 'paused':
         return 'Paused';
       case 'idle':
@@ -118,13 +121,13 @@ export function PlayByPlayControlPanel({ run, state, delegates, steps, invocatio
       </div>
 
       <div className="pbp__controls" aria-label="Execution controls">
-        <Tip label="Finish the current step, then stop before the next pause boundary (Shift+Enter)">
+        <Tip label="Pause after the current step settles; stop before the next step (Shift+Enter)">
           <button
             type="button"
             className={`btn pbp__btn${snapshot.pauseQueued ? ' is-queued' : ''}`}
             disabled={!enablement.pauseAfterStep && !snapshot.pauseQueued}
             aria-pressed={snapshot.pauseQueued}
-            onClick={() => onCommand('run_to_pause')}
+            onClick={() => onCommand('pause_after_step')}
           >
             <PauseCircle size={15} />
             {snapshot.pauseQueued ? 'Pause queued' : 'Pause after current step'}
@@ -135,25 +138,30 @@ export function PlayByPlayControlPanel({ run, state, delegates, steps, invocatio
             type="button"
             className="btn pbp__btn pbp__btn--primary"
             disabled={!enablement.runNextStep}
-            onClick={() => onCommand('advance_one_step')}
+            onClick={() => onCommand('play_next')}
           >
             <Play size={15} />
             Run next step
           </button>
         </Tip>
-        <Tip label="Request a stop; the engine pauses at the next safe boundary (P)">
+        <Tip label="Abort the active attempt now; nothing uncommitted is kept (P)">
           <button
             type="button"
             className="btn pbp__btn pbp__btn--stop"
             disabled={!enablement.stopNow}
-            onClick={() => onCommand('pause')}
+            onClick={() => onCommand('stop_now')}
           >
             <Square size={14} />
             {lifecycle === 'stopping' ? 'Stopping…' : 'Stop now'}
           </button>
         </Tip>
-        <Tip label="Auto-run requires runtime support and is unavailable for this run">
-          <button type="button" className="btn pbp__btn" disabled title="Auto-run requires runtime support">
+        <Tip label="Run continuously until paused or the run completes (start_auto)">
+          <button
+            type="button"
+            className="btn pbp__btn"
+            disabled={!enablement.autoRun}
+            onClick={() => onCommand('start_auto')}
+          >
             <Zap size={15} />
             Auto-run
           </button>

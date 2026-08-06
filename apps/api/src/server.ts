@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import Fastify from 'fastify';
 import type { HarnessApplication } from '../../../packages/application/src/index.js';
 import { CommandSchema, CreateRunSchema, DelegateParamsSchema, ErrorResponseSchema, ExportParamsSchema, ProviderParamsSchema, ProviderProbeSchema, RunIdParamsSchema, RunViewSchema, RuntimeSettingsSchema, StateQuerySchema, ToolCallViewSchema, type RunConfig } from '../../../packages/contracts/src/index.js';
@@ -39,7 +40,7 @@ export function buildServer(app: HarnessApplication) {
   server.get('/api/v1/runs/:runId/stream',{schema:{params:RunIdParamsSchema}},stream);
   const live=(request:{params:unknown;headers:Record<string,unknown>;raw:{on:(event:string,listener:()=>void)=>void}},reply:{hijack:()=>void;raw:{writeHead:(status:number,headers:Record<string,string>)=>void;write:(chunk:string)=>void}})=>{const runId=(request.params as {runId:string}).runId;const lastHeader=request.headers['last-event-id'];const lastEventId=typeof lastHeader==='string'&&Number.isFinite(Number(lastHeader))?Number(lastHeader):0;reply.hijack();reply.raw.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive'});const write=(id:number,event:string,data:unknown)=>reply.raw.write(`id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`);const sseName=(eventType:string):string|null=>{switch(eventType){case 'activity.scheduled':case 'activity.started':case 'activity.waiting':case 'activity.completed':case 'activity.failed':case 'activity.cancelled':case 'activity.abandoned':return 'activity.updated';case 'trace.node_added':return 'trace.node_added';case 'trace.node_updated':return 'trace.node_updated';case 'trace.node_completed':return 'trace.node_completed';case 'proceeding.step_committed':return 'step.committed';case 'run.status_changed':return 'run.status_changed';case 'control.play_next_requested':case 'control.auto_start_requested':case 'control.pause_after_step_requested':case 'control.stop_now_requested':case 'control.resume_requested':return 'run.control_updated';default:return null;}};const emit=(event:unknown,delta?:{created?:string;updated?:string})=>{const runtime=event as {runId:string;streamSeq:number;eventType:string;occurredAt:string;summary?:string;status?:string;activityId?:string;traceNodeId?:string;payload:Record<string,unknown>;authority:string;visibility:string;channel:string};const base={runId:runtime.runId,streamSeq:runtime.streamSeq,occurredAt:runtime.occurredAt,authority:runtime.authority,visibility:runtime.visibility,channel:runtime.channel,payload:runtime.payload,summary:runtime.summary??null};if(delta?.created)write(runtime.streamSeq,'stream.moment_added',{...base,momentId:delta.created,moment:app.projector.moment(delta.created)});if(delta?.updated)write(runtime.streamSeq,'stream.moment_updated',{...base,momentId:delta.updated,moment:app.projector.moment(delta.updated)});const name=sseName(runtime.eventType);if(name)write(runtime.streamSeq,name,{...base,...(runtime.activityId?{activityId:runtime.activityId}:{}),...(runtime.traceNodeId?{traceNodeId:runtime.traceNodeId}:{}),...(runtime.status?{status:runtime.status}:{})});};app.projector.syncTo(runId,lastEventId);for(const event of app.spine.store.list(runId,lastEventId,2000))emit(event,app.projector.applyForSse(event));if(app.spine.latestSeq(runId)<=lastEventId)write(app.spine.latestSeq(runId),'run.status_changed',{runId,from:null,to:app.getRun(runId).status,streamSeq:app.spine.latestSeq(runId)});const off=app.spine.subscribe((event)=>{if(event.runId!==runId||event.streamSeq<=lastEventId)return;emit(event,app.projector.applyForSse(event));});request.raw.on('close',off);};
   const IdParamsSchema={type:'object',properties:{runId:{type:'string'}},required:['runId'],additionalProperties:false};
-  const ControlActionSchema={type:'object',properties:{action:{type:'string',enum:['play_next','start_auto','pause_after_step','stop_now','resume']}},required:['action'],additionalProperties:false};
+  const ControlActionSchema={type:'object',properties:{action:{type:'string',enum:['play_next','start_auto','pause_after_step','stop_now','resume']},executionMode:{type:'string',enum:['continuous','boundary']}},required:['action'],additionalProperties:false};
   const ActivityParamsSchema={type:'object',properties:{runId:{type:'string'},activityId:{type:'string'}},required:['runId','activityId'],additionalProperties:false};
   const StepParamsSchema={type:'object',properties:{runId:{type:'string'},stepId:{type:'string'}},required:['runId','stepId'],additionalProperties:false};
   server.get('/api/v2/runs/:runId/stream',{schema:{params:IdParamsSchema}},async(request)=>{const query=request.query as {after?:string;limit?:string;include?:string};const after=query.after!==undefined&&Number.isFinite(Number(query.after))?Math.max(0,Number(query.after)):0;const limit=Math.min(200,Math.max(1,Number(query.limit??100)));return app.streamSnapshot((request.params as {runId:string}).runId,after,limit,query.include==='events');});
@@ -50,22 +51,27 @@ export function buildServer(app: HarnessApplication) {
   server.get('/api/v2/runs/:runId/control',{schema:{params:IdParamsSchema}},async(request)=>app.controlView((request.params as {runId:string}).runId));
   server.post('/api/v2/runs/:runId/control',{schema:{params:IdParamsSchema,body:ControlActionSchema}},async(request,reply)=>{
     const runId=(request.params as {runId:string}).runId;
-    const body=request.body as {action:ControlAction};
+    const body=request.body as {action:ControlAction;executionMode?:'continuous'|'boundary'};
+    // §3.3: executionMode is only valid with start_auto.
+    if(body.executionMode!==undefined&&body.action!=='start_auto')return reply.code(400).send({error:{code:'invalid_request',message:'executionMode is only valid with start_auto.',request_id:request.id,details:{}}});
     // §17: the Idempotency-Key is the command ID; a repeated control action
     // with the same key is a no-op replay of the persisted intent.
     const key=idempotencyKey(request,reply);if(!key)return;
+    const mode=body.executionMode??(body.action==='start_auto'?'continuous':undefined);
+    const commandRequest={runId,action:body.action,...(mode===undefined?{}:{executionMode:mode})};
+    const requestHash=createHash('sha256').update(JSON.stringify(commandRequest)).digest('hex');
     try {
       const record=app.store.getCommandRecord(key);
       if(record&&record.runId!==runId)return reply.code(409).send({error:{code:'idempotency_conflict',message:'The Idempotency-Key belongs to a different run.',request_id:request.id,details:{}}});
-      if(record&&record.type!==`control.${body.action}`)return reply.code(409).send({error:{code:'idempotency_conflict',message:'The Idempotency-Key belongs to a different request.',request_id:request.id,details:{}}});
+      if(record&&(record.type!==`control.${body.action}`||record.requestHash!==requestHash))return reply.code(409).send({error:{code:'idempotency_conflict',message:'The Idempotency-Key belongs to a different request.',request_id:request.id,details:{}}});
       if(record&&record.status==='completed')return reply.code(200).send(JSON.parse(record.resultJson??'null'));
       if(record&&record.status==='failed')return reply.code(400).send({error:{code:'invalid_request',message:(JSON.parse(record.failureJson??'{}') as {message?:string}).message??'The control request failed.',request_id:request.id,details:{}}});
       if(record)return reply.code(202).send({status:record.status});
-      app.store.startCommand(key,runId,`control.${body.action}`,{runId,action:body.action});
-      app.applyControl(runId,body.action);
-      app.store.completeCommand(key,{action:body.action,status:'accepted'});
+      app.store.startCommand(key,runId,`control.${body.action}`,commandRequest);
+      app.applyControl(runId,body.action,mode);
+      app.store.completeCommand(key,{action:body.action,status:'accepted',...(mode===undefined?{}:{executionMode:mode})});
       // §16.4: return 202 immediately; simulation continues asynchronously.
-      return reply.code(202).send({action:body.action,status:'accepted'});
+      return reply.code(202).send({action:body.action,status:'accepted',...(mode===undefined?{}:{executionMode:mode})});
     } catch(error){const known=error as Error&{code?:string};const conflict=known.code==='run_worker_alive'||known.code==='run_completed'||known.code==='idempotency_conflict'||known.code==='recovery_conflict';return reply.code(known.code==='run_not_found'?404:conflict?409:400).send({error:{code:known.code??'invalid_request',message:known.message,request_id:request.id,details:{}}});}
   });
   return server;

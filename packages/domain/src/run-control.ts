@@ -11,6 +11,13 @@ export type RunExecutionMode = 'manual' | 'continuous' | 'boundary';
 
 export type ControlAction = 'play_next' | 'start_auto' | 'pause_after_step' | 'stop_now' | 'resume';
 
+/** §3.3: v2 control request with an explicit auto-run mode. */
+export interface ControlRequest {
+  action: ControlAction;
+  /** Only valid with start_auto: continuous (default) or boundary. */
+  executionMode?: 'continuous' | 'boundary';
+}
+
 export interface RunControlView {
   runId: string;
   desiredState: RunDesiredState;

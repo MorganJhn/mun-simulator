@@ -26,6 +26,27 @@ export type RunConfig = {
   limits: Limits;
 };
 
+/** §3.4/§3.5: persistent control state — the UI derives lifecycle from
+ * these fields (activeAttemptId, desiredState, stopRequested,
+ * pauseAfterStep), never from local pending state alone. */
+export type RunControlView = {
+  runId: string;
+  desiredState: 'paused' | 'running';
+  executionMode: 'manual' | 'continuous' | 'boundary';
+  remainingStepBudget: number | null;
+  pauseAfterStep: boolean;
+  stopRequested: boolean;
+  controlRevision: number;
+  workerOwner: string | null;
+  workerEpoch: number;
+  leaseExpiresAt: string | null;
+  heartbeatAt: string | null;
+  activeAttemptId: string | null;
+  updatedAt: string;
+};
+
+export type ControlAction = 'play_next' | 'start_auto' | 'pause_after_step' | 'stop_now' | 'resume';
+
 export type Run = {
   id: string;
   status: string;
@@ -337,6 +358,7 @@ export type ProceduralState = {
  * failed only; the derived state is computed in committeeWorkspace.selectors. */
 export type RunLifecycleState =
   | 'idle'
+  | 'starting'
   | 'running'
   | 'pause_queued'
   | 'paused'

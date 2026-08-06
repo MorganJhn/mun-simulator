@@ -68,6 +68,10 @@ export class ControlService {
   /** §16.4: apply a control action; short transaction, no lease, no waiting. */
   apply(runId: string, action: ControlAction, executionMode?: RunExecutionMode): void {
     const requestId = `ctl_${randomUUID()}`;
+    // §3.3: executionMode is only meaningful for start_auto.
+    if (executionMode !== undefined && action !== 'start_auto') {
+      throw Object.assign(new Error('executionMode is only valid with start_auto.'), { code: 'invalid_request' });
+    }
     // §2.6: a completed run is immutable — every mutating control is rejected.
     const run = this.store.getRun(runId);
     if (!run) throw Object.assign(new Error(`Run ${runId} not found.`), { code: 'run_not_found' });

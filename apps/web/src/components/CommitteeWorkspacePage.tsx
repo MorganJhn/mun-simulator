@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { SearchX, X } from 'lucide-react';
-import type { ActivityDetail, ActivityTraceResponse, ContextReading, Delegate, DelegateDebug, Invocation, InvocationTrace, ProceduralState, ResolutionStep, Run, StreamMoment, ToolCallRecord, TraceEvent, ViewCursor } from '../types.js';
+import type { ActivityDetail, ActivityTraceResponse, ContextReading, ControlAction, Delegate, DelegateDebug, Invocation, InvocationTrace, ProceduralState, ResolutionStep, Run, RunControlView, StreamMoment, ToolCallRecord, TraceEvent, ViewCursor } from '../types.js';
 import type { TraceNodeVm, ActivityTraceVm } from '../committeeWorkspace.model.js';
 import { countMoments, defaultOpenStep } from '../committeeMoments.model.js';
 import type { StreamDisplayMode } from '../committeeMoments.model.js';
@@ -31,6 +31,7 @@ export type InspectorSelection =
 
 export type CommitteeWorkspacePageProps = {
   run?: Run | undefined;
+  control?: RunControlView | undefined;
   state?: ProceduralState | undefined;
   delegates: Delegate[];
   moments: StreamMoment[];
@@ -43,7 +44,7 @@ export type CommitteeWorkspacePageProps = {
   pending?: string | undefined;
   selection: InspectorSelection;
   onSelectionChange: (selection: InspectorSelection) => void;
-  onCommand: (type: 'advance_one_step' | 'run_to_pause' | 'pause' | 'export') => void;
+  onCommand: (type: ControlAction | 'export') => void;
   onOpenRunDetails?: (() => void) | undefined;
 };
 
@@ -81,7 +82,7 @@ function EmptyInspectorState() {
  * (live vs historical, spec §5-8) and the responsive rail/sheet rules.
  */
 export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
-  const { run, state, delegates, moments, events, steps, invocations, toolCalls, context, delegateDebug, pending, selection, onSelectionChange, onCommand, onOpenRunDetails } = props;
+  const { run, control, state, delegates, moments, events, steps, invocations, toolCalls, context, delegateDebug, pending, selection, onSelectionChange, onCommand, onOpenRunDetails } = props;
 
   const desktop = useMediaQuery(DESKTOP_QUERY);
   const compact = useMediaQuery(COMPACT_QUERY);
@@ -380,7 +381,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
 
   const controls = (
     <div className="workspace-controls-stack">
-      <PlayByPlayControlPanel run={run} state={state} delegates={delegates} steps={steps} invocations={invocations} pending={pending} onCommand={onCommand} onOpenRunDetails={onOpenRunDetails} onRewind={(step) => { setJumpRequest({ step, nonce: Date.now() }); }} />
+      <PlayByPlayControlPanel run={run} control={control} state={state} delegates={delegates} steps={steps} invocations={invocations} pending={pending} onCommand={onCommand} onOpenRunDetails={onOpenRunDetails} onRewind={(step) => { setJumpRequest({ step, nonce: Date.now() }); }} />
       <DelegateRoster delegates={delegates} run={run} state={state} invocations={invocations} selectedId={selection.kind === 'delegate' ? selection.delegateId : undefined} onSelect={selectDelegate} />
     </div>
   );

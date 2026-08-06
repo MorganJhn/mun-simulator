@@ -54,6 +54,16 @@ const LimitOverridesSchema = Type.Object({
   conferenceContinuations: Type.Optional(Type.Integer({ minimum: 1, maximum: 32 })),
   speechRate: Type.Optional(Type.Integer({ minimum: 1, maximum: 400 }))
 }, { additionalProperties: false });
+
+const OpaqueId = () => Type.String({ minLength: 1, maxLength: 128 });
+
+export const MotionInputSchema = Type.Union([
+  Type.Object({ motion_type: Type.Literal('moderated_caucus'), topic: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1200 }), speaker_time_seconds: Type.Integer({ minimum: 15, maximum: 180 }) }, { additionalProperties: false }),
+  Type.Object({ motion_type: Type.Literal('unmoderated_caucus'), purpose: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1800 }) }, { additionalProperties: false }),
+  Type.Object({ motion_type: Type.Literal('consultation_of_whole'), topic: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1800 }), turn_duration_seconds: Type.Integer({ minimum: 15, maximum: 180 }) }, { additionalProperties: false }),
+  Type.Object({ motion_type: Type.Literal('present_draft_resolution'), draft_resolution_id: OpaqueId() }, { additionalProperties: false }),
+]);
+
 export const CreateRunSchema = Type.Object({
   scenarioId: Type.String({ minLength: 1, maxLength: 128 }),
   seed: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
@@ -62,7 +72,8 @@ export const CreateRunSchema = Type.Object({
   model: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
   reasoningEffort: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
   provider: Type.Optional(ProviderOverridesSchema),
-  limits: Type.Optional(LimitOverridesSchema)
+  limits: Type.Optional(LimitOverridesSchema),
+  mockScripting: Type.Optional(Type.Object({ motionByRosterPosition: Type.Optional(Type.Record(Type.String(), MotionInputSchema)) }, { additionalProperties: false }))
 }, { additionalProperties: false });
 export const ProviderProbeSchema = Type.Object({
   mode: Type.Optional(Type.Union([Type.Literal('mock'), Type.Literal('provider')])), mockProfile: Type.Optional(Type.Union([Type.Literal('happy_path'), Type.Literal('no_action'), Type.Literal('fault_injection')])), endpoint: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })), model: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })), reasoningEffort: Type.Optional(Type.String({ minLength: 1, maxLength: 64 }))
@@ -70,13 +81,6 @@ export const ProviderProbeSchema = Type.Object({
 export const CommandSchema = Type.Object({ commandId: Type.String({ minLength: 1, maxLength: 128 }), type: Type.Union([Type.Literal('advance_one_step'), Type.Literal('run_to_pause'), Type.Literal('pause'), Type.Literal('resume'), Type.Literal('export')]) }, { additionalProperties: false });
 export const TOOL_NAMES = ['search_sources', 'read_source', 'read_research_bank', 'write_research_bank', 'end_preparation', 'read_conference_notes', 'write_conference_notes', 'read_transcript', 'inspect_current_state', 'raise_motion', 'request_floor', 'give_speech', 'raise_point', 'answer_point', 'cast_vote', 'end_turn', 'submit_room_turn'] as const;
 export type ToolName = typeof TOOL_NAMES[number];
-const OpaqueId = () => Type.String({ minLength: 1, maxLength: 128 });
-export const MotionInputSchema = Type.Union([
-  Type.Object({ motion_type: Type.Literal('moderated_caucus'), topic: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1200 }), speaker_time_seconds: Type.Integer({ minimum: 15, maximum: 180 }) }, { additionalProperties: false }),
-  Type.Object({ motion_type: Type.Literal('unmoderated_caucus'), purpose: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1800 }) }, { additionalProperties: false }),
-  Type.Object({ motion_type: Type.Literal('consultation_of_whole'), topic: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1800 }), turn_duration_seconds: Type.Integer({ minimum: 15, maximum: 180 }) }, { additionalProperties: false }),
-  Type.Object({ motion_type: Type.Literal('present_draft_resolution'), draft_resolution_id: OpaqueId() }, { additionalProperties: false }),
-]);
 export const RunIdParamsSchema = Type.Object({ runId: OpaqueId() }, { additionalProperties: false });
 export const MotionIdParamsSchema = Type.Object({ runId: OpaqueId(), motionId: OpaqueId() }, { additionalProperties: false });
 export const DelegateParamsSchema = Type.Object({ runId: OpaqueId(), delegateId: OpaqueId() }, { additionalProperties: false });
@@ -266,6 +270,32 @@ export const ToolSchemas = {
     ]),
   }, { additionalProperties: false })
 } as const;
+// §Phase-4/§C: v2 substream API — room ids embed run+room+delegate and can
+// exceed the 128-char OpaqueId bound, so roomId is a plain string ≤ 240.
+export const SubstreamRoomParamsSchema = Type.Object({ runId: OpaqueId(), roomId: Type.String({ minLength: 1, maxLength: 240 }) }, { additionalProperties: false });
+export const SubstreamMessagesQuerySchema = Type.Object({
+  after: Type.Optional(Type.String({ pattern: '^[0-9]+$' })),
+  limit: Type.Optional(Type.String({ pattern: '^[0-9]+$' })),
+}, { additionalProperties: false });
+// Human room actions — union of complete objects (each carrying the shared
+// expected_parent_session_id/expected_cycle guard fields).
+export const SubstreamActionBodySchema = Type.Object({
+  expected_parent_session_id: Type.String({ minLength: 1, maxLength: 240 }),
+  expected_cycle: Type.Integer({ minimum: 1 }),
+  action: Type.Union([
+    Type.Object({ action: Type.Literal('request_to_join') }, { additionalProperties: false }),
+    Type.Object({ action: Type.Literal('respond_to_invite'), invite_id: Type.String({ minLength: 1, maxLength: 240 }), accept: Type.Boolean() }, { additionalProperties: false }),
+    Type.Object({ action: Type.Literal('enter_room') }, { additionalProperties: false }),
+    Type.Object({ action: Type.Literal('leave_room') }, { additionalProperties: false }),
+  ]),
+}, { additionalProperties: false });
+export const SubstreamSubmissionBodySchema = Type.Object({
+  expected_parent_session_id: Type.String({ minLength: 1, maxLength: 240 }),
+  expected_cycle: Type.Integer({ minimum: 1 }),
+  expected_room_seq: Type.Integer({ minimum: 0 }),
+  submission: ToolSchemas.submit_room_turn,
+}, { additionalProperties: false });
+export type RoomTurnSubmissionToolArgs = Static<typeof ToolSchemas.submit_room_turn>;
 export type ToolCallInput = { id: string; name: ToolName; arguments: Record<string, unknown> };
 
 export type ToolResult = { ok: true; data: Record<string, unknown> } | { ok: false; error: { code: 'invalid_arguments'|'tool_unavailable'|'opportunity_mismatch'|'procedure_invalid'|'revision_conflict'|'content_too_large'|'budget_exhausted'|'duplicate_tool_call'|'duplicate_mutation'|'speech_too_long'|'anchor_not_visible'|'mandatory_action_required'|'provider_failure'; message: string; retryable: boolean } };

@@ -76,3 +76,32 @@ export function nav(page: Page) {
 export function pbpButtons(page: Page) {
   return page.locator('.pbp__btn');
 }
+
+/** Create a scripted unmoderated-caucus run directly over the API
+ *  (the create sheet has no scripting option). All 12 roster positions are
+ *  scripted so the deterministic mock raises the unmoderated motion. */
+export async function createSubstreamRun(page: Page, seed = 'substream-e2e'): Promise<{ id: string; seed: string }> {
+  const motionByRosterPosition: Record<string, { motion_type: string; purpose: string; total_duration_seconds: number }> = {};
+  for (let position = 1; position <= 12; position += 1) {
+    motionByRosterPosition[String(position)] = { motion_type: 'unmoderated_caucus', purpose: 'Draft the verification annex', total_duration_seconds: 300 };
+  }
+  const key = `e2e-substream-${Date.now()}`;
+  const response = await page.request.post('/api/v1/runs', {
+    headers: { 'Idempotency-Key': key },
+    data: { scenarioId: 'substream-2024', seed, mode: 'mock', mockProfile: 'happy_path', mockScripting: { motionByRosterPosition } },
+  });
+  expect(response.ok()).toBe(true);
+  const run = (await response.json()) as { id: string; seed: string };
+  await page.goto(`/#workspace?run=${run.id}`);
+  return run;
+}
+
+/** Operator view request: the dev operator token drives the omniscient
+ *  substream endpoints. */
+export async function substreams(page: Page, runId: string, view: 'omniscient' | 'public'): Promise<unknown> {
+  const headers: Record<string, string> = {};
+  if (view === 'omniscient') headers['X-MUN-View'] = 'omniscient';
+  const response = await page.request.get(`/api/v2/runs/${runId}/substreams`, { headers });
+  expect(response.ok()).toBe(true);
+  return response.json();
+}

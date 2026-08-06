@@ -5,6 +5,7 @@
  * produce the exact decision the engine commits.
  */
 import { describe, expect, it } from 'vitest';
+import { deterministicPick } from '../../packages/domain/src/prng.js';
 import type { DelegateView, RunView } from '../../packages/contracts/src/index.js';
 import {
   drawEffect,
@@ -164,6 +165,46 @@ describe('resolution reduction order', () => {
     expect(decision.phase).toBe('caucus_closed');
   });
 
+  it('records each speaker-selection stage separately with its own seed (§18.2)', () => {
+    const run = makeRun({ phase: 'floor_window', seed: 'stage-seed' });
+    const delegates = makeDelegates();
+    delegates[0] = { ...delegates[0]!, speakingCount: 1 };
+    // All four request the floor; the fairness filter keeps only the lowest
+    // speakers, minus the prior speaker.
+    const answers = delegates.map(() => answer([toolCall('request_floor', {})]));
+    const decision = reduceFloorWindow(run, makeState({ priorSpeaker: 'del_2' }), delegates, answers);
+    const draws = decision.effects?.randomDraws ?? [];
+    expect(draws.length).toBeGreaterThanOrEqual(1);
+    // Stage 1 is always recorded with its own seed + full requester list.
+    const stage1 = draws[0]!;
+    expect(stage1.purpose).toBe('speaker_selection');
+    expect(stage1.candidates).toEqual(['del_1', 'del_2', 'del_3', 'del_4']);
+    const replayed1 = deterministicPick(run.seed, 'speaker_selection', run.stepSeq + 1, stage1.candidates);
+    expect(replayed1.result).toBe(stage1.result);
+    expect(replayed1.seed).toBe(stage1.seed);
+    // When the fairness filter overruled stage 1, stage 2 is recorded
+    // separately — never a stage-2 result under stage-1's seed.
+    const filteredCandidates = ['del_3', 'del_4'];
+    if (draws.length === 2) {
+      expect(filteredCandidates).not.toContain(stage1.result);
+      const stage2 = draws[1]!;
+      expect(stage2.purpose).toBe('speaker_selection_filtered');
+      expect(stage2.candidates).toEqual(filteredCandidates);
+      const replayed2 = deterministicPick(run.seed, 'speaker_selection_filtered', run.stepSeq + 1, stage2.candidates);
+      expect(replayed2.result).toBe(stage2.result);
+      expect(replayed2.seed).toBe(stage2.seed);
+      expect(stage2.seed).not.toBe(stage1.seed);
+      expect(stage2.id).not.toBe(stage1.id);
+    } else {
+      expect(filteredCandidates).toContain(stage1.result);
+    }
+    // The recognized speaker is the final draw's result.
+    const speaker = decision.events.find((item) => item.type === 'chair.speaker_recognized')?.actorId;
+    expect(speaker).toBe(draws[draws.length - 1]!.result);
+    expect(speaker).not.toBe('del_1');
+    expect(speaker).not.toBe('del_2');
+  });
+
   it('reduceFormalPoints routes a valid directed point to the target delegate', () => {
     const run = makeRun({ phase: 'formal_point_window', seed: 'fp-seed' });
     const delegates = makeDelegates();
@@ -201,9 +242,9 @@ describe('resolution reduction order', () => {
   });
 
   it('drawEffect and fallbackMotion produce deterministic audit records', () => {
-    const draw = drawEffect('run_x', 'ballot_tie', ['a', 'b'], 'seed-1', 'b');
+    const draw = drawEffect('run_x', 3, 'ballot_tie', ['a', 'b'], 'seed-1', 'b');
     expect(draw).toMatchObject({ purpose: 'ballot_tie', algorithm: 'xoshiro128**-v1', seed: 'seed-1', candidates: ['a', 'b'], result: 'b' });
-    expect(draw.id).toBe('run_x_draw_ballot_tie_seed-1');
+    expect(draw.id).toBe('run_x_draw_000003_ballot_tie_seed-1');
     const motion = fallbackMotion({ topic: 'Fallback', totalDurationSeconds: 12, speakerTimeSeconds: 4 });
     expect(motion).toEqual({ id: 'fallback', topic: 'Fallback', totalSeconds: 12, speakerSeconds: 4, fallback: true });
   });

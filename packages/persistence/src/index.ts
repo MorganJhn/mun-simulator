@@ -54,7 +54,14 @@ export class HarnessDatabase {
   }
   close(): void { this.db.close(); }
   transaction<T>(work: () => T): T { return this.db.transaction(work)(); }
-  createRun(input: { id: string; snapshotId: string; scenario: unknown; mode: 'mock' | 'provider'; seed: string; config: RunConfig; countries: string[]; state: unknown }): RunView {
+  /** §15.1: the ENTIRE run bootstrap commits in ONE transaction — scenario
+   * snapshot, run row, stream sequence, control row, delegates + research
+   * revision zero, scenario source documents + chunks + FTS rows,
+   * preparation sessions, the initial procedural snapshot (step 0), and —
+   * when `commandId` is given — the create-run idempotency record. No run
+   * record is visible before this transaction commits.
+   */
+  createRun(input: { id: string; snapshotId: string; scenario: Scenario; mode: 'mock' | 'provider'; seed: string; config: RunConfig; countries: string[]; state: unknown; commandId?: string }): RunView {
     const timestamp = now();
     return this.transaction(() => {
       const hash = sha256Canonical(input.scenario);
@@ -65,10 +72,30 @@ export class HarnessDatabase {
       const addDelegate = this.db.prepare('INSERT INTO run_delegates VALUES (?, ?, ?, ?, 0)');
       const addMemory = this.db.prepare('INSERT INTO research_revisions(run_id,delegate_id,revision,content,code_points,hash,parent_revision,committed_step_seq) VALUES(?,?,?,?,?,?,NULL,NULL)');
       for (const [index, country] of input.countries.entries()) { const baseId = `del_${index + 1}`; const id=(this.db.prepare('SELECT 1 FROM run_delegates WHERE id=?').get(baseId)===undefined)?baseId:`${input.id}_${baseId}`; addDelegate.run(id, input.id, country, index + 1); addMemory.run(input.id, id, 0, '', 0, createHash('sha256').update('').digest('hex')); }
-      return this.getRun(input.id)!;
+      // Scenario source documents, chunks, and FTS rows (§15.1).
+      const sourceInsert = this.db.prepare('INSERT OR IGNORE INTO source_documents(id,scenario_snapshot_id,title,text,hash) VALUES(?,?,?,?,?)');
+      const chunkInsert = this.db.prepare('INSERT OR IGNORE INTO source_chunks(id,source_document_id,chunk_index,text,start_offset,end_offset) VALUES(?,?,?,?,?,?)');
+      const fts = this.db.prepare('INSERT INTO source_chunks_fts(chunk_id,text) VALUES(?,?)');
+      for (const source of input.scenario.sources) {
+        sourceInsert.run(`src_${input.snapshotId}_${source.id}`, input.snapshotId, source.title, source.text, source.hash);
+        let offset = 0;
+        for (const chunk of source.chunks) {
+          const id = `chunk_${input.snapshotId}_${source.id}_${chunk.index}`;
+          chunkInsert.run(id, `src_${input.snapshotId}_${source.id}`, chunk.index, chunk.text, offset, offset + chunk.text.length);
+          fts.run(id, chunk.text);
+          offset += chunk.text.length;
+        }
+      }
+      // Preparation sessions (§15.1).
+      for (const delegate of this.delegates(input.id)) this.addSession(input.id, delegate.id, 'preparation', 1);
+      // Initial procedural snapshot at step 0 (§15.1).
+      this.db.prepare('INSERT INTO procedural_snapshots VALUES(?,?,?,?,?)').run(input.id, 0, JSON.stringify(input.state), sha256Canonical(input.state), timestamp);
+      const run = this.getRun(input.id)!;
+      // §14.5/§15.1: the idempotency record completes in the SAME transaction.
+      if (input.commandId !== undefined) this.completeCreateRequest(input.commandId, run);
+      return run;
     });
   }
-  importScenarioSources(snapshotId: string, scenario: Scenario): void { this.transaction(()=>{const sourceInsert=this.db.prepare('INSERT OR IGNORE INTO source_documents(id,scenario_snapshot_id,title,text,hash) VALUES(?,?,?,?,?)');const chunkInsert=this.db.prepare('INSERT OR IGNORE INTO source_chunks(id,source_document_id,chunk_index,text,start_offset,end_offset) VALUES(?,?,?,?,?,?)');const fts=this.db.prepare('INSERT INTO source_chunks_fts(chunk_id,text) VALUES(?,?)');for(const source of scenario.sources){sourceInsert.run(`src_${snapshotId}_${source.id}`,snapshotId,source.title,source.text,source.hash);let offset=0;for(const chunk of source.chunks){const id=`chunk_${snapshotId}_${source.id}_${chunk.index}`;chunkInsert.run(id,`src_${snapshotId}_${source.id}`,chunk.index,chunk.text,offset,offset+[...chunk.text].length);fts.run(id,chunk.text);offset+=Math.max(1,[...chunk.text].length-400);}}}); }
   getRun(id: string): RunView | undefined { const r = this.db.prepare('SELECT * FROM runs WHERE id=?').get(id) as Record<string, unknown> | undefined; if (!r) return undefined; return { id: r.id as string, status: r.status as RunStatus, phase: r.phase as ProceduralPhase, stepSeq: r.step_seq as number, seed: r.seed as string, mode: r.mode as 'mock' | 'provider', config: JSON.parse(r.config_json as string) as RunConfig, createdAt: r.created_at as string, updatedAt: r.updated_at as string }; }
   listRuns(): RunView[] { return (this.db.prepare('SELECT id FROM runs ORDER BY created_at DESC').all() as { id: string }[]).map(({ id }) => this.getRun(id)!); }
   state(runId: string): Record<string, unknown> { const row = this.db.prepare('SELECT state_json FROM runs WHERE id=?').get(runId) as { state_json: string } | undefined; if (!row) throw new Error('Run not found'); return JSON.parse(row.state_json) as Record<string, unknown>; }
@@ -192,7 +219,20 @@ export class HarnessDatabase {
     const noCommittedAttemptHasScheduledActivities=committedAttempts.every((attempt)=>{const open=this.db.prepare("SELECT COUNT(*) AS n FROM activities WHERE step_attempt_id=? AND status='scheduled'").get(attempt.id) as {n:number};return open.n===0;});
     // §7.5: activity types match the resolution purpose (compaction is never prepare_motion).
     const activityTypeMatchesResolutionPurpose=committedAttempts.every((attempt)=>{const attemptRow=this.db.prepare('SELECT resolution_type FROM step_attempts WHERE id=?').get(attempt.id) as {resolution_type:string}|undefined;if(!attemptRow)return false;const types=this.db.prepare('SELECT DISTINCT activity_type AS type FROM activities WHERE step_attempt_id=?').all(attempt.id) as Array<{type:string}>;if(attemptRow.resolution_type==='compaction')return types.length>0&&types.every((row)=>row.type==='compact_delegate_session');return types.every((row)=>row.type!=='compact_delegate_session');});
-    const checks={foreignKeys:fk,quickCheck:quick,continuousSteps,continuousEvents,continuousPublicEvents:continuousPublic,eventsHaveCommittedStep:committed.n===0,cursorsWithinTranscript:cursor.n===0,snapshotHashes,sourceHashes,memoryRevisionHashes,exportHashes,committedAttemptsHaveOnlyTerminalActivities,noCommittedAttemptHasScheduledActivities,activityTypeMatchesResolutionPurpose}; return { ok: Object.values(checks).every(Boolean), checks }; }
+    // §15.3: a complete bootstrap leaves none of these missing (detects legacy
+    // incomplete runs and any future partial bootstrap).
+    const hasScenarioSnapshot = this.db.prepare('SELECT COUNT(*) AS n FROM scenario_snapshots WHERE id=(SELECT scenario_snapshot_id FROM runs WHERE id=?)').get(runId) as { n: number };
+    const hasControlRow = this.db.prepare('SELECT COUNT(*) AS n FROM run_control WHERE run_id=?').get(runId) as { n: number };
+    const hasStreamSequence = this.db.prepare('SELECT COUNT(*) AS n FROM run_stream_sequences WHERE run_id=?').get(runId) as { n: number };
+    const hasInitialSnapshot = this.db.prepare('SELECT COUNT(*) AS n FROM procedural_snapshots WHERE run_id=? AND step_seq=0').get(runId) as { n: number };
+    const rosterSizeRow = this.db.prepare("SELECT json_extract(config_json,'$.rosterSize') AS n FROM runs WHERE id=?").get(runId) as { n: number } | undefined;
+    const delegateCount = (this.db.prepare('SELECT COUNT(*) AS n FROM run_delegates WHERE run_id=?').get(runId) as { n: number }).n;
+    const hasAllDelegates = delegateCount === (rosterSizeRow?.n ?? -1);
+    const hasPreparationSessions = this.db.prepare("SELECT COUNT(*) AS n FROM agent_sessions WHERE run_id=? AND phase='preparation'").get(runId) as { n: number };
+    const missingChunks = this.db.prepare('SELECT COUNT(*) AS n FROM source_chunks WHERE id NOT IN (SELECT chunk_id FROM source_chunks_fts)').get() as { n: number };
+    const runSourcesCompleteRow = this.db.prepare('SELECT COUNT(*) AS n FROM source_documents WHERE scenario_snapshot_id=(SELECT scenario_snapshot_id FROM runs WHERE id=?)').get(runId) as { n: number };
+    const runSourcesComplete = runSourcesCompleteRow.n > 0 && missingChunks.n === 0;
+    const checks={foreignKeys:fk,quickCheck:quick,continuousSteps,continuousEvents,continuousPublicEvents:continuousPublic,eventsHaveCommittedStep:committed.n===0,cursorsWithinTranscript:cursor.n===0,snapshotHashes,sourceHashes,memoryRevisionHashes,exportHashes,committedAttemptsHaveOnlyTerminalActivities,noCommittedAttemptHasScheduledActivities,activityTypeMatchesResolutionPurpose,runHasScenarioSnapshot:hasScenarioSnapshot.n>0,runHasControlRow:hasControlRow.n>0,runHasStreamSequence:hasStreamSequence.n>0,runHasInitialSnapshot:hasInitialSnapshot.n>0,runHasAllDelegates:hasAllDelegates,runHasPreparationSessions:hasPreparationSessions.n>0,runSourcesComplete}; return { ok: Object.values(checks).every(Boolean), checks }; }
   private verifyExportHashes(runId:string,exports:Array<{path:string;content_hash:string}>,exportRoot:string):boolean{if(!exports.length)return true;const root=resolve(exportRoot);const directory=resolve(root,runId);if(relative(root,directory).startsWith('..')||!existsSync(directory))return false;const actualDirectory=realpathSync(directory);if(relative(realpathSync(root),actualDirectory).startsWith('..'))return false;return exports.every((item)=>{const target=resolve(directory,item.path);if(relative(directory,target).startsWith('..')||!existsSync(target))return false;const actual=realpathSync(target);if(relative(actualDirectory,actual).startsWith('..'))return false;return createHash('sha256').update(readFileSync(actual)).digest('hex')===item.content_hash;});}
   acquireLease(runId: string, owner: string, ttlSeconds = 30): boolean { const expires=new Date(Date.now()+ttlSeconds*1000).toISOString(); return this.transaction(()=>{const current=this.db.prepare('SELECT owner,expires_at FROM command_leases WHERE run_id=?').get(runId) as {owner:string;expires_at:string}|undefined;if(current&&current.owner!==owner&&Date.parse(current.expires_at)>Date.now())return false;this.db.prepare('INSERT INTO command_leases(run_id,owner,expires_at) VALUES(?,?,?) ON CONFLICT(run_id) DO UPDATE SET owner=excluded.owner,expires_at=excluded.expires_at').run(runId,owner,expires);return true;}); }
   releaseLease(runId: string, owner: string): void { this.db.prepare('DELETE FROM command_leases WHERE run_id=? AND owner=?').run(runId,owner); }
@@ -307,7 +347,15 @@ export class HarnessDatabase {
   saveProviderProbe(id: string, providerId: string, model: string, configHash: string, endpointOrigin: string, capabilityJson: string, createdAt: string): void { this.db.prepare('INSERT OR REPLACE INTO provider_capability_probes(id,provider_id,model,config_hash,endpoint_origin,capability_json,raw_json,created_at) VALUES(?,?,?,?,?,?,?,?)').run(id,providerId,model,configHash,endpointOrigin,capabilityJson,capabilityJson,createdAt); }
   /** Audit-export helpers (Phase 9/§26): whitelisted table dumps plus envelope queries. */
   schemaVersion(): number { return (this.db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get() as { version: number }).version; }
-  scenarioSnapshot(runId: string): { id: string; scenario_id: string; hash: string } { const row = this.db.prepare('SELECT scenario_snapshots.id,scenario_snapshots.scenario_id,scenario_snapshots.hash FROM runs JOIN scenario_snapshots ON scenario_snapshots.id=runs.scenario_snapshot_id WHERE runs.id=?').get(runId) as { id: string; scenario_id: string; hash: string }; if (!row) throw new Error('Run not found'); return row; }
+  scenarioSnapshot(runId: string): { id: string; scenario_id: string; hash: string; content: unknown } { const row = this.db.prepare('SELECT scenario_snapshots.id,scenario_snapshots.scenario_id,scenario_snapshots.hash,scenario_snapshots.content_json FROM runs JOIN scenario_snapshots ON scenario_snapshots.id=runs.scenario_snapshot_id WHERE runs.id=?').get(runId) as { id: string; scenario_id: string; hash: string; content_json: string } | undefined; if (!row) throw new Error('Run not found'); return { id: row.id, scenario_id: row.scenario_id, hash: row.hash, content: JSON.parse(row.content_json) }; }
+  sourceDocuments(snapshotId: string): Array<{ id: string; title: string; text: string; hash: string }> { return this.db.prepare('SELECT id,title,text,hash FROM source_documents WHERE scenario_snapshot_id=? ORDER BY id').all(snapshotId) as Array<{ id: string; title: string; text: string; hash: string }>; }
+  /** §17.4/§17.5: one distinct export row per operation — never INSERT OR REPLACE. */
+  recordExport(runId: string, exportId: string, files: Map<string, string>, createdAt: string): void {
+    const insert = this.db.prepare('INSERT INTO exports(id,run_id,path,content_hash,created_at) VALUES(?,?,?,?,?)');
+    for (const [relative, content] of files) {
+      insert.run(`exp_${exportId}_${createHash('sha256').update(relative).digest('hex').slice(0, 12)}`, runId, `${exportId}/${relative}`, createHash('sha256').update(content).digest('hex'), createdAt);
+    }
+  }
   votesForRun(runId: string): unknown[] { return this.db.prepare('SELECT votes.* FROM votes JOIN ballots ON ballots.id=votes.ballot_id WHERE ballots.run_id=? ORDER BY ballots.created_step_seq,votes.delegate_id').all(runId) as unknown[]; }
   tableRows(runId: string, table: string, orderBy: string): unknown[] { const allowed = ['resolution_steps','trace_events','procedural_snapshots','agent_sessions','invocations','provider_messages','context_telemetry','tool_calls','research_revisions','notebook_revisions','source_accesses','motions','ballots','random_draws','step_attempts','activities','activity_trace_nodes','runtime_events','stream_moments','run_control']; if (!allowed.includes(table)) throw new Error('Table not exportable'); if (!/^[a-z_]+$/.test(orderBy)) throw new Error('Invalid order'); return this.db.prepare(`SELECT * FROM ${table} WHERE run_id=? ORDER BY ${orderBy}`).all(runId) as unknown[]; }
 

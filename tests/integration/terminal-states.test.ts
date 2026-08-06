@@ -155,7 +155,7 @@ describe('terminal-state guarantees (§7)', () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-terminal-reject-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const config: RunConfig = { scenarioId: 'smoke-paros', seed: 's', mode: 'mock', mockProfile: 'happy_path', rosterSize: 4, provider: { endpoint: 'mock', model: 'mock', reasoningEffort: 'low', timeoutSeconds: 30, opportunityTimeoutSeconds: 60, concurrency: 4 }, limits: { preparationContinuations: 4, sourceReads: 6, bankCodePoints: 4000, notebookCodePoints: 4000, conferenceContinuations: 6, speechRate: 120 } };
-    const run = store.createRun({ id: 'run_sched_guard', snapshotId: 'snap', scenario: { id: 'x' }, mode: 'mock', seed: 's', config, countries: ['A', 'B', 'C', 'D'], state: { phase: 'preparation' } });
+    const run = store.createRun({ id: 'run_sched_guard', snapshotId: 'snap', scenario: { id: 'x', sources: [] } as unknown as import('../../packages/scenario/src/index.js').Scenario, mode: 'mock', seed: 's', config, countries: ['A', 'B', 'C', 'D'], state: { phase: 'preparation' } });
     const now = new Date().toISOString();
     store.insertAttempt('sat_sched', run.id, null, 1, 'preparation', 'research_assignment', 'running', 'engine', 1, 1, null, now, null, null, null, 1);
     store.insertActivity('act_sched', run.id, 'sat_sched', null, null, null, 'opp', 'del_1', 'research_assignment', 'procedural', null, 'scheduled', null, null, null, 1, null, now, null);

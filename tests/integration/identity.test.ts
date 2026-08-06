@@ -25,7 +25,7 @@ function makeConfig(): RunConfig {
 }
 
 function makeRun(store: HarnessDatabase, id: string): string {
-  const run = store.createRun({ id, snapshotId: `snap_${id}`, scenario: { id: 'x' }, mode: 'mock', seed: 's', config: makeConfig(), countries: ['A', 'B', 'C', 'D'], state: { phase: 'preparation' } });
+  const run = store.createRun({ id, snapshotId: `snap_${id}`, scenario: { id: 'x', sources: [] } as unknown as import('../../packages/scenario/src/index.js').Scenario, mode: 'mock', seed: 's', config: makeConfig(), countries: ['A', 'B', 'C', 'D'], state: { phase: 'preparation' } });
   return run.id;
 }
 

@@ -103,7 +103,17 @@ export class HarnessApplication {
     if (!control) throw new Error('Run not found');
     return control;
   }
-  async createRun(input: CreateRunInput): Promise<RunView> { const scenarioId=input.scenarioId??'paros-2024';const scenario=loadScenario(this.scenarioRoot,scenarioId);const mode=input.mode??'mock';const mockProfile=input.mockProfile??'happy_path';const provider=input.provider??{};const defaults=this.runtimeSettings().provider;const limits=input.limits??{};const config:RunConfig={scenarioId,seed:input.seed??scenario.defaultSeed,mode,mockProfile,rosterSize:scenario.delegations.length,provider:{endpoint:this.providerEndpoint(provider.endpoint),model:provider.model??input.model??defaults.model,reasoningEffort:provider.reasoningEffort??input.reasoningEffort??defaults.reasoningEffort,timeoutSeconds:provider.timeoutSeconds??defaults.timeoutSeconds,opportunityTimeoutSeconds:provider.opportunityTimeoutSeconds??defaults.opportunityTimeoutSeconds,concurrency:provider.concurrency??defaults.concurrency},limits:{preparationContinuations:limits.preparationContinuations??16,sourceReads:limits.sourceReads??12,bankCodePoints:limits.bankCodePoints??16000,notebookCodePoints:limits.notebookCodePoints??8000,conferenceContinuations:limits.conferenceContinuations??8,speechRate:limits.speechRate??130}};if(mode==='provider')await this.ensureProviderProbe(config);const id=`run_${randomUUID().replaceAll('-','')}`;const snapshotId=`snap_${randomUUID().replaceAll('-','')}`;const run=this.store.createRun({id,snapshotId,scenario,mode,seed:config.seed,config,countries:scenario.delegations,state:initialState()});this.store.importScenarioSources(snapshotId,scenario);for(const delegate of this.store.delegates(id))this.store.addSession(id,delegate.id,'preparation',1);this.engines.set(id,this.engineFor(config));this.spine.runStatusChanged(id,'created',run.status);return run; }
+  async createRun(input: CreateRunInput, commandId?: string): Promise<RunView> { const scenarioId=input.scenarioId??'paros-2024';const scenario=loadScenario(this.scenarioRoot,scenarioId);const mode=input.mode??'mock';const mockProfile=input.mockProfile??'happy_path';const provider=input.provider??{};const defaults=this.runtimeSettings().provider;const limits=input.limits??{};const config:RunConfig={scenarioId,seed:input.seed??scenario.defaultSeed,mode,mockProfile,rosterSize:scenario.delegations.length,provider:{endpoint:this.providerEndpoint(provider.endpoint),model:provider.model??input.model??defaults.model,reasoningEffort:provider.reasoningEffort??input.reasoningEffort??defaults.reasoningEffort,timeoutSeconds:provider.timeoutSeconds??defaults.timeoutSeconds,opportunityTimeoutSeconds:provider.opportunityTimeoutSeconds??defaults.opportunityTimeoutSeconds,concurrency:provider.concurrency??defaults.concurrency},limits:{preparationContinuations:limits.preparationContinuations??16,sourceReads:limits.sourceReads??12,bankCodePoints:limits.bankCodePoints??16000,notebookCodePoints:limits.notebookCodePoints??8000,conferenceContinuations:limits.conferenceContinuations??8,speechRate:limits.speechRate??130}};if(mode==='provider')await this.ensureProviderProbe(config);const id=`run_${randomUUID().replaceAll('-','')}`;const snapshotId=`snap_${randomUUID().replaceAll('-','')}`;
+    // §15.1: the ENTIRE bootstrap — run records, scenario sources + FTS,
+    // preparation sessions, initial procedural snapshot, and (when given) the
+    // create-run idempotency record — commits in ONE store transaction. No
+    // run is visible before that transaction commits.
+    const run=this.store.createRun({id,snapshotId,scenario,mode,seed:config.seed,config,countries:scenario.delegations,state:initialState(),...(commandId===undefined?{}:{commandId})});
+    // §15.2: post-commit — cache the engine and publish the initial status
+    // event; a publish failure must NOT remove the durable run.
+    this.engines.set(id,this.engineFor(config));
+    try{this.spine.runStatusChanged(id,'created',run.status);}catch{/* §15.2: publish is best-effort after the durable commit. */}
+    return run; }
   async createRunIdempotent(commandId:string,input:CreateRunInput):Promise<RunView>{
     // §14.5/§16.2: canonical request hash; the key is reserved transactionally
     // BEFORE any run record exists so concurrent requests with one key cannot
@@ -128,9 +138,9 @@ export class HarnessApplication {
       throw Object.assign(new Error('The create request is still being bootstrapped.'),{code:'idempotency_conflict'});
     }
     try{
-      const run=await this.createRun(input);
-      this.store.completeCreateRequest(commandId,run);
-      return run;
+      // §14.5/§15.1: the idempotency record completes inside the bootstrap
+      // transaction — a crash mid-bootstrap rolls back the completion too.
+      return await this.createRun(input, commandId);
     }catch(error){
       // The bootstrap failed: release the reservation so the key can retry.
       this.store.releaseCreateRequest(commandId);

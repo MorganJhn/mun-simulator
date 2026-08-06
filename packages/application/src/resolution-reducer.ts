@@ -35,9 +35,12 @@ export interface StepDecision {
 
 const event = (visibility: TraceEvent['visibility'], type: string, content: string, actorId: string | null = null, payload: Record<string, unknown> = {}): StepEvent => ({ visibility, type, content, actorId, payload });
 
-/** §15.2: deterministic draw record for audit trails. */
-export function drawEffect(runId: string, purpose: string, candidates: string[], seed: string, result: string): NonNullable<CommitEffects['randomDraws']>[number] {
-  return { id: `${runId}_draw_${purpose}_${seed.slice(0, 16)}`, purpose, algorithm: 'xoshiro128**-v1', seed, candidates, result };
+/** §15.2/§18: deterministic draw record for audit trails. The id carries the
+ * run, the step, and the purpose (stage ordinals are encoded in the purpose
+ * name, e.g. speaker_selection vs speaker_selection_filtered), so every draw
+ * has a unique identity and a replay can reproduce it exactly. */
+export function drawEffect(runId: string, stepSeq: number, purpose: string, candidates: string[], seed: string, result: string): NonNullable<CommitEffects['randomDraws']>[number] {
+  return { id: `${runId}_draw_${String(stepSeq).padStart(6, '0')}_${purpose}_${seed.slice(0, 12)}`, purpose, algorithm: 'xoshiro128**-v1', seed, candidates, result };
 }
 
 /** §15.2: the scenario fallback caucus as a selected-motion shape. */
@@ -130,7 +133,7 @@ export function reduceMotionWindow(run: RunView, state: ProceduralState, delegat
  * (longest first, ties broken by draw); fall back to the scenario caucus.
  */
 export function reduceMotionValidation(run: RunView, state: ProceduralState, rows: Array<{ id: string; topic: string; total_seconds: number; speaker_seconds: number }>, fallbackCaucus: { topic: string; totalDurationSeconds: number; speakerTimeSeconds: number }): StepDecision {
-  if(!rows.length){const fallback=fallbackMotion(fallbackCaucus);state.selectedMotion=fallback;state.caucusRemaining=fallback.totalSeconds;return { type: 'caucus.fallback', summary: 'caucus.fallback', phase: 'caucus_open', events: [event('public','chair.fallback_caucus',`The Chair opens a ${fallback.totalSeconds}-second moderated caucus with ${fallback.speakerSeconds}-second speaking time on “${fallback.topic}”.`)] }}const top=rows.filter((row)=>row.total_seconds===rows[0]!.total_seconds&&row.speaker_seconds===rows[0]!.speaker_seconds);const draw=deterministicPick(run.seed,'motion_order_tie_break',run.stepSeq+1,top.map((row)=>row.id));const first=rows.find((row)=>row.id===draw.result)!;const ordered=[first,...rows.filter((row)=>row.id!==first.id)];state.orderedMotionIds=ordered.map((row)=>row.id);state.motionCursor=0;state.selectedMotion={id:first.id,topic:first.topic,totalSeconds:first.total_seconds,speakerSeconds:first.speaker_seconds,fallback:false};return { type: 'motion.ordered', summary: 'motion.ordered', phase: 'motion_ballot', events: [event('public','chair.motion_order','The Chair will vote on the valid motions in procedural order.',null,{motionIds:state.orderedMotionIds})], effects: { randomDraws: [drawEffect(run.id,'motion_order_tie_break',top.map((row)=>row.id),draw.seed,draw.result)] } } 
+  if(!rows.length){const fallback=fallbackMotion(fallbackCaucus);state.selectedMotion=fallback;state.caucusRemaining=fallback.totalSeconds;return { type: 'caucus.fallback', summary: 'caucus.fallback', phase: 'caucus_open', events: [event('public','chair.fallback_caucus',`The Chair opens a ${fallback.totalSeconds}-second moderated caucus with ${fallback.speakerSeconds}-second speaking time on “${fallback.topic}”.`)] }}const top=rows.filter((row)=>row.total_seconds===rows[0]!.total_seconds&&row.speaker_seconds===rows[0]!.speaker_seconds);const draw=deterministicPick(run.seed,'motion_order_tie_break',run.stepSeq+1,top.map((row)=>row.id));const first=rows.find((row)=>row.id===draw.result)!;const ordered=[first,...rows.filter((row)=>row.id!==first.id)];state.orderedMotionIds=ordered.map((row)=>row.id);state.motionCursor=0;state.selectedMotion={id:first.id,topic:first.topic,totalSeconds:first.total_seconds,speakerSeconds:first.speaker_seconds,fallback:false};return { type: 'motion.ordered', summary: 'motion.ordered', phase: 'motion_ballot', events: [event('public','chair.motion_order','The Chair will vote on the valid motions in procedural order.',null,{motionIds:state.orderedMotionIds})], effects: { randomDraws: [drawEffect(run.id, run.stepSeq + 1, 'motion_order_tie_break', top.map((row) => row.id), draw.seed, draw.result)] } } 
 }
 
 /**
@@ -173,7 +176,16 @@ export function reduceFloorWindow(run: RunView, state: ProceduralState, delegate
   if (answers === null) {
     return { type: 'caucus.time_expired', summary: 'caucus.time_expired', phase: 'caucus_closed', events: [event('public','chair.caucus_closed','The Chair closes the caucus.')] };
   }
-  const requesters=delegates.filter((_,index)=>answers[index]?.toolCalls[0]?.name==='request_floor').map((delegate)=>delegate.id); if(!requesters.length)return { type: 'caucus.no_speakers', summary: 'caucus.no_speakers', phase: 'caucus_closed', events: [event('public','chair.no_speakers','The Chair received no requests for the floor and closes the caucus.')] }; const counts=Object.fromEntries(delegates.map((delegate)=>[delegate.id,delegate.speakingCount]));const picked=deterministicPick(run.seed,'speaker_selection',run.stepSeq+1,requesters);const speaker=selectSpeaker(requesters,counts,state.priorSpeaker,(candidates)=>candidates.includes(picked.result)?picked.result:deterministicPick(run.seed,'speaker_selection_filtered',run.stepSeq+1,candidates).result)!;state.currentSpeaker=speaker;return { type: 'speaker.recognized', summary: 'speaker.recognized', phase: 'speaker_recognition', events: [event('public','chair.speaker_recognized',`The Chair recognizes ${delegates.find((delegate)=>delegate.id===speaker)!.country}.`,speaker,{requesters,seed:picked.seed})], effects: { randomDraws: [drawEffect(run.id,'speaker_selection',requesters,picked.seed,speaker)] } }; 
+  const requesters=delegates.filter((_,index)=>answers[index]?.toolCalls[0]?.name==='request_floor').map((delegate)=>delegate.id); if(!requesters.length)return { type: 'caucus.no_speakers', summary: 'caucus.no_speakers', phase: 'caucus_closed', events: [event('public','chair.no_speakers','The Chair received no requests for the floor and closes the caucus.')] }; const counts=Object.fromEntries(delegates.map((delegate)=>[delegate.id,delegate.speakingCount]));const picked=deterministicPick(run.seed,'speaker_selection',run.stepSeq+1,requesters);
+// §18.2: record EVERY selection stage separately with its own seed and
+// candidates — never a stage-2 result under stage-1's seed.
+const drawEffects=[drawEffect(run.id,run.stepSeq+1,'speaker_selection',requesters,picked.seed,picked.result)];
+const speaker=selectSpeaker(requesters,counts,state.priorSpeaker,(candidates)=>{
+  if(candidates.includes(picked.result))return picked.result;
+  const filtered=deterministicPick(run.seed,'speaker_selection_filtered',run.stepSeq+1,candidates);
+  drawEffects.push(drawEffect(run.id,run.stepSeq+1,'speaker_selection_filtered',candidates,filtered.seed,filtered.result));
+  return filtered.result;
+})!;state.currentSpeaker=speaker;return { type: 'speaker.recognized', summary: 'speaker.recognized', phase: 'speaker_recognition', events: [event('public','chair.speaker_recognized',`The Chair recognizes ${delegates.find((delegate)=>delegate.id===speaker)!.country}.`,speaker,{requesters,seed:picked.seed})], effects: { randomDraws: drawEffects } }; 
 }
 
 /**

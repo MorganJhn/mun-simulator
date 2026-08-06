@@ -92,7 +92,7 @@ describe('commit-time fencing (§4)', () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-fencing-status-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const config: RunConfig = { scenarioId: 'smoke-paros', seed: 's', mode: 'mock', mockProfile: 'happy_path', rosterSize: 4, provider: { endpoint: 'mock', model: 'mock', reasoningEffort: 'low', timeoutSeconds: 30, opportunityTimeoutSeconds: 60, concurrency: 4 }, limits: { preparationContinuations: 4, sourceReads: 6, bankCodePoints: 4000, notebookCodePoints: 4000, conferenceContinuations: 6, speechRate: 120 } };
-    const run = store.createRun({ id: 'run_status_check', snapshotId: 'snap', scenario: { id: 'x' }, mode: 'mock', seed: 's', config, countries: ['A', 'B', 'C', 'D'], state: { phase: 'preparation' } });
+    const run = store.createRun({ id: 'run_status_check', snapshotId: 'snap', scenario: { id: 'x', sources: [] } as unknown as import('../../packages/scenario/src/index.js').Scenario, mode: 'mock', seed: 's', config, countries: ['A', 'B', 'C', 'D'], state: { phase: 'preparation' } });
     store.insertAttempt('sat_not_running', run.id, null, 1, 'preparation', 'research_assignment', 'abandoned', 'worker-a', 1, 1, null, new Date().toISOString(), null, null, null);
     store.db.prepare("UPDATE run_control SET worker_owner='worker-a',worker_epoch=1,lease_expires_at=?,active_attempt_id='sat_not_running' WHERE run_id=?").run(new Date(Date.now() + 60_000).toISOString(), run.id);
     expect(() => store.commitStep(run.id, 'research_assignment', 'test', { phase: 'preparation', state: { phase: 'preparation' }, events: [], attempt: { id: 'sat_not_running' } })).toThrow(/abandoned; only a running attempt/);

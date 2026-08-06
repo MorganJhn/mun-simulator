@@ -8,7 +8,7 @@
     "steps": [],
     "events": [],
     "publicEvents": [],
-    "stateHash": null
+    "stateHash": "518e36887e66ebe0c1e9817f0ecbb960c18311bf96bd7d1fd39676dabb6e22ec"
   },
   "no_action": {
     "scenarioId": "smoke-paros",
@@ -19,7 +19,7 @@
     "steps": [],
     "events": [],
     "publicEvents": [],
-    "stateHash": null
+    "stateHash": "518e36887e66ebe0c1e9817f0ecbb960c18311bf96bd7d1fd39676dabb6e22ec"
   },
   "fault_injection": {
     "scenarioId": "smoke-paros",
@@ -30,6 +30,6 @@
     "steps": [],
     "events": [],
     "publicEvents": [],
-    "stateHash": null
+    "stateHash": "518e36887e66ebe0c1e9817f0ecbb960c18311bf96bd7d1fd39676dabb6e22ec"
   }
 }

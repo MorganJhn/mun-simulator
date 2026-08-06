@@ -17,6 +17,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
+import { SimulationEngine } from '../../packages/engine/src/index.js';
+import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput, type ProviderCallResult } from '../../packages/providers/src/index.js';
 
 async function setup(profile: 'happy_path' | 'no_action' = 'happy_path', seed = 'session-kernel') {
   const root = mkdtempSync(join(tmpdir(), 'mun-session-kernel-'));
@@ -35,6 +37,30 @@ async function advanceUntil(app: HarnessApplication, runId: string, predicate: (
     await app.advanceOneStep(runId);
   }
   throw new Error('The predicate never held within 200 steps.');
+}
+
+/** §remediation: a fresh formal motion window. Window 1: three identical
+ * moderated motions (A1..A3), the first passes, session 1 opens and closes.
+ * Window 2: three new motions (B1..B3) — or none when `emptySecondWindow`
+ * (the fallback regression). Without the reset the state would carry A's
+ * into window 2 — ordering and the ballot would reuse them. */
+function windowedProvider(emptySecondWindow = false): { provider: ProviderAdapter; motionIntentCalls: () => number } {
+  const inner = new DeterministicMockAdapter('happy_path');
+  let motionIntentCalls = 0;
+  const provider: ProviderAdapter = {
+    id: 'window-script',
+    async countTokens(input) { return inner.countTokens(input); },
+    async probe() { return inner.probe(); },
+    async complete(input: ProviderCallInput): Promise<ProviderCallResult> {
+      if (input.reason === 'motion_intent') {
+        motionIntentCalls += 1;
+        // Window 2 (calls 4..6): nobody raises a motion.
+        if (emptySecondWindow && motionIntentCalls > 3) return { content: '', toolCalls: [{ id: 'no-motion', name: 'end_turn', arguments: { opportunity_id: input.opportunityId, outcome: 'no_action' } }], rawRequest: {}, rawResponse: {}, usage: { inputTokens: 1, outputTokens: 1 } };
+      }
+      return inner.complete(input);
+    },
+  };
+  return { provider, motionIntentCalls: () => motionIntentCalls };
 }
 
 describe('session kernel (§Phase-1)', () => {
@@ -131,6 +157,95 @@ describe('session kernel (§Phase-1)', () => {
     expect((after.activeSession as { currentSpeakerId: string | null }).currentSpeakerId).toBe(speakerBefore);
     expect(reopened.events(run.id, 'public').some((item) => item.type === 'speech.delivered')).toBe(true);
     reopened.close();
+  });
+
+  it('§remediation: a fresh motion window never reuses prior-window motions in ordering or ballots', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-window-isolation-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const { provider } = windowedProvider();
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { engineFactory: () => new SimulationEngine(store, provider) });
+    const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'window-isolation' });
+    // Window 1: three motions; the first passes and opens session 1.
+    await advanceUntil(app, run.id, (phase) => phase === 'motion_validation');
+    const window1 = store.db.prepare('SELECT id FROM motions_v2 WHERE run_id=? ORDER BY id').all(run.id) as Array<{ id: string }>;
+    expect(window1).toHaveLength(3);
+    const window1Step = (store.db.prepare('SELECT created_step_seq FROM motions_v2 WHERE run_id=? ORDER BY id LIMIT 1').get(run.id) as { created_step_seq: number }).created_step_seq;
+    // Motion A passes; session 1 opens and closes back into a fresh window.
+    await advanceUntil(app, run.id, (phase, state) => phase === 'motion_window' && state.sessionCount === 1);
+    expect(store.state(run.id).motionIds).toEqual([]);
+    // Window 2 creates three new motions; then the validation step orders them.
+    await advanceUntil(app, run.id, (phase) => phase === 'motion_validation');
+    const window2 = store.db.prepare('SELECT id FROM motions_v2 WHERE run_id=? AND created_step_seq > ? ORDER BY id').all(run.id, window1Step) as Array<{ id: string }>;
+    expect(window2).toHaveLength(3);
+    const state2 = store.state(run.id) as { motionIds: string[] };
+    // The motion step carries ONLY the current-window motions forward.
+    expect(state2.motionIds).toEqual(window2.map((row) => row.id));
+    expect(state2.motionIds.some((id: string) => window1.some((row) => row.id === id))).toBe(false);
+    await app.advanceOneStep(run.id); // motion_validation: orders the window
+    const afterValidation = store.state(run.id) as { orderedMotionIds: string[] };
+    expect(afterValidation.orderedMotionIds).toHaveLength(3);
+    expect(afterValidation.orderedMotionIds.some((id: string) => window1.some((row) => row.id === id))).toBe(false);
+    expect(new Set(afterValidation.orderedMotionIds)).toEqual(new Set(window2.map((row) => row.id)));
+    const orderEvent = store.events(run.id, 'public').filter((item) => item.type === 'chair.motion_order').at(-1)!;
+    expect(orderEvent.payload.motionIds).toEqual(afterValidation.orderedMotionIds);
+    // The second ballot references a window-2 motion and session 2 opens from it.
+    await advanceUntil(app, run.id, (phase, state) => phase === 'session_execution' && state.sessionCount === 2);
+    const session2 = store.sessionHistory(run.id)[1]!;
+    const originRefId = store.sessionRow(session2.id)!.originRefId;
+    expect(session2.originType).toBe('passed_motion');
+    expect(window2.map((row) => row.id)).toContain(originRefId);
+    expect(window1.some((row) => row.id === originRefId)).toBe(false);
+    const ballot = store.db.prepare('SELECT motion_id FROM ballots WHERE run_id=? ORDER BY created_step_seq DESC LIMIT 1').get(run.id) as { motion_id: string | null };
+    expect(window2.map((row) => row.id)).toContain(ballot.motion_id);
+    store.close();
+  });
+
+  it('§remediation: recovery after a reopen sees only the current-window motions', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-window-recovery-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const { provider } = windowedProvider();
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { engineFactory: () => new SimulationEngine(store, provider) });
+    const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'window-recovery' });
+    // Window 1 passes motion A, session 1 closes, window 2 commits its motions.
+    await advanceUntil(app, run.id, (phase, state) => phase === 'motion_validation' && state.sessionCount === 1);
+    const window2Step = (store.db.prepare('SELECT MAX(created_step_seq) AS step FROM motions_v2 WHERE run_id=?').get(run.id) as { step: number }).step;
+    const window1 = store.db.prepare('SELECT id FROM motions_v2 WHERE run_id=? AND created_step_seq < ? ORDER BY id').all(run.id, window2Step) as Array<{ id: string }>;
+    expect(window1).toHaveLength(3);
+    const current = store.db.prepare('SELECT id FROM motions_v2 WHERE run_id=? AND created_step_seq=? ORDER BY id').all(run.id, window2Step) as Array<{ id: string }>;
+    expect(current).toHaveLength(3);
+    store.close();
+    // Reopen the database before validation: only the window-2 ids survive.
+    const reopened = new HarnessDatabase(join(root, 'db.sqlite'));
+    const app2 = new HarnessApplication(reopened, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { engineFactory: () => new SimulationEngine(reopened, provider) });
+    expect(reopened.state(run.id).motionIds).toEqual(current.map((row) => row.id));
+    await app2.advanceOneStep(run.id);
+    const after = reopened.state(run.id) as { orderedMotionIds: string[] };
+    expect(after.orderedMotionIds).toEqual(current.map((row) => row.id));
+    expect(after.orderedMotionIds.some((id: string) => window1.some((row) => row.id === id))).toBe(false);
+    reopened.close();
+  });
+
+  it('§remediation: a window with no valid motions opens the fallback caucus without reusing a passed motion', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-window-fallback-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const { provider } = windowedProvider(true);
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { engineFactory: () => new SimulationEngine(store, provider) });
+    const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'window-fallback' });
+    // Window 1: motion A passes; session 1 opens from it and closes.
+    await advanceUntil(app, run.id, (phase, state) => phase === 'motion_window' && state.sessionCount === 1);
+    const window1 = store.db.prepare('SELECT id FROM motions_v2 WHERE run_id=? ORDER BY id').all(run.id) as Array<{ id: string }>;
+    expect(window1).toHaveLength(3);
+    // Window 2: no valid motions — the fallback caucus must open, not A.
+    await advanceUntil(app, run.id, (phase, state) => phase === 'session_execution' && state.sessionCount === 2);
+    const session2 = store.sessionHistory(run.id)[1]!;
+    expect(session2.originType).toBe('scenario_fallback');
+    const state = store.state(run.id);
+    expect(state.motionIds).toEqual([]);
+    expect(state.selectedMotionId).toBeNull();
+    expect(store.events(run.id, 'public').some((item) => item.type === 'chair.fallback_caucus')).toBe(true);
+    const window2Motions = store.db.prepare('SELECT COUNT(*) AS n FROM motions_v2 WHERE run_id=? AND id NOT IN (SELECT id FROM motions_v2 WHERE run_id=? AND created_step_seq <= ?)').get(run.id, run.id, window1[0]!.id) as { n: number };
+    expect(window2Motions.n).toBe(0);
+    store.close();
   });
 
   it('a no_action run still closes both sessions and completes deterministically', async () => {

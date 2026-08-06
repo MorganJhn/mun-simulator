@@ -7,7 +7,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import { deterministicPick } from '../../packages/domain/src/prng.js';
-import { SESSION_COMPLETION_BUDGET, type ModeratedCaucusSession } from '../../packages/domain/src/session.js';
+import { committeeCompletionReached, type CommitteeCompletionPolicy, type ModeratedCaucusSession } from '../../packages/domain/src/session.js';
+import { resetMotionWindowState } from '../../packages/application/src/resolution-reducer.js';
 import type { ActivityOutcome } from '../../packages/domain/src/resolution-outcome.js';
 import type { DelegateView, MotionType, MotionView, RunView, ToolCallInput, ToolName } from '../../packages/contracts/src/index.js';
 import { DEFAULT_PRECEDENCE, DEFAULT_PROCEDURE_CONFIGURATION, type MotionValidationContext } from '../../packages/domain/src/motions.js';
@@ -124,14 +125,14 @@ function outcome(overrides: Partial<ActivityOutcome> = {}): ActivityOutcome {
 
 const systemOutcome = (): ActivityOutcome => outcome({ activityId: 'act_sys', actorId: null, diagnostics: {} });
 
-function reduceStage(session: ModeratedCaucusSession, state: ProceduralState, delegates: DelegateView[], outcomes: ActivityOutcome[], context: { pointsEnabled?: boolean; latestPublic?: number; priorEvents?: number } = {}) {
+function reduceStage(session: ModeratedCaucusSession, state: ProceduralState, delegates: DelegateView[], outcomes: ActivityOutcome[], context: { pointsEnabled?: boolean; latestPublic?: number; priorEvents?: number; completion?: CommitteeCompletionPolicy } = {}) {
   return moderatedCaucusHandler.reduce({
     run: makeRun(),
     state,
     session,
     delegates,
     outcomes,
-    context: { pointsEnabled: context.pointsEnabled ?? true, latestPublic: context.latestPublic ?? 5, priorEvents: context.priorEvents ?? 3 },
+    context: { pointsEnabled: context.pointsEnabled ?? true, latestPublic: context.latestPublic ?? 5, priorEvents: context.priorEvents ?? 3, completion: context.completion ?? { maxSessions: null } },
   });
 }
 
@@ -311,9 +312,13 @@ describe('resolution reduction order', () => {
   });
 
   it('reduceReset clears the procedural session and emits a reset event', () => {
-    const decision = reduceReset([{ id: 'del_1', country: 'C1', rosterPosition: 1, speakingCount: 2 }]);
+    const state = makeState({ motionIds: ['mot_old'], orderedMotionIds: ['mot_old'], selectedMotionId: 'mot_old' });
+    const decision = reduceReset(state, [{ id: 'del_1', country: 'C1', rosterPosition: 1, speakingCount: 2 }]);
     expect(decision.type).toBe('conference.reset_completed');
     expect(decision.events[0]).toMatchObject({ type: 'conference.reset_completed' });
+    // conference_reset enters a FRESH motion window: prior-window ids are gone.
+    expect(state.motionIds).toEqual([]);
+    expect(state.selectedMotionId).toBeNull();
   });
 
   it('an expired floor window closes the caucus (system outcome, no requests)', () => {
@@ -425,16 +430,65 @@ describe('resolution reduction order', () => {
     expect(state.activeSession).toBeNull();
   });
 
-  it(`explicit completion: only the ${SESSION_COMPLETION_BUDGET}nd closed session completes the run`, () => {
+  it('the default completion policy never completes on session count and resets the window', () => {
     const session = makeSession('closing', { status: 'closing' });
-    const state = makeState({ activeSession: session, sessionCount: SESSION_COMPLETION_BUDGET });
+    const state = makeState({ activeSession: session, sessionCount: 2 });
     const decision = reduceStage(session, state, makeDelegates(), [systemOutcome()]);
+    expect(decision.type).toBe('session.closed');
+    expect(decision.phase).toBe('motion_window');
+    expect(decision.status).toBeUndefined();
+    expect(decision.effects?.sessionCloses).toHaveLength(1);
+    expect(state.activeSession).toBeNull();
+    // A fresh window starts clean: historical motions stay in persistence.
+    expect(state.motionIds).toEqual([]);
+    expect(state.orderedMotionIds).toEqual([]);
+    expect(state.motionCursor).toBe(0);
+    expect(state.selectedMotionId).toBeNull();
+  });
+
+  it('the default policy closes a third session back into the motion window', () => {
+    const session = makeSession('closing', { status: 'closing' });
+    const state = makeState({ activeSession: session, sessionCount: 3, motionIds: ['mot_old_1'], selectedMotionId: 'mot_old_1' });
+    const decision = reduceStage(session, state, makeDelegates(), [systemOutcome()]);
+    expect(decision.type).toBe('session.closed');
+    expect(decision.phase).toBe('motion_window');
+    expect(state.motionIds).toEqual([]);
+  });
+
+  it('maxSessions: 2 completes after the second closed session', () => {
+    const session = makeSession('closing', { status: 'closing' });
+    const state = makeState({ activeSession: session, sessionCount: 2 });
+    const decision = reduceStage(session, state, makeDelegates(), [systemOutcome()], { completion: { maxSessions: 2 } });
     expect(decision.type).toBe('run.completed');
     expect(decision.phase).toBe('run_complete');
     expect(decision.status).toBe('completed');
     expect(decision.events[0]).toMatchObject({ type: 'run.completed' });
     expect(decision.effects?.sessionCloses).toHaveLength(1);
     expect(state.activeSession).toBeNull();
+  });
+
+  it('maxSessions: 3 does not complete after two closed sessions', () => {
+    const session = makeSession('closing', { status: 'closing' });
+    const state = makeState({ activeSession: session, sessionCount: 2 });
+    const decision = reduceStage(session, state, makeDelegates(), [systemOutcome()], { completion: { maxSessions: 3 } });
+    expect(decision.type).toBe('session.closed');
+    expect(decision.phase).toBe('motion_window');
+  });
+
+  it('committeeCompletionReached is a pure policy decision', () => {
+    expect(committeeCompletionReached(0, { maxSessions: null })).toBe(false);
+    expect(committeeCompletionReached(2, { maxSessions: null })).toBe(false);
+    expect(committeeCompletionReached(1, { maxSessions: 2 })).toBe(false);
+    expect(committeeCompletionReached(2, { maxSessions: 2 })).toBe(true);
+    expect(committeeCompletionReached(3, { maxSessions: 2 })).toBe(true);
+  });
+
+  it('resetMotionWindowState clears every current-window field only', () => {
+    const state = makeState({ motionIds: ['a'], orderedMotionIds: ['a'], motionCursor: 1, selectedMotionId: 'a', activeSession: makeSession('opening'), sessionCount: 2 });
+    resetMotionWindowState(state);
+    expect(state).toMatchObject({ motionIds: [], orderedMotionIds: [], motionCursor: 0, selectedMotionId: null });
+    expect(state.activeSession).not.toBeNull();
+    expect(state.sessionCount).toBe(2);
   });
 
   it('openSession enforces one active session per run (second open replaces only with explicit consent — rows are guarded by the unique index)', () => {

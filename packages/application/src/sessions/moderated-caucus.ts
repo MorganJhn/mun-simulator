@@ -16,13 +16,13 @@
 import type { DelegateView, RunView } from '../../../contracts/src/index.js';
 import { DeterministicIdGenerator } from '../../../persistence/src/index.js';
 import type { ActivityOutcome } from '../../../domain/src/resolution-outcome.js';
-import { SESSION_COMPLETION_BUDGET, type ModeratedCaucusSession } from '../../../domain/src/session.js';
+import { committeeCompletionReached, type CommitteeCompletionPolicy, type ModeratedCaucusSession } from '../../../domain/src/session.js';
 import { evaluateSpeech, selectSpeaker } from '../../../domain/src/procedure.js';
 import { deterministicPick } from '../../../domain/src/prng.js';
 import { codePointLength } from '../../../domain/src/text.js';
 import type { PlannedActivity, ResolutionPlan } from '../../../domain/src/resolution-plan.js';
 import type { CommitEffects } from '../../../persistence/src/index.js';
-import { drawEffect, type StepDecision } from '../resolution-reducer.js';
+import { drawEffect, resetMotionWindowState, type StepDecision } from '../resolution-reducer.js';
 import type { SessionHandler } from '../session-registry.js';
 import type { ProceduralState, StepEvent } from '../step-committer.js';
 
@@ -209,14 +209,18 @@ function reducePointResponse(state: ProceduralState, session: ModeratedCaucusSes
   return update(state, session, correct ? 'point.answered' : 'point.unanswered', correct ? 'point.answered' : 'point.unanswered', [correct ? event('public', 'point.answered', `${delegate!.country} answers the directed point.`, delegate!.id, { pointEventId: pending.eventId, text: String(tool?.arguments.text ?? '') }) : event('public', 'chair.point_unanswered', delegate ? `The Chair records no valid answer from ${delegate.country}.` : 'The Chair records no valid answer.', delegate?.id ?? null, { pointEventId: pending.eventId })]);
 }
 
-/** §Phase-1: close the session row and route back into the run flow. */
-function reduceClosing(run: RunView, state: ProceduralState, session: ModeratedCaucusSession): StepDecision {
+/** §Phase-1/§remediation: close the session row and route back into the run
+ * flow. The explicit scenario completion policy decides between a fresh
+ * motion window (reset to one active window) and `run_complete`; the
+ * default policy (maxSessions: null) never completes on session count. */
+function reduceClosing(run: RunView, state: ProceduralState, session: ModeratedCaucusSession, completion: CommitteeCompletionPolicy): StepDecision {
   const finalStateJson = JSON.stringify({ ...state.activeSession!, status: 'closed' });
   state.activeSession = null;
   const closeEffect: CommitEffects = { sessionCloses: [{ sessionId: session.id, reason: 'session.closed', finalStateJson }] };
-  if (state.sessionCount >= SESSION_COMPLETION_BUDGET) {
+  if (committeeCompletionReached(state.sessionCount, completion)) {
     return { type: 'run.completed', summary: 'run.completed', phase: 'run_complete', status: 'completed', events: [event('system', 'run.completed', 'The run is complete.')], effects: closeEffect };
   }
+  resetMotionWindowState(state);
   return { type: 'session.closed', summary: 'session.closed', phase: 'motion_window', events: [event('system', 'session.closed', 'The moderated caucus closed; the committee returns to the motion window.')], effects: closeEffect };
 }
 
@@ -279,7 +283,7 @@ export const moderatedCaucusHandler: SessionHandler<ModeratedCaucusSession> = {
       case 'point_response':
         return reducePointResponse(state, session, roster, outcomes);
       case 'closing':
-        return reduceClosing(run, state, session);
+        return reduceClosing(run, state, session, context.completion);
     }
   },
 

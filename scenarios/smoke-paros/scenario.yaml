@@ -11,6 +11,8 @@ roster: [China, France, United States]
 procedure:
   allowed_motion: moderated_caucus
   allow_points_of_information: false
+  completion:
+    max_sessions: 2
   fallback_caucus:
     topic: Transparency and verification measures for reducing threats in outer space
     total_duration_seconds: 300

@@ -74,14 +74,26 @@ export interface ModeratedCaucusSession
 export type ActiveSession = ModeratedCaucusSession;
 
 /**
- * §Phase-1 completion: a session closes into its `returnPhase` (the motion
- * window) so the committee can run further sessions. The run completes only
- * when the session that closed was at least the Nth session — the explicit
- * completion bound that keeps deterministic mock/continuous runs terminating
- * until later phases introduce the chair-adjourn control. The first session
- * NEVER completes the run.
+ * §remediation: explicit scenario completion policy. The Phase-1 constant
+ * `SESSION_COMPLETION_BUDGET` was a kernel invariant ("every committee ends
+ * after exactly two sessions"); it is now scenario configuration. A null
+ * `maxSessions` means no automatic session-count completion — the committee
+ * stays in the motion window loop.
  */
-export const SESSION_COMPLETION_BUDGET = 2;
+export interface CommitteeCompletionPolicy {
+  maxSessions: number | null;
+}
+
+/** Pure completion decision: explicit policies only; null never completes. */
+export function committeeCompletionReached(
+  closedSessionCount: number,
+  policy: CommitteeCompletionPolicy,
+): boolean {
+  return (
+    policy.maxSessions !== null &&
+    closedSessionCount >= policy.maxSessions
+  );
+}
 
 /** Motion types and session kinds share a domain except the presentation
  * naming: `present_draft_resolution` ↔ `draft_resolution_presentation`. */

@@ -176,10 +176,28 @@ export function reducePreparation(input: {
 }
 
 /**
- * reduceReset (§15.2 conference reset): archive preparation sessions, start
- * conference sessions, empty notebooks.
+ * §remediation Part I: the procedural-state motion-window fields represent
+ * ONE active formal motion window only. Historical motions live in
+ * `motions_v2`; without this reset, `listValidForWindow` keeps prior-window
+ * motions eligible in later windows (they can re-enter ordering and
+ * ballots). Call when entering a FRESH window: conference_reset →
+ * motion_window, and session_execution:closing → motion_window. Never for
+ * motion_window → motion_validation, motion_validation → motion_ballot,
+ * failed-ballot progression, pause/resume, or attempt retry.
  */
-export function reduceReset(delegates: DelegateView[]): StepDecision {
+export function resetMotionWindowState(state: ProceduralState): void {
+  state.motionIds = [];
+  state.orderedMotionIds = [];
+  state.motionCursor = 0;
+  state.selectedMotionId = null;
+}
+
+/**
+ * reduceReset (§15.2 conference reset): archive preparation sessions, start
+ * conference sessions, empty notebooks. Enters a fresh motion window.
+ */
+export function reduceReset(state: ProceduralState, delegates: DelegateView[]): StepDecision {
+  resetMotionWindowState(state);
   const effects: CommitEffects = {
     archivePreparationSessions: true,
     startConferenceSessions: delegates.map((delegate) => delegate.id),

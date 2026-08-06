@@ -10,7 +10,7 @@
 import type { RunView, DelegateView } from '../../contracts/src/index.js';
 import type { ResolutionPlan } from '../../domain/src/resolution-plan.js';
 import type { ActivityOutcome } from '../../domain/src/resolution-outcome.js';
-import type { ActiveSession, SessionKind } from '../../domain/src/session.js';
+import type { ActiveSession, CommitteeCompletionPolicy, SessionKind } from '../../domain/src/session.js';
 import type { ProceduralState } from './step-committer.js';
 import type { StepDecision } from './resolution-reducer.js';
 import { moderatedCaucusHandler } from './sessions/moderated-caucus.js';
@@ -34,6 +34,9 @@ export interface SessionReduceContext {
   pointsEnabled: boolean;
   latestPublic: number;
   priorEvents: number;
+  /** §remediation: scenario completion policy (maxSessions: null = never
+   * auto-complete on session count). */
+  completion: CommitteeCompletionPolicy;
 }
 
 export interface SessionReduceInput<

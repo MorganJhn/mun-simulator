@@ -139,6 +139,7 @@ export class SimulationEngine {
         pointsEnabled: scenario.procedure.allowPointsOfInformation,
         latestPublic: this.store.events(run.id, 'public').at(-1)?.publicSeq ?? 0,
         priorEvents: this.store.events(run.id).length,
+        completion: scenario.procedure.completion,
       },
     });
     return this.applyCommit(run, state, decision);
@@ -161,7 +162,7 @@ export class SimulationEngine {
     const result = await this.executor.runToolLoop(this.attempt!,run,delegate,reason,`opp_prepare_${run.stepSeq+1}_${delegate.id}`,continuation,sourceReads,finalization);
     return this.applyCommit(run,state,reducePreparation({run,state,delegate,reason,continuation,finalization,sourceReads,result}));
   }
-  private reset(run:RunView,state:State): CommitResult { return this.applyCommit(run,state,reduceReset(this.store.delegates(run.id))); }
+  private reset(run:RunView,state:State): CommitResult { return this.applyCommit(run,state,reduceReset(state,this.store.delegates(run.id))); }
   private motionValidationContext(run: RunView, state: State) {
     const scenario = this.store.scenario(run.id);
     return {

@@ -69,6 +69,9 @@ jobs:
       - name: Build
         run: pnpm build 2>&1 | tee ci-artifacts/build.log
         timeout-minutes: 20
+      - name: Bundle budget (§54)
+        run: node scripts/bundle-budget.mjs 2>&1 | tee ci-artifacts/bundle-budget.log
+        timeout-minutes: 20
       - name: Scenario validation
         run: pnpm scenario:validate 2>&1 | tee ci-artifacts/scenario-validate.log
         timeout-minutes: 10

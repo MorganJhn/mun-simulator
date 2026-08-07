@@ -32,8 +32,6 @@ function rowText(row: ProceedingsFlatRow): string {
       return `${row.row.toolName} ${row.row.summary ?? ''}`;
     case 'ambient':
       return `${row.row.country} ${row.row.label} ${row.row.pastLabel}`;
-    case 'result':
-      return '';
     default:
       return '';
   }

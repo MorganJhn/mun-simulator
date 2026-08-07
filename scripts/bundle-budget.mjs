@@ -1,0 +1,54 @@
+#!/usr/bin/env node
+/**
+ * §audit §10.4 / instruction §54: frontend bundle budget.
+ *
+ * Builds the web app and records the gzip size of every JS/CSS asset,
+ * failing when the total grows past the reference baseline by more than
+ * the tolerance. React Flow must stay lazy (its chunk is reported
+ * separately so a lazy/sync regression is visible in the log).
+ *
+ * Baseline: recorded 2026-08-07 after the PERF-12..16 query-ownership
+ * batch (total 237.8 KB gzip, React Flow lazy chunk 59.9 KB gzip).
+ * Tolerance 1.35x: a clearly material unexplained regression trips the
+ * gate; routine additions below the threshold only update the printed
+ * numbers.
+ */
+import { gzipSync } from 'node:zlib';
+import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+
+const DIST = 'apps/web/dist/assets';
+const BASELINE_KB = 237.8;
+const TOLERANCE = 1.35;
+
+const build = spawnSync('npx', ['vite', 'build', '--config', 'apps/web/vite.config.ts'], {
+  stdio: 'inherit',
+  shell: process.platform === 'win32',
+});
+if (build.status !== 0) {
+  console.error(`bundle-budget: vite build failed (exit ${build.status})`);
+  process.exit(build.status ?? 1);
+}
+
+if (!existsSync(DIST)) {
+  console.error('bundle-budget: no dist/assets directory after build');
+  process.exit(1);
+}
+
+const files = readdirSync(DIST).filter((name) => /\.(js|css)$/.test(name)).sort();
+let totalKb = 0;
+for (const name of files) {
+  const bytes = readFileSync(join(DIST, name));
+  const gzipKb = gzipSync(bytes).length / 1024;
+  totalKb += gzipKb;
+  console.log(`${name.padEnd(52)} ${gzipKb.toFixed(1).padStart(8)} KB gzip`);
+}
+
+const limit = BASELINE_KB * TOLERANCE;
+console.log(`\ntotal gzip: ${totalKb.toFixed(1)} KB (baseline ${BASELINE_KB} KB, limit ${limit.toFixed(1)} KB)`);
+if (totalKb > limit) {
+  console.error(`bundle-budget: FAIL — total gzip ${totalKb.toFixed(1)} KB exceeds ${TOLERANCE}x baseline (${limit.toFixed(1)} KB). Investigate before merging.`);
+  process.exit(1);
+}
+console.log('bundle-budget: OK');

@@ -4,10 +4,58 @@ import { createHash, randomUUID } from 'node:crypto';
 import { canonicalJson } from '../../domain/src/canonical-json.js';
 import { EXPORT_TABLES, type ExportTableKey, type HarnessDatabase } from '../../persistence/src/index.js';
 
-/** §Phase-7: tables carrying private committee content (direct notes,
- * principal identities). A public export never includes them. */
-const PRIVATE_EXPORT_TABLES = new Set<ExportTableKey>(['delegateMessages', 'delegateMessageDeliveries', 'delegateActionSubmissions', 'delegateControlAssignments', 'delegateSuggestions']);
-export type ExportAudience = 'public' | 'operator_audit';
+/** §remediation 12: audience policies replace the Phase-7 denylist.
+ *
+ * - public: an explicit allowlist of public committee facts (below);
+ *   never any provider/private records, per-delegate files, principal
+ *   identities, controller assignments, or participation submissions.
+ * - operator_audit: the full forensic record (every table) minus raw
+ *   provider wire bodies; includes the per-delegate private files.
+ * - delegate_private: NOT implemented (§12.7 — omitted until correctly
+ *   implemented); createExports rejects it rather than emitting a wrong
+ *   audience.
+ */
+export type ExportAudience = 'public' | 'operator_audit' | 'delegate_private';
+
+/** §12.3: the public allowlist — public committee facts only. Any table
+ * not listed here stays out of public exports (provider messages,
+ * invocations, tool calls, telemetry, attempts, activities, trace nodes,
+ * runtime events, steps, snapshots, agent sessions, source accesses,
+ * stream projections, run control, room internals, private documents and
+ * their children, opportunities, submissions, suggestions, assignments,
+ * direct notes and deliveries). */
+const PUBLIC_EXPORT_TABLE_KEYS = new Set<ExportTableKey>([
+  'traceEvents', // filtered to public visibility below
+  'motions', // public motions
+  'motionsV2', // public motions and rulings
+  'committeeSessions', // session lifecycle facts
+  'ballots', // public ballots
+  'randomDraws', // deterministic draws to audit public procedure
+  'chairCommands', // public Chair orders
+  'participationWindows', // public participation lifecycle
+  'draftResolutionQuestions', // public presentation question/answer facts
+  // §12.4: public documents and parent-scoped children only (filtered below).
+  'committeeDocuments',
+  'committeeDocumentRevisions',
+  'committeeDocumentOperations',
+  'committeeDocumentComments',
+  'committeeDocumentRoles',
+  'committeeDocumentLocks',
+  'committeeDocumentConflicts',
+  'documentWorkspaceLinks',
+]);
+
+/** §12.4: document child tables whose rows are only public when their
+ * parent document is public under the authoritative visibility model. */
+const DOCUMENT_CHILD_TABLE_KEYS = new Set<ExportTableKey>([
+  'committeeDocumentRevisions',
+  'committeeDocumentOperations',
+  'committeeDocumentComments',
+  'committeeDocumentRoles',
+  'committeeDocumentLocks',
+  'committeeDocumentConflicts',
+  'documentWorkspaceLinks',
+]);
 
 const hash = (value: string): string => createHash('sha256').update(value).digest('hex');
 const SCHEMA_VERSION = 2;
@@ -31,6 +79,7 @@ const sanitizeMessage = (row: Record<string, unknown>): Record<string, unknown> 
  */
 export function createExports(store: HarnessDatabase, runId: string, root: string, audience: ExportAudience = 'operator_audit'): { directory: string; files: string[] } {
   const exportId = `exp_${randomUUID().replaceAll('-', '')}`;
+  if (audience === 'delegate_private') throw new Error('delegate_private exports are not implemented (§remediation 12.7).');
   const run = store.getRun(runId); if (!run) throw new Error('Run not found');
   const exportRoot = resolve(root);
   const runDir = resolve(exportRoot, runId);
@@ -47,16 +96,32 @@ export function createExports(store: HarnessDatabase, runId: string, root: strin
     const speeches = events.filter((item) => item.type === 'speech.delivered').length;
     const listenerBatches = events.filter((item) => item.type === 'listener_batch.completed').length;
     const failures = events.filter((item) => item.type.includes('failed') || item.type.includes('rejected')).length;
-    const summary = `# Run summary\n\n- Run: ${run.id}\n- Status: ${run.status}\n- Phase: ${run.phase}\n- Steps: ${run.stepSeq}\n- Mode: ${run.mode}\n- Seed: ${run.seed}\n- Provider endpoint: ${run.config.provider.endpoint}\n- Model: ${run.config.provider.model}\n- Reasoning effort: ${run.config.provider.reasoningEffort}\n- Provider timeout: ${run.config.provider.timeoutSeconds} seconds\n- Opportunity timeout: ${run.config.provider.opportunityTimeoutSeconds} seconds\n- Provider concurrency: ${run.config.provider.concurrency}\n- Public events: ${publicEvents.length}\n- Speeches: ${speeches}\n- No-action outcomes: ${noAction}\n- Listener batches: ${listenerBatches}\n- Procedural failures: ${failures}\n- Integrity: ${store.integrity(runId).ok ? 'passed' : 'failed'}\n`;
+    // §12.3: public run metadata is sanitized — provider configuration is
+    // operational detail, not a public committee fact.
+    const providerBlock = audience === 'public'
+      ? ''
+      : `- Provider endpoint: ${run.config.provider.endpoint}\n- Model: ${run.config.provider.model}\n- Reasoning effort: ${run.config.provider.reasoningEffort}\n- Provider timeout: ${run.config.provider.timeoutSeconds} seconds\n- Opportunity timeout: ${run.config.provider.opportunityTimeoutSeconds} seconds\n- Provider concurrency: ${run.config.provider.concurrency}\n`;
+    const summary = `# Run summary\n\n- Run: ${run.id}\n- Status: ${run.status}\n- Phase: ${run.phase}\n- Steps: ${run.stepSeq}\n- Mode: ${run.mode}\n- Seed: ${run.seed}\n${providerBlock}- Public events: ${publicEvents.length}\n- Speeches: ${speeches}\n- No-action outcomes: ${noAction}\n- Listener batches: ${listenerBatches}\n- Procedural failures: ${failures}\n- Integrity: ${store.integrity(runId).ok ? 'passed' : 'failed'}\n`;
     const snapshot = store.scenarioSnapshot(runId);
     const databaseSchemaVersion = store.schemaVersion();
     // §17.3: self-contained — the snapshot record carries the FULL content.
-    const records: Array<{ type: string; data: unknown }> = [{ type: 'run', data: run }, { type: 'scenario_snapshot', data: snapshot }, { type: 'delegates', data: store.delegates(runId) }];
-    // §Step 4A: the persistence-owned EXPORT_TABLES registry is the single
-    // source of table name, record type, total order, and run scoping. Every
-    // ordering ends in a unique id column or the complete declared composite
-    // key, so repeated exports of the same database are byte-identical.
-    const exportKeys = (Object.keys(EXPORT_TABLES) as ExportTableKey[]).filter((key) => audience !== 'public' || !PRIVATE_EXPORT_TABLES.has(key));
+    // §12.3: the public run record is sanitized (provider config stripped —
+    // operational detail, never a public committee fact).
+    const runRecord = audience === 'public' && run.config
+      ? { ...run, config: { scenarioId: run.config.scenarioId, seed: run.config.seed, mode: run.config.mode, mockProfile: run.config.mockProfile, rosterSize: run.config.rosterSize, limits: run.config.limits, mockScripting: run.config.mockScripting } }
+      : run;
+    const records: Array<{ type: string; data: unknown }> = [{ type: 'run', data: runRecord }, { type: 'scenario_snapshot', data: snapshot }, { type: 'delegates', data: store.delegates(runId) }];
+    // §remediation 12: the table set is audience-driven. operator_audit
+    // gets the full registry; public gets the explicit allowlist.
+    const exportKeys = (Object.keys(EXPORT_TABLES) as ExportTableKey[]).filter((key) => audience !== 'public' || PUBLIC_EXPORT_TABLE_KEYS.has(key));
+    // §12.4: parent-scoped document filtering — resolve the public document
+    // set once, then keep only children whose parent is public.
+    const publicDocumentIds = new Set<string>();
+    if (audience === 'public') {
+      for (const row of store.tableRows(runId, 'committeeDocuments') as Array<Record<string, unknown>>) {
+        if (row.visibility_scope === 'public') publicDocumentIds.add(String(row.id));
+      }
+    }
     const attempts = store.tableRows(runId, 'stepAttempts') as Array<Record<string, unknown>>;
     const committedAttempts = new Set(attempts.filter((row) => row.status === 'committed').map((row) => String(row.id)));
     const activities = store.tableRows(runId, 'activities') as Array<Record<string, unknown>>;
@@ -78,7 +143,21 @@ export function createExports(store: HarnessDatabase, runId: string, root: strin
       const descriptor = EXPORT_TABLES[key];
       const rows = store.tableRows(runId, key);
       for (const raw of rows) {
+        if (audience === 'public') {
+          const row = raw as Record<string, unknown>;
+          // Public events only; no delegate_private/system traces.
+          if (key === 'traceEvents' && row.visibility !== 'public') continue;
+          // Public documents only (§12.4 parent-scoped children).
+          if (key === 'committeeDocuments' && row.visibility_scope !== 'public') continue;
+          if (DOCUMENT_CHILD_TABLE_KEYS.has(key) && !publicDocumentIds.has(String(row.document_id))) continue;
+        }
         const row = descriptor.recordType === 'provider_message' ? sanitizeMessage(raw as Record<string, unknown>) : raw as Record<string, unknown>;
+        // §12.3: public session lifecycle facts never carry the internal
+        // session state blob (room ids, pending floors, fairness counters).
+        if (audience === 'public' && descriptor.recordType === 'committee_session') {
+          delete row.config_json;
+          delete row.final_state_json;
+        }
         records.push({ type: descriptor.recordType, data: { ...row, authoritative: authoritativeFor(descriptor.recordType, row) } });
       }
     }
@@ -88,13 +167,18 @@ export function createExports(store: HarnessDatabase, runId: string, root: strin
     for (const row of voteRows) records.push({ type: 'vote', data: row });
     const trace = records.map((record, index) => canonicalJson({ schema_version: SCHEMA_VERSION, run_id: runId, record_type: record.type, ordinal: index + 1, data: record.data })).join('\n') + '\n';
     const files = new Map<string, string>([['trace.jsonl', trace], ['transcript.md', transcript], ['run-summary.md', summary]]);
-    for (const delegate of store.delegates(runId)) {
-      const research = store.readMemory('research', runId, delegate.id);
-      const notes = store.readMemory('notebook', runId, delegate.id);
-      const messages = (store.db.prepare('SELECT provider_messages.* FROM provider_messages JOIN invocations ON invocations.id=provider_messages.invocation_id WHERE provider_messages.run_id=? AND invocations.delegate_id=? ORDER BY provider_messages.created_at,message_order,id').all(runId, delegate.id) as Array<Record<string, unknown>>).map(sanitizeMessage);
-      files.set(`delegates/${delegate.id}/research-bank.md`, `<!-- delegate: ${delegate.country}; revision: ${research.revision}; code-points: ${research.codePoints} -->\n${research.content}\n`);
-      files.set(`delegates/${delegate.id}/conference-notebook.md`, `<!-- delegate: ${delegate.country}; revision: ${notes.revision}; code-points: ${notes.codePoints} -->\n${notes.content}\n`);
-      files.set(`delegates/${delegate.id}/session-trace.jsonl`, messages.map((message, index) => canonicalJson({ schema_version: SCHEMA_VERSION, run_id: runId, record_type: 'provider_message', ordinal: index + 1, data: message })).join('\n') + (messages.length ? '\n' : ''));
+    // §12.3/§12.8: per-delegate research banks, conference notebooks, and
+    // provider session traces are operator-audit material; a public export
+    // never generates them.
+    if (audience === 'operator_audit') {
+      for (const delegate of store.delegates(runId)) {
+        const research = store.readMemory('research', runId, delegate.id);
+        const notes = store.readMemory('notebook', runId, delegate.id);
+        const messages = (store.db.prepare('SELECT provider_messages.* FROM provider_messages JOIN invocations ON invocations.id=provider_messages.invocation_id WHERE provider_messages.run_id=? AND invocations.delegate_id=? ORDER BY provider_messages.created_at,message_order,id').all(runId, delegate.id) as Array<Record<string, unknown>>).map(sanitizeMessage);
+        files.set(`delegates/${delegate.id}/research-bank.md`, `<!-- delegate: ${delegate.country}; revision: ${research.revision}; code-points: ${research.codePoints} -->\n${research.content}\n`);
+        files.set(`delegates/${delegate.id}/conference-notebook.md`, `<!-- delegate: ${delegate.country}; revision: ${notes.revision}; code-points: ${notes.codePoints} -->\n${notes.content}\n`);
+        files.set(`delegates/${delegate.id}/session-trace.jsonl`, messages.map((message, index) => canonicalJson({ schema_version: SCHEMA_VERSION, run_id: runId, record_type: 'provider_message', ordinal: index + 1, data: message })).join('\n') + (messages.length ? '\n' : ''));
+      }
     }
     const manifest = { schema_version: SCHEMA_VERSION, run_id: runId, scenario_snapshot_hash: snapshot.hash, database_schema_version: databaseSchemaVersion, files: [...files.entries()].map(([path, content]) => ({ path, sha256: hash(content), bytes: Buffer.byteLength(content) })) };
     files.set('manifest.json', canonicalJson(manifest) + '\n');

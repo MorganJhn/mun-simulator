@@ -150,4 +150,93 @@ Overlays: CreateRunSheet, RunDetailsSheet, CommandPalette, notices
 
 ## Implementation record (filled in per stage)
 
-(TBD — appended as stages land.)
+### Stage 2 — Source-owned primitives (commit `ba21005`)
+
+20 UI primitives under `apps/web/src/components/ui/` (button, input, checkbox,
+separator, popover, alert-dialog, command, toast, badge, code-viewer, dialog,
+dropdown-menu, empty-state, inline-alert, sheet, skeleton, status, tabs,
+tooltip + index). Source-owned; no third-party component library.
+
+### Stage 3 — Workspace shell + public view (commits `22f7d44`, `deb1aa7`)
+
+Three-column workspace grid (`.workspace-grid`, `.workspace-col--left|center|right`),
+surface switch (proceedings | substream lobby/room | documents | document
+workspace), right inspector host, density control, `CommitteeWorkspacePage`
+state, `App.tsx` Operator/Public view split with private-cache clearing and SSE
+invalidation on `['workspace', runId, ...]` keys. Public View verified live at
+1920 (screenshots `.omp/ui-report/revised/`). `CommitteeStream.tsx` and
+`SubstreamsSection.tsx` deleted (bottom panel removed).
+
+### Stage 4 — Proceedings revision (complete in `deb1aa7`-era commits)
+
+Flat-row stream model: step header / procedure row / public card / bundle /
+tool / ambient / result; `ToolSummaryRow`, `ConcurrentActivityRow`,
+`ElapsedTicker`, `StreamSearchJump`, density wiring, `DelegateIdentityLink`,
+`FlagAvatar`, `PUBLIC_DETAIL_TYPES`.
+
+### Stage 5 — Trace revision + lazy graph explorer (commit `492084f`)
+
+`ActivityTraceInspector` recursive tree per §11.1/11.2 (sticky header,
+default-expanded ancestry, connector gutter, status icons, CodeViewer).
+NEW lazy `TraceGraphExplorer`/`TraceGraphLazy` (commit `492084f`): the ONLY
+importer of `@xyflow/react@12.11.2`, loaded via `React.lazy` so it never
+enters the initial bundle. Top-to-bottom deterministic leaf-slot layout,
+auto-fit, min/max zoom, branch collapse with hidden-count badges,
+select→detail, running-edge animation gated by `prefers-reduced-motion`,
+app-token custom nodes. Bundle split verified: main JS has NO React Flow;
+`TraceGraphLazy-*.js` 188.70 kB (61.37 gzip) loads on demand.
+
+### Stage 6 — Phase 1–3 integration (commits `63062ea`, `6c96432`, `663d087`, `22261ae`, `2c56965`)
+
+- §12.2/12.3 Session history: NEW `view-models/sessionHistory.ts` (pure
+  `SessionHistoryEntry[]` from committed events), `SessionHistoryPanel`
+  inspector mode (Sessions button in the workspace header), 15 unit tests.
+  `[REMEDIATION]` marker: forced-close distinction from backend later.
+- §13.2 Motion-window module: `motionWindowState(events)` + in-stream live
+  module (`motion-window-module`, `data-state=live|closed|historical`,
+  collapsible `<details>` when historical, hidden at story density), 8 unit
+  tests.
+- §14 Document surfaces: `DocumentsSurface`/`DocumentWorkspaceSurface` already
+  complete (Document/Revisions/Review tabs; Operations/Conflicts/Roles honest
+  unavailable states).
+- §18.7 Export audiences: RunDetailsSheet export section describes Public
+  record vs Operator audit, backend-enforced (`2c56965`).
+
+### Stage 7 — Phase 4 integration (complete)
+
+`SubstreamRoom` (462 lines) form-based turn composer, `X-MUN-Delegate` headers,
+grant options, represented-delegate abstraction, Idempotency-Key; lobby/room
+surfaces; bottom panel removed.
+
+### Stage 8 — Phase 5–6 integration (commit `3aa7daf`, `93074e1`, + pending)
+
+- §16 COTW stream enrichments (`3aa7daf`): floor-request cluster
+  (`.floor-request-cluster`, requesters from recognition payload + live
+  floor_intent invocations, operator view), recognition procedure-row
+  enrichment (recognized country + requester count, committed provenance
+  only), `.speech-card__cotw-mark` chip (event-grounded COTW window scan),
+  listener-batch cluster, empty-floor retry vs close both neutral; 21 unit
+  tests.
+- §18.6 human-input blocking state (`93074e1`): PBP shows "Waiting for
+  delegate input" + non-executing banner when the corrected backend supplies
+  `control.blockingReason` (additive `RunControlView` field; nothing renders
+  until the rebase lands).
+- §17 presentation queue/linked exchanges: in progress.
+- §18.8 workspace integrity (`27a50b9`): one-line status
+  (`.workspace-integrity`, passed/warning/unavailable) linking to Diagnostics.
+
+### Stage 9 — Phase 7 integration (seams ready; data binds after backend rebase)
+
+Adapters with `[REMEDIATION]` markers: `api/participation-queries.ts`
+(empty-inbox adapter, controller assignments, delegate opportunities, grant
+options observe-only), `api/substream-queries.ts` (`X-MUN-Delegate` seam).
+View models for §18.3-18.5 (`view-models/participation.ts`, forms per domain
+kind, statuses open/ready_to_settle/settling/settled/cancelled/expired) are
+complete and unit-ready. No push/rebase of this branch by the UI agent.
+
+### Stage 10 — Verification (pending)
+
+E2E selector updates for the new chrome (chair trigger + command sheet,
+documents surface, session bar) committed (`feae798`); full suite run,
+screenshots at 1280/960/1920, bundle evidence, §29 report — pending final gate.
+

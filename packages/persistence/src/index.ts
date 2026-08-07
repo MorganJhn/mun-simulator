@@ -672,6 +672,22 @@ for (const change of effects.documentStatusChanges ?? []) {
   latestPublicSeq(runId: string): number {
     return (this.db.prepare('SELECT COALESCE(MAX(public_seq),0) n FROM trace_events WHERE run_id=? AND visibility=?').get(runId, 'public') as { n: number }).n;
   }
+  /** §audit PERF-17: export transcript lines — public events without
+   * payload parsing (type + content only). */
+  publicEventLines(runId: string): Array<{ type: string; content: string }> {
+    return this.db.prepare("SELECT type,content FROM trace_events WHERE run_id=? AND visibility='public' ORDER BY event_seq").all(runId) as Array<{ type: string; content: string }>;
+  }
+  /** §audit PERF-17: export summary counters via COUNT — never materializes
+   * the full event history for four numbers. */
+  eventSummary(runId: string): { noAction: number; speeches: number; listenerBatches: number; failures: number } {
+    const count = (sql: string): number => (this.db.prepare(sql).get(runId) as { n: number }).n;
+    return {
+      noAction: count("SELECT COUNT(*) AS n FROM trace_events WHERE run_id=? AND type LIKE '%.no_action'"),
+      speeches: count("SELECT COUNT(*) AS n FROM trace_events WHERE run_id=? AND type='speech.delivered'"),
+      listenerBatches: count("SELECT COUNT(*) AS n FROM trace_events WHERE run_id=? AND type='listener_batch.completed'"),
+      failures: count("SELECT COUNT(*) AS n FROM trace_events WHERE run_id=? AND (type LIKE '%failed' OR type LIKE '%rejected')"),
+    };
+  }
   countEvents(runId: string): number {
     return (this.db.prepare('SELECT COUNT(*) AS n FROM trace_events WHERE run_id=?').get(runId) as { n: number }).n;
   }
@@ -1009,11 +1025,13 @@ for (const change of effects.documentStatusChanges ?? []) {
   scenarioSnapshot(runId: string): { id: string; scenario_id: string; hash: string; content: unknown } { const row = this.db.prepare('SELECT scenario_snapshots.id,scenario_snapshots.scenario_id,scenario_snapshots.hash,scenario_snapshots.content_json FROM runs JOIN scenario_snapshots ON scenario_snapshots.id=runs.scenario_snapshot_id WHERE runs.id=?').get(runId) as { id: string; scenario_id: string; hash: string; content_json: string } | undefined; if (!row) throw new Error('Run not found'); return { id: row.id, scenario_id: row.scenario_id, hash: row.hash, content: JSON.parse(row.content_json) }; }
   sourceDocuments(snapshotId: string): Array<{ id: string; title: string; text: string; hash: string }> { return this.db.prepare('SELECT id,title,text,hash FROM source_documents WHERE scenario_snapshot_id=? ORDER BY id').all(snapshotId) as Array<{ id: string; title: string; text: string; hash: string }>; }
   /** §17.4/§17.5: one distinct export row per operation — never INSERT OR REPLACE. */
-  recordExport(runId: string, exportId: string, files: Map<string, string>, createdAt: string, audience: 'public' | 'operator_audit' | 'delegate_private' = 'operator_audit'): void {
+  /** §audit PERF-17: records exports from precomputed streaming hashes —
+   * content never re-materializes in memory for hashing. */
+  recordExport(runId: string, exportId: string, fileHashes: Map<string, string>, createdAt: string, audience: 'public' | 'operator_audit' | 'delegate_private' = 'operator_audit'): void {
     const insert = this.db.prepare('INSERT INTO exports(id,run_id,path,content_hash,created_at,audience,snapshot_step_seq) VALUES(?,?,?,?,?,?,?)');
     const stepSeq = (this.db.prepare('SELECT step_seq FROM runs WHERE id=?').get(runId) as { step_seq: number } | undefined)?.step_seq ?? null;
-    for (const [relative, content] of files) {
-      insert.run(`exp_${exportId}_${createHash('sha256').update(relative).digest('hex').slice(0, 12)}`, runId, `${exportId}/${relative}`, createHash('sha256').update(content).digest('hex'), createdAt, audience, stepSeq);
+    for (const [relative, contentHash] of fileHashes) {
+      insert.run(`exp_${exportId}_${createHash('sha256').update(relative).digest('hex').slice(0, 12)}`, runId, `${exportId}/${relative}`, contentHash, createdAt, audience, stepSeq);
     }
   }
   votesForRun(runId: string): unknown[] { return this.db.prepare('SELECT votes.* FROM votes JOIN ballots ON ballots.id=votes.ballot_id WHERE ballots.run_id=? ORDER BY ballots.created_step_seq,ballots.id,votes.delegate_id,votes.id').all(runId) as unknown[]; }

@@ -273,6 +273,35 @@ export function buildProceedings(input: {
   }
   const resolve = (activityId: string): string => activityIdByInvocation.get(activityId) ?? activityId;
 
+  // §audit PERF-11: per-step derivations pre-indexed once — floor requesters
+  // and listener batches never rescan the full event/invocation collections.
+  const floorRequestersByStep = new Map<number, string[]>();
+  for (const event of events) {
+    if (!SPEAKER_RECOGNITION_TYPES.has(event.type)) continue;
+    const step = stepFromEventId(event.stepId);
+    const list = floorRequestersByStep.get(step) ?? [];
+    list.push(...recognitionRequesters(event));
+    floorRequestersByStep.set(step, list);
+  }
+  for (const invocation of invocations) {
+    if (!FLOOR_REQUEST_REASONS.has(invocation.reason)) continue;
+    const step = invocationStep(invocation);
+    const list = floorRequestersByStep.get(step) ?? [];
+    list.push(invocation.delegate_id);
+    floorRequestersByStep.set(step, list);
+  }
+  for (const key of [...floorRequestersByStep.keys()]) floorRequestersByStep.set(key, [...new Set(floorRequestersByStep.get(key) ?? [])]);
+  const listenerBatchByStep = new Map<number, { listeners: string[]; failed: string[] }>();
+  for (const event of events) {
+    if (event.type !== LISTENER_BATCH_TYPE || event.visibility !== 'system') continue;
+    const rawListeners = event.payload?.listeners;
+    const rawFailed = event.payload?.failed;
+    listenerBatchByStep.set(stepFromEventId(event.stepId), {
+      listeners: Array.isArray(rawListeners) ? rawListeners.filter((item): item is string => typeof item === 'string') : [],
+      failed: Array.isArray(rawFailed) ? rawFailed.filter((item): item is string => typeof item === 'string') : [],
+    });
+  }
+
   const result: ProceedingsStepVm[] = [];
   for (const stepVm of stepsVm) {
     const publicItems: ProceedingsPublicItemVm[] = [];
@@ -282,12 +311,12 @@ export function buildProceedings(input: {
     let lastKind: string | null = null;
 
     // §16.2 floor-request cluster: engine-recorded requesters of the step.
-    const requesters = floorRequestersForStep(events, invocations, stepVm.step);
+    const requesters = floorRequestersByStep.get(stepVm.step) ?? [];
     if (requesters.length > 0) {
       privateItems.push({ kind: 'floor_requests', id: `floor-requests-${stepVm.step}`, requesters });
     }
     // §16.4 listener-batch cluster from the committed system event.
-    const listenerBatch = listenerBatchForStep(events, stepVm.step);
+    const listenerBatch = listenerBatchByStep.get(stepVm.step);
     if (listenerBatch && listenerBatch.listeners.length > 0) {
       privateItems.push({ kind: 'listener_batch', id: `listener-batch-${stepVm.step}`, listeners: listenerBatch.listeners, failed: listenerBatch.failed });
     }

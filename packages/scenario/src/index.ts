@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import type { MotionType } from '../../contracts/src/index.js';
 import { DEFAULT_PRECEDENCE, DEFAULT_PROCEDURE_CONFIGURATION, type MotionPrecedenceRule, type ProcedureConfiguration } from '../../domain/src/motions.js';
 import type { CotwEmptyFloorPolicy } from '../../domain/src/session.js';
@@ -15,6 +15,37 @@ const codePoints=(text:string)=>[...text];
 const cutCodePoints=(text:string,length:number)=>codePoints(text).slice(0,length).join('');
 function splitOversizedParagraph(paragraph:string,target:number):string[]{const sentences=paragraph.match(/[^.!?]+(?:[.!?]+(?:\s+|$)|$)/g)??[paragraph];const pieces:string[]=[];for(const sentence of sentences){if(codePoints(sentence).length<=target){pieces.push(sentence);continue;}let remaining=sentence;while(codePoints(remaining).length>target){pieces.push(cutCodePoints(remaining,target));remaining=codePoints(remaining).slice(target).join('');}if(remaining)pieces.push(remaining);}return pieces;}
 export function chunkText(text: string, target = 4000, overlap = 400): Array<{index:number;text:string}> { if(!Number.isInteger(target)||target<1)throw new Error('Chunk target must be a positive integer.');const paragraphs=text.split(/\n{2,}/).filter(Boolean);const chunks:string[]=[];let current='';const append=(piece:string)=>{const separator=current?'\n\n':'';if(codePoints(current).length+codePoints(separator).length+codePoints(piece).length<=target){current=`${current}${separator}${piece}`;return;}if(current){chunks.push(current);current=codePoints(current).slice(-Math.min(overlap,target)).join('');}const prefix=current?'\n\n':'';if(codePoints(current).length+codePoints(prefix).length+codePoints(piece).length<=target){current=`${current}${prefix}${piece}`;return;}if(current){chunks.push(current);current='';}current=piece;};for(const paragraph of paragraphs)for(const piece of splitOversizedParagraph(paragraph,target))append(piece);if(current)chunks.push(current);return chunks.map((item,index)=>({index,text:item})); }
+/** §audit PERF-18: validated scenario manifests keyed by directory +
+ * content stamp (every file's path + mtime). Scenario directories are
+ * effectively immutable during a running server, so repeated listing/
+ * creation reuses the cached parse instead of re-reading YAML, source
+ * files, normalizing, and re-hashing. A changed file changes the stamp,
+ * so a stale entry can never be served. */
+const scenarioCache = new Map<string, { stamp: string; scenario: Scenario }>();
+
+/** Content stamp: sorted "relativePath:mtimeMs" lines for the whole
+ * scenario tree — cheap stats, no content reads. */
+function scenarioStamp(dirReal: string): string {
+  const parts: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else parts.push(`${relative(dirReal, full)}:${statSync(full).mtimeMs}`);
+    }
+  };
+  walk(dirReal);
+  return parts.sort().join('|');
+}
+
+/** §audit PERF-18: explicit validation (CLI `scenario validate`) may clear
+ * the cache — the next load re-reads from disk. */
+export function invalidateScenarioCache(root: string, scenarioId?: string): void {
+  const rootReal = realpathSync(root);
+  if (scenarioId === undefined) { scenarioCache.clear(); return; }
+  scenarioCache.delete(realpathSync(resolve(rootReal, scenarioId)));
+}
+
 export function loadScenario(root: string, scenarioId: string): Scenario {
   // §13.1: strict slug — no separators, traversal, drives, or UNC/encoded forms.
   if (!/^[a-z0-9][a-z0-9-]{0,127}$/.test(scenarioId)) throw new Error(`Unsafe scenario ID: ${scenarioId}`);
@@ -23,6 +54,10 @@ export function loadScenario(root: string, scenarioId: string): Scenario {
   const dirReal = realpathSync(resolve(rootReal, scenarioId));
   const rel = relative(rootReal, dirReal);
   if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw new Error('Unsafe scenario path');
+  // §audit PERF-18: reuse the cached parse when the tree is unchanged.
+  const stamp = scenarioStamp(dirReal);
+  const cached = scenarioCache.get(dirReal);
+  if (cached !== undefined && cached.stamp === stamp) return cached.scenario;
   const parse = YAML.parse(readFileSync(join(dirReal, 'scenario.yaml'), 'utf8')) as Record<string, unknown>;const scenarioKnowledgeDate=String(parse.knowledge_cutoff??parse.knowledge_date);
   // §13.3: every file read is resolved under the (realpath-verified) scenario
   // directory and must stay inside it — a symlinked file cannot escape.
@@ -128,6 +163,9 @@ export function loadScenario(root: string, scenarioId: string): Scenario {
   const rawCommitteeName = typeof committee==='object'&&committee!==null?(committee as Record<string,unknown>).name:committee;
   const committeeName = typeof rawCommitteeName === 'string' && rawCommitteeName.trim() !== '' ? rawCommitteeName : '';
   if (!committeeName) throw new Error('Scenario needs a committee name.');const profileDir=join(dirReal,'delegates');const delegateProfiles=(delegations as string[]).map((country)=>{const id=country.toLocaleLowerCase().replaceAll(/[^a-z0-9]+/g,'-').replaceAll(/^-|-$/g,'');const profilePath=join(profileDir,`${id}.yaml`);if(!existsSync(profilePath))return{id,country};const profile=YAML.parse(readFileSync(profilePath,'utf8')) as Record<string,unknown>;if(profile.id!==id||profile.country!==country)throw new Error(`Delegate profile does not match roster: ${id}`);const communicationStyle=profile.communication_style;if(communicationStyle!==undefined&&(typeof communicationStyle!=='string'||communicationStyle.length>240))throw new Error(`Delegate profile has an invalid communication style: ${id}`);return communicationStyle===undefined?{id,country}:{id,country,communicationStyle};});const profileIds=new Set(delegateProfiles.map((profile)=>profile.id));if(profileIds.size!==delegateProfiles.length)throw new Error('Scenario has duplicate delegate profile IDs');const value = { id:rawId, name, committee:committeeName, agenda:rawAgenda, knowledgeDate, defaultSeed:String(parse.default_seed??'default-seed'), delegations:delegations as string[], delegateProfiles, procedure:{allowedMotionTypes,allowPointsOfInformation:procedure.allow_points_of_information===true,fallbackCaucus:{topic:fallbackTopic,totalDurationSeconds:fallbackTotal,speakerTimeSeconds:fallbackSpeaker},precedence,configuration,completion}, backgroundGuide:requireText('corpus/background-guide.md'), rulesExcerpt:requireText('corpus/rules-excerpt.md'), sources };
-  return { ...value, hash: createHash('sha256').update(JSON.stringify(value)).digest('hex'), procedure: { ...value.procedure, cotwEmptyFloor, presentation } };
+  const scenario = { ...value, hash: createHash('sha256').update(JSON.stringify(value)).digest('hex'), procedure: { ...value.procedure, cotwEmptyFloor, presentation } };
+  // §audit PERF-18: cache the validated parse keyed by dir + content stamp.
+  scenarioCache.set(dirReal, { stamp, scenario });
+  return scenario;
 }
 export function searchSources(scenario: Scenario, query: string, maxResults: number): Array<{ sourceId: string; title: string; publisher:string; publishedDate:string; chunkIndex:number; excerpt: string }> { const terms = query.toLocaleLowerCase().split(/\s+/).filter(Boolean); return scenario.sources.flatMap((source)=>source.chunks.map((chunk)=>({source,chunk,score:terms.reduce((n,term)=>n+chunk.text.toLocaleLowerCase().split(term).length-1,0)}))).filter(({score})=>score>0).sort((a,b)=>b.score-a.score||a.source.id.localeCompare(b.source.id)||a.chunk.index-b.chunk.index).slice(0,maxResults).map(({source,chunk})=>({sourceId:source.id,title:source.title,publisher:source.publisher,publishedDate:source.publishedDate,chunkIndex:chunk.index,excerpt:chunk.text.slice(0,500)})); }

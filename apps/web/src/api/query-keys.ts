@@ -6,7 +6,17 @@ export const runKeys = {
   scenarios: ['scenarios'] as const,
   settings: ['settings'] as const,
   export: (runId: string) => ['exports', runId] as const,
+  /** Fast per-run health (§audit PERF-09): shared by the Runs registry and
+   * the workspace integrity line. */
   integrity: (runId: string) => ['integrity', runId] as const,
+  /** Deep integrity report — Diagnostics integrity tab only (on-demand). */
+  integrityReport: (runId: string) => ['integrity', runId, 'report'] as const,
+};
+
+/** §audit PERF-14: one motion view per (run, motion); motions are immutable
+ * after commit, so consumers may cache aggressively. */
+export const motionKeys = {
+  motion: (runId: string, motionId: string) => ['motions', runId, motionId] as const,
 };
 
 export const workspaceKeys = {

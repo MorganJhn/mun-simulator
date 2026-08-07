@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
 import { canonicalJson } from '../../domain/src/canonical-json.js';
 import { EXPORT_TABLES, type ExportTableKey, type HarnessDatabase } from '../../persistence/src/index.js';
 
@@ -76,8 +76,21 @@ const sanitizeMessage = (row: Record<string, unknown>): Record<string, unknown> 
  * §17.3 The export embeds the full scenario snapshot content plus its sources.
  * §17.4 A unique export id per operation; export rows are never replaced.
  * §17.5 The export timestamp is the actual creation time.
+ *
+ * §audit PERF-17: the JSONL trace streams record-by-record to the staged
+ * file with incremental hashing (never one in-memory mega-string), hashes
+ * are computed while writing (no post-write reread), the deep integrity
+ * check is skipped unless explicitly requested (fast health instead), and
+ * authoritativeness maps are built only for audiences that export the
+ * attempt/activity families.
  */
-export function createExports(store: HarnessDatabase, runId: string, root: string, audience: ExportAudience = 'operator_audit'): { directory: string; files: string[] } {
+export function createExports(
+  store: HarnessDatabase,
+  runId: string,
+  root: string,
+  audience: ExportAudience = 'operator_audit',
+  options?: { deepIntegrity?: boolean },
+): { directory: string; files: string[] } {
   const exportId = `exp_${randomUUID().replaceAll('-', '')}`;
   if (audience === 'delegate_private') throw new Error('delegate_private exports are not implemented (§remediation 12.7).');
   const run = store.getRun(runId); if (!run) throw new Error('Run not found');
@@ -88,20 +101,25 @@ export function createExports(store: HarnessDatabase, runId: string, root: strin
   if (relative(runDir, directory).startsWith('..')) throw new Error('Unsafe export path');
   const timestamp = new Date().toISOString();
   // §17.1: one committed database state — every read inside one transaction.
-  const { files, manifest } = store.transaction(() => {
-    const events = store.events(runId);
-    const publicEvents = events.filter((item) => item.visibility === 'public');
-    const transcript = publicEvents.map((item) => `## ${item.type}\n\n${item.content}\n`).join('\n');
-    const noAction = events.filter((item) => item.type.endsWith('.no_action')).length;
-    const speeches = events.filter((item) => item.type === 'speech.delivered').length;
-    const listenerBatches = events.filter((item) => item.type === 'listener_batch.completed').length;
-    const failures = events.filter((item) => item.type.includes('failed') || item.type.includes('rejected')).length;
+  const { records, transcript, summary, manifestBase, delegateTraceFiles } = store.transaction(() => {
+    // §audit PERF-17: transcript/counters come from targeted queries — the
+    // full event history is never materialized for three summary numbers.
+    const publicLines = store.publicEventLines(runId);
+    const transcript = publicLines.map((item) => `## ${item.type}\n\n${item.content}\n`).join('\n');
+    const summaryCounts = store.eventSummary(runId);
+    const noAction = summaryCounts.noAction;
+    const speeches = summaryCounts.speeches;
+    const listenerBatches = summaryCounts.listenerBatches;
+    const failures = summaryCounts.failures;
     // §12.3: public run metadata is sanitized — provider configuration is
     // operational detail, not a public committee fact.
     const providerBlock = audience === 'public'
       ? ''
       : `- Provider endpoint: ${run.config.provider.endpoint}\n- Model: ${run.config.provider.model}\n- Reasoning effort: ${run.config.provider.reasoningEffort}\n- Provider timeout: ${run.config.provider.timeoutSeconds} seconds\n- Opportunity timeout: ${run.config.provider.opportunityTimeoutSeconds} seconds\n- Provider concurrency: ${run.config.provider.concurrency}\n`;
-    const summary = `# Run summary\n\n- Run: ${run.id}\n- Status: ${run.status}\n- Phase: ${run.phase}\n- Steps: ${run.stepSeq}\n- Mode: ${run.mode}\n- Seed: ${run.seed}\n${providerBlock}- Public events: ${publicEvents.length}\n- Speeches: ${speeches}\n- No-action outcomes: ${noAction}\n- Listener batches: ${listenerBatches}\n- Procedural failures: ${failures}\n- Integrity: ${store.integrity(runId).ok ? 'passed' : 'failed'}\n`;
+    // §audit PERF-17: deep integrity is explicit-only; the summary uses the
+    // cheap per-run health by default.
+    const integrityOk = options?.deepIntegrity === true ? store.integrity(runId).ok : store.fastHealth(runId).ok;
+    const summary = `# Run summary\n\n- Run: ${run.id}\n- Status: ${run.status}\n- Phase: ${run.phase}\n- Steps: ${run.stepSeq}\n- Mode: ${run.mode}\n- Seed: ${run.seed}\n${providerBlock}- Public events: ${publicLines.length}\n- Speeches: ${speeches}\n- No-action outcomes: ${noAction}\n- Listener batches: ${listenerBatches}\n- Procedural failures: ${failures}\n- Integrity: ${integrityOk ? 'passed' : 'failed'}\n`;
     const snapshot = store.scenarioSnapshot(runId);
     const databaseSchemaVersion = store.schemaVersion();
     // §17.3: self-contained — the snapshot record carries the FULL content.
@@ -122,15 +140,21 @@ export function createExports(store: HarnessDatabase, runId: string, root: strin
         if (row.visibility_scope === 'public') publicDocumentIds.add(String(row.id));
       }
     }
-    const attempts = store.tableRows(runId, 'stepAttempts') as Array<Record<string, unknown>>;
-    const committedAttempts = new Set(attempts.filter((row) => row.status === 'committed').map((row) => String(row.id)));
-    const activities = store.tableRows(runId, 'activities') as Array<Record<string, unknown>>;
-    const activityAuthoritative = new Map<string, boolean>();
-    for (const row of activities) activityAuthoritative.set(String(row.id), typeof row.step_attempt_id === 'string' && committedAttempts.has(String(row.step_attempt_id)));
+    // §audit PERF-17: authoritativeness maps only when the audience exports
+    // the attempt/activity families (operator_audit); public exports never
+    // compute what they never emit.
+    let activityAuthoritative: Map<string, boolean> | undefined;
+    if (audience !== 'public') {
+      const attempts = store.tableRows(runId, 'stepAttempts') as Array<Record<string, unknown>>;
+      const committedAttempts = new Set(attempts.filter((row) => row.status === 'committed').map((row) => String(row.id)));
+      const activities = store.tableRows(runId, 'activities') as Array<Record<string, unknown>>;
+      activityAuthoritative = new Map<string, boolean>();
+      for (const row of activities) activityAuthoritative.set(String(row.id), typeof row.step_attempt_id === 'string' && committedAttempts.has(String(row.step_attempt_id)));
+    }
     const authoritativeFor = (type: string, row: Record<string, unknown>): boolean => {
       if (type === 'step_attempt') return row.status === 'committed';
-      if (type === 'activity') return activityAuthoritative.get(String(row.id)) ?? false;
-      if (type === 'activity_trace_node') return activityAuthoritative.get(String(row.activity_id)) ?? false;
+      if (type === 'activity') return activityAuthoritative?.get(String(row.id)) ?? false;
+      if (type === 'activity_trace_node') return activityAuthoritative?.get(String(row.activity_id)) ?? false;
       if (type === 'runtime_event') return row.authority === 'authoritative';
       if (type === 'invocation') return row.status === 'committed';
       // §Step 4A §14: committed = authoritative for every record_state
@@ -165,8 +189,41 @@ export function createExports(store: HarnessDatabase, runId: string, root: strin
     for (const source of store.sourceDocuments(snapshot.id)) records.push({ type: 'source_document', data: source });
     const voteRows = store.votesForRun(runId);
     for (const row of voteRows) records.push({ type: 'vote', data: row });
-    const trace = records.map((record, index) => canonicalJson({ schema_version: SCHEMA_VERSION, run_id: runId, record_type: record.type, ordinal: index + 1, data: record.data })).join('\n') + '\n';
-    const files = new Map<string, string>([['trace.jsonl', trace], ['transcript.md', transcript], ['run-summary.md', summary]]);
+    // §audit PERF-17: per-delegate session traces are collected as ordered
+    // line arrays here; they stream out below with the rest of the record.
+    const delegateTraceFiles = new Map<string, Array<Record<string, unknown>>>();
+    if (audience === 'operator_audit') {
+      for (const delegate of store.delegates(runId)) {
+        delegateTraceFiles.set(delegate.id, (store.db.prepare('SELECT provider_messages.* FROM provider_messages JOIN invocations ON invocations.id=provider_messages.invocation_id WHERE provider_messages.run_id=? AND invocations.delegate_id=? ORDER BY provider_messages.created_at,message_order,id').all(runId, delegate.id) as Array<Record<string, unknown>>));
+      }
+    }
+    return { records, transcript, summary, manifestBase: { scenarioHash: snapshot.hash, databaseSchemaVersion }, delegateTraceFiles };
+  });
+  // §17.2: stage under .tmp/<export-id>, verify, then atomically rename.
+  const stage = resolve(exportRoot, '.tmp', exportId);
+  mkdirSync(stage, { recursive: true });
+  const fileHashes = new Map<string, string>();
+  try {
+    // §audit PERF-17: JSONL streams record-by-record with an incremental
+    // hash — the full trace never exists as one in-memory string.
+    const tracePath = join(stage, 'trace.jsonl');
+    const traceHash = createHash('sha256');
+    {
+      // §audit PERF-17: one bounded line in memory at a time — the trace
+      // never exists as a single string; appendFileSync keeps the export a
+      // fully synchronous operation (better-sqlite3 API).
+      for (const [index, record] of records.entries()) {
+        const chunk = `${canonicalJson({ schema_version: SCHEMA_VERSION, run_id: runId, record_type: record.type, ordinal: index + 1, data: record.data })}\n`;
+        appendFileSync(tracePath, chunk, { encoding: 'utf8' });
+        traceHash.update(chunk);
+      }
+    }
+    fileHashes.set('trace.jsonl', traceHash.digest('hex'));
+    // Transcript + summary: single writes with inline hashes (no reread).
+    for (const [name, content] of [['transcript.md', transcript], ['run-summary.md', summary]] as Array<[string, string]>) {
+      writeFileSync(join(stage, name), content, { encoding: 'utf8' });
+      fileHashes.set(name, hash(content));
+    }
     // §12.3/§12.8: per-delegate research banks, conference notebooks, and
     // provider session traces are operator-audit material; a public export
     // never generates them.
@@ -174,30 +231,43 @@ export function createExports(store: HarnessDatabase, runId: string, root: strin
       for (const delegate of store.delegates(runId)) {
         const research = store.readMemory('research', runId, delegate.id);
         const notes = store.readMemory('notebook', runId, delegate.id);
-        const messages = (store.db.prepare('SELECT provider_messages.* FROM provider_messages JOIN invocations ON invocations.id=provider_messages.invocation_id WHERE provider_messages.run_id=? AND invocations.delegate_id=? ORDER BY provider_messages.created_at,message_order,id').all(runId, delegate.id) as Array<Record<string, unknown>>).map(sanitizeMessage);
-        files.set(`delegates/${delegate.id}/research-bank.md`, `<!-- delegate: ${delegate.country}; revision: ${research.revision}; code-points: ${research.codePoints} -->\n${research.content}\n`);
-        files.set(`delegates/${delegate.id}/conference-notebook.md`, `<!-- delegate: ${delegate.country}; revision: ${notes.revision}; code-points: ${notes.codePoints} -->\n${notes.content}\n`);
-        files.set(`delegates/${delegate.id}/session-trace.jsonl`, messages.map((message, index) => canonicalJson({ schema_version: SCHEMA_VERSION, run_id: runId, record_type: 'provider_message', ordinal: index + 1, data: message })).join('\n') + (messages.length ? '\n' : ''));
+        const dir = join(stage, 'delegates', delegate.id);
+        mkdirSync(dir, { recursive: true });
+        const researchContent = `<!-- delegate: ${delegate.country}; revision: ${research.revision}; code-points: ${research.codePoints} -->\n${research.content}\n`;
+        const notesContent = `<!-- delegate: ${delegate.country}; revision: ${notes.revision}; code-points: ${notes.codePoints} -->\n${notes.content}\n`;
+        writeFileSync(join(dir, 'research-bank.md'), researchContent, { encoding: 'utf8' });
+        fileHashes.set(`delegates/${delegate.id}/research-bank.md`, hash(researchContent));
+        writeFileSync(join(dir, 'conference-notebook.md'), notesContent, { encoding: 'utf8' });
+        fileHashes.set(`delegates/${delegate.id}/conference-notebook.md`, hash(notesContent));
+        const messages = delegateTraceFiles.get(delegate.id) ?? [];
+        const tracePathFor = join(dir, 'session-trace.jsonl');
+        const sessionHash = createHash('sha256');
+        for (const [index, message] of messages.entries()) {
+          const chunk = `${canonicalJson({ schema_version: SCHEMA_VERSION, run_id: runId, record_type: 'provider_message', ordinal: index + 1, data: message })}\n`;
+          appendFileSync(tracePathFor, chunk, { encoding: 'utf8' });
+          sessionHash.update(chunk);
+        }
+        // Empty sessions still ship an (empty) trace file, as before.
+        if (messages.length === 0) writeFileSync(tracePathFor, '', { encoding: 'utf8' });
+        fileHashes.set(`delegates/${delegate.id}/session-trace.jsonl`, sessionHash.digest('hex'));
       }
     }
-    const manifest = { schema_version: SCHEMA_VERSION, run_id: runId, scenario_snapshot_hash: snapshot.hash, database_schema_version: databaseSchemaVersion, files: [...files.entries()].map(([path, content]) => ({ path, sha256: hash(content), bytes: Buffer.byteLength(content) })) };
-    files.set('manifest.json', canonicalJson(manifest) + '\n');
-    return { files, manifest };
-  });
-  // §17.2: stage under .tmp/<export-id>, verify, then atomically rename.
-  const stage = resolve(exportRoot, '.tmp', exportId);
-  mkdirSync(stage, { recursive: true });
-  try {
-    for (const [relative, content] of files) {
-      const target = join(stage, relative);
-      mkdirSync(dirname(target), { recursive: true });
-      writeFileSync(target, content, { encoding: 'utf8' });
-    }
-    // §17.2.3: verify every staged file against the manifest before publishing.
-    for (const entry of manifest.files) {
-      const target = join(stage, entry.path);
-      if (!existsSync(target) || hash(readFileSync(target, 'utf8')) !== entry.sha256) throw new Error(`Export staging verification failed for ${entry.path}`);
-    }
+    // §audit PERF-17: the manifest carries the streaming hashes — file
+    // verification is the write-time digest, never a post-write reread.
+    const manifestFiles = [...fileHashes.entries()].map(([path, sha256]) => {
+      const target = join(stage, path);
+      if (!existsSync(target)) throw new Error(`Export staging verification failed for ${path}`);
+      return { path, sha256, bytes: statSync(target).size };
+    });
+    const manifest = {
+      schema_version: SCHEMA_VERSION,
+      run_id: runId,
+      scenario_snapshot_hash: manifestBase.scenarioHash,
+      database_schema_version: manifestBase.databaseSchemaVersion,
+      files: manifestFiles,
+    };
+    const manifestJson = canonicalJson(manifest) + '\n';
+    writeFileSync(join(stage, 'manifest.json'), manifestJson, { encoding: 'utf8' });
     // The final directory's parent (run dir) may not exist yet; the rename
     // itself stays atomic — the destination is created in one step.
     mkdirSync(dirname(directory), { recursive: true });
@@ -207,6 +277,6 @@ export function createExports(store: HarnessDatabase, runId: string, root: strin
     throw error;
   }
   // §17.4/§17.5: distinct metadata rows with the actual creation timestamp.
-  store.recordExport(runId, exportId, files, timestamp, audience);
-  return { directory, files: [...files.keys()] };
+  store.recordExport(runId, exportId, fileHashes, timestamp, audience);
+  return { directory, files: [...fileHashes.keys()] };
 }

@@ -431,10 +431,29 @@ export function buildCommitteeMoments(
   }
   for (const list of callsByInvocation.values()) list.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 
+  // §audit PERF-11: relational joins are pre-indexed once — never re-solved
+  // per invocation/event (completion, commit-time, activity association).
+  const traceByInvocationId = new Map<string, InvocationTrace>();
+  for (const trace of traces) traceByInvocationId.set(trace.invocationId, trace);
+  const stepBySeq = new Map<number, ResolutionStep>();
+  for (const step of steps) stepBySeq.set(step.stepSeq, step);
+  const publicCommitByStepAndActor = new Map<string, string>();
+  for (const event of publicEvents) {
+    if (!event.actorId) continue;
+    const key = `${stepFromEventId(event.stepId)}:${event.actorId}`;
+    const current = publicCommitByStepAndActor.get(key);
+    if (current === undefined || event.createdAt < current) publicCommitByStepAndActor.set(key, event.createdAt);
+  }
+  const invocationByStepActorReason = new Map<string, Invocation>();
+  for (const invocation of invocations) {
+    if (invocation.reason !== 'recognized_speech' && invocation.reason !== 'motion_intent') continue;
+    invocationByStepActorReason.set(`${invocationStep(invocation)}:${invocation.delegate_id}:${invocation.reason}`, invocation);
+  }
+
   const buildBundle = (invocation: Invocation): MomentOperationBundle => {
     const calls = callsByInvocation.get(invocation.id) ?? [];
-    const completedAt = completedAtFor(invocation, traces);
-    const committedAt = commitTimeFor(invocation, publicEvents, steps);
+    const completedAt = completedAtForIndexed(traceByInvocationId, invocation);
+    const committedAt = commitTimeForIndexed(publicCommitByStepAndActor, stepBySeq, invocation);
     const timing: EventTiming = { startedAt: invocation.created_at };
     if (completedAt !== undefined) timing.completedAt = completedAt;
     if (committedAt !== undefined) timing.committedAt = committedAt;
@@ -520,7 +539,7 @@ export function buildCommitteeMoments(
         flush();
         continue;
       }
-      const activityId = activityForEvent(event, invocations)?.id;
+      const activityId = activityForEventIndexed(invocationByStepActorReason, event)?.id;
       const card: MomentPublicCard = { id: `evt-${event.id}`, event, label, activityId };
       if (RESULT_TYPES.has(event.type)) {
         if (open && (open.kind === 'vote' || open.kind === 'motion' || open.kind === 'ruling')) {
@@ -600,6 +619,34 @@ export function buildCommitteeMoments(
     flush();
 
     // Attach private operations to their anchors (Level B/C).
+    // §audit PERF-11: anchor lookup indexed by kind — never rescanned per bundle.
+    const groupsByKind = new Map<CommitteeMomentKind, MomentGroup[]>();
+    for (const group of groups) {
+      const list = groupsByKind.get(group.kind) ?? [];
+      list.push(group);
+      groupsByKind.set(group.kind, list);
+    }
+    const findAnchorIndexed = (bundle: MomentOperationBundle, reason: string): MomentGroup | null => {
+      const sameDelegate = (group: MomentGroup) => group.cards.some((card) => card.event.actorId === bundle.delegateId);
+      switch (reason) {
+        case 'recognized_speech':
+          return (groupsByKind.get('speech') ?? []).find((group) => sameDelegate(group)) ?? null;
+        case 'motion_intent':
+          return (groupsByKind.get('motion') ?? []).find((group) => sameDelegate(group)) ?? null;
+        case 'formal_point':
+          return (groupsByKind.get('point_of_order') ?? []).find((group) => sameDelegate(group)) ?? null;
+        case 'answer_directed_point':
+          return (groupsByKind.get('ruling') ?? []).find((group) => sameDelegate(group)) ?? null;
+        case 'procedural_vote':
+          return (groupsByKind.get('vote') ?? []).find((group) => sameDelegate(group)) ?? null;
+        case 'floor_intent':
+          return (groupsByKind.get('phase_transition') ?? []).find((group) => sameDelegate(group)) ?? null;
+        case 'listen_to_utterance':
+          return (groupsByKind.get('speech') ?? [])[0] ?? null;
+        default:
+          return null;
+      }
+    };
     const listeners: MomentOperationBundle[] = [];
     {
       const prepBundles: MomentOperationBundle[] = [];
@@ -616,7 +663,7 @@ export function buildCommitteeMoments(
           listeners.push(bundle);
           continue;
         }
-        const anchor = findAnchor(groups, bundle, reason);
+        const anchor = findAnchorIndexed(bundle, reason);
         if (anchor) {
           anchor.bundles.push(bundle);
           if ((bundle.timing.startedAt ?? '') < anchor.time) anchor.time = bundle.timing.startedAt ?? anchor.time;
@@ -811,4 +858,39 @@ export function defaultOpenStep(stepsVm: MomentStepVm[], runStepSeq: number, ter
     return stepsVm.at(-1)?.step ?? runStepSeq;
   }
   return runStepSeq;
+}
+
+// §audit PERF-11: indexed variants of the scan helpers — the moments builder
+// passes pre-built join maps so nothing re-scans the full collections.
+function completedAtForIndexed(traceByInvocationId: Map<string, InvocationTrace>, invocation: Invocation): string | undefined {
+  return traceByInvocationId.get(invocation.id)?.messages.at(-1)?.createdAt;
+}
+function commitTimeForIndexed(
+  publicCommitByStepAndActor: Map<string, string>,
+  stepBySeq: Map<number, ResolutionStep>,
+  invocation: Invocation,
+): string | undefined {
+  const step = invocationStep(invocation);
+  const earliest = publicCommitByStepAndActor.get(`${step}:${invocation.delegate_id}`);
+  if (earliest !== undefined) return earliest;
+  const stepRow = stepBySeq.get(step);
+  if ((stepRow?.status === 'committed' || stepRow?.status === 'completed') && stepRow.completedAt) return stepRow.completedAt;
+  return undefined;
+}
+function activityForEventIndexed(
+  invocationByStepActorReason: Map<string, Invocation>,
+  event: TraceEvent,
+): Invocation | undefined {
+  if (!event.actorId) return undefined;
+  const reasons: Record<string, string[]> = {
+    'speech.delivered': ['recognized_speech'],
+    'motion.submitted': ['motion_intent'],
+  };
+  const wanted = reasons[event.type];
+  if (!wanted) return undefined;
+  for (const reason of wanted) {
+    const found = invocationByStepActorReason.get(`${stepFromEventId(event.stepId)}:${event.actorId}:${reason}`);
+    if (found) return found;
+  }
+  return undefined;
 }

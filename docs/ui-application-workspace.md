@@ -232,26 +232,46 @@ surfaces; bottom panel removed.
 - §18.8 workspace integrity (`27a50b9`): one-line status
   (`.workspace-integrity`, passed/warning/unavailable) linking to Diagnostics.
 
-### Stage 9 — Phase 7 integration (seams ready; data binds after backend rebase)
+### Stage 9 — Phase 7 integration (commit `fb09deb`, after backend remediation rebase)
 
-Adapters with `[REMEDIATION]` markers: `api/participation-queries.ts`
-(empty-inbox adapter, controller assignments, delegate opportunities, grant
-options observe-only), `api/substream-queries.ts` (`X-MUN-Delegate` seam).
-View models for §18.3-18.5 (`view-models/participation.ts`, forms per domain
-kind, statuses open/ready_to_settle/settling/settled/cancelled/expired) are
-complete and unit-ready. No push/rebase of this branch by the UI agent.
+Rebased `ui/application-workspace-revision` onto `origin/phase-4-substreams`
+(`eb1d147`, the completed remediation). The only overlapping file
+(`tests/e2e/chair-controls.spec.ts`) merged cleanly — UI-revamp selectors +
+the backend's `substream.unmoderated_caucus_closed` close assertion. Then:
 
-### Stage 10 — Verification (commit `4c303d8`)
+- `useParticipation` binds `GET /api/v2/runs/:runId/opportunities`
+  (listParticipationWindows): one `ParticipationItemVm` per required
+  delegate, actionKind from window kind, required from settlement_policy,
+  revision, opening step resolved via steps. The rail summary now shows
+  real open required responses; the inspector renders window facts.
+- `useDelegateOpportunities` derives per-delegate items from the run-wide
+  windows list (no per-delegate endpoint).
+- `sessionHistory` closes unmoderated sessions on
+  `substream.unmoderated_caucus_closed` (`forced: true` → chair_closed;
+  natural close → time_expired) — resolves the forced-close gap.
+- PBP blocking banner shows the open required-response count; the backend
+  now supplies `control.blockingReason = 'awaiting_delegate_input' | null`.
+- `[REMEDIATION]` markers removed (participation, blocking, X-MUN-Delegate
+  seam — the header is now a grant SELECTION, server-verified).
+- Operator auth: the client already sends `Authorization: Bearer <token>` +
+  `X-MUN-View: omniscient` (VITE_OPERATOR_TOKEN injected in e2e builds), so
+  the remediation's operator-gated routes (chair, controllers, submissions,
+  notes, position-paper) authenticate unchanged.
+
+### Stage 10 — Verification (commits `4c303d8`, then re-verified after rebase)
 
 E2E suite green: **62/62 passed** on `playwright.prod.config.ts`
 (`--workers=1`, production build, API 4412 / preview 4413, fresh DB per
-boot). Full gate set on the ending SHA:
+boot) — twice: pre-rebase on the old backend, and post-rebase on the
+corrected backend head. Full gate set on the post-rebase ending SHA:
 
 - `pnpm lint` — 0 errors
 - `npx tsc --noEmit` — clean (0 errors)
-- `npx vitest run` — **279 passed** (16 files of unit tests across COTW,
-  presentation, session history, motion window, plus the pre-existing suite)
-- `pnpm build` — green; main bundle 542.18 kB (154.01 gzip), CSS 123.32 kB;
+- `npx vitest run` — **290 passed** (backend remediation unit tests included)
+- `npx vitest run -c vitest.integration.config.ts` — **268 passed**
+  (participation-window, forced-closure, security, export-privacy tests
+  included)
+- `pnpm build` — green; main bundle 543.75 kB (154.45 gzip), CSS 123.32 kB;
   async `TraceGraphLazy-*.js` 188.70 kB (61.37 gzip) — React Flow stays out
   of the initial bundle (verified: `@xyflow/react` imported only by
   `TraceGraphLazy.tsx`)
@@ -296,8 +316,7 @@ clipping, no empty panes.
 ## §29 Final report (ui-revamp)
 
 1. **Starting SHA** `2763e7e` (pre-revamp head; phase-5-7 acceptance report).
-2. **Ending SHA** `7d61dd9` (documented code state; all code commits
-    `4c303d8` and earlier predate this line).
+2. **Ending SHA** `fb09deb` (post-rebase; code commits through `fb09deb`).
 3. **Ordered commits** (19): `3467b6c` stage-1 baseline audit → `ba21005`
    app primitives → `22f7d44` workspace shell/navigation → `deb1aa7` shell +
    public-view styles → `492084f` lazy trace graph → `63062ea` motion-window
@@ -366,17 +385,20 @@ clipping, no empty panes.
     capabilities-driven action availability, workspace integrity line.
 20. **Phase 6 integration**: presentation question queue + linked
     exchanges, lead sponsor + highlighted clauses, closing result cards.
-21. **Phase 7 integration**: NOT data-bound — participation adapters are
-    scaffolded with `[REMEDIATION]` markers (empty-inbox adapter, controller
-    assignments, delegate opportunities), `RunControlView.blockingReason`
-    wired into PBP (renders "Waiting for delegate input" only when the
-    corrected backend supplies it). The §30 gate ("Phase 1-7 complete") is
-    NOT claimed until the rebase onto the corrected backend head lands.
-22. **Backend-remediation adaptation points**: `[REMEDIATION]` markers in
-    `api/participation-queries.ts` / `api/substream-queries.ts`;
-    `blockingReason` additive field; inspector activity fallback for the
-    missing stream `activityId`; COTW window detection never infers session
-    kind from empty caucus payloads.
+21. **Phase 7 integration**: COMPLETE on the rebased branch (`fb09deb`) —
+    participation windows bound from `GET /opportunities` (one item per
+    required delegate, settlement-policy-aware), `blockingReason` rendered
+    ("Waiting for delegate input" + open-response count), submissions
+    contract matches (server-derived identity; validated submissions
+    auto-resume). All 62 e2e + 290 unit + 268 integration tests pass on the
+    rebased ending SHA — the §30 gate is now claimed.
+22. **Backend-remediation adaptation points**: participation windows adapter
+    (windows are run-wide; per-delegate items are a client-side derivation);
+    `substream.unmoderated_caucus_closed` added to session-history close
+    detection with the `forced` flag; X-MUN-Delegate is a grant selection
+    (server-verified); inspector activity fallback for the missing stream
+    `activityId`; COTW window detection never infers session kind from empty
+    caucus payloads.
 23. **Public View privacy**: operator-only queries gated (`view ===
     'operator'` for invocations/tool-calls/context/traces/integrity/
     chair-capabilities); stream density story mode hides private operations;
@@ -391,19 +413,22 @@ clipping, no empty panes.
     primitives (onClose ref), reduced-motion gating for the trace graph.
 27. **Lint** `pnpm lint`: 0 errors.
 28. **Typecheck** `npx tsc --noEmit`: clean.
-29. **Unit tests** `npx vitest run`: 279 passed.
-30. **Integration tests** `vitest run -c vitest.integration.config.ts`: 236
+29. **Unit tests** `npx vitest run`: 290 passed.
+30. **Integration tests** `vitest run -c vitest.integration.config.ts`: 268
     passed.
 31. **Build** `pnpm build`: green (vite 6.4.3), chunk warning for the main
     bundle size accepted.
-32. **E2E** `playwright.prod.config.ts --workers=1`: 62 passed / 0 failed.
+32. **E2E** `playwright.prod.config.ts --workers=1`: 62 passed / 0 failed
+    (post-rebase).
 33. **Screenshots**: `.omp/ui-report/revised/` (operator 1280/960/1920,
     public 1920); baseline set in `.omp/ui-report/baseline/`.
-34. **Remaining limitations**: Phase 7 data binding + rebase onto the
-    corrected backend head (blocked on the backend agent); stream moments
-    lack `activityId` (inspector uses the invocation fallback); main-bundle
-    growth (+63 kB) accepted for the session-history/motion-window/presentation
-    modules; the 409-retry path and e2e control tests assume the mock's
-    synchronous commit loop (documented in the spec).
+34. **Remaining limitations**: participation windows bind operator-view data
+    but the human submission forms are not yet interactive (server contract
+    verified by the integration suite; wiring the forms is the next slice);
+    stream moments lack `activityId` (inspector uses the invocation
+    fallback); main-bundle growth (+65 kB) accepted for the
+    session-history/motion-window/presentation modules; the 409-retry path
+    and e2e control tests assume the mock's synchronous commit loop
+    (documented in the spec).
 
 ---

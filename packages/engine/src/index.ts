@@ -163,6 +163,7 @@ export class SimulationEngine {
       scenario,
       documents: this.documents,
       resolvePresentation: (motion) => this.resolvePresentationDocument(motion),
+      ...(this.roomContext ? { rooms: this.roomContext } : {}),
     };
     const decision = this.chairCommands.reduce(ctx);
     return this.applyCommit(run, state, decision);

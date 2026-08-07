@@ -10,13 +10,15 @@
  * The frontend never infers eligibility: the server computes capabilities
  * from committed state and exposes them per action.
  */
-import type { ChairCapabilities, ChairCommandRequest, ChairCommandView, DelegateView, MotionView, ProceduralPhase, ProcedureChairCommand, RunView } from '../../contracts/src/index.js';
+import type { ChairCapabilities, ChairCommandRequest, ChairCommandView, DelegateView, MotionView, ParticipationWindowKind, ProceduralPhase, ProcedureChairCommand, RunView } from '../../contracts/src/index.js';
 import type { DocumentRepository } from '../../ports/src/index.js';
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
 import { canTransitionStatus } from '../../domain/src/documents.js';
 import { committeeCompletionReached, sessionFromPassedMotion, type PresentationDocumentResolution } from '../../domain/src/session.js';
 import { validateMotion, type MotionValidationContext } from '../../domain/src/motions.js';
-import { registeredSessionKinds } from './session-registry.js';
+import { registeredSessionKinds, sessionHandlerFor } from './session-registry.js';
+import type { RoomPlanContext } from './deliberation-room-context.js';
+import type { ActiveSession } from '../../domain/src/session.js';
 import type { ResolutionPlan } from '../../domain/src/resolution-plan.js';
 import { DeterministicIdGenerator, type HarnessDatabase, type CommitEffects } from '../../persistence/src/index.js';
 import type { ProceduralState } from './step-committer.js';
@@ -60,6 +62,9 @@ export interface ChairCommandContext {
   scenario: import('../../scenario/src/index.js').Scenario;
   documents: DocumentRepository;
   resolvePresentation: (motion: MotionView) => PresentationDocumentResolution;
+  /** §remediation 9: committed room facts for unmoderated-caucus teardown
+   * (engine-built when the active session is a caucus). */
+  rooms?: RoomPlanContext;
 }
 
 export class ChairCommandService {
@@ -200,7 +205,7 @@ export class ChairCommandService {
   }
 
   /** The command's session-opening motion (mirrors the passed-motion path). */
-  private motionFor(command: ProcedureChairCommand): MotionView {
+  private motionFor(command: ProcedureChairCommand, runId: string): MotionView {
     const payload = ((): NonNullable<import('../../contracts/src/index.js').MotionInput> => {
       switch (command.action) {
         case 'open_unmoderated_caucus': return { motionType: 'unmoderated_caucus', purpose: command.purpose, totalDurationSeconds: command.totalDurationSeconds };
@@ -209,7 +214,7 @@ export class ChairCommandService {
         default: throw new Error('Not a session-opening command.');
       }
     })();
-    return { id: 'chair_command', runId: '', proposerDelegateId: 'chair', motionType: payload.motionType, payload, payloadHash: motionPayloadHash(payload), validity: 'valid', rulingCode: null, rulingSummary: null, createdStepSeq: 0, createdAt: '' };
+    return { id: 'chair_command', runId, proposerDelegateId: 'chair', motionType: payload.motionType, payload, payloadHash: motionPayloadHash(payload), validity: 'valid', rulingCode: null, rulingSummary: null, createdStepSeq: 0, createdAt: '' };
   }
 
   /** Deterministic plan: one system chair_ruling activity, ordered_single. */
@@ -245,7 +250,7 @@ export class ChairCommandService {
         const currentSession = state.activeSession;
         if (currentSession !== null) return rejected('session_already_active', 'A session is already active.');
         const activeSessionId = currentSession === null ? null : (currentSession as { id: string }).id;
-        const motion = this.motionFor(command.payload);
+        const motion = this.motionFor(command.payload, run.id);
         const validationContext: MotionValidationContext = {
           allowedMotionTypes: new Set(scenario.procedure.allowedMotionTypes),
           activeSessionId,
@@ -286,15 +291,11 @@ export class ChairCommandService {
       }
       case 'close_active_session': {
         if (state.activeSession === null) return rejected('no_active_session', 'No active session to close.');
-        const active = state.activeSession as { id: string; kind: string };
-        const finalStateJson = JSON.stringify({ ...state.activeSession, status: 'closed' });
-        state.activeSession = null;
-        const effects: CommitEffects = { sessionCloses: [{ sessionId: active.id, reason: 'chair.closed', finalStateJson }] };
-        if (committeeCompletionReached(state.sessionCount, scenario.procedure.completion)) {
-          return { type: 'run.completed', summary: 'run.completed', phase: 'run_complete', status: 'completed', events: [event('system', 'run.completed', 'The run is complete.')], effects: completed(effects) };
-        }
-        resetMotionWindowState(state);
-        return { type: 'session.closed', summary: 'chair.session_closed', phase: 'motion_window', events: [event('public', 'session.closed', 'The Chair closes the active session; the committee returns to the motion window.', null, { commandId: command.id })], effects: completed(effects) };
+        const active = state.activeSession as ActiveSession;
+        // §remediation 9.2: the ACTIVE session's handler owns the teardown —
+        // the Chair never nulls activeSession directly.
+        const decision = this.forceCloseActiveSession(ctx, active);
+        return { ...decision, effects: completed(decision.effects ?? {}) };
       }
       case 'approve_draft_resolution': {
         const payload = command.payload as { documentId: string; expectedRevision: number; assignedSymbol?: string };
@@ -323,14 +324,49 @@ export class ChairCommandService {
         };
       }
       case 'adjourn_committee': {
+        // §remediation 9.6: adjournment FIRST executes the active session's
+        // forced teardown, THEN completes the run — the same resolution.
+        let events: StepEvent[] = [];
+        let effects: CommitEffects = {};
+        if (state.activeSession !== null) {
+          const teardown = this.forceCloseActiveSession(ctx, state.activeSession as ActiveSession);
+          events = teardown.events;
+          effects = teardown.effects ?? {};
+        }
         resetMotionWindowState(state);
         state.activeSession = null;
         return {
           type: 'run.completed', summary: 'run.completed', phase: 'run_complete', status: 'completed',
-          events: [event('public', 'committee.adjourned', `The Chair adjourns the committee: ${(command.payload as { reason: string }).reason}`, null, { commandId: command.id })],
-          effects: completed(),
+          events: [...events, event('public', 'committee.adjourned', `The Chair adjourns the committee: ${(command.payload as { reason: string }).reason}`, null, { commandId: command.id })],
+          effects: completed({ ...effects }),
         };
       }
     }
+  }
+
+  /** §remediation 9.2: delegate the active session's forced closure to its
+   * handler, with the session's open participation windows and committed
+   * room facts supplied. The handler owns the teardown; the Chair command
+   * records completion atomically with the closing resolution. */
+  private forceCloseActiveSession(ctx: ChairCommandContext, active: ActiveSession): StepDecision {
+    const handler = sessionHandlerFor(active.kind);
+    const sessionWindows = this.store.participationWindowRows(ctx.run.id)
+      .filter((row) => row.session_id === active.id && row.status === 'open')
+      .map((row) => ({ id: String(row.id), kind: row.kind as ParticipationWindowKind }));
+    return handler.forceClose({
+      run: ctx.run,
+      state: ctx.state,
+      session: active,
+      delegates: ctx.delegates,
+      context: {
+        pointsEnabled: ctx.scenario.procedure.allowPointsOfInformation,
+        latestPublic: 0,
+        priorEvents: 0,
+        completion: ctx.scenario.procedure.completion,
+        cotwEmptyFloor: ctx.scenario.procedure.cotwEmptyFloor,
+        ...(ctx.rooms ? { rooms: ctx.rooms } : {}),
+      },
+      sessionWindows,
+    });
   }
 }

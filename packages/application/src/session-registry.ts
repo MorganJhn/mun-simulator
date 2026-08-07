@@ -7,14 +7,17 @@
  * a commit decision (stage change + session effects), and
  * isNaturalBoundary() tells the boundary execution mode where to pause.
  */
-import type { RunView, DelegateView } from '../../contracts/src/index.js';
+import type { RunView, DelegateView, ParticipationWindowKind } from '../../contracts/src/index.js';
 import type { ResolutionPlan } from '../../domain/src/resolution-plan.js';
 import type { ActivityOutcome } from '../../domain/src/resolution-outcome.js';
 import type { ActiveSession, CommitteeCompletionPolicy, CotwEmptyFloorPolicy, SessionKind } from '../../domain/src/session.js';
 import type { ResolutionDocumentContent } from '../../domain/src/documents.js';
-import type { ProceduralState } from './step-committer.js';
+import { committeeCompletionReached } from '../../domain/src/session.js';
+import type { ProceduralState, StepEvent } from './step-committer.js';
 import type { StepDecision } from './resolution-reducer.js';
+import { resetMotionWindowState } from './resolution-reducer.js';
 import type { RoomPlanContext } from './deliberation-room-context.js';
+import type { CommitEffects } from '../../persistence/src/index.js';
 import { moderatedCaucusHandler } from './sessions/moderated-caucus.js';
 import { unmoderatedCaucusHandler } from './sessions/unmoderated-caucus.js';
 import { cotwSessionHandler } from './sessions/cotw.js';
@@ -70,6 +73,22 @@ export interface SessionReduceInput<
   context: SessionReduceContext;
 }
 
+/** §remediation 9: deterministic Chair-forced closure input. The handler
+ * owns the teardown of its session-owned resources; the store-backed
+ * session windows (open participation opportunities) are supplied so the
+ * handler can expire them in the same fenced resolution. */
+export interface SessionForceCloseInput<
+  TSession extends ActiveSession = ActiveSession,
+> {
+  run: RunView;
+  state: ProceduralState;
+  session: TSession;
+  delegates: DelegateView[];
+  context: SessionReduceContext;
+  /** Open participation windows owned by this session (expire them). */
+  sessionWindows: Array<{ id: string; kind: ParticipationWindowKind }>;
+}
+
 export interface SessionHandler<
   TSession extends ActiveSession = ActiveSession,
 > {
@@ -86,6 +105,44 @@ export interface SessionHandler<
   isNaturalBoundary(
     session: TSession,
   ): boolean;
+
+  /** §remediation 9: teardown every session-owned resource and route back
+   * to a clean motion window (or complete the run). The Chair-command
+   * reducer delegates closure here — it never nulls `activeSession`
+   * directly. */
+  forceClose(
+    input: SessionForceCloseInput<TSession>,
+  ): StepDecision;
+}
+
+const event = (visibility: 'public' | 'delegate_private' | 'system' | 'debug', type: string, content: string, actorId: string | null = null, payload: Record<string, unknown> = {}): StepEvent => ({ visibility, type, content, actorId, payload });
+
+/** §remediation 9: ONE shared closure decision — close the session row and
+ * either complete the run (completion policy reached) or return to a clean
+ * motion window. Handlers reuse this for both natural and forced closure. */
+export function sessionClosureDecision(
+  run: RunView,
+  state: ProceduralState,
+  session: ActiveSession,
+  events: StepEvent[],
+  effects: CommitEffects,
+  completion: CommitteeCompletionPolicy,
+): StepDecision {
+  const finalStateJson = JSON.stringify({ ...state.activeSession!, status: 'closed' });
+  state.activeSession = null;
+  const closeEffect: CommitEffects = { ...effects, sessionCloses: [{ sessionId: session.id, reason: 'session.closed', finalStateJson }] };
+  if (committeeCompletionReached(state.sessionCount, completion)) {
+    return { type: 'run.completed', summary: 'run.completed', phase: 'run_complete', status: 'completed', events: [...events, event('system', 'run.completed', 'The run is complete.')], effects: closeEffect };
+  }
+  resetMotionWindowState(state);
+  return { type: 'session.closed', summary: 'session.closed', phase: 'motion_window', events: [...events, event('system', 'session.closed', 'The session closed; the committee returns to the motion window.')], effects: closeEffect };
+}
+
+/** §remediation 9: expire every open participation window owned by the
+ * session — emitted inside the closing resolution so the windows settle
+ * atomically with the teardown. */
+export function sessionWindowExpirations(sessionWindows: SessionForceCloseInput['sessionWindows']): NonNullable<CommitEffects['participationWindowSettlements']> {
+  return sessionWindows.map((window) => ({ id: window.id, status: 'expired' as const }));
 }
 
 const handlers = new Map<SessionKind, SessionHandler>([

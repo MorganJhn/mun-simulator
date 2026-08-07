@@ -17,12 +17,13 @@ import type { DelegateView, RunView } from '../../../contracts/src/index.js';
 import type { CommitEffects, ActivityOutcome } from '../../../domain/src/resolution-outcome.js';
 import type { PlannedActivity, ResolutionPlan } from '../../../domain/src/resolution-plan.js';
 import type { SessionHandler } from '../session-registry.js';
+import { sessionClosureDecision, sessionWindowExpirations } from '../session-registry.js';
+import { committeeCompletionReached, type CommitteeCompletionPolicy } from '../../../domain/src/session.js';
 import type { RoomPlanContext, RoomCycleBudgetRow } from '../deliberation-room-context.js';
 import { budgetKey, runtimeKey } from '../deliberation-room-context.js';
 import type { ProceduralState, StepEvent } from '../step-committer.js';
 import type { StepDecision } from '../resolution-reducer.js';
 import { resetMotionWindowState } from '../resolution-reducer.js';
-import { committeeCompletionReached } from '../../../domain/src/session.js';
 import { DeterministicIdGenerator } from '../../../persistence/src/index.js';
 import { sha256Canonical } from '../../../domain/src/canonical-json.js';
 import type { UnmoderatedCaucusSession } from '../../../domain/src/session.js';
@@ -316,18 +317,22 @@ function settleOneTurn(input: SettleTurnInput): void {
     const createAction = parsed.roomActions.find((action): action is Extract<typeof action, { action: 'create_room' }> => action.action === 'create_room');
     if (!createAction || !roomCreationAllowedInCycle(session.finalCycle)) { consume('declined', null); return; }
     // Cap enforcement: active rooms of this session + per-delegate creation.
+    // Counts include rooms already created earlier in THIS step (the effects
+    // accumulator) so parallel roomless creates cannot collide on ids.
     const activeRooms = session.activeRoomIds.map((id) => context.rooms.get(id)).filter((item): item is DeliberationRoom => item !== undefined && item.status !== 'closed' && item.status !== 'dormant' && item.status !== 'closing');
-    if (activeRooms.length >= context.cap) { consume('declined', null); return; }
-    const createdByThisDelegate = [...context.rooms.values()].filter((item) => item.createdByDelegateId === delegate.id && item.parentSessionId === session.id).length;
+    const createdThisStep = effects.roomCreates?.length ?? 0;
+    if (activeRooms.length + createdThisStep >= context.cap) { consume('declined', null); return; }
+    const createdByThisDelegate = [...context.rooms.values()].filter((item) => item.createdByDelegateId === delegate.id && item.parentSessionId === session.id).length
+      + (effects.roomCreates ?? []).filter((item) => item.createdByDelegateId === delegate.id).length;
     if (createdByThisDelegate >= context.limits.roomsPerDelegatePerSession) { consume('declined', null); return; }
     const memberIds = [...new Set(createAction.members.filter((id) => id !== delegate.id && context.delegates.some((item) => item.id === id)))];
     if (memberIds.length + 1 < context.limits.minimumRoomMembers) { consume('declined', null); return; }
     const presence = context.presence.get(delegate.id);
     if (presence && presence.activeRoomId !== null) { consume('declined', null); return; }
-    const roomId = roomIdFor(run.id, stepSeq, activeRooms.length + 1);
+    const roomId = roomIdFor(run.id, stepSeq, activeRooms.length + createdThisStep + 1);
     const paper = createAction.kind === 'document_workspace' && workingPaperCreationAllowedInCycle(session.finalCycle)
       ? {
-          id: `doc_${run.id}_${String(context.documents.size + 1).padStart(6, '0')}`,
+          id: `doc_${run.id}_${String(context.documents.size + createdThisStep + 1).padStart(6, '0')}`,
           title: createAction.title,
           topic: createAction.purpose,
           content: { title: createAction.title, topic: createAction.purpose, preambulatoryClauses: [], operativeClauses: [] },
@@ -743,6 +748,42 @@ function reduceCycleSettlement(run: RunView, state: ProceduralState, session: Un
   return update(state, session, 'substream.cycle_settled', 'substream.cycle_settled', events, effects);
 }
 
+/** §remediation 9.3: the deterministic unmoderated-caucus teardown shared
+ * by natural and Chair-forced closure — rooms settled (persistent →
+ * dormant, ephemeral → closed), presence cleared, open room opportunities
+ * expired, session row closed, then a clean motion window or completion. */
+function forceCloseCaucus(run: RunView, state: ProceduralState, session: UnmoderatedCaucusSession, rooms: RoomPlanContext | undefined, completion: CommitteeCompletionPolicy, extraEvents: StepEvent[] = [], extraEffects: CommitEffects = {}): StepDecision {
+  const active = state.activeSession as UnmoderatedCaucusSession;
+  const events: StepEvent[] = [...extraEvents];
+  const effects: CommitEffects = { ...extraEffects };
+  const stepSeq = run.stepSeq + 1;
+  for (const roomId of active.activeRoomIds) {
+    const room = rooms?.rooms.get(roomId);
+    if (!room || room.status === 'closed' || room.status === 'dormant') continue;
+    if (room.persistence === 'persistent') {
+      effects.roomStatusChanges = [...(effects.roomStatusChanges ?? []), { roomId, status: 'dormant', closedStepSeq: null, idleCycles: 1 }];
+      active.dormantRoomIds.push(roomId);
+    } else {
+      effects.roomStatusChanges = [...(effects.roomStatusChanges ?? []), { roomId, status: 'closed', closedStepSeq: stepSeq }];
+    }
+    if (room.access !== 'invite_only') {
+      events.push(event('public', 'substream.room_closed', `The room “${room.title}” closed with the caucus.`, null, { roomId, kind: room.kind }));
+    }
+  }
+  for (const presence of rooms?.presence.values() ?? []) {
+    if (presence.activeRoomId !== null) {
+      effects.roomPresenceChanges = [...(effects.roomPresenceChanges ?? []), { runId: run.id, delegateId: presence.delegateId, activeRoomId: null, enteredAtRoomSeq: null, stepSeq }];
+    }
+  }
+  for (const opportunity of rooms?.opportunities ?? []) {
+    if (opportunity.status === 'open') {
+      effects.opportunityUpdates = [...(effects.opportunityUpdates ?? []), { id: opportunity.id, runId: run.id, status: 'expired', stepSeq }];
+    }
+  }
+  events.push(event('public', 'substream.unmoderated_caucus_closed', `The unmoderated caucus on “${session.purpose}” closed.`, null, { cycles: active.cycle }));
+  return sessionClosureDecision(run, state, session, events, effects, completion);
+}
+
 export const unmoderatedCaucusHandler: SessionHandler<UnmoderatedCaucusSession> = {
   kind: 'unmoderated_caucus',
 
@@ -816,43 +857,19 @@ export const unmoderatedCaucusHandler: SessionHandler<UnmoderatedCaucusSession> 
         return update(state, session, 'substream.turns_settled', 'substream.turns_settled', events, effects);
       }
       case 'closing': {
-        const events: StepEvent[] = [];
-        const effects: CommitEffects = {};
-        const stepSeq = run.stepSeq + 1;
-        for (const roomId of active.activeRoomIds) {
-          const room = rooms?.rooms.get(roomId);
-          if (!room || room.status === 'closed' || room.status === 'dormant') continue;
-          if (room.persistence === 'persistent') {
-            effects.roomStatusChanges = [...(effects.roomStatusChanges ?? []), { roomId, status: 'dormant', closedStepSeq: null, idleCycles: 1 }];
-            active.dormantRoomIds.push(roomId);
-          } else {
-            effects.roomStatusChanges = [...(effects.roomStatusChanges ?? []), { roomId, status: 'closed', closedStepSeq: stepSeq }];
-          }
-          if (room.access !== 'invite_only') {
-            events.push(event('public', 'substream.room_closed', `The room “${room.title}” closed with the caucus.`, null, { roomId, kind: room.kind }));
-          }
-        }
-        for (const presence of rooms?.presence.values() ?? []) {
-          if (presence.activeRoomId !== null) {
-            effects.roomPresenceChanges = [...(effects.roomPresenceChanges ?? []), { runId: run.id, delegateId: presence.delegateId, activeRoomId: null, enteredAtRoomSeq: null, stepSeq }];
-          }
-        }
-        for (const opportunity of rooms?.opportunities ?? []) {
-          if (opportunity.status === 'open') {
-            effects.opportunityUpdates = [...(effects.opportunityUpdates ?? []), { id: opportunity.id, runId: run.id, status: 'expired', stepSeq }];
-          }
-        }
-        events.push(event('public', 'substream.unmoderated_caucus_closed', `The unmoderated caucus on “${session.purpose}” closed.`, null, { cycles: active.cycle }));
-        const finalStateJson = JSON.stringify({ ...state.activeSession!, status: 'closed' });
-        state.activeSession = null;
-        const closeEffect: CommitEffects = { ...effects, sessionCloses: [{ sessionId: session.id, reason: 'session.closed', finalStateJson }] };
-        if (committeeCompletionReached(state.sessionCount, reduceContext.completion)) {
-          return { type: 'run.completed', summary: 'run.completed', phase: 'run_complete', status: 'completed', events: [...events, event('system', 'run.completed', 'The run is complete.')], effects: closeEffect };
-        }
-        resetMotionWindowState(state);
-        return { type: 'session.closed', summary: 'session.closed', phase: 'motion_window', events: [...events, event('system', 'session.closed', 'The unmoderated caucus closed; the committee returns to the motion window.')], effects: closeEffect };
+        return forceCloseCaucus(run, state, session, rooms, reduceContext.completion);
       }
     }
+  },
+
+  // §remediation 9.3: a Chair-forced close of an unmoderated caucus runs
+  // the SAME deterministic teardown as the natural close — rooms settled
+  // (persistent → dormant, ephemeral → closed), presence cleared, open room
+  // opportunities expired, plus this session's participation windows
+  // expired — atomically in the one fenced resolution, then a clean motion
+  // window or run completion.
+  forceClose({ run, state, session, context, sessionWindows }) {
+    return forceCloseCaucus(run, state, session, context.rooms, context.completion, [event('public', 'substream.unmoderated_caucus_closed', `The Chair closes the unmoderated caucus on “${session.purpose}”.`, null, { cycles: (state.activeSession as UnmoderatedCaucusSession).cycle, forced: true })], { participationWindowSettlements: sessionWindowExpirations(sessionWindows) });
   },
 
   isNaturalBoundary(session) {

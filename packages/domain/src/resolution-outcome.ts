@@ -133,7 +133,7 @@ export interface CommitEffects {
    * the step that consumed them — never in a provider loop's finally. */
   participationWindowSettlements?: Array<{
     id: string;
-    status: 'settled' | 'cancelled';
+    status: 'settled' | 'cancelled' | 'expired';
   }>;
 
   /** §remediation 7.2: validated human submissions consumed atomically with

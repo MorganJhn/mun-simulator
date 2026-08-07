@@ -36,7 +36,7 @@ import type { ResolutionDocumentContent } from '../../../domain/src/documents.js
 import type { PlannedActivity, ResolutionPlan } from '../../../domain/src/resolution-plan.js';
 import type { CommitEffects } from '../../../persistence/src/index.js';
 import { drawEffect, resetMotionWindowState, type StepDecision } from '../resolution-reducer.js';
-import type { SessionHandler } from '../session-registry.js';
+import { sessionClosureDecision, sessionWindowExpirations, type SessionHandler } from '../session-registry.js';
 import type { ProceduralState, StepEvent } from '../step-committer.js';
 
 const ids = new DeterministicIdGenerator();
@@ -339,6 +339,21 @@ export const presentationSessionHandler: SessionHandler<DraftResolutionPresentat
       case 'closing':
         return reduceClosing(run, state, session, context.completion);
     }
+  },
+
+  // §remediation 9.5: a Chair-forced close marks an active unanswered
+  // question under an explicit policy (unanswered), expires the session's
+  // participation windows, closes the presentation session row, and leaves
+  // the draft resolution approved and frozen. Committed presentation and
+  // answer history is preserved.
+  forceClose({ run, state, session, context, sessionWindows }) {
+    const active = state.activeSession as DraftResolutionPresentationSession;
+    const effects: CommitEffects = { participationWindowSettlements: sessionWindowExpirations(sessionWindows) };
+    if (active.activeQuestionId !== null) {
+      effects.draftQuestionUpdates = [{ id: active.activeQuestionId, runId: run.id, status: 'unanswered', stepSeq: run.stepSeq + 1 }];
+    }
+    const events: StepEvent[] = [event('public', 'session.draft_resolution_presentation_closed', 'The Chair closes the draft-resolution presentation; the document remains approved and frozen.', null, { documentId: session.draftResolutionId, forced: true })];
+    return sessionClosureDecision(run, state, session, events, effects, context.completion);
   },
 
   isNaturalBoundary(session) {

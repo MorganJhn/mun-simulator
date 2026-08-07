@@ -23,7 +23,7 @@ import { codePointLength } from '../../../domain/src/text.js';
 import type { PlannedActivity, ResolutionPlan } from '../../../domain/src/resolution-plan.js';
 import type { CommitEffects } from '../../../persistence/src/index.js';
 import { drawEffect, resetMotionWindowState, type StepDecision } from '../resolution-reducer.js';
-import type { SessionHandler } from '../session-registry.js';
+import { sessionClosureDecision, sessionWindowExpirations, type SessionHandler } from '../session-registry.js';
 import type { ProceduralState, StepEvent } from '../step-committer.js';
 
 const ids = new DeterministicIdGenerator();
@@ -285,6 +285,20 @@ export const moderatedCaucusHandler: SessionHandler<ModeratedCaucusSession> = {
       case 'closing':
         return reduceClosing(run, state, session, context.completion);
     }
+  },
+
+  // §remediation 9: a Chair-forced close clears the recognition and speaker
+  // state, expires the session's participation windows, and closes the
+  // session row — one fenced resolution, then a clean motion window.
+  forceClose({ run, state, session, context, sessionWindows }) {
+    const active = state.activeSession as ModeratedCaucusSession;
+    active.currentSpeakerId = null;
+    active.priorSpeakerId = null;
+    active.stage = 'closing';
+    active.status = 'closing';
+    const events: StepEvent[] = [event('public', 'session.moderated_caucus_closed', 'The Chair closes the moderated caucus.', null, { forced: true })];
+    const effects: CommitEffects = { participationWindowSettlements: sessionWindowExpirations(sessionWindows) };
+    return sessionClosureDecision(run, state, session, events, effects, context.completion);
   },
 
   isNaturalBoundary(session) {

@@ -30,7 +30,7 @@ import { codePointLength } from '../../../domain/src/text.js';
 import type { PlannedActivity, ResolutionPlan } from '../../../domain/src/resolution-plan.js';
 import type { CommitEffects } from '../../../persistence/src/index.js';
 import { drawEffect, resetMotionWindowState, type StepDecision } from '../resolution-reducer.js';
-import type { SessionHandler } from '../session-registry.js';
+import { sessionClosureDecision, sessionWindowExpirations, type SessionHandler } from '../session-registry.js';
 import type { ProceduralState, StepEvent } from '../step-committer.js';
 
 const ids = new DeterministicIdGenerator();
@@ -241,6 +241,22 @@ export const cotwSessionHandler: SessionHandler<ConsultationOfWholeSession> = {
       case 'closing':
         return reduceClosing(run, state, session, context.completion);
     }
+  },
+
+  // §remediation 9.4: a Chair-forced close clears the pending floor,
+  // recognition, and speaker state, expires the session's participation
+  // windows, closes the session row, and returns to a clean motion window —
+  // all in the one fenced resolution. Committed speech and listener facts
+  // are preserved (they are committed rows).
+  forceClose({ run, state, session, context, sessionWindows }) {
+    const active = state.activeSession as ConsultationOfWholeSession;
+    active.pendingFloorRequestIds = [];
+    active.currentSpeakerId = null;
+    active.previousSpeakerId = null;
+    active.emptyFloorCount = 0;
+    const events: StepEvent[] = [event('public', 'session.cotw_closed', 'The Chair closes the consultation of the whole.', null, { forced: true })];
+    const effects: CommitEffects = { participationWindowSettlements: sessionWindowExpirations(sessionWindows) };
+    return sessionClosureDecision(run, state, session, events, effects, context.completion);
   },
 
   isNaturalBoundary(session) {

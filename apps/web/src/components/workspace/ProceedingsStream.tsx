@@ -694,7 +694,15 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
     window.setTimeout(() => target.classList.remove('is-flash'), 900);
   }, [jumpRequest]);
 
-  const handleRegionScroll = () => {
+  const handleRegionScroll = (event: React.UIEvent<HTMLDivElement>) => {
+    // Only user-originated scrolls (wheel, touch, keyboard) may turn follow
+    // off. Programmatic scrolls — the live-edge auto-scroll, Playwright's
+    // actionability scrolling, focus-driven scrolling — carry isTrusted=false
+    // and must never silently disable follow; otherwise a synthetic scroll
+    // can flip follow off, and the next "follow" click re-enables it (the
+    // corrective revision's float never appears). The ref guard below covers
+    // the same ground for browsers that fire trusted events from scrollTo.
+    if (!event.isTrusted) return;
     const el = regionRef.current;
     if (!el) return;
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 24;

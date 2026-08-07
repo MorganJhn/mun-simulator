@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ActiveSession, Delegate, Invocation, ResolutionStep, Run, ToolCallRecord, TraceEvent, ViewCursor } from '../../types.js';
 import type { ProceedingsStepVm } from '../../view-models/proceedings.js';
 import { SessionBar } from './SessionBar.js';
@@ -36,7 +36,18 @@ export function ProceedingsSurface(props: ProceedingsSurfaceProps) {
   // Local follow-latest (per run); the caller is notified on change.
   const [followLatest, setFollowLatest] = useState(true);
   const runId = run?.id;
-  useEffect(() => { setFollowLatest(true); }, [runId]);
+  // Reset follow only when the selected run ACTUALLY changes. `run` derives
+  // from `run.data ?? selectedRun`, which can transiently flicker through
+  // undefined while the run query refetches; resetting on that flicker would
+  // silently re-enable follow after the user turned it off (corrective
+  // revision: the float must stay hidden until the user opts back in).
+  const previousRunIdRef = useRef<string | undefined>(runId);
+  useEffect(() => {
+    if (runId !== undefined && previousRunIdRef.current !== runId) {
+      previousRunIdRef.current = runId;
+      setFollowLatest(true);
+    }
+  }, [runId]);
 
   const historicalBanner = useMemo(() => {
     if (cursor.mode !== 'historical') return undefined;

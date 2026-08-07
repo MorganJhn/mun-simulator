@@ -27,8 +27,202 @@ export type HumanFormKind =
 export type HumanFormVm = {
   kind: HumanFormKind;
   /** Domain-specific fields; exact shape per form kind. */
-  fields: Array<{ key: string; label: string; value: unknown }>;
+  fields: ParticipationFormField[];
 };
+
+/** §audit CTRL-03 (§13): one input field of a domain participation form.
+ * `key` is the snake_case tool-argument key the payload builder consumes —
+ * the SAME normalized contract the agent tool loop produces, so reducers
+ * never see transport-specific request bodies. `dependsOn` hides a field
+ * unless the referenced select equals the given value. */
+export type ParticipationFormField = {
+  key: string;
+  label: string;
+  kind: 'select' | 'text' | 'textarea' | 'number';
+  options?: Array<{ value: string; label: string }>;
+  defaultValue?: unknown;
+  placeholder?: string;
+  optional?: boolean;
+  dependsOn?: { key: string; equals: string };
+};
+
+export const MOTION_TYPE_OPTIONS = [
+  { value: 'moderated_caucus', label: 'Moderated caucus' },
+  { value: 'unmoderated_caucus', label: 'Unmoderated caucus' },
+  { value: 'consultation_of_whole', label: 'Consultation of the whole' },
+  { value: 'present_draft_resolution', label: 'Present draft resolution' },
+] as const;
+
+export const VOTE_CHOICE_OPTIONS = [
+  { value: 'yes', label: 'Yes' },
+  { value: 'no', label: 'No' },
+  { value: 'abstain', label: 'Abstain' },
+] as const;
+
+export const DOCUMENT_OPERATION_OPTIONS = [
+  { value: 'set_title', label: 'Set title' },
+  { value: 'add_clause', label: 'Add clause' },
+  { value: 'edit_clause', label: 'Edit clause' },
+  { value: 'delete_clause', label: 'Delete clause' },
+  { value: 'add_subclause', label: 'Add subclause' },
+  { value: 'edit_subclause', label: 'Edit subclause' },
+  { value: 'delete_subclause', label: 'Delete subclause' },
+  { value: 'comment', label: 'Comment' },
+] as const;
+
+/** §audit CTRL-03 (§13): the domain form for a participation window kind.
+ * Every field maps 1:1 to a snake_case tool-argument key of the terminal
+ * tool the human submission resolves to (raise_motion, cast_vote,
+ * request_floor, give_speech, submit_room_turn, ask/answer_draft_
+ * resolution_question, document batch). The substream room turn reuses the
+ * submit_room_turn schema's message shape — the same format the specialized
+ * room composer submits. */
+export function buildFormForWindow(windowKind: ParticipationWindowView['kind'], opportunityId: string): HumanFormVm {
+  switch (windowKind) {
+    case 'motion_intent':
+      return {
+        kind: 'motion',
+        fields: [
+          { key: 'motion_type', label: 'Motion type', kind: 'select', options: [...MOTION_TYPE_OPTIONS], defaultValue: 'moderated_caucus' },
+          { key: 'topic', label: 'Topic', kind: 'text', placeholder: 'Short topic for the caucus', dependsOn: { key: 'motion_type', equals: 'moderated_caucus' } },
+          { key: 'purpose', label: 'Purpose', kind: 'text', placeholder: 'Purpose of the caucus', dependsOn: { key: 'motion_type', equals: 'unmoderated_caucus' } },
+          { key: 'total_duration_seconds', label: 'Total duration (s)', kind: 'number', defaultValue: 300, dependsOn: { key: 'motion_type', equals: 'unmoderated_caucus' } },
+          { key: 'total_duration_seconds', label: 'Total duration (s)', kind: 'number', defaultValue: 300, dependsOn: { key: 'motion_type', equals: 'moderated_caucus' } },
+          { key: 'speaker_time_seconds', label: 'Speaker time (s)', kind: 'number', defaultValue: 60, dependsOn: { key: 'motion_type', equals: 'moderated_caucus' } },
+          { key: 'turn_duration_seconds', label: 'Turn duration (s)', kind: 'number', defaultValue: 60, dependsOn: { key: 'motion_type', equals: 'consultation_of_whole' } },
+          { key: 'draft_resolution_id', label: 'Draft resolution id', kind: 'text', dependsOn: { key: 'motion_type', equals: 'present_draft_resolution' } },
+          { key: 'opportunity_id', label: 'Opportunity', kind: 'text', defaultValue: opportunityId },
+        ],
+      };
+    case 'procedural_vote':
+      return {
+        kind: 'vote',
+        fields: [
+          { key: 'choice', label: 'Vote', kind: 'select', options: [...VOTE_CHOICE_OPTIONS], defaultValue: 'yes' },
+          { key: 'ballot_id', label: 'Ballot', kind: 'text', defaultValue: 'ballot_current' },
+          { key: 'opportunity_id', label: 'Opportunity', kind: 'text', defaultValue: opportunityId },
+        ],
+      };
+    case 'floor_request':
+      return { kind: 'floor_request', fields: [{ key: 'opportunity_id', label: 'Opportunity', kind: 'text', defaultValue: opportunityId }] };
+    case 'recognized_speech':
+      return {
+        kind: 'speech',
+        fields: [
+          { key: 'text', label: 'Speech text', kind: 'textarea', placeholder: 'The remarks you deliver to the committee' },
+          { key: 'opportunity_id', label: 'Opportunity', kind: 'text', defaultValue: opportunityId },
+        ],
+      };
+    case 'substream_room_turn':
+      return {
+        kind: 'room_turn',
+        fields: [
+          { key: 'room_id', label: 'Room', kind: 'text', placeholder: 'Deliberation room id' },
+          { key: 'message_text', label: 'Message', kind: 'textarea', placeholder: 'Your message to the room' },
+          { key: 'based_on_room_seq', label: 'Based on room seq (optional)', kind: 'number', optional: true },
+          { key: 'terminal_action', label: 'How the turn ends', kind: 'select', options: [
+            { value: 'post_room_message', label: 'Post message and hold' },
+            { value: 'yield_room_turn', label: 'Yield the turn' },
+            { value: 'leave_room', label: 'Leave the room' },
+          ], defaultValue: 'post_room_message' },
+          { key: 'opportunity_id', label: 'Opportunity', kind: 'text', defaultValue: opportunityId },
+        ],
+      };
+    case 'presentation_question':
+      return {
+        kind: 'question',
+        fields: [
+          { key: 'draft_resolution_id', label: 'Draft resolution id', kind: 'text' },
+          { key: 'clause_id', label: 'Clause id (optional)', kind: 'text', optional: true },
+          { key: 'text', label: 'Question', kind: 'textarea' },
+          { key: 'opportunity_id', label: 'Opportunity', kind: 'text', defaultValue: opportunityId },
+        ],
+      };
+    case 'presentation_answer':
+      return {
+        kind: 'answer',
+        fields: [
+          { key: 'draft_resolution_id', label: 'Draft resolution id', kind: 'text' },
+          { key: 'question_id', label: 'Question id', kind: 'text' },
+          { key: 'text', label: 'Answer', kind: 'textarea' },
+          { key: 'cited_clause_ids', label: 'Cited clause ids (comma-separated)', kind: 'text', optional: true },
+          { key: 'opportunity_id', label: 'Opportunity', kind: 'text', defaultValue: opportunityId },
+        ],
+      };
+    case 'document_action':
+      return {
+        kind: 'document_operation',
+        fields: [
+          { key: 'document_id', label: 'Document id', kind: 'text' },
+          { key: 'operation', label: 'Operation', kind: 'select', options: [...DOCUMENT_OPERATION_OPTIONS], defaultValue: 'add_clause' },
+          { key: 'clause_id', label: 'Clause id (target)', kind: 'text', optional: true },
+          { key: 'text', label: 'Operation payload', kind: 'textarea' },
+          { key: 'rationale', label: 'Rationale', kind: 'text' },
+          { key: 'opportunity_id', label: 'Opportunity', kind: 'text', defaultValue: opportunityId },
+        ],
+      };
+    default:
+      return { kind: 'document_operation', fields: [{ key: 'opportunity_id', label: 'Opportunity', kind: 'text', defaultValue: opportunityId }] };
+  }
+}
+
+/** §audit CTRL-03 (§13): assemble the terminal tool arguments from form
+ * field values. Optional fields left blank are omitted; the opportunity id
+ * is the window id (the durable opportunity). */
+export function submissionPayloadFor(windowKind: ParticipationWindowView['kind'], values: Record<string, unknown>): Record<string, unknown> {
+  const text = (key: string): string | undefined => {
+    const value = values[key];
+    if (value === undefined || value === null) return undefined;
+    const stringValue = String(value).trim();
+    return stringValue === '' ? undefined : stringValue;
+  };
+  const number = (key: string): number | undefined => {
+    const value = values[key];
+    if (value === undefined || value === null) return undefined;
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  };
+  const withId = (payload: Record<string, unknown>) => ({ opportunity_id: text('opportunity_id') ?? '', ...payload });
+  switch (windowKind) {
+    case 'motion_intent': {
+      const motionType = text('motion_type') ?? 'moderated_caucus';
+      if (motionType === 'moderated_caucus') return withId({ motion_type: motionType, topic: text('topic') ?? '', total_duration_seconds: number('total_duration_seconds') ?? 300, speaker_time_seconds: number('speaker_time_seconds') ?? 60 });
+      if (motionType === 'unmoderated_caucus') return withId({ motion_type: motionType, purpose: text('purpose') ?? '', total_duration_seconds: number('total_duration_seconds') ?? 300 });
+      if (motionType === 'consultation_of_whole') return withId({ motion_type: motionType, topic: text('topic') ?? '', total_duration_seconds: number('total_duration_seconds') ?? 300, turn_duration_seconds: number('turn_duration_seconds') ?? 60 });
+      return withId({ motion_type: motionType, draft_resolution_id: text('draft_resolution_id') ?? '' });
+    }
+    case 'procedural_vote':
+      return withId({ ballot_id: text('ballot_id') ?? 'ballot_current', choice: text('choice') ?? 'abstain' });
+    case 'floor_request':
+      return withId({});
+    case 'recognized_speech':
+      return withId({ text: text('text') ?? '' });
+    case 'substream_room_turn': {
+      const message: Record<string, unknown> = { text: text('message_text') ?? '' };
+      const basedOn = number('based_on_room_seq');
+      if (basedOn !== undefined) message.based_on_room_seq = basedOn;
+      return withId({ room_id: text('room_id') ?? '', message, room_actions: [], terminal_action: text('terminal_action') ?? 'post_room_message' });
+    }
+    case 'presentation_question': {
+      const clauseId = text('clause_id');
+      return withId({ draft_resolution_id: text('draft_resolution_id') ?? '', ...(clauseId !== undefined ? { clause_id: clauseId } : {}), text: text('text') ?? '' });
+    }
+    case 'presentation_answer': {
+      const cited = text('cited_clause_ids')?.split(',').map((item) => item.trim()).filter(Boolean) ?? [];
+      return withId({ draft_resolution_id: text('draft_resolution_id') ?? '', question_id: text('question_id') ?? '', text: text('text') ?? '', cited_clause_ids: cited });
+    }
+    case 'document_action': {
+      const operation = text('operation') ?? 'add_clause';
+      const clauseId = text('clause_id');
+      const op: Record<string, unknown> = { type: operation };
+      if (operation.startsWith('edit_') || operation.startsWith('delete_') || operation === 'comment') op.clause_id = clauseId ?? '';
+      op.text = text('text') ?? '';
+      return withId({ document_id: text('document_id') ?? '', expected_document_revision: 0, operations: [op], rationale: text('rationale') ?? '' });
+    }
+    default:
+      return withId({});
+  }
+}
 
 /** Durable participation window (remediation §8): the backend exposes windows
  * over `/opportunities` with authoritative per-window revision, required +
@@ -124,7 +318,7 @@ export function buildParticipationItems({ windows, controllers, steps, delegates
         openedStep: openedStep ?? 0,
         openedStepId: window.openedStepId,
         settlementPolicy: window.settlementPolicy,
-        form: { kind: formKindForAction(window.kind), fields: [] },
+        form: buildFormForWindow(window.kind, window.id),
       });
     }
   }

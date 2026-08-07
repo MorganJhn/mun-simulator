@@ -460,7 +460,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
     }
     if (selection.kind === 'participation') {
       const item = participation.items.find((candidate) => candidate.windowId === selection.windowId && candidate.delegateId === selection.delegateId);
-      return <ParticipationInspector item={item} loading={participation.loading} runId={runId ?? ''} stepSeq={run?.stepSeq ?? 0} onClose={closeInspector} />;
+      return <ParticipationInspector item={item} loading={participation.loading} runId={runId ?? ''} stepSeq={run?.stepSeq ?? 0} phase={run?.phase ?? ''} activeSessionId={stateQ.data?.activeSession?.id ?? null} onClose={closeInspector} />;
     }
     if (selection.kind === 'sessions') {
       return <SessionHistoryPanel sessions={sessionHistory} onClose={closeInspector} />;

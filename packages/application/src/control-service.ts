@@ -11,9 +11,15 @@ import type { RunControlRepository } from '../../ports/src/index.js';
 import type { ControlAction, RunControlView, RunExecutionMode } from '../../domain/src/run-control.js';
 import type { RuntimeEventService } from './runtime-event-service.js';
 import { RecoveryService, RUN_COMPLETED } from './recovery-service.js';
+import { hasSessionHandler, sessionHandlerFor } from './session-registry.js';
 
-/** Step types that terminate legacy `run_to_pause` (boundary execution mode). */
-const NATURAL_BOUNDARY_STEPS = new Set([
+/** §audit CTRL-04 (§14): NON-session procedural boundaries — the small
+ * domain predicate used when no session is active. While a session IS
+ * active, `isNaturalBoundary` delegates to the session's own handler so
+ * `run boundary` means the same thing per session kind that the handlers
+ * assert (moderated/unmoderated: floor_window|closing; COTW: floor_window|
+ * closing; presentation: question_window|closing). */
+const NON_SESSION_BOUNDARY_STEPS = new Set([
   'preparation.completed',
   'motion.ordered',
   'caucus.fallback',
@@ -62,7 +68,14 @@ export class ControlService {
   }
 
   isNaturalBoundary(runId: string): boolean {
-    return NATURAL_BOUNDARY_STEPS.has(this.store.lastStepType(runId) ?? '');
+    const state = this.store.state(runId) as { activeSession?: { kind: string; stage?: string } | null } | undefined;
+    const session = state?.activeSession;
+    if (session && typeof session.kind === 'string' && hasSessionHandler(session.kind as Parameters<typeof sessionHandlerFor>[0])) {
+      // The active session's own handler is the single source of truth for
+      // session boundaries — never a separate hard-coded step-type list.
+      return sessionHandlerFor(session.kind as Parameters<typeof sessionHandlerFor>[0]).isNaturalBoundary(session as never);
+    }
+    return NON_SESSION_BOUNDARY_STEPS.has(this.store.lastStepType(runId) ?? '');
   }
 
   /** §16.4: apply a control action; short transaction, no lease, no waiting. */

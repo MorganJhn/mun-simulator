@@ -175,6 +175,11 @@ export class HarnessApplication {
   }
 
   /** Current persistent control view (§16). */
+  /** §audit CTRL-04 (§14): the boundary predicate used by boundary-mode
+   * execution — exposed for tests and diagnostics. */
+  isNaturalBoundaryFor(runId: string): boolean {
+    return this.control.isNaturalBoundary(runId);
+  }
   controlView(runId: string): RunControlView {
     const control = this.control.view(runId);
     if (!control) throw new Error('Run not found');

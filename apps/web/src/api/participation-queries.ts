@@ -43,6 +43,40 @@ export function useChangeController(runId: string | undefined) {
   });
 }
 
+/** §audit CTRL-03 (§13): the generic human-action submission mutation
+ * (POST /opportunities/:opportunityId/submissions). Payloads are domain
+ * form outputs; the server validates the window revision/step/phase/session
+ * expectations and the operator impersonates through the active assignment.
+ * A validated submission resumes a paused run. */
+export function useSubmitParticipation(runId: string | undefined) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ commandId, opportunityId, delegateId, actionType, payload, expectedStepSeq, expectedPhase, expectedSessionId, expectedOpportunityRevision }: {
+      commandId: string;
+      opportunityId: string;
+      delegateId: string;
+      actionType: string;
+      payload: Record<string, unknown>;
+      expectedStepSeq: number;
+      expectedPhase: string;
+      expectedSessionId: string | null;
+      expectedOpportunityRevision: number;
+    }) => {
+      if (!runId) throw new Error('No run selected.');
+      return apiRequest<{ status: string; commandId?: string }>(`/api/v2/runs/${runId}/opportunities/${opportunityId}/submissions`, {
+        method: 'POST',
+        headers: { 'Idempotency-Key': commandId },
+        body: JSON.stringify({ delegateId, actionType, payload, expectedStepSeq, expectedPhase, expectedSessionId, expectedOpportunityRevision }),
+      });
+    },
+    onSuccess: () => {
+      if (!runId) return;
+      void queryClient.invalidateQueries({ queryKey: workspaceKeys.opportunities(runId, '*') });
+      void queryClient.invalidateQueries({ queryKey: ['workspace', runId] });
+    },
+  });
+}
+
 /** Participation inbox (ui-revamp §18.3; corrective revision §5). Binds the
  * corrected backend's participation windows (`GET /opportunities`) through
  * the pure `buildParticipationItems` projection: one item per required

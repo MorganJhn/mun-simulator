@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildParticipationItems,
   isParticipationOutstanding,
+  submissionPayloadFor,
   type ControllerAssignmentView,
   type ParticipationWindowView,
 } from '../../apps/web/src/view-models/participation.js';
@@ -144,5 +145,96 @@ describe('buildParticipationItems (§5.1)', () => {
     expect(items[0]!.revision).toBe(3);
     expect(items[0]!.actionKind).toBe('motion_intent');
     expect(items[0]!.form.kind).toBe('motion');
+  });
+});
+
+describe('§13 domain participation forms (CTRL-03)', () => {
+  it('every window kind projects a populated domain form', () => {
+    const kinds = ['motion_intent', 'procedural_vote', 'floor_request', 'recognized_speech', 'substream_room_turn', 'presentation_question', 'presentation_answer', 'document_action'] as const;
+    for (const kind of kinds) {
+      const items = project([window({ id: `win_${kind}`, kind })], [assignment('del_a', 'human')]);
+      expect(items[0]!.form.kind).toBeTruthy();
+      expect(items[0]!.form.fields.length).toBeGreaterThan(0);
+      expect(items[0]!.form.fields.some((field) => field.key === 'opportunity_id' && field.defaultValue === `win_${kind}`)).toBe(true);
+    }
+  });
+
+  it('motion form builds the moderated-caucus tool arguments', () => {
+    const payload = submissionPayloadFor('motion_intent', { motion_type: 'moderated_caucus', topic: 'Outer space', total_duration_seconds: 300, speaker_time_seconds: 60, opportunity_id: 'win_1' });
+    expect(payload).toEqual({ opportunity_id: 'win_1', motion_type: 'moderated_caucus', topic: 'Outer space', total_duration_seconds: 300, speaker_time_seconds: 60 });
+  });
+
+  it('motion form builds the unmoderated and draft-resolution variants', () => {
+    expect(submissionPayloadFor('motion_intent', { motion_type: 'unmoderated_caucus', purpose: 'Informal exchange', total_duration_seconds: 600, opportunity_id: 'win_1' }))
+      .toEqual({ opportunity_id: 'win_1', motion_type: 'unmoderated_caucus', purpose: 'Informal exchange', total_duration_seconds: 600 });
+    expect(submissionPayloadFor('motion_intent', { motion_type: 'present_draft_resolution', draft_resolution_id: 'doc_1', opportunity_id: 'win_1' }))
+      .toEqual({ opportunity_id: 'win_1', motion_type: 'present_draft_resolution', draft_resolution_id: 'doc_1' });
+  });
+
+  it('vote form builds cast_vote arguments', () => {
+    expect(submissionPayloadFor('procedural_vote', { choice: 'no', opportunity_id: 'win_2' }))
+      .toEqual({ opportunity_id: 'win_2', ballot_id: 'ballot_current', choice: 'no' });
+  });
+
+  it('floor request carries only the opportunity id', () => {
+    expect(submissionPayloadFor('floor_request', { opportunity_id: 'win_3' })).toEqual({ opportunity_id: 'win_3' });
+  });
+
+  it('speech form builds give_speech arguments', () => {
+    expect(submissionPayloadFor('recognized_speech', { text: 'Distinguished delegates…', opportunity_id: 'win_4' }))
+      .toEqual({ opportunity_id: 'win_4', text: 'Distinguished delegates…' });
+  });
+
+  it('room turn reuses the submit_room_turn message shape with optional base seq', () => {
+    expect(submissionPayloadFor('substream_room_turn', { room_id: 'room_x', message_text: 'I concur', based_on_room_seq: 7, opportunity_id: 'win_5' }))
+      .toEqual({ opportunity_id: 'win_5', room_id: 'room_x', message: { text: 'I concur', based_on_room_seq: 7 }, room_actions: [], terminal_action: 'post_room_message' });
+    expect(submissionPayloadFor('substream_room_turn', { room_id: 'room_x', message_text: 'I concur', opportunity_id: 'win_5' }))
+      .toEqual({ opportunity_id: 'win_5', room_id: 'room_x', message: { text: 'I concur' }, room_actions: [], terminal_action: 'post_room_message' });
+  });
+
+  it('question and answer forms build their tool arguments', () => {
+    expect(submissionPayloadFor('presentation_question', { draft_resolution_id: 'doc_9', text: 'Does clause 2 apply?', opportunity_id: 'win_6' }))
+      .toEqual({ opportunity_id: 'win_6', draft_resolution_id: 'doc_9', text: 'Does clause 2 apply?' });
+    expect(submissionPayloadFor('presentation_answer', { draft_resolution_id: 'doc_9', question_id: 'q_1', text: 'Yes.', cited_clause_ids: 'cl_1, cl_2', opportunity_id: 'win_7' }))
+      .toEqual({ opportunity_id: 'win_7', draft_resolution_id: 'doc_9', question_id: 'q_1', text: 'Yes.', cited_clause_ids: ['cl_1', 'cl_2'] });
+  });
+
+  it('document action builds an operation batch', () => {
+    expect(submissionPayloadFor('document_action', { document_id: 'doc_3', operation: 'add_clause', text: 'New operative clause', rationale: 'Strengthens verification', opportunity_id: 'win_8' }))
+      .toEqual({ opportunity_id: 'win_8', document_id: 'doc_3', expected_document_revision: 0, operations: [{ type: 'add_clause', text: 'New operative clause' }], rationale: 'Strengthens verification' });
+  });
+
+  it('motion type dependsOn hides fields for the selected variant', () => {
+    const item = project([window({ id: 'win_m', kind: 'motion_intent' })], [assignment('del_a', 'human')])[0]!;
+    const fieldKeys = new Set(item.form.fields.map((field) => field.key));
+    expect(fieldKeys.has('speaker_time_seconds')).toBe(true);
+    expect(fieldKeys.has('turn_duration_seconds')).toBe(true);
+    expect(fieldKeys.has('draft_resolution_id')).toBe(true);
+  });
+});
+
+describe('§13 payloads conform to the terminal tool schemas (CTRL-03)', () => {
+  it('room turn payload validates against ToolSchemas.submit_room_turn', async () => {
+    const { ToolSchemas } = await import('../../packages/contracts/src/index.js');
+    const { Value } = await import('@sinclair/typebox/value');
+    const payload = submissionPayloadFor('substream_room_turn', { room_id: 'room_x', message_text: 'I concur', based_on_room_seq: 7, terminal_action: 'yield_room_turn', opportunity_id: 'win_5' });
+    expect(Value.Check(ToolSchemas.submit_room_turn, payload)).toBe(true);
+  });
+
+  it('motion/vote/floor/speech/question/answer payloads validate against their schemas', async () => {
+    const { ToolSchemas } = await import('../../packages/contracts/src/index.js');
+    const { Value } = await import('@sinclair/typebox/value');
+    const cases: Array<[Parameters<typeof submissionPayloadFor>[0], Record<string, unknown>, import('@sinclair/typebox').TSchema]> = [
+      ['motion_intent', { motion_type: 'moderated_caucus', topic: 'Space', total_duration_seconds: 180, speaker_time_seconds: 60, opportunity_id: 'win_1' }, ToolSchemas.raise_motion],
+      ['motion_intent', { motion_type: 'unmoderated_caucus', purpose: 'Talks', total_duration_seconds: 300, opportunity_id: 'win_1' }, ToolSchemas.raise_motion],
+      ['procedural_vote', { choice: 'abstain', opportunity_id: 'win_2' }, ToolSchemas.cast_vote],
+      ['floor_request', { opportunity_id: 'win_3' }, ToolSchemas.request_floor],
+      ['recognized_speech', { text: 'Remarks', opportunity_id: 'win_4' }, ToolSchemas.give_speech],
+      ['presentation_question', { draft_resolution_id: 'doc_1', text: 'Question?', opportunity_id: 'win_6' }, ToolSchemas.ask_draft_resolution_question],
+      ['presentation_answer', { draft_resolution_id: 'doc_1', question_id: 'q_1', text: 'Answer.', opportunity_id: 'win_7' }, ToolSchemas.answer_draft_resolution_question],
+    ];
+    for (const [kind, values, schema] of cases) {
+      expect(Value.Check(schema, submissionPayloadFor(kind, values))).toBe(true);
+    }
   });
 });

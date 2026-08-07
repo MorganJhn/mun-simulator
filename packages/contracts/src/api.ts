@@ -1,6 +1,8 @@
 import { Type } from '@sinclair/typebox';
 
-const OpaqueId = () => Type.String({ minLength: 1, maxLength: 128 });
+/** Opaque identifier builder shared by every params schema (module-private
+ * helper, exported only for sibling module reuse). */
+export const OpaqueId = () => Type.String({ minLength: 1, maxLength: 128 });
 
 export const RunIdParamsSchema = Type.Object({ runId: OpaqueId() }, { additionalProperties: false });
 export const MotionIdParamsSchema = Type.Object({ runId: OpaqueId(), motionId: OpaqueId() }, { additionalProperties: false });

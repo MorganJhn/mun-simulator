@@ -296,7 +296,8 @@ clipping, no empty panes.
 ## §29 Final report (ui-revamp)
 
 1. **Starting SHA** `2763e7e` (pre-revamp head; phase-5-7 acceptance report).
-2. **Ending SHA** `4c303d8`.
+2. **Ending SHA** `7d61dd9` (documented code state; all code commits
+    `4c303d8` and earlier predate this line).
 3. **Ordered commits** (19): `3467b6c` stage-1 baseline audit → `ba21005`
    app primitives → `22f7d44` workspace shell/navigation → `deb1aa7` shell +
    public-view styles → `492084f` lazy trace graph → `63062ea` motion-window

@@ -6,12 +6,14 @@ import { AppHeader } from './components/AppHeader.js';
 import { CommitteeWorkspacePage } from './components/CommitteeWorkspacePage.js';
 import type { InspectorSelection } from './components/CommitteeWorkspacePage.js';
 import type { ViewCursor } from './types.js';
+import type { ApiView } from './api/client.js';
+import { clearPrivateSelection } from './workspace-model.js';
+import { isPrivateQueryKey } from './api/query-keys.js';
 import { DiagnosticsPanel } from './components/DiagnosticsPanel.js';
 import { CommandPalette } from './components/CommandPalette.js';
 import { RunsPage } from './components/RunsPage.js';
 import { CreateRunSheet } from './components/CreateRunSheet.js';
 import { RunDetailsSheet } from './components/RunDetailsSheet.js';
-import { SubstreamsSection } from './components/SubstreamsSection.js';
 import { SettingsPage } from './components/SettingsPage.js';
 import { fallbackDraft, operatorToken, request, settingsStorageKey } from './lib.js';
 import type {
@@ -35,8 +37,6 @@ import type {
   ScenarioSummary,
   StreamMoment,
   StreamSnapshot,
-  SubstreamDetail,
-  SubstreamSummary,
   ToolCallRecord,
   TraceEvent,
 } from './types.js';
@@ -103,6 +103,19 @@ export function App() {
   const [traceActor, setTraceActor] = useState<string | undefined>();
   const [diagTab, setDiagTab] = useState<DiagTab>('state');
   const [selection, setSelection] = useState<InspectorSelection>({ kind: 'none' });
+  // Public / Operator view (ui-revamp §7.1, §7.7): switching to Public View
+  // clears private selection and removes private query data from the cache.
+  const [view, setView] = useState<ApiView>('operator');
+  const switchView = (next: ApiView) => {
+    setView(next);
+    if (next === 'public') {
+      setSelection((current) => clearPrivateSelection(current, 'public'));
+      queryClient.getQueryCache().findAll().forEach((query) => {
+        if (isPrivateQueryKey(query.queryKey)) void queryClient.removeQueries({ queryKey: query.queryKey });
+      });
+      setNotice('Public View: private traces, rooms, documents, and participation data are not shown.');
+    }
+  };
   const [scenarioId, setScenarioId] = useState('paros-2024');
   const [seed, setSeed] = useState('');
   const [mode, setMode] = useState<'mock' | 'provider'>('mock');
@@ -120,12 +133,6 @@ export function App() {
   const [createSheetOpen, setCreateSheetOpen] = useState(false);
   const [detailsRun, setDetailsRun] = useState<Run | undefined>();
   const [notice, setNotice] = useState<string | undefined>();
-  // Phase-4 §UI: the selected substream room; only its private data is fetched.
-  const [selectedRoomId, setSelectedRoomId] = useState<string | undefined>();
-  // §UI: the delegate the operator acts as inside a room — the room query
-  // sends it as X-MUN-Delegate so myOpportunities carries that delegate's
-  // open turns and the action/submission posts name the same actor.
-  const [representedDelegateId, setRepresentedDelegateId] = useState<string | undefined>();
 
   const runs = useQuery({ queryKey: ['runs'], queryFn: () => request<Run[]>('/api/v1/runs') });
   const scenarios = useQuery({ queryKey: ['scenarios'], queryFn: () => request<ScenarioSummary[]>('/api/v1/scenarios') });
@@ -148,24 +155,6 @@ export function App() {
   const control = useQuery({ queryKey: ['control', runId], queryFn: () => request<RunControlView>(`/api/v2/runs/${runId}/control`), enabled: Boolean(runId), refetchInterval: 1500 });
   const chairCapabilities = useQuery({ queryKey: ['chair-capabilities', runId], queryFn: () => request<ChairCapabilities>(`/api/v2/runs/${runId}/chair-capabilities`), enabled: Boolean(runId), retry: 1 });
   const documents = useQuery({ queryKey: ['documents', runId], queryFn: () => request<CommitteeDocumentView[]>(`/api/v2/runs/${runId}/documents`), enabled: Boolean(runId), refetchInterval: 2000 });
-  // Phase-4 §UI: operator lobby (public rooms in a public build, all rooms in
-  // an operator build) plus the selected room's private detail. Messages for
-  // the selected room poll inside SubstreamRoom; nothing else is fetched.
-  const substreams = useQuery({
-    queryKey: ['substreams', runId],
-    queryFn: () => request<{ rooms: SubstreamSummary[] }>(`/api/v2/runs/${runId}/substreams`),
-    enabled: Boolean(runId),
-  });
-  const rooms = substreams.data?.rooms ?? [];
-  const selectedRoomExists = selectedRoomId !== undefined && rooms.some((room) => room.id === selectedRoomId);
-  const effectiveSelectedRoomId = selectedRoomExists ? selectedRoomId : undefined;
-  const substream = useQuery({
-    queryKey: ['substream', runId, effectiveSelectedRoomId, representedDelegateId],
-    queryFn: () => request<SubstreamDetail>(`/api/v2/runs/${runId}/substreams/${effectiveSelectedRoomId}`, {
-      headers: representedDelegateId ? { 'X-MUN-Delegate': representedDelegateId } : {},
-    }),
-    enabled: Boolean(runId && effectiveSelectedRoomId),
-  });
 
   // §10.3: fetch the full snapshot by paging until hasMore=false.
   const fetchAllMoments = async (targetRunId: string): Promise<StreamSnapshot> => {
@@ -207,8 +196,6 @@ export function App() {
     if (!runId && runs.data?.[0]) { setRunId(runs.data[0].id); setSelectedRun(runs.data[0]); }
   }, [runId, runs.data]);
   useEffect(() => { if (run.data) setSelectedRun(run.data); }, [run.data]);
-  useEffect(() => { setSelectedRoomId(undefined); setRepresentedDelegateId(undefined); }, [runId]);
-  useEffect(() => { if (representedDelegateId === undefined) setRepresentedDelegateId(roster[0]?.id); }, [representedDelegateId, roster]);
   useEffect(() => { if (selectedRun) sessionStorage.setItem(selectedRunKey, JSON.stringify(selectedRun)); }, [selectedRun]);
   useEffect(() => { if (settings.data && !hasSavedDraft) setDraft(draftFromRuntime(settings.data)); }, [hasSavedDraft, settings.data]);
 
@@ -295,33 +282,33 @@ export function App() {
           }
         }
         if (message.type === 'step.committed') {
-          scheduleInvalidate(['steps', runId]);
-          scheduleInvalidate(['step-detail', runId]);
-          scheduleInvalidate(['events', runId]);
+          scheduleInvalidate(['workspace', runId, 'steps']);
+          scheduleInvalidate(['workspace', runId, 'step-detail']);
+          scheduleInvalidate(['workspace', runId, 'events']);
           // §Phase-7: procedural state, chair capabilities, and documents
           // change with every committed step — the panel and session header
           // must never serve stale facts.
-          scheduleInvalidate(['state', runId]);
-          scheduleInvalidate(['chair-capabilities', runId]);
-          scheduleInvalidate(['documents', runId]);
+          scheduleInvalidate(['workspace', runId, 'state']);
+          scheduleInvalidate(['workspace', runId, 'chair-capabilities']);
+          scheduleInvalidate(['workspace', runId, 'documents']);
           // Committed v1 records the stream card model reads (Phase 9: the
           // dual-write period is over; these stay as the audit source).
-          scheduleInvalidate(['invocations', runId]);
-          scheduleInvalidate(['tool-calls', runId]);
-          scheduleInvalidate(['context', runId]);
-          scheduleInvalidate(['traces', runId]);
-          scheduleInvalidate(['substreams', runId]);
-          scheduleInvalidate(['substream', runId]);
+          scheduleInvalidate(['workspace', runId, 'invocations']);
+          scheduleInvalidate(['workspace', runId, 'tool-calls']);
+          scheduleInvalidate(['workspace', runId, 'context']);
+          scheduleInvalidate(['workspace', runId, 'traces']);
+          scheduleInvalidate(['workspace', runId, 'substreams']);
+          scheduleInvalidate(['workspace', runId, 'substream']);
         } else if (message.type === 'run.status_changed' || message.type === 'run.control_updated') {
           scheduleInvalidate(['run', runId]);
-          scheduleInvalidate(['events', runId]);
-          scheduleInvalidate(['invocations', runId]);
-          scheduleInvalidate(['substreams', runId]);
-          scheduleInvalidate(['substream', runId]);
+          scheduleInvalidate(['workspace', runId, 'events']);
+          scheduleInvalidate(['workspace', runId, 'invocations']);
+          scheduleInvalidate(['workspace', runId, 'substreams']);
+          scheduleInvalidate(['workspace', runId, 'substream']);
         } else if (message.type === 'activity.updated') {
-          scheduleInvalidate(['activity', runId]);
+          scheduleInvalidate(['workspace', runId, 'activity']);
         } else if (message.type.startsWith('trace.node')) {
-          scheduleInvalidate(['activity-trace', runId]);
+          scheduleInvalidate(['workspace', runId, 'activity-trace']);
         }
       };
       const eventTypes = ['stream.moment_added', 'stream.moment_updated', 'activity.updated', 'trace.node_added', 'trace.node_updated', 'trace.node_completed', 'step.committed', 'run.control_updated', 'run.status_changed'];
@@ -403,7 +390,7 @@ export function App() {
       }
       // §21.1: invalidate only the affected run's resources, never globally.
       void queryClient.invalidateQueries({ queryKey: ['runs'] });
-      const keys: string[][] = [['run', targetRunId], ['events', targetRunId], ['steps', targetRunId], ['stream', targetRunId], ['state', targetRunId], ['delegates', targetRunId], ['invocations', targetRunId], ['tool-calls', targetRunId], ['context', targetRunId], ['traces', targetRunId], ['activity', targetRunId], ['activity-trace', targetRunId], ['step-detail', targetRunId], ['exports', targetRunId], ['control', targetRunId], ['substreams', targetRunId], ['substream', targetRunId]];
+      const keys: string[][] = [['run', targetRunId], ['workspace', targetRunId, 'events'], ['workspace', targetRunId, 'steps'], ['workspace', targetRunId, 'stream'], ['workspace', targetRunId, 'state'], ['workspace', targetRunId, 'delegates'], ['workspace', targetRunId, 'invocations'], ['workspace', targetRunId, 'tool-calls'], ['workspace', targetRunId, 'context'], ['workspace', targetRunId, 'traces'], ['workspace', targetRunId, 'activity'], ['workspace', targetRunId, 'activity-trace'], ['workspace', targetRunId, 'step-detail'], ['exports', targetRunId], ['workspace', targetRunId, 'control'], ['workspace', targetRunId, 'substreams'], ['workspace', targetRunId, 'substream'], ['workspace', targetRunId, 'documents'], ['workspace', targetRunId, 'chair-capabilities']];
       for (const key of keys) void queryClient.invalidateQueries({ queryKey: key });
     } catch (error) {
       setCommandError(error instanceof Error ? error.message : 'The command did not complete.');
@@ -414,14 +401,6 @@ export function App() {
 
   const command = (type: ControlAction | 'run_to_pause' | 'export') => {
     if (runId) void runCommand(runId, type);
-  };
-
-  // After a room action/submission the lobby summary and the room detail
-  // both changed; invalidate the substream queries (messages poll on their own).
-  const refreshSubstreams = () => {
-    if (!runId) return;
-    void queryClient.invalidateQueries({ queryKey: ['substreams', runId] });
-    void queryClient.invalidateQueries({ queryKey: ['substream', runId] });
   };
 
   const create = async () => {
@@ -527,6 +506,8 @@ export function App() {
         onNavigate={navigate}
         run={activeRun}
         scenario={scenario}
+        view={view}
+        onViewChange={switchView}
         onPalette={() => setPaletteOpen(true)}
         onMore={(action) => {
           if (action === 'settings') navigate('settings');
@@ -597,41 +578,16 @@ export function App() {
           <div className="workspace-route">
             <CommitteeWorkspacePage
               run={activeRun}
-              control={control.data}
-              state={currentState}
-              delegates={roster}
-              moments={stream.data?.moments ?? []}
-              cursor={cursor}
-              onCursorChange={setCursor}
-              events={events.data ?? []}
-              steps={steps.data ?? []}
-              invocations={invocations.data ?? []}
-              toolCalls={toolCalls.data ?? []}
-              context={context.data ?? []}
-              delegateDebug={delegateDebug.data}
-              chairCapabilities={chairCapabilities.data}
-              documents={documents.data ?? []}
-              onRefetchChairCapabilities={() => chairCapabilities.refetch().then(() => undefined)}
               pending={pending}
+              view={view}
+              onViewChange={switchView}
               selection={selection}
               onSelectionChange={setSelection}
+              cursor={cursor}
+              onCursorChange={setCursor}
               onCommand={command}
               onOpenRunDetails={() => setDetailsRun(activeRun)}
             />
-            {rooms.length > 0 ? (
-              <SubstreamsSection
-                runId={runId!}
-                rooms={rooms}
-                selectedRoomId={effectiveSelectedRoomId}
-                detail={substream.data}
-                detailLoading={substream.isLoading}
-                delegates={roster}
-                representedDelegateId={representedDelegateId}
-                onRepresentedDelegateChange={setRepresentedDelegateId}
-                onSelectRoom={setSelectedRoomId}
-                onChanged={refreshSubstreams}
-              />
-            ) : null}
           </div>
         ) : null}
       </main>

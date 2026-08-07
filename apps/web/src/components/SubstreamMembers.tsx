@@ -1,6 +1,6 @@
 import type { Delegate, SubstreamMember } from '../types.js';
 import { DataTable, InlineNotice } from './primitives.js';
-import { FlagAvatar } from './CommitteeStream.js';
+import { FlagAvatar } from './workspace/ProceedingsStream.js';
 import '../styles/substreams.css';
 
 export type SubstreamMembersProps = {

@@ -3,7 +3,7 @@ import { Mic } from 'lucide-react';
 import type { Delegate, DelegateRosterItem, Invocation, ProceduralState, Run } from '../types.js';
 import { statusTone, title } from '../present.js';
 import { StatusIndicator } from './primitives.js';
-import { FlagAvatar } from './CommitteeStream.js';
+import { FlagAvatar } from './workspace/ProceedingsStream.js';
 import { selectActivityIsHistorical } from '../committeeWorkspace.selectors.js';
 import '../styles/workspace.css';
 

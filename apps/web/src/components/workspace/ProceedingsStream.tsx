@@ -1,11 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowDownToLine,
   ChevronDown,
-  FileText,
   ChevronRight,
   Copy,
+  FileText,
   Gavel,
   Landmark,
   MessageSquareQuote,
@@ -14,27 +13,25 @@ import {
   TriangleAlert,
   Wrench,
 } from 'lucide-react';
-import type { Delegate, Invocation, MotionInput, MotionView, Run, TraceEvent } from '../types.js';
-import { compactId, copyText, formatClock, motionLabel, request } from '../lib.js';
-import { eventLabel } from '../present.js';
+import type { Delegate, Invocation, MotionInput, MotionView, Run, TraceEvent } from '../../types.js';
+import { compactId, copyText, formatClock, motionLabel, request } from '../../lib.js';
 import type {
-  CommitteeMoment,
-  MomentAmbientRow,
-  MomentOperationBundle,
-  MomentPublicCard,
-  MomentStepVm,
-  MomentToolRow,
-  StreamDisplayMode,
-} from '../committeeMoments.model.js';
-import { Menu, Tip } from './primitives.js';
-import { StreamSearchJump } from './StreamSearchJump.js';
-import { DocumentPresentationCard } from './DocumentPresentationCard.js';
-import { QuestionExchangeCard } from './QuestionExchangeCard.js';
-import '../styles/workspace.css';
+  ProceedingsPrivateItemVm,
+  ProceedingsPublicItemVm,
+  ProceedingsStepVm,
+} from '../../view-models/proceedings.js';
+import type { MomentAmbientRow, MomentOperationBundle, MomentPublicCard, MomentToolRow } from '../../committeeMoments.model.js';
+import { Menu, Tip } from '../primitives.js';
+import { StreamSearchJump } from '../StreamSearchJump.js';
+import { DocumentPresentationCard } from '../DocumentPresentationCard.js';
+import { QuestionExchangeCard } from '../QuestionExchangeCard.js';
+import '../../styles/workspace.css';
 
-export type CommitteeStreamProps = {
+export type StreamDisplayMode = 'story' | 'story-plus-activity' | 'full-detail';
+
+export type ProceedingsStreamProps = {
   run?: Run | undefined;
-  stepsVm: MomentStepVm[];
+  stepsVm: ProceedingsStepVm[];
   events: TraceEvent[];
   invocations: Invocation[];
   delegates: Delegate[];
@@ -59,42 +56,49 @@ export type CommitteeStreamProps = {
 /** Public floor events that open a public-event detail panel. */
 const PUBLIC_DETAIL_TYPES = new Set(['speech.delivered', 'motion.submitted', 'point.raised', 'point.answered', 'vote.cast']);
 
-/** Flat row descriptors over the moment steps; only selectable rows get focus. */
-export type MomentFlatRow =
+/** Flat row descriptors over the step-grouped timeline; only selectable rows
+ * get focus (ui-revamp §23: roving focus for stream selectable rows). */
+export type ProceedingsFlatRow =
   | { key: string; step: number; kind: 'step-header' }
-  | { key: string; step: number; kind: 'moment' }
-  | { key: string; step: number; kind: 'card'; card: MomentPublicCard }
+  | { key: string; step: number; kind: 'procedure'; event: TraceEvent; label: string }
+  | { key: string; step: number; kind: 'public-card'; card: MomentPublicCard }
   | { key: string; step: number; kind: 'bundle'; bundle: MomentOperationBundle }
   | { key: string; step: number; kind: 'tool'; row: MomentToolRow }
   | { key: string; step: number; kind: 'ambient'; row: MomentAmbientRow }
   | { key: string; step: number; kind: 'result' };
 
-/** Flatten moment steps into searchable, focusable rows. */
-export function flattenMoments(stepsVm: MomentStepVm[], density: StreamDisplayMode): MomentFlatRow[] {
-  const flat: MomentFlatRow[] = [];
+/** Flatten the proceedings view model into searchable, focusable rows. */
+export function flattenProceedings(stepsVm: ProceedingsStepVm[], density: StreamDisplayMode): ProceedingsFlatRow[] {
+  const flat: ProceedingsFlatRow[] = [];
   for (const stepVm of stepsVm) {
     const { step } = stepVm;
     flat.push({ key: `step-${step}`, step, kind: 'step-header' });
-    for (const moment of stepVm.moments) {
-      flat.push({ key: `moment-${step}-${moment.kind}-${moment.id}`, step, kind: 'moment' });
-      for (const card of moment.publicCards) {
-        flat.push({ key: `evt-${card.event.id}`, step, kind: 'card', card });
+    for (const item of stepVm.publicItems) {
+      if (item.kind === 'procedure_row') {
+        flat.push({ key: `evt-${item.event.id}`, step, kind: 'procedure', event: item.event, label: item.label });
+      } else {
+        for (const card of item.moment.publicCards) {
+          flat.push({ key: `evt-${card.event.id}`, step, kind: 'public-card', card });
+        }
       }
-      if (density !== 'story') {
-        for (const bundle of moment.operationBundles) {
-          flat.push({ key: bundle.id, step, kind: 'bundle', bundle });
+    }
+    if (density !== 'story') {
+      for (const item of stepVm.privateItems) {
+        if (item.kind === 'activity_row') {
+          flat.push({ key: item.bundle.id, step, kind: 'bundle', bundle: item.bundle });
           if (density === 'full-detail') {
-            for (const toolGroup of bundle.toolGroups) {
-              for (const row of toolGroup.rows) flat.push({ key: row.id, step, kind: 'tool', row });
+            for (const group of item.bundle.toolGroups) {
+              for (const row of group.rows) flat.push({ key: row.id, step, kind: 'tool', row });
             }
           }
-        }
-        for (const row of moment.concurrent ?? []) {
-          flat.push({ key: row.id, step, kind: 'ambient', row });
+        } else if (item.kind === 'concurrent_cluster') {
+          for (const row of item.rows) flat.push({ key: row.id, step, kind: 'ambient', row });
+        } else {
+          for (const row of item.rows) flat.push({ key: row.id, step, kind: 'tool', row });
         }
       }
-      if (moment.result) flat.push({ key: `result-${step}-${moment.result.id}`, step, kind: 'result' });
     }
+    if (stepVm.outcome) flat.push({ key: `result-${step}-${stepVm.outcome.id}`, step, kind: 'result' });
   }
   return flat;
 }
@@ -117,7 +121,8 @@ function countryCodeLetters(country: string): string {
   return country.replace(/[^a-zA-Z]/g, '').slice(0, 2).toUpperCase() || '—';
 }
 
-/** Nested delegate identity: stops propagation so the row still opens the activity. */
+/** Nested delegate identity: stops propagation so the row still opens the
+ * activity (ui-revamp invariant §6: delegate clicks never select the row). */
 export function DelegateIdentityLink({ delegateId, country, onSelect }: { delegateId: string; country: string; onSelect: (id: string) => void }) {
   return (
     <button
@@ -134,7 +139,7 @@ export function DelegateIdentityLink({ delegateId, country, onSelect }: { delega
   );
 }
 
-/** 1 s elapsed ticker that re-renders only itself. */
+/** 1 s elapsed ticker that re-renders only itself (§24.2). */
 function ElapsedTicker({ startedAt }: { startedAt: string }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -160,10 +165,10 @@ function durationText(bundle: MomentOperationBundle): string | undefined {
 }
 
 // ---------------------------------------------------------------------------
-// Level A — public floor cards (instructions-v5.md §7.1)
+// Public record rows (ui-revamp §10.3-§10.5)
 // ---------------------------------------------------------------------------
 
-/** Speech record card: the strongest stream element. */
+/** Speech card: the strongest stream element (§10.4). */
 function SpeechRecordCard({ event, delegates, run, live, selected, onSelect, onSelectDelegate }: {
   event: TraceEvent;
   delegates: Delegate[];
@@ -190,7 +195,7 @@ function SpeechRecordCard({ event, delegates, run, live, selected, onSelect, onS
           ) : (
             <span className="stream-speech__tag stream-speech__tag--done">Speech delivered</span>
           )}
-                    <Menu
+          <Menu
             label="More"
             icon={<ChevronDown size={13} />}
             items={[
@@ -204,7 +209,7 @@ function SpeechRecordCard({ event, delegates, run, live, selected, onSelect, onS
   );
 }
 
-/** Type-specific card fields for the motion payload (§ Phase-2). */
+/** Type-specific card fields for the motion payload (§ Phase-2, §10.5). */
 function motionFields(payload: MotionInput): string[] {
   switch (payload.motionType) {
     case 'moderated_caucus': return [`${payload.totalDurationSeconds} s total`, `${payload.speakerTimeSeconds} s speaker`];
@@ -214,9 +219,9 @@ function motionFields(payload: MotionInput): string[] {
   }
 }
 
-/** Motion record: green semantic label + type-specific fields + ruling.
- * The card enriches the public event with the generic motion view from the
- * v2 motions API (§ Phase-2). */
+/** Motion card: type-specific fields + validity/ruling, enriched from the
+ * v2 motions API (§10.5, §13). Rejected/unavailable motions render as
+ * procedural states, never application errors. */
 function MotionRecordCard({ event, delegates, run, selected, onSelect, onSelectDelegate }: {
   event: TraceEvent;
   delegates: Delegate[];
@@ -260,7 +265,6 @@ function MotionRecordCard({ event, delegates, run, selected, onSelect, onSelectD
   );
 }
 
-
 /** Point-of-order record: amber left accent. */
 function PointOfOrderRecord({ event, delegates, selected, onSelect, onSelectDelegate }: {
   event: TraceEvent;
@@ -284,17 +288,17 @@ function PointOfOrderRecord({ event, delegates, selected, onSelect, onSelectDele
   );
 }
 
-/** Chair procedure / ballot / vote record: official record tone. */
+/** Compact official-record row (§10.3): time | icon | title and detail. No
+ * PUBLIC RECORD band on every row. */
 function PublicProcedureRow({ event, delegates, label }: { event: TraceEvent; delegates: Delegate[]; label: string }) {
   const delegate = delegates.find((item) => item.id === event.actorId);
   return (
-    <article className="stream-public">
+    <article className="stream-procedure">
       <EventTime value={event.createdAt} />
-      <span className="stream-public__icon" aria-hidden="true"><Gavel size={13} /></span>
-      <div className="stream-public__body">
-        <span className="stream-public__label">PUBLIC RECORD</span>
-        <span className="stream-public__title">{label}</span>
-        <span className="stream-public__text">
+      <span className="stream-procedure__icon" aria-hidden="true"><Gavel size={13} /></span>
+      <div className="stream-procedure__body">
+        <span className="stream-procedure__title">{label}</span>
+        <span className="stream-procedure__text">
           {delegate ? `${delegate.country} — ` : ''}{event.content}
         </span>
       </div>
@@ -303,10 +307,11 @@ function PublicProcedureRow({ event, delegates, label }: { event: TraceEvent; de
 }
 
 // ---------------------------------------------------------------------------
-// Level B/C/D — bundles, concurrent clusters, results, technical notices
+// Private activity rows (ui-revamp §10.6-§10.8)
 // ---------------------------------------------------------------------------
 
-/** Private operation bundle with explicit executed/committed metadata (§9.1, §13). */
+/** Compact private activity row: delegate, concise action, state,
+ * executed/committed distinction — no nested card (§10.6). */
 function OperationBundleRow({ bundle, run, selected, showTools, onSelect, onSelectDelegate }: {
   bundle: MomentOperationBundle;
   run: Run | undefined;
@@ -354,7 +359,7 @@ function OperationBundleRow({ bundle, run, selected, showTools, onSelect, onSele
   );
 }
 
-/** Lightweight concurrent activity row (Level C, §8). */
+/** Concurrent activity row inside a cluster (§10.7). */
 function ConcurrentActivityRow({ row, selected, onSelect, onSelectDelegate }: {
   row: MomentAmbientRow;
   selected: boolean;
@@ -380,37 +385,7 @@ function ConcurrentActivityRow({ row, selected, onSelect, onSelectDelegate }: {
   );
 }
 
-/** Outcome/result block (§11.1 part 5). */
-function ResultBlock({ result }: { result: NonNullable<CommitteeMoment['result']> }) {
-  return (
-    <div className={`stream-result stream-result--${result.status}`} role="note">
-      <span className="stream-result__icon" aria-hidden="true"><Gavel size={13} /></span>
-      <div className="stream-result__body">
-        <span className="stream-result__label">OUTCOME</span>
-        <span className="stream-result__title">{result.title}</span>
-        {result.body ? <span className="stream-result__text">{result.body}</span> : null}
-      </div>
-      <span className="stream-result__time mono">{formatClock(result.committedAt)}</span>
-    </div>
-  );
-}
-
-/** Level D — exceptional technical/system notice. */
-function TechnicalNotice({ notice }: { notice: NonNullable<CommitteeMoment['technical']> }) {
-  return (
-    <article className={`stream-system stream-system--${notice.severity}`}>
-      <EventTime value={notice.time} />
-      <span className="stream-system__icon" aria-hidden="true"><Landmark size={13} /></span>
-      <div className="stream-system__body">
-        <span className="stream-system__label">SYSTEM</span>
-        <span className="stream-system__title">{notice.label}</span>
-        <span className="stream-system__text">{notice.text}</span>
-      </div>
-    </article>
-  );
-}
-
-/** Tool summary row, nested beneath its parent bundle (full-detail only). */
+/** Tool summary row (§10.8): subordinate to the activity that owns it. */
 function ToolSummaryRow({ row, onSelect }: {
   row: MomentToolRow;
   onSelect: () => void;
@@ -432,258 +407,58 @@ function ToolSummaryRow({ row, onSelect }: {
   );
 }
 
-// ---------------------------------------------------------------------------
-// Moment card
-// ---------------------------------------------------------------------------
-
-const MOMENT_ICONS: Record<string, ReactNode> = {
-  speech: <Mic size={14} />,
-  motion: <ScrollText size={14} />,
-  point_of_order: <TriangleAlert size={14} />,
-  ruling: <Gavel size={14} />,
-  vote: <Gavel size={14} />,
-  phase_transition: <Landmark size={14} />,
-  delegate_preparation: <Wrench size={14} />,
-  technical_exception: <TriangleAlert size={14} />,
-  document_presentation: <FileText size={14} />,
-  question_exchange: <MessageSquareQuote size={14} />,
-};
-
-function MomentCardContent({ moment, run, live, invocations, delegates, density, selectedActivityId, selectedEventId, onSelectCard, onSelectBundle, onSelectTool, onSelectAmbient, onSelectDelegate, onSelectPublicEvent, slotProps }: {
-  moment: CommitteeMoment;
-  run: Run | undefined;
-  live: boolean;
-  invocations: Invocation[];
-  delegates: Delegate[];
-  density: StreamDisplayMode;
-  selectedActivityId: string | undefined;
-  selectedEventId: string | undefined;
-  onSelectCard: (card: MomentPublicCard) => void;
-  onSelectBundle: (bundle: MomentOperationBundle) => void;
-  onSelectTool: (row: MomentToolRow) => void;
-  onSelectAmbient: (row: MomentAmbientRow) => void;
-  onSelectDelegate: (id: string) => void;
-  onSelectPublicEvent: (eventId: string) => void;
-  slotProps: (key: string) => { tabIndex: number; onFocus: () => void; ref: (el: HTMLElement | null) => void };
-}) {
-  const parts: ReactNode[] = [];
-  const selectable = (card: MomentPublicCard) => card.activityId !== undefined || PUBLIC_DETAIL_TYPES.has(card.event.type);
-  for (const card of moment.publicCards) {
-    const event = card.event;
-    const label = card.label;
-    let body: ReactNode;
-    if (event.type === 'speech.delivered') {
-      body = (
-        <SpeechRecordCard
-          event={event}
-          delegates={delegates}
-          run={run}
-          live={live}
-          selected={selectedEventId === event.id}
-          onSelect={() => onSelectCard(card)}
-          onSelectDelegate={onSelectDelegate}
-        />
-      );
-    } else if (event.type === 'motion.submitted' || event.type === 'chair.motion_rejected') {
-      // Rejected motions also carry a motionId payload; the card renders the
-      // chair's ruling from the generic motion view (§ Phase-2).
-      body = (
-        <MotionRecordCard event={event} delegates={delegates} run={run} selected={selectedEventId === event.id} onSelect={() => onSelectCard(card)} onSelectDelegate={onSelectDelegate} />
-      );
-    } else if (event.type === 'point.raised' || event.type === 'point.answered') {
-      body = (
-        <PointOfOrderRecord event={event} delegates={delegates} selected={selectedEventId === event.id} onSelect={() => onSelectCard(card)} onSelectDelegate={onSelectDelegate} />
-      );
-    } else if (event.type === 'document.presentation_committed' || event.type === 'document.presentation_absent') {
-      body = <DocumentPresentationCard event={event} onSelect={() => onSelectCard(card)} />;
-    } else if (event.type === 'document.question_selected' || event.type === 'document.question_answered' || event.type === 'document.question_unanswered' || event.type === 'document.no_questions') {
-      body = <QuestionExchangeCard event={event} onSelect={() => onSelectCard(card)} />;
-    } else {
-      body = <PublicProcedureRow event={event} delegates={delegates} label={label} />;
-    }
-    if (selectable(card)) {
-      const props = slotProps(`evt-${event.id}`);
-      parts.push(
-        <div
-          key={card.id}
-          data-row-key={`evt-${event.id}`}
-          className={`stream-slot stream-slot--event${selectedEventId === event.id ? ' is-selected' : ''}`}
-          tabIndex={props.tabIndex}
-          ref={props.ref}
-          onFocus={props.onFocus}
-          onClick={(clickEvent) => { clickEvent.stopPropagation(); onSelectCard(card); }}
-          onKeyDown={(keyEvent) => {
-            if (keyEvent.key === 'Enter') {
-              keyEvent.preventDefault();
-              keyEvent.stopPropagation();
-              onSelectCard(card);
-            }
-          }}
-        >
-          {body}
-          {selectedEventId === event.id ? <span className="stream-slot__inspecting">Inspecting</span> : null}
-        </div>,
-      );
-    } else {
-      parts.push(<div key={card.id} className="stream-slot stream-slot--event" tabIndex={-1}>{body}</div>);
-    }
-  }
-  if (moment.technical) {
-    parts.push(<TechnicalNotice key="tech" notice={moment.technical} />);
-  }
-  if (density !== 'story') {
-    for (const bundle of moment.operationBundles) {
-      const props = slotProps(bundle.id);
-      parts.push(
-        <div
-          key={bundle.id}
-          data-row-key={bundle.id}
-          className={`stream-slot stream-slot--bundle${selectedActivityId === bundle.activityId ? ' is-selected' : ''}`}
-          tabIndex={props.tabIndex}
-          ref={props.ref}
-          onFocus={props.onFocus}
-          onClick={(clickEvent) => { clickEvent.stopPropagation(); onSelectBundle(bundle); }}
-          onKeyDown={(keyEvent) => {
-            if (keyEvent.key === 'Enter') {
-              keyEvent.preventDefault();
-              keyEvent.stopPropagation();
-              onSelectBundle(bundle);
-            }
-          }}
-        >
-          <OperationBundleRow
-            bundle={bundle}
-            run={run}
-            selected={selectedActivityId === bundle.activityId}
-            showTools={density === 'full-detail'}
-            onSelect={() => onSelectBundle(bundle)}
-            onSelectDelegate={onSelectDelegate}
-          />
-          {selectedActivityId === bundle.activityId ? <span className="stream-slot__inspecting">Inspecting</span> : null}
-        </div>,
-      );
-      if (density === 'full-detail') {
-        for (const row of bundle.toolGroups.flatMap((group) => group.rows)) {
-          const toolProps = slotProps(row.id);
-          parts.push(
-            <div
-              key={row.id}
-              data-row-key={row.id}
-              className="stream-slot stream-slot--tool"
-              tabIndex={toolProps.tabIndex}
-              ref={toolProps.ref}
-              onFocus={toolProps.onFocus}
-              onClick={(event) => { event.stopPropagation(); onSelectTool(row); }}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  onSelectTool(row);
-                }
-              }}
-            >
-              <ToolSummaryRow row={row} onSelect={() => onSelectTool(row)} />
-            </div>,
-          );
-        }
-      }
-    }
-    if (moment.concurrent && moment.concurrent.length > 0) {
-      parts.push(
-        <div key="concurrent" className="stream-concurrent">
-          <span className="stream-concurrent__heading">While {moment.publicCards[0]?.event.type === 'speech.delivered' ? `${delegates.find((item) => item.id === moment.publicCards[0]?.event.actorId)?.country ?? 'the delegate'} was speaking` : 'the floor was active'}</span>
-          {moment.concurrent.map((row) => {
-            const props = slotProps(row.id);
-            return (
-              <div
-                key={row.id}
-                data-row-key={row.id}
-                className="stream-slot stream-slot--ambient"
-                tabIndex={props.tabIndex}
-                ref={props.ref}
-                onFocus={props.onFocus}
-                onClick={(clickEvent) => { clickEvent.stopPropagation(); onSelectAmbient(row); }}
-                onKeyDown={(keyEvent) => {
-                  if (keyEvent.key === 'Enter') {
-                    keyEvent.preventDefault();
-                    keyEvent.stopPropagation();
-                    onSelectAmbient(row);
-                  }
-                }}
-              >
-                <ConcurrentActivityRow row={row} selected={selectedActivityId === row.activityId} onSelect={() => onSelectAmbient(row)} onSelectDelegate={onSelectDelegate} />
-              </div>
-            );
-          })}
-        </div>,
-      );
-    }
-  }
-  if (moment.result) {
-    parts.push(<ResultBlock key="result" result={moment.result} />);
-  }
-  return <>{parts}</>;
+/** Outcome/result block (§10.9 step outcome). */
+function ResultBlock({ result }: { result: NonNullable<ProceedingsStepVm['outcome']> }) {
+  return (
+    <div className={`stream-result stream-result--${result.status}`} role="note">
+      <span className="stream-result__icon" aria-hidden="true"><Gavel size={13} /></span>
+      <div className="stream-result__body">
+        <span className="stream-result__label">OUTCOME</span>
+        <span className="stream-result__title">{result.title}</span>
+        {result.body ? <span className="stream-result__text">{result.body}</span> : null}
+      </div>
+      <span className="stream-result__time mono">{formatClock(result.committedAt)}</span>
+    </div>
+  );
 }
 
-/** One committee moment card: header + Level A-D content (§6-11). */
-function MomentCard({ moment, run, live, invocations, delegates, density, selectedActivityId, selectedEventId, onSelectActivity, onSelectPublicEvent, onSelectDelegate, slotProps }: {
-  moment: CommitteeMoment;
-  run: Run | undefined;
-  live: boolean;
-  invocations: Invocation[];
-  delegates: Delegate[];
-  density: StreamDisplayMode;
-  selectedActivityId: string | undefined;
-  selectedEventId: string | undefined;
-  onSelectActivity: (activityId: string, focusToolCallId?: string) => void;
-  onSelectPublicEvent: (eventId: string) => void;
-  onSelectDelegate: (id: string) => void;
-  slotProps: (key: string) => { tabIndex: number; onFocus: () => void; ref: (el: HTMLElement | null) => void };
-}) {
-  const isPublic = moment.publicCards.length > 0;
-  const isPrivate = moment.operationBundles.length > 0;
+/** Level D — exceptional technical/system notice. */
+function TechnicalNotice({ notice }: { notice: NonNullable<ProceedingsStepVm['technical']> }) {
   return (
-    <section className={`moment-card moment-card--${moment.kind}`} aria-label={moment.headline}>
-      <header className="moment-card__head">
-        <span className="moment-card__icon" aria-hidden="true">{MOMENT_ICONS[moment.kind]}</span>
-        <span className="moment-card__title">{moment.headline}</span>
-        <span className={`moment-card__chip${isPrivate && !isPublic ? ' moment-card__chip--private' : ''}`}>
-          {moment.technical ? 'System notice' : isPrivate && !isPublic ? 'Private operation' : 'Public record'}
-        </span>
-        <span className="moment-card__time mono">{formatClock(moment.time)}</span>
-      </header>
-      <div className="moment-card__body">
-        <MomentCardContent
-          moment={moment}
-          run={run}
-          live={live}
-          invocations={invocations}
-          delegates={delegates}
-          density={density}
-          selectedActivityId={selectedActivityId}
-          selectedEventId={selectedEventId}
-          onSelectCard={(card) => {
-            if (card.activityId) onSelectActivity(card.activityId);
-            else onSelectPublicEvent(card.event.id);
-          }}
-          onSelectBundle={(bundle) => onSelectActivity(bundle.activityId)}
-          onSelectTool={(row) => onSelectActivity(row.activityId, row.toolCallId)}
-          onSelectAmbient={(row) => onSelectActivity(row.activityId)}
-          onSelectDelegate={onSelectDelegate}
-          onSelectPublicEvent={onSelectPublicEvent}
-          slotProps={slotProps}
-        />
+    <article className={`stream-system stream-system--${notice.severity}`}>
+      <EventTime value={notice.time} />
+      <span className="stream-system__icon" aria-hidden="true"><Landmark size={13} /></span>
+      <div className="stream-system__body">
+        <span className="stream-system__label">SYSTEM</span>
+        <span className="stream-system__title">{notice.label}</span>
+        <span className="stream-system__text">{notice.text}</span>
       </div>
-    </section>
+    </article>
   );
 }
 
 // ---------------------------------------------------------------------------
-// Center column
+// Step-grouped timeline (ui-revamp §10.1-§10.2)
 // ---------------------------------------------------------------------------
 
-/** The center column: moment-based proceedings timeline (instructions-v5.md §6). */
-export function CommitteeStream(props: CommitteeStreamProps) {
+const MOMENT_KIND_CLASS: Record<string, string> = {
+  speech: 'moment-card--speech',
+  motion: 'moment-card--motion',
+  document_presentation: 'moment-card--document_presentation',
+  question_exchange: 'moment-card--question_exchange',
+};
+
+const MOMENT_ICONS: Record<string, ReactNode> = {
+  speech: <Mic size={14} />,
+  motion: <ScrollText size={14} />,
+  document_presentation: <FileText size={14} />,
+  question_exchange: <MessageSquareQuote size={14} />,
+};
+
+/** The center column: step-grouped continuous proceedings timeline
+ * (ui-revamp §10): public record + private activity groups under a sticky
+ * step header — no universal moment-card nesting. */
+export function ProceedingsStream(props: ProceedingsStreamProps) {
   const { run, stepsVm, events, invocations, delegates, live, followLatest, density, onDensityChange, expandedSteps, onToggleStep, selectedActivityId, selectedEventId, historicalBanner, onFollowLatest, onSelectActivity, onSelectPublicEvent, onSelectDelegate, onSelectStep, onOpenControls, jumpRequest } = props;
 
   const regionRef = useRef<HTMLDivElement>(null);
@@ -695,23 +470,23 @@ export function CommitteeStream(props: CommitteeStreamProps) {
   const [flashNew, setFlashNew] = useState(false);
   const [unseenCount, setUnseenCount] = useState(0);
 
-  const momentTotal = useMemo(
-    () => stepsVm.reduce((total, stepVm) => total + stepVm.moments.length, 0),
+  const rowTotal = useMemo(
+    () => stepsVm.reduce((total, stepVm) => total + stepVm.publicItems.length + stepVm.privateItems.length + (stepVm.outcome ? 1 : 0), 0),
     [stepsVm],
   );
 
-  const flat = useMemo(() => flattenMoments(stepsVm, density), [stepsVm, density]);
-  const focusable = flat.filter((row) => row.kind === 'bundle' || row.kind === 'tool' || row.kind === 'ambient' || (row.kind === 'card' && (row.card.activityId || PUBLIC_DETAIL_TYPES.has(row.card.event.type))));
+  const flat = useMemo(() => flattenProceedings(stepsVm, density), [stepsVm, density]);
+  const focusable = flat.filter(
+    (row) => row.kind === 'bundle' || row.kind === 'tool' || row.kind === 'ambient' || (row.kind === 'public-card' && (row.card.activityId || PUBLIC_DETAIL_TYPES.has(row.card.event.type))),
+  );
   const keyIndex = useMemo(() => new Map(flat.map((row, index) => [row.key, index])), [flat]);
   const focusDomIndices = useMemo(() => focusable.map((row) => keyIndex.get(row.key) ?? 0), [focusable, keyIndex]);
 
-  // Keep the focus index pinned to a focusable row as content streams in.
   useEffect(() => {
     if (focusDomIndices.length === 0) return;
     if (!focusDomIndices.includes(focusedIndex)) setFocusedIndex(focusDomIndices[0]!);
   }, [focusDomIndices, focusedIndex]);
 
-  // Count new steps while the user is scrolled away from the latest.
   useEffect(() => {
     const prev = prevLengthRef.current;
     prevLengthRef.current = stepsVm.length;
@@ -724,7 +499,6 @@ export function CommitteeStream(props: CommitteeStreamProps) {
     setUnseenCount((count) => count + (stepsVm.length - prev));
   }, [followLatest, stepsVm.length]);
 
-  // Follow the live edge.
   useEffect(() => {
     if (!followLatest || !live) return;
     const el = regionRef.current;
@@ -735,7 +509,6 @@ export function CommitteeStream(props: CommitteeStreamProps) {
     return () => window.clearTimeout(timer);
   }, [followLatest, flat.length, live]);
 
-  // External step-jump request (Rewind to step / search).
   useEffect(() => {
     if (!jumpRequest) return;
     const region = regionRef.current;
@@ -766,7 +539,6 @@ export function CommitteeStream(props: CommitteeStreamProps) {
     setUnseenCount(0);
   };
 
-  /** Jump to a flat row by key; used by search. */
   const jumpToRowKey = (rowKey: string) => {
     const region = regionRef.current;
     if (!region) return;
@@ -777,7 +549,7 @@ export function CommitteeStream(props: CommitteeStreamProps) {
     window.setTimeout(() => target.classList.remove('is-flash'), 900);
   };
 
-  const handleListKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+  const handleListKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (focusDomIndices.length === 0) return;
     const current = focusDomIndices.includes(focusedIndex) ? focusedIndex : focusDomIndices[0]!;
     let next: number | undefined;
@@ -810,7 +582,7 @@ export function CommitteeStream(props: CommitteeStreamProps) {
   };
 
   const selectRow = (row: (typeof focusable)[number]) => {
-    if (row.kind === 'card') {
+    if (row.kind === 'public-card') {
       if (row.card.activityId) onSelectActivity(row.card.activityId);
       else onSelectPublicEvent(row.card.event.id);
       return;
@@ -820,7 +592,6 @@ export function CommitteeStream(props: CommitteeStreamProps) {
     if (row.kind === 'ambient') onSelectActivity(row.row.activityId);
   };
 
-  // '/' or Ctrl/Cmd+F focuses stream search.
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
       if (event.key === '/' && !isTextTarget(event.target)) {
@@ -843,7 +614,198 @@ export function CommitteeStream(props: CommitteeStreamProps) {
     { value: 'full-detail', label: 'Full detail', hint: 'Everything, including individual tool calls' },
   ];
 
-  const renderStep = (stepVm: MomentStepVm): ReactNode => {
+  const slotProps = (key: string) => {
+    const index = keyIndex.get(key) ?? 0;
+    return {
+      tabIndex: focusedIndex === index ? 0 : -1,
+      onFocus: () => setFocusedIndex(index),
+      ref: (el: HTMLElement | null) => { rowRefs.current[index] = el; },
+    };
+  };
+
+  const renderPublicItem = (item: ProceedingsPublicItemVm): ReactNode => {
+    if (item.kind === 'procedure_row') {
+      return (
+        <div key={item.id} data-row-key={`evt-${item.event.id}`} className="stream-slot stream-slot--event" tabIndex={-1}>
+          <PublicProcedureRow event={item.event} delegates={delegates} label={item.label} />
+        </div>
+      );
+    }
+    const kindClass = MOMENT_KIND_CLASS[item.moment.kind] ?? '';
+    const icon = MOMENT_ICONS[item.moment.kind];
+    const selectable = (card: MomentPublicCard) => card.activityId !== undefined || PUBLIC_DETAIL_TYPES.has(card.event.type);
+    return (
+      <section key={item.id} className={`moment-card ${kindClass}`.trim()} aria-label={item.moment.headline}>
+        {item.moment.publicCards.length > 0 ? (
+          <header className="moment-card__head">
+            <span className="moment-card__icon" aria-hidden="true">{icon}</span>
+            <span className="moment-card__title">{item.moment.headline}</span>
+            <span className="moment-card__chip">Public record</span>
+            <span className="moment-card__time mono">{formatClock(item.moment.time)}</span>
+          </header>
+        ) : null}
+        <div className="moment-card__body">
+          {item.moment.publicCards.map((card) => {
+            const event = card.event;
+            let body: ReactNode;
+            if (event.type === 'speech.delivered') {
+              body = (
+                <SpeechRecordCard
+                  event={event}
+                  delegates={delegates}
+                  run={run}
+                  live={live}
+                  selected={selectedEventId === event.id}
+                  onSelect={() => onSelectCard(card)}
+                  onSelectDelegate={onSelectDelegate}
+                />
+              );
+            } else if (event.type === 'motion.submitted' || event.type === 'chair.motion_rejected') {
+              body = (
+                <MotionRecordCard event={event} delegates={delegates} run={run} selected={selectedEventId === event.id} onSelect={() => onSelectCard(card)} onSelectDelegate={onSelectDelegate} />
+              );
+            } else if (event.type === 'point.raised' || event.type === 'point.answered') {
+              body = (
+                <PointOfOrderRecord event={event} delegates={delegates} selected={selectedEventId === event.id} onSelect={() => onSelectCard(card)} onSelectDelegate={onSelectDelegate} />
+              );
+            } else if (event.type === 'document.presentation_committed' || event.type === 'document.presentation_absent') {
+              body = <DocumentPresentationCard event={event} onSelect={() => onSelectCard(card)} />;
+            } else if (event.type === 'document.question_selected' || event.type === 'document.question_answered' || event.type === 'document.question_unanswered' || event.type === 'document.no_questions') {
+              body = <QuestionExchangeCard event={event} onSelect={() => onSelectCard(card)} />;
+            } else {
+              body = <PublicProcedureRow event={event} delegates={delegates} label={card.label} />;
+            }
+            if (selectable(card)) {
+              const props = slotProps(`evt-${event.id}`);
+              return (
+                <div
+                  key={card.id}
+                  data-row-key={`evt-${event.id}`}
+                  className={`stream-slot stream-slot--event${selectedEventId === event.id ? ' is-selected' : ''}`}
+                  tabIndex={props.tabIndex}
+                  ref={props.ref}
+                  onFocus={props.onFocus}
+                  onClick={(clickEvent) => { clickEvent.stopPropagation(); onSelectCard(card); }}
+                  onKeyDown={(keyEvent) => {
+                    if (keyEvent.key === 'Enter') {
+                      keyEvent.preventDefault();
+                      keyEvent.stopPropagation();
+                      onSelectCard(card);
+                    }
+                  }}
+                >
+                  {body}
+                  {selectedEventId === event.id ? <span className="stream-slot__inspecting">Inspecting</span> : null}
+                </div>
+              );
+            }
+            return <div key={card.id} className="stream-slot stream-slot--event" tabIndex={-1}>{body}</div>;
+          })}
+        </div>
+      </section>
+    );
+  };
+
+  const onSelectCard = (card: MomentPublicCard) => {
+    if (card.activityId) onSelectActivity(card.activityId);
+    else onSelectPublicEvent(card.event.id);
+  };
+
+  const renderPrivateItem = (item: ProceedingsPrivateItemVm): ReactNode => {
+    if (item.kind === 'activity_row') {
+      const bundle = item.bundle;
+      const props = slotProps(bundle.id);
+      return (
+        <div
+          key={bundle.id}
+          data-row-key={bundle.id}
+          className={`stream-slot stream-slot--bundle${selectedActivityId === bundle.activityId ? ' is-selected' : ''}`}
+          tabIndex={props.tabIndex}
+          ref={props.ref}
+          onFocus={props.onFocus}
+          onClick={(clickEvent) => { clickEvent.stopPropagation(); onSelectActivity(bundle.activityId); }}
+          onKeyDown={(keyEvent) => {
+            if (keyEvent.key === 'Enter') {
+              keyEvent.preventDefault();
+              keyEvent.stopPropagation();
+              onSelectActivity(bundle.activityId);
+            }
+          }}
+        >
+          <OperationBundleRow
+            bundle={bundle}
+            run={run}
+            selected={selectedActivityId === bundle.activityId}
+            showTools={density === 'full-detail'}
+            onSelect={() => onSelectActivity(bundle.activityId)}
+            onSelectDelegate={onSelectDelegate}
+          />
+          {selectedActivityId === bundle.activityId ? <span className="stream-slot__inspecting">Inspecting</span> : null}
+          {density === 'full-detail'
+            ? bundle.toolGroups.flatMap((group) => group.rows).map((row) => {
+                const toolProps = slotProps(row.id);
+                return (
+                  <div
+                    key={row.id}
+                    data-row-key={row.id}
+                    className="stream-slot stream-slot--tool"
+                    tabIndex={toolProps.tabIndex}
+                    ref={toolProps.ref}
+                    onFocus={toolProps.onFocus}
+                    onClick={(event) => { event.stopPropagation(); onSelectActivity(row.activityId, row.toolCallId); }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        onSelectActivity(row.activityId, row.toolCallId);
+                      }
+                    }}
+                  >
+                    <ToolSummaryRow row={row} onSelect={() => onSelectActivity(row.activityId, row.toolCallId)} />
+                  </div>
+                );
+              })
+            : null}
+        </div>
+      );
+    }
+    if (item.kind === 'concurrent_cluster') {
+      const speakerCountry = item.speakerId ? delegates.find((delegate) => delegate.id === item.speakerId)?.country : undefined;
+      return (
+        <div key={item.id} className="stream-concurrent">
+          <span className="stream-concurrent__heading">
+            While {speakerCountry ?? 'the floor'} was speaking
+          </span>
+          {item.rows.map((row) => {
+            const props = slotProps(row.id);
+            return (
+              <div
+                key={row.id}
+                data-row-key={row.id}
+                className="stream-slot stream-slot--ambient"
+                tabIndex={props.tabIndex}
+                ref={props.ref}
+                onFocus={props.onFocus}
+                onClick={(clickEvent) => { clickEvent.stopPropagation(); onSelectActivity(row.activityId); }}
+                onKeyDown={(keyEvent) => {
+                  if (keyEvent.key === 'Enter') {
+                    keyEvent.preventDefault();
+                    keyEvent.stopPropagation();
+                    onSelectActivity(row.activityId);
+                  }
+                }}
+              >
+                <ConcurrentActivityRow row={row} selected={selectedActivityId === row.activityId} onSelect={() => onSelectActivity(row.activityId)} onSelectDelegate={onSelectDelegate} />
+              </div>
+            );
+          })}
+        </div>
+      );
+    }
+    return null;
+  };
+
+  const renderStep = (stepVm: ProceedingsStepVm): ReactNode => {
     const { step } = stepVm;
     const expanded = expandedSteps.has(step);
     const stepIndex = keyIndex.get(`step-${step}`) ?? 0;
@@ -867,6 +829,7 @@ export function CommitteeStream(props: CommitteeStreamProps) {
             </button>
             <span className="stream-step__label">STEP {step} · {stepVm.stepLabel}</span>
             {stepVm.summary !== '' ? <span className="stream-step__summary">{stepVm.summary}</span> : null}
+            {stepVm.committedAt ? <span className="stream-step__committed mono">Committed {formatClock(stepVm.committedAt)}</span> : null}
             {run ? (
               <button
                 type="button"
@@ -880,42 +843,22 @@ export function CommitteeStream(props: CommitteeStreamProps) {
             <span className="stream-step__rule" aria-hidden="true" />
           </div>
         </div>
-        {expanded
-          ? stepVm.moments.map((moment) => {
-              const momentKey = `moment-${step}-${moment.kind}-${moment.id}`;
-              return (
-                <div
-                  key={momentKey}
-                  data-row-key={momentKey}
-                  className="stream-slot stream-slot--moment"
-                  tabIndex={-1}
-                >
-                  <MomentCard
-                    moment={moment}
-                    run={run}
-                    live={live}
-                    invocations={invocations}
-                    delegates={delegates}
-                    density={density}
-                    selectedActivityId={selectedActivityId}
-                    selectedEventId={selectedEventId}
-                    onSelectActivity={onSelectActivity}
-                    onSelectPublicEvent={onSelectPublicEvent}
-                    onSelectDelegate={onSelectDelegate}
-                    slotProps={(key: string) => {
-                      const index = keyIndex.get(key) ?? 0;
-                      return {
-                        tabIndex: focusedIndex === index ? 0 : -1,
-                        onFocus: () => setFocusedIndex(index),
-                        ref: (el: HTMLElement | null) => { rowRefs.current[index] = el; },
-                      };
-                    }}
-                  />
-                  {flashNew && moment === stepVm.moments[0] && step === stepsVm.at(-1)?.step ? <span className="stream-slot__flash" aria-hidden="true" /> : null}
-                </div>
-              );
-            })
-          : null}
+        {expanded ? (
+          <>
+            {stepVm.publicItems.length > 0 ? (
+              <div className="stream-public-group">{stepVm.publicItems.map(renderPublicItem)}</div>
+            ) : null}
+            {density !== 'story' && stepVm.privateItems.length > 0 ? (
+              <div className="stream-private-group">
+                <div className="stream-private-group__label">Private activity</div>
+                {stepVm.privateItems.map(renderPrivateItem)}
+              </div>
+            ) : null}
+            {stepVm.outcome ? <ResultBlock key="result" result={stepVm.outcome} /> : null}
+            {stepVm.technical ? <TechnicalNotice key="tech" notice={stepVm.technical} /> : null}
+            {flashNew && step === stepsVm.at(-1)?.step ? <span className="stream-slot__flash" aria-hidden="true" /> : null}
+          </>
+        ) : null}
       </section>
     );
   };
@@ -926,23 +869,23 @@ export function CommitteeStream(props: CommitteeStreamProps) {
         <div className="committee-stream__heading">
           <h2>Committee stream</h2>
           <span className="committee-stream__count">
-            {momentTotal} {momentTotal === 1 ? 'moment' : 'moments'} · chronological
+            {rowTotal} {rowTotal === 1 ? 'row' : 'rows'} · chronological
           </span>
         </div>
         <div className="committee-stream__tools">
           <div className="stream-density" role="group" aria-label="Stream density">
-              {DENSITY_OPTIONS.map((option) => (
-                <Tip key={option.value} label={option.hint}>
-                  <button
-                    type="button"
-                    className={`btn btn--ghost btn--sm stream-density__btn${density === option.value ? ' is-active' : ''}`}
-                    aria-pressed={density === option.value}
-                    onClick={() => onDensityChange(option.value)}
-                  >
-                    {option.label}
-                  </button>
-                </Tip>
-              ))}
+            {DENSITY_OPTIONS.map((option) => (
+              <Tip key={option.value} label={option.hint}>
+                <button
+                  type="button"
+                  className={`btn btn--ghost btn--sm stream-density__btn${density === option.value ? ' is-active' : ''}`}
+                  aria-pressed={density === option.value}
+                  onClick={() => onDensityChange(option.value)}
+                >
+                  {option.label}
+                </button>
+              </Tip>
+            ))}
           </div>
           <StreamSearchJump
             ref={searchRef}

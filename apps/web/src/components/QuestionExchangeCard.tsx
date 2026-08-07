@@ -1,6 +1,6 @@
 import { MessageSquareQuote } from 'lucide-react';
 import type { TraceEvent } from '../types.js';
-import { EventTime } from './CommitteeStream.js';
+import { EventTime } from './workspace/ProceedingsStream.js';
 
 /**
  * §Phase-6: one question exchange on the presented draft resolution —

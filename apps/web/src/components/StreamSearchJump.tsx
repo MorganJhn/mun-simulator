@@ -1,13 +1,13 @@
 import { useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, Ref } from 'react';
 import { CornerDownLeft, Search, X } from 'lucide-react';
-import type { MomentFlatRow } from './CommitteeStream.js';
+import type { ProceedingsFlatRow } from './workspace/ProceedingsStream.js';
 import '../styles/workspace.css';
 
 export type StreamSearchJumpHandle = { focusInput: () => void };
 
 export type StreamSearchJumpProps = {
-  flat: MomentFlatRow[];
+  flat: ProceedingsFlatRow[];
   onJump: (rowKey: string) => void;
   onJumpLatest: () => void;
   onJumpSelected: () => void;
@@ -16,13 +16,15 @@ export type StreamSearchJumpProps = {
 };
 
 /** Searchable text for one flat row: events, delegates, tools, moments. */
-function rowText(row: MomentFlatRow): string {
+function rowText(row: ProceedingsFlatRow): string {
   switch (row.kind) {
     case 'step-header':
       return `Step ${row.step}`;
-    case 'moment':
+    case 'procedure':
+      return `${row.event.content ?? ''} ${row.label}`;
+    case 'result':
       return '';
-    case 'card':
+    case 'public-card':
       return `${row.card.label} ${row.card.event.content ?? ''} ${row.card.event.type}`;
     case 'bundle':
       return `${row.bundle.country} ${row.bundle.presentLabel} ${row.bundle.pastLabel} ${row.bundle.summaryFacts.join(' ')}`;
@@ -37,7 +39,7 @@ function rowText(row: MomentFlatRow): string {
   }
 }
 
-type Match = { row: MomentFlatRow; key: string; score: number };
+type Match = { row: ProceedingsFlatRow; key: string; score: number };
 
 /**
  * Compact search/jump control beside the entry count (spec §28):
@@ -75,7 +77,7 @@ export function StreamSearchJump({ flat, onJump, onJumpLatest, onJumpSelected, h
 
   const stepJump = /^#?(\d{1,3})$/.exec(query.trim());
   const eventIdJump = /^evt_/.test(query.trim()) || /_step_\d{6}/.test(query.trim())
-    ? flat.find((row): row is Extract<MomentFlatRow, { kind: 'card' }> => row.kind === 'card' && row.card.event.id.includes(query.trim()))
+    ? flat.find((row): row is Extract<ProceedingsFlatRow, { kind: 'public-card' }> => row.kind === 'public-card' && row.card.event.id.includes(query.trim()))
     : undefined;
 
   useEffect(() => {
@@ -228,19 +230,18 @@ export function StreamSearchJump({ flat, onJump, onJumpLatest, onJumpSelected, h
   );
 }
 
-function searchTitle(row: MomentFlatRow): string {
+function searchTitle(row: ProceedingsFlatRow): string {
   switch (row.kind) {
     case 'ambient':
       return `${row.row.country} — ${row.row.label}`;
     case 'tool':
       return `${row.row.toolName}`;
-    case 'card':
+    case 'public-card':
       return `${row.card.label}`;
     case 'bundle':
       return `${row.bundle.country} — ${row.bundle.pastLabel}`;
     case 'step-header':
       return `Step ${row.step}`;
-    case 'moment':
     case 'result':
     default:
       return '';

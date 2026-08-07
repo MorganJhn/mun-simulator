@@ -4,7 +4,7 @@ import type { ContextReading, Delegate, DelegateDebug, Invocation, ProceduralSta
 import { formatTime } from '../lib.js';
 import { ambientLabel, contextPct, delegateStatus, humanReason, pctLabel, statusTone, title } from '../present.js';
 import { DefinitionList, Section, StatusIndicator, UtilizationBar } from './primitives.js';
-import { FlagAvatar } from './CommitteeStream.js';
+import { FlagAvatar } from './workspace/ProceedingsStream.js';
 import type { DefItem } from './primitives.js';
 import '../styles/workspace.css';
 

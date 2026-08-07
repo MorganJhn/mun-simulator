@@ -1,6 +1,6 @@
 import { FileText } from 'lucide-react';
 import type { TraceEvent } from '../types.js';
-import { EventTime } from './CommitteeStream.js';
+import { EventTime } from './workspace/ProceedingsStream.js';
 
 /**
  * §Phase-6: one committed presentation of the approved frozen draft

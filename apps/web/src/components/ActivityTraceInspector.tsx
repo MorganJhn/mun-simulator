@@ -18,7 +18,7 @@ import { formatClock, formatTime } from '../lib.js';
 import { durationLabel, statusTone, title } from '../present.js';
 import type { ActivityTraceVm, TraceNodeVm, TracePreviewVm } from '../committeeWorkspace.model.js';
 import { CodeViewer, StatusIndicator } from './primitives.js';
-import { FlagAvatar } from './CommitteeStream.js';
+import { FlagAvatar } from './workspace/ProceedingsStream.js';
 import '../styles/workspace.css';
 
 export type ActivityTraceInspectorProps = {

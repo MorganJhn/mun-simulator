@@ -19,6 +19,9 @@ import { HarnessApplication } from '../../packages/application/src/index.js';
 import { SimulationEngine } from '../../packages/engine/src/index.js';
 import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput, type ProviderCallResult } from '../../packages/providers/src/index.js';
 
+const OPERATOR_TOKEN = 'control-plane-operator-token';
+process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;
+
 /** Provider that can be blocked mid-call to hold a step open for control tests. */
 class GatedProvider implements ProviderAdapter {
   readonly id = 'gated-mock';
@@ -153,7 +156,7 @@ describe('control plane', () => {
     const address = server.server.address() as { port: number };
     const base = `http://127.0.0.1:${address.port}`;
     const doPost = (action: string, key: string) =>
-      fetch(`${base}/api/v2/runs/${run.id}/control`, { method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': key }, body: JSON.stringify({ action }) });
+      fetch(`${base}/api/v2/runs/${run.id}/control`, { method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': key, authorization: `Bearer ${OPERATOR_TOKEN}` }, body: JSON.stringify({ action }) });
     try {
       const first = await doPost('play_next', 'ctl-key-1');
       expect(first.status).toBe(202);
@@ -169,10 +172,10 @@ describe('control plane', () => {
       const body = (await conflict.json()) as { error: { code: string } };
       expect(body.error.code).toBe('idempotency_conflict');
       // Missing key -> 400.
-      const missing = await fetch(`${base}/api/v2/runs/${run.id}/control`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'resume' }) });
+      const missing = await fetch(`${base}/api/v2/runs/${run.id}/control`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${OPERATOR_TOKEN}` }, body: JSON.stringify({ action: 'resume' }) });
       expect(missing.status).toBe(400);
       // GET returns the persistent control view.
-      const view = await fetch(`${base}/api/v2/runs/${run.id}/control`);
+      const view = await fetch(`${base}/api/v2/runs/${run.id}/control`, { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } });
       expect(view.status).toBe(200);
       const control = (await view.json()) as { desiredState: string; executionMode: string };
       expect(control.desiredState).toBe('paused');

@@ -22,7 +22,7 @@ export async function createRun(page: Page, seed = 'e2e-seed', mockProfile: 'hap
 export async function advance(page: Page, type: 'advance_one_step' | 'run_to_pause', id: string): Promise<void> {
   const commandId = `e2e-${type}-${Date.now()}-${Math.random()}`;
   const response = await page.request.post(`/api/v1/runs/${id}/commands`, {
-    headers: { 'Idempotency-Key': commandId },
+    headers: { 'Idempotency-Key': commandId, Authorization: 'Bearer e2e-operator-token' },
     data: { commandId, type },
   });
   expect(response.ok()).toBe(true);

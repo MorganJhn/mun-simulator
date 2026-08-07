@@ -109,6 +109,14 @@ export function requireOperator(principal: RequestPrincipal, runId: string): voi
   }
 }
 
+/** Require an authenticated operator principal (no run scope — for
+ * server-level routes such as provider probes and settings). */
+export function requireOperatorGlobal(principal: RequestPrincipal): void {
+  if (principal.kind !== 'operator') {
+    throw authError('visibility_forbidden', 'Operator authentication is required for this action.');
+  }
+}
+
 /**
  * Require a delegate-control grant for `delegateId` in `runId` carrying
  * `permission`. The operator passes by design (impersonation is explicit at

@@ -14,7 +14,7 @@ export type ProceduralPhase = Static<typeof ProceduralPhase>;
 export type Visibility = 'public' | 'delegate_private' | 'system' | 'debug';
 export type MockProfile = 'happy_path' | 'no_action' | 'fault_injection';
 export type InvocationReason = 'preparation_research' | 'preparation_finalize' | 'motion_intent' | 'procedural_vote' | 'floor_intent' | 'recognized_speech' | 'listen_to_utterance' | 'formal_point' | 'answer_directed_point' | 'substream_room_turn' | 'substream_direct_response' | 'substream_document_conflict' | 'cotw_floor_intent' | 'cotw_speech' | 'cotw_listen' | 'draft_resolution_presentation' | 'draft_resolution_question' | 'draft_resolution_answer';
-export interface RunConfig { scenarioId: string; seed: string; mode: 'mock' | 'provider'; mockProfile: MockProfile; rosterSize: number; provider: { endpoint:string; model: string; reasoningEffort: string; timeoutSeconds: number; opportunityTimeoutSeconds:number; concurrency: number }; limits: { preparationContinuations: number; sourceReads: number; bankCodePoints: number; notebookCodePoints: number; conferenceContinuations: number; speechRate: number }; /** §Phase-4: deterministic mock scripting (e.g. the unmoderated motion) for API/CLI runs. */ mockScripting?: { motionByRosterPosition?: Partial<Record<number, MotionInput>> }; }
+export interface RunConfig { scenarioId: string; seed: string; mode: 'mock' | 'provider'; mockProfile: MockProfile; rosterSize: number; provider: { endpoint:string; model: string; reasoningEffort: string; timeoutSeconds: number; opportunityTimeoutSeconds:number; concurrency: number; /** §audit SEC-01: credential binding policy; 'opencode_go' default. */ credentialSource?: 'opencode_go' | 'none' | 'explicit_dev' }; limits: { preparationContinuations: number; sourceReads: number; bankCodePoints: number; notebookCodePoints: number; conferenceContinuations: number; speechRate: number }; /** §Phase-4: deterministic mock scripting (e.g. the unmoderated motion) for API/CLI runs. */ mockScripting?: { motionByRosterPosition?: Partial<Record<number, MotionInput>> }; }
 export type MotionType = 'moderated_caucus' | 'unmoderated_caucus' | 'consultation_of_whole' | 'present_draft_resolution';
 export type MotionInput =
   | { motionType: 'moderated_caucus'; topic: string; totalDurationSeconds: number; speakerTimeSeconds: number }
@@ -40,6 +40,14 @@ export interface RunView { id: string; status: RunStatus; phase: ProceduralPhase
 export interface DelegateView { id: string; country: string; rosterPosition: number; speakingCount: number; }
 const ProviderOverridesSchema = Type.Object({
   endpoint: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })),
+  /** §audit SEC-01: credential binding policy. 'opencode_go' attaches the
+   * server-held key only to approved origins; 'none' sends no credential;
+   * 'explicit_dev' uses a caller-supplied apiKey on loopback/dev origins
+   * only. */
+  credentialSource: Type.Optional(Type.Union([Type.Literal('opencode_go'), Type.Literal('none'), Type.Literal('explicit_dev')])),
+  /** §audit SEC-01: explicit credential for credentialSource 'explicit_dev'
+   * only. Never persisted. */
+  apiKey: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })),
   model: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
   reasoningEffort: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
   timeoutSeconds: Type.Optional(Type.Integer({ minimum: 1, maximum: 600 })),
@@ -85,7 +93,7 @@ export const CreateRunSchema = Type.Object({
   mockScripting: Type.Optional(Type.Object({ motionByRosterPosition: Type.Optional(Type.Record(Type.String(), MockScriptingMotionSchema)) }, { additionalProperties: false }))
 }, { additionalProperties: false });
 export const ProviderProbeSchema = Type.Object({
-  mode: Type.Optional(Type.Union([Type.Literal('mock'), Type.Literal('provider')])), mockProfile: Type.Optional(Type.Union([Type.Literal('happy_path'), Type.Literal('no_action'), Type.Literal('fault_injection')])), endpoint: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })), model: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })), reasoningEffort: Type.Optional(Type.String({ minLength: 1, maxLength: 64 }))
+  mode: Type.Optional(Type.Union([Type.Literal('mock'), Type.Literal('provider')])), mockProfile: Type.Optional(Type.Union([Type.Literal('happy_path'), Type.Literal('no_action'), Type.Literal('fault_injection')])), endpoint: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })), credentialSource: Type.Optional(Type.Union([Type.Literal('opencode_go'), Type.Literal('none'), Type.Literal('explicit_dev')])), apiKey: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })), model: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })), reasoningEffort: Type.Optional(Type.String({ minLength: 1, maxLength: 64 }))
 }, { additionalProperties: false });
 export const CommandSchema = Type.Object({ commandId: Type.String({ minLength: 1, maxLength: 128 }), type: Type.Union([Type.Literal('advance_one_step'), Type.Literal('run_to_pause'), Type.Literal('pause'), Type.Literal('resume'), Type.Literal('export')]) }, { additionalProperties: false });
 // §Phase-7: procedural Chair control is a SEPARATE command type and endpoint

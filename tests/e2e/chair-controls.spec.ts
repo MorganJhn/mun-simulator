@@ -14,7 +14,7 @@ const OPERATOR_HEADERS = { 'X-MUN-View': 'omniscient', Authorization: 'Bearer e2
 async function advance(page: import('@playwright/test').Page, type: 'advance_one_step' | 'run_to_pause', id: string): Promise<void> {
   const key = `e2e-${type}-${Date.now()}-${Math.random()}`;
   const response = await page.request.post(`/api/v1/runs/${id}/commands`, {
-    headers: { 'Idempotency-Key': key },
+    headers: { 'Idempotency-Key': key, Authorization: 'Bearer e2e-operator-token' },
     data: { commandId: key, type },
   });
   if (!response.ok()) {
@@ -107,7 +107,7 @@ test.describe('phase 7 procedural chair control', () => {
     expect(runView.phase).toBe('run_complete');
 
     // The three commands committed with their chair origins and statuses.
-    const commands = (await (await page.request.get(`/api/v1/runs/${run.id}/state`)).json()) as unknown;
+    const commands = (await (await page.request.get(`/api/v1/runs/${run.id}/state`, { headers: { Authorization: 'Bearer e2e-operator-token' } })).json()) as unknown;
     expect(commands).toBeDefined();
     const transcript = (await (await page.request.get(`/api/v1/runs/${run.id}/transcript`)).json()) as Array<{ type: string }>;
     const types = transcript.map((entry) => entry.type);

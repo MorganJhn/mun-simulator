@@ -17,6 +17,9 @@ import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { buildServer } from '../../apps/api/src/server.js';
 
+const OPERATOR_TOKEN = 'idempotency-operator-token';
+process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;
+
 async function setup() {
   const root = mkdtempSync(join(tmpdir(), 'mun-idem-'));
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
@@ -31,7 +34,7 @@ async function setup() {
 async function post(base: string, path: string, body: unknown, key: string): Promise<{ status: number; body: unknown }> {
   const response = await fetch(`${base}${path}`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'idempotency-key': key, 'x-mun-view': 'omniscient' },
+    headers: { 'content-type': 'application/json', 'idempotency-key': key, 'x-mun-view': 'omniscient', authorization: `Bearer ${OPERATOR_TOKEN}` },
     body: JSON.stringify(body),
   });
   const text = await response.text();

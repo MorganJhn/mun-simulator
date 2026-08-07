@@ -25,7 +25,7 @@ async function runStatus(page: Page, id: string): Promise<{ status: string; step
 async function postControl(page: Page, id: string, action: string, executionMode?: string): Promise<{ status: number; body: unknown }> {
   const commandId = `e2e-ctl-${Date.now()}-${Math.random()}`;
   const response = await page.request.post(`/api/v2/runs/${id}/control`, {
-    headers: { 'Idempotency-Key': commandId, 'X-MUN-View': 'omniscient' },
+    headers: { 'Idempotency-Key': commandId, 'X-MUN-View': 'omniscient', Authorization: 'Bearer e2e-operator-token' },
     data: executionMode === undefined ? { action } : { action, executionMode },
   });
   return { status: response.status(), body: (await response.json()) as unknown };

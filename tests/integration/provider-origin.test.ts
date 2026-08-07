@@ -1,0 +1,275 @@
+/**
+ * §audit SEC-01: provider credentials are bound to approved origins.
+ *
+ * Proves:
+ * - an approved origin receives the server-held credential;
+ * - a caller-supplied HTTPS origin never inherits the server credential;
+ * - credentialSource 'none' sends no Authorization header;
+ * - redirects never forward a privileged credential to another origin;
+ * - tokenless/public callers cannot run provider probes or create
+ *   provider-backed runs;
+ * - mock mode remains unaffected (no credential, no allowlist requirement).
+ */
+import { describe, expect, it, afterEach } from 'vitest';
+import { createServer, type Server } from 'node:http';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { HarnessDatabase } from '../../packages/persistence/src/index.js';
+import { HarnessApplication } from '../../packages/application/src/index.js';
+import { buildServer } from '../../apps/api/src/server.js';
+import { OpenCodeGoAdapter, type ProviderCallInput } from '../../packages/providers/src/index.js';
+import { resolveProviderProfile, type ProviderCredentialSource } from '../../packages/providers/src/origin-policy.js';
+
+const OPERATOR_TOKEN = 'provider-origin-operator-token';
+
+const envBackup = new Map<string, string | undefined>();
+function setEnv(key: string, value: string | undefined): void {
+  if (!envBackup.has(key)) envBackup.set(key, process.env[key]);
+  if (value === undefined) delete process.env[key];
+  else process.env[key] = value;
+}
+
+afterEach(() => {
+  for (const [key, value] of envBackup) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  envBackup.clear();
+});
+
+/** A minimal chat-completions fake server; records the last Authorization
+ * header and supports a configurable responder. */
+function chatServer(options: {
+  onRequest?: (headers: Record<string, string | string[] | undefined>) => void;
+  respond?: () => { status: number; body: string; redirectTo?: string };
+} = {}): Promise<{ server: Server; port: number }> {
+  return new Promise((done) => {
+    const server = createServer(async (request, response) => {
+      options.onRequest?.(request.headers as Record<string, string | string[] | undefined>);
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      void Buffer.concat(chunks);
+      const responder = options.respond;
+      if (responder) {
+        const result = responder();
+        if (result.redirectTo) {
+          response.statusCode = result.status;
+          response.setHeader('location', result.redirectTo);
+          response.end();
+          return;
+        }
+        response.statusCode = result.status;
+        response.setHeader('content-type', 'application/json');
+        response.end(result.body);
+        return;
+      }
+      response.statusCode = 200;
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({ choices: [{ message: { content: 'ok', tool_calls: [] }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
+    });
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('fake server did not listen');
+      done({ server, port: address.port });
+    });
+  });
+}
+
+const closeServer = (server: Server): Promise<void> =>
+  new Promise((done, fail) => server.close((error) => (error ? fail(error) : done())));
+
+const basicInput = (runSeed = 'sec01'): ProviderCallInput => ({
+  runSeed,
+  delegateId: 'del_1',
+  country: 'Testland',
+  reason: 'motion_intent',
+  continuation: 0,
+  opportunityId: 'opp_1',
+  signal: new AbortController().signal,
+  deadlineAt: Date.now() + 30_000,
+  perRequestTimeoutMs: 10_000,
+});
+
+describe('provider credential origin policy (SEC-01)', () => {
+  it('sends the server-held credential to an approved origin', async () => {
+    let receivedAuth: string | undefined;
+    const { server, port } = await chatServer({ onRequest: (headers) => { receivedAuth = headers.authorization as string | undefined; } });
+    try {
+      setEnv('MUN_PROVIDER_ALLOWED_ORIGINS', `http://127.0.0.1:${port}`);
+      setEnv('OPENCODE_GO_API_KEY', 'secret-key-123');
+      const profile = resolveProviderProfile({ endpoint: `http://127.0.0.1:${port}`, credentialSource: 'opencode_go' });
+      expect(profile.apiKey).toBe('secret-key-123');
+      const adapter = new OpenCodeGoAdapter(profile.apiKey, profile.endpoint, 'test-model');
+      await adapter.complete(basicInput());
+      expect(receivedAuth).toBe('Bearer secret-key-123');
+    } finally {
+      await closeServer(server);
+    }
+  });
+
+  it('refuses to send the server-held credential to a caller-supplied HTTPS origin', () => {
+    setEnv('OPENCODE_GO_API_KEY', 'secret-key-123');
+    expect(() => resolveProviderProfile({ endpoint: 'https://evil.example/v1', credentialSource: 'opencode_go' })).toThrowError(
+      expect.objectContaining({ code: 'provider_credential_origin_forbidden' }),
+    );
+  });
+
+  it('rejects provider-mode run creation and probes against unapproved origins before any network I/O', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-sec01-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    try {
+      setEnv('OPENCODE_GO_API_KEY', 'secret-key-123');
+      await expect(app.createRun({ scenarioId: 'smoke-paros', mode: 'provider', provider: { endpoint: 'https://evil.example/v1' } })).rejects.toMatchObject({ code: 'provider_credential_origin_forbidden' });
+      await expect(app.probeProvider({ mode: 'provider', endpoint: 'https://evil.example/v1' })).rejects.toMatchObject({ code: 'provider_credential_origin_forbidden' });
+    } finally {
+      store.close();
+    }
+  });
+
+  it("sends no Authorization header when credentialSource is 'none'", async () => {
+    let receivedAuth: string | undefined;
+    const { server, port } = await chatServer({ onRequest: (headers) => { receivedAuth = headers.authorization as string | undefined; } });
+    try {
+      setEnv('OPENCODE_GO_API_KEY', 'secret-key-123');
+      const profile = resolveProviderProfile({ endpoint: `http://127.0.0.1:${port}`, credentialSource: 'none' });
+      expect(profile.apiKey).toBeUndefined();
+      const adapter = new OpenCodeGoAdapter(profile.apiKey, profile.endpoint, 'test-model');
+      await adapter.complete(basicInput());
+      expect(receivedAuth).toBeUndefined();
+    } finally {
+      await closeServer(server);
+    }
+  });
+
+  it('rejects redirects so a privileged credential cannot be forwarded to a different origin', async () => {
+    let evilHits = 0;
+    const evil = await chatServer({ onRequest: () => { evilHits += 1; } });
+    const { server: redirector, port } = await chatServer({ respond: () => ({ status: 302, body: '', redirectTo: `http://127.0.0.1:${evil.port}/chat/completions` }) });
+    try {
+      setEnv('MUN_PROVIDER_ALLOWED_ORIGINS', `http://127.0.0.1:${port}`);
+      setEnv('OPENCODE_GO_API_KEY', 'secret-key-123');
+      const profile = resolveProviderProfile({ endpoint: `http://127.0.0.1:${port}`, credentialSource: 'opencode_go' });
+      const adapter = new OpenCodeGoAdapter(profile.apiKey, profile.endpoint, 'test-model');
+      await expect(adapter.complete(basicInput())).rejects.toThrow();
+      expect(evilHits).toBe(0);
+    } finally {
+      await closeServer(redirector);
+      await closeServer(evil.server);
+    }
+  });
+
+  it('allows explicit_dev credentials on loopback origins only', async () => {
+    let receivedAuth: string | undefined;
+    const { server, port } = await chatServer({ onRequest: (headers) => { receivedAuth = headers.authorization as string | undefined; } });
+    try {
+      const profile = resolveProviderProfile({ endpoint: `http://127.0.0.1:${port}`, credentialSource: 'explicit_dev', apiKey: 'dev-key-abc' });
+      expect(profile.apiKey).toBe('dev-key-abc');
+      const adapter = new OpenCodeGoAdapter(profile.apiKey, profile.endpoint, 'test-model');
+      await adapter.complete(basicInput());
+      expect(receivedAuth).toBe('Bearer dev-key-abc');
+      // explicit_dev against a remote origin is refused even with a key.
+      expect(() => resolveProviderProfile({ endpoint: 'https://remote.example/v1', credentialSource: 'explicit_dev', apiKey: 'dev-key-abc' })).toThrowError(
+        expect.objectContaining({ code: 'provider_credential_origin_forbidden' }),
+      );
+      // explicit_dev without a key is a request error.
+      expect(() => resolveProviderProfile({ endpoint: `http://127.0.0.1:${port}`, credentialSource: 'explicit_dev' })).toThrowError(
+        expect.objectContaining({ code: 'invalid_request' }),
+      );
+    } finally {
+      await closeServer(server);
+    }
+  });
+
+  it('mock mode is unaffected: no credential, no allowlist requirement, custom endpoints accepted', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-sec01-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    try {
+      setEnv('OPENCODE_GO_API_KEY', 'secret-key-123');
+      const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', provider: { endpoint: 'https://any-endpoint.example/v1' } });
+      expect(run.config.mode).toBe('mock');
+      expect(run.config.provider.endpoint).toBe('https://any-endpoint.example/v1');
+      // Mock probe needs no operator credential and never touches the network.
+      const result = await app.probeProvider({ mode: 'mock' });
+      expect(result).toMatchObject({ basicResponse: true, toolCall: true });
+    } finally {
+      store.close();
+    }
+  });
+});
+
+describe('provider route authorization (SEC-01/PRIV-03)', () => {
+  process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;
+
+  it('requires an operator principal for provider probes and probe listings', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-sec01-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const server = buildServer(app);
+    try {
+      const tokenless = await server.inject({ method: 'POST', url: '/api/v1/provider-probe', headers: { 'idempotency-key': 'p1' }, payload: { mode: 'mock' } });
+      expect(tokenless.statusCode).toBe(403);
+      const tokenlessList = await server.inject({ method: 'GET', url: '/api/v1/providers/probes' });
+      expect(tokenlessList.statusCode).toBe(403);
+      const tokenlessPath = await server.inject({ method: 'POST', url: '/api/v1/providers/deterministic-mock-v1/probes', headers: { 'idempotency-key': 'p2' }, payload: { mode: 'mock' } });
+      expect(tokenlessPath.statusCode).toBe(403);
+      // An authorized mock probe still works (mock mode unaffected).
+      const authorized = await server.inject({ method: 'POST', url: '/api/v1/provider-probe', headers: { 'idempotency-key': 'p3', authorization: `Bearer ${OPERATOR_TOKEN}` }, payload: { mode: 'mock' } });
+      expect(authorized.statusCode).toBe(200);
+      expect(authorized.json()).toMatchObject({ basicResponse: true, toolCall: true });
+      const listed = await server.inject({ method: 'GET', url: '/api/v1/providers/probes', headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } });
+      expect(listed.statusCode).toBe(200);
+      expect(listed.json()).toHaveLength(1);
+    } finally {
+      await server.close();
+      store.close();
+    }
+  });
+
+  it('requires an operator principal for provider-backed run creation', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-sec01-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const server = buildServer(app);
+    try {
+      const tokenless = await server.inject({ method: 'POST', url: '/api/v1/runs', headers: { 'idempotency-key': 'p4' }, payload: { scenarioId: 'smoke-paros', mode: 'provider' } });
+      expect(tokenless.statusCode).toBe(403);
+      // An operator-supplied unapproved endpoint is rejected as a policy error, not a network call.
+      const operator = await server.inject({ method: 'POST', url: '/api/v1/runs', headers: { 'idempotency-key': 'p5', authorization: `Bearer ${OPERATOR_TOKEN}` }, payload: { scenarioId: 'smoke-paros', mode: 'provider', provider: { endpoint: 'https://evil.example/v1' } } });
+      expect(operator.statusCode).toBe(400);
+      expect(operator.json()).toMatchObject({ error: { code: 'provider_credential_origin_forbidden' } });
+      // Mock run creation stays open (no credential involved).
+      const mock = await server.inject({ method: 'POST', url: '/api/v1/runs', headers: { 'idempotency-key': 'p6' }, payload: { scenarioId: 'smoke-paros', mode: 'mock' } });
+      expect(mock.statusCode).toBe(201);
+    } finally {
+      await server.close();
+      store.close();
+    }
+  });
+
+  it('requires an operator principal for execution control and raw state', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-sec01-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const run = await app.createRun({ scenarioId: 'smoke-paros' });
+    const server = buildServer(app);
+    try {
+      const command = await server.inject({ method: 'POST', url: `/api/v1/runs/${run.id}/commands`, headers: { 'idempotency-key': 'p7' }, payload: { commandId: 'p7', type: 'advance_one_step' } });
+      expect(command.statusCode).toBe(403);
+      const state = await server.inject({ method: 'GET', url: `/api/v1/runs/${run.id}/state` });
+      expect(state.statusCode).toBe(403);
+      const control = await server.inject({ method: 'GET', url: `/api/v2/runs/${run.id}/control` });
+      expect(control.statusCode).toBe(403);
+      const opportunities = await server.inject({ method: 'GET', url: `/api/v2/runs/${run.id}/opportunities` });
+      expect(opportunities.statusCode).toBe(403);
+      // Authorized operator still drives execution.
+      const authorized = await server.inject({ method: 'POST', url: `/api/v1/runs/${run.id}/commands`, headers: { 'idempotency-key': 'p8', authorization: `Bearer ${OPERATOR_TOKEN}` }, payload: { commandId: 'p8', type: 'advance_one_step' } });
+      expect(authorized.statusCode).toBe(200);
+    } finally {
+      await server.close();
+      store.close();
+    }
+  });
+});

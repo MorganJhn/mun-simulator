@@ -15,6 +15,9 @@ import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { buildServer } from '../../apps/api/src/server.js';
 
+const OPERATOR_TOKEN = 'control-plane-operator-token';
+process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;
+
 async function setup() {
   const root = mkdtempSync(join(tmpdir(), 'mun-control-mode-'));
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
@@ -32,7 +35,7 @@ describe('v2 control execution-mode rules', () => {
     const { store, app, run, server, base } = await setup();
     try {
       const post = (targetRunId: string, body: Record<string, unknown>, key: string) =>
-        fetch(`${base}/api/v2/runs/${targetRunId}/control`, { method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': key }, body: JSON.stringify(body) });
+        fetch(`${base}/api/v2/runs/${targetRunId}/control`, { method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': key, authorization: `Bearer ${OPERATOR_TOKEN}` }, body: JSON.stringify(body) });
       // start_auto without mode -> continuous, executed asynchronously.
       const auto = await post(run.id, { action: 'start_auto' }, 'mode-key-1');
       expect(auto.status).toBe(202);
@@ -57,7 +60,7 @@ describe('v2 control execution-mode rules', () => {
     const { store, app, run, server, base } = await setup();
     try {
       const post = (targetRunId: string, body: Record<string, unknown>, key: string) =>
-        fetch(`${base}/api/v2/runs/${targetRunId}/control`, { method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': key }, body: JSON.stringify(body) });
+        fetch(`${base}/api/v2/runs/${targetRunId}/control`, { method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': key, authorization: `Bearer ${OPERATOR_TOKEN}` }, body: JSON.stringify(body) });
       for (const action of ['play_next', 'pause_after_step', 'stop_now', 'resume']) {
         const response = await post(run.id, { action, executionMode: 'continuous' }, `mode-bad-${action}`);
         expect(response.status).toBe(400);
@@ -76,7 +79,7 @@ describe('v2 control execution-mode rules', () => {
     const { store, server, base, run } = await setup();
     try {
       const post = (targetRunId: string, body: Record<string, unknown>, key: string) =>
-        fetch(`${base}/api/v2/runs/${targetRunId}/control`, { method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': key }, body: JSON.stringify(body) });
+        fetch(`${base}/api/v2/runs/${targetRunId}/control`, { method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': key, authorization: `Bearer ${OPERATOR_TOKEN}` }, body: JSON.stringify(body) });
       const first = await post(run.id, { action: 'start_auto', executionMode: 'continuous' }, 'mode-conflict-key');
       expect(first.status, await first.text()).toBe(202);
       const second = await post(run.id, { action: 'start_auto', executionMode: 'boundary' }, 'mode-conflict-key');

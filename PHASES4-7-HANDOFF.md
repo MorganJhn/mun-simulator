@@ -209,9 +209,14 @@ The integration suite includes the §15.1 security regressions: chair
 authorization, delegate impersonation rejection, principal/body spoof
 rejection, public-export privacy, forced session teardown,
 human-controller execution, COTW listener identity, and presentation
-question attribution. GitHub Actions was not re-run in this session (the
-workflow file is updated; the local gate below is the green signal — see
-Known limitations).
+question attribution.
+
+GitHub Actions evidence (run [31156777572](https://github.com/MorganJhn/mun-simulator/actions/runs/31156777572)):
+
+- ending SHA: `eb1d147`
+- workflow: CI (run 31156777572, `pull_request` on PR #1)
+- jobs: `quality` success · `procedure-integration` success · `e2e` success · `CI Gate` success
+- the run corresponds to the pushed head (headSha `eb1d147`), not an earlier commit.
 
 ## Final gate (11 commands, local)
 
@@ -231,11 +236,10 @@ Known limitations).
 
 ## Known limitations
 
-- GitHub Actions CI has not been re-run against the final SHA; the
-  workflow was expanded and renamed per §15 but no workflow run exists
-  yet. The required §15.3 CI evidence (workflow run id, job conclusions)
-  will be produced from that run once triggered. The complete 11-command
-  local gate ran green on the final SHA `2c74603` (above).
+- The 11-command local gate ran green on `2c74603`, and GitHub Actions
+  ran green on the pushed head `eb1d147` (run 31156777572, all four jobs
+  including `CI Gate`). A later docs-only push re-runs the same gate on
+  the new head.
 - E2E flake class: within one Playwright invocation the e2e API database
   accumulates across all 62 specs (it is wiped only at API boot), so
   late-running specs can time out on the Runs-page audit flood on
@@ -247,5 +251,6 @@ Known limitations).
 - Deadlines on participation windows are not wall-clock enforced (the
   engine is step-driven); `expired` is produced by forced session
   closure.
-- Commits after `2763e7e` are unpushed to GitHub as of this report; PR
-  #1 metadata was not updated.
+- Commits after `2763e7e` are pushed to GitHub; PR #1 title and
+  description now cover Phases 4–7 and the remediation (suggested title
+  applied).

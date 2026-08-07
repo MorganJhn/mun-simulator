@@ -57,6 +57,42 @@
   --r-s: 4px;
   --r-m: 6px;
 
+  /* Canonical application tokens (ui-revamp §6.2): one source-owned layer.
+     Non-colliding names defined here; the five names shared with the legacy
+     set (--accent/--success/--warning/--danger/--shadow-overlay) keep their
+     legacy values until stage-10 visual alignment. Muted variants map to the
+     legacy soft tokens so migrated surfaces inherit consistent tints. */
+  --app-bg: #f6f7f9;
+  --panel-bg: #ffffff;
+  --panel-muted: #f8fafc;
+  --panel-hover: #f1f5f9;
+  --panel-selected: #eef4ff;
+
+  --text-primary: #111827;
+  --text-secondary: #475569;
+  --text-muted: #7c8798;
+  --text-disabled: #a0a8b4;
+
+  --border-default: #dfe4ea;
+  --border-subtle: #e9edf2;
+  --border-strong: #c7ced8;
+
+  --accent-muted: #eaf1ff;
+
+  --success-muted: #e9f5ef;
+  --warning-muted: #fff6d8;
+  --danger-muted: #fdecec;
+  --private: #6d4bd1;
+  --private-muted: #f3efff;
+
+  --radius-control: 6px;
+  --radius-panel: 8px;
+  --radius-overlay: 10px;
+
+  --control-height-sm: 30px;
+  --control-height: 34px;
+  --control-height-lg: 40px;
+
   /* Typography (directive §4.1) */
   --font-sans: "IBM Plex Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "IBM Plex Mono", "SFMono-Regular", Consolas, monospace;

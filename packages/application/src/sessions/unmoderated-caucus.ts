@@ -56,25 +56,20 @@ import { DEFAULT_DOCUMENT_POLICY } from '../../../domain/src/document-operations
 
 const ids = new DeterministicIdGenerator();
 
-const event = (visibility: 'public' | 'delegate_private' | 'system' | 'debug', type: string, content: string, actorId: string | null = null, payload: Record<string, unknown> = {}): StepEvent => ({ visibility, type, content, actorId, payload });
+import {
+  sessionEvent as event,
+  sessionPlan as plan,
+  sessionSystemActivity as systemActivity,
+} from '../session-builders.js';
 
 /** Sentinel room id for delegates with no active room (creation/join turns). */
 const ROOMLESS_ROOM_ID = '_none_';
-
-/** One planned system activity (no provider work). */
-function systemActivity(run: RunView, workerEpoch: number, ordinal: number, retryOrdinal: number, activityType: string, triggerRef?: string): PlannedActivity {
-  return { id: ids.activityId(run.id, run.stepSeq + 1, workerEpoch, ordinal, retryOrdinal), actorId: null, activityType: activityType as PlannedActivity['activityType'], triggerType: 'system', ...(triggerRef ? { triggerRef } : {}), ordinal, required: true };
-}
 
 /** One planned room-turn activity; the trigger carries the full dispatch
  * record (deterministic JSON) so the reducer can reproduce scheduler
  * decisions, wakes, and opportunities without any engine-side state. */
 function roomActivity(run: RunView, workerEpoch: number, ordinal: number, retryOrdinal: number, delegate: DelegateView, opportunityId: string, dispatchJson: string): PlannedActivity {
   return { id: ids.activityId(run.id, run.stepSeq + 1, workerEpoch, ordinal, retryOrdinal), actorId: delegate.id, activityType: 'deliberation_room_turn', triggerType: 'procedural', triggerRef: dispatchJson, opportunityId, ordinal, required: true };
-}
-
-function plan(run: RunView, workerEpoch: number, retryOrdinal: number, activities: PlannedActivity[]): ResolutionPlan {
-  return { runId: run.id, intendedStepSeq: run.stepSeq + 1, phaseBefore: run.phase, resolutionType: 'session_execution', commitPolicy: 'all_settled', workerEpoch, retryOrdinal, activities };
 }
 
 export interface DispatchEntry {

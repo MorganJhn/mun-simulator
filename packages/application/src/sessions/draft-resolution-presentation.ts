@@ -38,35 +38,15 @@ import type { CommitEffects } from '../../../persistence/src/index.js';
 import { drawEffect, resetMotionWindowState, type StepDecision } from '../resolution-reducer.js';
 import { sessionClosureDecision, sessionWindowExpirations, type SessionHandler } from '../session-registry.js';
 import type { ProceduralState, StepEvent } from '../step-committer.js';
+import {
+  sessionDelegateActivity as delegateActivity,
+  sessionEvent as event,
+  sessionPlan as plan,
+  sessionPlanDelegateBatch as planDelegateBatch,
+  sessionPlanOneDelegate as planOneDelegate,
+  sessionSystemActivity as systemActivity,
+} from '../session-builders.js';
 
-const ids = new DeterministicIdGenerator();
-
-const event = (visibility: 'public' | 'delegate_private' | 'system' | 'debug', type: string, content: string, actorId: string | null = null, payload: Record<string, unknown> = {}): StepEvent => ({ visibility, type, content, actorId, payload });
-
-/** One planned system activity (chair/system transition, no provider work). */
-function systemActivity(run: RunView, workerEpoch: number, ordinal: number, retryOrdinal: number, activityType: string, triggerRef?: string): PlannedActivity {
-  return { id: ids.activityId(run.id, run.stepSeq + 1, workerEpoch, ordinal, retryOrdinal), actorId: null, activityType: activityType as PlannedActivity['activityType'], triggerType: 'system', ...(triggerRef ? { triggerRef } : {}), ordinal, required: true };
-}
-
-/** One planned delegate activity (provider work for the named delegate). */
-function delegateActivity(run: RunView, workerEpoch: number, ordinal: number, retryOrdinal: number, delegate: DelegateView, activityType: string, reason: string, opportunityId: string): PlannedActivity {
-  return { id: ids.activityId(run.id, run.stepSeq + 1, workerEpoch, ordinal, retryOrdinal), actorId: delegate.id, activityType: activityType as PlannedActivity['activityType'], triggerType: 'procedural', triggerRef: opportunityId, opportunityId, ordinal, required: true };
-}
-
-function plan(run: RunView, workerEpoch: number, retryOrdinal: number, activities: PlannedActivity[]): ResolutionPlan {
-  return { runId: run.id, intendedStepSeq: run.stepSeq + 1, phaseBefore: run.phase, resolutionType: 'session_execution', commitPolicy: 'all_settled', workerEpoch, retryOrdinal, activities };
-}
-
-/** One delegate activity (mirrors planOneDelegate's single-activity shape). */
-function planOneDelegate(run: RunView, workerEpoch: number, delegate: DelegateView, activityType: string, reason: string, retryOrdinal = 1, opportunityId?: string): ResolutionPlan {
-  return plan(run, workerEpoch, retryOrdinal, [delegateActivity(run, workerEpoch, 1, retryOrdinal, delegate, activityType, reason, opportunityId ?? `opp_${run.stepSeq + 1}_${delegate.id}`)]);
-}
-
-/** One delegate activity per delegate, ordinals in roster order. */
-function planDelegateBatch(run: RunView, workerEpoch: number, delegates: DelegateView[], activityType: string, reason: string, retryOrdinal = 1): ResolutionPlan {
-  const activities = delegates.map((delegate, index) => delegateActivity(run, workerEpoch, index + 1, retryOrdinal, delegate, activityType, reason, `opp_${reason}_${run.stepSeq + 1}_${delegate.id}`));
-  return plan(run, workerEpoch, retryOrdinal, activities);
-}
 
 /** §Phase-6: a session-stage decision — the run phase never leaves
  * `session_execution`; the mutated session is serialized into both

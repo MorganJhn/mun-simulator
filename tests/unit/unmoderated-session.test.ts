@@ -43,6 +43,7 @@ const emptyContext = (cycle: number): RoomPlanContext => ({
   maxConcurrentCalls: 2,
   cap: 3,
   limits: DEFAULT_ROOM_LIMITS,
+  documentCount: 0,
   rooms: new Map(),
   memberships: new Map(),
   presence: new Map(),

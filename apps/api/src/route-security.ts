@@ -76,6 +76,7 @@ export const ROUTE_SECURITY: Record<string, RouteSecurity> = {
   'GET /api/v1/runs/:runId/traces': 'operator',
   'GET /api/v1/runs/:runId/context': 'operator',
   'GET /api/v1/runs/:runId/integrity': 'operator',
+  'GET /api/v2/runs/:runId/health': 'operator',
   'GET /api/v2/runs/:runId/activities/:activityId': 'operator',
   'GET /api/v2/runs/:runId/activities/:activityId/trace': 'operator',
   'GET /api/v2/runs/:runId/steps/:stepId': 'operator',

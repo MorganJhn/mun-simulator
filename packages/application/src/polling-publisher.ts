@@ -24,6 +24,10 @@ export class SqlitePollingPublisher implements LivePublisher {
   private readonly fanout = new NodeLivePublisher();
   /** Per-run publication cursor: the highest streamSeq this process fanned out. */
   private readonly cursors = new Map<string, number>();
+  /** §audit PERF-05: explicitly subscribed run ids (live SSE clients). A
+   * completed run with a watching client stays polled; a run nobody watches
+   * and that is not executing is never polled again. */
+  private readonly subscribed = new Set<string>();
   private timer: NodeJS.Timeout | undefined;
   private projector: CommitteeStreamProjector | undefined;
   private stopped = false;
@@ -31,8 +35,9 @@ export class SqlitePollingPublisher implements LivePublisher {
   constructor(
     private readonly options: {
       store: RuntimeEventStore;
-      /** Run ids to poll; cheap — runs with no events are skipped by the store. */
-      listRunIds: () => string[];
+      /** Active run ids (running/paused/stopping) — the only historical
+       * population the poll ever scans. */
+      listActiveRunIds: () => string[];
       intervalMs?: number;
     },
   ) {}
@@ -49,12 +54,18 @@ export class SqlitePollingPublisher implements LivePublisher {
 
   on(listener: (event: RuntimeEvent) => void): () => void { return this.fanout.on(listener); }
 
+  /** §audit PERF-05: keep polling this run while a live client watches it. */
+  subscribe(runId: string): void { this.subscribed.add(runId); }
+
+  /** §audit PERF-05: drop the explicit subscription (client disconnected). */
+  unsubscribe(runId: string): void { this.subscribed.delete(runId); }
+
   start(): void {
     if (this.timer !== undefined) return;
     this.stopped = false;
     // Seed cursors at the current tail: history is delivered by the SSE
     // Last-Event-ID replay, not by live polling.
-    for (const runId of this.options.listRunIds()) {
+    for (const runId of this.options.listActiveRunIds()) {
       if (!this.cursors.has(runId)) this.cursors.set(runId, this.options.store.latestSequence(runId));
     }
     this.timer = setInterval(() => { this.poll(); }, this.options.intervalMs ?? 150);
@@ -70,7 +81,9 @@ export class SqlitePollingPublisher implements LivePublisher {
   private poll(): void {
     if (this.stopped) return;
     try {
-      for (const runId of this.options.listRunIds()) {
+      // §audit PERF-05: the candidate population is the active run set plus
+      // explicit subscriptions — never the whole historical run universe.
+      for (const runId of new Set([...this.options.listActiveRunIds(), ...this.subscribed])) {
         const from = this.cursors.get(runId);
         if (from === undefined) {
           // A run created after start: seed at its tail, never replay history.

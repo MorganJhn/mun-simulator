@@ -332,7 +332,7 @@ function settleOneTurn(input: SettleTurnInput): void {
     const roomId = roomIdFor(run.id, stepSeq, activeRooms.length + createdThisStep + 1);
     const paper = createAction.kind === 'document_workspace' && workingPaperCreationAllowedInCycle(session.finalCycle)
       ? {
-          id: `doc_${run.id}_${String(context.documents.size + createdThisStep + 1).padStart(6, '0')}`,
+          id: `doc_${run.id}_${String(context.documentCount + createdThisStep + 1).padStart(6, '0')}`,
           title: createAction.title,
           topic: createAction.purpose,
           content: { title: createAction.title, topic: createAction.purpose, preambulatoryClauses: [], operativeClauses: [] },

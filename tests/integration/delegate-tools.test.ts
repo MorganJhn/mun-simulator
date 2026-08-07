@@ -108,10 +108,16 @@ describe('provider tool loop',()=>{
     const assistant=messages.find((message)=>message.role==='assistant'&&assistantToolIds(JSON.parse(message.normalized_payload_json)).includes('read-bank'));const tool=messages.find((message)=>message.role==='tool'&&toolCallId(JSON.parse(message.normalized_payload_json))==='read-bank');
     expect(JSON.parse(assistant!.normalized_payload_json)).toMatchObject({role:'assistant',content:'',toolCalls:[{id:'read-bank',name:'read_research_bank',arguments:{revision:'latest'}}]});
     expect(JSON.parse(tool!.normalized_payload_json)).toMatchObject({role:'tool',toolCallId:'read-bank',content:expect.stringContaining('"ok":true')});
-    // Five delegates each hold an active preparation session; pick the one whose history holds the scripted call.
-    const sessions=store.db.prepare("SELECT history_json FROM agent_sessions WHERE run_id=? AND phase='preparation' AND status='active'").all(run.id) as Array<{history_json:string}>;
-    const history=sessions.map((session)=>JSON.parse(session.history_json) as unknown[]).find((entries)=>entries.some((entry)=>entry&&typeof entry==='object'&&'role' in entry&&entry.role==='assistant'&&assistantToolIds(entry).includes('read-bank')))??[];
-    const historyAssistant=history.find((item)=>item&&typeof item==='object'&&'role' in item&&item.role==='assistant');const historyTool=history.find((item)=>toolCallId(item)==='read-bank');
+    // §audit PERF-08: session history materializes from the canonical
+    // provider_messages rows (never the history_json blob). Pick the active
+    // preparation session whose materialized history holds the scripted call.
+    const sessions=store.db.prepare("SELECT delegate_id FROM agent_sessions WHERE run_id=? AND phase='preparation' AND status='active'").all(run.id) as Array<{delegate_id:string}>;
+    let materialized: Array<{ role: string; content: string; toolCalls?: Array<{ id: string; name: string }>; toolCallId?: string }> = [];
+    for (const session of sessions) {
+      const info = store.activeSessionInfo(run.id, session.delegate_id, 'preparation');
+      if (info && info.history.some((entry) => entry.role === 'assistant' && assistantToolIds(entry as unknown).includes('read-bank'))) { materialized = info.history; break; }
+    }
+    const historyAssistant=materialized.find((item)=>item.role==='assistant');const historyTool=materialized.find((item)=>toolCallId(item as unknown)==='read-bank');
     expect(historyAssistant).toMatchObject({role:'assistant',content:'',toolCalls:[{id:'read-bank',name:'read_research_bank'}]});
     expect(historyTool).toMatchObject({role:'tool',toolCallId:'read-bank'});
     store.close();

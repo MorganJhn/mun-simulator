@@ -1,4 +1,11 @@
 import Database from 'better-sqlite3';
+import type { Statement } from 'better-sqlite3';
+/** Shared trace-event row mapper (PERF-01): one JSON parse per row, used by
+ * every event accessor so the specialized queries stay consistent. */
+function traceEventFromRow(r: Record<string, unknown>): TraceEvent {
+  return { id: r.id as string, stepId: r.step_id as string, eventSeq: r.event_seq as number, publicSeq: r.public_seq as number | null, visibility: r.visibility as Visibility, type: r.type as string, actorId: r.actor_id as string | null, content: r.content as string, payload: JSON.parse(r.payload_json as string) as Record<string, unknown>, createdAt: r.created_at as string };
+}
+
 import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -125,6 +132,15 @@ function expectedTargetRevisionColumn(operation: { type: string; expectedClauseR
 }
 export class HarnessDatabase {
   readonly db: Sqlite;
+  /** §audit PERF-07: prepared-statement cache — the commit-step effect
+   * writers never re-parse SQL per commit (the same statements dominate
+   * every advance). */
+  private readonly stmtCache = new Map<string, Statement>();
+  private stmt(sql: string): Statement {
+    let statement = this.stmtCache.get(sql);
+    if (!statement) { statement = this.db.prepare(sql); this.stmtCache.set(sql, statement); }
+    return statement;
+  }
   constructor(path: string) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
     this.db = new Database(path);
@@ -162,6 +178,7 @@ export class HarnessDatabase {
     28: '028_participation_window_revision.sql',
     29: '029_delegate_suggestions.sql',
     30: '030_participation_window_responders.sql',
+    31: '031_submission_opportunity_index.sql',
   };
   private applyMigrations(): void {
     this.db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
@@ -277,119 +294,14 @@ export class HarnessDatabase {
   }
 
   commitStep(runId: string, type: string, summary: string, next: { status?: RunStatus; phase: ProceduralPhase; state: unknown; events: Array<Omit<TraceEvent, 'id' | 'stepId' | 'eventSeq' | 'publicSeq' | 'createdAt'>>; effects?: CommitEffects; attempt?: { id: string } }): { stepId: string; stepSeq: number } {
-    return this.transaction(() => { const run = this.getRun(runId); if (!run) throw new Error('Run not found'); const stepSeq = run.stepSeq + 1; const stepId = `${runId}_step_${String(stepSeq).padStart(6, '0')}`; const timestamp = now(); const effects=next.effects??{}; const roomRuntimeInputs: NewRuntimeEvent[] = []; this.db.prepare('INSERT INTO resolution_steps(id,run_id,step_seq,type,status,summary,created_at,completed_at) VALUES(?,?,?,?,?,?,?,?)').run(stepId,runId,stepSeq,type,'committed',summary,timestamp,timestamp); let eventSeq = (this.db.prepare('SELECT COALESCE(MAX(event_seq),0) n FROM trace_events WHERE run_id=?').get(runId) as {n:number}).n; let publicSeq = (this.db.prepare('SELECT COALESCE(MAX(public_seq),0) n FROM trace_events WHERE run_id=?').get(runId) as {n:number}).n; const insert = this.db.prepare('INSERT INTO trace_events VALUES(?,?,?,?,?,?,?,?,?,?,?)'); for (const event of next.events) { eventSeq += 1; const publicValue = event.visibility === 'public' ? ++publicSeq : null; insert.run(`${runId}_evt_${String(eventSeq).padStart(6,'0')}`,runId,stepId,eventSeq,publicValue,event.visibility,event.type,event.actorId,event.content,JSON.stringify(event.payload),timestamp); }
-      for(const memory of effects.memoryWrites??[]){const table=memory.kind==='research'?'research_revisions':'notebook_revisions';const row=this.db.prepare(`SELECT COALESCE(MAX(revision),-1) revision FROM ${table} WHERE run_id=? AND delegate_id=?`).get(runId,memory.delegateId) as {revision:number};const revision=row.revision+1;this.db.prepare(`INSERT INTO ${table}(run_id,delegate_id,revision,content,code_points,hash,parent_revision,committed_step_seq) VALUES(?,?,?,?,?,?,?,?)`).run(runId,memory.delegateId,revision,memory.content,memory.codePoints,createHash('sha256').update(memory.content).digest('hex'),revision-1,stepSeq);new SqliteRuntimeEventStore(this.db).append({runId,eventType:'artifact.write_committed',authority:'authoritative',visibility:'system',channel:'technical',committedStepId:stepId,status:'committed',summary:`${memory.kind} write committed for ${memory.delegateId}.`,payload:{kind:memory.kind,delegateId:memory.delegateId,revision,codePoints:memory.codePoints,committedStepId:stepId}});}
+    return this.transaction(() => { const run = this.getRun(runId); if (!run) throw new Error('Run not found'); const stepSeq = run.stepSeq + 1; const stepId = `${runId}_step_${String(stepSeq).padStart(6, '0')}`; const timestamp = now(); const effects=next.effects??{}; const roomRuntimeInputs: NewRuntimeEvent[] = []; this.stmt('INSERT INTO resolution_steps(id,run_id,step_seq,type,status,summary,created_at,completed_at) VALUES(?,?,?,?,?,?,?,?)').run(stepId,runId,stepSeq,type,'committed',summary,timestamp,timestamp); let eventSeq = (this.stmt('SELECT COALESCE(MAX(event_seq),0) n FROM trace_events WHERE run_id=?').get(runId) as {n:number}).n; let publicSeq = (this.stmt('SELECT COALESCE(MAX(public_seq),0) n FROM trace_events WHERE run_id=?').get(runId) as {n:number}).n; const insert = this.stmt('INSERT INTO trace_events VALUES(?,?,?,?,?,?,?,?,?,?,?)'); for (const event of next.events) { eventSeq += 1; const publicValue = event.visibility === 'public' ? ++publicSeq : null; insert.run(`${runId}_evt_${String(eventSeq).padStart(6,'0')}`,runId,stepId,eventSeq,publicValue,event.visibility,event.type,event.actorId,event.content,JSON.stringify(event.payload),timestamp); }
+      this.writeDelegateSessionEffects(effects, runId, stepId, stepSeq);
       if(effects.motions?.length)this.insertMany(runId,stepSeq,effects.motions);
-      for(const ballot of effects.ballots??[]){this.db.prepare('INSERT INTO ballots VALUES(?,?,?,?,?,?,?)').run(ballot.id,runId,ballot.motionId,ballot.requiredYes,ballot.yesCount,ballot.passed?1:0,stepSeq);for(const vote of ballot.votes)this.db.prepare('INSERT INTO votes VALUES(?,?,?,?,?)').run(vote.id,ballot.id,vote.delegateId,vote.choice,vote.valid?1:0);}
-      for(const draw of effects.randomDraws??[])this.db.prepare('INSERT INTO random_draws(id,run_id,step_seq,purpose,algorithm,seed,candidates_json,result_json) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING').run(draw.id,runId,stepSeq,draw.purpose,draw.algorithm,draw.seed,JSON.stringify(draw.candidates),JSON.stringify(draw.result));
-      for(const delegateId of effects.speakingCountIncrements??[])this.db.prepare('UPDATE run_delegates SET speaking_count=speaking_count+1 WHERE id=?').run(delegateId);
-      for(const cursor of effects.cursorAdvances??[])this.db.prepare("UPDATE agent_sessions SET event_cursor=MAX(event_cursor,?) WHERE run_id=? AND delegate_id=? AND phase='conference' AND status='active'").run(cursor.publicSeq,runId,cursor.delegateId);
-      if(effects.archivePreparationSessions)this.db.prepare("UPDATE agent_sessions SET status='archived' WHERE run_id=? AND phase='preparation' AND status='active'").run(runId);
-      for(const delegateId of effects.startConferenceSessions??[])this.db.prepare('INSERT INTO agent_sessions(id,run_id,delegate_id,phase,generation,status,prompt_version,event_cursor,history_json) VALUES(?,?,?,?,?,?,?,0,?)').run(`ses_${delegateId}_conference_1`,runId,delegateId,'conference',1,'active','v1','[]');
-      for(const compaction of effects.compactSessions??[]){const active=this.db.prepare("SELECT id,event_cursor,generation FROM agent_sessions WHERE run_id=? AND delegate_id=? AND phase='conference' AND status='active' ORDER BY generation DESC LIMIT 1").get(runId,compaction.delegateId) as {id:string;event_cursor:number;generation:number}|undefined;if(!active)throw new Error('Conference session is unavailable for compaction.');this.db.prepare("UPDATE agent_sessions SET status='archived' WHERE id=?").run(active.id);const generation=active.generation+1;this.db.prepare('INSERT INTO agent_sessions(id,run_id,delegate_id,phase,generation,status,prompt_version,event_cursor,history_json) VALUES(?,?,?,?,?,?,?, ?,?)').run(`ses_${compaction.delegateId}_conference_${generation}`,runId,compaction.delegateId,'conference',generation,'active','v1',active.event_cursor,JSON.stringify([{role:'system',content:compaction.brief}]));}
-      // §Phase-1: committee session lifecycle effects — opened/updated/closed
-      // rows are written in the SAME transaction as the committed step.
-      for (const open of effects.sessionOpens ?? []) {
-        const session = open.session;
-        const originRefId = session.origin.type === 'passed_motion' ? session.origin.motionId : session.origin.type === 'chair_command' ? session.origin.chairCommandId : null;
-        this.db.prepare('INSERT INTO committee_sessions(id,run_id,session_kind,status,stage,topic,total_seconds,remaining_seconds,origin_type,origin_ref_id,suspended_phase,return_phase,config_json,opened_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(session.id, runId, session.kind, session.status, session.stage, session.topic, session.totalSeconds, session.remainingSeconds, session.origin.type, originRefId, session.suspendedPhase, session.returnPhase, JSON.stringify(session), stepId, timestamp);
-      }
-      for (const update of effects.sessionUpdates ?? []) {
-        const changed = this.db.prepare("UPDATE committee_sessions SET stage=?,remaining_seconds=?,config_json=?,status=COALESCE(?,status) WHERE id=? AND status IN ('opening','active','closing')").run(update.stage, update.remainingSeconds, update.stateJson, update.status ?? null, update.sessionId);
-        if (changed.changes !== 1) throw new Error(`Session ${update.sessionId} is not open; cannot apply a stage update.`);
-      }
-      for (const close of effects.sessionCloses ?? []) {
-        const changed = this.db.prepare("UPDATE committee_sessions SET status='closed',final_state_json=?,closed_step_id=?,completed_at=? WHERE id=? AND status IN ('opening','active','closing')").run(close.finalStateJson, stepId, timestamp, close.sessionId);
-        if (changed.changes !== 1) throw new Error(`Session ${close.sessionId} is not open; cannot close it.`);
-      }
-      // §Phase-7: chair-command lifecycle completes in the SAME transaction
-      // as the step that executed it — acceptance, mutation, and lifecycle
-      // are never split across transactions.
-      for (const result of effects.chairCommandResults ?? []) {
-        if (result.status === 'completed') {
-          const changed = this.db.prepare("UPDATE chair_commands SET status='completed',accepted_step_id=?,completed_at=? WHERE id=? AND status='running'").run(stepId, timestamp, result.commandId);
-          if (changed.changes !== 1) throw new Error(`Chair command ${result.commandId} is not running; cannot complete it.`);
-        } else {
-          const changed = this.db.prepare("UPDATE chair_commands SET status='rejected',rejection_code=?,rejection_summary=?,completed_at=? WHERE id=? AND status='running'").run(result.rejectionCode ?? 'chair_rejected', result.rejectionSummary ?? '', timestamp, result.commandId);
-          if (changed.changes !== 1) throw new Error(`Chair command ${result.commandId} is not running; cannot reject it.`);
-        }
-      }
-      // §remediation 8.1: durable participation windows settle atomically
-      // with the step that consumed them — a window never closes across a
-      // transaction boundary from the step that used it.
-      for (const settlement of effects.participationWindowSettlements ?? []) {
-        const changed = this.db.prepare("UPDATE participation_windows SET status=?,closed_step_id=?,updated_at=? WHERE id=? AND status='open'").run(settlement.status, stepId, timestamp, settlement.id);
-        if (changed.changes !== 1) throw new Error(`Participation window ${settlement.id} is not open; cannot settle it.`);
-      }
-      // §remediation 7.2: a validated human submission is consumed atomically
-      // with the step that used it — never replayed by a later attempt.
-      for (const consumption of effects.submissionConsumptions ?? []) {
-        const changed = this.db.prepare("UPDATE delegate_action_submissions SET status='consumed',committed_step_id=? WHERE id=? AND status='validated'").run(stepId, consumption.id);
-        if (changed.changes !== 1) throw new Error(`Submission ${consumption.id} is not validated; cannot consume it.`);
-      }
-      // §Phase-3: collaborative document effects — applied atomically in the
-      // SAME transaction as the committed step; every row is repository-
-      // mediated and attempt-scoped (staged rows abandon on cancellation).
-      for (const create of effects.documentCreates ?? []) {
-        this.db.prepare('INSERT INTO committee_documents(id,run_id,document_type,status,edit_mode,title,topic,owner_delegate_id,primary_room_id,created_by_delegate_id,created_step_id,current_revision,submitted_revision,submitted_content_hash,submitted_step_id,reviewed_step_id,approved_step_id,rejection_code,rejection_summary,visibility_scope,workflow_kind,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,0,NULL,NULL,NULL,NULL,NULL,NULL,NULL,?,?,?,?)')
-          .run(create.id, create.runId, create.documentType, create.status, create.editMode, create.title, create.topic, create.ownerDelegateId, create.primaryRoomId, create.createdByDelegateId, stepId, create.visibilityScope, create.workflowKind, timestamp, timestamp);
-        this.db.prepare('INSERT INTO committee_document_revisions(id,document_id,revision,parent_revision,content_json,content_hash,settlement_cycle,committed_step_id,created_at) VALUES(?,?,0,NULL,?,?,NULL,?,?)')
-          .run(`${create.id}_r${String(0).padStart(8, '0')}`, create.id, JSON.stringify(create.content), sha256Canonical(create.content), stepId, timestamp);
-      }
-      for (const revision of effects.documentRevisionCreates ?? []) {
-        const current = this.db.prepare('SELECT current_revision FROM committee_documents WHERE id=?').get(revision.documentId) as { current_revision: number } | undefined;
-        if (!current) throw new Error(`Document ${revision.documentId} does not exist.`);
-        if (revision.revision !== current.current_revision + 1) throw new Error(`Document ${revision.documentId} is at revision ${current.current_revision}; cannot commit revision ${revision.revision}.`);
-        this.db.prepare('INSERT INTO committee_document_revisions(id,document_id,revision,parent_revision,content_json,content_hash,settlement_cycle,committed_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)')
-          .run(revision.id, revision.documentId, revision.revision, revision.parentRevision, JSON.stringify(revision.content), revision.contentHash, revision.settlementCycle, stepId, timestamp);
-        this.db.prepare('UPDATE committee_documents SET current_revision=?,updated_at=? WHERE id=?').run(revision.revision, timestamp, revision.documentId);
-      }
-      for (const row of effects.documentOperationResults ?? []) {
-        // Room-scoped document operations emit substream runtime events so
-        // the room projection can be rebuilt from authoritative events.
-        if (row.roomId !== null && row.roomId !== undefined) {
-          roomRuntimeInputs.push({ runId, eventType: row.status === 'committed' ? 'document.operation_accepted' : 'document.operation_rejected', authority: 'authoritative', visibility: 'delegate_private', channel: 'proceeding', scope: 'substream', scopeId: row.roomId, committedStepId: stepId, actorId: row.authorDelegateId, status: 'committed', summary: row.status === 'committed' ? 'A room document operation was accepted.' : 'A room document operation was rejected.', payload: { documentId: row.documentId, roomId: row.roomId, operationType: row.operation.type, status: row.status, rejectionCode: row.rejectionCode, committedRevision: row.committedRevision } });
-        }
-        const staged = this.db.prepare('SELECT id FROM committee_document_operations WHERE id=?').get(row.id) as { id: string } | undefined;
-        if (staged) {
-          this.db.prepare("UPDATE committee_document_operations SET status=?,rejection_code=?,committed_revision=?,committed_step_id=?,record_state='committed' WHERE id=?").run(row.status, row.rejectionCode, row.committedRevision, stepId, row.id);
-        } else {
-          this.db.prepare('INSERT INTO committee_document_operations(id,run_id,document_id,room_id,batch_id,author_delegate_id,controller_type,base_document_revision,operation_type,target_id,expected_target_revision,operation_json,operation_hash,status,rejection_code,step_attempt_id,activity_id,invocation_id,committed_revision,committed_step_id,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-            .run(row.id, row.runId, row.documentId, row.roomId, row.batchId, row.authorDelegateId, row.controllerType, row.baseDocumentRevision, row.operation.type, operationTargetColumn(row.operation), expectedTargetRevisionColumn(row.operation), JSON.stringify(row.operation), row.operationHash, row.status, row.rejectionCode, row.stepAttemptId, row.activityId, row.invocationId, row.committedRevision, stepId, 'committed', timestamp);
-        }
-      }
-      for (const conflict of effects.documentConflictChanges ?? []) {
-        this.db.prepare('INSERT INTO committee_document_conflicts(id,run_id,document_id,target_id,base_document_revision,competing_operation_ids_json,cycle,max_cycles,status,resolution_json,opened_step_id,resolved_step_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,resolution_json=excluded.resolution_json,resolved_step_id=excluded.resolved_step_id')
-          .run(conflict.id, conflict.runId, conflict.documentId, conflict.targetId, conflict.baseDocumentRevision, JSON.stringify(conflict.competingOperationIds), conflict.cycle, conflict.maxCycles, conflict.status, conflict.resolution === null ? null : JSON.stringify(conflict.resolution), stepId, conflict.status === 'open' || conflict.status === 'awaiting_sponsor_resolution' ? null : stepId);
-      }
-      for (const lock of effects.documentLockChanges ?? []) {
-        if (lock.unlockedAtStepSeq !== null) {
-          const changed = this.db.prepare('UPDATE committee_document_locks SET unlocked_at_step_seq=? WHERE document_id=? AND unlocked_at_step_seq IS NULL').run(lock.unlockedAtStepSeq, lock.documentId);
-          if (changed.changes !== 1) throw new Error(`Document ${lock.documentId} has no open lock to release.`);
-        } else {
-          this.db.prepare('INSERT INTO committee_document_locks(id,document_id,edit_mode,reason,locked_at_step_seq,unlocked_at_step_seq,created_at) VALUES(?,?,?,?,?,NULL,?)').run(lock.id, lock.documentId, lock.editMode, lock.reason, lock.lockedAtStepSeq, timestamp);
-        }
-      }
-      for (const role of effects.documentRoleChanges ?? []) {
-        if (role.action === 'add') {
-          this.db.prepare('INSERT OR IGNORE INTO committee_document_roles(document_id,delegate_id,role,created_at) VALUES(?,?,?,?)').run(role.documentId, role.delegateId, role.role, timestamp);
-        } else {
-          this.db.prepare('DELETE FROM committee_document_roles WHERE document_id=? AND delegate_id=? AND role=?').run(role.documentId, role.delegateId, role.role);
-        }
-      }
-      for (const change of effects.documentStatusChanges ?? []) {
-        const row = this.db.prepare('SELECT status FROM committee_documents WHERE id=?').get(change.documentId) as { status: CommitteeDocumentStatus } | undefined;
-        if (!row) throw new Error(`Document ${change.documentId} does not exist.`);
-        if (!canTransitionStatus(row.status, change.status)) throw new Error(`Document ${change.documentId} cannot transition from ${row.status} to ${change.status}.`);
-        if (change.documentType !== undefined) {
-          this.db.prepare('UPDATE committee_documents SET document_type=?,updated_at=? WHERE id=?').run(change.documentType, timestamp, change.documentId);
-        }
-        if (change.assignedSymbol !== undefined) {
-          this.db.prepare('UPDATE committee_documents SET assigned_symbol=?,updated_at=? WHERE id=?').run(change.assignedSymbol, timestamp, change.documentId);
-        }
-        this.db.prepare('UPDATE committee_documents SET status=?,edit_mode=?,submitted_revision=COALESCE(?,submitted_revision),submitted_content_hash=COALESCE(?,submitted_content_hash),submitted_step_id=COALESCE(?,submitted_step_id),reviewed_step_id=COALESCE(?,reviewed_step_id),approved_step_id=COALESCE(?,approved_step_id),rejection_code=?,rejection_summary=?,updated_at=? WHERE id=?')
-          .run(change.status, change.editMode, change.submittedRevision, change.submittedContentHash, change.status === 'submitted' ? stepId : null, change.status === 'rejected' ? stepId : null, change.status === 'approved' ? stepId : null, change.rejectionCode, change.rejectionSummary, timestamp, change.documentId);
-      }
+      this.writeBallotAndDrawEffects(effects, runId, stepId, stepSeq, timestamp);
+      this.writeCommitteeSessionEffects(effects, runId, stepId, timestamp);
+      this.writeChairCommandResults(effects, stepId, timestamp);
+      this.writeParticipationSettlements(effects, stepId, timestamp);
+      this.writeDocumentEffects(effects, runId, stepId, timestamp, roomRuntimeInputs);
 
       // §Phase-4: deliberation-room effects — shared with the human action
       // path (applyRoomEffects); every CAS guard lives in commitRoomEffects.
@@ -397,7 +309,7 @@ export class HarnessDatabase {
       // §6.3: every committed step has one owning attempt; session-history
       // folding is strictly attempt-scoped — never swept by run alone.
       if (!next.attempt) throw new Error('A committed step requires its owning step attempt.');
-      const attemptRow=this.db.prepare('SELECT resolution_type,worker_epoch,intended_step_seq,phase_before,worker_owner,status,state_before_hash FROM step_attempts WHERE id=?').get(next.attempt.id) as {resolution_type:string;worker_epoch:number;intended_step_seq:number;phase_before:string;worker_owner:string;status:string;state_before_hash:string|null}|undefined;
+      const attemptRow=this.stmt('SELECT resolution_type,worker_epoch,intended_step_seq,phase_before,worker_owner,status,state_before_hash FROM step_attempts WHERE id=?').get(next.attempt.id) as {resolution_type:string;worker_epoch:number;intended_step_seq:number;phase_before:string;worker_owner:string;status:string;state_before_hash:string|null}|undefined;
       if (!attemptRow) throw new Error(`Step attempt ${next.attempt.id} does not exist.`);
       // §4.2: only a running attempt may commit.
       if (attemptRow.status !== 'running') {
@@ -410,12 +322,12 @@ export class HarnessDatabase {
       if (attemptRow.phase_before !== run.phase) {
         throw Object.assign(new Error(`Step attempt ${next.attempt.id} planned for phase ${attemptRow.phase_before} but the run is in ${run.phase}.`), { code: 'stale_execution' });
       }
-      const control = this.db.prepare('SELECT worker_owner,worker_epoch,lease_expires_at,active_attempt_id FROM run_control WHERE run_id=?').get(runId) as { worker_owner: string | null; worker_epoch: number; lease_expires_at: string | null; active_attempt_id: string | null } | undefined;
+      const control = this.stmt('SELECT worker_owner,worker_epoch,lease_expires_at,active_attempt_id FROM run_control WHERE run_id=?').get(runId) as { worker_owner: string | null; worker_epoch: number; lease_expires_at: string | null; active_attempt_id: string | null } | undefined;
       if (!control || control.worker_owner !== attemptRow.worker_owner || control.worker_epoch !== attemptRow.worker_epoch) throw Object.assign(new Error(`Fencing: worker ${attemptRow.worker_owner} epoch ${attemptRow.worker_epoch} no longer holds the lease for run ${runId}.`), { code: 'worker_fenced' });
       if (control.lease_expires_at === null || control.lease_expires_at <= timestamp) throw Object.assign(new Error(`Fencing: the worker lease for run ${runId} expired before commit.`), { code: 'worker_fenced' });
       if (control.active_attempt_id !== next.attempt.id) throw Object.assign(new Error(`Fencing: run ${runId} active attempt is ${control.active_attempt_id ?? 'none'}, not ${next.attempt.id}.`), { code: 'worker_fenced' });
       // §7.1: a committed attempt contains no scheduled/running/waiting activity.
-      const openActivities = this.db.prepare("SELECT COUNT(*) AS n FROM activities WHERE step_attempt_id=? AND status IN ('scheduled','running','waiting')").get(next.attempt.id) as { n: number };
+      const openActivities = this.stmt("SELECT COUNT(*) AS n FROM activities WHERE step_attempt_id=? AND status IN ('scheduled','running','waiting')").get(next.attempt.id) as { n: number };
       if (openActivities.n > 0) {
         throw new Error(`Step attempt ${next.attempt.id} commits with ${openActivities.n} non-terminal activities.`);
       }
@@ -424,14 +336,15 @@ export class HarnessDatabase {
       if (attemptRow.state_before_hash !== null && attemptRow.state_before_hash !== stateBeforeHash) {
         throw Object.assign(new Error(`Step attempt ${next.attempt.id} planned against a different state than the run now holds.`), { code: 'stale_attempt_state' });
       }
-      const stagedMessages=this.db.prepare(`SELECT session_id,role,normalized_content,normalized_payload_json FROM provider_messages WHERE run_id=? AND step_attempt_id=? AND record_state='staged' AND session_id IS NOT NULL ORDER BY created_at,message_order,id`).all(runId,next.attempt.id) as Array<{session_id:string;role:string;normalized_content:string;normalized_payload_json:string|null}>;for(const message of stagedMessages){const session=this.db.prepare('SELECT history_json FROM agent_sessions WHERE id=?').get(message.session_id) as {history_json:string}|undefined;if(!session)continue;const history=JSON.parse(session.history_json) as unknown[];history.push(message.normalized_payload_json?JSON.parse(message.normalized_payload_json):{role:message.role,content:message.normalized_content});this.db.prepare('UPDATE agent_sessions SET history_json=? WHERE id=?').run(JSON.stringify(history),message.session_id);}
-      const hash = sha256Canonical(next.state); this.db.prepare('INSERT INTO procedural_snapshots VALUES(?,?,?,?,?)').run(runId,stepSeq,JSON.stringify(next.state),hash,timestamp); if(attemptRow){this.db.prepare("UPDATE invocations SET status='committed', step_seq=? WHERE run_id=? AND status='validated' AND step_attempt_id=?").run(stepSeq,runId,next.attempt!.id);this.db.prepare("UPDATE provider_messages SET record_state='committed' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,next.attempt!.id);this.db.prepare("UPDATE context_telemetry SET record_state='committed' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,next.attempt!.id);this.db.prepare("UPDATE tool_calls SET record_state='committed' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,next.attempt!.id);this.db.prepare("UPDATE source_accesses SET record_state='committed' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,next.attempt!.id);}else{this.db.prepare("UPDATE invocations SET status='committed', step_seq=? WHERE run_id=? AND status='validated'").run(stepSeq,runId);this.db.prepare("UPDATE provider_messages SET record_state='committed' WHERE run_id=? AND record_state='staged'").run(runId);this.db.prepare("UPDATE context_telemetry SET record_state='committed' WHERE run_id=? AND record_state='staged'").run(runId);} this.db.prepare('UPDATE runs SET status=?,phase=?,step_seq=?,state_json=?,updated_at=? WHERE id=?').run(next.status ?? run.status,next.phase,stepSeq,JSON.stringify(next.state),timestamp,runId);
+      // §audit PERF-08: no history_json folding — provider_messages rows are the
+      // canonical session history (materialized by activeSessionInfo).
+      const hash = sha256Canonical(next.state); this.stmt('INSERT INTO procedural_snapshots VALUES(?,?,?,?,?)').run(runId,stepSeq,JSON.stringify(next.state),hash,timestamp); if(attemptRow){this.stmt("UPDATE invocations SET status='committed', step_seq=? WHERE run_id=? AND status='validated' AND step_attempt_id=?").run(stepSeq,runId,next.attempt!.id);this.stmt("UPDATE provider_messages SET record_state='committed' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,next.attempt!.id);this.stmt("UPDATE context_telemetry SET record_state='committed' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,next.attempt!.id);this.stmt("UPDATE tool_calls SET record_state='committed' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,next.attempt!.id);this.stmt("UPDATE source_accesses SET record_state='committed' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,next.attempt!.id);}else{this.stmt("UPDATE invocations SET status='committed', step_seq=? WHERE run_id=? AND status='validated'").run(stepSeq,runId);this.stmt("UPDATE provider_messages SET record_state='committed' WHERE run_id=? AND record_state='staged'").run(runId);this.stmt("UPDATE context_telemetry SET record_state='committed' WHERE run_id=? AND record_state='staged'").run(runId);} this.stmt('UPDATE runs SET status=?,phase=?,step_seq=?,state_json=?,updated_at=? WHERE id=?').run(next.status ?? run.status,next.phase,stepSeq,JSON.stringify(next.state),timestamp,runId);
       // Authoritative runtime events, appended in the SAME transaction as the
       // committed step (revision directive §9.7, §4.8).
       const spine = new SqliteRuntimeEventStore(this.db);
       // §E2: the domain-event id embeds the trace event_seq of the batch just
       // inserted above (MAX(event_seq) includes this step's events).
-      const firstEventSeq = (this.db.prepare('SELECT COALESCE(MAX(event_seq),0) n FROM trace_events WHERE run_id=?').get(runId) as {n:number}).n - next.events.length;
+      const firstEventSeq = (this.stmt('SELECT COALESCE(MAX(event_seq),0) n FROM trace_events WHERE run_id=?').get(runId) as {n:number}).n - next.events.length;
       const inputs: NewRuntimeEvent[] = [];
       next.events.forEach((item, index) => { if (item.visibility !== 'public' && item.visibility !== 'delegate_private') return; const domainEventId = `${runId}_evt_${String(firstEventSeq + index + 1).padStart(6, '0')}`; inputs.push({ runId, eventType: item.visibility === 'public' ? 'proceeding.public_event_committed' : 'proceeding.private_event_committed', authority: 'authoritative', visibility: item.visibility, channel: 'proceeding', committedStepId: stepId, ...(item.actorId ? { actorId: item.actorId } : {}), status: 'committed', summary: item.content, payload: { domainEventId, type: item.type, content: item.content, actorId: item.actorId, committedStepId: stepId } }); });
       inputs.push({ runId, eventType: 'proceeding.phase_changed', authority: 'authoritative', visibility: 'system', channel: 'proceeding', committedStepId: stepId, payload: { phaseBefore: run.phase, phaseAfter: next.phase, committedStepId: stepId, stepSeq } });
@@ -440,14 +353,14 @@ export class HarnessDatabase {
       spine.appendMany([...inputs, ...roomRuntimeInputs]);
       // §E2: one contiguous authoritative range covers every event committed
       // by this step (artifact writes and commit events alike).
-      const range = this.db.prepare('SELECT COALESCE(MIN(stream_seq),0) AS firstSeq, COALESCE(MAX(stream_seq),0) AS lastSeq FROM runtime_events WHERE run_id=? AND committed_step_id=?').get(runId, stepId) as { firstSeq: number; lastSeq: number };
+      const range = this.stmt('SELECT COALESCE(MIN(stream_seq),0) AS firstSeq, COALESCE(MAX(stream_seq),0) AS lastSeq FROM runtime_events WHERE run_id=? AND committed_step_id=?').get(runId, stepId) as { firstSeq: number; lastSeq: number };
       const firstSeq = range.firstSeq;
       const lastSeq = range.lastSeq;
-        const evidence = this.db.prepare('SELECT lease_expires_at FROM run_control WHERE run_id=?').get(runId) as { lease_expires_at: string | null };
-        this.db.prepare("UPDATE step_attempts SET status='committed',finished_at=?,last_stream_seq=?,commit_worker_owner=?,commit_worker_epoch=?,commit_lease_expires_at=?,committed_at=? WHERE id=?").run(timestamp, lastSeq, attemptRow.worker_owner, attemptRow.worker_epoch, evidence.lease_expires_at, timestamp, next.attempt!.id);
-        this.db.prepare("UPDATE activities SET committed_step_id=? WHERE step_attempt_id=? AND status IN ('completed','failed','skipped')").run(stepId, next.attempt!.id);
-        this.db.prepare('UPDATE run_control SET active_attempt_id=NULL WHERE run_id=? AND active_attempt_id=?').run(runId, next.attempt!.id);
-      this.db.prepare('UPDATE resolution_steps SET first_stream_seq=?,last_stream_seq=?,phase_before=?,phase_after=?,state_before_hash=?,state_after_hash=?,effects_json=? WHERE id=?').run(firstSeq, lastSeq, run.phase, next.phase, stateBeforeHash, hash, JSON.stringify(effects), stepId);
+        const evidence = this.stmt('SELECT lease_expires_at FROM run_control WHERE run_id=?').get(runId) as { lease_expires_at: string | null };
+        this.stmt("UPDATE step_attempts SET status='committed',finished_at=?,last_stream_seq=?,commit_worker_owner=?,commit_worker_epoch=?,commit_lease_expires_at=?,committed_at=? WHERE id=?").run(timestamp, lastSeq, attemptRow.worker_owner, attemptRow.worker_epoch, evidence.lease_expires_at, timestamp, next.attempt!.id);
+        this.stmt("UPDATE activities SET committed_step_id=? WHERE step_attempt_id=? AND status IN ('completed','failed','skipped')").run(stepId, next.attempt!.id);
+        this.stmt('UPDATE run_control SET active_attempt_id=NULL WHERE run_id=? AND active_attempt_id=?').run(runId, next.attempt!.id);
+      this.stmt('UPDATE resolution_steps SET first_stream_seq=?,last_stream_seq=?,phase_before=?,phase_after=?,state_before_hash=?,state_after_hash=?,effects_json=? WHERE id=?').run(firstSeq, lastSeq, run.phase, next.phase, stateBeforeHash, hash, JSON.stringify(effects), stepId);
       if (next.status !== undefined && next.status !== run.status) {
         spine.append({ runId, eventType: 'run.status_changed', authority: 'observational', visibility: 'system', channel: 'control', status: next.status, summary: `Run status changed from ${run.status} to ${next.status}.`, payload: { from: run.status, to: next.status } });
       }
@@ -467,6 +380,148 @@ export class HarnessDatabase {
    * events are pushed onto `roomRuntimeInputs`; the caller appends them to
    * the runtime spine inside the same transaction.
    */
+
+  /** §audit PERF-07: writeDelegateSessionEffects — effect-family writer, extracted from the
+   * commitStep transaction body; statements are precompiled via stmt(). */
+  private writeDelegateSessionEffects(effects: CommitEffects, runId: string, stepId: string, stepSeq: number): void {
+for(const memory of effects.memoryWrites??[]){const table=memory.kind==='research'?'research_revisions':'notebook_revisions';const row=this.stmt(`SELECT COALESCE(MAX(revision),-1) revision FROM ${table} WHERE run_id=? AND delegate_id=?`).get(runId,memory.delegateId) as {revision:number};const revision=row.revision+1;this.stmt(`INSERT INTO ${table}(run_id,delegate_id,revision,content,code_points,hash,parent_revision,committed_step_seq) VALUES(?,?,?,?,?,?,?,?)`).run(runId,memory.delegateId,revision,memory.content,memory.codePoints,createHash('sha256').update(memory.content).digest('hex'),revision-1,stepSeq);new SqliteRuntimeEventStore(this.db).append({runId,eventType:'artifact.write_committed',authority:'authoritative',visibility:'system',channel:'technical',committedStepId:stepId,status:'committed',summary:`${memory.kind} write committed for ${memory.delegateId}.`,payload:{kind:memory.kind,delegateId:memory.delegateId,revision,codePoints:memory.codePoints,committedStepId:stepId}});}
+  }
+
+  /** §audit PERF-07: writeBallotAndDrawEffects — effect-family writer, extracted from the
+   * commitStep transaction body; statements are precompiled via stmt(). */
+  private writeBallotAndDrawEffects(effects: CommitEffects, runId: string, stepId: string, stepSeq: number, timestamp: string): void {
+for(const ballot of effects.ballots??[]){this.stmt('INSERT INTO ballots VALUES(?,?,?,?,?,?,?)').run(ballot.id,runId,ballot.motionId,ballot.requiredYes,ballot.yesCount,ballot.passed?1:0,stepSeq);for(const vote of ballot.votes)this.stmt('INSERT INTO votes VALUES(?,?,?,?,?)').run(vote.id,ballot.id,vote.delegateId,vote.choice,vote.valid?1:0);}
+for(const draw of effects.randomDraws??[])this.stmt('INSERT INTO random_draws(id,run_id,step_seq,purpose,algorithm,seed,candidates_json,result_json) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING').run(draw.id,runId,stepSeq,draw.purpose,draw.algorithm,draw.seed,JSON.stringify(draw.candidates),JSON.stringify(draw.result));
+for(const delegateId of effects.speakingCountIncrements??[])this.stmt('UPDATE run_delegates SET speaking_count=speaking_count+1 WHERE id=?').run(delegateId);
+for(const cursor of effects.cursorAdvances??[])this.stmt("UPDATE agent_sessions SET event_cursor=MAX(event_cursor,?) WHERE run_id=? AND delegate_id=? AND phase='conference' AND status='active'").run(cursor.publicSeq,runId,cursor.delegateId);
+if(effects.archivePreparationSessions)this.stmt("UPDATE agent_sessions SET status='archived' WHERE run_id=? AND phase='preparation' AND status='active'").run(runId);
+for(const delegateId of effects.startConferenceSessions??[])this.stmt('INSERT INTO agent_sessions(id,run_id,delegate_id,phase,generation,status,prompt_version,event_cursor,history_json) VALUES(?,?,?,?,?,?,?,0,?)').run(`ses_${delegateId}_conference_1`,runId,delegateId,'conference',1,'active','v1','[]');
+for(const compaction of effects.compactSessions??[]){const active=this.stmt("SELECT id,event_cursor,generation FROM agent_sessions WHERE run_id=? AND delegate_id=? AND phase='conference' AND status='active' ORDER BY generation DESC LIMIT 1").get(runId,compaction.delegateId) as {id:string;event_cursor:number;generation:number}|undefined;if(!active)throw new Error('Conference session is unavailable for compaction.');this.stmt("UPDATE agent_sessions SET status='archived' WHERE id=?").run(active.id);const generation=active.generation+1;this.stmt('INSERT INTO agent_sessions(id,run_id,delegate_id,phase,generation,status,prompt_version,event_cursor,history_json) VALUES(?,?,?,?,?,?,?, ?,?)').run(`ses_${compaction.delegateId}_conference_${generation}`,runId,compaction.delegateId,'conference',generation,'active','v1',active.event_cursor,JSON.stringify([{role:'system',content:compaction.brief}]));/* §audit PERF-08: the compaction brief is canonical history — a committed provider_message row on the new generation session (materialized by activeSessionInfo). */this.db.prepare('INSERT INTO provider_messages(id,run_id,session_id,invocation_id,message_order,role,normalized_content,normalized_payload_json,raw_request_json,raw_response_json,step_attempt_id,activity_id,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING').run(`pmsg_brief_${compaction.delegateId}_${generation}`,runId,`ses_${compaction.delegateId}_conference_${generation}`,null,0,'system',compaction.brief,null,null,null,null,null,'committed',timestamp);}
+  }
+
+  /** §audit PERF-07: writeCommitteeSessionEffects — effect-family writer, extracted from the
+   * commitStep transaction body; statements are precompiled via stmt(). */
+  private writeCommitteeSessionEffects(effects: CommitEffects, runId: string, stepId: string, timestamp: string): void {
+// §Phase-1: committee session lifecycle effects — opened/updated/closed
+// rows are written in the SAME transaction as the committed step.
+for (const open of effects.sessionOpens ?? []) {
+  const session = open.session;
+  const originRefId = session.origin.type === 'passed_motion' ? session.origin.motionId : session.origin.type === 'chair_command' ? session.origin.chairCommandId : null;
+  this.stmt('INSERT INTO committee_sessions(id,run_id,session_kind,status,stage,topic,total_seconds,remaining_seconds,origin_type,origin_ref_id,suspended_phase,return_phase,config_json,opened_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(session.id, runId, session.kind, session.status, session.stage, session.topic, session.totalSeconds, session.remainingSeconds, session.origin.type, originRefId, session.suspendedPhase, session.returnPhase, JSON.stringify(session), stepId, timestamp);
+}
+for (const update of effects.sessionUpdates ?? []) {
+  const changed = this.stmt("UPDATE committee_sessions SET stage=?,remaining_seconds=?,config_json=?,status=COALESCE(?,status) WHERE id=? AND status IN ('opening','active','closing')").run(update.stage, update.remainingSeconds, update.stateJson, update.status ?? null, update.sessionId);
+  if (changed.changes !== 1) throw new Error(`Session ${update.sessionId} is not open; cannot apply a stage update.`);
+}
+for (const close of effects.sessionCloses ?? []) {
+  const changed = this.stmt("UPDATE committee_sessions SET status='closed',final_state_json=?,closed_step_id=?,completed_at=? WHERE id=? AND status IN ('opening','active','closing')").run(close.finalStateJson, stepId, timestamp, close.sessionId);
+  if (changed.changes !== 1) throw new Error(`Session ${close.sessionId} is not open; cannot close it.`);
+}
+  }
+
+  /** §audit PERF-07: writeChairCommandResults — effect-family writer, extracted from the
+   * commitStep transaction body; statements are precompiled via stmt(). */
+  private writeChairCommandResults(effects: CommitEffects, stepId: string, timestamp: string): void {
+// §Phase-7: chair-command lifecycle completes in the SAME transaction
+// as the step that executed it — acceptance, mutation, and lifecycle
+// are never split across transactions.
+for (const result of effects.chairCommandResults ?? []) {
+  if (result.status === 'completed') {
+    const changed = this.stmt("UPDATE chair_commands SET status='completed',accepted_step_id=?,completed_at=? WHERE id=? AND status='running'").run(stepId, timestamp, result.commandId);
+    if (changed.changes !== 1) throw new Error(`Chair command ${result.commandId} is not running; cannot complete it.`);
+  } else {
+    const changed = this.stmt("UPDATE chair_commands SET status='rejected',rejection_code=?,rejection_summary=?,completed_at=? WHERE id=? AND status='running'").run(result.rejectionCode ?? 'chair_rejected', result.rejectionSummary ?? '', timestamp, result.commandId);
+    if (changed.changes !== 1) throw new Error(`Chair command ${result.commandId} is not running; cannot reject it.`);
+  }
+}
+  }
+
+  /** §audit PERF-07: writeParticipationSettlements — effect-family writer, extracted from the
+   * commitStep transaction body; statements are precompiled via stmt(). */
+  private writeParticipationSettlements(effects: CommitEffects, stepId: string, timestamp: string): void {
+// §remediation 8.1: durable participation windows settle atomically
+// with the step that consumed them — a window never closes across a
+// transaction boundary from the step that used it.
+for (const settlement of effects.participationWindowSettlements ?? []) {
+  const changed = this.stmt("UPDATE participation_windows SET status=?,closed_step_id=?,updated_at=? WHERE id=? AND status='open'").run(settlement.status, stepId, timestamp, settlement.id);
+  if (changed.changes !== 1) throw new Error(`Participation window ${settlement.id} is not open; cannot settle it.`);
+}
+// §remediation 7.2: a validated human submission is consumed atomically
+// with the step that used it — never replayed by a later attempt.
+for (const consumption of effects.submissionConsumptions ?? []) {
+  const changed = this.stmt("UPDATE delegate_action_submissions SET status='consumed',committed_step_id=? WHERE id=? AND status='validated'").run(stepId, consumption.id);
+  if (changed.changes !== 1) throw new Error(`Submission ${consumption.id} is not validated; cannot consume it.`);
+}
+  }
+
+  /** §audit PERF-07: writeDocumentEffects — effect-family writer, extracted from the
+   * commitStep transaction body; statements are precompiled via stmt(). */
+  private writeDocumentEffects(effects: CommitEffects, runId: string, stepId: string, timestamp: string, roomRuntimeInputs: NewRuntimeEvent[]): void {
+// §Phase-3: collaborative document effects — applied atomically in the
+// SAME transaction as the committed step; every row is repository-
+// mediated and attempt-scoped (staged rows abandon on cancellation).
+for (const create of effects.documentCreates ?? []) {
+  this.stmt('INSERT INTO committee_documents(id,run_id,document_type,status,edit_mode,title,topic,owner_delegate_id,primary_room_id,created_by_delegate_id,created_step_id,current_revision,submitted_revision,submitted_content_hash,submitted_step_id,reviewed_step_id,approved_step_id,rejection_code,rejection_summary,visibility_scope,workflow_kind,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,0,NULL,NULL,NULL,NULL,NULL,NULL,NULL,?,?,?,?)')
+    .run(create.id, create.runId, create.documentType, create.status, create.editMode, create.title, create.topic, create.ownerDelegateId, create.primaryRoomId, create.createdByDelegateId, stepId, create.visibilityScope, create.workflowKind, timestamp, timestamp);
+  this.stmt('INSERT INTO committee_document_revisions(id,document_id,revision,parent_revision,content_json,content_hash,settlement_cycle,committed_step_id,created_at) VALUES(?,?,0,NULL,?,?,NULL,?,?)')
+    .run(`${create.id}_r${String(0).padStart(8, '0')}`, create.id, JSON.stringify(create.content), sha256Canonical(create.content), stepId, timestamp);
+}
+for (const revision of effects.documentRevisionCreates ?? []) {
+  const current = this.stmt('SELECT current_revision FROM committee_documents WHERE id=?').get(revision.documentId) as { current_revision: number } | undefined;
+  if (!current) throw new Error(`Document ${revision.documentId} does not exist.`);
+  if (revision.revision !== current.current_revision + 1) throw new Error(`Document ${revision.documentId} is at revision ${current.current_revision}; cannot commit revision ${revision.revision}.`);
+  this.stmt('INSERT INTO committee_document_revisions(id,document_id,revision,parent_revision,content_json,content_hash,settlement_cycle,committed_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)')
+    .run(revision.id, revision.documentId, revision.revision, revision.parentRevision, JSON.stringify(revision.content), revision.contentHash, revision.settlementCycle, stepId, timestamp);
+  this.stmt('UPDATE committee_documents SET current_revision=?,updated_at=? WHERE id=?').run(revision.revision, timestamp, revision.documentId);
+}
+for (const row of effects.documentOperationResults ?? []) {
+  // Room-scoped document operations emit substream runtime events so
+  // the room projection can be rebuilt from authoritative events.
+  if (row.roomId !== null && row.roomId !== undefined) {
+    roomRuntimeInputs.push({ runId, eventType: row.status === 'committed' ? 'document.operation_accepted' : 'document.operation_rejected', authority: 'authoritative', visibility: 'delegate_private', channel: 'proceeding', scope: 'substream', scopeId: row.roomId, committedStepId: stepId, actorId: row.authorDelegateId, status: 'committed', summary: row.status === 'committed' ? 'A room document operation was accepted.' : 'A room document operation was rejected.', payload: { documentId: row.documentId, roomId: row.roomId, operationType: row.operation.type, status: row.status, rejectionCode: row.rejectionCode, committedRevision: row.committedRevision } });
+  }
+  const staged = this.stmt('SELECT id FROM committee_document_operations WHERE id=?').get(row.id) as { id: string } | undefined;
+  if (staged) {
+    this.stmt("UPDATE committee_document_operations SET status=?,rejection_code=?,committed_revision=?,committed_step_id=?,record_state='committed' WHERE id=?").run(row.status, row.rejectionCode, row.committedRevision, stepId, row.id);
+  } else {
+    this.stmt('INSERT INTO committee_document_operations(id,run_id,document_id,room_id,batch_id,author_delegate_id,controller_type,base_document_revision,operation_type,target_id,expected_target_revision,operation_json,operation_hash,status,rejection_code,step_attempt_id,activity_id,invocation_id,committed_revision,committed_step_id,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(row.id, row.runId, row.documentId, row.roomId, row.batchId, row.authorDelegateId, row.controllerType, row.baseDocumentRevision, row.operation.type, operationTargetColumn(row.operation), expectedTargetRevisionColumn(row.operation), JSON.stringify(row.operation), row.operationHash, row.status, row.rejectionCode, row.stepAttemptId, row.activityId, row.invocationId, row.committedRevision, stepId, 'committed', timestamp);
+  }
+}
+for (const conflict of effects.documentConflictChanges ?? []) {
+  this.stmt('INSERT INTO committee_document_conflicts(id,run_id,document_id,target_id,base_document_revision,competing_operation_ids_json,cycle,max_cycles,status,resolution_json,opened_step_id,resolved_step_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,resolution_json=excluded.resolution_json,resolved_step_id=excluded.resolved_step_id')
+    .run(conflict.id, conflict.runId, conflict.documentId, conflict.targetId, conflict.baseDocumentRevision, JSON.stringify(conflict.competingOperationIds), conflict.cycle, conflict.maxCycles, conflict.status, conflict.resolution === null ? null : JSON.stringify(conflict.resolution), stepId, conflict.status === 'open' || conflict.status === 'awaiting_sponsor_resolution' ? null : stepId);
+}
+for (const lock of effects.documentLockChanges ?? []) {
+  if (lock.unlockedAtStepSeq !== null) {
+    const changed = this.stmt('UPDATE committee_document_locks SET unlocked_at_step_seq=? WHERE document_id=? AND unlocked_at_step_seq IS NULL').run(lock.unlockedAtStepSeq, lock.documentId);
+    if (changed.changes !== 1) throw new Error(`Document ${lock.documentId} has no open lock to release.`);
+  } else {
+    this.stmt('INSERT INTO committee_document_locks(id,document_id,edit_mode,reason,locked_at_step_seq,unlocked_at_step_seq,created_at) VALUES(?,?,?,?,?,NULL,?)').run(lock.id, lock.documentId, lock.editMode, lock.reason, lock.lockedAtStepSeq, timestamp);
+  }
+}
+for (const role of effects.documentRoleChanges ?? []) {
+  if (role.action === 'add') {
+    this.stmt('INSERT OR IGNORE INTO committee_document_roles(document_id,delegate_id,role,created_at) VALUES(?,?,?,?)').run(role.documentId, role.delegateId, role.role, timestamp);
+  } else {
+    this.stmt('DELETE FROM committee_document_roles WHERE document_id=? AND delegate_id=? AND role=?').run(role.documentId, role.delegateId, role.role);
+  }
+}
+for (const change of effects.documentStatusChanges ?? []) {
+  const row = this.stmt('SELECT status FROM committee_documents WHERE id=?').get(change.documentId) as { status: CommitteeDocumentStatus } | undefined;
+  if (!row) throw new Error(`Document ${change.documentId} does not exist.`);
+  if (!canTransitionStatus(row.status, change.status)) throw new Error(`Document ${change.documentId} cannot transition from ${row.status} to ${change.status}.`);
+  if (change.documentType !== undefined) {
+    this.stmt('UPDATE committee_documents SET document_type=?,updated_at=? WHERE id=?').run(change.documentType, timestamp, change.documentId);
+  }
+  if (change.assignedSymbol !== undefined) {
+    this.stmt('UPDATE committee_documents SET assigned_symbol=?,updated_at=? WHERE id=?').run(change.assignedSymbol, timestamp, change.documentId);
+  }
+  this.stmt('UPDATE committee_documents SET status=?,edit_mode=?,submitted_revision=COALESCE(?,submitted_revision),submitted_content_hash=COALESCE(?,submitted_content_hash),submitted_step_id=COALESCE(?,submitted_step_id),reviewed_step_id=COALESCE(?,reviewed_step_id),approved_step_id=COALESCE(?,approved_step_id),rejection_code=?,rejection_summary=?,updated_at=? WHERE id=?')
+    .run(change.status, change.editMode, change.submittedRevision, change.submittedContentHash, change.status === 'submitted' ? stepId : null, change.status === 'rejected' ? stepId : null, change.status === 'approved' ? stepId : null, change.rejectionCode, change.rejectionSummary, timestamp, change.documentId);
+}
+  }
+
   private commitRoomEffects(runId: string, stepId: string | null, effects: CommitEffects, roomRuntimeInputs: NewRuntimeEvent[], timestamp = now()): void {
   const committedStepId = stepId ?? undefined;
     for (const create of effects.roomCreates ?? []) {
@@ -474,27 +529,27 @@ export class HarnessDatabase {
       // primary_document_id has a foreign key to committee_documents.
       if (create.workingPaper) {
         const paper = create.workingPaper;
-        this.db.prepare('INSERT INTO committee_documents(id,run_id,document_type,status,edit_mode,title,topic,owner_delegate_id,primary_room_id,created_by_delegate_id,created_step_id,current_revision,submitted_revision,submitted_content_hash,submitted_step_id,reviewed_step_id,approved_step_id,rejection_code,rejection_summary,visibility_scope,workflow_kind,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,0,NULL,NULL,NULL,NULL,NULL,NULL,NULL,?,?,?,?)')
+        this.stmt('INSERT INTO committee_documents(id,run_id,document_type,status,edit_mode,title,topic,owner_delegate_id,primary_room_id,created_by_delegate_id,created_step_id,current_revision,submitted_revision,submitted_content_hash,submitted_step_id,reviewed_step_id,approved_step_id,rejection_code,rejection_summary,visibility_scope,workflow_kind,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,0,NULL,NULL,NULL,NULL,NULL,NULL,NULL,?,?,?,?)')
           .run(paper.id, runId, 'working_paper', 'draft', 'editable', paper.title, paper.topic, create.hostDelegateId, create.id, create.createdByDelegateId, stepId, 'committee', 'standard', timestamp, timestamp);
-        this.db.prepare('INSERT INTO committee_document_revisions(id,document_id,revision,parent_revision,content_json,content_hash,settlement_cycle,committed_step_id,created_at) VALUES(?,?,0,NULL,?,?,NULL,?,?)')
+        this.stmt('INSERT INTO committee_document_revisions(id,document_id,revision,parent_revision,content_json,content_hash,settlement_cycle,committed_step_id,created_at) VALUES(?,?,0,NULL,?,?,NULL,?,?)')
           .run(`${paper.id}_r${String(0).padStart(8, '0')}`, paper.id, JSON.stringify(paper.content), sha256Canonical(paper.content), stepId, timestamp);
       }
-      this.db.prepare("INSERT INTO deliberation_rooms(id,run_id,kind,title,purpose,access,persistence,status,created_by_delegate_id,host_delegate_id,parent_session_id,primary_document_id,max_members,latest_room_seq,turns_used,total_turn_limit,idle_cycles,created_step_seq,closed_step_seq,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,?,0,?,NULL,'committed',?)")
+      this.stmt("INSERT INTO deliberation_rooms(id,run_id,kind,title,purpose,access,persistence,status,created_by_delegate_id,host_delegate_id,parent_session_id,primary_document_id,max_members,latest_room_seq,turns_used,total_turn_limit,idle_cycles,created_step_seq,closed_step_seq,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,?,0,?,NULL,'committed',?)")
         .run(create.id, runId, create.kind, create.title, create.purpose, create.access, create.persistence, create.status, create.createdByDelegateId, create.hostDelegateId, create.parentSessionId, create.primaryDocumentId, create.maxMembers, create.totalTurnLimit, create.createdStepSeq, timestamp);
       const members = [create.hostDelegateId, ...create.members.filter((delegateId) => delegateId !== create.hostDelegateId)];
-      const memberInsert = this.db.prepare("INSERT INTO deliberation_room_memberships(id,room_id,delegate_id,role,status,invited_by_delegate_id,joined_step_seq,left_step_seq,created_at) VALUES(?,?,?,?,?,?,?,NULL,?)");
+      const memberInsert = this.stmt("INSERT INTO deliberation_room_memberships(id,room_id,delegate_id,role,status,invited_by_delegate_id,joined_step_seq,left_step_seq,created_at) VALUES(?,?,?,?,?,?,?,NULL,?)");
       for (const [index, delegateId] of members.entries()) {
         memberInsert.run(`rmem_${create.id}_${delegateId}`, create.id, delegateId, index === 0 ? 'host' : 'member', 'active', null, create.createdStepSeq, timestamp);
-        this.db.prepare("INSERT INTO delegate_room_presence(run_id,delegate_id,active_room_id,entered_at_room_seq,updated_step_seq) VALUES(?,?,?,0,?) ON CONFLICT(run_id,delegate_id) DO UPDATE SET active_room_id=excluded.active_room_id,entered_at_room_seq=excluded.entered_at_room_seq,updated_step_seq=excluded.updated_step_seq")
+        this.stmt("INSERT INTO delegate_room_presence(run_id,delegate_id,active_room_id,entered_at_room_seq,updated_step_seq) VALUES(?,?,?,0,?) ON CONFLICT(run_id,delegate_id) DO UPDATE SET active_room_id=excluded.active_room_id,entered_at_room_seq=excluded.entered_at_room_seq,updated_step_seq=excluded.updated_step_seq")
           .run(runId, delegateId, create.id, create.createdStepSeq);
       }
-      this.db.prepare("INSERT INTO deliberation_room_cycle_budgets(id,run_id,room_id,cycle,turn_budget,turns_consumed,stale_retries_used,created_step_seq) VALUES(?,?,?,1,?,0,0,?) ON CONFLICT(room_id,cycle) DO NOTHING")
+      this.stmt("INSERT INTO deliberation_room_cycle_budgets(id,run_id,room_id,cycle,turn_budget,turns_consumed,stale_retries_used,created_step_seq) VALUES(?,?,?,1,?,0,0,?) ON CONFLICT(room_id,cycle) DO NOTHING")
         .run(`rcyc_${create.id}_${String(1).padStart(6, '0')}`, runId, create.id, create.totalTurnLimit, create.createdStepSeq);
       if (create.workingPaper) {
         const paper = create.workingPaper;
-        this.db.prepare('INSERT INTO document_workspace_links(id,run_id,document_id,room_id,is_primary,linked_at_step_seq,unlinked_at_step_seq,created_at) VALUES(?,?,?,?,1,?,NULL,?)')
+        this.stmt('INSERT INTO document_workspace_links(id,run_id,document_id,room_id,is_primary,linked_at_step_seq,unlinked_at_step_seq,created_at) VALUES(?,?,?,?,1,?,NULL,?)')
           .run(`wlink_${runId}_${paper.id}_${create.id}`, runId, paper.id, create.id, create.createdStepSeq, timestamp);
-        this.db.prepare("UPDATE committee_documents SET primary_room_id=? WHERE id=?").run(create.id, paper.id);
+        this.stmt("UPDATE committee_documents SET primary_room_id=? WHERE id=?").run(create.id, paper.id);
       }
       roomRuntimeInputs.push({ runId, eventType: 'substream.room_opened', authority: 'authoritative', visibility: create.access === 'invite_only' ? 'delegate_private' : 'system', channel: 'proceeding', scope: 'substream', scopeId: create.id, ...(committedStepId === undefined ? {} : { committedStepId }), status: 'committed', summary: `Room ${create.title} opened.`, payload: { roomId: create.id, kind: create.kind, access: create.access, persistence: create.persistence, parentSessionId: create.parentSessionId, members } });
     }
@@ -502,12 +557,12 @@ export class HarnessDatabase {
       // Serialized append: the sequence guard runs inside the outer
       // commit transaction; a concurrent append cannot duplicate a
       // sequence number (unique index backstops it).
-      const room = this.db.prepare("SELECT latest_room_seq FROM deliberation_rooms WHERE id=? AND run_id=? AND status IN ('forming','active')").get(message.roomId, runId) as { latest_room_seq: number } | undefined;
+      const room = this.stmt("SELECT latest_room_seq FROM deliberation_rooms WHERE id=? AND run_id=? AND status IN ('forming','active')").get(message.roomId, runId) as { latest_room_seq: number } | undefined;
       if (!room) throw new Error(`Active room ${message.roomId} not found for message append.`);
       if (message.roomSeq !== room.latest_room_seq + 1) throw new Error(`Room sequence conflict: expected ${room.latest_room_seq + 1}, got ${message.roomSeq}.`);
-      this.db.prepare("INSERT INTO deliberation_room_messages(id,run_id,room_id,room_seq,sender_delegate_id,based_on_room_seq,reply_to_message_id,addressed_delegate_ids_json,referenced_document_ids_json,referenced_clause_ids_json,response_requested,text,text_hash,controller_type,invocation_id,user_command_id,committed_step_id,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'committed',?)")
+      this.stmt("INSERT INTO deliberation_room_messages(id,run_id,room_id,room_seq,sender_delegate_id,based_on_room_seq,reply_to_message_id,addressed_delegate_ids_json,referenced_document_ids_json,referenced_clause_ids_json,response_requested,text,text_hash,controller_type,invocation_id,user_command_id,committed_step_id,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'committed',?)")
         .run(message.id, runId, message.roomId, message.roomSeq, message.senderDelegateId, message.basedOnRoomSeq, message.replyToMessageId, JSON.stringify(message.addressedDelegateIds), JSON.stringify(message.referencedDocumentIds), JSON.stringify(message.referencedClauseIds), message.responseRequested ? 1 : 0, message.text, message.textHash, message.controllerType, message.invocationId, message.userCommandId, stepId, timestamp);
-      const updated = this.db.prepare('UPDATE deliberation_rooms SET latest_room_seq=? WHERE id=? AND latest_room_seq=?').run(message.roomSeq, message.roomId, room.latest_room_seq);
+      const updated = this.stmt('UPDATE deliberation_rooms SET latest_room_seq=? WHERE id=? AND latest_room_seq=?').run(message.roomSeq, message.roomId, room.latest_room_seq);
       if (updated.changes !== 1) throw new Error('Room sequence changed during append.');
       roomRuntimeInputs.push({ runId, eventType: 'substream.message_committed', authority: 'authoritative', visibility: 'delegate_private', channel: 'proceeding', scope: 'substream', scopeId: message.roomId, roomSeq: message.roomSeq, ...(committedStepId === undefined ? {} : { committedStepId }), actorId: message.senderDelegateId, status: 'committed', summary: 'A room message was committed.', payload: { roomId: message.roomId, roomSeq: message.roomSeq, senderDelegateId: message.senderDelegateId, textHash: message.textHash, responseRequested: message.responseRequested, addressedDelegateIds: message.addressedDelegateIds, referencedDocumentIds: message.referencedDocumentIds } });
     }
@@ -522,34 +577,34 @@ export class HarnessDatabase {
           // unchanged; the service verifies role/status before building
           // the effect.
           if (change.accept === false) {
-            const changed = this.db.prepare("UPDATE deliberation_room_memberships SET status='declined' WHERE room_id=? AND delegate_id=? AND role='invited' AND status='pending'").run(change.roomId, change.delegateId);
+            const changed = this.stmt("UPDATE deliberation_room_memberships SET status='declined' WHERE room_id=? AND delegate_id=? AND role='invited' AND status='pending'").run(change.roomId, change.delegateId);
             if (changed.changes !== 1) throw new Error(`Membership ${change.delegateId} in room ${change.roomId} is not a pending invitation.`);
           } else {
-            const changed = this.db.prepare("UPDATE deliberation_room_memberships SET role=CASE WHEN role='invited' THEN 'member' ELSE role END,status='active',joined_step_seq=COALESCE(joined_step_seq,?),left_step_seq=NULL WHERE room_id=? AND delegate_id=?").run(change.stepSeq, change.roomId, change.delegateId);
+            const changed = this.stmt("UPDATE deliberation_room_memberships SET role=CASE WHEN role='invited' THEN 'member' ELSE role END,status='active',joined_step_seq=COALESCE(joined_step_seq,?),left_step_seq=NULL WHERE room_id=? AND delegate_id=?").run(change.stepSeq, change.roomId, change.delegateId);
             if (changed.changes !== 1) throw new Error(`Membership ${change.delegateId} in room ${change.roomId} does not exist to activate.`);
           }
           break;
         }
         case 'invite':
-          this.db.prepare("INSERT INTO deliberation_room_memberships(id,room_id,delegate_id,role,status,invited_by_delegate_id,joined_step_seq,left_step_seq,created_at) VALUES(?,?,?,'invited','pending',?,NULL,NULL,?) ON CONFLICT(room_id,delegate_id) DO UPDATE SET role='invited',status='pending',invited_by_delegate_id=excluded.invited_by_delegate_id")
+          this.stmt("INSERT INTO deliberation_room_memberships(id,room_id,delegate_id,role,status,invited_by_delegate_id,joined_step_seq,left_step_seq,created_at) VALUES(?,?,?,'invited','pending',?,NULL,NULL,?) ON CONFLICT(room_id,delegate_id) DO UPDATE SET role='invited',status='pending',invited_by_delegate_id=excluded.invited_by_delegate_id")
             .run(memberId, change.roomId, change.delegateId, change.invitedByDelegateId ?? null, timestamp);
           break;
         case 'join_request':
-          this.db.prepare("INSERT INTO deliberation_room_memberships(id,room_id,delegate_id,role,status,invited_by_delegate_id,joined_step_seq,left_step_seq,created_at) VALUES(?,?,?,'join_requested','pending',NULL,NULL,NULL,?) ON CONFLICT(room_id,delegate_id) DO UPDATE SET role='join_requested',status='pending'")
+          this.stmt("INSERT INTO deliberation_room_memberships(id,room_id,delegate_id,role,status,invited_by_delegate_id,joined_step_seq,left_step_seq,created_at) VALUES(?,?,?,'join_requested','pending',NULL,NULL,NULL,?) ON CONFLICT(room_id,delegate_id) DO UPDATE SET role='join_requested',status='pending'")
             .run(memberId, change.roomId, change.delegateId, timestamp);
           break;
         case 'respond_join_request': {
-          const changed = this.db.prepare("UPDATE deliberation_room_memberships SET status=?,joined_step_seq=COALESCE(?,joined_step_seq) WHERE room_id=? AND delegate_id=? AND role='join_requested'").run(change.accept ? 'active' : 'declined', change.accept ? change.stepSeq : null, change.roomId, change.delegateId);
+          const changed = this.stmt("UPDATE deliberation_room_memberships SET status=?,joined_step_seq=COALESCE(?,joined_step_seq) WHERE room_id=? AND delegate_id=? AND role='join_requested'").run(change.accept ? 'active' : 'declined', change.accept ? change.stepSeq : null, change.roomId, change.delegateId);
           if (changed.changes !== 1) throw new Error(`No pending join request for ${change.delegateId} in room ${change.roomId}.`);
           break;
         }
         case 'leave': {
-          const changed = this.db.prepare("UPDATE deliberation_room_memberships SET status='left',left_step_seq=? WHERE room_id=? AND delegate_id=? AND status IN ('active','pending')").run(change.stepSeq, change.roomId, change.delegateId);
+          const changed = this.stmt("UPDATE deliberation_room_memberships SET status='left',left_step_seq=? WHERE room_id=? AND delegate_id=? AND status IN ('active','pending')").run(change.stepSeq, change.roomId, change.delegateId);
           if (changed.changes !== 1) throw new Error(`Membership ${change.delegateId} in room ${change.roomId} is not active; cannot leave.`);
           break;
         }
         case 'remove': {
-          const changed = this.db.prepare("UPDATE deliberation_room_memberships SET status='removed',left_step_seq=? WHERE room_id=? AND delegate_id=?").run(change.stepSeq, change.roomId, change.delegateId);
+          const changed = this.stmt("UPDATE deliberation_room_memberships SET status='removed',left_step_seq=? WHERE room_id=? AND delegate_id=?").run(change.stepSeq, change.roomId, change.delegateId);
           if (changed.changes !== 1) throw new Error(`Membership ${change.delegateId} in room ${change.roomId} does not exist; cannot remove.`);
           break;
         }
@@ -557,61 +612,86 @@ export class HarnessDatabase {
       roomRuntimeInputs.push({ runId, eventType: 'substream.membership_changed', authority: 'authoritative', visibility: 'delegate_private', channel: 'proceeding', scope: 'substream', scopeId: change.roomId, ...(committedStepId === undefined ? {} : { committedStepId }), actorId: change.delegateId, status: 'committed', summary: 'Room membership changed.', payload: { roomId: change.roomId, delegateId: change.delegateId, action: change.action, accept: change.accept ?? null } });
     }
     for (const presence of effects.roomPresenceChanges ?? []) {
-      this.db.prepare("INSERT INTO delegate_room_presence(run_id,delegate_id,active_room_id,entered_at_room_seq,updated_step_seq) VALUES(?,?,?,?,?) ON CONFLICT(run_id,delegate_id) DO UPDATE SET active_room_id=excluded.active_room_id,entered_at_room_seq=excluded.entered_at_room_seq,updated_step_seq=excluded.updated_step_seq")
+      this.stmt("INSERT INTO delegate_room_presence(run_id,delegate_id,active_room_id,entered_at_room_seq,updated_step_seq) VALUES(?,?,?,?,?) ON CONFLICT(run_id,delegate_id) DO UPDATE SET active_room_id=excluded.active_room_id,entered_at_room_seq=excluded.entered_at_room_seq,updated_step_seq=excluded.updated_step_seq")
         .run(presence.runId, presence.delegateId, presence.activeRoomId, presence.enteredAtRoomSeq, presence.stepSeq);
       roomRuntimeInputs.push({ runId, eventType: 'substream.presence_changed', authority: 'authoritative', visibility: 'delegate_private', channel: 'proceeding', scope: 'substream', scopeId: presence.activeRoomId ?? 'none', ...(committedStepId === undefined ? {} : { committedStepId }), actorId: presence.delegateId, status: 'committed', summary: 'Room presence changed.', payload: { delegateId: presence.delegateId, activeRoomId: presence.activeRoomId } });
     }
     for (const runtime of effects.roomRuntimeUpdates ?? []) {
-      this.db.prepare("INSERT INTO room_participant_runtime(id,run_id,room_id,delegate_id,last_seen_room_seq,last_spoke_room_seq,next_eligible_at,cooldown_until,consecutive_turns,turns_used,wake_reasons_json,status,updated_step_seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(room_id,delegate_id) DO UPDATE SET last_seen_room_seq=excluded.last_seen_room_seq,last_spoke_room_seq=excluded.last_spoke_room_seq,next_eligible_at=excluded.next_eligible_at,cooldown_until=excluded.cooldown_until,consecutive_turns=excluded.consecutive_turns,turns_used=excluded.turns_used,wake_reasons_json=excluded.wake_reasons_json,status=excluded.status,updated_step_seq=excluded.updated_step_seq")
+      this.stmt("INSERT INTO room_participant_runtime(id,run_id,room_id,delegate_id,last_seen_room_seq,last_spoke_room_seq,next_eligible_at,cooldown_until,consecutive_turns,turns_used,wake_reasons_json,status,updated_step_seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(room_id,delegate_id) DO UPDATE SET last_seen_room_seq=excluded.last_seen_room_seq,last_spoke_room_seq=excluded.last_spoke_room_seq,next_eligible_at=excluded.next_eligible_at,cooldown_until=excluded.cooldown_until,consecutive_turns=excluded.consecutive_turns,turns_used=excluded.turns_used,wake_reasons_json=excluded.wake_reasons_json,status=excluded.status,updated_step_seq=excluded.updated_step_seq")
         .run(`rrt_${runId}_${runtime.delegateId}`, runId, runtime.roomId, runtime.delegateId, runtime.lastSeenRoomSeq, runtime.lastSpokeRoomSeq, runtime.nextEligibleAt, runtime.cooldownUntil, runtime.consecutiveTurns, runtime.turnsUsed, JSON.stringify(runtime.wakeReasons), runtime.status, runtime.stepSeq);
     }
     for (const decision of effects.roomSchedulerDecisions ?? []) {
-      this.db.prepare("INSERT INTO room_scheduler_decisions(id,run_id,parent_session_id,cycle,step_seq,decision_ordinal,room_id,delegate_id,score,reason,wake_ref,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,'committed',?) ON CONFLICT(parent_session_id,cycle,decision_ordinal) DO NOTHING")
+      this.stmt("INSERT INTO room_scheduler_decisions(id,run_id,parent_session_id,cycle,step_seq,decision_ordinal,room_id,delegate_id,score,reason,wake_ref,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,'committed',?) ON CONFLICT(parent_session_id,cycle,decision_ordinal) DO NOTHING")
         .run(decision.id, decision.runId, decision.parentSessionId, decision.cycle, decision.stepSeq, decision.decisionOrdinal, decision.roomId, decision.delegateId, decision.score, decision.reason, decision.wakeRef, timestamp);
       roomRuntimeInputs.push({ runId, eventType: 'substream.scheduler_dispatch', authority: 'authoritative', visibility: 'system', channel: 'ambient', scope: 'substream', scopeId: decision.roomId, ...(committedStepId === undefined ? {} : { committedStepId }), status: 'committed', summary: 'The room scheduler dispatched a turn.', payload: { roomId: decision.roomId, delegateId: decision.delegateId, cycle: decision.cycle, decisionOrdinal: decision.decisionOrdinal, score: decision.score, reason: decision.reason, wakeRef: decision.wakeRef } });
     }
     for (const wake of effects.roomWakes ?? []) {
-      this.db.prepare("INSERT INTO room_wakes(id,run_id,room_id,delegate_id,cycle,wake_ordinal,reason,due_at,disposition,step_seq,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,'committed',?) ON CONFLICT(room_id,delegate_id,cycle,wake_ordinal) DO NOTHING")
+      this.stmt("INSERT INTO room_wakes(id,run_id,room_id,delegate_id,cycle,wake_ordinal,reason,due_at,disposition,step_seq,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,'committed',?) ON CONFLICT(room_id,delegate_id,cycle,wake_ordinal) DO NOTHING")
         .run(wake.id, wake.runId, wake.roomId, wake.delegateId, wake.cycle, wake.wakeOrdinal, wake.reason, wake.dueAt, wake.disposition, wake.stepSeq, timestamp);
       roomRuntimeInputs.push({ runId, eventType: 'substream.wake_created', authority: 'authoritative', visibility: 'system', channel: 'ambient', scope: 'substream', scopeId: wake.roomId, ...(committedStepId === undefined ? {} : { committedStepId }), status: 'committed', summary: 'A room wake was scheduled.', payload: { roomId: wake.roomId, delegateId: wake.delegateId, cycle: wake.cycle, wakeOrdinal: wake.wakeOrdinal, reason: wake.reason, dueAt: wake.dueAt, disposition: wake.disposition } });
     }
     for (const budget of effects.roomCycleBudgets ?? []) {
-      this.db.prepare("INSERT INTO deliberation_room_cycle_budgets(id,run_id,room_id,cycle,turn_budget,turns_consumed,stale_retries_used,created_step_seq) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(room_id,cycle) DO UPDATE SET turns_consumed=excluded.turns_consumed,stale_retries_used=excluded.stale_retries_used")
+      this.stmt("INSERT INTO deliberation_room_cycle_budgets(id,run_id,room_id,cycle,turn_budget,turns_consumed,stale_retries_used,created_step_seq) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(room_id,cycle) DO UPDATE SET turns_consumed=excluded.turns_consumed,stale_retries_used=excluded.stale_retries_used")
         .run(budget.id, budget.runId, budget.roomId, budget.cycle, budget.turnBudget, budget.turnsConsumed, budget.staleRetriesUsed, budget.createdStepSeq);
     }
     for (const change of effects.roomStatusChanges ?? []) {
-      const changed = this.db.prepare("UPDATE deliberation_rooms SET status=?,closed_step_seq=COALESCE(?,closed_step_seq),idle_cycles=COALESCE(?,idle_cycles) WHERE id=? AND run_id=?").run(change.status, change.closedStepSeq, change.idleCycles ?? null, change.roomId, runId);
+      const changed = this.stmt("UPDATE deliberation_rooms SET status=?,closed_step_seq=COALESCE(?,closed_step_seq),idle_cycles=COALESCE(?,idle_cycles) WHERE id=? AND run_id=?").run(change.status, change.closedStepSeq, change.idleCycles ?? null, change.roomId, runId);
       if (changed.changes !== 1) throw new Error(`Room ${change.roomId} does not exist; cannot change status.`);
       roomRuntimeInputs.push({ runId, eventType: 'substream.room_status_changed', authority: 'authoritative', visibility: 'system', channel: 'proceeding', scope: 'substream', scopeId: change.roomId, ...(committedStepId === undefined ? {} : { committedStepId }), status: 'committed', summary: `Room status changed to ${change.status}.`, payload: { roomId: change.roomId, status: change.status, closedStepSeq: change.closedStepSeq } });
     }
     for (const link of effects.documentWorkspaceLinks ?? []) {
       if (link.unlinkedAtStepSeq === null) {
-        this.db.prepare("INSERT INTO document_workspace_links(id,run_id,document_id,room_id,is_primary,linked_at_step_seq,unlinked_at_step_seq,created_at) VALUES(?,?,?,?,?,?,NULL,?) ON CONFLICT(document_id,room_id) DO NOTHING")
+        this.stmt("INSERT INTO document_workspace_links(id,run_id,document_id,room_id,is_primary,linked_at_step_seq,unlinked_at_step_seq,created_at) VALUES(?,?,?,?,?,?,NULL,?) ON CONFLICT(document_id,room_id) DO NOTHING")
           .run(link.id, link.runId, link.documentId, link.roomId, link.isPrimary ? 1 : 0, link.linkedAtStepSeq, timestamp);
       } else {
-        this.db.prepare("UPDATE document_workspace_links SET unlinked_at_step_seq=? WHERE document_id=? AND room_id=? AND unlinked_at_step_seq IS NULL").run(link.unlinkedAtStepSeq, link.documentId, link.roomId);
+        this.stmt("UPDATE document_workspace_links SET unlinked_at_step_seq=? WHERE document_id=? AND room_id=? AND unlinked_at_step_seq IS NULL").run(link.unlinkedAtStepSeq, link.documentId, link.roomId);
       }
       roomRuntimeInputs.push({ runId, eventType: 'substream.workspace_linked', authority: 'authoritative', visibility: 'system', channel: 'ambient', scope: 'substream', scopeId: link.roomId, ...(committedStepId === undefined ? {} : { committedStepId }), status: 'committed', summary: 'A document workspace link changed.', payload: { documentId: link.documentId, roomId: link.roomId, isPrimary: link.isPrimary, unlinkedAtStepSeq: link.unlinkedAtStepSeq } });
     }
     for (const create of effects.opportunityCreates ?? []) {
-      this.db.prepare('INSERT INTO delegate_action_opportunities(id,run_id,window_id,delegate_id,action_kind,context_snapshot_id,context_hash,status,cycle,room_id,created_step_seq,updated_step_seq,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,?,?) ON CONFLICT(id) DO NOTHING')
+      this.stmt('INSERT INTO delegate_action_opportunities(id,run_id,window_id,delegate_id,action_kind,context_snapshot_id,context_hash,status,cycle,room_id,created_step_seq,updated_step_seq,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,?,?) ON CONFLICT(id) DO NOTHING')
         .run(create.id, create.runId, create.windowId, create.delegateId, create.actionKind, create.contextSnapshotId, create.contextHash, create.status, create.cycle, create.roomId, create.createdStepSeq, timestamp, timestamp);
     }
     for (const update of effects.opportunityUpdates ?? []) {
-      const changed = this.db.prepare("UPDATE delegate_action_opportunities SET status=?,submission_json=COALESCE(?,submission_json),updated_step_seq=?,updated_at=? WHERE id=? AND run_id=?").run(update.status, update.submissionJson ?? null, update.stepSeq, timestamp, update.id, update.runId);
+      const changed = this.stmt("UPDATE delegate_action_opportunities SET status=?,submission_json=COALESCE(?,submission_json),updated_step_seq=?,updated_at=? WHERE id=? AND run_id=?").run(update.status, update.submissionJson ?? null, update.stepSeq, timestamp, update.id, update.runId);
       if (changed.changes !== 1) throw new Error(`Opportunity ${update.id} does not exist; cannot update.`);
       roomRuntimeInputs.push({ runId, eventType: 'substream.opportunity_updated', authority: 'authoritative', visibility: 'system', channel: 'ambient', scope: 'substream', scopeId: update.runId, ...(committedStepId === undefined ? {} : { committedStepId }), status: 'committed', summary: 'A delegate action opportunity changed.', payload: { opportunityId: update.id, status: update.status } });
     }
     for (const question of effects.draftQuestions ?? []) {
-      this.db.prepare('INSERT INTO draft_resolution_questions(id,run_id,session_id,document_id,requester_delegate_id,question_text,question_hash,clause_id,status,selected_step_id,answered_step_id,answer_delegate_id,answer_text,answer_hash,created_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,NULL,NULL,NULL,NULL,NULL,?,?) ON CONFLICT(id) DO NOTHING')
+      this.stmt('INSERT INTO draft_resolution_questions(id,run_id,session_id,document_id,requester_delegate_id,question_text,question_hash,clause_id,status,selected_step_id,answered_step_id,answer_delegate_id,answer_text,answer_hash,created_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,NULL,NULL,NULL,NULL,NULL,?,?) ON CONFLICT(id) DO NOTHING')
         .run(question.id, question.runId, question.sessionId, question.documentId, question.requesterDelegateId, question.questionText, question.questionHash, question.clauseId, question.status, committedStepId, timestamp);
     }
     for (const update of effects.draftQuestionUpdates ?? []) {
-      const changed = this.db.prepare("UPDATE draft_resolution_questions SET status=?,selected_step_id=COALESCE(?,selected_step_id),answered_step_id=COALESCE(?,answered_step_id),answer_delegate_id=COALESCE(?,answer_delegate_id),answer_text=COALESCE(?,answer_text),answer_hash=COALESCE(?,answer_hash) WHERE id=? AND run_id=?").run(update.status, update.selectedStepId ?? null, update.answeredStepId ?? null, update.answerDelegateId ?? null, update.answerText ?? null, update.answerHash ?? null, update.id, update.runId);
+      const changed = this.stmt("UPDATE draft_resolution_questions SET status=?,selected_step_id=COALESCE(?,selected_step_id),answered_step_id=COALESCE(?,answered_step_id),answer_delegate_id=COALESCE(?,answer_delegate_id),answer_text=COALESCE(?,answer_text),answer_hash=COALESCE(?,answer_hash) WHERE id=? AND run_id=?").run(update.status, update.selectedStepId ?? null, update.answeredStepId ?? null, update.answerDelegateId ?? null, update.answerText ?? null, update.answerHash ?? null, update.id, update.runId);
       if (changed.changes !== 1) throw new Error(`Draft question ${update.id} does not exist; cannot update.`);
     }
   }
-  events(runId: string, visibility?: Visibility): TraceEvent[] { const rows = (visibility ? this.db.prepare('SELECT * FROM trace_events WHERE run_id=? AND visibility=? ORDER BY event_seq').all(runId, visibility) : this.db.prepare('SELECT * FROM trace_events WHERE run_id=? ORDER BY event_seq').all(runId)) as Record<string, unknown>[]; return rows.map((r) => ({ id:r.id as string, stepId:r.step_id as string,eventSeq:r.event_seq as number,publicSeq:r.public_seq as number|null,visibility:r.visibility as Visibility,type:r.type as string,actorId:r.actor_id as string|null,content:r.content as string,payload:JSON.parse(r.payload_json as string) as Record<string,unknown>,createdAt:r.created_at as string })); }
+  // §audit PERF-01: specialized event queries — the hot paths never
+  // materialize the full TraceEvent[] (with JSON payload parsing) merely to
+  // obtain a number, a tail slice, or ids.
+  latestPublicSeq(runId: string): number {
+    return (this.db.prepare('SELECT COALESCE(MAX(public_seq),0) n FROM trace_events WHERE run_id=? AND visibility=?').get(runId, 'public') as { n: number }).n;
+  }
+  countEvents(runId: string): number {
+    return (this.db.prepare('SELECT COUNT(*) AS n FROM trace_events WHERE run_id=?').get(runId) as { n: number }).n;
+  }
+  /** Public events strictly after a public sequence, bounded. */
+  publicEventsAfter(runId: string, publicSeq: number, limit: number): TraceEvent[] {
+    const rows = this.db.prepare('SELECT * FROM trace_events WHERE run_id=? AND visibility=? AND public_seq>? ORDER BY public_seq LIMIT ?').all(runId, 'public', publicSeq, Math.max(1, Math.min(limit, 2000))) as Record<string, unknown>[];
+    return rows.map(traceEventFromRow);
+  }
+  /** The latest public events (ascending), bounded. */
+  latestPublicEvents(runId: string, limit: number): TraceEvent[] {
+    const rows = this.db.prepare('SELECT * FROM trace_events WHERE run_id=? AND visibility=? ORDER BY public_seq DESC LIMIT ?').all(runId, 'public', Math.max(1, Math.min(limit, 2000))) as Record<string, unknown>[];
+    return rows.reverse().map(traceEventFromRow);
+  }
+  /** Public event ids through a public sequence (reference completeness —
+   * ids only, never JSON payload parsing). */
+  publicEventIdsThrough(runId: string, sequence: number): string[] {
+    const rows = this.db.prepare('SELECT id FROM trace_events WHERE run_id=? AND visibility=? AND public_seq<=? ORDER BY public_seq').all(runId, 'public', sequence) as Array<{ id: string }>;
+    return rows.map((row) => row.id);
+  }
+  events(runId: string, visibility?: Visibility): TraceEvent[] { const rows = (visibility ? this.db.prepare('SELECT * FROM trace_events WHERE run_id=? AND visibility=? ORDER BY event_seq').all(runId, visibility) : this.db.prepare('SELECT * FROM trace_events WHERE run_id=? ORDER BY event_seq').all(runId)) as Record<string, unknown>[]; return rows.map(traceEventFromRow); }
   saveMemory(kind: 'research' | 'notebook', runId: string, delegateId: string, content: string, codePoints: number, stepSeq: number): number { const table = kind === 'research' ? 'research_revisions' : 'notebook_revisions'; const row = this.db.prepare(`SELECT COALESCE(MAX(revision),-1) revision FROM ${table} WHERE run_id=? AND delegate_id=?`).get(runId,delegateId) as {revision:number}; const revision = row.revision + 1; this.db.prepare(`INSERT INTO ${table}(run_id,delegate_id,revision,content,code_points,hash,parent_revision,committed_step_seq) VALUES(?,?,?,?,?,?,?,?)`).run(runId,delegateId,revision,content,codePoints,createHash('sha256').update(content).digest('hex'),revision-1,stepSeq); return revision; }
   readMemory(kind: 'research' | 'notebook', runId: string, delegateId: string): { revision:number; content:string; codePoints:number } { const table = kind === 'research' ? 'research_revisions' : 'notebook_revisions'; const row = this.db.prepare(`SELECT revision,content,code_points FROM ${table} WHERE run_id=? AND delegate_id=? ORDER BY revision DESC LIMIT 1`).get(runId,delegateId) as {revision:number;content:string;code_points:number}|undefined; if (!row) return { revision: 0, content: '', codePoints: 0 }; return { revision:row.revision,content:row.content,codePoints:row.code_points }; }
   /** §19.5: the memory revision committed at or before stepSeq (NULL
@@ -619,9 +699,12 @@ export class HarnessDatabase {
    * inspection never leaks future private state. */
   readMemoryAtStep(kind: 'research' | 'notebook', runId: string, delegateId: string, stepSeq: number): { revision:number; content:string; codePoints:number } { const table = kind === 'research' ? 'research_revisions' : 'notebook_revisions'; const row = this.db.prepare(`SELECT revision,content,code_points FROM ${table} WHERE run_id=? AND delegate_id=? AND (committed_step_seq IS NULL OR committed_step_seq<=?) ORDER BY revision DESC LIMIT 1`).get(runId,delegateId,stepSeq) as {revision:number;content:string;code_points:number}|undefined; if (!row) return { revision: 0, content: '', codePoints: 0 }; return { revision:row.revision,content:row.content,codePoints:row.code_points }; }
   addSession(runId: string, delegateId: string, phase: 'preparation' | 'conference', generation: number): void { this.db.prepare('INSERT INTO agent_sessions(id,run_id,delegate_id,phase,generation,status,prompt_version,event_cursor,history_json) VALUES(?,?,?,?,?,?,?,0,?)').run(`ses_${delegateId}_${phase}_${generation}`,runId,delegateId,phase,generation,'active','v1','[]'); }
-  activeSessionInfo(runId:string,delegateId:string,phase:'preparation'|'conference'):{id:string;cursor:number;history:Array<{role:'system'|'user'|'assistant'|'tool';content:string;toolCalls?:Array<{id:string;name:string;arguments:Record<string,unknown>}>;toolCallId?:string}>}|undefined{const row=this.db.prepare("SELECT id,event_cursor,history_json FROM agent_sessions WHERE run_id=? AND delegate_id=? AND phase=? AND status='active' ORDER BY generation DESC LIMIT 1").get(runId,delegateId,phase) as {id:string;event_cursor:number;history_json:string}|undefined;if(!row)return undefined;const raw=JSON.parse(row.history_json) as Array<Record<string,unknown>>;const history=raw.filter((item)=>['system','user','assistant','tool'].includes(String(item.role))&&typeof item.content==='string').map((item)=>({role:item.role as 'system'|'user'|'assistant'|'tool',content:item.content as string,...(item.toolCalls&&Array.isArray(item.toolCalls)?{toolCalls:item.toolCalls as Array<{id:string;name:string;arguments:Record<string,unknown>}>}:{}),...(typeof item.toolCallId==='string'?{toolCallId:item.toolCallId}:{})}));return{id:row.id,cursor:row.event_cursor,history};}
+  // §audit PERF-08: session history materializes from the canonical
+  // provider_messages rows (committed, session-scoped, ordered) — the
+  // history_json blob is never parsed/appended/reserialized on the hot path.
+  activeSessionInfo(runId:string,delegateId:string,phase:'preparation'|'conference'):{id:string;cursor:number;history:Array<{role:'system'|'user'|'assistant'|'tool';content:string;toolCalls?:Array<{id:string;name:string;arguments:Record<string,unknown>}>;toolCallId?:string}>}|undefined{const row=this.db.prepare("SELECT id,event_cursor FROM agent_sessions WHERE run_id=? AND delegate_id=? AND phase=? AND status='active' ORDER BY generation DESC LIMIT 1").get(runId,delegateId,phase) as {id:string;event_cursor:number}|undefined;if(!row)return undefined;const rows=this.db.prepare("SELECT role,normalized_content,normalized_payload_json FROM provider_messages WHERE session_id=? AND record_state='committed' ORDER BY created_at,message_order,id").all(row.id) as Array<{role:string;normalized_content:string;normalized_payload_json:string|null}>;const history:Array<{role:'system'|'user'|'assistant'|'tool';content:string;toolCalls?:Array<{id:string;name:string;arguments:Record<string,unknown>}>;toolCallId?:string}>=[];for(const message of rows){if(!['system','user','assistant','tool'].includes(message.role))continue;const item=message.normalized_payload_json?JSON.parse(message.normalized_payload_json) as Record<string,unknown>:{role:message.role,content:message.normalized_content};history.push({role:item.role as 'system'|'user'|'assistant'|'tool',content:String(item.content??''),...(item.toolCalls?{toolCalls:item.toolCalls as Array<{id:string;name:string;arguments:Record<string,unknown>}>}:{}),...(item.toolCallId?{toolCallId:String(item.toolCallId)}:{})});}return {id:row.id,cursor:row.event_cursor,history};}
   activeSession(runId:string,delegateId:string,phase:'preparation'|'conference'):{cursor:number;history:Array<{role:'system'|'user'|'assistant'|'tool';content:string;toolCalls?:Array<{id:string;name:string;arguments:Record<string,unknown>}>;toolCallId?:string}>}|undefined{const session=this.activeSessionInfo(runId,delegateId,phase);return session&&{cursor:session.cursor,history:session.history};}
-  appendSessionHistory(runId:string,delegateId:string,phase:'preparation'|'conference',message:unknown):void{const row=this.db.prepare('SELECT id,history_json FROM agent_sessions WHERE run_id=? AND delegate_id=? AND phase=? AND status=\'active\' ORDER BY generation DESC LIMIT 1').get(runId,delegateId,phase) as {id:string;history_json:string}|undefined;if(!row)return;const history=JSON.parse(row.history_json) as unknown[];history.push(message);this.db.prepare('UPDATE agent_sessions SET history_json=? WHERE id=?').run(JSON.stringify(history),row.id);}
+  // §audit PERF-08: appendSessionHistory removed — provider_messages rows are canonical.
   advanceSessionCursor(runId:string,delegateId:string,publicSeq:number):void{this.db.prepare("UPDATE agent_sessions SET event_cursor=MAX(event_cursor,?) WHERE run_id=? AND delegate_id=? AND phase='conference' AND status='active'").run(publicSeq,runId,delegateId);}
   /** §Phase-1: one persisted committee session row with parsed JSON columns. */
   sessionState(sessionId: string): Record<string, unknown> | null {
@@ -670,6 +753,28 @@ export class HarnessDatabase {
   nextAttemptEpoch(runId: string, intendedStepSeq: number): number {
     const row = this.db.prepare('SELECT COALESCE(MAX(worker_epoch),0) AS n FROM step_attempts WHERE run_id=? AND intended_step_seq=?').get(runId, intendedStepSeq) as { n: number };
     return row.n + 1;
+  }
+  /**
+   * §audit PERF-09: fast per-run health for interactive surfaces — cheap
+   * counts and state invariants only, never PRAGMA scans, per-row walks,
+   * hashes or filesystem checks. The deep integrity() stays the explicit
+   * verifier for diagnostics/CLI/manual action.
+   */
+  fastHealth(runId: string): { ok: boolean; checks: Record<string, boolean> } {
+    const runExists = this.db.prepare('SELECT 1 FROM runs WHERE id=?').get(runId) !== undefined;
+    if (!runExists) return { ok: false, checks: { run_exists: false } };
+    const stepCount = (this.db.prepare('SELECT COUNT(*) AS n FROM resolution_steps WHERE run_id=?').get(runId) as { n: number }).n;
+    const eventCount = (this.db.prepare('SELECT COUNT(*) AS n FROM trace_events WHERE run_id=?').get(runId) as { n: number }).n;
+    const attempts = (this.db.prepare('SELECT COUNT(*) AS n FROM step_attempts WHERE run_id=?').get(runId) as { n: number }).n;
+    const openActivities = (this.db.prepare("SELECT COUNT(*) AS n FROM activities WHERE run_id=? AND status IN ('scheduled','running','waiting')").get(runId) as { n: number }).n;
+    const checks = {
+      run_exists: true,
+      has_steps: stepCount > 0,
+      has_events: eventCount > 0,
+      attempts_recorded: attempts > 0,
+      no_open_activities: openActivities === 0,
+    };
+    return { ok: Object.values(checks).every(Boolean), checks };
   }
   integrity(runId: string, exportRoot?:string): { ok: boolean; checks: Record<string, boolean> } { const fk = this.db.prepare('PRAGMA foreign_key_check').all().length === 0; const quick = (this.db.prepare('PRAGMA quick_check').get() as Record<string,string>).quick_check === 'ok'; const steps = this.db.prepare('SELECT step_seq FROM resolution_steps WHERE run_id=? ORDER BY step_seq').all(runId) as {step_seq:number}[]; const events=this.db.prepare('SELECT event_seq,public_seq,step_id FROM trace_events WHERE run_id=? ORDER BY event_seq').all(runId) as {event_seq:number;public_seq:number|null;step_id:string}[]; const continuousSteps = steps.every((row,index) => row.step_seq===index+1); const continuousEvents=events.every((row,index)=>row.event_seq===index+1); const publicEvents=events.filter((row)=>row.public_seq!==null); const continuousPublic=publicEvents.every((row,index)=>row.public_seq===index+1); const committed=this.db.prepare("SELECT COUNT(*) AS n FROM trace_events LEFT JOIN resolution_steps ON resolution_steps.id=trace_events.step_id WHERE trace_events.run_id=? AND (resolution_steps.status IS NULL OR resolution_steps.status!='committed')").get(runId) as {n:number}; const maxPublic=(publicEvents.at(-1)?.public_seq??0); const cursor=this.db.prepare("SELECT COUNT(*) AS n FROM agent_sessions WHERE run_id=? AND event_cursor>? ").get(runId,maxPublic) as {n:number}; const snapshots=this.db.prepare('SELECT state_json,hash FROM procedural_snapshots WHERE run_id=?').all(runId) as Array<{state_json:string;hash:string}>;const snapshotHashes=snapshots.every((snapshot)=>sha256Canonical(JSON.parse(snapshot.state_json))===snapshot.hash);const sources=this.db.prepare('SELECT source_documents.text,source_documents.hash FROM source_documents JOIN runs ON runs.scenario_snapshot_id=source_documents.scenario_snapshot_id WHERE runs.id=?').all(runId) as Array<{text:string;hash:string}>;const sourceHashes=sources.every((source)=>createHash('sha256').update(source.text).digest('hex')===source.hash);const memory=this.db.prepare("SELECT content,hash FROM research_revisions WHERE run_id=? UNION ALL SELECT content,hash FROM notebook_revisions WHERE run_id=?").all(runId,runId) as Array<{content:string;hash:string}>;const memoryRevisionHashes=memory.every((row)=>createHash('sha256').update(row.content).digest('hex')===row.hash);const exports=this.db.prepare('SELECT path,content_hash FROM exports WHERE run_id=?').all(runId) as Array<{path:string;content_hash:string}>;const exportHashes=exportRoot===undefined?exports.every((row)=>/^[a-f0-9]{64}$/.test(row.content_hash)):this.verifyExportHashes(runId,exports,exportRoot);const committedAttempts=this.db.prepare("SELECT id FROM step_attempts WHERE run_id=? AND status='committed'").all(runId) as Array<{id:string}>;
     // §7.5: a committed attempt contains no non-terminal activity.
@@ -939,6 +1044,59 @@ export class HarnessDatabase {
   roomRow(runId: string, roomId: string): Record<string, unknown> | undefined {
     return this.db.prepare('SELECT * FROM deliberation_rooms WHERE run_id=? AND id=?').get(runId, roomId) as Record<string, unknown> | undefined;
   }
+  /**
+   * §audit PERF-03: session-scoped unmoderated-caucus snapshot. Room state is
+   * the largest reconstruction hotspot in the engine; this loads only the
+   * rooms the current planning step can act on (forming/active/idle_for_cycle)
+   * plus their memberships, runtime, budgets and messages — never the whole
+   * run's room history — and the document heads those rooms actually link.
+   * All queries are run-scoped via subselects on the room set.
+   */
+  loadUnmoderatedCycleSnapshot(runId: string): {
+    rooms: Array<Record<string, unknown>>;
+    memberships: Array<Record<string, unknown>>;
+    presence: Array<Record<string, unknown>>;
+    runtime: Array<Record<string, unknown>>;
+    budgets: Array<Record<string, unknown>>;
+    messages: Array<Record<string, unknown>>;
+    opportunities: Array<Record<string, unknown>>;
+    schedulerDecisions: Array<Record<string, unknown>>;
+    wakes: Array<Record<string, unknown>>;
+    workspaceLinks: Array<Record<string, unknown>>;
+    documents: Array<Record<string, unknown>>;
+    documentCount: number;
+  } {
+    const ACTIVE = "status IN ('forming','active','idle_for_cycle')";
+    const roomSubselect = `(SELECT id FROM deliberation_rooms WHERE run_id=? AND ${ACTIVE})`;
+    const rooms = this.db.prepare(`SELECT * FROM deliberation_rooms WHERE run_id=? AND ${ACTIVE} ORDER BY created_step_seq,id`).all(runId) as Array<Record<string, unknown>>;
+    const memberships = this.db.prepare(`SELECT * FROM deliberation_room_memberships WHERE room_id IN ${roomSubselect} ORDER BY room_id,delegate_id,id`).all(runId) as Array<Record<string, unknown>>;
+    const runtime = this.db.prepare(`SELECT * FROM room_participant_runtime WHERE room_id IN ${roomSubselect} ORDER BY room_id,delegate_id,id`).all(runId) as Array<Record<string, unknown>>;
+    const budgets = this.db.prepare(`SELECT * FROM deliberation_room_cycle_budgets WHERE room_id IN ${roomSubselect} ORDER BY room_id,cycle,id`).all(runId) as Array<Record<string, unknown>>;
+    const messages = this.db.prepare(`SELECT * FROM deliberation_room_messages WHERE room_id IN ${roomSubselect} ORDER BY room_id,room_seq,id`).all(runId) as Array<Record<string, unknown>>;
+    const workspaceLinks = this.db.prepare(`SELECT * FROM document_workspace_links WHERE room_id IN ${roomSubselect} ORDER BY document_id,room_id,id`).all(runId) as Array<Record<string, unknown>>;
+    const documentIds = [...new Set([
+      ...workspaceLinks.map((row) => String(row.document_id)).filter(Boolean),
+      ...rooms.map((row) => String(row.primary_document_id ?? '')).filter(Boolean),
+    ])];
+    const documents = documentIds.length === 0
+      ? []
+      : this.db.prepare(`SELECT * FROM committee_documents WHERE run_id=? AND id IN (${documentIds.map(() => '?').join(',')})`).all(runId, ...documentIds) as Array<Record<string, unknown>>;
+    const documentCount = (this.db.prepare('SELECT COUNT(*) AS n FROM committee_documents WHERE run_id=?').get(runId) as { n: number }).n;
+    return {
+      rooms,
+      memberships,
+      presence: this.db.prepare('SELECT * FROM delegate_room_presence WHERE run_id=? ORDER BY delegate_id').all(runId) as Array<Record<string, unknown>>,
+      workspaceLinks,
+      runtime,
+      budgets,
+      messages,
+      opportunities: this.db.prepare('SELECT * FROM delegate_action_opportunities WHERE run_id=? ORDER BY window_id,delegate_id,id').all(runId) as Array<Record<string, unknown>>,
+      schedulerDecisions: this.db.prepare('SELECT * FROM room_scheduler_decisions WHERE run_id=? ORDER BY cycle,decision_ordinal,id').all(runId) as Array<Record<string, unknown>>,
+      wakes: this.db.prepare('SELECT * FROM room_wakes WHERE run_id=? ORDER BY room_id,delegate_id,cycle,wake_ordinal,id').all(runId) as Array<Record<string, unknown>>,
+      documents,
+      documentCount,
+    };
+  }
   roomRows(runId: string): Array<Record<string, unknown>> {
     return this.db.prepare('SELECT * FROM deliberation_rooms WHERE run_id=? ORDER BY created_step_seq,id').all(runId) as Array<Record<string, unknown>>;
   }
@@ -1045,6 +1203,21 @@ export class HarnessDatabase {
   }
   updateSubmissionStatus(submissionId: string, status: 'validated' | 'rejected' | 'consumed', committedStepId: string | null): void {
     this.db.prepare('UPDATE delegate_action_submissions SET status=?,committed_step_id=? WHERE id=?').run(status, committedStepId, submissionId);
+  }
+  /**
+   * §audit PERF-02: responder sets grouped by opportunity in ONE query —
+   * the participation-window projection's real lookup shape. Indexed by
+   * (run_id, opportunity_id, status, delegate_id).
+   */
+  submissionResponderSets(runId: string): Map<string, string[]> {
+    const rows = this.db.prepare("SELECT opportunity_id, delegate_id FROM delegate_action_submissions WHERE run_id=? AND status IN ('validated','consumed','received') ORDER BY created_at,id").all(runId) as Array<{ opportunity_id: string; delegate_id: string }>;
+    const byWindow = new Map<string, string[]>();
+    for (const row of rows) {
+      const list = byWindow.get(row.opportunity_id) ?? [];
+      if (!list.includes(row.delegate_id)) list.push(row.delegate_id);
+      byWindow.set(row.opportunity_id, list);
+    }
+    return byWindow;
   }
   submissionRows(runId: string, delegateId?: string): Array<Record<string, unknown>> {
     return delegateId === undefined

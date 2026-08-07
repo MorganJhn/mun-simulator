@@ -92,6 +92,8 @@ export interface RoomPlanContext {
   /** Current committed revision per document. */
   documentRevisions: Map<string, number>;
   openConflicts: Map<string, DocumentConflict[]>;
+  /** Run-wide document count — id fabrication must not collide with unlinked heads (§audit PERF-03). */
+  documentCount: number;
   opportunities: OpportunityRow[];
   /** Committed scheduler decisions for the current cycle (ordinal base). */
   decisionsThisCycle: number;
@@ -297,55 +299,61 @@ export function roomContextPromptFor(
 
 /** Build the deterministic room context for one planning step. The engine
  * calls this once per advance, immediately before planning, so plan and
- * reduce see the same committed state. */
+ * reduce see the same committed state. §audit PERF-03: state comes from the
+ * session-scoped store snapshot (active rooms + their memberships/runtime/
+ * budgets/messages + the document heads those rooms link) — never the
+ * run-wide room history. */
 export function buildRoomPlanContext(
   store: HarnessDatabase,
   documents: DocumentRepository,
   run: RunView,
   session: UnmoderatedCaucusSession,
 ): RoomPlanContext {
+  const snapshot = store.loadUnmoderatedCycleSnapshot(run.id);
   const rooms = new Map<string, DeliberationRoom>();
-  for (const row of store.roomRows(run.id)) {
+  for (const row of snapshot.rooms) {
     const room = mapRoomRow(row);
     rooms.set(room.id, room);
   }
   const memberships = new Map<string, DeliberationRoomMembership[]>();
-  for (const row of store.roomMemberships(run.id)) {
+  for (const row of snapshot.memberships) {
     const membership = mapMembershipRow(row);
     const list = memberships.get(membership.roomId) ?? [];
     list.push(membership);
     memberships.set(membership.roomId, list);
   }
   const presence = new Map<string, DelegateRoomPresence>();
-  for (const row of store.roomPresence(run.id)) {
+  for (const row of snapshot.presence) {
     const item = mapPresenceRow(row);
     presence.set(item.delegateId, item);
   }
   const runtime = new Map<string, RoomParticipantRuntime>();
-  for (const row of store.roomRuntimeRows(run.id)) {
+  for (const row of snapshot.runtime) {
     const item = mapRuntimeRow(row);
     runtime.set(runtimeKey(item.roomId, item.delegateId), item);
   }
   const budgets = new Map<string, RoomCycleBudgetRow>();
-  for (const row of store.roomCycleBudgets(run.id)) {
+  for (const row of snapshot.budgets) {
     const item = mapBudgetRow(row);
     budgets.set(budgetKey(item.roomId, item.cycle), item);
   }
   const messages = new Map<string, DeliberationRoomMessage[]>();
-  for (const row of store.roomMessages(run.id)) {
+  for (const row of snapshot.messages) {
     const item = mapMessageRow(row);
     const list = messages.get(item.roomId) ?? [];
     list.push(item);
     messages.set(item.roomId, list);
   }
-  const workspaceLinks = store.workspaceLinks(run.id).map(mapWorkspaceLinkRow);
+  const workspaceLinks = snapshot.workspaceLinks.map(mapWorkspaceLinkRow);
   // All statuses: the planner gates roomless re-draws on committed
   // opportunities; the reducer filters by status itself.
-  const opportunities = store.roomOpportunities(run.id).map(mapOpportunityRow);
+  const opportunities = snapshot.opportunities.map(mapOpportunityRow);
   const documentMap = new Map<string, CommitteeDocumentView>();
   const documentContents = new Map<string, ResolutionDocumentContent>();
   const documentRevisions = new Map<string, number>();
-  for (const document of documents.listAll(run.id)) {
+  for (const row of snapshot.documents) {
+    const document = documents.get(run.id, String(row.id));
+    if (!document) continue;
     documentMap.set(document.id, document);
     documentContents.set(document.id, documents.currentRevision(run.id, document.id).content);
     documentRevisions.set(document.id, documents.currentRevision(run.id, document.id).revision);
@@ -355,10 +363,9 @@ export function buildRoomPlanContext(
     const conflicts = documents.listOpenConflicts(run.id, documentId);
     if (conflicts.length) openConflicts.set(documentId, conflicts);
   }
-  const decisions = store.roomSchedulerDecisions(run.id);
-  const decisionsThisCycle = decisions.filter((row) => Number(row.cycle) === session.cycle).length;
+  const decisionsThisCycle = snapshot.schedulerDecisions.filter((row) => Number(row.cycle) === session.cycle).length;
   const wakesThisCycle = new Map<string, number>();
-  for (const row of store.roomWakes(run.id)) {
+  for (const row of snapshot.wakes) {
     if (Number(row.cycle) !== session.cycle) continue;
     const key = runtimeKey(String(row.room_id), String(row.delegate_id));
     wakesThisCycle.set(key, (wakesThisCycle.get(key) ?? 0) + 1);
@@ -384,6 +391,7 @@ export function buildRoomPlanContext(
     documentContents,
     documentRevisions,
     openConflicts,
+    documentCount: snapshot.documentCount,
     opportunities,
     decisionsThisCycle,
     wakesThisCycle,
@@ -391,3 +399,51 @@ export function buildRoomPlanContext(
     stepSeq: run.stepSeq,
   };
 }
+/** §audit PERF-03: ROOM_CONTEXT prompt line derived from the shared planning
+ * snapshot — the per-invocation prompt never re-reads the store. `session`
+ * carries the cycle/finalCycle flags (the snapshot has no session row). */
+export function roomContextPromptForSnapshot(
+  context: RoomPlanContext,
+  delegateId: string,
+  roomId: string,
+  session: { cycle: number; finalCycle: boolean } | null,
+): string {
+  const room = context.rooms.get(roomId);
+  const memberships = context.memberships.get(roomId) ?? [];
+  const membership = memberships.find((item) => item.delegateId === delegateId);
+  const presence = context.presence.get(delegateId);
+  const runtime = context.runtime.get(runtimeKey(roomId, delegateId));
+  const messages = context.messages.get(roomId) ?? [];
+  const memberIds = memberships.filter((item) => item.status === 'active').map((item) => item.delegateId);
+  const primaryDocumentId = room?.primaryDocumentId ?? null;
+  let currentDocumentRevision: number | null = null;
+  if (primaryDocumentId !== null) {
+    const revision = context.documentRevisions.get(primaryDocumentId);
+    if (revision !== undefined) currentDocumentRevision = revision;
+  }
+  const discoverableRooms = [...context.rooms.values()]
+    .filter((candidate) => candidate.status === 'active' && candidate.id !== roomId && candidate.access !== 'invite_only')
+    .filter((candidate) => !memberships.some((item) => item.delegateId === delegateId))
+    .map((candidate) => ({ id: candidate.id, title: candidate.title, access: candidate.access }));
+  return roomContextPrompt({
+    delegateId,
+    roomId,
+    roomTitle: room ? room.title : '',
+    roomKind: (room ? room.kind : 'negotiation') as DeliberationRoomKind,
+    cycle: session?.cycle ?? 0,
+    finalCycle: session?.finalCycle ?? false,
+    turnsUsed: runtime ? runtime.turnsUsed : 0,
+    consecutiveTurns: runtime ? runtime.consecutiveTurns : 0,
+    latestRoomSeq: room ? room.latestRoomSeq : 0,
+    latestMessageId: messages.at(-1) ? messages.at(-1)!.id : null,
+    activeMember: membership !== undefined && membership.status === 'active',
+    presenceRoomId: presence && presence.activeRoomId !== null ? presence.activeRoomId : null,
+    membershipStatus: membership ? membership.status : 'none',
+    totalTurnLimit: room ? room.totalTurnLimit : 0,
+    primaryDocumentId,
+    currentDocumentRevision,
+    memberIds,
+    discoverableRooms,
+  });
+}
+

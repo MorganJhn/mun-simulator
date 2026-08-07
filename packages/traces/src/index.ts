@@ -305,14 +305,31 @@ export function parseInvocationTrace(
   context: TraceRowInputs['context'],
   sessions: TraceRowInputs['sessions'],
 ): InvocationTrace {
-  const sessionPhase = new Map(sessions.map((session): [string, string] => [session.id, session.phase]));
-  const invocationMessages = messages
-    .filter((message) => message.invocation_id === invocation.id)
-    .sort((a, b) => a.message_order - b.message_order || a.created_at.localeCompare(b.created_at));
+  // §audit PERF-10: index once per call — filtering the full collections
+  // per invocation is quadratic in stored rows.
+  return parseInvocationTraceIndexed(
+    invocation,
+    messages
+      .filter((message) => message.invocation_id === invocation.id)
+      .sort((a, b) => a.message_order - b.message_order || a.created_at.localeCompare(b.created_at)),
+    toolCalls
+      .filter((tool) => tool.invocation_id === invocation.id)
+      .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)),
+    context.find((reading) => reading.invocation_id === invocation.id),
+    new Map(sessions.map((session): [string, string] => [session.id, session.phase])),
+  );
+}
+
+/** §audit PERF-10: the indexed core — callers pre-slice rows and pre-build
+ * the phase map once, making full-run parsing linear in stored rows. */
+export function parseInvocationTraceIndexed(
+  invocation: TraceRowInputs['invocations'][number],
+  invocationMessages: Array<TraceRowInputs['messages'][number]>,
+  invocationTools: Array<TraceRowInputs['toolCalls'][number]>,
+  contextRow: TraceRowInputs['context'][number] | undefined,
+  sessionPhase: Map<string, string>,
+): InvocationTrace {
   const parsedMessages = invocationMessages.map(parseMessage);
-  const invocationTools = toolCalls
-    .filter((tool) => tool.invocation_id === invocation.id)
-    .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
   const parsedTools = invocationTools.map((tool) => ({
     providerCallId: tool.provider_call_id,
     name: tool.name,
@@ -324,7 +341,6 @@ export function parseInvocationTrace(
   const phaseRow = invocationMessages
     .map((message) => (message.session_id === null ? null : sessionPhase.get(message.session_id)))
     .find((phase): phase is 'preparation' | 'conference' => phase === 'preparation' || phase === 'conference');
-  const contextRow = context.find((reading) => reading.invocation_id === invocation.id);
   const payload = parseInvocationPayload(invocation.payload_json);
   const distinctTools = [...new Set(parsedTools.map((tool) => tool.name))];
   const reasoningChunks = parsedMessages.filter((message) => message.reasoning !== null).length;
@@ -355,14 +371,44 @@ export function parseInvocationTrace(
   };
 }
 
-/** Parse a full run's stored rows into ordered per-invocation traces. */
+/** Parse a full run's stored rows into ordered per-invocation traces.
+ * §audit PERF-10: rows are indexed by invocation once; parsing is linear. */
 export function parseRunTraces(inputs: TraceRowInputs): InvocationTrace[] {
   const invocations = [...inputs.invocations].sort(
     (a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id),
   );
+  const messagesByInvocation = new Map<string, Array<TraceRowInputs['messages'][number]>>();
+  for (const message of inputs.messages) {
+    if (message.invocation_id === null) continue;
+    const list = messagesByInvocation.get(message.invocation_id) ?? [];
+    list.push(message);
+    messagesByInvocation.set(message.invocation_id, list);
+  }
+  const toolsByInvocation = new Map<string, Array<TraceRowInputs['toolCalls'][number]>>();
+  for (const tool of inputs.toolCalls) {
+    if (tool.invocation_id === null) continue;
+    const list = toolsByInvocation.get(tool.invocation_id) ?? [];
+    list.push(tool);
+    toolsByInvocation.set(tool.invocation_id, list);
+  }
+  const contextByInvocation = new Map<string, TraceRowInputs['context'][number]>();
+  for (const reading of inputs.context) {
+    if (reading.invocation_id !== null) contextByInvocation.set(reading.invocation_id, reading);
+  }
+  const phaseBySession = new Map(inputs.sessions.map((session): [string, string] => [session.id, session.phase]));
   const traces: InvocationTrace[] = [];
   for (const invocation of invocations) {
-    traces.push(parseInvocationTrace(invocation, inputs.messages, inputs.toolCalls, inputs.context, inputs.sessions));
+    const invocationMessages = (messagesByInvocation.get(invocation.id) ?? [])
+      .sort((a, b) => a.message_order - b.message_order || a.created_at.localeCompare(b.created_at));
+    const invocationTools = (toolsByInvocation.get(invocation.id) ?? [])
+      .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
+    traces.push(parseInvocationTraceIndexed(
+      invocation,
+      invocationMessages,
+      invocationTools,
+      contextByInvocation.get(invocation.id),
+      phaseBySession,
+    ));
   }
   return traces;
 }

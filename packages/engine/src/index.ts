@@ -110,6 +110,10 @@ export class SimulationEngine {
       this.roomContext = activeSession?.kind === 'unmoderated_caucus'
         ? buildRoomPlanContext(this.store, this.documents, run, activeSession)
         : undefined;
+      // §audit PERF-03: prompt construction reuses the shared snapshot.
+      this.executor.roomContextOverride = this.roomContext !== undefined && activeSession?.kind === 'unmoderated_caucus'
+        ? { context: this.roomContext, session: { cycle: activeSession.cycle, finalCycle: activeSession.finalCycle } }
+        : null;
       // §Phase-7 coordinator priority: a queued Chair command whose
       // expectations still match committed state runs BEFORE the normal
       // procedural resolution; stale commands are rejected transactionally.
@@ -123,8 +127,10 @@ export class SimulationEngine {
       this.plan = plan;
       const result = compactDelegate ? this.compactSession(run, state, compactDelegate) : this.chairCommand ? this.executeChairCommand(run, state, this.chairCommand) : await this.dispatch(run, state);
       if (result.outcome !== 'committed') this.store.releaseRunningChairCommand(run.id);
+      this.executor.roomContextOverride = null;
       return result;
     } catch(error){
+      this.executor.roomContextOverride = null;
       const failure=toExecutionError(error);
       if(failure.kind==='cancelled'){if(this.attempt)this.executor.cancelAttempt(this.attempt);return this.cancelledResult(run);}
       if(failure.kind==='fenced'){
@@ -204,11 +210,11 @@ export class SimulationEngine {
       outcomes,
       context: {
         pointsEnabled: scenario.procedure.allowPointsOfInformation,
-        latestPublic: this.store.events(run.id, 'public').at(-1)?.publicSeq ?? 0,
-        priorEvents: this.store.events(run.id).length,
+        latestPublic: this.store.latestPublicSeq(run.id),
+        priorEvents: this.store.countEvents(run.id),
         completion: scenario.procedure.completion,
         cotwEmptyFloor: scenario.procedure.cotwEmptyFloor,
-        visibleEventIds: new Set(this.store.events(run.id, 'public').map((item) => item.id)),
+        visibleEventIds: new Set(this.store.publicEventIdsThrough(run.id, this.store.latestPublicSeq(run.id))),
         ...(this.plan ? { plan: this.plan } : {}),
         ...(this.roomContext ? { rooms: this.roomContext } : {}),
         ...(session.kind === 'draft_resolution_presentation' ? { documentContent: this.documents.currentRevision(run.id, (session as DraftResolutionPresentationSession).draftResolutionId).content } : {}),

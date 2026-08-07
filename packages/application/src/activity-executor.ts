@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto';
 import { HarnessDatabase, SqliteActivityRepository } from '../../persistence/src/index.js';
 import { DeterministicIdGenerator, SqliteDocumentRepository } from '../../persistence/src/index.js';
-import { roomContextPromptFor } from './deliberation-room-context.js';
+import { roomContextPromptFor, roomContextPromptForSnapshot } from './deliberation-room-context.js';
 import { buildDelegateProceduralView } from './delegate-procedural-view.js';
 import { parseRoomOpportunityId } from '../../domain/src/deliberation-room.js';
 import { ToolSchemas } from '../../contracts/src/index.js';
@@ -142,6 +142,10 @@ export interface AttemptContext extends AttemptExecutionContext {
 export { STOP_NOW_REASON } from './execution.js';
 
 export class ActivityExecutor {
+  /** §audit PERF-03: the engine's shared unmoderated-caucus planning snapshot
+   * for the in-flight advance — prompt construction reuses it instead of
+   * re-reading the store per invocation. */
+  roomContextOverride: { context: import('./deliberation-room-context.js').RoomPlanContext; session: { cycle: number; finalCycle: boolean } | null } | null = null;
   private readonly ids = new DeterministicIdGenerator();
   private readonly activities: SqliteActivityRepository;
 
@@ -495,18 +499,28 @@ export class ActivityExecutor {
 
   async runToolLoopInner(run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, continuationStart = 0, sourceReadsStart = 0, finalizationStart = 0, pointsEnabled = false, links: ActivityLinks, ctx?: AttemptContext): Promise<ToolLoopResult> {
     const phase=reason.startsWith('preparation')?'preparation':'conference';
-    const scenario=this.store.scenario(run.id);const session=this.store.activeSessionInfo(run.id,delegate.id,phase);const unseen=this.store.events(run.id,'public').filter((item)=>(item.publicSeq??0)>(session?.cursor??0)).map((item)=>item.content);const baseTools=toolsFor(reason,pointsEnabled);const allowedTools=reason==='preparation_research'&&sourceReadsStart>=run.config.limits.sourceReads?baseTools.filter((tool)=>tool!=='search_sources'&&tool!=='read_source'):baseTools;const mandatory=reason==='procedural_vote'||reason==='recognized_speech'||reason==='listen_to_utterance'||reason==='answer_directed_point'||reason==='cotw_speech'||reason==='draft_resolution_presentation'||reason==='draft_resolution_answer';
+    const scenario=this.store.scenario(run.id);const session=this.store.activeSessionInfo(run.id,delegate.id,phase);// §audit PERF-01: bounded public tail after the delegate cursor — never the full history.
+      const unseen=this.store.publicEventsAfter(run.id, session?.cursor ?? 0, 400).map((item)=>item.content);const baseTools=toolsFor(reason,pointsEnabled);const allowedTools=reason==='preparation_research'&&sourceReadsStart>=run.config.limits.sourceReads?baseTools.filter((tool)=>tool!=='search_sources'&&tool!=='read_source'):baseTools;const mandatory=reason==='procedural_vote'||reason==='recognized_speech'||reason==='listen_to_utterance'||reason==='answer_directed_point'||reason==='cotw_speech'||reason==='draft_resolution_presentation'||reason==='draft_resolution_answer';
     // §Phase-4: room turns carry their committed room context inline so the
     // deterministic mock can script from state alone (no invented ids).
     let roomContextLine = '';
     if (reason === 'substream_room_turn') {
       const parsed = parseRoomOpportunityId(opportunityId);
-      if (parsed) roomContextLine = `${roomContextPromptFor(this.store, new SqliteDocumentRepository(this.store.db), run, delegate.id, parsed.roomId)}\n\n`;
+      if (parsed) {
+        // §audit PERF-03: derive the prompt line from the engine's shared
+        // planning snapshot when one is in flight — never re-read the store.
+        const shared = this.roomContextOverride?.context;
+        const session = this.roomContextOverride?.session ?? null;
+        roomContextLine = shared !== undefined
+          ? `${roomContextPromptForSnapshot(shared, delegate.id, parsed.roomId, session)}\n\n`
+          : `${roomContextPromptFor(this.store, new SqliteDocumentRepository(this.store.db), run, delegate.id, parsed.roomId)}\n\n`;
+      }
     }
     // §Phase-5: COTW speeches may cite prior public events; the mock reads
     // the id list from its own prompt (same-run, public-visibility ids).
     if (reason === 'cotw_speech') {
-      const citeable = this.store.events(run.id, 'public').slice(-12).map((item) => ({ id: item.id, type: item.type }));
+      // §audit PERF-01: latest tail slice — never the full history.
+      const citeable = this.store.latestPublicEvents(run.id, 12).map((item) => ({ id: item.id, type: item.type }));
       if (citeable.length > 0) roomContextLine = `COTW_CITEABLE ${JSON.stringify(citeable)}\n\n`;
     }
     // §Phase-6: draft-resolution presentation sessions embed the frozen

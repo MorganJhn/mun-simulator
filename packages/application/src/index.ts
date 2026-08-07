@@ -76,6 +76,10 @@ export class HarnessApplication {
   readonly projector: CommitteeStreamProjector;
   /** §11: SQLite-polling cross-process live publisher. */
   readonly pollingPublisher: SqlitePollingPublisher;
+  /** §audit PERF-05: explicit live-subscription (SSE clients keep their run
+   * polled even after it completes). */
+  subscribeLive(runId: string): void { this.pollingPublisher.subscribe(runId); }
+  unsubscribeLive(runId: string): void { this.pollingPublisher.unsubscribe(runId); }
   /** §16.4: short-transaction control intent. */
   readonly control: ControlService;
   /** §16.1: per-run execution loops with worker fencing. */
@@ -90,7 +94,9 @@ export class HarnessApplication {
     // worker process's appends reach this process's SSE clients.
     this.pollingPublisher = new SqlitePollingPublisher({
       store: new SqliteRuntimeEventStore(store.db),
-      listRunIds: () => (store.db.prepare('SELECT DISTINCT run_id FROM runtime_events').all() as Array<{ run_id: string }>).map((row) => row.run_id),
+      // §audit PERF-05: only executing runs are polled by default; completed
+      // runs with live subscribers stay via explicit subscribe().
+      listActiveRunIds: () => (store.db.prepare("SELECT DISTINCT id FROM runs WHERE status IN ('running','paused','stopping')").all() as Array<{ id: string }>).map((row) => row.id),
       ...(options?.pollIntervalMs === undefined ? {} : { intervalMs: options.pollIntervalMs }),
     });
     this.spine = new RuntimeEventService(new SqliteRuntimeEventStore(store.db), publisher ?? this.pollingPublisher);
@@ -217,6 +223,8 @@ export class HarnessApplication {
     this.engines.delete(runId);
     return this.store.getRun(runId)!;
   }
+  /** §audit PERF-06: in-process waiters for concurrent duplicate creates. */
+  private readonly createWaiters = new Map<string, { promise: Promise<void>; resolveWaiter: () => void }>();
   async createRunIdempotent(commandId: string, input: CreateRunInput): Promise<RunView> {
     const requestHash = sha256Canonical(input);
     if (!this.store.reserveCreateRequest(commandId, requestHash)) {
@@ -226,19 +234,50 @@ export class HarnessApplication {
       if (cached.status === 'completed' && cached.result && typeof cached.result === 'object' && 'id' in cached.result) return this.getRun(String((cached.result as { id: string }).id));
       if (cached.status === 'failed') throw Object.assign(new Error('The original create request failed.'), { code: 'create_failed', failure: cached.failure });
       if (cached.leaseExpiresAt && Date.parse(cached.leaseExpiresAt) <= Date.now()) { this.store.releaseCreateRequest(commandId); return this.createRunIdempotent(commandId, input); }
+      // §audit PERF-06: concurrent duplicate creates await an in-process
+      // promise instead of busy-polling SQLite every 10ms. The holder
+      // resolves the waiter on completion/failure/release; the durable
+      // record is then re-read as the source of truth (cross-process
+      // holders fall back to the bounded poll below).
+      let waiter = this.createWaiters.get(commandId);
+      if (!waiter) {
+        let resolveWaiter!: () => void;
+        const promise = new Promise<void>((resolve) => { resolveWaiter = resolve; });
+        waiter = { promise, resolveWaiter };
+        this.createWaiters.set(commandId, waiter);
+      }
+      try {
+        await waiter.promise;
+      } finally {
+        if (this.createWaiters.get(commandId) === waiter) this.createWaiters.delete(commandId);
+      }
+      const record = this.store.getCreateRequest(commandId);
+      if (!record) throw Object.assign(new Error('The create reservation disappeared.'), { code: 'create_reservation_lost' });
+      if (record.requestHash !== requestHash) throw Object.assign(new Error('The Idempotency-Key belongs to a different create request.'), { code: 'idempotency_conflict' });
+      if (record.status === 'completed' && record.result && typeof record.result === 'object' && 'id' in record.result) return this.getRun(String((record.result as { id: string }).id));
+      if (record.status === 'failed') throw Object.assign(new Error('The original create request failed.'), { code: 'create_failed', failure: record.failure });
+      if (record.leaseExpiresAt && Date.parse(record.leaseExpiresAt) <= Date.now()) { this.store.releaseCreateRequest(commandId); return this.createRunIdempotent(commandId, input); }
       const deadline = Date.now() + 10_000;
       while (Date.now() < deadline) {
         await new Promise((resolveTick) => setTimeout(resolveTick, 10));
-        const record = this.store.getCreateRequest(commandId);
-        if (!record) throw Object.assign(new Error('The create reservation disappeared.'), { code: 'create_reservation_lost' });
-        if (record.requestHash !== requestHash) throw Object.assign(new Error('The Idempotency-Key belongs to a different create request.'), { code: 'idempotency_conflict' });
-        if (record.status === 'completed' && record.result && typeof record.result === 'object' && 'id' in record.result) return this.getRun(String((record.result as { id: string }).id));
-        if (record.status === 'failed') throw Object.assign(new Error('The original create request failed.'), { code: 'create_failed', failure: record.failure });
-        if (record.leaseExpiresAt && Date.parse(record.leaseExpiresAt) <= Date.now()) { this.store.releaseCreateRequest(commandId); return this.createRunIdempotent(commandId, input); }
+        const next = this.store.getCreateRequest(commandId);
+        if (!next) throw Object.assign(new Error('The create reservation disappeared.'), { code: 'create_reservation_lost' });
+        if (next.requestHash !== requestHash) throw Object.assign(new Error('The Idempotency-Key belongs to a different create request.'), { code: 'idempotency_conflict' });
+        if (next.status === 'completed' && next.result && typeof next.result === 'object' && 'id' in next.result) return this.getRun(String((next.result as { id: string }).id));
+        if (next.status === 'failed') throw Object.assign(new Error('The original create request failed.'), { code: 'create_failed', failure: next.failure });
+        if (next.leaseExpiresAt && Date.parse(next.leaseExpiresAt) <= Date.now()) { this.store.releaseCreateRequest(commandId); return this.createRunIdempotent(commandId, input); }
       }
       throw Object.assign(new Error('The create request is still being bootstrapped.'), { code: 'idempotency_conflict' });
     }
-    try { return await this.createRun(input, commandId); } catch (error) { this.store.releaseCreateRequest(commandId); throw error; }
+    try {
+      const run = await this.createRun(input, commandId);
+      this.createWaiters.get(commandId)?.resolveWaiter();
+      return run;
+    } catch (error) {
+      this.store.releaseCreateRequest(commandId);
+      this.createWaiters.get(commandId)?.resolveWaiter();
+      throw error;
+    }
   }
   /** §audit SEC-01: protocol/parseability check for display and mock-mode
    * endpoints (mock mode never sends a credential). Provider-mode
@@ -308,6 +347,8 @@ export class HarnessApplication {
   getRun(runId:string):RunView{const run=this.store.getRun(runId);if(!run)throw new Error('Run not found');return run;}
   listScenarios():Array<{id:string;name:string;committee:string;agenda:string;delegates:number}>{return readdirSync(this.scenarioRoot,{withFileTypes:true}).filter((entry)=>entry.isDirectory()).map((entry)=>loadScenario(this.scenarioRoot,entry.name)).sort((left,right)=>left.id.localeCompare(right.id)).map((scenario)=>({id:scenario.id,name:scenario.name,committee:scenario.committee,agenda:scenario.agenda,delegates:scenario.delegations.length}));}
   integrity(runId:string):ReturnType<HarnessDatabase['integrity']>{return this.store.integrity(runId,this.exportRoot);}
+  /** §audit PERF-09: cheap per-run health for interactive surfaces. */
+  fastHealth(runId:string):ReturnType<HarnessDatabase['fastHealth']>{return this.store.fastHealth(runId);}
   createExports(runId:string,outputRoot=this.exportRoot,audience: 'public' | 'operator_audit' = 'operator_audit'):ReturnType<typeof createExports>{return createExports(this.store,runId,outputRoot,audience);}
   listExports(runId: string, audience?: 'public' | 'operator_audit' | 'delegate_private'): unknown[] { return this.store.listExports(runId, audience); }
   readExport(runId:string,artifact:string):Buffer{const root=resolve(this.exportRoot);const directory=resolve(root,runId);const target=resolve(directory,artifact);const path=relative(directory,target);if(path.startsWith('..')||path.includes(`..${String.fromCharCode(47)}`))throw new Error('Unsafe export path');if(!existsSync(target))throw new Error('Export not found');const actualRoot=realpathSync(root);const actualTarget=realpathSync(target);if(relative(actualRoot,actualTarget).startsWith('..'))throw new Error('Unsafe export path');return readFileSync(actualTarget);}

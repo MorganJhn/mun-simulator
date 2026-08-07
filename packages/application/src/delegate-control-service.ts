@@ -197,36 +197,35 @@ export class DelegateControlService {
     const key = stepKey ?? rows.filter((row) => row.kind === kind).length + 1;
     const id = windowId(runId, kind, key);
     const existing = rows.find((row) => row.id === id);
-    if (existing) return { window: this.windowView(existing), created: false };
+    if (existing) return { window: this.windowView(existing, this.store.submissionResponderSets(runId)), created: false };
     this.store.insertParticipationWindow({ id, runId, kind, phase: run.phase, sessionId, settlementPolicy, status: 'open', openedStepId: this.ctx.currentStepId(runId), requiredDelegateIds: JSON.stringify([...new Set(requiredDelegateIds)]) });
     const row = this.store.participationWindowRows(runId).find((item) => item.id === id);
     if (!row) throw new Error(`Participation window ${id} not found`);
-    return { window: this.windowView(row), created: true };
+    return { window: this.windowView(row, this.store.submissionResponderSets(runId)), created: true };
   }
 
   settleWindow(runId: string, windowId: string, status: 'settled' | 'cancelled' | 'ready_to_settle' | 'settling' | 'expired'): ParticipationWindowView {
     this.store.settleParticipationWindow(windowId, status, this.ctx.currentStepId(runId));
-    return this.windowView(this.store.participationWindowRows(runId).find((row) => row.id === windowId)!);
+    return this.windowView(this.store.participationWindowRows(runId).find((row) => row.id === windowId)!, this.store.submissionResponderSets(runId));
   }
 
   windows(runId: string, status?: ParticipationWindowStatus): ParticipationWindowView[] {
-    return this.store.participationWindowRows(runId, status).map((row) => this.windowView(row));
+    // §audit PERF-02: one grouped responder-set query for the whole projection.
+    const responderSets = this.store.submissionResponderSets(runId);
+    return this.store.participationWindowRows(runId, status).map((row) => this.windowView(row, responderSets));
   }
 
   window(runId: string, windowId: string): ParticipationWindowView | null {
     const row = this.store.participationWindowRows(runId).find((item) => item.id === windowId);
-    return row ? this.windowView(row) : null;
+    return row ? this.windowView(row, this.store.submissionResponderSets(runId)) : null;
   }
 
-  private windowView(row: Record<string, unknown>): ParticipationWindowView {
+  private windowView(row: Record<string, unknown>, responderSets?: Map<string, string[]>): ParticipationWindowView {
     let requiredDelegateIds: string[] = [];
     try { requiredDelegateIds = JSON.parse(String(row.required_delegate_ids ?? '[]')) as string[]; } catch { requiredDelegateIds = []; }
-    const submissions = this.store.submissionRows(String(row.run_id)).filter((submission) => submission.opportunity_id === row.id);
-    const receivedDelegateIds = [...new Set(
-      submissions
-        .filter((submission) => submission.status === 'validated' || submission.status === 'consumed' || submission.status === 'received')
-        .map((submission) => String(submission.delegate_id)),
-    )];
+    // §audit PERF-02: responder sets come from ONE grouped query shared by
+    // every window of the projection — never O(W × S) submission loads.
+    const receivedDelegateIds = responderSets?.get(String(row.id)) ?? [];
     return {
       id: String(row.id),
       runId: String(row.run_id),

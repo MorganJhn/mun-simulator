@@ -46,7 +46,8 @@ export function RunsPage({ runs, runsLoading, scenarios, onCreate, onOpen, onRes
   const integrityQueries = useQueries({
     queries: runs.map((run) => ({
       queryKey: ['integrity', run.id],
-      queryFn: () => request<IntegrityReport>(`/api/v1/runs/${run.id}/integrity`),
+      // §audit PERF-09: fast per-run health — deep integrity is on-demand only.
+      queryFn: () => request<IntegrityReport>(`/api/v2/runs/${run.id}/health`),
     })),
   });
   const exportQueries = useQueries({

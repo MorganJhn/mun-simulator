@@ -94,7 +94,8 @@ export function useWorkspaceControl(runId: string | undefined) {
 export function useWorkspaceIntegrity(runId: string | undefined) {
   return useQuery({
     queryKey: runKeys.integrity(runId ?? ''),
-    queryFn: () => apiRequest<IntegrityReport>(`/api/v1/runs/${runId}/integrity`),
+    // §audit PERF-09: fast per-run health; deep integrity is on-demand (Diagnostics).
+    queryFn: () => apiRequest<IntegrityReport>(`/api/v2/runs/${runId}/health`),
     enabled: Boolean(runId),
     retry: false,
   });

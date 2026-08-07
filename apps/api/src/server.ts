@@ -8,11 +8,11 @@ import type { ProposedDocumentCommit } from '../../../packages/application/src/d
 import type { CommitEffects } from '../../../packages/persistence/src/index.js';
 import { ChairCommandRequestSchema, CommandSchema, CreateRunSchema, DelegateParamsSchema, DocumentIdParamsSchema, DocumentRevisionParamsSchema, ErrorResponseSchema, ExportParamsSchema, MotionIdParamsSchema, ProviderParamsSchema, ProviderProbeSchema, RunIdParamsSchema, RunViewSchema, RuntimeSettingsSchema, SessionIdParamsSchema, StateQuerySchema, SubstreamActionBodySchema, SubstreamMessagesQuerySchema, SubstreamRoomParamsSchema, SubstreamSubmissionBodySchema, ToolCallViewSchema, type ChairCommandRequest, type RoomTurnSubmissionToolArgs, type RunConfig } from '../../../packages/contracts/src/index.js';
 import type { ControlAction } from '../../../packages/domain/src/run-control.js';
-import { resolvePrincipal, resolveView, type MUNView } from '../../../packages/application/src/visibility.js';
+import { requireDelegateGrant, requireOperator, resolvePrincipal, resolveRepresentedDelegate, resolveView, type MUNView, type RequestPrincipal } from '../../../packages/application/src/visibility.js';
 import { SubstreamService, type SubstreamAction } from '../../../packages/application/src/substream-service.js';
 export function buildServer(app: HarnessApplication) {
   const requestedLogLevel=process.env.MUN_LOG_LEVEL??'info';const logLevel=['fatal','error','warn','info','debug','trace','silent'].includes(requestedLogLevel)?requestedLogLevel:'info';
-  const server=Fastify({logger:{level:logLevel}});
+  const server=Fastify({logger:{level:logLevel},ajv:{customOptions:{removeAdditional:false}}});
   server.setErrorHandler((error,request,reply)=>{if(process.env.MUN_LOG_LEVEL==='debug')console.error('[api error]',(error as Error).stack??(error as Error).message);const known=error as Error&{code?:string;validation?:unknown};const validation=known.validation!==undefined;const missing=/not found/i.test(known.message);const status=validation?400:missing?404:known.code==='visibility_forbidden'?403:known.code==='run_busy'||known.code==='room_state_conflict'||known.code==='opportunity_conflict'?409:known.code==='invalid_request'||known.code==='invalid_submission'?400:500;return reply.code(status).send({error:{code:validation?'invalid_request':known.code??(missing?'not_found':'internal_error'),message:validation?'The request does not match the API contract.':status===500?'The server could not complete the request.':known.message,request_id:request.id,details:{}}});});
   const idempotencyKey=(request:{id:string;headers:Record<string,unknown>},reply:{code:(status:400)=>{send:(body:unknown)=>unknown}}):string|undefined=>{const value=request.headers['idempotency-key'];if(typeof value==='string'&&value.trim())return value;reply.code(400).send({error:{code:'idempotency_required',message:'Provide an Idempotency-Key header for this request.',request_id:request.id,details:{}}});return undefined;};
   // §12.3/§F1: X-MUN-View / ?view are display preferences, never
@@ -21,6 +21,14 @@ export function buildServer(app: HarnessApplication) {
   // reject with 403 before touching the store.
   const viewOf=(request:{headers:Record<string,unknown>;query?:unknown}):MUNView=>{const requested=(request.headers['x-mun-view']==='omniscient'||(typeof request.query==='object'&&request.query!==null&&'view' in request.query&&(request.query as {view?:unknown}).view==='omniscient'))?'omniscient':'public';try{return resolveView(resolvePrincipal(request.headers),requested);}catch{return 'public';}};
   const reply403=(request:{id:string},reply:import('fastify').FastifyReply)=>reply.code(403).send({error:{code:'visibility_forbidden',message:'Operator authentication is required for private diagnostics.',request_id:request.id,details:{}}});
+  // §remediation 5.3: ONE principal resolution for every request — grants
+  // come from the authoritative assignment store, never from headers.
+  const principalFrom=(request:{headers:Record<string,unknown>}):RequestPrincipal=>resolvePrincipal(request.headers,(principalId)=>app.delegateGrantsFor(principalId));
+  /** Centralized operator gate for Chair/administrative endpoints. The check
+   * runs BEFORE idempotency reservation, validation, or any store write. */
+  const guardOperator=(request:{id:string;headers:Record<string,unknown>},reply:import('fastify').FastifyReply,runId:string):boolean=>{
+    try{requireOperator(principalFrom(request),runId);return true;}catch{reply403(request,reply);return false;}
+  };
   // §F2: EventSource cannot set Authorization headers, so the operator UI
   // exchanges its principal for a short-lived signed stream ticket scoped to
   // (run, view, expiry). The ticket is never a reusable view flag: it is
@@ -131,14 +139,14 @@ app.projector.syncTo(runId,lastEventId);const buffered:unknown[]=[];const replay
       leases.release(runId, owner, acquired.epoch);
     };
     server.post('/api/v1/e2e/runs/:runId/script-motions',{schema:{params:IdParamsSchema,body:{type:'object',properties:{motions:{type:'object'}},required:['motions'],additionalProperties:false}}},async(request,reply)=>{
-      if (viewOf(request) !== 'omniscient') return reply403(request, reply);
       const runId = (request.params as { runId: string }).runId;
+      if (!guardOperator(request, reply, runId)) return;
       const body = request.body as { motions: Record<string, { motionType: 'present_draft_resolution'; draftResolutionId: string }> };
       return app.replaceMockScript(runId, body.motions);
     });
     server.post('/api/v1/e2e/runs/:runId/seed-draft-resolution',{schema:{params:IdParamsSchema}},async(request,reply)=>{
-      if (viewOf(request) !== 'omniscient') return reply403(request, reply);
       const runId = (request.params as { runId: string }).runId;
+      if (!guardOperator(request, reply, runId)) return;
       const chair = app.store.delegates(runId)[0];
       if (!chair) throw new Error('No delegates');
       const created = app.documents.createDocument({ runId, delegateId: chair.id, documentType: 'draft_resolution', title: 'Transparency and verification measures', topic: 'Transparency and verification measures', context: 'preparation' });
@@ -169,11 +177,14 @@ app.projector.syncTo(runId,lastEventId);const buffered:unknown[]=[];const replay
   server.get('/api/v2/runs/:runId/control',{schema:{params:IdParamsSchema}},async(request)=>app.controlView((request.params as {runId:string}).runId));
   // §Phase-7: procedural Chair control — a SEPARATE command type and
   // endpoint from execution control. Capabilities are server-computed;
-  // the frontend never infers eligibility.
-  server.get('/api/v2/runs/:runId/chair-capabilities',{schema:{params:IdParamsSchema}},async(request,reply)=>{if(viewOf(request)!=='omniscient')return reply403(request,reply);return app.chairCapabilities((request.params as {runId:string}).runId);});
-  server.post('/api/v2/runs/:runId/chair-commands',{schema:{params:IdParamsSchema,body:ChairCommandRequestSchema}},async(request,reply)=>{
-    const key=idempotencyKey(request,reply);if(!key)return;
+  // the frontend never infers eligibility. §remediation 4.2: BOTH routes
+  // require an authenticated operator principal; the POST gate runs before
+  // idempotency reservation, validation, or any store insert.
+  server.get('/api/v2/runs/:runId/chair-capabilities',{schema:{params:IdParamsSchema,response:{403:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;return app.chairCapabilities(runId);});
+  server.post('/api/v2/runs/:runId/chair-commands',{schema:{params:IdParamsSchema,body:ChairCommandRequestSchema,response:{400:ErrorResponseSchema,403:ErrorResponseSchema,404:ErrorResponseSchema,409:ErrorResponseSchema,500:ErrorResponseSchema}}},async(request,reply)=>{
     const runId=(request.params as {runId:string}).runId;
+    if(!guardOperator(request,reply,runId))return;
+    const key=idempotencyKey(request,reply);if(!key)return;
     try{return await app.submitChairCommand(runId,key,request.body as ChairCommandRequest);}
     catch(error){const known=error as Error & {code?:string;details?:unknown};
       const status=known.code==='stale_expectations'||known.code==='idempotency_conflict'||known.code==='document_not_approved'?409:known.code==='invalid_request'?400:known.code==='not_found'?404:500;
@@ -182,10 +193,10 @@ app.projector.syncTo(runId,lastEventId);const buffered:unknown[]=[];const replay
   // §Phase-7 controller-neutral delegate surface: assignments, durable
   // opportunities, submissions, direct notes. Private data is never served
   // to public viewers.
-  server.get('/api/v2/runs/:runId/controllers',{schema:{params:IdParamsSchema}},async(request,reply)=>{if(viewOf(request)!=='omniscient')return reply403(request,reply);return app.listControllerAssignments((request.params as {runId:string}).runId);});
-  server.post('/api/v2/runs/:runId/controllers',{schema:{params:IdParamsSchema,body:{type:'object',properties:{delegateId:{type:'string'},controllerType:{enum:['agent','human','assisted']},principalId:{type:'string'}},required:['delegateId','controllerType'],additionalProperties:false}}},async(request,reply)=>{
-    if(viewOf(request)!=='omniscient')return reply403(request,reply);
-    const params=request.params as {runId:string};const body=request.body as {delegateId:string;controllerType:'agent'|'human'|'assisted';principalId?:string};
+  server.get('/api/v2/runs/:runId/controllers',{schema:{params:IdParamsSchema,response:{403:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;return app.listControllerAssignments(runId);});
+  server.post('/api/v2/runs/:runId/controllers',{schema:{params:IdParamsSchema,body:{type:'object',properties:{delegateId:{type:'string'},controllerType:{enum:['agent','human','assisted']},principalId:{type:'string'}},required:['delegateId','controllerType'],additionalProperties:false},response:{400:ErrorResponseSchema,403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request,reply)=>{
+    const params=request.params as {runId:string};if(!guardOperator(request,reply,params.runId))return;
+    const body=request.body as {delegateId:string;controllerType:'agent'|'human'|'assisted';principalId?:string};
     try{return app.assignDelegateController(params.runId,body.delegateId,body.controllerType,body.principalId);}
     catch(error){const known=error as Error & {code?:string};return reply.code(known.code==='not_found'?404:400).send({error:{code:known.code??'internal_error',message:known.message,request_id:request.id,details:{}}});}
   });
@@ -196,31 +207,27 @@ app.projector.syncTo(runId,lastEventId);const buffered:unknown[]=[];const replay
     try{return app.submitDelegateAction(params.runId,{...body,opportunityId:params.opportunityId,principalId:body.principalId,commandId:key});}
     catch(error){const known=error as Error & {code?:string};return reply.code(known.code==='idempotency_conflict'?409:400).send({error:{code:known.code??'internal_error',message:known.message,request_id:request.id,details:{}}});}
   });
-  server.get('/api/v2/runs/:runId/submissions',{schema:{params:IdParamsSchema}},async(request,reply)=>{if(viewOf(request)!=='omniscient')return reply403(request,reply);return app.listDelegateSubmissions((request.params as {runId:string}).runId);});
-  server.get('/api/v2/runs/:runId/notes',{schema:{params:IdParamsSchema}},async(request,reply)=>{if(viewOf(request)!=='omniscient')return reply403(request,reply);return app.listDirectNotes((request.params as {runId:string}).runId);});
-  server.post('/api/v2/runs/:runId/notes',{schema:{params:IdParamsSchema,body:{type:'object',properties:{senderDelegateId:{type:'string'},recipientKind:{enum:['delegate','group','chair','all']},recipientJson:{type:'string'},subject:{type:'string'},text:{type:'string'},contextKind:{type:'string'},contextId:{type:['string','null']}},required:['senderDelegateId','recipientKind','recipientJson','text'],additionalProperties:false}}},async(request,reply)=>{
-    if(viewOf(request)!=='omniscient')return reply403(request,reply);
-    const runId=(request.params as {runId:string}).runId;
+  server.get('/api/v2/runs/:runId/submissions',{schema:{params:IdParamsSchema,response:{403:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;return app.listDelegateSubmissions(runId);});
+  server.get('/api/v2/runs/:runId/notes',{schema:{params:IdParamsSchema,response:{403:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;return app.listDirectNotes(runId);});
+  server.post('/api/v2/runs/:runId/notes',{schema:{params:IdParamsSchema,body:{type:'object',properties:{senderDelegateId:{type:'string'},recipientKind:{enum:['delegate','group','chair','all']},recipientJson:{type:'string'},subject:{type:'string'},text:{type:'string'},contextKind:{type:'string'},contextId:{type:['string','null']}},required:['senderDelegateId','recipientKind','recipientJson','text'],additionalProperties:false},response:{400:ErrorResponseSchema,403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request,reply)=>{
+    const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;
     try{return app.sendDirectNote(runId,request.body as Parameters<typeof app.sendDirectNote>[1]);}
     catch(error){const known=error as Error & {code?:string};return reply.code(known.code==='not_found'?404:400).send({error:{code:known.code??'internal_error',message:known.message,request_id:request.id,details:{}}});}
   });
   // §Phase-7 position-paper workflow (Phase 3 substrate; private).
-  server.get('/api/v2/runs/:runId/delegates/:delegateId/position-paper',{schema:{params:DelegateParamsSchema}},async(request,reply)=>{
-    if(viewOf(request)!=='omniscient')return reply403(request,reply);
-    const params=request.params as {runId:string;delegateId:string};
+  server.get('/api/v2/runs/:runId/delegates/:delegateId/position-paper',{schema:{params:DelegateParamsSchema,response:{403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request,reply)=>{
+    const params=request.params as {runId:string;delegateId:string};if(!guardOperator(request,reply,params.runId))return;
     const paper=app.positionPaper(params.runId,params.delegateId);
     if(!paper)return reply.code(404).send({error:{code:'not_found',message:'No position paper for this delegate.',request_id:request.id,details:{}}});
     return paper;
   });
-  server.post('/api/v2/runs/:runId/delegates/:delegateId/position-paper/revisions',{schema:{params:DelegateParamsSchema,body:{type:'object',properties:{title:{type:'string'},topic:{type:'string'},clauses:{type:'array',items:{type:'object',properties:{section:{enum:['preambulatory','operative']},text:{type:'string'}},required:['section','text'],additionalProperties:false}}},required:['title'],additionalProperties:false}}},async(request,reply)=>{
-    if(viewOf(request)!=='omniscient')return reply403(request,reply);
-    const params=request.params as {runId:string;delegateId:string};
+  server.post('/api/v2/runs/:runId/delegates/:delegateId/position-paper/revisions',{schema:{params:DelegateParamsSchema,body:{type:'object',properties:{title:{type:'string'},topic:{type:'string'},clauses:{type:'array',items:{type:'object',properties:{section:{enum:['preambulatory','operative']},text:{type:'string'}},required:['section','text'],additionalProperties:false}}},required:['title'],additionalProperties:false},response:{400:ErrorResponseSchema,403:ErrorResponseSchema}}},async(request,reply)=>{
+    const params=request.params as {runId:string;delegateId:string};if(!guardOperator(request,reply,params.runId))return;
     try{return app.revisePositionPaper(params.runId,params.delegateId,request.body as {title:string;topic?:string;clauses?:Array<{section:'preambulatory'|'operative';text:string}>});}
     catch(error){const known=error as Error & {code?:string};return reply.code(400).send({error:{code:known.code??'internal_error',message:known.message,request_id:request.id,details:{}}});}
   });
-  server.post('/api/v2/runs/:runId/delegates/:delegateId/position-paper/submit',{schema:{params:DelegateParamsSchema}},async(request,reply)=>{
-    if(viewOf(request)!=='omniscient')return reply403(request,reply);
-    const params=request.params as {runId:string;delegateId:string};
+  server.post('/api/v2/runs/:runId/delegates/:delegateId/position-paper/submit',{schema:{params:DelegateParamsSchema,response:{400:ErrorResponseSchema,403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request,reply)=>{
+    const params=request.params as {runId:string;delegateId:string};if(!guardOperator(request,reply,params.runId))return;
     try{app.submitPositionPaper(params.runId,params.delegateId);return {submitted:true};}
     catch(error){const known=error as Error & {code?:string};return reply.code(known.code==='not_found'?404:400).send({error:{code:known.code??'internal_error',message:known.message,request_id:request.id,details:{}}});}
   });

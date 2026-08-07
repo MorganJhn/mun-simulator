@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowLeft, Send } from 'lucide-react';
+import { ArrowLeft, Send, TerminalSquare } from 'lucide-react';
 import type {
   Delegate,
   SubstreamActionBody,
@@ -14,7 +14,10 @@ import type {
   SubstreamSummary,
 } from '../types.js';
 import { formatClock, request, title } from '../lib.js';
-import { InlineNotice, SectionHeader, StatusIndicator } from './primitives.js';
+import { InlineNotice, SectionHeader, StatusIndicator, Tip } from './primitives.js';
+import { Select, Textarea } from './ui/input.js';
+import { Button } from './ui/button.js';
+import type { DelegateGrantOption } from '../api/participation-queries.js';
 import { SubstreamMembers } from './SubstreamMembers.js';
 import { DocumentWorkspace } from './DocumentWorkspace.js';
 import { RoomTurnBudget } from './RoomTurnBudget.js';
@@ -27,6 +30,10 @@ export type SubstreamRoomProps = {
   detail: SubstreamDetail | undefined;
   detailLoading: boolean;
   delegates: Delegate[];
+  /** Server-authorized represented-delegate options (ui-revamp §15.3);
+   * the adapter supplies observe-only options until the remediation binds
+   * real grants. */
+  grantOptions: DelegateGrantOption[];
   representedDelegateId: string | undefined;
   onRepresentedDelegateChange: (delegateId: string | undefined) => void;
   onBack: () => void;
@@ -37,7 +44,7 @@ export type SubstreamRoomProps = {
  * thread, members, working paper, and the cycle turn budget. Messages poll
  * GET .../messages?after=<latest> every 4 s while the room is active; no
  * other private room data is polled. */
-export function SubstreamRoom({ runId, room, detail, detailLoading, delegates, representedDelegateId, onRepresentedDelegateChange, onBack, onChanged }: SubstreamRoomProps) {
+export function SubstreamRoom({ runId, room, detail, detailLoading, delegates, grantOptions, representedDelegateId, onRepresentedDelegateChange, onBack, onChanged }: SubstreamRoomProps) {
   const status = detail?.room.status ?? room.status;
   const session = detail?.session ?? undefined;
   const cycle = session?.cycle;
@@ -55,6 +62,13 @@ export function SubstreamRoom({ runId, room, detail, detailLoading, delegates, r
   const [actionPending, setActionPending] = useState(false);
   const [actionError, setActionError] = useState<string | undefined>();
   const [actionDone, setActionDone] = useState<string | undefined>();
+  // Form-based turn composer (ui-revamp §15.4): domain fields by default;
+  // raw JSON behind an explicitly labeled developer control.
+  const [formMessage, setFormMessage] = useState('');
+  const [formAddressed, setFormAddressed] = useState<string[]>([]);
+  const [formResponseRequested, setFormResponseRequested] = useState(false);
+  const [formTerminalAction, setFormTerminalAction] = useState<'post_room_message' | 'yield_room_turn' | 'leave_room'>('post_room_message');
+  const [showRaw, setShowRaw] = useState(false);
 
   useEffect(() => {
     setAfter(0);
@@ -65,6 +79,11 @@ export function SubstreamRoom({ runId, room, detail, detailLoading, delegates, r
     setActionError(undefined);
     setActionDone(undefined);
     setActionPending(false);
+    setFormMessage('');
+    setFormAddressed([]);
+    setFormResponseRequested(false);
+    setFormTerminalAction('post_room_message');
+    setShowRaw(false);
   }, [room.id]);
 
   const messages = useQuery({
@@ -119,17 +138,39 @@ export function SubstreamRoom({ runId, room, detail, detailLoading, delegates, r
         setSubmitError((current) => ({ ...current, [opportunity.id]: 'The room has no parent session; submissions are not possible.' }));
         return;
       }
-      const raw = drafts[opportunity.id] ?? '';
       let submission: Record<string, unknown>;
-      try {
-        submission = JSON.parse(raw) as Record<string, unknown>;
-      } catch {
-        setSubmitError((current) => ({ ...current, [opportunity.id]: 'Submission is not valid JSON.' }));
-        return;
-      }
-      if (typeof submission !== 'object' || submission === null || Array.isArray(submission)) {
-        setSubmitError((current) => ({ ...current, [opportunity.id]: 'Submission must be a JSON object.' }));
-        return;
+      if (showRaw) {
+        const raw = drafts[opportunity.id] ?? '';
+        try {
+          submission = JSON.parse(raw) as Record<string, unknown>;
+        } catch {
+          setSubmitError((current) => ({ ...current, [opportunity.id]: 'Submission is not valid JSON.' }));
+          return;
+        }
+        if (typeof submission !== 'object' || submission === null || Array.isArray(submission)) {
+          setSubmitError((current) => ({ ...current, [opportunity.id]: 'Submission must be a JSON object.' }));
+          return;
+        }
+      } else {
+        if (formTerminalAction === 'post_room_message' && formMessage.trim() === '') {
+          setSubmitError((current) => ({ ...current, [opportunity.id]: 'Enter a message for the room.' }));
+          return;
+        }
+        submission = {
+          opportunity_id: opportunity.id,
+          room_id: room.id,
+          room_actions: [],
+          terminal_action: formTerminalAction,
+          ...(formTerminalAction === 'post_room_message'
+            ? {
+                message: {
+                  text: formMessage.trim(),
+                  ...(formAddressed.length > 0 ? { addressed_delegate_ids: formAddressed } : {}),
+                  response_requested: formResponseRequested,
+                },
+              }
+            : {}),
+        };
       }
       const body: SubstreamSubmissionBody = {
         expected_parent_session_id: room.parentSessionId,
@@ -213,18 +254,23 @@ export function SubstreamRoom({ runId, room, detail, detailLoading, delegates, r
             {session.finalCycle ? <span className="access-badge access-badge--request_to_join">Final cycle</span> : null}
           </span>
         ) : null}
-        {delegates.length > 0 ? (
+        {grantOptions.length > 1 ? (
           <span className="substream-join substream-join--header">
-            <label htmlFor={`act-as-${room.id}`}>Act as</label>
+            <label htmlFor={`act-as-${room.id}`}>Representing</label>
             <select
               id={`act-as-${room.id}`}
               value={representedDelegateId ?? ''}
               onChange={(event) => onRepresentedDelegateChange(event.target.value || undefined)}
             >
-              {delegates.map((delegate) => (
-                <option key={delegate.id} value={delegate.id}>{delegate.country}</option>
+              {grantOptions.map((option) => (
+                <option key={option.delegateId} value={option.delegateId}>{option.country}{option.controllerType === 'human' ? ' · Human controlled' : option.controllerType === 'assisted' ? ' · Assisted' : ''}</option>
               ))}
             </select>
+            {grantOptions.length === 1 ? <span className="substream-join__acting">Acting on behalf of {grantOptions[0]!.country}</span> : null}
+          </span>
+        ) : grantOptions.length === 1 ? (
+          <span className="substream-join substream-join--header">
+            <span className="substream-join__acting">Acting on behalf of {grantOptions[0]!.country}</span>
           </span>
         ) : null}
       </div>
@@ -242,17 +288,94 @@ export function SubstreamRoom({ runId, room, detail, detailLoading, delegates, r
                 </span>
               </div>
               <div className="substream-submit">
-                <textarea
-                  aria-label={`Turn submission for ${countryOf(opportunity.delegateId)}`}
-                  aria-invalid={Boolean(submitError[opportunity.id])}
-                  value={drafts[opportunity.id] ?? defaultDraft(opportunity, room)}
-                  onChange={(event) => setDrafts((current) => ({ ...current, [opportunity.id]: event.target.value }))}
-                  spellCheck={false}
-                />
+                {showRaw ? (
+                  <>
+                    <Textarea
+                      aria-label={`Raw turn submission for ${countryOf(opportunity.delegateId)}`}
+                      aria-invalid={Boolean(submitError[opportunity.id])}
+                      value={drafts[opportunity.id] ?? defaultDraft(opportunity, room)}
+                      onChange={(event) => setDrafts((current) => ({ ...current, [opportunity.id]: event.target.value }))}
+                      spellCheck={false}
+                    />
+                    <p className="substream-submit__dev-note">Raw submission — developer control. Standard turns use the form above.</p>
+                  </>
+                ) : (
+                  <div className="substream-turn-form">
+                    <div className="ui-field">
+                      <label className="ui-field__label" htmlFor={`msg-${opportunity.id}`}>Message</label>
+                      <Textarea
+                        id={`msg-${opportunity.id}`}
+                        value={formMessage}
+                        onChange={(event) => setFormMessage(event.target.value)}
+                        placeholder="Message to the room"
+                        aria-label="Message text"
+                      />
+                    </div>
+                    <div className="substream-turn-form__row">
+                      <div className="ui-field">
+                        <label className="ui-field__label" htmlFor={`terminal-${opportunity.id}`}>End turn with</label>
+                        <Select
+                          id={`terminal-${opportunity.id}`}
+                          value={formTerminalAction}
+                          onChange={(event) => setFormTerminalAction(event.target.value as typeof formTerminalAction)}
+                        >
+                          <option value="post_room_message">Post room message</option>
+                          <option value="yield_room_turn">Yield room turn</option>
+                          <option value="leave_room">Leave room</option>
+                        </Select>
+                      </div>
+                      <div className="ui-field">
+                        <span className="ui-field__label">Response requested</span>
+                        <label className="ui-checkbox-row">
+                          <input
+                            type="checkbox"
+                            className="ui-checkbox"
+                            checked={formResponseRequested}
+                            onChange={(event) => setFormResponseRequested(event.target.checked)}
+                          />
+                          <span>Ask for a reply</span>
+                        </label>
+                      </div>
+                    </div>
+                    <div className="ui-field">
+                      <span className="ui-field__label">Address delegates</span>
+                      <div className="substream-turn-form__addressed">
+                        {delegates
+                          .filter((delegate) => delegate.id !== representedDelegateId)
+                          .map((delegate) => (
+                            <label key={delegate.id} className="ui-checkbox-row">
+                              <input
+                                type="checkbox"
+                                className="ui-checkbox"
+                                checked={formAddressed.includes(delegate.id)}
+                                onChange={(event) => {
+                                  setFormAddressed((current) =>
+                                    event.target.checked ? [...current, delegate.id] : current.filter((id) => id !== delegate.id),
+                                  );
+                                }}
+                              />
+                              <span>{delegate.country}</span>
+                            </label>
+                          ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
                 <div className="substream-submit__row">
-                  <button type="button" className="btn btn--sm btn--primary" disabled={submitPending === opportunity.id} onClick={() => void submitTurn(opportunity)}>
+                  <Button size="sm" loading={submitPending === opportunity.id} onClick={() => void submitTurn(opportunity)}>
                     <Send size={13} />Submit turn
-                  </button>
+                  </Button>
+                  <Tip label={showRaw ? 'Hide the raw JSON editor' : 'Raw JSON editor — developer control (ui-revamp §15.4)'}>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      icon={<TerminalSquare size={13} />}
+                      aria-pressed={showRaw}
+                      onClick={() => setShowRaw((current) => !current)}
+                    >
+                      {showRaw ? 'Hide raw JSON' : 'Raw submission'}
+                    </Button>
+                  </Tip>
                   {submitPending === opportunity.id ? <span className="substream-submit__done">Submitting…</span> : null}
                   {submitDone[opportunity.id] ? <span className="substream-submit__done">{submitDone[opportunity.id]}</span> : null}
                   {submitError[opportunity.id] ? <span className="substream-submit__error">{submitError[opportunity.id]}</span> : null}

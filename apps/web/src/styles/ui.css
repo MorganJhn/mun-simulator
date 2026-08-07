@@ -1,0 +1,241 @@
+/* ---------------------------------------------------------------------------
+   Source-owned application primitives (ui-revamp §5.2, §6)
+   One control language for the revised workspace surfaces. Uses the
+   canonical tokens from styles.css (:root); no per-component palettes.
+   --------------------------------------------------------------------------- */
+
+/* -- Button --------------------------------------------------------------- */
+
+.ui-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: var(--radius-control);
+  font: 500 13px/1 var(--font-ui, var(--font-sans));
+  color: var(--text-primary);
+  background: transparent;
+  border: 1px solid transparent;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.ui-button:focus-visible {
+  outline: 2px solid var(--accent-focus, #7aa4ff);
+  outline-offset: 1px;
+}
+
+.ui-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.ui-button--sm { height: var(--control-height-sm); padding: 0 10px; font-size: 12px; }
+.ui-button--md { height: var(--control-height); padding: 0 14px; }
+.ui-button--lg { height: var(--control-height-lg); padding: 0 18px; font-size: 14px; }
+.ui-button--icon { height: var(--control-height); width: var(--control-height); padding: 0; }
+.ui-button--icon-sm { height: var(--control-height-sm); width: var(--control-height-sm); padding: 0; }
+
+.ui-button--primary { background: var(--color-primary, var(--accent)); color: #fff; }
+.ui-button--primary:hover:not(:disabled) { background: var(--color-primary-hover, var(--accent-hover)); }
+
+.ui-button--secondary { background: var(--panel-muted, #f8fafc); border-color: var(--border-default, #dfe4ea); color: var(--text-primary); }
+.ui-button--secondary:hover:not(:disabled) { background: var(--panel-hover, #f1f5f9); }
+
+.ui-button--outline { background: var(--panel-bg, #fff); border-color: var(--border-strong, #c7ced8); color: var(--text-primary); }
+.ui-button--outline:hover:not(:disabled) { background: var(--panel-muted, #f8fafc); }
+
+.ui-button--ghost { color: var(--text-secondary); }
+.ui-button--ghost:hover:not(:disabled) { background: var(--panel-hover, #f1f5f9); color: var(--text-primary); }
+
+.ui-button--danger { background: var(--danger, #b42318); color: #fff; }
+.ui-button--danger:hover:not(:disabled) { background: #99201a; }
+
+.ui-button__icon { display: inline-flex; }
+.ui-button__spinner { animation: ui-spin 700ms linear infinite; }
+
+@keyframes ui-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* -- Input / textarea / select / field ------------------------------------- */
+
+.ui-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.ui-field__label { font-size: 12px; font-weight: 600; color: var(--text-secondary); }
+.ui-field__required { color: var(--danger, #b42318); }
+.ui-field__hint { font-size: 11.5px; color: var(--text-muted); }
+.ui-field__error { font-size: 12px; color: var(--danger, #b42318); }
+
+.ui-input,
+.ui-select,
+.ui-textarea {
+  width: 100%;
+  min-width: 0;
+  height: var(--control-height);
+  padding: 0 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-default, #dfe4ea);
+  background: var(--panel-bg, #fff);
+  color: var(--text-primary);
+  font: 400 13px/1.35 var(--font-ui, var(--font-sans));
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.ui-textarea { height: auto; min-height: 84px; padding: 8px 10px; resize: vertical; }
+
+.ui-input:focus-visible,
+.ui-select:focus-visible,
+.ui-textarea:focus-visible {
+  outline: none;
+  border-color: var(--accent, #1f5fa8);
+  box-shadow: 0 0 0 2px var(--accent-muted, #eaf1ff);
+}
+
+.ui-input:disabled,
+.ui-select:disabled,
+.ui-textarea:disabled {
+  background: var(--panel-muted, #f8fafc);
+  color: var(--text-disabled);
+  cursor: not-allowed;
+}
+
+.ui-input--invalid { border-color: var(--danger, #b42318); }
+
+.ui-select {
+  appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, var(--text-muted) 50%), linear-gradient(135deg, var(--text-muted) 50%, transparent 50%);
+  background-position: calc(100% - 15px) 50%, calc(100% - 10px) 50%;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+  padding-right: 26px;
+}
+
+/* -- Checkbox / radio / switch --------------------------------------------- */
+
+.ui-checkbox-row { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; }
+.ui-checkbox { accent-color: var(--accent, #1f5fa8); width: 15px; height: 15px; }
+.ui-checkbox:focus-visible { outline: 2px solid var(--accent-focus, #7aa4ff); outline-offset: 2px; }
+
+.ui-radio-group { display: flex; flex-direction: column; gap: 4px; }
+.ui-radio-row { display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border-radius: var(--radius-control); cursor: pointer; font-size: 13px; }
+.ui-radio-row:hover { background: var(--panel-hover, #f1f5f9); }
+.ui-radio-row:has(.ui-radio:focus-visible) { outline: 2px solid var(--accent-focus, #7aa4ff); outline-offset: 1px; }
+.ui-radio { accent-color: var(--accent, #1f5fa8); margin-top: 2px; }
+.ui-radio-row__body { display: flex; flex-direction: column; gap: 1px; }
+.ui-radio-row__label { font-weight: 500; }
+.ui-radio-row__description { font-size: 11.5px; color: var(--text-muted); }
+
+.ui-switch-row { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; }
+.ui-switch { position: relative; display: inline-block; }
+.ui-switch__input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+.ui-switch__input:focus-visible + .ui-switch__track { outline: 2px solid var(--accent-focus, #7aa4ff); outline-offset: 2px; }
+.ui-switch__track {
+  display: block; width: 34px; height: 20px; border-radius: 999px;
+  background: var(--border-strong, #c7ced8); transition: background-color 120ms ease; position: relative;
+}
+.ui-switch[data-on="true"] .ui-switch__track { background: var(--accent, #1f5fa8); }
+.ui-switch__thumb {
+  position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
+  background: #fff; transition: transform 120ms ease;
+}
+.ui-switch[data-on="true"] .ui-switch__thumb { transform: translateX(14px); }
+.ui-switch-row__label { font-size: 13px; }
+
+/* -- Separator / scroll area / collapsible --------------------------------- */
+
+.ui-separator--horizontal { height: 1px; background: var(--border-subtle, #e9edf2); border: 0; margin: 0; }
+.ui-separator--vertical { width: 1px; align-self: stretch; background: var(--border-subtle, #e9edf2); }
+
+.ui-scroll-area { overflow: auto; min-height: 0; }
+
+.ui-collapsible__trigger {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px;
+  border: 0; background: transparent; border-radius: var(--radius-control);
+  font: 600 13px var(--font-ui, var(--font-sans)); color: var(--text-primary); cursor: pointer; text-align: left;
+}
+.ui-collapsible__trigger:hover { background: var(--panel-hover, #f1f5f9); }
+.ui-collapsible__trigger:focus-visible { outline: 2px solid var(--accent-focus, #7aa4ff); outline-offset: -1px; }
+.ui-collapsible__content { padding: 2px 8px 8px; }
+
+/* -- Popover ---------------------------------------------------------------- */
+
+.ui-popover {
+  position: absolute;
+  z-index: 60;
+  min-width: 220px;
+  max-width: min(420px, 92vw);
+  max-height: min(480px, 70vh);
+  overflow: auto;
+  background: var(--panel-bg, #fff);
+  border: 1px solid var(--border-default, #dfe4ea);
+  border-radius: var(--radius-overlay);
+  box-shadow: var(--shadow-overlay);
+  padding: 4px;
+}
+.ui-popover--end { right: 0; top: calc(100% + 6px); }
+.ui-popover--start { left: 0; top: calc(100% + 6px); }
+
+/* -- Command palette -------------------------------------------------------- */
+
+.ui-command__search { position: relative; }
+.ui-command__search-icon { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--text-muted); pointer-events: none; }
+.ui-command__search-input { padding-left: 30px; }
+.ui-command__list { display: flex; flex-direction: column; margin-top: 6px; max-height: 40vh; overflow: auto; }
+.ui-command__item {
+  display: flex; align-items: center; gap: 8px; padding: 7px 10px; border: 0; background: transparent;
+  border-radius: var(--radius-control); font: 400 13px var(--font-ui, var(--font-sans)); color: var(--text-primary);
+  text-align: left; cursor: pointer;
+}
+.ui-command__item:hover, .ui-command__item:focus-visible { background: var(--panel-hover, #f1f5f9); outline: none; }
+.ui-command__item:disabled { color: var(--text-disabled); cursor: not-allowed; }
+.ui-command__item-icon { color: var(--text-muted); display: inline-flex; }
+.ui-command__item-label { flex: 0 0 auto; }
+.ui-command__item-description { margin-left: auto; font-size: 11.5px; color: var(--text-muted); }
+.ui-command__empty { padding: 14px 10px; text-align: center; color: var(--text-muted); font-size: 12.5px; }
+
+/* -- Alert dialog ----------------------------------------------------------- */
+
+.ui-alert-dialog { display: flex; gap: 12px; padding: 18px 18px 16px; }
+.ui-alert-dialog__icon { color: var(--danger, #b42318); margin-top: 1px; }
+.ui-alert-dialog__body { flex: 1; min-width: 0; }
+.ui-alert-dialog__title { font-size: 14px; font-weight: 600; margin: 0 0 4px; }
+.ui-alert-dialog__description { font-size: 12.5px; color: var(--text-secondary); line-height: 1.5; }
+.ui-alert-dialog__actions { display: flex; justify-content: flex-end; gap: 8px; padding: 0 18px 16px; }
+
+/* -- Toast ------------------------------------------------------------------ */
+
+.ui-toast-viewport {
+  position: fixed; bottom: 16px; right: 16px; z-index: 90;
+  display: flex; flex-direction: column; gap: 8px; width: min(360px, 92vw);
+}
+.ui-toast {
+  display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px;
+  background: var(--panel-bg, #fff); border: 1px solid var(--border-default, #dfe4ea);
+  border-left-width: 3px; border-radius: var(--radius-panel); box-shadow: var(--shadow-overlay);
+}
+.ui-toast--success { border-left-color: var(--success, #147a57); }
+.ui-toast--error { border-left-color: var(--danger, #b42318); }
+.ui-toast--info { border-left-color: var(--info, #2f6fed); }
+.ui-toast__icon { margin-top: 1px; }
+.ui-toast--success .ui-toast__icon { color: var(--success, #147a57); }
+.ui-toast--error .ui-toast__icon { color: var(--danger, #b42318); }
+.ui-toast--info .ui-toast__icon { color: var(--info, #2f6fed); }
+.ui-toast__body { flex: 1; min-width: 0; }
+.ui-toast__title { font-size: 13px; font-weight: 600; }
+.ui-toast__description { font-size: 12px; color: var(--text-secondary); margin-top: 2px; }
+.ui-toast__close { border: 0; background: transparent; color: var(--text-muted); cursor: pointer; padding: 2px; border-radius: 4px; }
+.ui-toast__close:hover { color: var(--text-primary); }
+.ui-toast__close:focus-visible { outline: 2px solid var(--accent-focus, #7aa4ff); }
+
+/* -- Workspace rail section labels (shared with the new shell) -------------- */
+
+.ws-section__label {
+  font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+  color: var(--text-muted); padding: 0 2px 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-button__spinner { animation: none; }
+  .ui-button, .ui-switch__track, .ui-switch__thumb { transition: none; }
+}

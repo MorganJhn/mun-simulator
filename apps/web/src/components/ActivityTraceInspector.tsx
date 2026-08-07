@@ -18,7 +18,8 @@ import { formatClock, formatTime } from '../lib.js';
 import { durationLabel, statusTone, title } from '../present.js';
 import type { ActivityTraceVm, TraceNodeVm, TracePreviewVm } from '../committeeWorkspace.model.js';
 import { CodeViewer, StatusIndicator } from './primitives.js';
-import { FlagAvatar } from './CommitteeStream.js';
+import { OpenTraceGraphButton } from './trace-graph/TraceGraphExplorer.js';
+import { FlagAvatar } from './workspace/ProceedingsStream.js';
 import '../styles/workspace.css';
 
 export type ActivityTraceInspectorProps = {
@@ -95,7 +96,10 @@ export function ActivityTraceInspector({ activity, trace, delegates, historical,
       {!overlay ? (
         <header className="inspector__header">
           <span className="inspector__eyebrow">SELECTED ACTIVITY TRACE</span>
-          <button type="button" className="btn btn--icon" aria-label="Close inspector" onClick={onClose}><X size={16} /></button>
+          <span className="inspector__header-actions">
+            <OpenTraceGraphButton trace={trace} />
+            <button type="button" className="btn btn--icon" aria-label="Close inspector" onClick={onClose}><X size={16} /></button>
+          </span>
         </header>
       ) : null}
 

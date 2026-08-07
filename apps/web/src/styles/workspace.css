@@ -121,6 +121,46 @@
   padding: var(--space-4);
 }
 
+/* Workspace integrity status (ui-revamp §18.8): one compact line, three
+   states, link to Diagnostics. Never the full report. */
+.workspace-integrity {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0 var(--space-4) var(--space-4);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  text-decoration: none;
+}
+
+.workspace-integrity[data-state='passed'] {
+  color: var(--success);
+}
+
+.workspace-integrity[data-state='warning'] {
+  color: var(--warning);
+}
+
+.workspace-integrity[data-state='unavailable'] {
+  color: var(--text-muted);
+}
+
+.workspace-integrity__link {
+  margin-left: auto;
+  color: inherit;
+  opacity: 0.85;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.workspace-integrity:hover .workspace-integrity__link {
+  opacity: 1;
+}
+
 .workspace-controls-sheet {
   padding: var(--space-2) 0 var(--space-4);
 }
@@ -243,6 +283,30 @@
 }
 
 .pbp__context-detail {
+  color: var(--color-text-muted);
+}
+
+/* §18.6: the run is blocked on required human input — never looks executing. */
+.pbp__blocking {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-warning-border, var(--line-subtle));
+  border-radius: var(--radius-sm);
+  background: var(--color-warning-subtle, var(--surface-subtle));
+}
+
+.pbp__blocking-title {
+  font-weight: 600;
+  font-size: var(--text-xs);
+  color: var(--color-warning, var(--text-secondary));
+}
+
+.pbp__blocking-detail {
+  font-size: var(--text-2xs);
+  line-height: 1.45;
   color: var(--color-text-muted);
 }
 
@@ -1627,6 +1691,13 @@
   flex: none;
 }
 
+.inspector__header-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: none;
+}
+
 .inspector__eyebrow {
   font-size: 10px;
   font-weight: 700;
@@ -2373,3 +2444,62 @@
 .document-inspector__clause { margin: 4px 0; font-size: 12.5px; color: #d7dee8; line-height: 1.45; }
 .document-inspector__clause-index { color: #8b96a8; }
 .document-inspector__presentation { margin: 4px 0; font-size: 12.5px; color: #d7dee8; }
+
+/* ---------------------------------------------------------------------------
+ * Session history inspector (§12.2-§12.3): compact session rows in the
+ * right inspector. Canonical tokens only (styles.css :root).
+ * ------------------------------------------------------------------------- */
+.session-history {
+  list-style: none;
+  margin: 0;
+  padding: var(--space-2) var(--space-4) var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.session-history__row {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  padding: var(--space-3);
+}
+
+.session-history__row[data-status='open'] {
+  border-left: 3px solid var(--color-success);
+}
+
+.session-history__row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.session-history__kind {
+  font-size: var(--text-sm);
+  font-weight: 650;
+  color: var(--color-text);
+}
+
+.session-history__topic {
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  line-height: 1.45;
+}
+
+.session-history__row .definition-list {
+  margin-top: var(--space-2);
+}
+
+.session-history__row .definition-list__row {
+  grid-template-columns: 64px minmax(0, 1fr);
+}
+
+/* Workspace header Sessions entry (ui-revamp §12.2). */
+.session-entry-button.is-active {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+  background: var(--color-primary-subtle);
+}

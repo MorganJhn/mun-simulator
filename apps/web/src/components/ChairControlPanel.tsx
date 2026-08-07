@@ -11,6 +11,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Gavel, Loader2, RefreshCw, Send } from 'lucide-react';
 import type { ChairActionName, ChairCapabilities, ChairCommandView, Delegate } from '../types.js';
 import { request } from '../lib.js';
+import { workspaceKeys } from '../api/query-keys.js';
 
 export type ChairControlPanelProps = {
   runId: string;
@@ -45,17 +46,15 @@ export function ChairControlPanel({ runId, capabilities, delegates, onRefetch }:
 
   const byAction = useMemo(() => new Map((capabilities?.actions ?? []).map((entry) => [entry.action, entry])), [capabilities]);
 
-  const submit = async (action: ChairActionName, command: Record<string, unknown>, retried = false) => {
-    if (!capabilities) return;
+  const doSubmit = async (action: ChairActionName, command: Record<string, unknown>, expectations: ChairCapabilities, retried: boolean) => {
     setBusy(action);
     setNotice(undefined);
-    const fresh = queryClient.getQueryData<ChairCapabilities>(['chair-capabilities', runId]) ?? capabilities;
     const requestBody = {
       command: { action, ...command },
-      expectedStepSeq: fresh.stepSeq,
-      expectedPhase: fresh.phase,
-      expectedControlRevision: fresh.controlRevision,
-      expectedActiveSessionId: fresh.activeSessionId,
+      expectedStepSeq: expectations.stepSeq,
+      expectedPhase: expectations.phase,
+      expectedControlRevision: expectations.controlRevision,
+      expectedActiveSessionId: expectations.activeSessionId,
     };
     try {
       const accepted = await request<ChairCommandView>(`/api/v2/runs/${runId}/chair-commands`, {
@@ -74,9 +73,13 @@ export function ChairControlPanel({ runId, capabilities, delegates, onRefetch }:
       // §Phase-7: a stale render (the state advanced between fetch and
       // submit) is safe to retry once — the 409 recorded nothing. The
       // operator's intent is unchanged; only the expectations were stale.
+      // The retry awaits the REAL refetch (onRefetch returns void) and
+      // re-reads the cache; the closure capabilities are stale by
+      // definition, so the recursion must not reuse them.
       if (!retried && /expectations do not match|stale/.test(message)) {
-        await onRefetch();
-        await submit(action, command, true);
+        await queryClient.refetchQueries({ queryKey: workspaceKeys.chairCapabilities(runId) });
+        const latest = queryClient.getQueryData<ChairCapabilities>(workspaceKeys.chairCapabilities(runId)) ?? expectations;
+        await doSubmit(action, command, latest, true);
         return;
       }
       setNotice({ tone: 'error', text: message });
@@ -84,6 +87,12 @@ export function ChairControlPanel({ runId, capabilities, delegates, onRefetch }:
     } finally {
       setBusy(undefined);
     }
+  };
+
+  const submit = (action: ChairActionName, command: Record<string, unknown>, retried = false): Promise<void> => {
+    if (!capabilities) return Promise.resolve();
+    const fresh = queryClient.getQueryData<ChairCapabilities>(workspaceKeys.chairCapabilities(runId)) ?? capabilities;
+    return doSubmit(action, command, fresh, retried);
   };
 
   const constraintsOf = (action: ChairActionName): { min?: number; max?: number } => {

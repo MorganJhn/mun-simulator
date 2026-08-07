@@ -1,0 +1,81 @@
+import { useMemo } from 'react';
+import { ChevronRight, FileText } from 'lucide-react';
+import type { CommitteeDocumentView, Delegate } from '../../types.js';
+import { documentStatusLabel, documentStatusTone, toDocumentSummary } from '../../view-models/documents.js';
+import { EmptyState, StatusIndicator } from '../primitives.js';
+
+export type DocumentsSurfaceProps = {
+  documents: CommitteeDocumentView[];
+  delegates: Delegate[];
+  onSelectDocument: (documentId: string) => void;
+};
+
+/** Documents landing surface (ui-revamp §9.5): grouped dense rows with
+ * status, revision, visibility, sponsors — a first-class workspace, not a
+ * left-rail list. Public View renders only backend-visible documents. */
+export function DocumentsSurface({ documents, delegates, onSelectDocument }: DocumentsSurfaceProps) {
+  const groups = useMemo(() => {
+    const byStatus = new Map<string, CommitteeDocumentView[]>();
+    for (const document of documents) {
+      const key = document.status === 'approved' ? 'Approved' : document.status === 'submitted' ? 'Review pending' : document.status === 'rejected' ? 'Rejected' : 'Working papers';
+      const list = byStatus.get(key);
+      if (list) list.push(document);
+      else byStatus.set(key, [document]);
+    }
+    const order = ['Approved', 'Review pending', 'Working papers', 'Rejected'];
+    return [...byStatus.entries()].sort((a, b) => {
+      const ai = order.indexOf(a[0]);
+      const bi = order.indexOf(b[0]);
+      return (ai === -1 ? order.length : ai) - (bi === -1 ? order.length : bi);
+    });
+  }, [documents]);
+
+  const countryOf = (delegateId: string | null): string =>
+    delegates.find((delegate) => delegate.id === delegateId)?.country ?? '—';
+
+  if (documents.length === 0) {
+    return (
+      <div className="ws-surface ws-surface--documents">
+        <EmptyState
+          icon={<FileText size={20} />}
+          title="No committee documents yet"
+          text="Working papers will appear when delegates create them."
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="ws-surface ws-surface--documents">
+      {groups.map(([label, docs]) => (
+        <section key={label} className="documents-surface__group" aria-label={label}>
+          <h3 className="documents-surface__group-label">{label} ({docs.length})</h3>
+          <div className="documents-surface__list">
+            {docs.map((document) => {
+              const vm = toDocumentSummary(document);
+              const tone = documentStatusTone(document);
+              return (
+                <button key={document.id} type="button" className="documents-surface__row" onClick={() => onSelectDocument(document.id)}>
+                  <div className="documents-surface__identity">
+                    <span className="documents-surface__title">{vm.typeLabel}</span>
+                    <span className="documents-surface__type">{vm.typeLabel}{vm.workflowLabel ? ` · ${vm.workflowLabel}` : ''}</span>
+                  </div>
+                  <div className="documents-surface__meta">
+                    <StatusIndicator
+                      tone={tone === 'success' ? 'success' : tone === 'danger' ? 'danger' : tone === 'warning' ? 'warning' : tone === 'private' ? 'warning' : 'neutral'}
+                      label={tone === 'private' ? `Private · ${vm.statusLabel}` : vm.statusLabel}
+                    />
+                    <span className="documents-surface__revision">Rev {vm.revision}{vm.submittedRevision !== null ? ` · submitted ${vm.submittedRevision}` : ''}</span>
+                    {vm.approvedFrozen ? <span className="documents-surface__frozen">Frozen</span> : null}
+                    <span className="documents-surface__owner">{countryOf(document.ownerDelegateId)}{document.ownerDelegateId ? ' · ' : ''}{vm.visibilityLabel}</span>
+                  </div>
+                  <ChevronRight size={15} className="documents-surface__chevron" aria-hidden="true" />
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      ))}
+    </div>
+  );
+}

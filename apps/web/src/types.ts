@@ -42,6 +42,10 @@ export type RunControlView = {
   leaseExpiresAt: string | null;
   heartbeatAt: string | null;
   activeAttemptId: string | null;
+  /** Server-supplied reason the run is blocked (§18.6): the corrected
+   * backend returns `'awaiting_delegate_input' | null`; the UI only labels
+   * what the server sends. */
+  blockingReason?: string | null;
   updatedAt: string;
 };
 

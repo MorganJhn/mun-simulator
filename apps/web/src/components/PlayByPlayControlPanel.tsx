@@ -4,6 +4,7 @@ import type { ControlAction, Delegate, Invocation, ProceduralState, ResolutionSt
 import { formatClock } from '../lib.js';
 import { deriveRunSnapshot, selectControlEnablement } from '../committeeWorkspace.selectors.js';
 import { invocationStep } from '../committeeWorkspace.model.js';
+import { blockingLabel } from '../view-models/workspace.js';
 import { StatusIndicator, Tip } from './primitives.js';
 import '../styles/workspace.css';
 
@@ -20,6 +21,9 @@ export type PlayByPlayControlPanelProps = {
   onRewind?: ((step: number) => void) | undefined;
   /** §19.6.6: true while viewing a historical step — all controls disabled. */
   historical?: boolean | undefined;
+  /** §18.6: open required participation items (from the participation
+   * windows query) shown in the blocking banner. */
+  blockingItemsCount?: number | undefined;
 };
 
 /** Elapsed time of the step currently executing, from the first recorded
@@ -54,7 +58,7 @@ function StepElapsed({ run, invocations }: { run: Run; invocations: Invocation[]
  * matrix follows §3.6. Boundary execution (start_auto + boundary) is a
  * distinct action, never labeled "Pause after current step".
  */
-export function PlayByPlayControlPanel({ run, control, state, delegates, steps, invocations, pending, historical, onCommand, onOpenRunDetails, onRewind }: PlayByPlayControlPanelProps) {
+export function PlayByPlayControlPanel({ run, control, state, delegates, steps, invocations, pending, historical, onCommand, onOpenRunDetails, onRewind, blockingItemsCount }: PlayByPlayControlPanelProps) {
   // §19.4/§19.6.6: while the inspector is on a historical step, every control
   // is disabled — history is read-only and never mutates the run.
   const blocked = historical;
@@ -65,7 +69,12 @@ export function PlayByPlayControlPanel({ run, control, state, delegates, steps, 
   const modeDetail = run ? (run.seed ? `· ${run.seed}` : '') : '';
   const speaker = snapshot.currentSpeakerId ?? 'None';
 
+  const blocking = blockingLabel(control?.blockingReason ?? undefined);
   const currentStatus = (() => {
+    if (blocking !== undefined && (lifecycle === 'running' || lifecycle === 'starting')) {
+      // §18.6: a run blocked on required human input is NOT executing.
+      return blocking;
+    }
     switch (lifecycle) {
       case 'completed':
         return 'Finished';
@@ -124,6 +133,16 @@ export function PlayByPlayControlPanel({ run, control, state, delegates, steps, 
         <span className="pbp__context-item"><span className="pbp__context-label">Current speaker</span><b>{speaker}</b></span>
         <span className="pbp__context-item"><span className="pbp__context-label">Active delegates</span><b>{snapshot.activeDelegateCount} of {snapshot.totalDelegateCount}</b></span>
       </div>
+
+      {control?.blockingReason ? (
+        <div className="pbp__blocking" role="status" data-reason={control.blockingReason}>
+          <span className="pbp__blocking-title">{blocking ?? 'Blocked'}</span>
+          <span className="pbp__blocking-detail">
+            The worker is not executing — the run waits on required human input
+            {blockingItemsCount !== undefined && blockingItemsCount > 0 ? ` (${blockingItemsCount} open required response${blockingItemsCount === 1 ? '' : 's'})` : ''}.
+          </span>
+        </div>
+      ) : null}
 
       <div className="pbp__controls" aria-label="Execution controls">
         <Tip label="Pause after the current step settles; stop before the next step (Shift+Enter)">

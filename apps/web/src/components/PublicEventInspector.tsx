@@ -2,7 +2,7 @@ import { X } from 'lucide-react';
 import type { Delegate, TraceEvent } from '../types.js';
 import { formatClock } from '../lib.js';
 import { eventLabel, title } from '../present.js';
-import { FlagAvatar } from './CommitteeStream.js';
+import { FlagAvatar } from './workspace/ProceedingsStream.js';
 import '../styles/workspace.css';
 
 export type PublicEventInspectorProps = {

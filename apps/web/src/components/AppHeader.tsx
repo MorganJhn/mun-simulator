@@ -1,12 +1,15 @@
 import { Activity, Command, Download, EllipsisVertical, FileCog, Settings2, ShieldCheck, Wrench } from 'lucide-react';
-import { Badge, Menu, Tip } from './primitives.js';
+import { Badge, Menu, SegmentedControl, Tip } from './primitives.js';
 import type { Page, Run, ScenarioSummary } from '../types.js';
+import type { ApiView } from '../api/client.js';
 
 export type AppHeaderProps = {
   page: Page;
   onNavigate: (page: Page) => void;
   run?: Run | undefined;
   scenario?: ScenarioSummary | undefined;
+  view: ApiView;
+  onViewChange: (view: ApiView) => void;
   onPalette: () => void;
   onMore: (action: 'export' | 'integrity' | 'config' | 'settings' | 'diagnostics') => void;
 };
@@ -28,8 +31,9 @@ function statusText(run: Run | undefined): string {
   }
 }
 
-/** 76 px application header (§4); 68 px on narrow desktop. Runs | Workspace nav only. */
-export function AppHeader({ page, onNavigate, run, scenario, onPalette, onMore }: AppHeaderProps) {
+/** 76 px application header (§4); 68 px on narrow desktop. Runs | Workspace
+ * nav only. The Public/Operator view control lives here (ui-revamp §7.1). */
+export function AppHeader({ page, onNavigate, run, scenario, view, onViewChange, onPalette, onMore }: AppHeaderProps) {
   const modeLabel = run?.mode === 'provider' ? 'Provider' : 'Mock';
 
   return (
@@ -64,6 +68,18 @@ export function AppHeader({ page, onNavigate, run, scenario, onPalette, onMore }
             <span className="identity-sub">Committee workspace</span>
           </span>
         )}
+      </div>
+
+      <div className="app-header__view">
+        <SegmentedControl
+          ariaLabel="View mode"
+          options={[
+            { value: 'operator', label: 'Operator' },
+            { value: 'public', label: 'Public' },
+          ]}
+          value={view}
+          onChange={(next) => onViewChange(next)}
+        />
       </div>
 
       <div className="app-header__utilities">

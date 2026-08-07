@@ -20,14 +20,14 @@ test.describe('committee stream (instructions-v5.md §6-13)', () => {
     await expect(page.locator('.stream-step__summary').first()).not.toHaveText('');
     // The repeated full-width bands are gone.
     await expect(page.locator('.stream-sub')).toHaveCount(0);
-    // Paused runs keep every step visible; collapsing hides its moments.
+    // Paused runs keep every step visible; collapsing hides its rows.
     const step1Toggle = page.locator('.stream-step-section').first().getByRole('button', { name: /Collapse step 1/ });
     await expect(step1Toggle).toBeVisible();
-    await expect(page.locator('.stream-step-section[data-step="1"] .moment-card').first()).toBeVisible();
+    await expect(page.locator('.stream-step-section[data-step="1"] .stream-slot').first()).toBeVisible();
     await step1Toggle.click();
-    await expect(page.locator('.stream-step-section[data-step="1"] .moment-card')).toHaveCount(0);
+    await expect(page.locator('.stream-step-section[data-step="1"] .stream-slot')).toHaveCount(0);
     await page.locator('.stream-step-section').first().getByRole('button', { name: /Expand step 1/ }).click();
-    await expect(page.locator('.stream-step-section[data-step="1"] .moment-card').first()).toBeVisible();
+    await expect(page.locator('.stream-step-section[data-step="1"] .stream-slot').first()).toBeVisible();
   });
 
   test('shows the empty state before the first step', async ({ page }) => {
@@ -66,13 +66,11 @@ test.describe('committee stream (instructions-v5.md §6-13)', () => {
     const run = await createRun(page, 'e2e-fault', 'fault_injection');
     await commitUntilPublicEvents(page, run.id);
     await page.reload();
-    // The lead delegate's out-of-bounds motion is rejected; its card shows
-    // the chair's ruling from the generic motion payload.
-    const card = page.locator('.stream-motion').filter({ hasText: 'out of order' }).first();
+    // The lead delegate's out-of-bounds motion is rejected; its procedural
+    // row shows the chair's ruling from the committed event text.
+    const card = page.locator('.stream-procedure').filter({ hasText: 'out of order' }).first();
     await expect(card).toBeVisible({ timeout: 30000 });
-    const ruling = card.locator('.stream-motion__ruling');
-    await expect(ruling).toBeVisible({ timeout: 15000 });
-    await expect(ruling).toContainText(/Ruling:/);
+    await expect(card.locator('.stream-procedure__text')).toContainText(/rules .* out of order/);
   });
 
   test('the ballot moment references the generic motion payload', async ({ page }) => {
@@ -84,9 +82,9 @@ test.describe('committee stream (instructions-v5.md §6-13)', () => {
     await page.reload();
     const card = page.locator('.stream-motion').first();
     await expect(card.locator('[data-testid="motion-fields"]')).toContainText('Moderated caucus', { timeout: 20000 });
-    // Ballot moments render after the vote; the passed motion keeps its
+    // Ballot rows render after the vote; the passed motion keeps its
     // payload-driven fields (topic text matches the submitted motion).
-    const ballot = page.locator('.moment-card').filter({ hasText: 'Ballot' }).first();
+    const ballot = page.locator('.stream-procedure').filter({ hasText: 'Ballot' }).first();
     await expect(ballot).toBeVisible({ timeout: 20000 });
     await expect(page.locator('.stream-motion__text').first()).toContainText(/Transparency and verification/i);
   });
@@ -116,8 +114,7 @@ test.describe('committee stream (instructions-v5.md §6-13)', () => {
     const run = await createRun(page);
     await advance(page, 'run_to_pause', run.id);
     await page.reload();
-    await expect(page.locator('.moment-card').first()).toBeVisible({ timeout: 20000 });
-    // Disengage follow-latest (the user scrolls away): the jump button appears.
+    await expect(page.locator('.stream-step-section').first()).toBeVisible({ timeout: 20000 });
     // (A late SSE catch-up batch can otherwise re-trigger the live-edge
     // auto-scroll and fight the manual scroll position.)
     await page.locator('.committee-stream__follow').click();
@@ -137,7 +134,7 @@ test.describe('moment content and density (instructions-v5.md §7-10)', () => {
     const run = await createRun(page);
     await advance(page, 'run_to_pause', run.id);
     await page.reload();
-    await expect(page.locator('.moment-card').first()).toBeVisible({ timeout: 20000 });
+    await expect(page.locator('.stream-step-section').first()).toBeVisible({ timeout: 20000 });
     await expandStep1(page);
     await expect(page.locator('.stream-bundle').first()).toBeVisible();
     // Aggregated semantic facts, not raw tool rows, in the default mode.
@@ -157,7 +154,8 @@ test.describe('moment content and density (instructions-v5.md §7-10)', () => {
     await expect(page.locator('.stream-bundle').first()).toBeVisible();
     await page.getByRole('button', { name: 'Story', exact: true }).click();
     await expect(page.locator('.stream-bundle')).toHaveCount(0);
-    await expect(page.locator('.moment-card').first()).toBeVisible();
+    // Story mode keeps the step scaffold; private bundles are gone.
+    await expect(page.locator('.stream-step-section').first()).toBeVisible();
     await page.getByRole('button', { name: 'Full detail', exact: true }).click();
     await expect(page.locator('.stream-tool').first()).toBeVisible();
     await page.getByRole('button', { name: 'Story + activity', exact: true }).click();
@@ -180,7 +178,7 @@ test.describe('moment content and density (instructions-v5.md §7-10)', () => {
     expect(earlierExpanded).toBe('false');
     // Earlier steps are collapsed but expandable.
     await expandStep1(page);
-    await expect(page.locator('.stream-step-section[data-step="1"] .moment-card').first()).toBeVisible();
+    await expect(page.locator('.stream-step-section[data-step="1"] .stream-slot').first()).toBeVisible();
   });
 });
 
@@ -191,7 +189,7 @@ test.describe('historical view cursor (corrective §33-34, kept)', () => {
     await advance(page, 'run_to_pause', run.id);
     await page.reload();
     await page.setViewportSize({ width: 1600, height: 1000 });
-    await expect(page.locator('.moment-card').first()).toBeVisible({ timeout: 20000 });
+    await expect(page.locator('.stream-step-section').first()).toBeVisible({ timeout: 20000 });
     await expandStep1(page);
     await expect(page.locator('.stream-bundle').first()).toBeVisible({ timeout: 20000 });
     await page.locator('.stream-bundle').first().click();
@@ -209,7 +207,7 @@ test.describe('historical view cursor (corrective §33-34, kept)', () => {
     await completeRun(page, run.id);
     await page.reload();
     await page.setViewportSize({ width: 1600, height: 1000 });
-    await expect(page.locator('.moment-card').first()).toBeVisible({ timeout: 20000 });
+    await expect(page.locator('.stream-step-section').first()).toBeVisible({ timeout: 20000 });
     const runInfo = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as { stepSeq: number };
     const openStep = await page.locator('.stream-step__toggle[aria-expanded="true"]').first().evaluate((el) => Number(el.closest('.stream-step-section')?.getAttribute('data-step')));
     // The open step may end with technical-only content (listener batch);

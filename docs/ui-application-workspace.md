@@ -297,14 +297,15 @@ clipping, no empty panes.
 
 1. **Starting SHA** `2763e7e` (pre-revamp head; phase-5-7 acceptance report).
 2. **Ending SHA** `4c303d8`.
-3. **Ordered commits** (17): `3467b6c` stage-1 baseline audit → `ba21005`
+3. **Ordered commits** (19): `3467b6c` stage-1 baseline audit → `ba21005`
    app primitives → `22f7d44` workspace shell/navigation → `deb1aa7` shell +
    public-view styles → `492084f` lazy trace graph → `63062ea` motion-window
    module → `6c96432`/`663d087`/`22261ae` session history → `2c56965` export
    audiences + CSS import fix → `27a50b9` workspace integrity →
    `3aa7daf` COTW enrichments → `feae798` chair e2e adaptation →
    `93074e1` blocking state → `babaac2` docs stages 2-8 → `7ad38d6`
-   presentation queue → `4c303d8` verification fixes.
+   presentation queue → `4c303d8` verification fixes → `742faca` docs stage
+   10 + report → `cffe79b` revised screenshots.
 4. **Files added** 66 (apps/web/src/components/*: ChairControlPanel,
    DocumentInspector, DocumentPresentationCard, QuestionExchangeCard,
    SubstreamRoom/Lobby/Members, trace-graph/*, workspace surfaces, ui/*

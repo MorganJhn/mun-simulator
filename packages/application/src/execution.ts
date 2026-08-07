@@ -84,8 +84,15 @@ export function toExecutionError(error: unknown): ExecutionError {
   if (err instanceof OpportunityDeadlineExceededError || err.name === 'OpportunityDeadlineExceededError') {
     return new ExecutionError('provider_timeout', err.message, options);
   }
-  if (err.name === 'AbortError' || err.name === 'TimeoutError' || code === 'ABORT_ERR') {
-    return new ExecutionError(code === 'ABORT_ERR' ? 'provider_transport' : 'cancelled', err.message, options);
+  // §audit EXEC-01: per-request AbortSignal.timeout() surfaces a DOMException
+  // named TimeoutError — a provider timeout, not a cancellation. Parent
+  // attempt cancellation surfaces as AbortError (abortReasonError) and is
+  // classified cancelled.
+  if (err.name === 'TimeoutError') {
+    return new ExecutionError('provider_timeout', err.message, options);
+  }
+  if (err.name === 'AbortError' || code === 'ABORT_ERR') {
+    return new ExecutionError('cancelled', err.message, options);
   }
   if (code && CODE_KINDS[code]) return new ExecutionError(CODE_KINDS[code]!, err.message, options);
   if (TRANSPORT_MARKERS.some((marker) => err.message.includes(marker))) {

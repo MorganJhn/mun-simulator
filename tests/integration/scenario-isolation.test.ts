@@ -14,8 +14,10 @@ import { loadScenario } from '../../packages/scenario/src/index.js';
 import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 
-/** Copy the real smoke-paros scenario into a temp root as `ok`. */
-function installScenario(root: string, name = 'ok'): void {
+/** Copy the real smoke-paros scenario into a temp root under `name`
+ * (defaults to the scenario's own id so the id/directory identity check in
+ * §BENCH-02 passes; callers may pass a different name to test mismatches). */
+function installScenario(root: string, name = 'smoke-paros'): void {
   cpSync(resolve(process.cwd(), 'scenarios/smoke-paros'), join(root, name), { recursive: true });
 }
 
@@ -49,32 +51,32 @@ describe('scenario and path isolation (§13)', () => {
     installScenario(root);
     // Move the real corpus document outside the root; symlink its path to it.
     const target = join(root, 'outside-doc.md');
-    const real = join(root, 'ok/corpus/documents/smoke-source.md');
+    const real = join(root, 'smoke-paros/corpus/documents/smoke-source.md');
     writeFileSync(target, readFileSync(real));
     rmSync(real);
     symlinkSync(target, real);
-    expect(() => loadScenario(root, 'ok')).toThrow(/Unsafe scenario file path/);
+    expect(() => loadScenario(root, 'smoke-paros')).toThrow(/Unsafe scenario file path/);
   });
 
   it('rejects traversal inside a corpus local_path', () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-iso-traverse-'));
     installScenario(root);
-    const manifestPath = join(root, 'ok/corpus/manifest.yaml');
+    const manifestPath = join(root, 'smoke-paros/corpus/manifest.yaml');
     const manifest = readFileSync(manifestPath, 'utf8').replace('local_path: documents/smoke-source.md', 'local_path: ../../outside.md');
     writeFileSync(manifestPath, manifest);
-    expect(() => loadScenario(root, 'ok')).toThrow(/Unsafe corpus document path/);
+    expect(() => loadScenario(root, 'smoke-paros')).toThrow(/Unsafe corpus document path/);
   });
 
   it('loads a valid slug scenario normally, including through createRun', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-iso-ok-'));
     installScenario(root);
-    const scenario = loadScenario(root, 'ok');
+    const scenario = loadScenario(root, 'smoke-paros');
     expect(scenario.id).toBe('smoke-paros');
     expect(scenario.sources.length).toBeGreaterThan(0);
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const app = new HarnessApplication(store, root, join(root, 'exports'), undefined, { pollIntervalMs: 0 });
-    const run = await app.createRun({ scenarioId: 'ok', mockProfile: 'happy_path', seed: 'iso' });
-    expect(run.config.scenarioId).toBe('ok');
+    const run = await app.createRun({ scenarioId: 'smoke-paros', mockProfile: 'happy_path', seed: 'iso' });
+    expect(run.config.scenarioId).toBe('smoke-paros');
     expect(run.config.rosterSize).toBe(scenario.delegations.length);
     app.pollingPublisher.stop();
     store.close();

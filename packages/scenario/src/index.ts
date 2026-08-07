@@ -83,21 +83,51 @@ export function loadScenario(root: string, scenarioId: string): Scenario {
     throw new Error(`Scenario completion policy is invalid: ${JSON.stringify(completionInput)}`);
   }
   const completion: CommitteeCompletionPolicy = { maxSessions };
-  const cotwEmptyFloorRaw = (procedure.cotw_empty_floor ?? procedure.cotwEmptyFloor ?? 'allow_one_retry') as string;
-  const cotwEmptyFloor: CotwEmptyFloorPolicy = cotwEmptyFloorRaw === 'close_immediately' || cotwEmptyFloorRaw === 'chair_decides' ? cotwEmptyFloorRaw : 'allow_one_retry';
+  // §audit BENCH-01: missing -> documented default; explicit invalid -> reject.
+  const cotwEmptyFloorRaw = procedure.cotw_empty_floor ?? procedure.cotwEmptyFloor;
+  const cotwEmptyFloor: CotwEmptyFloorPolicy = cotwEmptyFloorRaw === undefined || cotwEmptyFloorRaw === null
+    ? 'allow_one_retry'
+    : (() => { const raw = String(cotwEmptyFloorRaw); if (raw === 'allow_one_retry' || raw === 'close_immediately' || raw === 'chair_decides') return raw; throw new Error(`Scenario COTW empty-floor policy is invalid: ${raw}`); })();
   const presentationRaw = (procedure.presentation ?? {}) as Record<string, unknown>;
-  const presentationSeconds = Number(presentationRaw.presentation_seconds ?? presentationRaw.presentationSeconds ?? 180);
-  const questionSeconds = Number(presentationRaw.question_seconds ?? presentationRaw.questionSeconds ?? 30);
-  const maxQuestions = Number(presentationRaw.max_questions ?? presentationRaw.maxQuestions ?? 3);
-  const answerModeRaw = String(presentationRaw.answer_mode ?? presentationRaw.answerMode ?? 'lead_sponsor');
-  const answerMode: 'lead_sponsor' | 'any_sponsor' | 'round_robin' = answerModeRaw === 'any_sponsor' || answerModeRaw === 'round_robin' ? answerModeRaw : 'lead_sponsor';
-  const presentation = {
-    presentationSeconds: Number.isInteger(presentationSeconds) && presentationSeconds >= 60 && presentationSeconds <= 600 ? presentationSeconds : 180,
-    questionSeconds: Number.isInteger(questionSeconds) && questionSeconds >= 15 && questionSeconds <= 120 ? questionSeconds : 30,
-    maxQuestions: Number.isInteger(maxQuestions) && maxQuestions >= 1 && maxQuestions <= 10 ? maxQuestions : 3,
-    answerMode,
+  // §audit BENCH-01: a provided-but-invalid value is a scenario error, never
+  // a silent repair to the default. Missing keys take the documented default.
+  const explicitNumber = (raw: Record<string, unknown>, ...keys: string[]): number | undefined => {
+    for (const key of keys) {
+      const value = raw[key];
+      if (value === undefined || value === null) continue;
+      const parsed = Number(value);
+      if (!Number.isInteger(parsed)) throw new Error(`Scenario presentation field ${key} is invalid: ${String(value)}`);
+      return parsed;
+    }
+    return undefined;
   };
-  const fallbackTopic=String(fallback.topic??'Transparency and verification measures for reducing threats in outer space.');const fallbackTotal=Number(fallback.total_duration_seconds??300);const fallbackSpeaker=Number(fallback.speaker_time_seconds??60);if(!Number.isInteger(fallbackTotal)||fallbackTotal<60||fallbackTotal>900||!Number.isInteger(fallbackSpeaker)||fallbackSpeaker<15||fallbackSpeaker>120)throw new Error('Scenario fallback caucus is invalid');const committeeName=typeof committee==='object'&&committee!==null?String((committee as Record<string,unknown>).name??''):String(committee??'');const name=String(parse.title??parse.name);if(!name||!committeeName||!String(parse.agenda??''))throw new Error('Scenario needs a title, committee, and agenda');const profileDir=join(dirReal,'delegates');const delegateProfiles=(delegations as string[]).map((country)=>{const id=country.toLocaleLowerCase().replaceAll(/[^a-z0-9]+/g,'-').replaceAll(/^-|-$/g,'');const profilePath=join(profileDir,`${id}.yaml`);if(!existsSync(profilePath))return{id,country};const profile=YAML.parse(readFileSync(profilePath,'utf8')) as Record<string,unknown>;if(profile.id!==id||profile.country!==country)throw new Error(`Delegate profile does not match roster: ${id}`);const communicationStyle=profile.communication_style;if(communicationStyle!==undefined&&(typeof communicationStyle!=='string'||communicationStyle.length>240))throw new Error(`Delegate profile has an invalid communication style: ${id}`);return communicationStyle===undefined?{id,country}:{id,country,communicationStyle};});const profileIds=new Set(delegateProfiles.map((profile)=>profile.id));if(profileIds.size!==delegateProfiles.length)throw new Error('Scenario has duplicate delegate profile IDs');const value = { id:String(parse.id), name, committee:committeeName, agenda:String(parse.agenda), knowledgeDate, defaultSeed:String(parse.default_seed??'default-seed'), delegations:delegations as string[], delegateProfiles, procedure:{allowedMotionTypes,allowPointsOfInformation:procedure.allow_points_of_information===true,fallbackCaucus:{topic:fallbackTopic,totalDurationSeconds:fallbackTotal,speakerTimeSeconds:fallbackSpeaker},precedence,configuration,completion}, backgroundGuide:requireText('corpus/background-guide.md'), rulesExcerpt:requireText('corpus/rules-excerpt.md'), sources };
+  const presentationSecondsRaw = explicitNumber(presentationRaw, 'presentation_seconds', 'presentationSeconds');
+  const questionSecondsRaw = explicitNumber(presentationRaw, 'question_seconds', 'questionSeconds');
+  const maxQuestionsRaw = explicitNumber(presentationRaw, 'max_questions', 'maxQuestions');
+  const presentationSeconds = presentationSecondsRaw ?? 180;
+  const questionSeconds = questionSecondsRaw ?? 30;
+  const maxQuestions = maxQuestionsRaw ?? 3;
+  if (!Number.isInteger(presentationSeconds) || presentationSeconds < 60 || presentationSeconds > 600) throw new Error(`Scenario presentation duration is invalid: ${presentationSecondsRaw ?? presentationSeconds}`);
+  if (!Number.isInteger(questionSeconds) || questionSeconds < 15 || questionSeconds > 120) throw new Error(`Scenario question duration is invalid: ${questionSecondsRaw ?? questionSeconds}`);
+  if (!Number.isInteger(maxQuestions) || maxQuestions < 1 || maxQuestions > 10) throw new Error(`Scenario maximum question count is invalid: ${maxQuestionsRaw ?? maxQuestions}`);
+  const answerModeRaw = presentationRaw.answer_mode ?? presentationRaw.answerMode;
+  const answerMode: 'lead_sponsor' | 'any_sponsor' | 'round_robin' = answerModeRaw === undefined || answerModeRaw === null
+    ? 'lead_sponsor'
+    : (() => { const raw = String(answerModeRaw); if (raw === 'lead_sponsor' || raw === 'any_sponsor' || raw === 'round_robin') return raw; throw new Error(`Scenario presentation answer mode is invalid: ${raw}`); })();
+  const presentation = { presentationSeconds, questionSeconds, maxQuestions, answerMode };
+  const fallbackTopic=String(fallback.topic??'Transparency and verification measures for reducing threats in outer space.');const fallbackTotal=Number(fallback.total_duration_seconds??300);const fallbackSpeaker=Number(fallback.speaker_time_seconds??60);if(!Number.isInteger(fallbackTotal)||fallbackTotal<60||fallbackTotal>900||!Number.isInteger(fallbackSpeaker)||fallbackSpeaker<15||fallbackSpeaker>120)throw new Error('Scenario fallback caucus is invalid');// §audit BENCH-01/02: identity fields are validated raw — String(undefined)
+  // must never become a valid "undefined" identity.
+  const rawId = parse.id;
+  if (typeof rawId !== 'string' || rawId.trim() === '') throw new Error('Scenario needs an id.');
+  if (rawId !== scenarioId) throw new Error(`Scenario id ${rawId} does not match the scenario directory ${scenarioId}.`);
+  const rawTitle = parse.title ?? parse.name;
+  if (typeof rawTitle !== 'string' || rawTitle.trim() === '') throw new Error('Scenario needs a title or name.');
+  const name = rawTitle;
+  const rawAgenda = parse.agenda;
+  if (typeof rawAgenda !== 'string' || rawAgenda.trim() === '') throw new Error('Scenario needs an agenda.');
+  const rawCommitteeName = typeof committee==='object'&&committee!==null?(committee as Record<string,unknown>).name:committee;
+  const committeeName = typeof rawCommitteeName === 'string' && rawCommitteeName.trim() !== '' ? rawCommitteeName : '';
+  if (!committeeName) throw new Error('Scenario needs a committee name.');const profileDir=join(dirReal,'delegates');const delegateProfiles=(delegations as string[]).map((country)=>{const id=country.toLocaleLowerCase().replaceAll(/[^a-z0-9]+/g,'-').replaceAll(/^-|-$/g,'');const profilePath=join(profileDir,`${id}.yaml`);if(!existsSync(profilePath))return{id,country};const profile=YAML.parse(readFileSync(profilePath,'utf8')) as Record<string,unknown>;if(profile.id!==id||profile.country!==country)throw new Error(`Delegate profile does not match roster: ${id}`);const communicationStyle=profile.communication_style;if(communicationStyle!==undefined&&(typeof communicationStyle!=='string'||communicationStyle.length>240))throw new Error(`Delegate profile has an invalid communication style: ${id}`);return communicationStyle===undefined?{id,country}:{id,country,communicationStyle};});const profileIds=new Set(delegateProfiles.map((profile)=>profile.id));if(profileIds.size!==delegateProfiles.length)throw new Error('Scenario has duplicate delegate profile IDs');const value = { id:rawId, name, committee:committeeName, agenda:rawAgenda, knowledgeDate, defaultSeed:String(parse.default_seed??'default-seed'), delegations:delegations as string[], delegateProfiles, procedure:{allowedMotionTypes,allowPointsOfInformation:procedure.allow_points_of_information===true,fallbackCaucus:{topic:fallbackTopic,totalDurationSeconds:fallbackTotal,speakerTimeSeconds:fallbackSpeaker},precedence,configuration,completion}, backgroundGuide:requireText('corpus/background-guide.md'), rulesExcerpt:requireText('corpus/rules-excerpt.md'), sources };
   return { ...value, hash: createHash('sha256').update(JSON.stringify(value)).digest('hex'), procedure: { ...value.procedure, cotwEmptyFloor, presentation } };
 }
 export function searchSources(scenario: Scenario, query: string, maxResults: number): Array<{ sourceId: string; title: string; publisher:string; publishedDate:string; chunkIndex:number; excerpt: string }> { const terms = query.toLocaleLowerCase().split(/\s+/).filter(Boolean); return scenario.sources.flatMap((source)=>source.chunks.map((chunk)=>({source,chunk,score:terms.reduce((n,term)=>n+chunk.text.toLocaleLowerCase().split(term).length-1,0)}))).filter(({score})=>score>0).sort((a,b)=>b.score-a.score||a.source.id.localeCompare(b.source.id)||a.chunk.index-b.chunk.index).slice(0,maxResults).map(({source,chunk})=>({sourceId:source.id,title:source.title,publisher:source.publisher,publishedDate:source.publishedDate,chunkIndex:chunk.index,excerpt:chunk.text.slice(0,500)})); }

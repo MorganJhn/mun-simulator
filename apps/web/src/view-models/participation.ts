@@ -1,3 +1,4 @@
+import { DOCUMENT_OPERATION_VALUES, MOTION_TYPE_VALUES, ROOM_TURN_TERMINAL_VALUES, VOTE_CHOICE_VALUES } from '../../../../packages/contracts/src/enums.js';
 /** Participation view model (ui-revamp §18.3-§18.5; corrective revision §5).
  * Pure projection + form selection — unit tested. The frontend never derives
  * "human actionability" from the backend responder set alone: a window's
@@ -46,29 +47,37 @@ export type ParticipationFormField = {
   dependsOn?: { key: string; equals: string };
 };
 
-export const MOTION_TYPE_OPTIONS = [
-  { value: 'moderated_caucus', label: 'Moderated caucus' },
-  { value: 'unmoderated_caucus', label: 'Unmoderated caucus' },
-  { value: 'consultation_of_whole', label: 'Consultation of the whole' },
-  { value: 'present_draft_resolution', label: 'Present draft resolution' },
-] as const;
+// §audit WEB-05: option VALUES come from the canonical contract enums (the
+// same arrays the agent tool schemas derive their Literals from) — labels
+// are the only UI-local part. The forms, tool schemas and payload
+// validation cannot drift apart.
+const withLabels = <T extends string>(values: readonly T[], labels: Record<T, string>): Array<{ value: T; label: string }> =>
+  values.map((value) => ({ value, label: labels[value] }));
 
-export const VOTE_CHOICE_OPTIONS = [
-  { value: 'yes', label: 'Yes' },
-  { value: 'no', label: 'No' },
-  { value: 'abstain', label: 'Abstain' },
-] as const;
+export const MOTION_TYPE_OPTIONS = withLabels(MOTION_TYPE_VALUES, {
+  moderated_caucus: 'Moderated caucus',
+  unmoderated_caucus: 'Unmoderated caucus',
+  consultation_of_whole: 'Consultation of the whole',
+  present_draft_resolution: 'Present draft resolution',
+});
 
-export const DOCUMENT_OPERATION_OPTIONS = [
-  { value: 'set_title', label: 'Set title' },
-  { value: 'add_clause', label: 'Add clause' },
-  { value: 'edit_clause', label: 'Edit clause' },
-  { value: 'delete_clause', label: 'Delete clause' },
-  { value: 'add_subclause', label: 'Add subclause' },
-  { value: 'edit_subclause', label: 'Edit subclause' },
-  { value: 'delete_subclause', label: 'Delete subclause' },
-  { value: 'comment', label: 'Comment' },
-] as const;
+export const VOTE_CHOICE_OPTIONS = withLabels(VOTE_CHOICE_VALUES, {
+  yes: 'Yes',
+  no: 'No',
+  abstain: 'Abstain',
+});
+
+export const DOCUMENT_OPERATION_OPTIONS = withLabels(DOCUMENT_OPERATION_VALUES, {
+  set_title: 'Set title',
+  add_clause: 'Add clause',
+  edit_clause: 'Edit clause',
+  delete_clause: 'Delete clause',
+  move_clause: 'Move clause',
+  add_subclause: 'Add subclause',
+  edit_subclause: 'Edit subclause',
+  delete_subclause: 'Delete subclause',
+  comment: 'Comment',
+});
 
 /** §audit CTRL-03 (§13): the domain form for a participation window kind.
  * Every field maps 1:1 to a snake_case tool-argument key of the terminal
@@ -120,11 +129,10 @@ export function buildFormForWindow(windowKind: ParticipationWindowView['kind'], 
           { key: 'room_id', label: 'Room', kind: 'text', placeholder: 'Deliberation room id' },
           { key: 'message_text', label: 'Message', kind: 'textarea', placeholder: 'Your message to the room' },
           { key: 'based_on_room_seq', label: 'Based on room seq (optional)', kind: 'number', optional: true },
-          { key: 'terminal_action', label: 'How the turn ends', kind: 'select', options: [
-            { value: 'post_room_message', label: 'Post message and hold' },
-            { value: 'yield_room_turn', label: 'Yield the turn' },
-            { value: 'leave_room', label: 'Leave the room' },
-          ], defaultValue: 'post_room_message' },
+          { key: 'terminal_action', label: 'How the turn ends', kind: 'select', options: withLabels(
+            ROOM_TURN_TERMINAL_VALUES.filter((value) => value === 'post_room_message' || value === 'yield_room_turn' || value === 'leave_room'),
+            { post_room_message: 'Post message and hold', yield_room_turn: 'Yield the turn', leave_room: 'Leave the room' },
+          ), defaultValue: 'post_room_message' },
           { key: 'opportunity_id', label: 'Opportunity', kind: 'text', defaultValue: opportunityId },
         ],
       };

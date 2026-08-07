@@ -1,6 +1,7 @@
 import { Type, type Static } from '@sinclair/typebox';
 
 import { OpaqueId } from './api.js';
+import { MOTION_TYPE_VALUES, ROOM_ACTION_VALUES, ROOM_TURN_TERMINAL_VALUES, VOTE_CHOICE_VALUES } from './enums.js';
 import { DocumentOperationSchema } from './documents.js';
 
 export const TOOL_NAMES = ['search_sources', 'read_source', 'read_research_bank', 'write_research_bank', 'end_preparation', 'read_conference_notes', 'write_conference_notes', 'read_transcript', 'inspect_current_state', 'raise_motion', 'request_floor', 'give_speech', 'raise_point', 'answer_point', 'cast_vote', 'end_turn', 'submit_room_turn', 'request_cotw_floor', 'give_cotw_speech', 'present_draft_resolution', 'ask_draft_resolution_question', 'answer_draft_resolution_question'] as const;
@@ -19,16 +20,16 @@ export const ToolSchemas = {
   // Union of complete objects (not an intersection): an intersection whose
   // first member is additionalProperties:false rejects the variant fields.
   raise_motion: Type.Union([
-    Type.Object({ opportunity_id: OpaqueId(), motion_type: Type.Literal('moderated_caucus'), topic: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1200 }), speaker_time_seconds: Type.Integer({ minimum: 15, maximum: 180 }) }, { additionalProperties: false }),
-    Type.Object({ opportunity_id: OpaqueId(), motion_type: Type.Literal('unmoderated_caucus'), purpose: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1800 }) }, { additionalProperties: false }),
-    Type.Object({ opportunity_id: OpaqueId(), motion_type: Type.Literal('consultation_of_whole'), topic: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1800 }), turn_duration_seconds: Type.Integer({ minimum: 15, maximum: 180 }) }, { additionalProperties: false }),
-    Type.Object({ opportunity_id: OpaqueId(), motion_type: Type.Literal('present_draft_resolution'), draft_resolution_id: OpaqueId() }, { additionalProperties: false }),
+    Type.Object({ opportunity_id: OpaqueId(), motion_type: Type.Literal(MOTION_TYPE_VALUES[0]!), topic: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1200 }), speaker_time_seconds: Type.Integer({ minimum: 15, maximum: 180 }) }, { additionalProperties: false }),
+    Type.Object({ opportunity_id: OpaqueId(), motion_type: Type.Literal(MOTION_TYPE_VALUES[1]!), purpose: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1800 }) }, { additionalProperties: false }),
+    Type.Object({ opportunity_id: OpaqueId(), motion_type: Type.Literal(MOTION_TYPE_VALUES[2]!), topic: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1800 }), turn_duration_seconds: Type.Integer({ minimum: 15, maximum: 180 }) }, { additionalProperties: false }),
+    Type.Object({ opportunity_id: OpaqueId(), motion_type: Type.Literal(MOTION_TYPE_VALUES[3]!), draft_resolution_id: OpaqueId() }, { additionalProperties: false }),
   ]),
   request_floor: Type.Object({ opportunity_id: OpaqueId() }, { additionalProperties: false }),
   give_speech: Type.Object({ opportunity_id: OpaqueId(), text: Type.String({ minLength: 1, maxLength: 12000 }) }, { additionalProperties: false }),
   raise_point: Type.Object({ opportunity_id: OpaqueId(), point_type: Type.Union([Type.Literal('order'), Type.Literal('personal_privilege'), Type.Literal('parliamentary_inquiry'), Type.Literal('information')]), target: Type.String({ minLength: 1, maxLength: 128 }), content: Type.String({ minLength: 1, maxLength: 1000 }) }, { additionalProperties: false }),
   answer_point: Type.Object({ opportunity_id: OpaqueId(), point_event_id: OpaqueId(), text: Type.String({ minLength: 1, maxLength: 4000 }) }, { additionalProperties: false }),
-  cast_vote: Type.Object({ opportunity_id: OpaqueId(), ballot_id: OpaqueId(), choice: Type.Union([Type.Literal('yes'), Type.Literal('no'), Type.Literal('abstain')]) }, { additionalProperties: false }),
+  cast_vote: Type.Object({ opportunity_id: OpaqueId(), ballot_id: OpaqueId(), choice: Type.Union(VOTE_CHOICE_VALUES.map((value) => Type.Literal(value))) }, { additionalProperties: false }),
   end_turn: Type.Object({ opportunity_id: OpaqueId(), outcome: Type.Union([Type.Literal('observation_complete'), Type.Literal('no_action')]) }, { additionalProperties: false }),
   // §Phase-5: consultation of the whole — floor request and speech tools.
   request_cotw_floor: Type.Object({ opportunity_id: OpaqueId() }, { additionalProperties: false }),
@@ -82,11 +83,7 @@ export const ToolSchemas = {
       rationale: Type.String({ minLength: 1, maxLength: 1000 }),
     }, { additionalProperties: false })),
     room_actions: Type.Array(Type.Object({
-      action: Type.Union([
-        Type.Literal('create_room'), Type.Literal('invite_delegate'), Type.Literal('request_to_join'),
-        Type.Literal('respond_to_join_request'), Type.Literal('enter_room'), Type.Literal('leave_room'),
-        Type.Literal('close_room'), Type.Literal('propose_document_operations'),
-      ]),
+      action: Type.Union(ROOM_ACTION_VALUES.map((value) => Type.Literal(value))),
       kind: Type.Optional(Type.Union([Type.Literal('negotiation'), Type.Literal('bilateral'), Type.Literal('bloc'), Type.Literal('document_workspace'), Type.Literal('sponsor_consultation')])),
       title: Type.Optional(Type.String({ minLength: 1, maxLength: 240 })),
       purpose: Type.Optional(Type.String({ minLength: 1, maxLength: 400 })),
@@ -101,14 +98,7 @@ export const ToolSchemas = {
       operations: Type.Optional(Type.Array(DocumentOperationSchema, { minItems: 1, maxItems: 5 })),
       rationale: Type.Optional(Type.String({ minLength: 1, maxLength: 1000 })),
     }, { additionalProperties: false }), { maxItems: 4 }),
-    terminal_action: Type.Union([
-      Type.Literal('post_room_message'),
-      Type.Literal('propose_document_operations'),
-      Type.Literal('administer_room'),
-      Type.Literal('request_room_switch'),
-      Type.Literal('yield_room_turn'),
-      Type.Literal('leave_room'),
-    ]),
+    terminal_action: Type.Union(ROOM_TURN_TERMINAL_VALUES.map((value) => Type.Literal(value))),
   }, { additionalProperties: false })
 } as const;
 // §Phase-4/§C: v2 substream API — room ids embed run+room+delegate and can

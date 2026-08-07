@@ -70,7 +70,10 @@ describe('projection generation lifecycle (§10.5)', () => {
     const runHash = createHash('sha256').update(run.id).digest('hex').slice(0, 24);
     const liveActivityId = `act_${runHash}_live_gen`;
     store.insertActivity(liveActivityId, run.id, attempt.id, null, null, null, null, null, 'research', 'opportunity', null, 'completed', 'success', null, 'live after rebuild', 1, 1, now, now);
-    app.spine.emit({ runId: run.id, eventType: 'activity.completed', authority: 'observational', visibility: 'system', channel: 'ambient', activityId: liveActivityId, status: 'completed', summary: 'live after rebuild', payload: { activityType: 'research' } });
+    // activity.abandoned is the only activity-class event the public
+    // projection handles (§audit STREAM-01); the generation inheritance
+    // contract is what this test pins, so the vehicle must be reachable.
+    app.spine.emit({ runId: run.id, eventType: 'activity.abandoned', authority: 'observational', visibility: 'system', channel: 'ambient', activityId: liveActivityId, status: 'abandoned', summary: 'live after rebuild', payload: { activityType: 'research', reason: 'worker_dead' } });
     const event = app.spine.store.list(run.id, app.spine.latestSeq(run.id) - 1, 1)[0]!;
     const delta = app.projector.applyForSse(event);
     expect(delta).toMatchObject({ created: expect.any(String) });

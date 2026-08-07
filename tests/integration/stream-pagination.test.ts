@@ -26,8 +26,12 @@ async function setup() {
   return { store, app, run };
 }
 
-function startedEvent(runId: string, activityId: string): NewRuntimeEvent {
-  return { runId, eventType: 'activity.started', authority: 'observational', visibility: 'public', channel: 'trace', activityId, payload: { activityType: 'deliver_speech' } };
+/** §audit STREAM-01: activity lifecycle events are emitted omniscient and
+ * never reach the public projection; activity.abandoned (system, from the
+ * recovery service) is the only activity-class event the projector handles.
+ */
+function abandonedEvent(runId: string, activityId: string): NewRuntimeEvent {
+  return { runId, eventType: 'activity.abandoned', authority: 'observational', visibility: 'system', channel: 'ambient', activityId, status: 'abandoned', summary: 'Activity abandoned during worker recovery.', payload: { activityType: 'deliver_speech', reason: 'worker_dead' } };
 }
 
 /**
@@ -65,10 +69,10 @@ describe('stream pagination + projector concurrency (§10)', () => {
     seedActivity(store, run.id, 'act_b', 3);
     seedActivity(store, run.id, 'act_c', 4);
     app.spine.emitMany([
-      startedEvent(run.id, 'act_a'),
-      startedEvent(run.id, 'act_b'),
-      startedEvent(run.id, 'act_c'),
-      { runId: run.id, eventType: 'activity.completed', authority: 'observational', visibility: 'public', channel: 'trace', activityId: 'act_a', summary: 'done', payload: { activityType: 'deliver_speech' } },
+      abandonedEvent(run.id, 'act_a'),
+      abandonedEvent(run.id, 'act_b'),
+      abandonedEvent(run.id, 'act_c'),
+      abandonedEvent(run.id, 'act_a'),
     ]);
     const latest = app.spine.latestSeq(run.id);
     // Page 1: events 1..2 (run status + A created).
@@ -96,7 +100,7 @@ describe('stream pagination + projector concurrency (§10)', () => {
     const { store, app, run } = await setup();
     const activityIds = Array.from({ length: 250 }, (_, index) => `act_bulk_${index}`);
     activityIds.forEach((activityId, index) => seedActivity(store, run.id, activityId, 2 + index));
-    app.spine.emitMany(activityIds.map((activityId) => startedEvent(run.id, activityId)));
+    app.spine.emitMany(activityIds.map((activityId) => abandonedEvent(run.id, activityId)));
     const page1 = app.streamSnapshot(run.id, 0, 200);
     expect((page1.moments as unknown[]).length).toBe(200);
     expect(page1.hasMore).toBe(true);
@@ -115,7 +119,7 @@ describe('stream pagination + projector concurrency (§10)', () => {
   it('two projectors applying the same event do not double-increment revision', async () => {
     const { store, app, run } = await setup();
     seedActivity(store, run.id, 'act_r', 2);
-    const events = app.spine.emitMany([startedEvent(run.id, 'act_r')]);
+    const events = app.spine.emitMany([abandonedEvent(run.id, 'act_r')]);
     app.projector.syncTo(run.id, app.spine.latestSeq(run.id));
     const before = app.projector.applyForSse(events[0]!);
     expect(before.created).toBeTruthy();
@@ -134,7 +138,7 @@ describe('stream pagination + projector concurrency (§10)', () => {
     const { store, app, run } = await setup();
     const repo = new SqliteStreamMomentRepository(app.store.db);
     seedActivity(store, run.id, 'act_x', 2);
-    app.spine.emitMany([startedEvent(run.id, 'act_x')]);
+    app.spine.emitMany([abandonedEvent(run.id, 'act_x')]);
     app.projector.syncTo(run.id, app.spine.latestSeq(run.id));
     const row = app.store.db.prepare('SELECT id FROM stream_moments WHERE run_id=? AND activity_id=?').get(run.id, 'act_x') as { id: string };
     const current = app.projector.moment(row.id)!;
@@ -151,7 +155,7 @@ describe('stream pagination + projector concurrency (§10)', () => {
   it('a projection-version change forces a rebuild before serving', async () => {
     const { store, app, run } = await setup();
     seedActivity(store, run.id, 'act_v', 2);
-    app.spine.emitMany([startedEvent(run.id, 'act_v')]);
+    app.spine.emitMany([abandonedEvent(run.id, 'act_v')]);
     app.projector.syncTo(run.id, app.spine.latestSeq(run.id));
     expect(app.projector.latestProjectedSeq(run.id)).toBe(app.spine.latestSeq(run.id));
     // Simulate a stored projection from an OLDER projector version.
@@ -170,7 +174,7 @@ describe('stream pagination + projector concurrency (§10)', () => {
     seedActivity(store, run.id, 'act_r1', 2);
     seedActivity(store, run.id, 'act_r2', 3);
     seedActivity(store, run.id, 'act_r3', 4);
-    app.spine.emitMany([startedEvent(run.id, 'act_r1'), startedEvent(run.id, 'act_r2'), startedEvent(run.id, 'act_r3')]);
+    app.spine.emitMany([abandonedEvent(run.id, 'act_r1'), abandonedEvent(run.id, 'act_r2'), abandonedEvent(run.id, 'act_r3')]);
     const before = app.spine.latestSeq(run.id);
     const rebuilt = app.projector.rebuild(run.id);
     expect(rebuilt.alreadyInProgress).toBe(false);
@@ -178,7 +182,7 @@ describe('stream pagination + projector concurrency (§10)', () => {
     // Events arrive while (or just after) the rebuild.
     seedActivity(store, run.id, 'act_r4', 6);
     seedActivity(store, run.id, 'act_r5', 7);
-    app.spine.emitMany([startedEvent(run.id, 'act_r4'), startedEvent(run.id, 'act_r5')]);
+    app.spine.emitMany([abandonedEvent(run.id, 'act_r4'), abandonedEvent(run.id, 'act_r5')]);
     app.projector.syncTo(run.id, app.spine.latestSeq(run.id));
     const state = app.store.db.prepare('SELECT last_stream_seq,rebuild_in_progress,projection_generation FROM stream_projection_state WHERE run_id=?').get(run.id) as { last_stream_seq: number; rebuild_in_progress: number; projection_generation: number };
     expect(state.last_stream_seq).toBe(app.spine.latestSeq(run.id));

@@ -57,7 +57,7 @@ export function DocumentWorkspaceSurface({ runId, documentId, documents, delegat
           <div className="document-workspace__meta">
             <StatusIndicator
               tone={tone === 'success' ? 'success' : tone === 'danger' ? 'danger' : tone === 'warning' ? 'warning' : 'neutral'}
-              label={tone === 'private' ? `Private · ${vm.statusLabel}` : vm.statusLabel}
+              label={`${vm.visibilityLabel} · ${vm.statusLabel}`}
             />
             <span className="document-workspace__fact">{vm.typeLabel} · Rev {vm.revision}</span>
             <span className="document-workspace__fact">{documentEditModeLabel(active.editMode)}</span>

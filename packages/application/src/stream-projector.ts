@@ -157,11 +157,12 @@ export class CommitteeStreamProjector {
     // moment payloads.
     if (event.visibility !== 'public' && event.visibility !== 'system') return {};
     switch (event.eventType) {
-      case 'activity.scheduled': return this.activityMoment(event, 'scheduled');
-      case 'activity.started': return this.activityMoment(event, 'running');
-      case 'activity.completed': return this.activityMoment(event, 'completed');
-      case 'activity.failed': return this.activityMoment(event, 'failed');
-      case 'activity.cancelled':
+      // §audit STREAM-01: activity lifecycle (scheduled/started/completed/
+      // failed/cancelled) is emitted with omniscient visibility and can
+      // never pass the filter above — those branches were unreachable.
+      // Only activity.abandoned (system, recovery-service) reaches the
+      // activity moment path; operator activity status lives in the
+      // activity/trace API layer, not the public projection.
       case 'activity.abandoned': return this.activityMoment(event, 'cancelled');
       case 'proceeding.public_event_committed': return this.publicProceeding(event);
       case 'proceeding.step_committed': return this.stepBoundary(event);

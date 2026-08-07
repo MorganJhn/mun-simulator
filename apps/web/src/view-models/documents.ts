@@ -24,6 +24,13 @@ export function documentEditModeLabel(editMode: string | undefined): string {
   return EDIT_MODE_LABEL[editMode ?? ''] ?? editMode?.replaceAll('_', ' ') ?? '—';
 }
 
+/** §audit WEB-06: the authoritative three-state visibility scope. Every
+ * non-public document is NOT "Private" — committee scope is its own state.
+ */
+export function documentScopeLabel(scope: CommitteeDocumentView['visibilityScope']): string {
+  return scope === 'public' ? 'Public' : scope === 'committee' ? 'Committee' : 'Private';
+}
+
 export type DocumentTone = 'neutral' | 'success' | 'warning' | 'danger' | 'private';
 
 /** Status tone for badges: approved=success, rejected=danger, private scope
@@ -67,7 +74,7 @@ export function toDocumentSummary(document: CommitteeDocumentView): DocumentSumm
     revision: document.currentRevision,
     submittedRevision: document.submittedRevision,
     approvedFrozen: document.status === 'approved' && document.editMode === 'frozen',
-    visibilityLabel: document.visibilityScope === 'public' ? 'Public' : 'Private',
+    visibilityLabel: documentScopeLabel(document.visibilityScope),
     workflowLabel: document.workflowKind.replaceAll('_', ' ') || '—',
     rejection: document.rejectionCode ? { code: document.rejectionCode, summary: document.rejectionSummary ?? '' } : null,
   };

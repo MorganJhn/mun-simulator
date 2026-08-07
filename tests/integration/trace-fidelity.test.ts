@@ -29,7 +29,7 @@ function scriptedProvider(): ProviderAdapter {
   let calls = 0;
   return {
     id: 'trace-script',
-    async countTokens() { return { tokens: 1 }; },
+    async countTokens() { return { tokens: 1, method: 'byte_estimated' }; },
     async probe() { return {}; },
     async complete(input: ProviderCallInput): Promise<ProviderCallResult> {
       calls += 1;
@@ -74,7 +74,7 @@ describe('persisted trace fidelity (§9)', () => {
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'trace-fail' });
     const provider: ProviderAdapter = {
       id: 'trace-fail',
-      async countTokens() { return { tokens: 1 }; },
+      async countTokens() { return { tokens: 1, method: 'byte_estimated' }; },
       async probe() { return {}; },
       async complete(): Promise<ProviderCallResult> { throw new Error('provider exploded'); },
     };
@@ -96,7 +96,7 @@ describe('persisted trace fidelity (§9)', () => {
     const gate = new Promise<void>((resolveGate) => { gateState.release = () => resolveGate(); });
     const provider: ProviderAdapter = {
       id: 'trace-gated',
-      async countTokens() { return { tokens: 1 }; },
+      async countTokens() { return { tokens: 1, method: 'byte_estimated' }; },
       async probe() { return {}; },
       async complete(input: ProviderCallInput): Promise<ProviderCallResult> {
         await new Promise<void>((resolveGate2, reject) => {
@@ -132,7 +132,7 @@ describe('persisted trace fidelity (§9)', () => {
     const gate = new Promise<void>(() => { /* the worker dies here and never resolves */ });
     const provider: ProviderAdapter = {
       id: 'trace-dead',
-      async countTokens() { return { tokens: 1 }; },
+      async countTokens() { return { tokens: 1, method: 'byte_estimated' }; },
       async probe() { return {}; },
       async complete(input: ProviderCallInput): Promise<ProviderCallResult> {
         await new Promise<void>((resolveGate2, reject) => {

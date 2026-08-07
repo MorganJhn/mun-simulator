@@ -41,7 +41,7 @@ function scriptedProvider(): ProviderAdapter {
   let calls = 0;
   return {
     id: 'scripted-events',
-    async countTokens() { return { tokens: 1 }; },
+    async countTokens() { return { tokens: 1, method: 'byte_estimated' }; },
     async probe() { return {}; },
     async complete(input: ProviderCallInput): Promise<ProviderCallResult> {
       calls += 1;
@@ -85,7 +85,7 @@ describe('runtime-event coverage (§8)', () => {
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'events-fail' });
     const provider: ProviderAdapter = {
       id: 'failing-events',
-      async countTokens() { return { tokens: 1 }; },
+      async countTokens() { return { tokens: 1, method: 'byte_estimated' }; },
       async probe() { return {}; },
       async complete(): Promise<ProviderCallResult> { throw new Error('boom'); },
     };
@@ -109,7 +109,7 @@ describe('runtime-event coverage (§8)', () => {
     const gate = new Promise<void>((resolveGate) => { gateState.release = () => resolveGate(); });
     const provider: ProviderAdapter = {
       id: 'gated-events',
-      async countTokens() { return { tokens: 1 }; },
+      async countTokens() { return { tokens: 1, method: 'byte_estimated' }; },
       async probe() { return {}; },
       async complete(input: ProviderCallInput): Promise<ProviderCallResult> {
         await new Promise<void>((resolveGate2, reject) => {
@@ -150,7 +150,7 @@ describe('runtime-event coverage (§8)', () => {
     let calls = 0;
     const provider: ProviderAdapter = {
       id: 'retry-events',
-      async countTokens() { return { tokens: 1 }; },
+      async countTokens() { return { tokens: 1, method: 'byte_estimated' }; },
       async probe() { return {}; },
       async complete(input: ProviderCallInput): Promise<ProviderCallResult> {
         calls += 1;
@@ -178,7 +178,7 @@ describe('runtime-event coverage (§8)', () => {
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'events-replay' });
     const provider: ProviderAdapter = {
       id: 'replay-events',
-      async countTokens() { return { tokens: 1 }; },
+      async countTokens() { return { tokens: 1, method: 'byte_estimated' }; },
       async probe() { return {}; },
       async complete(input: ProviderCallInput): Promise<ProviderCallResult> {
         if (input.continuation < 2) return { content: '', toolCalls: [{ id: 'same-read', name: 'read_research_bank', arguments: { revision: 'latest' } }], rawRequest: {}, rawResponse: {}, usage: { inputTokens: 1, outputTokens: 1 } };
@@ -208,7 +208,7 @@ describe('runtime-event coverage (§8)', () => {
     let calls = 0;
     const provider: ProviderAdapter = {
       id: 'write-events',
-      async countTokens() { return { tokens: 1 }; },
+      async countTokens() { return { tokens: 1, method: 'byte_estimated' }; },
       async probe() { return {}; },
       async complete(input: ProviderCallInput): Promise<ProviderCallResult> {
         calls += 1;
@@ -248,7 +248,7 @@ describe('runtime-event coverage (§8)', () => {
     store2.db.prepare("UPDATE runs SET phase='session_execution',state_json=? WHERE id=?").run(JSON.stringify(preparedState2), run2.id);
     const failing2: ProviderAdapter = {
       id: 'fail-after-write',
-      async countTokens() { return { tokens: 1 }; },
+      async countTokens() { return { tokens: 1, method: 'byte_estimated' }; },
       async probe() { return {}; },
       async complete(input: ProviderCallInput): Promise<ProviderCallResult> {
         if (input.delegateId === delegates2[0]!.id) return { content: '', toolCalls: [{ id: 'write-2', name: 'write_conference_notes', arguments: { expected_revision: 0, content: 'will be abandoned' } }], rawRequest: {}, rawResponse: {}, usage: { inputTokens: 1, outputTokens: 1 } };

@@ -19,7 +19,7 @@ import { HarnessApplication } from '../../packages/application/src/index.js';
 import { DelegateToolExecutor } from '../../packages/application/src/tool-executor.js';
 import { buildDelegateProceduralView } from '../../packages/application/src/delegate-procedural-view.js';
 import type { ProceduralState } from '../../packages/application/src/step-committer.js';
-import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput, type ProviderCallResult } from '../../packages/providers/src/index.js';
+import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput, type ProviderCallResult, type TokenCountMethod } from '../../packages/providers/src/index.js';
 import type { RunView } from '../../packages/contracts/src/index.js';
 
 const SCENARIOS = resolve(process.cwd(), 'scenarios');
@@ -66,7 +66,7 @@ class RecordingProvider implements ProviderAdapter {
     for (const message of input.messages ?? []) if (message.role === 'user') this.captured.push({ delegateId: input.delegateId, content: message.content });
     return this.inner.complete(input);
   }
-  countTokens(input: { text: string }): Promise<{ tokens: number }> { return this.inner.countTokens(input); }
+  countTokens(input: { text: string }): Promise<{ tokens: number; method: TokenCountMethod }> { return this.inner.countTokens(input); }
   probe(input?: { reasoningEffort?: string }): Promise<Record<string, unknown>> { return this.inner.probe(input); }
 }
 

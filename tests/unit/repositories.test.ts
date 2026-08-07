@@ -107,7 +107,7 @@ describe('migrations', () => {
   it('applies all migration versions on a fresh database', () => {
     const store = openStore();
     const versions = (store.db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>).map((row) => row.version);
-    expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]);
+    expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]);
     for (const table of ['runtime_events', 'run_stream_sequences', 'step_attempts', 'activities', 'activity_trace_nodes', 'run_control', 'stream_moments', 'stream_projection_state']) {
       expect(store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)).toBeDefined();
     }
@@ -130,6 +130,9 @@ describe('migrations', () => {
       rewind.db.prepare(`ALTER TABLE ${table} DROP COLUMN activity_id`).run();
       rewind.db.prepare(`ALTER TABLE ${table} DROP COLUMN record_state`).run();
     }
+    // §audit BENCH-03 (migration 032): the count-method column must revert
+    // with the other post-v4 schema so the migration replays cleanly.
+    rewind.db.prepare('ALTER TABLE context_telemetry DROP COLUMN count_method').run();
     rewind.db.prepare("ALTER TABLE invocations ADD COLUMN stage TEXT NOT NULL DEFAULT 'staged'").run();
     rewind.db.prepare("ALTER TABLE runs DROP COLUMN failure_json").run();
     rewind.db.prepare('ALTER TABLE provider_messages ADD COLUMN staged INTEGER NOT NULL DEFAULT 0').run();
@@ -147,7 +150,7 @@ describe('migrations', () => {
     // Reopen: migrations 5-12 must reapply over the legacy data.
     const upgraded = new HarnessDatabase(path);
     const versions = (upgraded.db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>).map((row) => row.version);
-    expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]);
+    expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]);
     expect(upgraded.db.prepare('SELECT step_seq FROM resolution_steps WHERE id=?').get(`${runId}_step_000001`)).toMatchObject({ step_seq: 1 });
     upgraded.close();
   });

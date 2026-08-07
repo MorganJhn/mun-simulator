@@ -18,7 +18,7 @@ import { join, resolve } from 'node:path';
 import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { SimulationEngine } from '../../packages/engine/src/index.js';
-import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput, type ProviderCallResult } from '../../packages/providers/src/index.js';
+import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput, type ProviderCallResult, type TokenCountMethod } from '../../packages/providers/src/index.js';
 import type { RunConfig } from '../../packages/contracts/src/index.js';
 
 /** Provider that blocks every call until released (for mid-attempt mutation). */
@@ -30,7 +30,7 @@ class GatedProvider implements ProviderAdapter {
   block(): void { this.gate = new Promise((resolveGate) => { this.releaseGate = resolveGate; }); }
   unblock(): void { const release = this.releaseGate; this.gate = null; this.releaseGate = null; release?.(); }
   async complete(input: ProviderCallInput): Promise<ProviderCallResult> { if (this.gate) await this.gate; return this.inner.complete(input); }
-  countTokens(input: { text: string }): Promise<{ tokens: number }> { return this.inner.countTokens(input); }
+  countTokens(input: { text: string }): Promise<{ tokens: number; method: TokenCountMethod }> { return this.inner.countTokens(input); }
   probe(input?: { reasoningEffort?: string }): Promise<Record<string, unknown>> { return this.inner.probe(input); }
 }
 
@@ -39,9 +39,9 @@ class HardStopOnceProvider implements ProviderAdapter {
   readonly id = 'hard-stop-once';
   private countCalls = 0;
   constructor(private readonly inner: ProviderAdapter) {}
-  async countTokens(input: { text: string }): Promise<{ tokens: number }> {
+  async countTokens(input: { text: string }): Promise<{ tokens: number; method: TokenCountMethod }> {
     this.countCalls += 1;
-    return this.countCalls === 1 ? { tokens: 400_000 } : this.inner.countTokens(input);
+    return this.countCalls === 1 ? { tokens: 400_000, method: 'byte_estimated' } : this.inner.countTokens(input);
   }
   async complete(input: ProviderCallInput): Promise<ProviderCallResult> { return this.inner.complete(input); }
   probe(input?: { reasoningEffort?: string }): Promise<Record<string, unknown>> { return this.inner.probe(input); }
@@ -204,7 +204,7 @@ describe('hard-stop compaction fencing (§5)', () => {
     let countCalls = 0;
     const provider: ProviderAdapter = {
       id: 'gated-hard-stop',
-      async countTokens() { countCalls += 1; return countCalls === 1 ? { tokens: 400_000 } : { tokens: 10 }; },
+      async countTokens() { countCalls += 1; return countCalls === 1 ? { tokens: 400_000, method: 'byte_estimated' } : { tokens: 10, method: 'byte_estimated' }; },
       async complete(input: ProviderCallInput) {
         // Abort-aware: the gate releases when the attempt controller aborts.
         await new Promise<void>((resolve, reject) => {

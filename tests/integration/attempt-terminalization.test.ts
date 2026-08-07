@@ -15,7 +15,7 @@ import { join, resolve } from 'node:path';
 import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { SimulationEngine } from '../../packages/engine/src/index.js';
-import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput, type ProviderCallResult } from '../../packages/providers/src/index.js';
+import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput, type ProviderCallResult, type TokenCountMethod } from '../../packages/providers/src/index.js';
 import { leasedAdvance } from '../../packages/test-support/src/index.js';
 
 /** Provider that blocks every call until its input signal aborts. */
@@ -29,7 +29,7 @@ class BlockingProvider implements ProviderAdapter {
     });
     return this.inner.complete(input);
   }
-  countTokens(input: { text: string }): Promise<{ tokens: number }> { return this.inner.countTokens(input); }
+  countTokens(input: { text: string }): Promise<{ tokens: number; method: TokenCountMethod }> { return this.inner.countTokens(input); }
   probe(input?: { reasoningEffort?: string }): Promise<Record<string, unknown>> { return this.inner.probe(input); }
 }
 
@@ -44,7 +44,7 @@ class FailingParallelProvider implements ProviderAdapter {
     if (this.failDelegate === input.delegateId) throw new Error('Synthetic branch failure.');
     return this.inner.complete(input);
   }
-  countTokens(input: { text: string }): Promise<{ tokens: number }> { return this.inner.countTokens(input); }
+  countTokens(input: { text: string }): Promise<{ tokens: number; method: TokenCountMethod }> { return this.inner.countTokens(input); }
   probe(input?: { reasoningEffort?: string }): Promise<Record<string, unknown>> { return this.inner.probe(input); }
 }
 

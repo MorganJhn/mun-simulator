@@ -12,13 +12,13 @@ import { join, resolve } from 'node:path';
 import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { SimulationEngine } from '../../packages/engine/src/index.js';
-import type { ProviderAdapter, ProviderCallInput, ProviderCallResult } from '../../packages/providers/src/index.js';
+import type { ProviderAdapter, ProviderCallInput, ProviderCallResult, TokenCountMethod } from '../../packages/providers/src/index.js';
 
 /** Provider that fails every call so the step fails after command acceptance. */
 class FailingProvider implements ProviderAdapter {
   readonly id = 'failing-mock';
   async complete(): Promise<ProviderCallResult> { throw new Error('Synthetic provider failure.'); }
-  countTokens(input: { text: string }): Promise<{ tokens: number }> { return Promise.resolve({ tokens: Math.ceil(input.text.length / 2) }); }
+  countTokens(input: { text: string }): Promise<{ tokens: number; method: TokenCountMethod }> { return Promise.resolve({ tokens: Math.ceil(input.text.length / 2), method: 'byte_estimated' }); }
   probe(): Promise<Record<string, unknown>> { return Promise.resolve({ basicResponse: true }); }
 }
 

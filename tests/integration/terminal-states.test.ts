@@ -116,7 +116,7 @@ describe('terminal-state guarantees (§7)', () => {
     store.db.prepare("UPDATE runs SET state_json=? WHERE id=?").run(JSON.stringify(state), run.id);
     const provider: ProviderAdapter = {
       id: 'forced-close',
-      async countTokens() { return { tokens: 1 }; },
+      async countTokens() { return { tokens: 1, method: 'byte_estimated' }; },
       async probe() { return {}; },
       async complete(): Promise<ProviderCallResult> {
         return { content: '', toolCalls: [{ id: 'fin', name: 'end_preparation', arguments: { outcome: 'complete' } }], rawRequest: {}, rawResponse: { safeOutcome: true }, usage: { inputTokens: 1, outputTokens: 1 } };
@@ -143,7 +143,7 @@ describe('terminal-state guarantees (§7)', () => {
     let countCalls = 0;
     const provider: ProviderAdapter = {
       id: 'hard-stop-once',
-      async countTokens() { countCalls += 1; return countCalls === 1 ? { tokens: 400_000 } : { tokens: 10 }; },
+      async countTokens() { countCalls += 1; return countCalls === 1 ? { tokens: 400_000, method: 'byte_estimated' } : { tokens: 10, method: 'byte_estimated' }; },
       async complete(input: ProviderCallInput) { return new DeterministicMockAdapter('happy_path').complete(input); },
       async probe() { return {}; },
     };

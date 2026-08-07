@@ -15,7 +15,7 @@ import { join, resolve } from 'node:path';
 import { HarnessDatabase, DeterministicIdGenerator } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { SimulationEngine } from '../../packages/engine/src/index.js';
-import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput, type ProviderCallResult } from '../../packages/providers/src/index.js';
+import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput, type ProviderCallResult, type TokenCountMethod } from '../../packages/providers/src/index.js';
 import type { RunConfig } from '../../packages/contracts/src/index.js';
 import { SqliteWorkerLeaseRepository } from '../../packages/persistence/src/index.js';
 import { randomUUID } from 'node:crypto';
@@ -129,7 +129,7 @@ describe('collision-safe identities (§6)', () => {
   it('legacy rows keep their identities when the migration runs', () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-ident-legacy-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    expect(store.schemaVersion()).toBe(31);
+    expect(store.schemaVersion()).toBe(32);
     const runId = makeRun(store, 'run_legacy');
     const delegateIds = store.delegates(runId).map((delegate) => delegate.id);
     const delLegacy = delegateIds[0]!;
@@ -139,7 +139,7 @@ describe('collision-safe identities (§6)', () => {
     // Legacy tool-call id derived from the provider call id alone.
     store.insertToolCall('tool_call_42', runId, 'run_legacy_inv_del_preparation_research_0', 'call_42', 'read_research_bank', '{}', '{"ok":true}', 'completed', 'call_42', null, null, 'committed', now);
     store.saveProviderMessage('pmsg_tool_call_42', runId, null, 'run_legacy_inv_del_preparation_research_0', 1, 'tool', 'legacy', '{}', null, null, null, null, 'committed', now);
-    store.saveContextTelemetry('ctx_run_legacy_inv_del_preparation_research_0', runId, delLegacy, null, 'run_legacy_inv_del_preparation_research_0', 100, 'normal', 1, null, null, 'committed', now);
+    store.saveContextTelemetry('ctx_run_legacy_inv_del_preparation_research_0', runId, delLegacy, null, 'run_legacy_inv_del_preparation_research_0', 100, 'normal', 1, 'byte_estimated', null, null, 'committed', now);
     // New-format rows coexist with the legacy rows for the same provider call id.
     store.upsertInvocation('inv_abc_inv_ident_c1_p1', runId, delNew, 'preparation_research', 'validated', null, null, '{}', now);
     store.insertToolCall('tool_inv_abc_inv_ident_c1_p1_call_42', runId, 'inv_abc_inv_ident_c1_p1', 'call_42', 'read_research_bank', '{}', '{"ok":true}', 'completed', 'call_42', null, null, 'committed', now);
@@ -154,7 +154,7 @@ describe('collision-safe identities (§6)', () => {
 /** Provider that fails every conference/preparation opportunity once. */
 class FailingProvider implements ProviderAdapter {
   readonly id = 'failing';
-  async countTokens(): Promise<{ tokens: number }> { return { tokens: 10 }; }
+  async countTokens(input: { text: string }): Promise<{ tokens: number; method: TokenCountMethod }> { return { tokens: 10, method: 'byte_estimated' }; }
   async probe(): Promise<Record<string, unknown>> { return {}; }
   async complete(input: ProviderCallInput): Promise<ProviderCallResult> {
     throw new Error('provider failure');

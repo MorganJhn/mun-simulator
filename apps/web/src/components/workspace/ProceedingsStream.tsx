@@ -13,8 +13,10 @@ import {
   TriangleAlert,
   Wrench,
 } from 'lucide-react';
-import type { Delegate, Invocation, MotionInput, MotionView, Run, TraceEvent } from '../../types.js';
+import type { ActiveSession, Delegate, Invocation, MotionInput, MotionView, Run, TraceEvent } from '../../types.js';
 import { compactId, copyText, formatClock, motionLabel, request } from '../../lib.js';
+import type { ApiView } from '../../api/client.js';
+import { usePresentationQuestions } from '../../api/document-queries.js';
 import type {
   ProceedingsPrivateItemVm,
   ProceedingsPublicItemVm,
@@ -22,11 +24,19 @@ import type {
 } from '../../view-models/proceedings.js';
 import { floorRequestersForStep } from '../../view-models/proceedings.js';
 import { motionWindowState, type MotionWindowState } from '../../view-models/motions.js';
+import {
+  clauseLabel,
+  deriveQuestionQueue,
+  groupQuestionExchanges,
+  presentationClosingSummary,
+  presentationSponsorsIndex,
+  type PresentationClosingVm,
+} from '../../view-models/presentation.js';
 import type { MomentAmbientRow, MomentOperationBundle, MomentPublicCard, MomentToolRow } from '../../committeeMoments.model.js';
 import { Menu, Tip } from '../primitives.js';
 import { StreamSearchJump } from '../StreamSearchJump.js';
 import { DocumentPresentationCard } from '../DocumentPresentationCard.js';
-import { QuestionExchangeCard } from '../QuestionExchangeCard.js';
+import { QuestionExchangeCard, type QuestionExchangePair } from '../QuestionExchangeCard.js';
 import '../../styles/workspace.css';
 
 export type StreamDisplayMode = 'story' | 'story-plus-activity' | 'full-detail';
@@ -45,6 +55,11 @@ export type ProceedingsStreamProps = {
   onToggleStep: (step: number) => void;
   selectedActivityId: string | undefined;
   selectedEventId: string | undefined;
+  /** The run's active session (state query); the §17.2 question-queue module
+   * renders only while a draft-resolution presentation is live. */
+  session?: ActiveSession | null | undefined;
+  /** View preference forwarded to the questions adapter (§17.2). */
+  view?: ApiView | undefined;
   historicalBanner: { text: string; actionLabel: string; onReturn: () => void } | undefined;
   onFollowLatest: (value: boolean) => void;
   onSelectActivity: (activityId: string, focusToolCallId?: string) => void;
@@ -299,12 +314,15 @@ function PointOfOrderRecord({ event, delegates, selected, onSelect, onSelectDele
 /** Compact official-record row (§10.3): time | icon | title and detail. No
  * PUBLIC RECORD band on every row. Recognition rows are enriched with the
  * recognized country and the engine-recorded requester count (§16.3); the
- * body keeps the committed event text — provenance is never inferred. */
-function PublicProcedureRow({ event, delegates, label, recognition }: {
+ * body keeps the committed event text — provenance is never inferred.
+ * `closing` (§17.4) enriches the draft-resolution presentation close row
+ * with the committed answered/unanswered tallies and the return note. */
+function PublicProcedureRow({ event, delegates, label, recognition, closing }: {
   event: TraceEvent;
   delegates: Delegate[];
   label: string;
   recognition?: { requesterCount: number } | undefined;
+  closing?: PresentationClosingVm | null | undefined;
 }) {
   const delegate = delegates.find((item) => item.id === event.actorId);
   const titleParts = [label];
@@ -321,6 +339,12 @@ function PublicProcedureRow({ event, delegates, label, recognition }: {
         <span className="stream-procedure__text">
           {recognition ? '' : delegate ? `${delegate.country} — ` : ''}{event.content}
         </span>
+        {closing ? (
+          <span className="stream-procedure__closing">
+            {closing.answered} question{closing.answered === 1 ? '' : 's'} answered · {closing.unanswered} unanswered
+            {closing.returnNote ? ` · ${closing.returnNote}` : ''}
+          </span>
+        ) : null}
       </div>
     </article>
   );
@@ -543,11 +567,52 @@ function MotionWindowModule({ state, moduleState }: { state: MotionWindowState; 
   );
 }
 
+/** §17.2: compact in-flow question-queue strip for a LIVE
+ * draft-resolution presentation session, rendered inside the stream scroll
+ * region above the first step group — same placement and visual language as
+ * the motion-window module. Queries the questions endpoint; when the query
+ * fails or has no data it renders nothing (never an error card). Historical
+ * sessions do not query: their question record derives from committed
+ * events instead. The budget is shown only when the session itself carries
+ * maxQuestions — never invented from rows. */
+function QuestionQueueModule({ run, session, delegates, view }: {
+  run: Run | undefined;
+  session: ActiveSession;
+  delegates: Delegate[];
+  view: ApiView | undefined;
+}) {
+  const runId = run?.id;
+  const questions = usePresentationQuestions(runId, session.id, view);
+  const queue = useMemo(
+    () => (questions.data ? deriveQuestionQueue(questions.data, delegates) : undefined),
+    [questions.data, delegates],
+  );
+  if (!queue) return null;
+  const budget = typeof session.maxQuestions === 'number' ? session.maxQuestions : undefined;
+  const selected = queue.selected;
+  return (
+    <div className="question-queue" data-state="live" data-testid="question-queue">
+      <span className="question-queue__label">Question queue</span>
+      <span className="question-queue__stats">
+        {queue.submitted} submitted · {queue.eligible} eligible
+        {budget !== undefined ? ` · budget ${budget}` : ''}
+      </span>
+      {selected ? (
+        <span className="question-queue__selected">
+          <strong>{selected.requesterCountry}</strong>
+          {selected.clauseId !== null && selected.clauseId !== '' ? <span> · {clauseLabel(selected.clauseId)}</span> : null}
+          <span className="question-queue__text"> — {selected.questionText}</span>
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 /** The center column: step-grouped continuous proceedings timeline
  * (ui-revamp §10): public record + private activity groups under a sticky
  * step header — no universal moment-card nesting. */
 export function ProceedingsStream(props: ProceedingsStreamProps) {
-  const { run, stepsVm, events, invocations, delegates, live, followLatest, density, onDensityChange, expandedSteps, onToggleStep, selectedActivityId, selectedEventId, historicalBanner, onFollowLatest, onSelectActivity, onSelectPublicEvent, onSelectDelegate, onSelectStep, onOpenControls, jumpRequest } = props;
+  const { run, stepsVm, events, invocations, delegates, live, followLatest, density, onDensityChange, expandedSteps, onToggleStep, selectedActivityId, selectedEventId, session, view, historicalBanner, onFollowLatest, onSelectActivity, onSelectPublicEvent, onSelectDelegate, onSelectStep, onOpenControls, jumpRequest } = props;
 
   const regionRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<{ focusInput: () => void }>(null);
@@ -584,6 +649,10 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
     if (phase === 'motion_validation' || phase === 'motion_ballot') return 'closed';
     return 'historical';
   }, [motionWindow, run?.phase]);
+
+  // §17.1: document id → presenting sponsor delegate ids from the committed
+  // `session.draft_resolution_presentation_opened` payloads.
+  const sponsorsByDocument = useMemo(() => presentationSponsorsIndex(events), [events]);
 
   const flat = useMemo(() => flattenProceedings(stepsVm, density), [stepsVm, density]);
   const focusable = flat.filter(
@@ -735,15 +804,111 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
 
   const renderPublicItem = (item: ProceedingsPublicItemVm): ReactNode => {
     if (item.kind === 'procedure_row') {
+      // §17.4: the presentation close row carries the committed closing
+      // summary (answered/unanswered + return note) derived from events.
+      const closing = item.event.type === 'session.draft_resolution_presentation_closed'
+        ? presentationClosingSummary(events, item.event)
+        : undefined;
       return (
         <div key={item.id} data-row-key={`evt-${item.event.id}`} className="stream-slot stream-slot--event" tabIndex={-1}>
-          <PublicProcedureRow event={item.event} delegates={delegates} label={item.label} recognition={item.recognition} />
+          <PublicProcedureRow event={item.event} delegates={delegates} label={item.label} recognition={item.recognition} closing={closing} />
         </div>
       );
     }
     const kindClass = MOMENT_KIND_CLASS[item.moment.kind] ?? '';
     const icon = MOMENT_ICONS[item.moment.kind];
     const selectable = (card: MomentPublicCard) => card.activityId !== undefined || PUBLIC_DETAIL_TYPES.has(card.event.type);
+
+    /** One public card slot: type-specific card body + selectable wrapper. */
+    const renderCardSlot = (card: MomentPublicCard): ReactNode => {
+      const event = card.event;
+      let body: ReactNode;
+      if (event.type === 'speech.delivered' || event.type === 'cotw.speech_committed') {
+        body = (
+          <SpeechRecordCard
+            event={event}
+            delegates={delegates}
+            run={run}
+            live={live}
+            selected={selectedEventId === event.id}
+            cotw={item.kind === 'speech_card' && item.cotw === true}
+            onSelect={() => onSelectCard(card)}
+            onSelectDelegate={onSelectDelegate}
+          />
+        );
+      } else if (event.type === 'motion.submitted' || event.type === 'chair.motion_rejected') {
+        body = (
+          <MotionRecordCard event={event} delegates={delegates} run={run} selected={selectedEventId === event.id} onSelect={() => onSelectCard(card)} onSelectDelegate={onSelectDelegate} />
+        );
+      } else if (event.type === 'point.raised' || event.type === 'point.answered') {
+        body = (
+          <PointOfOrderRecord event={event} delegates={delegates} selected={selectedEventId === event.id} onSelect={() => onSelectCard(card)} onSelectDelegate={onSelectDelegate} />
+        );
+      } else if (event.type === 'document.presentation_committed' || event.type === 'document.presentation_absent') {
+        const documentId = typeof event.payload?.documentId === 'string' ? event.payload.documentId : undefined;
+        body = (
+          <DocumentPresentationCard
+            event={event}
+            delegates={delegates}
+            sponsorIds={documentId !== undefined ? sponsorsByDocument.get(documentId) ?? [] : []}
+            onSelect={() => onSelectCard(card)}
+          />
+        );
+      } else if (event.type === 'document.question_selected' || event.type === 'document.question_answered' || event.type === 'document.question_unanswered' || event.type === 'document.no_questions') {
+        body = <QuestionExchangeCard event={event} delegates={delegates} onSelect={() => onSelectCard(card)} />;
+      } else {
+        body = <PublicProcedureRow event={event} delegates={delegates} label={card.label} />;
+      }
+      if (selectable(card)) {
+        const props = slotProps(`evt-${event.id}`);
+        return (
+          <div
+            key={card.id}
+            data-row-key={`evt-${event.id}`}
+            className={`stream-slot stream-slot--event${selectedEventId === event.id ? ' is-selected' : ''}`}
+            tabIndex={props.tabIndex}
+            ref={props.ref}
+            onFocus={props.onFocus}
+            onClick={(clickEvent) => { clickEvent.stopPropagation(); onSelectCard(card); }}
+            onKeyDown={(keyEvent) => {
+              if (keyEvent.key === 'Enter') {
+                keyEvent.preventDefault();
+                keyEvent.stopPropagation();
+                onSelectCard(card);
+              }
+            }}
+          >
+            {body}
+            {selectedEventId === event.id ? <span className="stream-slot__inspecting">Inspecting</span> : null}
+          </div>
+        );
+      }
+      return <div key={card.id} className="stream-slot stream-slot--event" tabIndex={-1}>{body}</div>;
+    };
+
+    /** §17.3: question-exchange moments render as LINKED objects — one card
+     * per selected question with its answer/unanswered close — instead of
+     * one row per event. Lone events keep the single-row card. */
+    const renderExchangeGroups = (cards: MomentPublicCard[]): ReactNode[] => {
+      const cardByEventId = new Map(cards.map((card) => [card.event.id, card]));
+      return groupQuestionExchanges(cards.map((card) => card.event)).map((group) => {
+        if (group.kind === 'linked') {
+          const pair: QuestionExchangePair = { selection: group.selection, resolution: group.resolution, outcome: group.outcome };
+          return (
+            <div key={`exchange-${group.questionId}`} data-row-key={`evt-${group.selection.id}`} className="stream-slot stream-slot--event" tabIndex={-1}>
+              <QuestionExchangeCard pair={pair} delegates={delegates} onSelect={() => onSelectPublicEvent(group.selection.id)} />
+            </div>
+          );
+        }
+        const card = cardByEventId.get(group.event.id);
+        return (
+          <div key={card?.id ?? `evt-${group.event.id}`} data-row-key={`evt-${group.event.id}`} className="stream-slot stream-slot--event" tabIndex={-1}>
+            <QuestionExchangeCard event={group.event} delegates={delegates} onSelect={card ? () => onSelectCard(card) : undefined} />
+          </div>
+        );
+      });
+    };
+
     return (
       <section key={item.id} className={`moment-card ${kindClass}`.trim()} aria-label={item.moment.headline}>
         {item.moment.publicCards.length > 0 ? (
@@ -755,63 +920,9 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
           </header>
         ) : null}
         <div className="moment-card__body">
-          {item.moment.publicCards.map((card) => {
-            const event = card.event;
-            let body: ReactNode;
-            if (event.type === 'speech.delivered' || event.type === 'cotw.speech_committed') {
-              body = (
-                <SpeechRecordCard
-                  event={event}
-                  delegates={delegates}
-                  run={run}
-                  live={live}
-                  selected={selectedEventId === event.id}
-                  cotw={item.kind === 'speech_card' && item.cotw === true}
-                  onSelect={() => onSelectCard(card)}
-                  onSelectDelegate={onSelectDelegate}
-                />
-              );
-            } else if (event.type === 'motion.submitted' || event.type === 'chair.motion_rejected') {
-              body = (
-                <MotionRecordCard event={event} delegates={delegates} run={run} selected={selectedEventId === event.id} onSelect={() => onSelectCard(card)} onSelectDelegate={onSelectDelegate} />
-              );
-            } else if (event.type === 'point.raised' || event.type === 'point.answered') {
-              body = (
-                <PointOfOrderRecord event={event} delegates={delegates} selected={selectedEventId === event.id} onSelect={() => onSelectCard(card)} onSelectDelegate={onSelectDelegate} />
-              );
-            } else if (event.type === 'document.presentation_committed' || event.type === 'document.presentation_absent') {
-              body = <DocumentPresentationCard event={event} onSelect={() => onSelectCard(card)} />;
-            } else if (event.type === 'document.question_selected' || event.type === 'document.question_answered' || event.type === 'document.question_unanswered' || event.type === 'document.no_questions') {
-              body = <QuestionExchangeCard event={event} onSelect={() => onSelectCard(card)} />;
-            } else {
-              body = <PublicProcedureRow event={event} delegates={delegates} label={card.label} />;
-            }
-            if (selectable(card)) {
-              const props = slotProps(`evt-${event.id}`);
-              return (
-                <div
-                  key={card.id}
-                  data-row-key={`evt-${event.id}`}
-                  className={`stream-slot stream-slot--event${selectedEventId === event.id ? ' is-selected' : ''}`}
-                  tabIndex={props.tabIndex}
-                  ref={props.ref}
-                  onFocus={props.onFocus}
-                  onClick={(clickEvent) => { clickEvent.stopPropagation(); onSelectCard(card); }}
-                  onKeyDown={(keyEvent) => {
-                    if (keyEvent.key === 'Enter') {
-                      keyEvent.preventDefault();
-                      keyEvent.stopPropagation();
-                      onSelectCard(card);
-                    }
-                  }}
-                >
-                  {body}
-                  {selectedEventId === event.id ? <span className="stream-slot__inspecting">Inspecting</span> : null}
-                </div>
-              );
-            }
-            return <div key={card.id} className="stream-slot stream-slot--event" tabIndex={-1}>{body}</div>;
-          })}
+          {item.kind === 'question_exchange'
+            ? renderExchangeGroups(item.moment.publicCards)
+            : item.moment.publicCards.map(renderCardSlot)}
         </div>
       </section>
     );
@@ -1055,6 +1166,9 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
       >
         {motionWindow && motionWindowModule && density !== 'story' ? (
           <MotionWindowModule state={motionWindow} moduleState={motionWindowModule} />
+        ) : null}
+        {session?.kind === 'draft_resolution_presentation' && density !== 'story' ? (
+          <QuestionQueueModule run={run} session={session} delegates={delegates} view={view} />
         ) : null}
         {stepsVm.length === 0 ? (
           <div className="committee-stream__empty">

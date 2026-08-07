@@ -992,6 +992,90 @@
   font-size: var(--text-xs);
 }
 
+/* -- Question-queue module (ui-revamp §17.2) ------------------------------ */
+
+.question-queue {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: var(--space-2) var(--space-3) 0;
+  padding: 6px var(--space-3);
+  border: 1px solid var(--color-primary);
+  border-radius: 6px;
+  background: var(--color-primary-subtle);
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  flex: none;
+}
+
+.question-queue__label {
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.question-queue__stats {
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.question-queue__selected {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.question-queue__text {
+  color: var(--color-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* -- Linked question exchange (ui-revamp §17.3) ---------------------------- */
+
+.question-exchange-card__answer {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-left: 2px solid var(--color-border-strong, var(--color-border));
+  background: var(--color-surface-subtle);
+  font-size: var(--text-xs);
+}
+
+.question-exchange-card__answer-label {
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-text-secondary);
+}
+
+.question-exchange-card__answer-text {
+  color: var(--color-text);
+}
+
+/* -- Presentation closing summary (ui-revamp §17.4) ------------------------- */
+
+.stream-procedure__closing {
+  display: block;
+  margin-top: 3px;
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+
 /* Narrow: header view control hides to avoid overflow. */
 @media (max-width: 959px) {
   .app-header__view {

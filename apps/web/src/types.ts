@@ -46,6 +46,8 @@ export type RunControlView = {
    * backend returns `'awaiting_delegate_input' | null`; the UI only labels
    * what the server sends. */
   blockingReason?: string | null;
+  /** §audit CTRL-02 (§12): full blocking state from the server. */
+  blockingState?: { kind: 'none' } | { kind: 'awaiting_delegate_input'; attemptId: string | null; windowId: string; delegateIds: string[]; actionKind: string };
   updatedAt: string;
 };
 

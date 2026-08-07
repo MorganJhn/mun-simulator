@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Delegate, ResolutionStep } from '../types.js';
 import { apiRequest } from './client.js';
 import { workspaceKeys } from './query-keys.js';
@@ -18,6 +18,28 @@ export function useControllerAssignments(runId: string | undefined) {
     queryKey: workspaceKeys.controllers(runId ?? ''),
     queryFn: () => apiRequest<ControllerAssignmentView[]>(`/api/v2/runs/${runId}/controllers`),
     enabled: Boolean(runId),
+  });
+}
+
+/** §audit CTRL-01 (§11): atomic controller transition (POST
+ * /delegates/:delegateId/controller). Invalidates the assignment list and
+ * the workspace after acceptance. */
+export function useChangeController(runId: string | undefined) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ delegateId, controllerType, expectedStepSeq, principalId }: { delegateId: string; controllerType: 'agent' | 'human' | 'assisted'; expectedStepSeq: number; principalId?: string | undefined }) => {
+      if (!runId) throw new Error('No run selected.');
+      return apiRequest<{ changed: boolean; assignment: ControllerAssignmentView | null }>(`/api/v2/runs/${runId}/delegates/${delegateId}/controller`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ controllerType, expectedStepSeq, ...(principalId ? { principalId } : {}) }),
+      });
+    },
+    onSuccess: () => {
+      if (!runId) return;
+      void queryClient.invalidateQueries({ queryKey: workspaceKeys.controllers(runId) });
+      void queryClient.invalidateQueries({ queryKey: ['workspace', runId] });
+    },
   });
 }
 

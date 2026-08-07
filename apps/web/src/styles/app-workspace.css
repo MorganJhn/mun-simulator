@@ -909,6 +909,69 @@
   display: flex;
 }
 
+/* -- Participation inspector controller switch (CTRL-01 §11) ----------------- */
+
+.participation-inspector__control {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--color-border);
+}
+
+.participation-inspector__control-label {
+  font-size: var(--text-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-muted);
+}
+
+.segmented {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  align-self: flex-start;
+}
+
+.segmented__option {
+  border: 0;
+  border-radius: 4px;
+  padding: 4px 10px;
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  background: transparent;
+  cursor: pointer;
+}
+
+.segmented__option:hover:not(:disabled) {
+  color: var(--color-text);
+  background: var(--color-surface-raised);
+}
+
+.segmented__option.is-active {
+  color: var(--color-text-on-primary, var(--color-text));
+  background: var(--color-primary);
+}
+
+.segmented__option:disabled {
+  cursor: default;
+  opacity: 1;
+}
+
+.participation-inspector__principal {
+  align-self: flex-start;
+  min-width: 220px;
+  padding: 5px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--text-xs);
+}
+
 /* -- Motion-window status module (ui-revamp §13.2) --------------------------- */
 
 .motion-window-module {

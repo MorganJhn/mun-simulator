@@ -32,10 +32,28 @@ export interface RunControlView {
   heartbeatAt: string | null;
   activeAttemptId: string | null;
   updatedAt: string;
-  /** §remediation 7.5: derived — set when the run is waiting on human
-   * delegate input (an open all_required participation window). */
+  /** §audit CTRL-02 (§12): derived — set when the run is waiting on human
+   * delegate input. NEVER inferred from settlement policy; derived from the
+   * authoritative deferred-execution predicate: an open window with an open
+   * opportunity for a human/assisted-controlled delegate who has not
+   * responded. */
   blockingReason?: 'awaiting_delegate_input' | null;
+  /** §audit CTRL-02: the first-class blocking state (full shape). */
+  blockingState?: RunBlockingState;
 }
+
+/** §audit CTRL-02 (§12): the authoritative read-model representation of why
+ * a run is waiting. Persisted windows + open opportunities + effective
+ * controller types — never a settlement-policy heuristic. */
+export type RunBlockingState =
+  | { kind: 'none' }
+  | {
+      kind: 'awaiting_delegate_input';
+      attemptId: string | null;
+      windowId: string;
+      delegateIds: string[];
+      actionKind: string;
+    };
 
 /** Persisted run statuses (§16.5); 'stopping' added to RunStatus. */
 export type ExtendedRunStatus = RunStatus | 'stopping';

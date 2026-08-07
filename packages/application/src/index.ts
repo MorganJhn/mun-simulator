@@ -43,7 +43,7 @@ export type {
 } from './substream-service.js';
 import type { LivePublisher, WorkerLeaseRepository } from '../../ports/src/index.js';
 import type { MockProfile, RunConfig, RunView } from '../../contracts/src/index.js';
-import type { ControlAction, RunControlView, RunExecutionMode } from '../../domain/src/run-control.js';
+import type { ControlAction, RunBlockingState, RunControlView, RunExecutionMode } from '../../domain/src/run-control.js';
 import type { RuntimeEvent } from '../../domain/src/runtime-event.js';
 import type { StreamMoment } from '../../domain/src/stream-moment.js';
 
@@ -122,14 +122,67 @@ export class HarnessApplication {
     if (action === 'stop_now') this.coordinator.requestStop(runId);
     else this.coordinator.ensureRunning(runId);
   }
+  /** §audit CTRL-02: the authoritative blocking state. An open window with
+   * an open opportunity for a human/assisted-controlled delegate who has
+   * not responded means the run is waiting on delegate input — regardless
+   * of the window's settlement policy. */
+  blockingStateFor(runId: string): RunBlockingState {
+    const windows = this.store.participationWindowRows(runId, 'open');
+    if (windows.length === 0) return { kind: 'none' };
+    // Who has CONSUMED their response per window (a validated-but-unconsumed
+    // submission leaves the run blocked until the resume advance commits it).
+    const responded = new Map<string, Set<string>>();
+    for (const submission of this.store.submissionRows(runId)) {
+      const key = String(submission.opportunity_id);
+      const set = responded.get(key) ?? new Set<string>();
+      if (submission.status === 'consumed') set.add(String(submission.delegate_id));
+      responded.set(key, set);
+    }
+    // Open opportunities also name non-responders (room turns, questions).
+    const outstanding = new Map<string, Set<string>>();
+    for (const opportunity of this.store.roomOpportunities(runId, ['open'])) {
+      const key = String(opportunity.window_id);
+      const set = outstanding.get(key) ?? new Set<string>();
+      set.add(String(opportunity.delegate_id));
+      outstanding.set(key, set);
+    }
+    const waitingFor = (window: Record<string, unknown>): string[] => {
+      const byWindow = new Set<string>(outstanding.get(String(window.id)) ?? []);
+      let required: string[] = [];
+      try { required = JSON.parse(String(window.required_delegate_ids ?? '[]')) as string[]; } catch { required = []; }
+      for (const delegateId of required) byWindow.add(delegateId);
+      const done = responded.get(String(window.id)) ?? new Set<string>();
+      return [...byWindow].filter((delegateId) => !done.has(delegateId) && this.delegateControl(runId).controllerTypeOf(runId, delegateId) !== 'agent');
+    };
+    for (const window of windows) {
+      const waiting = waitingFor(window);
+      if (waiting.length === 0) continue;
+      // The deferred attempt is abandoned at deferral; its row is the
+      // durable anchor (intended step = the window's opening step + 1).
+      const stepSeq = (this.store.db.prepare('SELECT step_seq FROM resolution_steps WHERE id=?').get(String(window.opened_step_id ?? '')) as { step_seq: number } | undefined)?.step_seq;
+      const attemptRow = stepSeq === undefined
+        ? undefined
+        : this.store.db.prepare("SELECT id FROM step_attempts WHERE run_id=? AND status='abandoned' AND intended_step_seq=? ORDER BY started_at DESC LIMIT 1").get(runId, stepSeq + 1) as { id: string } | undefined;
+      return {
+        kind: 'awaiting_delegate_input',
+        attemptId: attemptRow?.id ?? null,
+        windowId: String(window.id),
+        delegateIds: waiting,
+        actionKind: String(window.kind),
+      };
+    }
+    return { kind: 'none' };
+  }
+
   /** Current persistent control view (§16). */
   controlView(runId: string): RunControlView {
     const control = this.control.view(runId);
     if (!control) throw new Error('Run not found');
-    // §remediation 7.5: derived blocking state — an open all_required
-    // participation window means the run is waiting on human input.
-    const blocked = this.store.participationWindowRows(runId, 'open').some((row) => String(row.settlement_policy) === 'all_required');
-    return { ...control, blockingReason: blocked ? 'awaiting_delegate_input' : null };
+    // §audit CTRL-02 (§12): the blocking state is derived from the
+    // authoritative deferred-execution predicate, never from
+    // settlementPolicy === 'all_required'.
+    const blockingState = this.blockingStateFor(runId);
+    return { ...control, blockingReason: blockingState.kind === 'awaiting_delegate_input' ? 'awaiting_delegate_input' : null, blockingState };
   }
   async createRun(input: CreateRunInput, commandId?: string): Promise<RunView> { const scenarioId=input.scenarioId??'paros-2024';const scenario=loadScenario(this.scenarioRoot,scenarioId);const mode=input.mode??'mock';const mockProfile=input.mockProfile??'happy_path';const provider=input.provider??{};const defaults=this.runtimeSettings().provider;const limits=input.limits??{};const scripted=input.mockScripting?.motionByRosterPosition??{};const mockScripting=input.mockScripting?{motionByRosterPosition:Object.fromEntries(Object.entries(scripted).map(([key,value])=>[Number(key),value]))}:undefined;const profile=mode==='provider'?this.providerProfile(provider.endpoint,provider.credentialSource,provider.apiKey):{endpoint:this.validateEndpointSyntax(provider.endpoint),apiKey:undefined as string|undefined,credentialSource:'none' as const};const config:RunConfig={scenarioId,seed:input.seed??scenario.defaultSeed,mode,mockProfile,rosterSize:scenario.delegations.length,...(mockScripting?{mockScripting}:{}),provider:{endpoint:profile.endpoint,credentialSource:profile.credentialSource,model:provider.model??input.model??defaults.model,reasoningEffort:provider.reasoningEffort??input.reasoningEffort??defaults.reasoningEffort,timeoutSeconds:provider.timeoutSeconds??defaults.timeoutSeconds,opportunityTimeoutSeconds:provider.opportunityTimeoutSeconds??defaults.opportunityTimeoutSeconds,concurrency:provider.concurrency??defaults.concurrency},limits:{preparationContinuations:limits.preparationContinuations??16,sourceReads:limits.sourceReads??12,bankCodePoints:limits.bankCodePoints??16000,notebookCodePoints:limits.notebookCodePoints??8000,conferenceContinuations:limits.conferenceContinuations??8,speechRate:limits.speechRate??130}};if(mode==='provider')await this.ensureProviderProbe(config);const id=`run_${randomUUID().replaceAll('-','')}`;const snapshotId=`snap_${randomUUID().replaceAll('-','')}`;
     // §15.1: the ENTIRE bootstrap — run records, scenario sources + FTS,
@@ -279,6 +332,12 @@ export class HarnessApplication {
   }
   assignDelegateController(runId: string, delegateId: string, controllerType: DelegateControllerType, principalId?: string): DelegateControlAssignment {
     return this.delegateControl(runId).assignController(runId, delegateId, controllerType, principalId ?? null);
+  }
+  /** §audit CTRL-01 (§11): atomic controller transition (end current, insert
+   * next, exactly-one-effective invariant, history preserved). Returns null
+   * when the delegate is already agent-controlled (no-op). */
+  changeDelegateController(runId: string, delegateId: string, controllerType: DelegateControllerType, expectedStepSeq: number, principalId?: string): DelegateControlAssignment | null {
+    return this.delegateControl(runId).changeDelegateController({ runId, delegateId, controllerType, expectedStepSeq, principalId: principalId ?? null });
   }
   listControllerAssignments(runId: string): Array<Record<string, unknown>> { return this.delegateControl(runId).controlAssignmentRows(runId); }
   listParticipationWindows(runId: string, status?: string): ParticipationWindowView[] { return this.delegateControl(runId).windows(runId, status as ParticipationWindowView['status']); }

@@ -8,6 +8,11 @@ import { blockingLabel } from '../view-models/workspace.js';
 import { StatusIndicator, Tip } from './primitives.js';
 import '../styles/workspace.css';
 
+/** Human label for a delegate id (local convention, DiagnosticsPanel parity). */
+function delegateLabel(id: string, delegates: Delegate[]): string {
+  return delegates.find((delegate) => delegate.id === id)?.country ?? id;
+}
+
 export type PlayByPlayControlPanelProps = {
   run?: Run | undefined;
   control?: RunControlView | undefined;
@@ -139,7 +144,10 @@ export function PlayByPlayControlPanel({ run, control, state, delegates, steps, 
           <span className="pbp__blocking-title">{blocking ?? 'Blocked'}</span>
           <span className="pbp__blocking-detail">
             The worker is not executing — the run waits on required human input
-            {blockingItemsCount !== undefined && blockingItemsCount > 0 ? ` (${blockingItemsCount} open required response${blockingItemsCount === 1 ? '' : 's'})` : ''}.
+            {blockingItemsCount !== undefined && blockingItemsCount > 0 ? ` (${blockingItemsCount} open required response${blockingItemsCount === 1 ? '' : 's'})` : ''}
+            {control.blockingState?.kind === 'awaiting_delegate_input' && control.blockingState.delegateIds.length > 0
+              ? `: ${control.blockingState.delegateIds.map((id) => delegateLabel(id, delegates)).join(', ')} (${control.blockingState.actionKind.replaceAll('_', ' ')})`
+              : '.'}
           </span>
         </div>
       ) : null}

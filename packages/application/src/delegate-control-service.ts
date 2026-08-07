@@ -94,6 +94,38 @@ export class DelegateControlService {
     return this.controlAssignmentRows(runId, delegateId).find((row) => row.id === id) as unknown as DelegateControlAssignment;
   }
 
+  /**
+   * §audit CTRL-01 (§11): transition a delegate's controller in ONE atomic
+   * transaction — the current active/scheduled assignment is ended at the
+   * current step and the new one inserted, so exactly one effective
+   * controller exists at any moment and the history is preserved. A change
+   * to 'agent' with no existing effective assignment is a no-op (agent is
+   * the default; a redundant scheduled agent row would never take effect).
+   * `expectedStepSeq` rejects stale transitions (optimistic concurrency).
+   */
+  changeDelegateController(input: { runId: string; delegateId: string; controllerType: DelegateControllerType; principalId?: string | null; agentProfileId?: string | null; expectedStepSeq: number }): DelegateControlAssignment | null {
+    return this.store.transaction(() => {
+      const run = this.store.getRun(input.runId);
+      if (!run) throw Object.assign(new Error('Run not found'), { code: 'not_found' });
+      const delegate = this.store.delegates(input.runId).find((item) => item.id === input.delegateId);
+      if (!delegate) throw Object.assign(new Error('The delegate is not on the roster.'), { code: 'invalid_request' });
+      if (input.expectedStepSeq !== run.stepSeq) {
+        throw Object.assign(new Error(`Stale controller transition: run is at step ${run.stepSeq}, expected ${input.expectedStepSeq}.`), { code: 'invalid_request' });
+      }
+      const existing = this.controlAssignmentRows(input.runId, input.delegateId).find((row) => (row.status as string) === 'active' || (row.status as string) === 'scheduled');
+      if (!existing && input.controllerType === 'agent') {
+        // Already agent-controlled; nothing to persist (agent is the default).
+        return null;
+      }
+      if (existing) this.store.setControlAssignmentEnded(existing.id as string, run.stepSeq);
+      const prior = this.controlAssignmentRows(input.runId, input.delegateId).length;
+      const id = `asg_${input.runId}_${input.delegateId}_${run.stepSeq}_t${prior + 1}`;
+      const status: 'scheduled' | 'active' = input.controllerType === 'agent' ? 'scheduled' : 'active';
+      this.store.insertDelegateControlAssignment({ id, runId: input.runId, delegateId: input.delegateId, controllerType: input.controllerType, principalId: input.principalId ?? null, agentProfileId: input.agentProfileId ?? null, activeFromStepSeq: run.stepSeq, activeThroughStepSeq: null, status });
+      return this.controlAssignmentRows(input.runId, input.delegateId).find((row) => row.id === id) as unknown as DelegateControlAssignment;
+    });
+  }
+
   /** End an active assignment (its delegate returns to agent control). */
   endAssignment(runId: string, assignmentId: string): DelegateControlAssignment {
     const run = this.store.getRun(runId);

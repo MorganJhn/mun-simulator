@@ -204,6 +204,19 @@ app.projector.syncTo(runId,lastEventId);const buffered:unknown[]=[];const replay
     try{return app.assignDelegateController(params.runId,body.delegateId,body.controllerType,body.principalId);}
     catch(error){const known=error as Error & {code?:string};return reply.code(known.code==='not_found'?404:400).send({error:{code:known.code??'internal_error',message:known.message,request_id:request.id,details:{}}});}
   });
+  // §audit CTRL-01 (§11): atomic controller transition (current assignment is
+  // ended, the new one inserted, exactly-one-effective invariant). The
+  // expectedStepSeq guard rejects stale transitions.
+  server.post('/api/v2/runs/:runId/delegates/:delegateId/controller',{schema:{params:{type:'object',properties:{runId:{type:'string'},delegateId:{type:'string'}},required:['runId','delegateId'],additionalProperties:false},body:{type:'object',properties:{controllerType:{enum:['agent','human','assisted']},principalId:{type:'string'},expectedStepSeq:{type:'number'}},required:['controllerType','expectedStepSeq'],additionalProperties:false},response:{400:ErrorResponseSchema,403:ErrorResponseSchema,404:ErrorResponseSchema,409:ErrorResponseSchema}}},async(request,reply)=>{
+    const params=request.params as {runId:string;delegateId:string};
+    if(!guardOperator(request,reply,params.runId))return;
+    const body=request.body as {controllerType:'agent'|'human'|'assisted';principalId?:string;expectedStepSeq:number};
+    try{
+      const assignment=app.changeDelegateController(params.runId,params.delegateId,body.controllerType,body.expectedStepSeq,body.principalId);
+      return {changed:assignment!==null,assignment};
+    }
+    catch(error){const known=error as Error & {code?:string};return reply.code(known.code==='not_found'?404:known.code==='invalid_request'?409:400).send({error:{code:known.code??'internal_error',message:known.message,request_id:request.id,details:{}}});}
+  });
   server.get('/api/v2/runs/:runId/opportunities',{schema:{params:IdParamsSchema,response:{403:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;return app.listParticipationWindows(runId);});
   server.post('/api/v2/runs/:runId/opportunities/:opportunityId/submissions',{schema:{params:{type:'object',properties:{runId:{type:'string'},opportunityId:{type:'string'}},required:['runId','opportunityId'],additionalProperties:false},body:{type:'object',properties:{delegateId:{type:'string'},actionType:{type:'string'},payload:{type:'object'},expectedStepSeq:{type:'number'},expectedPhase:{type:'string'},expectedSessionId:{type:['string','null']},expectedOpportunityRevision:{type:'number'}},required:['delegateId','actionType','payload','expectedStepSeq','expectedPhase','expectedOpportunityRevision'],additionalProperties:false},response:{400:ErrorResponseSchema,403:ErrorResponseSchema,409:ErrorResponseSchema}}},async(request,reply)=>{
     const key=idempotencyKey(request,reply);if(!key)return;

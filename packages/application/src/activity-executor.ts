@@ -367,17 +367,31 @@ export class ActivityExecutor {
   /** §Phase-7: open the durable participation window for a step-kind
    * opportunity (shared by parallel delegates; idempotent). Returns the
    * window id when this call created it (creator announces the public
-   * opportunity event). */
-  openParticipationWindow(ctx: AttemptContext, run: RunView, windowKind: ParticipationWindowKind, opportunityId: string): string | undefined {
+   * opportunity event). §remediation 8.3: the window records the required
+   * responder set (from the plan's activities for that kind, or the
+   * explicit delegate list on engine-side paths). */
+  openParticipationWindow(ctx: AttemptContext, run: RunView, windowKind: ParticipationWindowKind, opportunityId: string, requiredDelegateIds?: string[]): string | undefined {
     if (!this.delegateControl) return undefined;
     const sessionId = (this.store.state(run.id) as { activeSession: { id: string } | null }).activeSession?.id ?? null;
-    const { window, created } = this.delegateControl.openWindow(run.id, windowKind, windowKind === 'motion_intent' || windowKind === 'procedural_vote' ? 'all_required' : 'deadline', sessionId, ctx.intendedStepSeq);
+    const required = requiredDelegateIds ?? this.requiredDelegatesForWindow(windowKind);
+    const { window, created } = this.delegateControl.openWindow(run.id, windowKind, windowKind === 'motion_intent' || windowKind === 'procedural_vote' ? 'all_required' : 'deadline', sessionId, ctx.intendedStepSeq, required);
     if (created) {
       // §Phase-7: durable opportunities are announced on the public
       // stream — no private data (the window is not delegate-scoped).
       this.spine.emit({ runId: run.id, eventType: 'delegate.opportunity_opened', authority: 'observational', visibility: 'public', channel: 'proceeding', scope: 'committee', stepAttemptId: ctx.attemptId, status: 'open', summary: `${windowKind} opportunity opened.`, payload: { windowId: window.id, kind: windowKind, opportunityId, intendedStepSeq: ctx.intendedStepSeq } });
     }
     return created ? window.id : undefined;
+  }
+
+  /** §remediation 8.3: the delegates whose activities map to a window kind
+   * — the window's required responders (plan paths). */
+  private requiredDelegatesForWindow(windowKind: ParticipationWindowKind): string[] {
+    const ids = new Set<string>();
+    for (const activity of this.activityByKey.values()) {
+      const reason = this.activityReason[activity.activityType];
+      if (reason && windowKindForReason(reason) === windowKind && activity.actorId) ids.add(activity.actorId);
+    }
+    return [...ids];
   }
 
   /** §remediation 8.1: window settlements for the plan's step — applied
@@ -432,12 +446,12 @@ export class ActivityExecutor {
    * human/assisted controller submits through the durable window, an agent
    * controller runs the provider loop. Returns the tool-loop-shaped result
    * or a deferred marker. */
-  async delegateAnswer(ctx: AttemptContext, run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string): Promise<ToolLoopResult | DeferredAnswer> {
+  async delegateAnswer(ctx: AttemptContext, run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, requiredDelegateIds?: string[]): Promise<ToolLoopResult | DeferredAnswer> {
     const windowKind = windowKindForReason(reason);
     if (!this.delegateControl || windowKind === null || this.delegateControl.controllerAtStep(run.id, delegate.id, ctx.intendedStepSeq) === 'agent') {
       return this.runToolLoop(ctx, run, delegate, reason, opportunityId);
     }
-    this.openParticipationWindow(ctx, run, windowKind, opportunityId);
+    this.openParticipationWindow(ctx, run, windowKind, opportunityId, requiredDelegateIds);
     const submission = this.delegateControl.validatedSubmissionFor(run.id, delegate.id, `win_${run.id}_${windowKind}_${ctx.intendedStepSeq}`);
     if (submission) {
       this.consumeSubmissionForAttempt(ctx, submission.submissionId);

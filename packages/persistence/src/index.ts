@@ -161,6 +161,7 @@ export class HarnessDatabase {
     27: '027_add_chair_controls.sql',
     28: '028_participation_window_revision.sql',
     29: '029_delegate_suggestions.sql',
+    30: '030_participation_window_responders.sql',
   };
   private applyMigrations(): void {
     this.db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
@@ -1024,11 +1025,11 @@ export class HarnessDatabase {
   latestCommittedStepId(runId: string): string | null {
     return (this.db.prepare('SELECT id FROM resolution_steps WHERE run_id=? ORDER BY step_seq DESC LIMIT 1').get(runId) as { id: string } | undefined)?.id ?? null;
   }
-  insertParticipationWindow(record: { id: string; runId: string; kind: string; phase: string; sessionId: string | null; settlementPolicy: string; status: 'open' | 'ready_to_settle' | 'settling' | 'settled' | 'cancelled'; openedStepId: string | null; revision?: number }): void {
+  insertParticipationWindow(record: { id: string; runId: string; kind: string; phase: string; sessionId: string | null; settlementPolicy: string; status: 'open' | 'ready_to_settle' | 'settling' | 'settled' | 'cancelled' | 'expired'; openedStepId: string | null; revision?: number; requiredDelegateIds?: string }): void {
     const timestamp = now();
     const revision = record.revision ?? 1;
-    this.db.prepare('INSERT INTO participation_windows(id,run_id,kind,phase,session_id,settlement_policy,status,opened_step_id,revision,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
-      .run(record.id, record.runId, record.kind, record.phase, record.sessionId, record.settlementPolicy, record.status, record.openedStepId, revision, timestamp, timestamp);
+    this.db.prepare('INSERT INTO participation_windows(id,run_id,kind,phase,session_id,settlement_policy,status,opened_step_id,revision,required_delegate_ids,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(record.id, record.runId, record.kind, record.phase, record.sessionId, record.settlementPolicy, record.status, record.openedStepId, revision, record.requiredDelegateIds ?? '[]', timestamp, timestamp);
   }
   participationWindowRows(runId: string, status?: string): Array<Record<string, unknown>> {
     return status === undefined

@@ -255,7 +255,7 @@ export class SimulationEngine {
   }
   private async motionWindow(run:RunView,state:State): Promise<CommitResult> {
     const delegates=this.store.delegates(run.id);
-    const { answers, cancelled, deferred } = await this.executeParallel(delegates, run, (delegate) => this.executor.delegateAnswer(this.attempt!,run,delegate,'motion_intent',`opp_motion_${run.stepSeq+1}_${delegate.id}`), ['motion_intent']);
+    const { answers, cancelled, deferred } = await this.executeParallel(delegates, run, (delegate) => this.executor.delegateAnswer(this.attempt!,run,delegate,'motion_intent',`opp_motion_${run.stepSeq+1}_${delegate.id}`, delegates.map((item) => item.id)), ['motion_intent']);
     if (cancelled) return this.cancelledResult(run);
     if (deferred) return this.deferredResult(run);
     const decision = reduceMotionWindow(run,state,delegates,answers,this.motionValidationContext(run,state));
@@ -269,7 +269,7 @@ export class SimulationEngine {
   }
   private async motionBallot(run: RunView, state: State): Promise<CommitResult> {
     const delegates = this.store.delegates(run.id);
-    const { answers, cancelled, deferred } = await this.executeParallel(delegates, run, (delegate) => this.executor.delegateAnswer(this.attempt!,run, delegate, 'procedural_vote', `opp_vote_${run.stepSeq+1}_${delegate.id}`), ['procedural_vote']);
+    const { answers, cancelled, deferred } = await this.executeParallel(delegates, run, (delegate) => this.executor.delegateAnswer(this.attempt!,run, delegate, 'procedural_vote', `opp_vote_${run.stepSeq+1}_${delegate.id}`, delegates.map((item) => item.id)), ['procedural_vote']);
     if (cancelled) return this.cancelledResult(run);
     if (deferred) return this.deferredResult(run);
     const choices = answers.map((answer) => String(answer.toolCalls[0]?.arguments.choice ?? 'no'));

@@ -149,7 +149,7 @@ export interface ChairCapabilities {
 export type DelegateControllerType = 'agent' | 'human' | 'assisted';
 export type ParticipationWindowKind = 'motion_intent' | 'procedural_vote' | 'floor_request' | 'recognized_speech' | 'substream_room_turn' | 'document_action' | 'presentation_question' | 'presentation_answer';
 export type ParticipationWindowSettlementPolicy = 'all_required' | 'deadline' | 'chair_closes';
-export type ParticipationWindowStatus = 'open' | 'ready_to_settle' | 'settling' | 'settled' | 'cancelled';
+export type ParticipationWindowStatus = 'open' | 'ready_to_settle' | 'settling' | 'settled' | 'cancelled' | 'expired';
 export type DelegateActionSubmissionStatus = 'received' | 'validated' | 'rejected' | 'consumed';
 export type DelegateChannelKind = 'direct_note' | 'group_note' | 'deliberation_room';
 

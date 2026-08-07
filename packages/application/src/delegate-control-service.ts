@@ -25,6 +25,12 @@ export interface ParticipationWindowView {
   /** §remediation 8.4: authoritative window revision — submissions must
    * echo it; a stale echo is rejected. */
   revision: number;
+  /** §remediation 8.3: the delegates whose response this window needs
+   * (per the settlement policy), for the authorized UI. */
+  requiredDelegateIds: string[];
+  /** §remediation 8.3: delegates with a validated/consumed submission for
+   * this window — derived from the authoritative submission rows. */
+  receivedDelegateIds: string[];
   openedStepId: string;
   closedStepId: string | null;
   createdAt: string;
@@ -152,7 +158,7 @@ export class DelegateControlService {
    * `stepKey` scopes the window to one opportunity (the intended step seq);
    * without it the window is keyed by its creation ordinal. Returns whether
    * this call created the window (only the creator settles it). */
-  openWindow(runId: string, kind: ParticipationWindowKind, settlementPolicy: ParticipationWindowSettlementPolicy, sessionId: string | null = null, stepKey?: string | number): { window: ParticipationWindowView; created: boolean } {
+  openWindow(runId: string, kind: ParticipationWindowKind, settlementPolicy: ParticipationWindowSettlementPolicy, sessionId: string | null = null, stepKey?: string | number, requiredDelegateIds: string[] = []): { window: ParticipationWindowView; created: boolean } {
     const run = this.store.getRun(runId);
     if (!run) throw Object.assign(new Error('Run not found'), { code: 'not_found' });
     const rows = this.store.participationWindowRows(runId);
@@ -160,13 +166,13 @@ export class DelegateControlService {
     const id = windowId(runId, kind, key);
     const existing = rows.find((row) => row.id === id);
     if (existing) return { window: this.windowView(existing), created: false };
-    this.store.insertParticipationWindow({ id, runId, kind, phase: run.phase, sessionId, settlementPolicy, status: 'open', openedStepId: this.ctx.currentStepId(runId) });
+    this.store.insertParticipationWindow({ id, runId, kind, phase: run.phase, sessionId, settlementPolicy, status: 'open', openedStepId: this.ctx.currentStepId(runId), requiredDelegateIds: JSON.stringify([...new Set(requiredDelegateIds)]) });
     const row = this.store.participationWindowRows(runId).find((item) => item.id === id);
     if (!row) throw new Error(`Participation window ${id} not found`);
     return { window: this.windowView(row), created: true };
   }
 
-  settleWindow(runId: string, windowId: string, status: 'settled' | 'cancelled' | 'ready_to_settle' | 'settling'): ParticipationWindowView {
+  settleWindow(runId: string, windowId: string, status: 'settled' | 'cancelled' | 'ready_to_settle' | 'settling' | 'expired'): ParticipationWindowView {
     this.store.settleParticipationWindow(windowId, status, this.ctx.currentStepId(runId));
     return this.windowView(this.store.participationWindowRows(runId).find((row) => row.id === windowId)!);
   }
@@ -181,6 +187,14 @@ export class DelegateControlService {
   }
 
   private windowView(row: Record<string, unknown>): ParticipationWindowView {
+    let requiredDelegateIds: string[] = [];
+    try { requiredDelegateIds = JSON.parse(String(row.required_delegate_ids ?? '[]')) as string[]; } catch { requiredDelegateIds = []; }
+    const submissions = this.store.submissionRows(String(row.run_id)).filter((submission) => submission.opportunity_id === row.id);
+    const receivedDelegateIds = [...new Set(
+      submissions
+        .filter((submission) => submission.status === 'validated' || submission.status === 'consumed' || submission.status === 'received')
+        .map((submission) => String(submission.delegate_id)),
+    )];
     return {
       id: String(row.id),
       runId: String(row.run_id),
@@ -190,6 +204,8 @@ export class DelegateControlService {
       settlementPolicy: row.settlement_policy as ParticipationWindowSettlementPolicy,
       status: row.status as ParticipationWindowStatus,
       revision: Number(row.revision ?? 1),
+      requiredDelegateIds,
+      receivedDelegateIds,
       openedStepId: String(row.opened_step_id),
       closedStepId: row.closed_step_id as string | null,
       createdAt: String(row.created_at),

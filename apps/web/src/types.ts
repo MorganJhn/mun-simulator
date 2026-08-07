@@ -772,7 +772,7 @@ export type SubstreamDetail = {
   myOpportunities: SubstreamOpportunity[];
 };
 
-export type SubstreamMessagesResponse = { messages: SubstreamMessage[]; latestRoomSeq: number };
+export type SubstreamMessagesResponse = { messages: SubstreamMessage[]; nextAfter: number; latestRoomSeq: number; hasMore: boolean };
 export type SubstreamMembersResponse = { members: SubstreamMember[] };
 export type SubstreamActionResponse = { room: SubstreamSummary; members: SubstreamMember[]; myMembership: SubstreamMember | null };
 export type SubstreamSubmissionResponse = { opportunityId: string; status: string };

@@ -173,18 +173,19 @@ export class SubstreamService {
   /** Message history for one room, ascending by room_seq, roomSeq > after,
    * capped at limit (default 100, max 200). Same authorization rule as the
    * private detail arrays. */
-  listMessages(runId: string, roomId: string, view: MUNView, representedDelegateId?: string, after = 0, limit = 100): { messages: SubstreamMessage[]; latestRoomSeq: number } {
+  listMessages(runId: string, roomId: string, view: MUNView, representedDelegateId?: string, after = 0, limit = 100): { messages: SubstreamMessage[]; nextAfter: number; latestRoomSeq: number; hasMore: boolean } {
     const row = this.requireRoom(runId, roomId);
     this.requireAuthorization(runId, row, view, representedDelegateId);
-    const messages = view === 'omniscient' || this.isActiveMember(runId, roomId, representedDelegateId)
-      ? this.store
-          .roomMessages(runId, roomId)
-          .filter((message) => Number(message.room_seq) > after)
-          .sort((a, b) => Number(a.room_seq) - Number(b.room_seq))
-          .slice(0, Math.min(200, Math.max(1, limit)))
-          .map(mapMessage)
+    const cap = Math.min(200, Math.max(1, limit));
+    // §audit SUB-01: bounded query — fetch cap+1 rows so hasMore is exact
+    // without ever materializing the full thread.
+    const raw = view === 'omniscient' || this.isActiveMember(runId, roomId, representedDelegateId)
+      ? this.store.roomMessagesAfter(runId, roomId, after, cap + 1)
       : [];
-    return { messages, latestRoomSeq: Number(row.latest_room_seq) };
+    const hasMore = raw.length > cap;
+    const page = (hasMore ? raw.slice(0, cap) : raw).map(mapMessage);
+    const nextAfter = page.length > 0 ? Number(page[page.length - 1]!.roomSeq) : after;
+    return { messages: page, nextAfter, latestRoomSeq: Number(row.latest_room_seq), hasMore };
   }
 
   /** Room members. Same authorization rule. */

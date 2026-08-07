@@ -1069,6 +1069,12 @@ export class HarnessDatabase {
       ? this.db.prepare('SELECT * FROM deliberation_room_messages WHERE run_id=? ORDER BY room_id,room_seq,id').all(runId) as Array<Record<string, unknown>>
       : this.db.prepare('SELECT * FROM deliberation_room_messages WHERE run_id=? AND room_id=? ORDER BY room_seq,id').all(runId, roomId) as Array<Record<string, unknown>>;
   }
+
+  /** §audit SUB-01: bounded room-message page — never loads the full thread
+   * before slicing. Returns at most `limit` rows with room_seq > after. */
+  roomMessagesAfter(runId: string, roomId: string, afterRoomSeq: number, limit: number): Array<Record<string, unknown>> {
+    return this.db.prepare('SELECT * FROM deliberation_room_messages WHERE run_id=? AND room_id=? AND room_seq>? ORDER BY room_seq,id LIMIT ?').all(runId, roomId, afterRoomSeq, limit) as Array<Record<string, unknown>>;
+  }
   roomMemberships(runId: string, roomId?: string): Array<Record<string, unknown>> {
     return roomId === undefined
       ? this.db.prepare('SELECT * FROM deliberation_room_memberships WHERE room_id IN (SELECT id FROM deliberation_rooms WHERE run_id=?) ORDER BY room_id,delegate_id,id').all(runId) as Array<Record<string, unknown>>

@@ -95,10 +95,12 @@ export function SubstreamRoom({ runId, room, detail, detailLoading, delegates, g
     refetchInterval: status === 'active' ? 4000 : false,
   });
 
-  // Merge a fetched page into the thread (dedupe by roomSeq, ascending) and
-  // advance the poll cursor; the room detail's initial messages seed the
-  // thread the same way.
-  const mergeMessages = useCallback((incoming: SubstreamMessage[] | undefined, latestRoomSeq: number) => {
+  // §audit SUB-01: merge a fetched page into the thread (dedupe by roomSeq,
+  // ascending) and advance the poll cursor to the LAST RETURNED message
+  // (nextAfter) — never to the room tail, which would skip pages. The
+  // messages query keys on `after`, so a hasMore page immediately triggers
+  // the next fetch until the thread is caught up.
+  const mergeMessages = useCallback((incoming: SubstreamMessage[] | undefined, nextAfter: number) => {
     if (incoming && incoming.length > 0) {
       setThread((current) => {
         const merged = current.slice();
@@ -109,16 +111,17 @@ export function SubstreamRoom({ runId, room, detail, detailLoading, delegates, g
         return merged;
       });
     }
-    setAfter((current) => (latestRoomSeq > current ? latestRoomSeq : current));
+    setAfter((current) => (nextAfter > current ? nextAfter : current));
   }, []);
   useEffect(() => {
     const page = messages.data;
     if (!page) return;
-    mergeMessages(page.messages, page.latestRoomSeq);
+    mergeMessages(page.messages, page.nextAfter);
   }, [messages.data, mergeMessages]);
   useEffect(() => {
     if (!detail) return;
-    mergeMessages(detail.messages, detail.room.latestRoomSeq);
+    const seeded = detail.messages;
+    mergeMessages(seeded, seeded.length > 0 ? seeded[seeded.length - 1]!.roomSeq : 0);
   }, [detail, mergeMessages]);
 
   const countryOf = (delegateId: string): string =>

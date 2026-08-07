@@ -126,6 +126,12 @@ export class RunCoordinator {
         if (committed && after.remainingStepBudget !== null) {
           this.control.update(runId, { remainingStepBudget: Math.max(0, after.remainingStepBudget - 1) });
         }
+        // §remediation 7.2: a deferred step — a human-controlled delegate is
+        // waiting on a submission. Pause the run; the submission wakes it.
+        if (typeof result === 'object' && result !== null && (result as { outcome?: string }).outcome === 'deferred') {
+          await this.pause(runId, after);
+          break;
+        }
         // stop_now observed mid-step: the abort was checked at the commit
         // point (attempt cancelled, nothing committed). Clear the stop flag
         // and pause on the latest checkpoint.

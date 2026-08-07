@@ -8,6 +8,7 @@
  * Direct notes (delegate_messages) stay distinct from deliberation-room
  * messages. Every public event identifies the delegation, never the principal.
  */
+import { createHash } from 'node:crypto';
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
 import type { HarnessDatabase } from '../../persistence/src/index.js';
 import type { DelegateControllerType, DelegateActionSubmission, DelegateControlAssignment, ParticipationWindowKind, ParticipationWindowSettlementPolicy, ParticipationWindowStatus } from '../../contracts/src/index.js';
@@ -108,8 +109,23 @@ export class DelegateControlService {
 
   /** The controller type currently governing a delegate (agent default). */
   controllerTypeOf(runId: string, delegateId: string): DelegateControllerType {
-    const row = this.store.controlAssignmentRows(runId, delegateId).find((item) => (item.status as string) === 'active');
+    const row = this.controlAssignmentRows(runId, delegateId).find((item) => item.status === 'active');
     return (row?.controllerType as DelegateControllerType) ?? 'agent';
+  }
+
+  /** §remediation 7.4: the controller governing a delegate AT a specific
+   * step — assignments have explicit effective step ranges and a change
+   * takes effect only at the boundary. `activeThroughStepSeq` is inclusive;
+   * an ended assignment returns control to the agent. */
+  controllerAtStep(runId: string, delegateId: string, stepSeq: number): DelegateControllerType {
+    const covering = this.controlAssignmentRows(runId, delegateId).find((row) => {
+      if (row.status !== 'active' && row.status !== 'scheduled') return false;
+      const from = Number(row.activeFromStepSeq);
+      if (stepSeq < from) return false;
+      const through = row.activeThroughStepSeq === null || row.activeThroughStepSeq === undefined ? Number.POSITIVE_INFINITY : Number(row.activeThroughStepSeq);
+      return stepSeq <= through;
+    });
+    return (covering?.controllerType as DelegateControllerType) ?? 'agent';
   }
 
   /**
@@ -157,6 +173,11 @@ export class DelegateControlService {
 
   windows(runId: string, status?: ParticipationWindowStatus): ParticipationWindowView[] {
     return this.store.participationWindowRows(runId, status).map((row) => this.windowView(row));
+  }
+
+  window(runId: string, windowId: string): ParticipationWindowView | null {
+    const row = this.store.participationWindowRows(runId).find((item) => item.id === windowId);
+    return row ? this.windowView(row) : null;
   }
 
   private windowView(row: Record<string, unknown>): ParticipationWindowView {
@@ -271,6 +292,23 @@ export class DelegateControlService {
     if (!row) throw Object.assign(new Error('Submission not found'), { code: 'not_found' });
     this.store.updateSubmissionStatus(submissionId, 'consumed', this.ctx.currentStepId(runId));
     return this.store.submissionRows(runId).find((item) => item.id === submissionId) as unknown as DelegateActionSubmission;
+  }
+
+  /** §remediation 7.2: the validated submission a delegate has landing on
+   * the given window — the ONLY authority that lets a human/assisted step
+   * commit. A rejected or consumed submission never counts. */
+  validatedSubmissionFor(runId: string, delegateId: string, windowId: string): { submissionId: string; commandId: string; payload: unknown } | null {
+    const row = this.store.submissionRows(runId, delegateId).find((item) => item.opportunity_id === windowId && item.status === 'validated');
+    if (!row) return null;
+    return { submissionId: String(row.id), commandId: String(row.command_id), payload: JSON.parse(String(row.payload_json)) as unknown };
+  }
+
+  /** §remediation 7.3: a private nonauthoritative suggestion from an
+   * assisted controller's provider work — never a committable action. The
+   * deterministic id makes repeated suggestion runs idempotent. */
+  recordSuggestion(runId: string, delegateId: string, actionType: string, windowId: string, toolName: string, argumentsJson: Record<string, unknown>): void {
+    const id = `sug_${runId}_${createHash('sha256').update(JSON.stringify({ delegateId, actionType, windowId, toolName, argumentsJson })).digest('hex').slice(0, 20)}`;
+    this.store.insertDelegateSuggestion({ id, runId, delegateId, actionType, windowId, toolName, argumentsJson: JSON.stringify(argumentsJson), createdAt: new Date().toISOString() });
   }
 
   submissions(runId: string, delegateId?: string): Array<Record<string, unknown>> {

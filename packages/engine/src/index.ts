@@ -1,5 +1,5 @@
-import type { DelegateView, InvocationReason, MotionView, ProceduralPhase, RunView, TraceEvent } from '../../contracts/src/index.js';
-import { ActivityExecutor, type AttemptContext } from '../../application/src/activity-executor.js';
+import type { DelegateView, InvocationReason, MotionView, ParticipationWindowKind, ProceduralPhase, RunView, TraceEvent } from '../../contracts/src/index.js';
+import { ActivityExecutor, isDeferredAnswer, type AttemptContext, type DeferredAnswer } from '../../application/src/activity-executor.js';
 import { settleActivities, toExecutionError, STOP_NOW_REASON, type ActivitySettlement } from '../../application/src/execution.js';
 import { StepCommitter, type CommitResult, type ProceduralState } from '../../application/src/step-committer.js';
 import { reduceBallot, reduceMotionValidation, reduceMotionWindow, reducePreparation, reduceReset, type StepDecision } from '../../application/src/resolution-reducer.js';
@@ -53,29 +53,41 @@ export class SimulationEngine {
    * signal aborted with `stop_now`, the attempt is cancelled and `cancelled`
    * is returned (no commit follows). A terminal branch failure rejects after
    * every started branch has settled; the caller (advance) fails the attempt.
+   * §remediation 7.2: a branch may defer — a human-controlled delegate has
+   * no validated submission. The attempt is abandoned, no commit follows,
+   * and the run pauses (windows stay open for the submission).
    */
-  private async executeParallel<TInput, TOutput>(items: readonly TInput[], run: RunView, work: (item: TInput, index: number) => Promise<TOutput>): Promise<{ answers: TOutput[]; cancelled: boolean }> {
+  private async executeParallel<TInput, TOutput>(items: readonly TInput[], run: RunView, work: (item: TInput, index: number) => Promise<TOutput | DeferredAnswer>, windowKinds: readonly ParticipationWindowKind[] = []): Promise<{ answers: TOutput[]; cancelled: boolean; deferred: boolean }> {
     const attempt = this.attempt;
     if (!attempt) throw new Error('No open attempt for parallel execution.');
     const settlements = await settleActivities(items, run.config.provider.concurrency, attempt, work);
     // stop_now wins over any branch outcome: cancel the attempt, commit nothing.
     if (attempt.signal.aborted && attempt.abortReason === STOP_NOW_REASON) {
       this.executor.cancelAttempt(attempt);
-      return { answers: [], cancelled: true };
+      this.executor.windowSettlementsForKinds(attempt, run, windowKinds, 'cancelled').forEach((settlement) => this.executor.settleWindowDirect(run.id, settlement.id, 'cancelled'));
+      return { answers: [], cancelled: true, deferred: false };
     }
-    const rejected = settlements.find((entry): entry is Extract<ActivitySettlement<TOutput>, { status: 'rejected' }> => entry.status === 'rejected');
-    if (rejected) throw rejected.error;
+    const rejected = settlements.find((entry): entry is Extract<ActivitySettlement<TOutput | DeferredAnswer>, { status: 'rejected' }> => entry.status === 'rejected');
+    if (rejected) {
+      // §remediation 8.1: the step will not commit — cancel its windows.
+      this.executor.windowSettlementsForKinds(attempt, run, windowKinds, 'cancelled').forEach((settlement) => this.executor.settleWindowDirect(run.id, settlement.id, 'cancelled'));
+      throw rejected.error;
+    }
     // Aborted by an unknown reason (e.g. parent aborted between the top-of-
     // advance check and attempt opening) with no branch failure: cancel.
     if (attempt.signal.aborted) {
       this.executor.cancelAttempt(attempt);
-      return { answers: [], cancelled: true };
+      return { answers: [], cancelled: true, deferred: false };
+    }
+    if (settlements.some((entry) => entry.status === 'fulfilled' && isDeferredAnswer(entry.value))) {
+      this.executor.abandonAttempt(attempt, 'awaiting_delegate_input');
+      return { answers: [], cancelled: false, deferred: true };
     }
     const answers = settlements.map((entry): TOutput => {
       if (entry.status !== 'fulfilled') throw new Error(`Unexpected ${entry.status} branch settlement; the attempt cannot commit.`);
-      return entry.value;
+      return entry.value as TOutput;
     });
-    return { answers, cancelled: false };
+    return { answers, cancelled: false, deferred: false };
   }
   private nextWorkerEpoch(runId: string, intendedStepSeq: number): number {
     return this.store.nextAttemptEpoch(runId, intendedStepSeq);
@@ -177,8 +189,11 @@ export class SimulationEngine {
     const session = state.activeSession;
     if (!session) throw new Error('session_execution requires activeSession');
     const handler = sessionHandlerFor(session.kind);
-    const { outcomes, cancelled } = await this.executor.executePlan(this.attempt!, this.plan!, run);
+    const { outcomes, cancelled, deferred, windowSettlements } = await this.executor.executePlan(this.attempt!, this.plan!, run);
     if (cancelled) return this.cancelledResult(run);
+    // §remediation 7.2: a human-controlled delegate has no validated
+    // submission — pause the run; the windows stay open for the submission.
+    if (deferred) return this.deferredResult(run);
     const scenario = this.store.scenario(run.id);
     const decision = handler.reduce({
       run,
@@ -198,6 +213,13 @@ export class SimulationEngine {
         ...(session.kind === 'draft_resolution_presentation' ? { documentContent: this.documents.currentRevision(run.id, (session as DraftResolutionPresentationSession).draftResolutionId).content } : {}),
       },
     });
+    if (windowSettlements.length > 0 || this.executor.pendingSubmissionConsumptions(this.attempt!).length > 0) {
+      decision.effects = {
+        ...(decision.effects ?? {}),
+        ...(windowSettlements.length > 0 ? { participationWindowSettlements: windowSettlements } : {}),
+        ...(this.executor.pendingSubmissionConsumptions(this.attempt!).length > 0 ? { submissionConsumptions: this.executor.pendingSubmissionConsumptions(this.attempt!) } : {}),
+      };
+    }
     return this.applyCommit(run, state, decision);
   }
   private compactionCandidate(run:RunView):DelegateView|undefined{if(run.phase==='preparation'||run.phase==='conference_reset'||run.phase==='run_complete')return undefined;const delegateId=this.store.compactionCandidate(run.id);return delegateId?this.store.delegates(run.id).find((delegate)=>delegate.id===delegateId):undefined;}
@@ -233,9 +255,13 @@ export class SimulationEngine {
   }
   private async motionWindow(run:RunView,state:State): Promise<CommitResult> {
     const delegates=this.store.delegates(run.id);
-    const { answers, cancelled } = await this.executeParallel(delegates, run, (delegate) => this.executor.runToolLoop(this.attempt!,run,delegate,'motion_intent',`opp_motion_${run.stepSeq+1}_${delegate.id}`));
+    const { answers, cancelled, deferred } = await this.executeParallel(delegates, run, (delegate) => this.executor.delegateAnswer(this.attempt!,run,delegate,'motion_intent',`opp_motion_${run.stepSeq+1}_${delegate.id}`), ['motion_intent']);
     if (cancelled) return this.cancelledResult(run);
-    return this.applyCommit(run,state,reduceMotionWindow(run,state,delegates,answers,this.motionValidationContext(run,state)));
+    if (deferred) return this.deferredResult(run);
+    const decision = reduceMotionWindow(run,state,delegates,answers,this.motionValidationContext(run,state));
+    const consumptions = this.executor.pendingSubmissionConsumptions(this.attempt!);
+    decision.effects = { ...(decision.effects ?? {}), participationWindowSettlements: this.executor.windowSettlementsForKinds(this.attempt!, run, ['motion_intent'], 'settled'), ...(consumptions.length > 0 ? { submissionConsumptions: consumptions } : {}) };
+    return this.applyCommit(run,state,decision);
   }
   private motionValidation(run:RunView,state:State): CommitResult {
     const scenario = this.store.scenario(run.id);
@@ -243,14 +269,25 @@ export class SimulationEngine {
   }
   private async motionBallot(run: RunView, state: State): Promise<CommitResult> {
     const delegates = this.store.delegates(run.id);
-    const { answers, cancelled } = await this.executeParallel(delegates, run, (delegate) => this.executor.runToolLoop(this.attempt!,run, delegate, 'procedural_vote', `opp_vote_${run.stepSeq+1}_${delegate.id}`));
+    const { answers, cancelled, deferred } = await this.executeParallel(delegates, run, (delegate) => this.executor.delegateAnswer(this.attempt!,run, delegate, 'procedural_vote', `opp_vote_${run.stepSeq+1}_${delegate.id}`), ['procedural_vote']);
     if (cancelled) return this.cancelledResult(run);
+    if (deferred) return this.deferredResult(run);
     const choices = answers.map((answer) => String(answer.toolCalls[0]?.arguments.choice ?? 'no'));
-    return this.applyCommit(run,state,reduceBallot(run,state,delegates,choices,(id)=>this.store.get(run.id,id),this.store.scenario(run.id).procedure.fallbackCaucus,(motion)=>this.resolvePresentationDocument(motion)));
+    const decision = reduceBallot(run,state,delegates,choices,(id)=>this.store.get(run.id,id),this.store.scenario(run.id).procedure.fallbackCaucus,(motion)=>this.resolvePresentationDocument(motion));
+    const consumptions = this.executor.pendingSubmissionConsumptions(this.attempt!);
+    decision.effects = { ...(decision.effects ?? {}), participationWindowSettlements: this.executor.windowSettlementsForKinds(this.attempt!, run, ['procedural_vote'], 'settled'), ...(consumptions.length > 0 ? { submissionConsumptions: consumptions } : {}) };
+    return this.applyCommit(run,state,decision);
   }
   /** §4.6: cancelled result — no step ID, retained committed state only. */
   private cancelledResult(run: RunView): CommitResult {
     return { outcome: 'cancelled', attemptId: this.attempt?.attemptId ?? '', retainedStepSeq: run.stepSeq, retainedPhase: run.phase };
+  }
+
+  /** §remediation 7.2: deferred result — a human-controlled delegate needs
+   * a submission before this step can commit. The attempt was already
+   * abandoned by the executor; no step commits and the run pauses. */
+  private deferredResult(run: RunView): CommitResult {
+    return { outcome: 'deferred', blockingReason: 'awaiting_delegate_input', attemptId: this.attempt?.attemptId ?? '', retainedStepSeq: run.stepSeq, retainedPhase: run.phase };
   }
 
   /** §4.6: fenced result — the commit was rejected; the run stays alive. */

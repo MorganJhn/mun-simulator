@@ -69,6 +69,13 @@ export type CommitResult =
       attemptId: string;
       retainedStepSeq: number;
       retainedPhase: ProceduralPhase;
+    }
+  | {
+      outcome: 'deferred';
+      blockingReason: 'awaiting_delegate_input';
+      attemptId: string;
+      retainedStepSeq: number;
+      retainedPhase: ProceduralPhase;
     };
 
 export class StepCommitter {

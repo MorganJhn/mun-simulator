@@ -32,6 +32,9 @@ export interface RunControlView {
   heartbeatAt: string | null;
   activeAttemptId: string | null;
   updatedAt: string;
+  /** §remediation 7.5: derived — set when the run is waiting on human
+   * delegate input (an open all_required participation window). */
+  blockingReason?: 'awaiting_delegate_input' | null;
 }
 
 /** Persisted run statuses (§16.5); 'stopping' added to RunStatus. */

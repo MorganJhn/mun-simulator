@@ -6,7 +6,7 @@ import { EXPORT_TABLES, type ExportTableKey, type HarnessDatabase } from '../../
 
 /** §Phase-7: tables carrying private committee content (direct notes,
  * principal identities). A public export never includes them. */
-const PRIVATE_EXPORT_TABLES = new Set<ExportTableKey>(['delegateMessages', 'delegateMessageDeliveries', 'delegateActionSubmissions', 'delegateControlAssignments']);
+const PRIVATE_EXPORT_TABLES = new Set<ExportTableKey>(['delegateMessages', 'delegateMessageDeliveries', 'delegateActionSubmissions', 'delegateControlAssignments', 'delegateSuggestions']);
 export type ExportAudience = 'public' | 'operator_audit';
 
 const hash = (value: string): string => createHash('sha256').update(value).digest('hex');

@@ -93,6 +93,7 @@ export const EXPORT_TABLES = {
   chairCommands: { table: 'chair_commands', recordType: 'chair_command', orderBy: ['created_at', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
   participationWindows: { table: 'participation_windows', recordType: 'participation_window', orderBy: ['created_at', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
   delegateActionSubmissions: { table: 'delegate_action_submissions', recordType: 'delegate_action_submission', orderBy: ['created_at', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
+  delegateSuggestions: { table: 'delegate_suggestions', recordType: 'delegate_suggestion', orderBy: ['created_at', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
   delegateControlAssignments: { table: 'delegate_control_assignments', recordType: 'delegate_control_assignment', orderBy: ['active_from_step_seq', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
   delegateMessages: { table: 'delegate_messages', recordType: 'delegate_message', orderBy: ['created_at', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
   delegateMessageDeliveries: { table: 'delegate_message_deliveries', recordType: 'delegate_message_delivery', orderBy: ['created_at', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
@@ -159,6 +160,7 @@ export class HarnessDatabase {
     26: '026_add_draft_resolution_questions.sql',
     27: '027_add_chair_controls.sql',
     28: '028_participation_window_revision.sql',
+    29: '029_delegate_suggestions.sql',
   };
   private applyMigrations(): void {
     this.db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
@@ -310,6 +312,19 @@ export class HarnessDatabase {
           const changed = this.db.prepare("UPDATE chair_commands SET status='rejected',rejection_code=?,rejection_summary=?,completed_at=? WHERE id=? AND status='running'").run(result.rejectionCode ?? 'chair_rejected', result.rejectionSummary ?? '', timestamp, result.commandId);
           if (changed.changes !== 1) throw new Error(`Chair command ${result.commandId} is not running; cannot reject it.`);
         }
+      }
+      // §remediation 8.1: durable participation windows settle atomically
+      // with the step that consumed them — a window never closes across a
+      // transaction boundary from the step that used it.
+      for (const settlement of effects.participationWindowSettlements ?? []) {
+        const changed = this.db.prepare("UPDATE participation_windows SET status=?,closed_step_id=?,updated_at=? WHERE id=? AND status='open'").run(settlement.status, stepId, timestamp, settlement.id);
+        if (changed.changes !== 1) throw new Error(`Participation window ${settlement.id} is not open; cannot settle it.`);
+      }
+      // §remediation 7.2: a validated human submission is consumed atomically
+      // with the step that used it — never replayed by a later attempt.
+      for (const consumption of effects.submissionConsumptions ?? []) {
+        const changed = this.db.prepare("UPDATE delegate_action_submissions SET status='consumed',committed_step_id=? WHERE id=? AND status='validated'").run(stepId, consumption.id);
+        if (changed.changes !== 1) throw new Error(`Submission ${consumption.id} is not validated; cannot consume it.`);
       }
       // §Phase-3: collaborative document effects — applied atomically in the
       // SAME transaction as the committed step; every row is repository-
@@ -1034,6 +1049,15 @@ export class HarnessDatabase {
     return delegateId === undefined
       ? this.db.prepare('SELECT * FROM delegate_action_submissions WHERE run_id=? ORDER BY created_at,id').all(runId) as Array<Record<string, unknown>>
       : this.db.prepare('SELECT * FROM delegate_action_submissions WHERE run_id=? AND delegate_id=? ORDER BY created_at,id').all(runId, delegateId) as Array<Record<string, unknown>>;
+  }
+  insertDelegateSuggestion(record: { id: string; runId: string; delegateId: string; actionType: string; windowId: string; toolName: string; argumentsJson: string; createdAt: string }): void {
+    this.db.prepare('INSERT OR IGNORE INTO delegate_suggestions(id,run_id,delegate_id,action_type,window_id,tool_name,arguments_json,created_at) VALUES(?,?,?,?,?,?,?,?)')
+      .run(record.id, record.runId, record.delegateId, record.actionType, record.windowId, record.toolName, record.argumentsJson, record.createdAt);
+  }
+  suggestionRows(runId: string, delegateId?: string): Array<Record<string, unknown>> {
+    return delegateId === undefined
+      ? this.db.prepare('SELECT * FROM delegate_suggestions WHERE run_id=? ORDER BY created_at,id').all(runId) as Array<Record<string, unknown>>
+      : this.db.prepare('SELECT * FROM delegate_suggestions WHERE run_id=? AND delegate_id=? ORDER BY created_at,id').all(runId, delegateId) as Array<Record<string, unknown>>;
   }
   draftQuestionRows(runId: string, sessionId?: string): Array<Record<string, unknown>> {
     if (sessionId) return this.db.prepare('SELECT * FROM draft_resolution_questions WHERE run_id=? AND session_id=? ORDER BY created_at,id').all(runId, sessionId) as Array<Record<string, unknown>>;

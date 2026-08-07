@@ -125,7 +125,10 @@ export class HarnessApplication {
   controlView(runId: string): RunControlView {
     const control = this.control.view(runId);
     if (!control) throw new Error('Run not found');
-    return control;
+    // §remediation 7.5: derived blocking state — an open all_required
+    // participation window means the run is waiting on human input.
+    const blocked = this.store.participationWindowRows(runId, 'open').some((row) => String(row.settlement_policy) === 'all_required');
+    return { ...control, blockingReason: blocked ? 'awaiting_delegate_input' : null };
   }
   async createRun(input: CreateRunInput, commandId?: string): Promise<RunView> { const scenarioId=input.scenarioId??'paros-2024';const scenario=loadScenario(this.scenarioRoot,scenarioId);const mode=input.mode??'mock';const mockProfile=input.mockProfile??'happy_path';const provider=input.provider??{};const defaults=this.runtimeSettings().provider;const limits=input.limits??{};const scripted=input.mockScripting?.motionByRosterPosition??{};const mockScripting=input.mockScripting?{motionByRosterPosition:Object.fromEntries(Object.entries(scripted).map(([key,value])=>[Number(key),value]))}:undefined;const config:RunConfig={scenarioId,seed:input.seed??scenario.defaultSeed,mode,mockProfile,rosterSize:scenario.delegations.length,...(mockScripting?{mockScripting}:{}),provider:{endpoint:this.providerEndpoint(provider.endpoint),model:provider.model??input.model??defaults.model,reasoningEffort:provider.reasoningEffort??input.reasoningEffort??defaults.reasoningEffort,timeoutSeconds:provider.timeoutSeconds??defaults.timeoutSeconds,opportunityTimeoutSeconds:provider.opportunityTimeoutSeconds??defaults.opportunityTimeoutSeconds,concurrency:provider.concurrency??defaults.concurrency},limits:{preparationContinuations:limits.preparationContinuations??16,sourceReads:limits.sourceReads??12,bankCodePoints:limits.bankCodePoints??16000,notebookCodePoints:limits.notebookCodePoints??8000,conferenceContinuations:limits.conferenceContinuations??8,speechRate:limits.speechRate??130}};if(mode==='provider')await this.ensureProviderProbe(config);const id=`run_${randomUUID().replaceAll('-','')}`;const snapshotId=`snap_${randomUUID().replaceAll('-','')}`;
     // §15.1: the ENTIRE bootstrap — run records, scenario sources + FTS,

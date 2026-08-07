@@ -104,10 +104,10 @@ const event = (runId: string, eventType = 'activity.started'): NewRuntimeEvent =
 });
 
 describe('migrations', () => {
-  it('applies all twenty-two versions on a fresh database', () => {
+  it('applies all migration versions on a fresh database', () => {
     const store = openStore();
     const versions = (store.db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>).map((row) => row.version);
-    expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]);
+    expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]);
     for (const table of ['runtime_events', 'run_stream_sequences', 'step_attempts', 'activities', 'activity_trace_nodes', 'run_control', 'stream_moments', 'stream_projection_state']) {
       expect(store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)).toBeDefined();
     }
@@ -121,7 +121,7 @@ describe('migrations', () => {
     first.close();
     // Rewind to schema version 4 by dropping the new tables and columns.
     const rewind = new HarnessDatabase(path);
-    for (const table of ['stream_projection_state', 'stream_moments', 'run_control', 'activity_trace_nodes', 'activities', 'step_attempts', 'run_stream_sequences', 'runtime_events', 'participation_windows', 'delegate_action_submissions', 'delegate_control_assignments', 'delegate_messages', 'delegate_message_deliveries', 'chair_commands']) {
+    for (const table of ['stream_projection_state', 'stream_moments', 'run_control', 'activity_trace_nodes', 'activities', 'step_attempts', 'run_stream_sequences', 'runtime_events', 'participation_windows', 'delegate_action_submissions', 'delegate_suggestions', 'delegate_control_assignments', 'delegate_messages', 'delegate_message_deliveries', 'chair_commands']) {
       rewind.db.prepare(`DROP TABLE IF EXISTS ${table}`).run();
     }
     for (const column of ['step_attempt_id', 'activity_id']) rewind.db.prepare(`ALTER TABLE invocations DROP COLUMN ${column}`).run();
@@ -147,7 +147,7 @@ describe('migrations', () => {
     // Reopen: migrations 5-12 must reapply over the legacy data.
     const upgraded = new HarnessDatabase(path);
     const versions = (upgraded.db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>).map((row) => row.version);
-    expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]);
+    expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]);
     expect(upgraded.db.prepare('SELECT step_seq FROM resolution_steps WHERE id=?').get(`${runId}_step_000001`)).toMatchObject({ step_seq: 1 });
     upgraded.close();
   });

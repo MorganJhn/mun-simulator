@@ -25,7 +25,7 @@ import type { RuntimeEventService } from './runtime-event-service.js';
 import { assertActive, toExecutionError, STOP_NOW_REASON, settleActivities, type ActivitySettlement, type AttemptExecutionContext } from './execution.js';
 import type { DelegateControlService } from './delegate-control-service.js';
 import type { ParticipationWindowKind } from '../../contracts/src/index.js';
-import type { ActivityOutcome } from '../../domain/src/resolution-outcome.js';
+import type { ActivityOutcome, CommitEffects } from '../../domain/src/resolution-outcome.js';
 import { OpportunityDeadlineExceededError, remainingMs } from '../../domain/src/cancellation.js';
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
 
@@ -57,6 +57,49 @@ const windowKindForReason = (reason: InvocationReason): ParticipationWindowKind 
     default: return null;
   }
 };
+
+/** §remediation 7: a step that cannot commit yet — a human-controlled
+ * delegate has no validated submission. The attempt is abandoned, the
+ * window stays open, and the run pauses until a submission lands. */
+export type DeferredAnswer = { deferred: true; blockingReason: 'awaiting_delegate_input' };
+export const isDeferredAnswer = (value: unknown): value is DeferredAnswer =>
+  typeof value === 'object' && value !== null && (value as { deferred?: unknown }).deferred === true;
+
+/** §remediation 8.5: the terminal tool a human submission maps to per
+ * action kind — the SAME normalized contract the agent tool loop produces,
+ * so reducers never see transport-specific request bodies. */
+const TERMINAL_TOOL_FOR_REASON: Record<string, ToolName> = {
+  motion_intent: 'raise_motion',
+  procedural_vote: 'cast_vote',
+  floor_intent: 'request_floor',
+  recognized_speech: 'give_speech',
+  cotw_floor_intent: 'request_cotw_floor',
+  cotw_speech: 'give_cotw_speech',
+  draft_resolution_presentation: 'present_draft_resolution',
+  draft_resolution_question: 'ask_draft_resolution_question',
+  draft_resolution_answer: 'answer_draft_resolution_question',
+  substream_room_turn: 'submit_room_turn',
+  listen_to_utterance: 'end_turn',
+  cotw_listen: 'end_turn',
+};
+
+/** Normalize a human/assisted submission payload to the typed terminal tool
+ * call for its action kind. The payload is either a full tool call
+ * ({name, arguments}) or the plain terminal arguments (domain forms). */
+function terminalToolCallFor(reason: InvocationReason, payload: unknown): { name: ToolName; arguments: Record<string, unknown> } {
+  if (typeof payload === 'object' && payload !== null && 'name' in payload && typeof (payload as { name?: unknown }).name === 'string' && 'arguments' in payload) {
+    const candidate = payload as { name: string; arguments?: unknown };
+    return { name: candidate.name as ToolName, arguments: (candidate.arguments ?? {}) as Record<string, unknown> };
+  }
+  const name = TERMINAL_TOOL_FOR_REASON[reason];
+  if (!name) throw new Error(`No terminal tool contract for human reason ${reason}.`);
+  // §remediation 7.2: an explicit decline submits the agent-side end_turn
+  // contract (reducers read it as no_action / no vote).
+  if (typeof payload === 'object' && payload !== null && (payload as { action?: unknown }).action === 'no_action' && reason !== 'procedural_vote') {
+    return { name: 'end_turn', arguments: {} };
+  }
+  return { name, arguments: (payload ?? {}) as Record<string, unknown> };
+}
 const reasonForActivityType = (activityType: string): InvocationReason => {
   switch (activityType) {
     case 'research_assignment': return 'preparation_research';
@@ -127,6 +170,9 @@ export class ActivityExecutor {
     answer_draft_resolution_question: 'draft_resolution_answer',
   };
   private activityByKey = new Map<string, PlannedActivity>();
+  /** §remediation 7.2: validated submissions consumed by this attempt —
+   * committed atomically with the step via CommitEffects. */
+  private readonly consumedSubmissions = new Map<string, string[]>();
 
   activityKey(activity: PlannedActivity): string {
     const reason = this.activityReason[activity.activityType];
@@ -196,7 +242,18 @@ export class ActivityExecutor {
    * type implies. Mirrors the engine's executeParallel semantics: stop_now
    * cancels the attempt and commits nothing; a rejected branch throws.
    */
-  async executePlan(ctx: AttemptContext, plan: ResolutionPlan, run: RunView): Promise<{ outcomes: ActivityOutcome[]; cancelled: boolean }> {
+  /** §remediation 7.2: the validated submissions consumed by this attempt
+   * (deduplicated), to be committed atomically with the step. */
+  pendingSubmissionConsumptions(ctx: AttemptContext): NonNullable<CommitEffects['submissionConsumptions']> {
+    return (this.consumedSubmissions.get(ctx.attemptId) ?? []).map((id) => ({ id }));
+  }
+
+  private consumeSubmissionForAttempt(ctx: AttemptContext, submissionId: string): void {
+    const existing = this.consumedSubmissions.get(ctx.attemptId) ?? [];
+    if (!existing.includes(submissionId)) this.consumedSubmissions.set(ctx.attemptId, [...existing, submissionId]);
+  }
+
+  async executePlan(ctx: AttemptContext, plan: ResolutionPlan, run: RunView): Promise<{ outcomes: ActivityOutcome[]; cancelled: boolean; deferred: boolean; windowSettlements: NonNullable<CommitEffects['participationWindowSettlements']> }> {
     const delegates = this.store.delegates(run.id);
     const settlements = await settleActivities(plan.activities, run.config.provider.concurrency, ctx, async (activity) => {
       if (activity.actorId === null) {
@@ -210,7 +267,15 @@ export class ActivityExecutor {
       if (!opportunityId) throw new Error(`Delegate activity ${activity.id} lacks an opportunity id.`);
       // §Phase-1: point activities need the point tool in their opportunity.
       const pointsEnabled = activity.activityType === 'raise_point' || activity.activityType === 'answer_point';
-      const result = await this.runToolLoop(ctx, run, delegate, reasonForActivityType(activity.activityType), opportunityId, 0, 0, 0, pointsEnabled);
+      const reason = reasonForActivityType(activity.activityType);
+      // §remediation 7.4: resolve the authoritative controller AT the
+      // intended step; human/assisted delegates bypass the provider loop —
+      // but only for covered action kinds (listening has no durable
+      // opportunity and stays with the agent).
+      if (this.delegateControl && windowKindForReason(reason) !== null && this.delegateControl.controllerAtStep(run.id, delegate.id, ctx.intendedStepSeq) !== 'agent') {
+        return this.humanControlledOutcome(ctx, run, delegate, activity, reason, opportunityId);
+      }
+      const result = await this.runToolLoop(ctx, run, delegate, reason, opportunityId, 0, 0, 0, pointsEnabled);
       return {
         activityId: activity.id,
         actorId: delegate.id,
@@ -223,42 +288,194 @@ export class ActivityExecutor {
     });
     if (ctx.signal.aborted && ctx.abortReason === STOP_NOW_REASON) {
       this.cancelAttempt(ctx);
-      return { outcomes: [], cancelled: true };
+      this.settlePlanWindowsDirect(ctx, run, 'cancelled');
+      return { outcomes: [], cancelled: true, deferred: false, windowSettlements: [] };
     }
-    const rejected = settlements.find((entry): entry is Extract<ActivitySettlement<ActivityOutcome>, { status: 'rejected' }> => entry.status === 'rejected');
-    if (rejected) throw rejected.error;
+    const rejected = settlements.find((entry): entry is Extract<ActivitySettlement<ActivityOutcome | DeferredAnswer>, { status: 'rejected' }> => entry.status === 'rejected');
+    if (rejected) {
+      // §remediation 8.1: the step will not commit — cancel its windows so
+      // no open window outlives the failed attempt.
+      this.settlePlanWindowsDirect(ctx, run, 'cancelled');
+      throw rejected.error;
+    }
     if (ctx.signal.aborted) {
       this.cancelAttempt(ctx);
-      return { outcomes: [], cancelled: true };
+      this.settlePlanWindowsDirect(ctx, run, 'cancelled');
+      return { outcomes: [], cancelled: true, deferred: false, windowSettlements: [] };
+    }
+    // §remediation 7.2: one or more human-controlled delegates have no
+    // validated submission — abandon the attempt, keep the windows OPEN,
+    // and pause the run until a submission wakes it.
+    if (settlements.some((entry) => entry.status === 'fulfilled' && isDeferredAnswer(entry.value))) {
+      this.abandonAttempt(ctx, 'awaiting_delegate_input');
+      return { outcomes: [], cancelled: false, deferred: true, windowSettlements: [] };
     }
     const outcomes = settlements.map((entry): ActivityOutcome => {
       if (entry.status !== 'fulfilled') throw new Error(`Unexpected ${entry.status} branch settlement; the attempt cannot commit.`);
-      return entry.value;
+      return entry.value as ActivityOutcome;
     });
-    return { outcomes, cancelled: false };
+    // §remediation 8.1: windows settle at the PLAN boundary — atomically
+    // with the committing step via CommitEffects, never inside a provider
+    // loop's finally.
+    const windowSettlements = this.planWindowSettlements(ctx, run, 'settled');
+    return { outcomes, cancelled: false, deferred: false, windowSettlements };
+  }
+
+  /** §remediation 7.2-7.4: the human/assisted delegate branch of a planned
+   * activity — no provider invocation for a human controller; an assisted
+   * controller produces a private nonauthoritative suggestion, and only a
+   * validated human submission can commit. Returns a deferred marker when
+   * no submission has landed yet. */
+  private async humanControlledOutcome(ctx: AttemptContext, run: RunView, delegate: DelegateView, activity: PlannedActivity, reason: InvocationReason, opportunityId: string): Promise<ActivityOutcome | DeferredAnswer> {
+    if (!this.delegateControl) return { deferred: true, blockingReason: 'awaiting_delegate_input' };
+    this.startActivity(ctx, activity);
+    const windowKind = windowKindForReason(reason);
+    if (!windowKind) {
+      // No durable opportunity for this action kind — the controller has
+      // nothing to act on; the step cannot commit.
+      return { deferred: true, blockingReason: 'awaiting_delegate_input' };
+    }
+    this.openParticipationWindow(ctx, run, windowKind, opportunityId);
+    const submission = this.delegateControl.validatedSubmissionFor(run.id, delegate.id, `win_${run.id}_${windowKind}_${ctx.intendedStepSeq}`);
+    if (submission) {
+      this.consumeSubmissionForAttempt(ctx, submission.submissionId);
+      const call = terminalToolCallFor(reason, submission.payload);
+      this.completeActivity(ctx, activity, { type: 'terminal_action', ref: `human_${submission.commandId}`, summary: `${reason} completed by human submission.` });
+      return {
+        activityId: activity.id,
+        actorId: delegate.id,
+        status: 'completed' as const,
+        terminalAction: { id: `human_${submission.commandId}`, name: call.name, arguments: call.arguments },
+        memoryWrites: [],
+        sourceReads: 0,
+        diagnostics: { safeOutcome: true, source: 'human' },
+      };
+    }
+    if (this.delegateControl.controllerTypeOf(run.id, delegate.id) === 'assisted') {
+      // Private nonauthoritative suggestion — provider work is staged but
+      // never committed; the human submission remains the sole authority.
+      const suggestion = await this.runToolLoop(ctx, run, delegate, reason, opportunityId, 0, 0, 0, false);
+      const call = suggestion.toolCalls[0];
+      if (call) {
+        this.delegateControl.recordSuggestion(run.id, delegate.id, reason, opportunityId, call.name, call.arguments);
+        this.completeActivity(ctx, activity, { type: 'suggestion', ref: call.id, summary: `${reason} suggestion produced; awaiting human submission.` });
+      }
+    }
+    return { deferred: true, blockingReason: 'awaiting_delegate_input' };
+  }
+
+  /** §Phase-7: open the durable participation window for a step-kind
+   * opportunity (shared by parallel delegates; idempotent). Returns the
+   * window id when this call created it (creator announces the public
+   * opportunity event). */
+  openParticipationWindow(ctx: AttemptContext, run: RunView, windowKind: ParticipationWindowKind, opportunityId: string): string | undefined {
+    if (!this.delegateControl) return undefined;
+    const sessionId = (this.store.state(run.id) as { activeSession: { id: string } | null }).activeSession?.id ?? null;
+    const { window, created } = this.delegateControl.openWindow(run.id, windowKind, windowKind === 'motion_intent' || windowKind === 'procedural_vote' ? 'all_required' : 'deadline', sessionId, ctx.intendedStepSeq);
+    if (created) {
+      // §Phase-7: durable opportunities are announced on the public
+      // stream — no private data (the window is not delegate-scoped).
+      this.spine.emit({ runId: run.id, eventType: 'delegate.opportunity_opened', authority: 'observational', visibility: 'public', channel: 'proceeding', scope: 'committee', stepAttemptId: ctx.attemptId, status: 'open', summary: `${windowKind} opportunity opened.`, payload: { windowId: window.id, kind: windowKind, opportunityId, intendedStepSeq: ctx.intendedStepSeq } });
+    }
+    return created ? window.id : undefined;
+  }
+
+  /** §remediation 8.1: window settlements for the plan's step — applied
+   * atomically WITH the committing step via CommitEffects. Only windows
+   * keyed to this step (intendedStepSeq) are included. */
+  planWindowSettlements(ctx: AttemptContext, run: RunView, status: 'settled' | 'cancelled'): NonNullable<CommitEffects['participationWindowSettlements']> {
+    if (!this.delegateControl) return [];
+    const kinds = new Set<string>();
+    for (const activity of this.activityByKey.values()) {
+      const reason = this.activityReason[activity.activityType];
+      if (!reason) continue;
+      const kind = windowKindForReason(reason);
+      if (kind) kinds.add(kind);
+    }
+    const settlements: NonNullable<CommitEffects['participationWindowSettlements']> = [];
+    for (const kind of kinds) {
+      const id = `win_${run.id}_${kind}_${ctx.intendedStepSeq}`;
+      const window = this.delegateControl.window(run.id, id);
+      if (window && window.status === 'open') settlements.push({ id, status });
+    }
+    return settlements;
+  }
+
+  /** §remediation 8.1: cancel a step's windows directly (no commit on the
+   * error/cancel path — the attempt is being torn down). */
+  settlePlanWindowsDirect(ctx: AttemptContext, run: RunView, status: 'settled' | 'cancelled'): void {
+    for (const settlement of this.planWindowSettlements(ctx, run, status)) {
+      this.delegateControl?.settleWindow(run.id, settlement.id, status);
+    }
+  }
+
+  /** Window settlements for an explicit kind set (engine-side motion/ballot
+   * paths that do not flow through a plan's activity map). */
+  windowSettlementsForKinds(ctx: AttemptContext, run: RunView, kinds: readonly ParticipationWindowKind[], status: 'settled' | 'cancelled'): NonNullable<CommitEffects['participationWindowSettlements']> {
+    if (!this.delegateControl) return [];
+    const settlements: NonNullable<CommitEffects['participationWindowSettlements']> = [];
+    for (const kind of kinds) {
+      const id = `win_${run.id}_${kind}_${ctx.intendedStepSeq}`;
+      const window = this.delegateControl.window(run.id, id);
+      if (window && window.status === 'open') settlements.push({ id, status });
+    }
+    return settlements;
+  }
+
+  /** Direct, non-transactional window settlement (error/cancel paths where
+   * no commit follows). */
+  settleWindowDirect(runId: string, windowId: string, status: 'settled' | 'cancelled'): void {
+    this.delegateControl?.settleWindow(runId, windowId, status);
+  }
+
+  /** §remediation 7.2: the engine-side (non-plan) delegate answer — a
+   * human/assisted controller submits through the durable window, an agent
+   * controller runs the provider loop. Returns the tool-loop-shaped result
+   * or a deferred marker. */
+  async delegateAnswer(ctx: AttemptContext, run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string): Promise<ToolLoopResult | DeferredAnswer> {
+    const windowKind = windowKindForReason(reason);
+    if (!this.delegateControl || windowKind === null || this.delegateControl.controllerAtStep(run.id, delegate.id, ctx.intendedStepSeq) === 'agent') {
+      return this.runToolLoop(ctx, run, delegate, reason, opportunityId);
+    }
+    this.openParticipationWindow(ctx, run, windowKind, opportunityId);
+    const submission = this.delegateControl.validatedSubmissionFor(run.id, delegate.id, `win_${run.id}_${windowKind}_${ctx.intendedStepSeq}`);
+    if (submission) {
+      this.consumeSubmissionForAttempt(ctx, submission.submissionId);
+      // The planned activity must reach a terminal state — the commit
+      // fencing gate rejects any attempt with open activities.
+      const activity = this.activityFor(delegate.id, reason);
+      this.startActivity(ctx, activity);
+      this.completeActivity(ctx, activity, { type: 'terminal_action', ref: `human_${submission.commandId}`, summary: `${reason} completed by human submission.` });
+      const call = terminalToolCallFor(reason, submission.payload);
+      return {
+        content: '',
+        toolCalls: [{ id: `human_${submission.commandId}`, name: call.name, arguments: call.arguments }],
+        rawRequest: { source: 'human' },
+        rawResponse: { source: 'human', safeOutcome: true },
+        usage: { inputTokens: 0, outputTokens: 0, cachedTokens: 0 },
+        finishReason: 'tool_calls',
+        modelContinuations: 0,
+        sourceReads: 0,
+        memoryWrites: [],
+      };
+    }
+    if (this.delegateControl.controllerTypeOf(run.id, delegate.id) === 'assisted') {
+      const suggestion = await this.runToolLoop(ctx, run, delegate, reason, opportunityId);
+      const call = suggestion.toolCalls[0];
+      if (call) this.delegateControl.recordSuggestion(run.id, delegate.id, reason, opportunityId, call.name, call.arguments);
+    }
+    return { deferred: true, blockingReason: 'awaiting_delegate_input' };
   }
 
   async runToolLoop(ctx: AttemptContext, run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, continuationStart = 0, sourceReadsStart = 0, finalizationStart = 0, pointsEnabled = false): Promise<ToolLoopResult> {
     const activity=this.activityFor(delegate.id,reason);const links:ActivityLinks={attemptId:ctx.attemptId,activityId:activity.id};
     this.startActivity(ctx,activity);
     // §Phase-7: the loop is a durable human opportunity — one window per
-    // opportunity (step-kind), shared by parallel delegates, opened by the
-    // first loop and settled by it. No worker ever waits on a human.
-    let openedWindow: string | undefined;
+    // opportunity (step-kind), shared by parallel delegates. Settlement
+    // happens at the PLAN boundary (§remediation 8.1), never in a finally.
     const windowKind = this.delegateControl ? windowKindForReason(reason) : null;
-    if (windowKind) {
-      const sessionId = (this.store.state(run.id) as { activeSession: { id: string } | null }).activeSession?.id ?? null;
-      const { window, created } = this.delegateControl!.openWindow(run.id, windowKind, windowKind === 'motion_intent' || windowKind === 'procedural_vote' ? 'all_required' : 'deadline', sessionId, ctx.intendedStepSeq);
-      if (created) {
-        openedWindow = window.id;
-        // §Phase-7: durable opportunities are announced on the public
-        // stream — no private data (the window is not delegate-scoped).
-        this.spine.emit({ runId: run.id, eventType: 'delegate.opportunity_opened', authority: 'observational', visibility: 'public', channel: 'proceeding', scope: 'committee', stepAttemptId: ctx.attemptId, status: 'open', summary: `${windowKind} opportunity opened.`, payload: { windowId: window.id, kind: windowKind, opportunityId, intendedStepSeq: ctx.intendedStepSeq } });
-      }
-    }
-    let windowOutcome: 'settled' | 'cancelled' = 'settled';
-    try{const result=await this.runToolLoopInner(run,delegate,reason,opportunityId,continuationStart,sourceReadsStart,finalizationStart,pointsEnabled,links,ctx);this.completeActivity(ctx,activity,{type:'terminal_action',ref:result.toolCalls[0]?.id??null,summary:`${reason} completed.`});return result;}catch(error){windowOutcome='cancelled';if(toExecutionError(error).kind!=='cancelled')this.failActivity(ctx,activity,error instanceof Error?error:new Error(String(error)));throw error;}
-    finally { if (openedWindow && this.delegateControl) this.delegateControl.settleWindow(run.id, openedWindow, windowOutcome); }
+    if (windowKind) this.openParticipationWindow(ctx, run, windowKind, opportunityId);
+    try{const result=await this.runToolLoopInner(run,delegate,reason,opportunityId,continuationStart,sourceReadsStart,finalizationStart,pointsEnabled,links,ctx);this.completeActivity(ctx,activity,{type:'terminal_action',ref:result.toolCalls[0]?.id??null,summary:`${reason} completed.`});return result;}catch(error){if(toExecutionError(error).kind!=='cancelled')this.failActivity(ctx,activity,error instanceof Error?error:new Error(String(error)));throw error;}
   }
 
   async runToolLoopInner(run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, continuationStart = 0, sourceReadsStart = 0, finalizationStart = 0, pointsEnabled = false, links: ActivityLinks, ctx?: AttemptContext): Promise<ToolLoopResult> {

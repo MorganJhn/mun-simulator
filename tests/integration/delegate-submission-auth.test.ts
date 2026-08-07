@@ -181,14 +181,20 @@ describe('delegate submission authorization (§6)', () => {
       app.assignDelegateController(run.id, delegateId, 'human', 'principal-1');
       process.env.MUN_PRINCIPAL_TOKENS = JSON.stringify({ 'principal-1': 'secret-1' });
       const liveRun = app.getRun(run.id);
-      const { window } = app.delegateControl(run.id).openWindow(run.id, 'motion_intent', 'all_required', null, liveRun.stepSeq);
+      // §remediation 7.4: the covered step is the NEXT one (the motion
+      // window step) — the durable window is keyed to its intended step.
+      const { window } = app.delegateControl(run.id).openWindow(run.id, 'motion_intent', 'all_required', null, liveRun.stepSeq + 1);
       await server.inject({
         method: 'POST',
         url: `/api/v2/runs/${run.id}/opportunities/${window.id}/submissions`,
         headers: { 'idempotency-key': 'sub-privacy', authorization: 'Bearer secret-1' },
-        payload: { ...submissionBody(liveRun, delegateId), expectedOpportunityRevision: window.revision },
+        payload: {
+          ...submissionBody(liveRun, delegateId, { payload: { motion_type: 'moderated_caucus', topic: 'Security', total_duration_seconds: 180, speaker_time_seconds: 60 } }),
+          expectedOpportunityRevision: window.revision,
+        },
       });
-      // One step INTO the motion window commits public motion-window events.
+      // One step INTO the motion window commits public motion-window events
+      // (the human submission is the authoritative source).
       await app.executeCommand(run.id, 'sub-privacy-step', 'advance_one_step');
       const publicEvents = app.store.events(run.id, 'public');
       expect(publicEvents.length).toBeGreaterThan(0);

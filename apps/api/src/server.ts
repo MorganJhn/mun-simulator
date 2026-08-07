@@ -212,7 +212,14 @@ app.projector.syncTo(runId,lastEventId);const buffered:unknown[]=[];const replay
     if(principal.kind!=='operator')requireDelegateGrant(principal,params.runId,body.delegateId,'submit_action');
     try{
       const actor=app.delegateActorFor(params.runId,body.delegateId,principal.principalId??null);
-      return app.submitDelegateAction(params.runId,actor,{opportunityId:params.opportunityId,delegateId:body.delegateId,actionType:body.actionType,payload:body.payload,expectedStepSeq:body.expectedStepSeq,expectedPhase:body.expectedPhase,expectedSessionId:body.expectedSessionId??null,expectedOpportunityRevision:body.expectedOpportunityRevision,commandId:key});
+      const submitted=app.submitDelegateAction(params.runId,actor,{opportunityId:params.opportunityId,delegateId:body.delegateId,actionType:body.actionType,payload:body.payload,expectedStepSeq:body.expectedStepSeq,expectedPhase:body.expectedPhase,expectedSessionId:body.expectedSessionId??null,expectedOpportunityRevision:body.expectedOpportunityRevision,commandId:key});
+      // §remediation 7.5: a VALIDATED submission is the resume trigger for a
+      // run blocked on delegate input — a new fenced attempt consumes it.
+      if(submitted.status==='validated'){
+        const control=app.controlView(params.runId);
+        if(control.desiredState==='paused'&&control.blockingReason==='awaiting_delegate_input')app.applyControl(params.runId,'resume');
+      }
+      return submitted;
     }
     catch(error){const known=error as Error & {code?:string};const auth=known.code==='delegate_control_forbidden'||known.code==='principal_required'||known.code==='visibility_forbidden';const conflict=known.code==='idempotency_conflict';return reply.code(auth?403:conflict?409:400).send({error:{code:known.code??'internal_error',message:known.message,request_id:request.id,details:{}}});}
   });

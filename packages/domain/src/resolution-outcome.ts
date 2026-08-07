@@ -128,6 +128,19 @@ export interface CommitEffects {
     answerText?: string;
     answerHash?: string;
   }>;
+
+  /** §remediation 8.1: durable participation windows settle atomically with
+   * the step that consumed them — never in a provider loop's finally. */
+  participationWindowSettlements?: Array<{
+    id: string;
+    status: 'settled' | 'cancelled';
+  }>;
+
+  /** §remediation 7.2: validated human submissions consumed atomically with
+   * the step that used them (validated → consumed, committed_step_id set). */
+  submissionConsumptions?: Array<{
+    id: string;
+  }>;
 }
 
 /** § Phase 3: a new document plus its bootstrap revision (revision 0). */

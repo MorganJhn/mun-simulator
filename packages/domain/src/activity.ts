@@ -38,7 +38,7 @@ export type ActivityType =
 
 export type ActivityStatus = 'scheduled' | 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled' | 'abandoned' | 'skipped';
 
-export type ActivityOutcomeType = 'terminal_action' | 'observation' | 'no_action' | 'failure';
+export type ActivityOutcomeType = 'terminal_action' | 'observation' | 'no_action' | 'failure' | 'suggestion';
 
 export interface ActivityView {
   id: string;

@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle, ArrowRight, ChevronRight, Copy, Database, FileJson, Radio, ShieldCheck } from 'lucide-react';
 import {
   CONTEXT_CEILING,
@@ -10,20 +9,28 @@ import {
   statusTone,
   title,
 } from '../present.js';
-import { compactId, copyText, formatTime, request } from '../lib.js';
+import { compactId, copyText, formatTime } from '../lib.js';
+import {
+  usePrivateCalls,
+  usePrivateContext,
+  usePrivateTraces,
+  useWorkspaceDelegates,
+  useWorkspaceEvents,
+  useWorkspaceState,
+  useWorkspaceSteps,
+} from '../api/workspace-queries.js';
+import { useRunExports, useRunIntegrityReport } from '../api/runs-queries.js';
 import type {
   ContextReading,
   Delegate,
   DiagTab,
   ExportArtifact,
   IntegrityReport,
-  Invocation,
   InvocationTrace,
   ProceduralState,
   ProviderMessage,
   ResolutionStep,
   Run,
-  ToolCallRecord,
   TraceEvent,
 } from '../types.js';
 import {
@@ -51,18 +58,7 @@ export type DiagnosticsPanelProps = {
   tab: DiagTab;
   onTab: (tab: DiagTab) => void;
   run?: Run | undefined;
-  state?: ProceduralState | undefined;
-  delegates: Delegate[];
-  context: ContextReading[];
-  invocations: Invocation[];
-  traces: InvocationTrace[];
-  calls: ProviderMessage[];
-  toolCalls: ToolCallRecord[];
-  events: TraceEvent[];
-  steps: ResolutionStep[];
   historicalStep?: number | undefined;
-  selectedStep?: ResolutionStep | undefined;
-  live: boolean;
   displayedStep: number;
   onStep: (step: number) => void;
   onSelectDelegate: (id: string) => void;
@@ -103,45 +99,66 @@ function delegateName(id: string, delegates: Delegate[]): string {
 }
 
 export function DiagnosticsPanel(props: DiagnosticsPanelProps) {
-  const { tab, onTab } = props;
+  const { tab, onTab, run, historicalStep, displayedStep, onStep, onSelectDelegate } = props;
   const [viewer, setViewer] = useState<Viewer>({ open: false, title: '', value: '' });
   const openViewer = (title: string, kind: string | undefined, value: string) =>
     setViewer({ open: true, title, value, ...(kind !== undefined ? { kind } : {}) });
+
+  // §audit PERF-13: audit datasets load per active diagnostics tab — the
+  // default screen never fires them, and the deep integrity call stays
+  // on-demand inside IntegrityTab. Every hook shares the workspace cache
+  // (one key per family in api/query-keys.ts), so switching back to a tab is
+  // instant.
+  const runId = run?.id;
+  const showState = tab === 'state';
+  const showContext = tab === 'state' || tab === 'context';
+  const showCalls = tab === 'calls';
+  const stateQ = useWorkspaceState(showState ? runId : undefined, historicalStep);
+  const delegatesQ = useWorkspaceDelegates(runId);
+  const eventsQ = useWorkspaceEvents(showState || showContext ? runId : undefined);
+  const stepsQ = useWorkspaceSteps(showState ? runId : undefined);
+  const contextQ = usePrivateContext(showContext ? runId : undefined);
+  const tracesQ = usePrivateTraces(showCalls ? runId : undefined);
+  const callsQ = usePrivateCalls(showCalls ? runId : undefined);
+
+  const delegates = delegatesQ.data ?? [];
+  const events = eventsQ.data ?? [];
+  const steps = stepsQ.data ?? [];
 
   return (
     <section className={`dest-scroll diagnostics${tab === 'calls' ? ' diagnostics--calls' : ''}`} aria-label="Diagnostics">
       <Tabs tabs={DIAG_TABS} active={tab} onChange={(id) => onTab(id as DiagTab)} ariaLabel="Diagnostics sections" />
       {tab === 'state' ? (
         <StateTab
-          run={props.run}
-          state={props.state}
-          delegates={props.delegates}
-          events={props.events}
-          context={props.context}
-          steps={props.steps}
-          historicalStep={props.historicalStep}
-          displayedStep={props.displayedStep}
+          run={run}
+          state={stateQ.data}
+          delegates={delegates}
+          events={events}
+          context={contextQ.data ?? []}
+          steps={steps}
+          historicalStep={historicalStep}
+          displayedStep={displayedStep}
           openViewer={openViewer}
         />
       ) : tab === 'context' ? (
         <ContextTab
-          run={props.run}
-          delegates={props.delegates}
-          context={props.context}
-          events={props.events}
-          onSelectDelegate={props.onSelectDelegate}
+          run={run}
+          delegates={delegates}
+          context={contextQ.data ?? []}
+          events={events}
+          onSelectDelegate={onSelectDelegate}
           onInspectCalls={() => onTab('calls')}
         />
       ) : tab === 'calls' ? (
         <CallsTab
-          delegates={props.delegates}
-          traces={props.traces}
-          calls={props.calls}
-          onStep={props.onStep}
+          delegates={delegates}
+          traces={tracesQ.data ?? []}
+          calls={callsQ.data ?? []}
+          onStep={onStep}
           openViewer={openViewer}
         />
       ) : (
-        <IntegrityTab run={props.run} />
+        <IntegrityTab run={run} />
       )}
 
       <CodeViewer
@@ -438,13 +455,10 @@ function HistoricalDelta(props: {
   const { run, state, delegates, historicalStep } = props;
 
   // The "previous committed step" against which the displayed historical state
-  // is compared.
+  // is compared. Shared cache with the workspace state query; immutable
+  // historical states never poll. Disabled entirely for the first step.
   const prevStep = historicalStep !== undefined && historicalStep >= 2 ? historicalStep - 1 : null;
-  const prevQuery = useQuery({
-    queryKey: ['state', run?.id, prevStep],
-    queryFn: () => request<ProceduralState>(`/api/v1/runs/${run?.id}/state?stepSeq=${prevStep}`),
-    enabled: Boolean(run?.id && prevStep !== null),
-  });
+  const prevQuery = useWorkspaceState(prevStep !== null ? run?.id : undefined, prevStep ?? undefined, { refetchInterval: false });
 
   const changed = useMemo(() => {
     if (!prevQuery.data || !state) return null;
@@ -1335,16 +1349,12 @@ type CheckRow = { key: string; label: string; ok: boolean; detail: string };
 
 function IntegrityTab(props: { run?: Run | undefined }) {
   const runId = props.run?.id;
-  const report = useQuery({
-    queryKey: ['integrity', runId],
-    queryFn: () => request<IntegrityReport>(`/api/v1/runs/${runId}/integrity`),
-    enabled: Boolean(runId),
-  });
-  const exports = useQuery({
-    queryKey: ['exports', runId],
-    queryFn: () => request<ExportArtifact[]>(`/api/v1/runs/${runId}/exports`),
-    enabled: Boolean(runId),
-  });
+  // §audit PERF-13: the deep integrity report is intentionally on-demand —
+  // this tab only mounts when the user opens Diagnostics · Integrity, so the
+  // default screen never fires it. Fast per-run health (workspace line, Runs
+  // page) uses a different endpoint/key (runKeys.integrity).
+  const report = useRunIntegrityReport(runId);
+  const exports = useRunExports(runId);
 
   if (!runId) {
     return (

@@ -1,12 +1,15 @@
 /**
  * §Phase-7 DocumentInspector — the right-rail view for a selected committee
  * document: status facts, current revision content (title + clauses), and
- * the presentation history for draft resolutions.
+ * the presentation history for draft resolutions. Revision history and
+ * presentations are cached queries (§audit PERF-12): fetched only while a
+ * document is selected, never raw useEffect fetches.
  */
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { FileText, X } from 'lucide-react';
-import type { CommitteeDocumentRevisionView, CommitteeDocumentView, Delegate, PresentationHistoryEntry } from '../types.js';
-import { request, title } from '../lib.js';
+import type { CommitteeDocumentView, Delegate } from '../types.js';
+import { title } from '../lib.js';
+import { useDocumentPresentations, useDocumentRevisions } from '../api/document-queries.js';
 
 export type DocumentInspectorProps = {
   runId: string;
@@ -24,29 +27,11 @@ const STATUS_LABELS: Record<string, string> = {
 };
 
 export function DocumentInspector({ runId, document, delegates, onClose }: DocumentInspectorProps) {
-  const [revisions, setRevisions] = useState<CommitteeDocumentRevisionView[] | undefined>(undefined);
-  const [presentations, setPresentations] = useState<PresentationHistoryEntry[] | undefined>(undefined);
-  const [error, setError] = useState<string | undefined>(undefined);
-
-  useEffect(() => {
-    let alive = true;
-    void (async () => {
-      try {
-        const [revisionRows, presentationRows] = await Promise.all([
-          request<CommitteeDocumentRevisionView[]>(`/api/v2/runs/${runId}/documents/${document.id}/revisions`),
-          document.documentType === 'draft_resolution'
-            ? request<PresentationHistoryEntry[]>(`/api/v2/runs/${runId}/documents/${document.id}/presentations`).catch(() => [])
-            : Promise.resolve([]),
-        ]);
-        if (!alive) return;
-        setRevisions(revisionRows);
-        setPresentations(presentationRows);
-      } catch (caught) {
-        if (alive) setError(caught instanceof Error ? caught.message : String(caught));
-      }
-    })();
-    return () => { alive = false; };
-  }, [runId, document.id, document.documentType]);
+  const revisionsQ = useDocumentRevisions(runId, document.id);
+  const presentationsQ = useDocumentPresentations(runId, document.id, document.documentType === 'draft_resolution');
+  const revisions = revisionsQ.data;
+  const presentations = presentationsQ.data;
+  const error = revisionsQ.isError ? revisionsQ.error?.message : presentationsQ.isError ? presentationsQ.error?.message : undefined;
 
   const owner = delegates.find((item) => item.id === document.ownerDelegateId);
   const current = revisions?.find((item) => item.revision === document.currentRevision);

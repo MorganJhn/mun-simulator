@@ -31,13 +31,11 @@ export function toRunSummary(run: Run | undefined): RunSummaryVm | undefined {
 
 export const PHASE_LABEL: Record<string, string> = {
   preparation: 'Preparation',
-  preparation_finalization: 'Preparation finalization',
   conference_reset: 'Conference reset',
   motion_window: 'Motion window',
   motion_validation: 'Motion validation',
   motion_ballot: 'Motion ballot',
   session_execution: 'Session',
-  document_review: 'Document review',
   run_complete: 'Run complete',
 };
 

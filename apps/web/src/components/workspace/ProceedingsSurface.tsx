@@ -26,12 +26,17 @@ export type ProceedingsSurfaceProps = {
   onSelectDelegate: (delegateId: string) => void;
   onSelectStep: (stepId: string, step: number) => void;
   jumpRequest: { step: number; nonce: number } | undefined;
+  /** §audit PERF-15: paged stream — "load earlier" appends the previous
+   * page of stream moments to the workspace's loaded set. */
+  hasEarlier: boolean;
+  loadingEarlier: boolean;
+  onLoadEarlier: () => void;
 };
 
 /** The Proceedings center surface (ui-revamp §9.2): session bar + toolbar +
  * step-grouped stream. The stream remains the official narrative center. */
 export function ProceedingsSurface(props: ProceedingsSurfaceProps) {
-  const { run, stepsVm, events, invocations, delegates, live, density, onDensityChange, expandedSteps, onToggleStep, selectedActivityId, selectedEventId, cursor, session, sessionCount, onReturnLive, onSelectActivity, onSelectPublicEvent, onSelectDelegate, onSelectStep, jumpRequest } = props;
+  const { run, stepsVm, events, invocations, delegates, live, density, onDensityChange, expandedSteps, onToggleStep, selectedActivityId, selectedEventId, cursor, session, sessionCount, onReturnLive, onSelectActivity, onSelectPublicEvent, onSelectDelegate, onSelectStep, jumpRequest, hasEarlier, loadingEarlier, onLoadEarlier } = props;
 
   // Local follow-latest (per run); the caller is notified on change.
   const [followLatest, setFollowLatest] = useState(true);
@@ -62,6 +67,13 @@ export function ProceedingsSurface(props: ProceedingsSurfaceProps) {
   return (
     <div className="ws-surface ws-surface--proceedings">
       <SessionBar session={session} sessionCount={sessionCount} />
+      {hasEarlier ? (
+        <div className="stream-load-earlier">
+          <button type="button" className="btn btn--ghost btn--sm" onClick={onLoadEarlier} disabled={loadingEarlier}>
+            {loadingEarlier ? 'Loading earlier events…' : 'Load earlier events'}
+          </button>
+        </div>
+      ) : null}
       <ProceedingsStream
         run={run}
         stepsVm={stepsVm}

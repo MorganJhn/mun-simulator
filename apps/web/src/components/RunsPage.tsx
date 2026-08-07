@@ -1,9 +1,9 @@
-import { useQueries } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import { Copy, Database, Download, MoreHorizontal, Plus, Search } from 'lucide-react';
-import { compactId, copyText, formatDate, request, title } from '../lib.js';
+import { compactId, copyText, formatDate, title } from '../lib.js';
 import { phaseLabel, statusTone } from '../present.js';
-import type { ExportArtifact, IntegrityReport, Run, ScenarioSummary } from '../types.js';
+import type { Run, ScenarioSummary } from '../types.js';
+import { useRunExportsQueries, useRunHealthQueries } from '../api/runs-queries.js';
 import { Badge, DataTable, EmptyState, Menu, PageHeader, SkeletonRows, StatusIndicator, Toolbar } from './primitives.js';
 import type { TableColumn } from './primitives.js';
 import { RunDetailsSheet } from './RunDetailsSheet.js';
@@ -43,19 +43,10 @@ export function RunsPage({ runs, runsLoading, scenarios, onCreate, onOpen, onRes
   const [sort, setSort] = useState<SortKey>('updated-desc');
   const [details, setDetails] = useState<Run | undefined>();
 
-  const integrityQueries = useQueries({
-    queries: runs.map((run) => ({
-      queryKey: ['integrity', run.id],
-      // §audit PERF-09: fast per-run health — deep integrity is on-demand only.
-      queryFn: () => request<IntegrityReport>(`/api/v2/runs/${run.id}/health`),
-    })),
-  });
-  const exportQueries = useQueries({
-    queries: runs.map((run) => ({
-      queryKey: ['exports', run.id],
-      queryFn: () => request<ExportArtifact[]>(`/api/v1/runs/${run.id}/exports`),
-    })),
-  });
+  // §audit PERF-12/PERF-09: per-run fast health and exports come from the
+  // runs registry hooks — one shared cache per key family.
+  const integrityQueries = useRunHealthQueries(runs);
+  const exportQueries = useRunExportsQueries(runs);
 
   const anyFilterActive = query.trim() !== '' || status !== 'all' || mode !== 'all' || scenarioId !== 'all' || sort !== 'updated-desc';
 

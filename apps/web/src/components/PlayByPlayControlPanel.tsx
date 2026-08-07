@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, PauseCircle, Play, RotateCcw, Square, Zap } from 'lucide-react';
 import type { ControlAction, Delegate, Invocation, ProceduralState, ResolutionStep, Run, RunControlView } from '../types.js';
 import { formatClock } from '../lib.js';
+import { useNow } from '../lib/useNow.js';
 import { deriveRunSnapshot, selectControlEnablement } from '../committeeWorkspace.selectors.js';
 import { invocationStep } from '../committeeWorkspace.model.js';
 import { blockingLabel } from '../view-models/workspace.js';
@@ -32,9 +33,10 @@ export type PlayByPlayControlPanelProps = {
 };
 
 /** Elapsed time of the step currently executing, from the first recorded
- * invocation in that step (real backend data; no fabricated timers). */
+ * invocation in that step (real backend data; no fabricated timers). The
+ * tick comes from the ONE shared module-level clock (§audit PERF-16). */
 function StepElapsed({ run, invocations }: { run: Run; invocations: Invocation[] }) {
-  const [now, setNow] = useState(() => Date.now());
+  const now = useNow();
   const start = useMemo(() => {
     const step = (run.stepSeq ?? 0) + 1;
     const candidates = invocations
@@ -43,11 +45,6 @@ function StepElapsed({ run, invocations }: { run: Run; invocations: Invocation[]
       .filter(Number.isFinite);
     return candidates.length > 0 ? Math.min(...candidates) : undefined;
   }, [run.stepSeq, invocations]);
-  useEffect(() => {
-    if (start === undefined) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [start]);
   if (start === undefined) return null;
   const seconds = Math.max(0, Math.floor((now - start) / 1000));
   const label = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;

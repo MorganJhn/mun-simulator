@@ -1,10 +1,10 @@
-import { useQuery } from '@tanstack/react-query';
 import { X } from 'lucide-react';
 import type { Delegate, StepDetail } from '../types.js';
-import { request } from '../lib.js';
+import { useStepDetail } from '../api/workspace-queries.js';
 import '../styles/workspace.css';
 
-/** Step inspector: committed-step detail from the v2 endpoint (§20.5, §21.1). */
+/** Step inspector: committed-step detail from the v2 endpoint (§20.5, §21.1).
+ * Fetched only while a step is selected (shared workspace cache). */
 export function StepInspector({ runId, stepId, delegates, onClose, overlay = false }: {
   runId: string;
   stepId: string;
@@ -12,11 +12,7 @@ export function StepInspector({ runId, stepId, delegates, onClose, overlay = fal
   onClose: () => void;
   overlay?: boolean;
 }) {
-  const detail = useQuery({
-    queryKey: ['step-detail', runId, stepId],
-    queryFn: () => request<StepDetail>(`/api/v2/runs/${runId}/steps/${stepId}`),
-    enabled: Boolean(runId && stepId),
-  });
+  const detail = useStepDetail(runId, stepId);
   const data = detail.data;
   const step = data?.step;
   const attempt = data?.attempt;

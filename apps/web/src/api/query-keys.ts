@@ -19,9 +19,27 @@ export const motionKeys = {
   motion: (runId: string, motionId: string) => ['motions', runId, motionId] as const,
 };
 
+/** Prefix key for react-query prefix-matching invalidations, e.g.
+ * `invalidateQueries({ queryKey: workspaceFamily(runId, 'activity') })`
+ * refreshes every activity query of the run. Exact query keys live with the
+ * family functions above/below; this is the only sanctioned way to address a
+ * whole family (PERF-12: no ad-hoc key literals outside this file). */
+export function workspaceFamily(runId: string, family: string): readonly string[] {
+  return ['workspace', runId, family];
+}
+
 export const workspaceKeys = {
-  /** v2 server moments (paged snapshot + live SSE patches). */
+  /** v2 server moments (paged snapshot + live SSE patches). The live edge
+   * cache holds the LATEST page; older pages are per-(offset, limit). */
   stream: (runId: string) => ['workspace', runId, 'stream'] as const,
+
+  /** One bounded page of the materialized stream snapshot (§audit PERF-15).
+   * The server orders pages by stable moment ordering with `after` as an
+   * OFFSET from the oldest moment (apps/api/src/server.ts §10.2). */
+  streamPage: (runId: string, offset: number, limit: number) => ['workspace', runId, 'stream-page', offset, limit] as const,
+
+  /** Provider call records (Diagnostics · Calls tab only). */
+  calls: (runId: string) => ['workspace', runId, 'calls'] as const,
 
   /** v1 committed record layer the stream view model reads. */
   events: (runId: string) => ['workspace', runId, 'events'] as const,
@@ -45,15 +63,18 @@ export const workspaceKeys = {
   documents: (runId: string) => ['workspace', runId, 'documents'] as const,
   document: (runId: string, documentId: string) => ['workspace', runId, 'document', documentId] as const,
   documentRevisions: (runId: string, documentId: string) => ['workspace', runId, 'document-revisions', documentId] as const,
+  documentPresentations: (runId: string, documentId: string) => ['workspace', runId, 'document-presentations', documentId] as const,
 
   substreams: (runId: string) => ['workspace', runId, 'substreams'] as const,
   substream: (runId: string, roomId: string, delegateId?: string) => ['workspace', runId, 'substream', roomId, delegateId ?? ''] as const,
-  substreamMessages: (runId: string, roomId: string, delegateId?: string) => ['workspace', runId, 'substream', roomId, delegateId ?? '', 'messages'] as const,
+  substreamMessages: (runId: string, roomId: string, delegateId: string | undefined, after: number) => ['workspace', runId, 'substream', roomId, delegateId ?? '', 'messages', after] as const,
   substreamMembers: (runId: string, roomId: string, delegateId?: string) => ['workspace', runId, 'substream', roomId, delegateId ?? '', 'members'] as const,
 
   participation: (runId: string) => ['workspace', runId, 'participation'] as const,
   controllers: (runId: string) => ['workspace', runId, 'controllers'] as const,
   opportunities: (runId: string, delegateId: string) => ['workspace', runId, 'opportunities', delegateId] as const,
+
+  /** §Phase-6 question queue (§17.2): raw draft-resolution questions for one
+   * presentation session — public-record data. */
+  presentationQuestions: (runId: string, sessionId: string) => ['workspace', runId ?? '', 'presentation-questions', sessionId ?? ''] as const,
 };
-
-

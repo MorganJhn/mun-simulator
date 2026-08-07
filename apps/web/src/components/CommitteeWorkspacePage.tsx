@@ -14,18 +14,18 @@ import {
   useActivityDetail,
   useActivityTrace,
   useDelegateDebug,
+  usePagedWorkspaceStream,
   usePrivateContext,
   usePrivateInvocations,
   usePrivateToolCalls,
-  usePrivateTraces,
   useWorkspaceControl,
   useWorkspaceDelegates,
   useWorkspaceEvents,
-  useWorkspaceIntegrity,
   useWorkspaceState,
   useWorkspaceSteps,
-  useWorkspaceStream,
 } from '../api/workspace-queries.js';
+import { useRunHealth } from '../api/runs-queries.js';
+import { workspaceFamily, workspaceKeys } from '../api/query-keys.js';
 import { useChairCapabilities } from '../api/chair-queries.js';
 import { useDocuments } from '../api/document-queries.js';
 import { useGrantOptions, useParticipation } from '../api/participation-queries.js';
@@ -155,17 +155,22 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const pendingFocusRef = useRef<string | undefined>(undefined);
 
   // -- Workspace data (all through the api/ adapter boundary) ----------------
+  // §audit PERF-13: the default screen loads the paged stream (latest page
+  // only), state/control, roster, and the committed records the proceedings
+  // view model renders from. Provider traces are never fetched here (they
+  // are Diagnostics-only); context records load only while the delegate
+  // inspector is open; everything shares one cache per family, so reopening
+  // a tab/inspector is instant.
   const eventsQ = useWorkspaceEvents(runId);
   const stateQ = useWorkspaceState(runId, cursor.mode === 'historical' ? cursor.stepSeq : undefined);
   const stepsQ = useWorkspaceSteps(runId);
   const delegatesQ = useWorkspaceDelegates(runId);
   const controlQ = useWorkspaceControl(runId);
-  const integrityQ = useWorkspaceIntegrity(runId);
-  const streamQ = useWorkspaceStream(runId);
+  const integrityQ = useRunHealth(runId);
+  const pagedStream = usePagedWorkspaceStream(runId);
   const invocationsQ = usePrivateInvocations(runId);
   const toolCallsQ = usePrivateToolCalls(runId);
-  const contextQ = usePrivateContext(runId);
-  const tracesQ = usePrivateTraces(runId);
+  const contextQ = usePrivateContext(selection.kind === 'delegate' ? runId : undefined);
   const chairCapabilitiesQ = useChairCapabilities(runId);
   const documentsQ = useDocuments(runId);
   const substreamsQ = useSubstreams(runId);
@@ -192,7 +197,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const participation = useParticipation(runId, steps, delegates);
 
   // -- Proceedings view model -------------------------------------------------
-  const moments = streamQ.data?.moments ?? [];
+  const moments = pagedStream.moments;
   const stepsVm = useMemo(
     () => buildProceedings({ moments, events, invocations, toolCalls, steps, delegates }),
     [moments, events, invocations, toolCalls, steps, delegates],
@@ -388,8 +393,8 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
 
   const retryTrace = () => {
     if (!run || !selectedActivityId) return;
-    void queryClient.invalidateQueries({ queryKey: ['workspace', run.id, 'activity'] });
-    void queryClient.invalidateQueries({ queryKey: ['workspace', run.id, 'activity-trace'] });
+    void queryClient.invalidateQueries({ queryKey: workspaceFamily(run.id, 'activity') });
+    void queryClient.invalidateQueries({ queryKey: workspaceFamily(run.id, 'activity-trace') });
   };
 
   const overlay = !desktop && selection.kind !== 'none';
@@ -580,6 +585,9 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
               setControlsOpen(false);
             }}
             jumpRequest={jumpRequest}
+            hasEarlier={pagedStream.hasEarlier}
+            loadingEarlier={pagedStream.loadingEarlier}
+            onLoadEarlier={pagedStream.loadEarlier}
           />
         );
       case 'substream_lobby':
@@ -598,8 +606,8 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
             onRepresentedDelegateChange={setRepresentedDelegateId}
             onBack={() => navigateSurface({ kind: 'substream_lobby' })}
             onChanged={() => {
-              void queryClient.invalidateQueries({ queryKey: ['workspace', runId, 'substreams'] });
-              void queryClient.invalidateQueries({ queryKey: ['workspace', runId, 'substream'] });
+              void queryClient.invalidateQueries({ queryKey: workspaceKeys.substreams(runId ?? '') });
+              void queryClient.invalidateQueries({ queryKey: workspaceFamily(runId ?? '', 'substream') });
             }}
           />
         );

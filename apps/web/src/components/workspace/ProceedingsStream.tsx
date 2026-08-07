@@ -13,8 +13,10 @@ import {
   TriangleAlert,
   Wrench,
 } from 'lucide-react';
-import type { ActiveSession, Delegate, Invocation, MotionInput, MotionView, Run, TraceEvent } from '../../types.js';
-import { compactId, copyText, formatClock, motionLabel, request } from '../../lib.js';
+import type { ActiveSession, Delegate, Invocation, MotionInput, Run, TraceEvent } from '../../types.js';
+import { compactId, copyText, formatClock, motionLabel } from '../../lib.js';
+import { useNow } from '../../lib/useNow.js';
+import { useMotion } from '../../api/motions-queries.js';
 import { usePresentationQuestions } from '../../api/document-queries.js';
 import type {
   ProceedingsPrivateItemVm,
@@ -154,13 +156,11 @@ export function DelegateIdentityLink({ delegateId, country, onSelect }: { delega
   );
 }
 
-/** 1 s elapsed ticker that re-renders only itself (§24.2). */
+/** 1 s elapsed ticker that re-renders only itself (§24.2). The tick comes
+ * from the ONE shared module-level clock (§audit PERF-16) — no per-ticker
+ * timers. */
 function ElapsedTicker({ startedAt }: { startedAt: string }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [startedAt]);
+  const now = useNow();
   const start = Date.parse(startedAt);
   const seconds = Number.isFinite(start) ? Math.max(0, Math.floor((now - start) / 1000)) : 0;
   const label = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
@@ -240,7 +240,10 @@ function motionFields(payload: MotionInput): string[] {
 
 /** Motion card: type-specific fields + validity/ruling, enriched from the
  * v2 motions API (§10.5, §13). Rejected/unavailable motions render as
- * procedural states, never application errors. */
+ * procedural states, never application errors. The motion view is a shared
+ * cached query (§audit PERF-14): one entry per (run, motion) with a
+ * generous staleTime — motions are immutable after commit, and the stream
+ * re-renders on every SSE flush. */
 function MotionRecordCard({ event, delegates, run, selected, onSelect, onSelectDelegate }: {
   event: TraceEvent;
   delegates: Delegate[];
@@ -252,16 +255,8 @@ function MotionRecordCard({ event, delegates, run, selected, onSelect, onSelectD
   const delegate = delegates.find((item) => item.id === event.actorId);
   const country = delegate?.country ?? 'Chair';
   const motionId = typeof event.payload?.motionId === 'string' ? event.payload.motionId : null;
-  const [motion, setMotion] = useState<MotionView | null>(null);
-  const [loaded, setLoaded] = useState(false);
-  useEffect(() => {
-    let alive = true;
-    if (!run || !motionId) { setLoaded(true); return; }
-    request<MotionView>(`/api/v2/runs/${run.id}/motions/${motionId}`)
-      .then((view) => { if (alive) { setMotion(view); setLoaded(true); } })
-      .catch(() => { if (alive) setLoaded(true); });
-    return () => { alive = false; };
-  }, [run?.id, motionId]);
+  const motionQ = useMotion(run?.id, motionId ?? undefined);
+  const motion = motionQ.data;
   return (
     <article className={`stream-motion${selected ? ' is-selected' : ''}`} onClick={onSelect}>
       <EventTime value={event.createdAt} />
@@ -270,7 +265,7 @@ function MotionRecordCard({ event, delegates, run, selected, onSelect, onSelectD
         <span className="stream-motion__label">MOTION</span>
         <DelegateIdentityLink delegateId={event.actorId ?? ''} country={country} onSelect={onSelectDelegate} />
         <span className="stream-motion__text">{event.content}</span>
-        {loaded && motion ? (
+        {motion ? (
           <span className="stream-motion__meta" data-testid="motion-fields">
             <span>{motionLabel(motion.payload)} · {motionFields(motion.payload).join(' · ')}</span>
             {motion.validity === 'invalid' ? <span className="stream-motion__ruling">Ruling: {motion.rulingSummary ?? motion.rulingCode}</span> : null}

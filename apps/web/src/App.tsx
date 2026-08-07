@@ -1,5 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, X } from 'lucide-react';
 import { queryClient } from './query.js';
 import { AppHeader } from './components/AppHeader.js';
@@ -13,29 +12,18 @@ import { CreateRunSheet } from './components/CreateRunSheet.js';
 import { RunDetailsSheet } from './components/RunDetailsSheet.js';
 import { SettingsPage } from './components/SettingsPage.js';
 import { fallbackDraft, operatorToken, request, settingsStorageKey } from './lib.js';
+import { useRun, useRunsRegistry, useScenarios, useSettings } from './api/runs-queries.js';
+import { runKeys, workspaceFamily, workspaceKeys } from './api/query-keys.js';
 import type {
-  ChairCapabilities,
-  CommitteeDocumentView,
-  ContextReading,
   ControlAction,
-  Delegate,
-  DelegateDebug,
   DiagTab,
   DraftSettings,
-  Invocation,
-  InvocationTrace,
   Page,
-  ProceduralState,
-  ProviderMessage,
-  ResolutionStep,
   Run,
-  RunControlView,
   RuntimeSettings,
   ScenarioSummary,
   StreamMoment,
   StreamSnapshot,
-  ToolCallRecord,
-  TraceEvent,
 } from './types.js';
 
 const selectedRunKey = 'mun-harness:selected-run';
@@ -97,7 +85,6 @@ export function App() {
   // step, activity classification, and control enablement all derive from it.
   const [cursor, setCursor] = useState<ViewCursor>({ mode: 'live' });
   const historicalStep = cursor.mode === 'historical' ? cursor.stepSeq : undefined;
-  const [traceActor, setTraceActor] = useState<string | undefined>();
   const [diagTab, setDiagTab] = useState<DiagTab>('state');
   const [selection, setSelection] = useState<InspectorSelection>({ kind: 'none' });
   const [scenarioId, setScenarioId] = useState('paros-2024');
@@ -117,57 +104,17 @@ export function App() {
   const [createSheetOpen, setCreateSheetOpen] = useState(false);
   const [detailsRun, setDetailsRun] = useState<Run | undefined>();
 
-  const runs = useQuery({ queryKey: ['runs'], queryFn: () => request<Run[]>('/api/v1/runs') });
-  const scenarios = useQuery({ queryKey: ['scenarios'], queryFn: () => request<ScenarioSummary[]>('/api/v1/scenarios') });
-  const settings = useQuery({ queryKey: ['settings'], queryFn: () => request<RuntimeSettings>('/api/v1/settings') });
-  const run = useQuery({ queryKey: ['run', runId], queryFn: () => request<Run>(`/api/v1/runs/${runId}`), enabled: Boolean(runId) });
-  const events = useQuery({ queryKey: ['events', runId], queryFn: () => request<TraceEvent[]>(`/api/v1/runs/${runId}/events`), enabled: Boolean(runId) });
-  const state = useQuery({ queryKey: ['state', runId, historicalStep], queryFn: () => request<ProceduralState>(`/api/v1/runs/${runId}/state${historicalStep === undefined ? '' : `?stepSeq=${historicalStep}`}`), enabled: Boolean(runId), refetchInterval: 1500 });
-  const steps = useQuery({ queryKey: ['steps', runId], queryFn: () => request<ResolutionStep[]>(`/api/v1/runs/${runId}/steps`), enabled: Boolean(runId) });
-  const delegates = useQuery({ queryKey: ['delegates', runId], queryFn: () => request<Delegate[]>(`/api/v1/runs/${runId}/delegates`), enabled: Boolean(runId) });
-  const context = useQuery({ queryKey: ['context', runId], queryFn: () => request<ContextReading[]>(`/api/v1/runs/${runId}/context`), enabled: Boolean(runId) });
-  const invocations = useQuery({ queryKey: ['invocations', runId], queryFn: () => request<Invocation[]>(`/api/v1/runs/${runId}/invocations`), enabled: Boolean(runId) });
-  const calls = useQuery({ queryKey: ['calls', runId], queryFn: () => request<ProviderMessage[]>(`/api/v1/runs/${runId}/provider-calls`), enabled: Boolean(runId) });
-  const toolCalls = useQuery({ queryKey: ['tool-calls', runId], queryFn: () => request<ToolCallRecord[]>(`/api/v1/runs/${runId}/tool-calls`), enabled: Boolean(runId) });
-  const traces = useQuery({ queryKey: ['traces', runId], queryFn: () => request<InvocationTrace[]>(`/api/v1/runs/${runId}/traces`), enabled: Boolean(runId) });
-  // §10.3: page ALL initial moments (the server clamps a page to 200); never
-  // silently keep only the latest N.
-  const stream = useQuery({ queryKey: ['stream', runId], queryFn: () => fetchAllMoments(runId!), enabled: Boolean(runId) });
-  // §3.4: the persistent control view is the lifecycle source of truth; the
-  // UI polls it so reload and active execution reconstruct exactly.
-  const control = useQuery({ queryKey: ['control', runId], queryFn: () => request<RunControlView>(`/api/v2/runs/${runId}/control`), enabled: Boolean(runId), refetchInterval: 1500 });
-  const chairCapabilities = useQuery({ queryKey: ['chair-capabilities', runId], queryFn: () => request<ChairCapabilities>(`/api/v2/runs/${runId}/chair-capabilities`), enabled: Boolean(runId), retry: 1 });
-  const documents = useQuery({ queryKey: ['documents', runId], queryFn: () => request<CommitteeDocumentView[]>(`/api/v2/runs/${runId}/documents`), enabled: Boolean(runId), refetchInterval: 2000 });
-
-  // §10.3: fetch the full snapshot by paging until hasMore=false.
-  const fetchAllMoments = async (targetRunId: string): Promise<StreamSnapshot> => {
-    const pageSize = 200;
-    let offset = 0;
-    const all: StreamMoment[] = [];
-    let latest = 0;
-    for (;;) {
-      const page = await request<StreamSnapshot>(`/api/v2/runs/${targetRunId}/stream?after=${offset}&limit=${pageSize}`);
-      all.push(...page.moments);
-      latest = page.latestStreamSeq;
-      if (!page.hasMore || page.moments.length === 0) {
-        return { runId: targetRunId, offset, limit: pageSize, total: page.total, hasMore: false, latestStreamSeq: latest, moments: all };
-      }
-      offset += page.moments.length;
-    }
-  };
+  // §audit PERF-12: the App shell owns ONLY the runs registry, scenarios,
+  // settings, and the selected-run identity. All workspace/audit data lives
+  // in the workspace (CommitteeWorkspacePage) and the diagnostics page —
+  // one query-key factory (api/query-keys.ts), one cache per data family.
+  const runs = useRunsRegistry();
+  const scenarios = useScenarios();
+  const settings = useSettings();
+  const run = useRun(runId);
 
   const activeRun = run.data ?? selectedRun;
-  const roster = delegates.data ?? [];
   const scenario = scenarios.data?.find((item) => item.id === activeRun?.config.scenarioId);
-  const selectedDelegateId = selection.kind === 'delegate' ? selection.delegateId : roster[0]?.id;
-  // §19.5: while inspecting history, the delegate memory is bounded to the
-  // revision committed at or before the selected step — never future state.
-  const delegateDebug = useQuery({
-    queryKey: ['delegate-debug', runId, selectedDelegateId, historicalStep],
-    queryFn: () => request<DelegateDebug>(`/api/v1/runs/${runId}/delegates/${selectedDelegateId}/debug${historicalStep === undefined ? '' : `?stepSeq=${historicalStep}`}`),
-    enabled: Boolean(runId && selectedDelegateId && selection.kind === 'delegate'),
-  });
-  const currentState = state.data;
   const latestStep = activeRun?.stepSeq ?? 0;
 
   useEffect(() => {
@@ -213,7 +160,7 @@ export function App() {
       const flushMoments = () => {
         if (momentBuffer.length === 0) return;
         const batch = momentBuffer.splice(0, momentBuffer.length);
-        queryClient.setQueryData<StreamSnapshot | undefined>(['stream', runId], (current) => {
+        queryClient.setQueryData<StreamSnapshot | undefined>(workspaceKeys.stream(runId), (current) => {
           if (!current) return current;
           let next = current.moments.slice();
           let latest = current.latestStreamSeq;
@@ -231,7 +178,7 @@ export function App() {
           return { ...current, moments: next, latestStreamSeq: latest };
         });
       };
-      const scheduleInvalidate = (key: string[]) => {
+      const scheduleInvalidate = (key: readonly unknown[]) => {
         pendingKeys.add(JSON.stringify(key));
         if (flushTimer !== undefined) return;
         flushTimer = window.setTimeout(() => {
@@ -250,7 +197,11 @@ export function App() {
         }
         if (!connected) {
           connected = true;
-          scheduleInvalidate(['stream', runId]);
+          // The live edge (workspaceKeys.stream) plus the offset probe and
+          // any loaded older pages (stream-page family) — the paged stream
+          // view re-anchors on the fresh total (§audit PERF-15).
+          scheduleInvalidate(workspaceKeys.stream(runId));
+          scheduleInvalidate(workspaceFamily(runId, 'stream-page'));
           return;
         }
         const moment = data?.moment;
@@ -264,33 +215,39 @@ export function App() {
           }
         }
         if (message.type === 'step.committed') {
-          scheduleInvalidate(['workspace', runId, 'steps']);
-          scheduleInvalidate(['workspace', runId, 'step-detail']);
-          scheduleInvalidate(['workspace', runId, 'events']);
+          scheduleInvalidate(workspaceKeys.steps(runId));
+          scheduleInvalidate(workspaceFamily(runId, 'step-detail'));
+          scheduleInvalidate(workspaceKeys.events(runId));
           // §Phase-7: procedural state, chair capabilities, and documents
           // change with every committed step — the panel and session header
           // must never serve stale facts.
-          scheduleInvalidate(['workspace', runId, 'state']);
-          scheduleInvalidate(['workspace', runId, 'chair-capabilities']);
-          scheduleInvalidate(['workspace', runId, 'documents']);
+          scheduleInvalidate(workspaceKeys.state(runId));
+          scheduleInvalidate(workspaceKeys.chairCapabilities(runId));
+          scheduleInvalidate(workspaceKeys.documents(runId));
           // Committed v1 records the stream card model reads (Phase 9: the
           // dual-write period is over; these stay as the audit source).
-          scheduleInvalidate(['workspace', runId, 'invocations']);
-          scheduleInvalidate(['workspace', runId, 'tool-calls']);
-          scheduleInvalidate(['workspace', runId, 'context']);
-          scheduleInvalidate(['workspace', runId, 'traces']);
-          scheduleInvalidate(['workspace', runId, 'substreams']);
-          scheduleInvalidate(['workspace', runId, 'substream']);
+          scheduleInvalidate(workspaceKeys.invocations(runId));
+          scheduleInvalidate(workspaceKeys.toolCalls(runId));
+          scheduleInvalidate(workspaceKeys.context(runId));
+          scheduleInvalidate(workspaceKeys.traces(runId));
+          scheduleInvalidate(workspaceKeys.substreams(runId));
+          scheduleInvalidate(workspaceFamily(runId, 'substream'));
+          // The stream advances with every commit: refresh the live edge and
+          // re-anchor the paged view on the new total.
+          scheduleInvalidate(workspaceKeys.stream(runId));
+          scheduleInvalidate(workspaceFamily(runId, 'stream-page'));
         } else if (message.type === 'run.status_changed' || message.type === 'run.control_updated') {
-          scheduleInvalidate(['run', runId]);
-          scheduleInvalidate(['workspace', runId, 'events']);
-          scheduleInvalidate(['workspace', runId, 'invocations']);
-          scheduleInvalidate(['workspace', runId, 'substreams']);
-          scheduleInvalidate(['workspace', runId, 'substream']);
+          scheduleInvalidate(runKeys.run(runId));
+          scheduleInvalidate(workspaceKeys.events(runId));
+          scheduleInvalidate(workspaceKeys.invocations(runId));
+          scheduleInvalidate(workspaceKeys.substreams(runId));
+          scheduleInvalidate(workspaceFamily(runId, 'substream'));
+          scheduleInvalidate(workspaceKeys.stream(runId));
+          scheduleInvalidate(workspaceFamily(runId, 'stream-page'));
         } else if (message.type === 'activity.updated') {
-          scheduleInvalidate(['workspace', runId, 'activity']);
+          scheduleInvalidate(workspaceFamily(runId, 'activity'));
         } else if (message.type.startsWith('trace.node')) {
-          scheduleInvalidate(['workspace', runId, 'activity-trace']);
+          scheduleInvalidate(workspaceFamily(runId, 'activity-trace'));
         }
       };
       const eventTypes = ['stream.moment_added', 'stream.moment_updated', 'activity.updated', 'trace.node_added', 'trace.node_updated', 'trace.node_completed', 'step.committed', 'run.control_updated', 'run.status_changed'];
@@ -345,14 +302,12 @@ export function App() {
     setRunId(item.id);
     setSelectedRun(item);
     setCursor({ mode: 'live' });
-    setTraceActor(undefined);
     setSelection({ kind: 'none' });
     navigate('workspace');
   };
 
-  const selectStep = (step: number, actorId?: string) => {
+  const selectStep = (step: number) => {
     setCursor(step >= latestStep ? { mode: 'live' } : { mode: 'historical', stepSeq: Math.max(1, step) });
-    setTraceActor(actorId);
   };
 
   const runCommand = async (targetRunId: string, type: string) => {
@@ -371,8 +326,29 @@ export function App() {
         await request(`/api/v2/runs/${targetRunId}/control`, { method: 'POST', headers: { 'Idempotency-Key': commandId }, body: JSON.stringify(body) });
       }
       // §21.1: invalidate only the affected run's resources, never globally.
-      void queryClient.invalidateQueries({ queryKey: ['runs'] });
-      const keys: string[][] = [['run', targetRunId], ['workspace', targetRunId, 'events'], ['workspace', targetRunId, 'steps'], ['workspace', targetRunId, 'stream'], ['workspace', targetRunId, 'state'], ['workspace', targetRunId, 'delegates'], ['workspace', targetRunId, 'invocations'], ['workspace', targetRunId, 'tool-calls'], ['workspace', targetRunId, 'context'], ['workspace', targetRunId, 'traces'], ['workspace', targetRunId, 'activity'], ['workspace', targetRunId, 'activity-trace'], ['workspace', targetRunId, 'step-detail'], ['exports', targetRunId], ['workspace', targetRunId, 'control'], ['workspace', targetRunId, 'substreams'], ['workspace', targetRunId, 'substream'], ['workspace', targetRunId, 'documents'], ['workspace', targetRunId, 'chair-capabilities']];
+      void queryClient.invalidateQueries({ queryKey: runKeys.all });
+      const keys: Array<readonly unknown[]> = [
+        runKeys.run(targetRunId),
+        workspaceKeys.events(targetRunId),
+        workspaceKeys.steps(targetRunId),
+        workspaceKeys.stream(targetRunId),
+        workspaceKeys.state(targetRunId),
+        workspaceKeys.delegates(targetRunId),
+        workspaceKeys.invocations(targetRunId),
+        workspaceKeys.toolCalls(targetRunId),
+        workspaceKeys.context(targetRunId),
+        workspaceKeys.traces(targetRunId),
+        workspaceFamily(targetRunId, 'activity'),
+        workspaceFamily(targetRunId, 'activity-trace'),
+        workspaceFamily(targetRunId, 'step-detail'),
+        runKeys.export(targetRunId),
+        workspaceKeys.control(targetRunId),
+        workspaceKeys.substreams(targetRunId),
+        workspaceFamily(targetRunId, 'substream'),
+        workspaceKeys.documents(targetRunId),
+        workspaceKeys.chairCapabilities(targetRunId),
+        workspaceFamily(targetRunId, 'stream-page'),
+      ];
       for (const key of keys) void queryClient.invalidateQueries({ queryKey: key });
     } catch (error) {
       setCommandError(error instanceof Error ? error.message : 'The command did not complete.');
@@ -396,7 +372,7 @@ export function App() {
       setCursor({ mode: 'live' });
       setCreateSheetOpen(false);
       setSelection({ kind: 'none' });
-      void queryClient.invalidateQueries({ queryKey: ['runs'] });
+      void queryClient.invalidateQueries({ queryKey: runKeys.all });
       navigate('workspace');
     } catch (error) {
       setCreateError(error instanceof Error ? error.message : 'The run could not start.');
@@ -536,18 +512,7 @@ export function App() {
               tab={diagTab}
               onTab={setDiagTab}
               run={activeRun}
-              state={currentState}
-              delegates={roster}
-              context={context.data ?? []}
-              invocations={invocations.data ?? []}
-              traces={traces.data ?? []}
-              calls={calls.data ?? []}
-              toolCalls={toolCalls.data ?? []}
-              events={events.data ?? []}
-              steps={steps.data ?? []}
               historicalStep={historicalStep}
-              selectedStep={steps.data?.find((item) => item.stepSeq === historicalStep)}
-              live={historicalStep === undefined}
               displayedStep={historicalStep ?? latestStep}
               onStep={(step: number) => selectStep(step)}
               onSelectDelegate={(id: string) => { setSelection({ kind: 'delegate', delegateId: id }); navigate('workspace'); }}

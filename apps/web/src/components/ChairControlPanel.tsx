@@ -67,7 +67,7 @@ export function ChairControlPanel({ runId, capabilities, delegates, onRefetch }:
       setPurpose(''); setTopic(''); setReason(''); setDocumentId(''); setDelegateId('');
       // Capabilities change as soon as the command lands.
       setTimeout(onRefetch, 300);
-      void queryClient.invalidateQueries({ queryKey: ['chair-commands', runId] });
+      void queryClient.invalidateQueries({ queryKey: workspaceKeys.chairCommands(runId) });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       // §Phase-7: a stale render (the state advanced between fetch and

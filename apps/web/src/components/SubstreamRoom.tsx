@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, Send, TerminalSquare } from 'lucide-react';
 import type {
   Delegate,
@@ -7,13 +6,13 @@ import type {
   SubstreamActionResponse,
   SubstreamDetail,
   SubstreamMessage,
-  SubstreamMessagesResponse,
   SubstreamOpportunity,
   SubstreamSubmissionBody,
   SubstreamSubmissionResponse,
   SubstreamSummary,
 } from '../types.js';
 import { formatClock, request, title } from '../lib.js';
+import { useSubstreamMessages } from '../api/substream-queries.js';
 import { InlineNotice, SectionHeader, StatusIndicator, Tip } from './primitives.js';
 import { Select, Textarea } from './ui/input.js';
 import { Button } from './ui/button.js';
@@ -86,14 +85,7 @@ export function SubstreamRoom({ runId, room, detail, detailLoading, delegates, g
     setShowRaw(false);
   }, [room.id]);
 
-  const messages = useQuery({
-    queryKey: ['substream-messages', runId, room.id, after, representedDelegateId],
-    queryFn: () => request<SubstreamMessagesResponse>(`/api/v2/runs/${runId}/substreams/${room.id}/messages?after=${after}&limit=200`, {
-      headers: representedDelegateId ? { 'X-MUN-Delegate': representedDelegateId } : {},
-    }),
-    enabled: Boolean(runId),
-    refetchInterval: status === 'active' ? 4000 : false,
-  });
+  const messages = useSubstreamMessages(runId, room.id, representedDelegateId, after, status === 'active' ? 4000 : false);
 
   // §audit SUB-01: merge a fetched page into the thread (dedupe by roomSeq,
   // ascending) and advance the poll cursor to the LAST RETURNED message

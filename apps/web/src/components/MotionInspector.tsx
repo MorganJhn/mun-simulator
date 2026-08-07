@@ -1,8 +1,6 @@
-import { useQuery } from '@tanstack/react-query';
 import { ScrollText } from 'lucide-react';
 import type { Delegate, MotionView } from '../types.js';
-import { apiRequest } from '../api/client.js';
-import { workspaceKeys } from '../api/query-keys.js';
+import { useMotion } from '../api/motions-queries.js';
 import { motionFields, motionStatus, motionTypeLabel, unavailableRuling } from '../view-models/motions.js';
 import { DefinitionList, InlineNotice, SectionHeader, SkeletonRows, StatusIndicator } from './primitives.js';
 import { CloseButton } from './primitives.js';
@@ -16,13 +14,11 @@ export type MotionInspectorProps = {
 };
 
 /** Motion inspector (ui-revamp §13.1): complete typed payload, proposer,
- * validity, ruling, and audit detail in a collapsed section. */
+ * validity, ruling, and audit detail in a collapsed section. Shares the
+ * cached motion view with the stream card (§audit PERF-14) — one query per
+ * (run, motion), never a per-render fetch. */
 export function MotionInspector({ runId, motionId, delegates, onClose, overlay }: MotionInspectorProps) {
-  const motion = useQuery({
-    queryKey: workspaceKeys.document(runId, `motion-${motionId}`),
-    queryFn: () => apiRequest<MotionView>(`/api/v2/runs/${runId}/motions/${motionId}`),
-    enabled: Boolean(runId && motionId),
-  });
+  const motion = useMotion(runId, motionId);
 
   const delegate = delegates.find((item) => item.id === motion.data?.proposerDelegateId);
 

@@ -10,7 +10,7 @@ import type {
   SubstreamSummary,
 } from '../types.js';
 import { apiRequest } from './client.js';
-import { workspaceKeys } from './query-keys.js';
+import { workspaceFamily, workspaceKeys } from './query-keys.js';
 
 /** Represented-delegate header — a SELECTION among the caller's delegate
  * grants (§remediation 5): the server resolves it through the principal's
@@ -42,15 +42,17 @@ export function useSubstream(runId: string | undefined, roomId: string | undefin
 }
 
 /** Room messages — incremental by room sequence (§24.4); the room surface
- * polls only the selected room. */
-export function useSubstreamMessages(runId: string | undefined, roomId: string | undefined, representedDelegateId: string | undefined) {
+ * polls only the selected room. `after` is the poll cursor (newest roomSeq
+ * seen); the query keys on it so a hasMore page immediately triggers the
+ * next fetch until the thread is caught up (§audit SUB-01). */
+export function useSubstreamMessages(runId: string | undefined, roomId: string | undefined, representedDelegateId: string | undefined, after = 0, refetchInterval: number | false = 2000) {
   return useQuery({
-    queryKey: workspaceKeys.substreamMessages(runId ?? '', roomId ?? '', representedDelegateId),
-    queryFn: () => apiRequest<SubstreamMessagesResponse>(`/api/v2/runs/${runId}/substreams/${roomId}/messages?after=0&limit=200`, {
+    queryKey: workspaceKeys.substreamMessages(runId ?? '', roomId ?? '', representedDelegateId, after),
+    queryFn: () => apiRequest<SubstreamMessagesResponse>(`/api/v2/runs/${runId}/substreams/${roomId}/messages?after=${after}&limit=200`, {
       headers: representedHeader(representedDelegateId),
     }),
     enabled: Boolean(runId && roomId),
-    refetchInterval: 2000,
+    refetchInterval,
   });
 }
 
@@ -66,8 +68,8 @@ export function useSubstreamMembers(runId: string | undefined, roomId: string | 
 
 function invalidateSubstreams(queryClient: ReturnType<typeof useQueryClient>, runId: string | undefined) {
   if (!runId) return;
-  void queryClient.invalidateQueries({ queryKey: ['workspace', runId, 'substreams'] });
-  void queryClient.invalidateQueries({ queryKey: ['workspace', runId, 'substream'] });
+  void queryClient.invalidateQueries({ queryKey: workspaceKeys.substreams(runId) });
+  void queryClient.invalidateQueries({ queryKey: workspaceFamily(runId, 'substream') });
 }
 
 /** Room action (join/enter/leave). Writes remain authorized through the

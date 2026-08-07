@@ -1,13 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMemo, useState } from 'react';
 import { FileText, Lock } from 'lucide-react';
-import type { CommitteeDocumentRevisionView, CommitteeDocumentView, Delegate } from '../../types.js';
-import { apiRequest } from '../../api/client.js';
-import { workspaceKeys } from '../../api/query-keys.js';
+import type { CommitteeDocumentView, Delegate } from '../../types.js';
+import { useDocument, useDocumentRevisions } from '../../api/document-queries.js';
 import {
   DOCUMENT_TABS,
   documentEditModeLabel,
-  documentStatusLabel,
   documentStatusTone,
   toDocumentSummary,
   type DocumentTab,
@@ -32,17 +29,8 @@ export function DocumentWorkspaceSurface({ runId, documentId, documents, delegat
 
   const document = useMemo(() => documents.find((item) => item.id === documentId), [documents, documentId]);
 
-  const detail = useQuery({
-    queryKey: workspaceKeys.document(runId ?? '', documentId ?? ''),
-    queryFn: () => apiRequest<CommitteeDocumentView>(`/api/v2/runs/${runId}/documents/${documentId}`),
-    enabled: Boolean(runId && documentId),
-  });
-
-  const revisions = useQuery({
-    queryKey: workspaceKeys.documentRevisions(runId ?? '', documentId ?? ''),
-    queryFn: () => apiRequest<CommitteeDocumentRevisionView[]>(`/api/v2/runs/${runId}/documents/${documentId}/revisions`),
-    enabled: Boolean(runId && documentId),
-  });
+  const detail = useDocument(runId, documentId);
+  const revisions = useDocumentRevisions(runId, documentId);
 
   const active = detail.data ?? document;
   if (!active) {

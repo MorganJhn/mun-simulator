@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
 import { Mic } from 'lucide-react';
 import type { Delegate, DelegateRosterItem, Invocation, ProceduralState, Run } from '../types.js';
 import { statusTone, title } from '../present.js';
+import { useNow } from '../lib/useNow.js';
 import { StatusIndicator } from './primitives.js';
 import { FlagAvatar } from './workspace/ProceedingsStream.js';
 import { selectActivityIsHistorical } from '../committeeWorkspace.selectors.js';
@@ -102,7 +102,9 @@ export function DelegateRoster({ delegates, run, state, invocations, selectedId,
   );
 }
 
-/** One delegate row with a live elapsed ticker while an operation runs. */
+/** One delegate row with a live elapsed ticker while an operation runs.
+ * Only the ticking row subscribes to the shared 1 s clock (§audit PERF-16);
+ * idle rows render statically. */
 function RosterRow({ delegate, run, state, invocations, selectedId, onSelect }: {
   delegate: Delegate;
   run?: Run | undefined;
@@ -112,14 +114,7 @@ function RosterRow({ delegate, run, state, invocations, selectedId, onSelect }: 
   onSelect: (delegateId: string) => void;
 }) {
   const item = rosterItemFor(delegate, run, state, invocations);
-  const [now, setNow] = useState(() => Date.now());
   const ticking = item.activityStartedAt !== undefined && item.lifecycle === 'active';
-  useEffect(() => {
-    if (!ticking) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [ticking, item.activityStartedAt]);
-  const elapsed = item.activityStartedAt ? formatElapsed(item.activityStartedAt, now) : '';
 
   return (
     <button
@@ -138,7 +133,7 @@ function RosterRow({ delegate, run, state, invocations, selectedId, onSelect }: 
             <span className="delegate-row__activity">
               {item.isCurrentSpeaker ? <Mic size={11} /> : <span className="delegate-row__dot" aria-hidden="true" />}
               {item.activityLabel ?? 'Active'}
-              {elapsed ? <span className="delegate-row__elapsed mono">{elapsed}</span> : null}
+              {ticking && item.activityStartedAt ? <DelegateElapsed startedAt={item.activityStartedAt} /> : null}
             </span>
           )}
           {item.lifecycle === 'completed' || item.lifecycle === 'failed' ? null : (
@@ -148,4 +143,11 @@ function RosterRow({ delegate, run, state, invocations, selectedId, onSelect }: 
       </span>
     </button>
   );
+}
+
+/** Live elapsed chip for a running operation, driven by the shared clock. */
+function DelegateElapsed({ startedAt }: { startedAt: string }) {
+  const now = useNow();
+  const elapsed = formatElapsed(startedAt, now);
+  return elapsed ? <span className="delegate-row__elapsed mono">{elapsed}</span> : null;
 }

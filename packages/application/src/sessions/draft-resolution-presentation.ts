@@ -111,6 +111,14 @@ function normalizeQuestionText(text: string): string {
   return text.trim().replace(/\s+/g, ' ');
 }
 
+/** §remediation 11: the single participant selector — non-sponsors only.
+ * Used by BOTH the planner (who gets invoked) and the reducer (who the
+ * outcomes may be attributed to), so the invocation set and the
+ * attribution set can never drift. */
+function eligibleQuestioners(session: DraftResolutionPresentationSession, delegates: DelegateView[]): DelegateView[] {
+  return delegates.filter((delegate) => !session.presentingSponsorIds.includes(delegate.id));
+}
+
 function reducePresentation(run: RunView, state: ProceduralState, session: DraftResolutionPresentationSession, delegates: DelegateView[], outcome: ActivityOutcome, content: ResolutionDocumentContent | undefined): StepDecision {
   const active = state.activeSession as DraftResolutionPresentationSession;
   const absent = (message: string): StepDecision => {
@@ -209,8 +217,14 @@ function deduplicateQuestions(questions: PendingDraftQuestion[]): PendingDraftQu
 
 function reduceQuestionWindow(run: RunView, state: ProceduralState, session: DraftResolutionPresentationSession, delegates: DelegateView[], outcomes: ActivityOutcome[], content: ResolutionDocumentContent | undefined): StepDecision {
   const active = state.activeSession as DraftResolutionPresentationSession;
-  const questions = deduplicateQuestions(outcomes.flatMap((outcome, index) => {
-    const delegate = delegates[index]!;
+  // §remediation 11: outcomes resolve through the ACTOR, not the array
+  // index — the planner invokes only non-sponsors, so index mapping would
+  // attribute the first non-sponsor question to the first roster position
+  // (a sponsor). Outcomes from absent or ineligible actors are ignored.
+  const questioners = eligibleQuestioners(session, delegates);
+  const questions = deduplicateQuestions(outcomes.flatMap((outcome) => {
+    const delegate = delegates.find((item) => item.id === outcome.actorId);
+    if (!delegate || !questioners.some((item) => item.id === delegate.id)) return [];
     const question = questionFromOutcome(session, delegate, outcome, content, run.id, run.stepSeq + 1);
     return question ? [question] : [];
   }));
@@ -308,7 +322,7 @@ export const presentationSessionHandler: SessionHandler<DraftResolutionPresentat
           : plan(run, workerEpoch, retryOrdinal, [systemActivity(run, workerEpoch, 1, retryOrdinal, 'chair_ruling', 'presentation.sponsor_absent')]);
       }
       case 'question_window':
-        return planDelegateBatch(run, workerEpoch, delegates.filter((delegate) => !session.presentingSponsorIds.includes(delegate.id)), 'ask_draft_resolution_question', 'draft_resolution_question', retryOrdinal);
+        return planDelegateBatch(run, workerEpoch, eligibleQuestioners(session, delegates), 'ask_draft_resolution_question', 'draft_resolution_question', retryOrdinal);
       case 'question_response': {
         const answering = answerSponsorFor(session, delegates);
         return answering

@@ -200,7 +200,10 @@ describe('consultation of the whole — speech and commit-only time', () => {
     expect(active.remainingSeconds).toBe(90);
     expect(active.turnNumber).toBe(1);
     expect(active.previousSpeakerId).toBe('del_1');
-    expect(active.currentSpeakerId).toBeNull();
+    // §remediation 10: the speaker identity survives into the listener
+    // batch (the planner and reducer exclude the speaker from the listener
+    // set); it is cleared only after listener settlement.
+    expect(active.currentSpeakerId).toBe('del_1');
     expect(active.stage).toBe('listener_batch');
     expect(decision.effects!.speakingCountIncrements).toEqual(['del_1']);
   });
@@ -284,5 +287,48 @@ describe('consultation of the whole — listener barrier and closure', () => {
     expect(cotwSessionHandler.isNaturalBoundary(cotwSession('floor_window'))).toBe(true);
     expect(cotwSessionHandler.isNaturalBoundary(cotwSession('closing'))).toBe(true);
     expect(cotwSessionHandler.isNaturalBoundary(cotwSession('speech'))).toBe(false);
+  });
+
+  // §remediation 10: the committed speaker identity survives into the
+  // listener batch; the planner and reducer share one listener set.
+  it('plans the listener batch excluding the speaker, exactly once per non-speaker, identically on retry', () => {
+    const session = cotwSession('listener_batch', { currentSpeakerId: 'del_1' });
+    const delegates = makeDelegates(4);
+    const plan1 = cotwSessionHandler.plan({ run: makeRun(), state: makeState({ activeSession: session }), session, delegates, workerEpoch: 1, pointsEnabled: false });
+    const actorIds = plan1.activities.map((activity) => activity.actorId).sort();
+    expect(actorIds).toEqual(['del_2', 'del_3', 'del_4']);
+    expect(plan1.activities.every((activity) => activity.activityType === 'listen_to_cotw_speech')).toBe(true);
+    // A retry must plan the same listener set (same delegates, same ordinals).
+    const plan2 = cotwSessionHandler.plan({ run: makeRun(), state: makeState({ activeSession: session }), session, delegates, workerEpoch: 1, retryOrdinal: 2, pointsEnabled: false });
+    expect(plan2.activities.map((activity) => `${activity.actorId}:${activity.ordinal}`)).toEqual(plan1.activities.map((activity) => `${activity.actorId}:${activity.ordinal}`));
+  });
+
+  it('reduces listener outcomes by actorId: notes name the speaker, the speaker is never a listener, settlement clears the speaker', () => {
+    const session = cotwSession('listener_batch', { currentSpeakerId: 'del_1' });
+    const state = makeState({ activeSession: session });
+    const delegates = makeDelegates(4);
+    const outcomes = [
+      outcome({ activityId: 'a1', actorId: 'del_1', terminalAction: toolCall('end_turn', { opportunity_id: 'o1', outcome: 'observation_complete' }) }),
+      outcome({ activityId: 'a2', actorId: 'del_2', terminalAction: toolCall('end_turn', { opportunity_id: 'o2', outcome: 'observation_complete' }) }),
+      outcome({ activityId: 'a3', actorId: 'del_3', terminalAction: toolCall('end_turn', { opportunity_id: 'o3', outcome: 'observation_complete' }) }),
+      outcome({ activityId: 'a4', actorId: 'del_4', terminalAction: toolCall('end_turn', { opportunity_id: 'o4', outcome: 'observation_complete' }) }),
+    ];
+    const decision = reduce(session, state, delegates, outcomes);
+    expect(decision.type).toBe('cotw.listener_batch_completed');
+    const effects = decision.effects!;
+    // The speaker's own outcome is ignored: no note, no cursor advance.
+    const speakerNotes = effects.memoryWrites!.filter((item) => item.delegateId === 'del_1');
+    expect(speakerNotes).toEqual([]);
+    expect(effects.cursorAdvances!.map((item) => item.delegateId).sort()).toEqual(['del_2', 'del_3', 'del_4']);
+    // Every non-speaker gets exactly one synthetic note naming the speaker.
+    for (const listenerId of ['del_2', 'del_3', 'del_4']) {
+      const notes = effects.memoryWrites!.filter((item) => item.delegateId === listenerId);
+      expect(notes).toHaveLength(1);
+      expect(notes[0]!.content).toContain('del_1');
+    }
+    // Settlement clears the committed speaker identity.
+    const active = state.activeSession as ConsultationOfWholeSession;
+    expect(active.currentSpeakerId).toBeNull();
+    expect(active.stage).toBe('floor_window');
   });
 });

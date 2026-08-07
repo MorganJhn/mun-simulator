@@ -199,15 +199,27 @@ describe('draft-resolution presentation — questions', () => {
     const s = session('question_window');
     const state = makeState({ activeSession: s });
     const delegates = makeDelegates();
+    // All four delegates submit questions, INCLUDING the sponsors
+    // (del_1/del_2). §remediation 11: sponsor outcomes are ignored, so
+    // only the non-sponsor questions are persisted and every question is
+    // attributed to its actual requester.
     const outcomes = delegates.map((delegate, index) => outcome({ activityId: `a_${delegate.id}`, actorId: delegate.id, terminalAction: toolCall('ask_draft_resolution_question', { opportunity_id: 'o', draft_resolution_id: 'doc_run_test_000001', clause_id: 'cl_o1', text: `Question ${index + 1} on the funding mechanism.` }) }));
     const decision = reduce(s, state, delegates, outcomes);
     expect(decision.type).toBe('document.question_selected');
     const active = state.activeSession as DraftResolutionPresentationSession;
     expect(active.questionCount).toBe(1);
     expect(active.stage).toBe('question_recognition');
-    expect(decision.effects!.draftQuestions!.length).toBe(4);
+    const persisted = decision.effects!.draftQuestions!;
+    expect(persisted.length).toBe(2);
+    expect(persisted.every((question) => question.requesterDelegateId === 'del_3' || question.requesterDelegateId === 'del_4')).toBe(true);
+    expect(persisted.some((question) => question.requesterDelegateId === 'del_1' || question.requesterDelegateId === 'del_2')).toBe(false);
     expect(decision.effects!.draftQuestionUpdates!.length).toBe(1);
     expect(decision.effects!.randomDraws!.length).toBeGreaterThanOrEqual(1);
+    // The public selection event is attributed to the actual requester.
+    const selectedQuestion = persisted.find((question) => question.id === decision.effects!.draftQuestionUpdates![0]!.id)!;
+    expect(decision.events![0]!.actorId).toBe(selectedQuestion.requesterDelegateId);
+    // Fairness counts are keyed to the requester's own id.
+    expect(Object.keys(active.selectedQuestionCounts)).toEqual([selectedQuestion.requesterDelegateId]);
 
     const s2 = session('question_window');
     const state2 = makeState({ activeSession: s2 });
@@ -230,9 +242,13 @@ describe('draft-resolution presentation — questions', () => {
     const s = session('question_window');
     const state = makeState({ activeSession: s });
     const delegates = makeDelegates();
-    const outcomes = delegates.map((delegate, index) => outcome({ activityId: `a_${delegate.id}`, actorId: delegate.id, terminalAction: toolCall('ask_draft_resolution_question', { opportunity_id: 'o', draft_resolution_id: 'doc_run_test_000001', clause_id: index === 0 ? 'cl_ghost' : undefined, text: `Funding question ${index + 1}.` }) }));
+    // del_3 (non-sponsor) cites a ghost clause and is rejected; del_4 asks
+    // a valid question; the sponsors are never eligible to begin with.
+    const outcomes = delegates.map((delegate, index) => outcome({ activityId: `a_${delegate.id}`, actorId: delegate.id, terminalAction: toolCall('ask_draft_resolution_question', { opportunity_id: 'o', draft_resolution_id: 'doc_run_test_000001', clause_id: index === 2 ? 'cl_ghost' : undefined, text: `Funding question ${index + 1}.` }) }));
     const decision = reduce(s, state, delegates, outcomes);
-    expect(decision.effects!.draftQuestions!.length).toBe(3);
+    const persisted = decision.effects!.draftQuestions!;
+    expect(persisted.length).toBe(1);
+    expect(persisted[0]!.requesterDelegateId).toBe('del_4');
   });
 
   it('selection is fair: the lowest prior count wins, the prior requester is excluded when alternatives exist', () => {

@@ -151,31 +151,45 @@ function reduceSpeech(run: RunView, state: ProceduralState, session: Consultatio
   }
   active.remainingSeconds -= session.turnSeconds;
   active.previousSpeakerId = delegate.id;
-  active.currentSpeakerId = null;
+  // §remediation 10: the speaker identity stays committed through
+  // listener_batch (the planner and reducer both exclude the speaker from
+  // the listener set); it is cleared only after listener settlement.
   active.turnNumber += 1;
   active.stage = 'listener_batch';
   return update(state, session, 'cotw.speech_committed', 'cotw.speech_committed', [event('public', 'cotw.speech_committed', evaluated.published, delegate.id, { turnNumber: active.turnNumber, references: references.map((reference) => reference.event_id) }), ...(evaluated.kind === 'cutoff' ? [event('public', 'chair.speech_cutoff', 'The Chair calls the delegate to order at the time limit.', delegate.id)] : [])], { speakingCountIncrements: [delegate.id] });
 }
 
+/** §remediation 10: the single listener-set source of truth — every
+ * delegate except the committed speaker. Used by BOTH the planner and the
+ * reducer so replay and retry always see the same listeners. */
+function listenerDelegates(session: ConsultationOfWholeSession, delegates: DelegateView[]): DelegateView[] {
+  return delegates.filter((delegate) => delegate.id !== session.currentSpeakerId);
+}
+
 /** All-settled listener barrier: every non-speaker terminalizes; a failed
- * listener never invalidates the speech. */
+ * listener never invalidates the speech. Outcomes resolve by actorId so a
+ * misplaced or stale outcome cannot be attributed to the wrong delegate. */
 function reduceListenerBatch(state: ProceduralState, session: ConsultationOfWholeSession, delegates: DelegateView[], outcomes: ActivityOutcome[], latestPublic: number): StepDecision {
   const active = state.activeSession as ConsultationOfWholeSession;
-  const listeners = delegates.filter((delegate) => delegate.id !== session.currentSpeakerId);
+  const speakerId = session.currentSpeakerId;
+  const listeners = listenerDelegates(session, delegates);
   const effects: CommitEffects = { memoryWrites: [], cursorAdvances: [] };
   const failed: string[] = [];
-  for (const [index, outcome] of outcomes.entries()) {
-    const listener = listeners[index]!;
+  for (const outcome of outcomes) {
+    const listener = delegates.find((delegate) => delegate.id === outcome.actorId);
+    if (!listener || listener.id === speakerId || !listeners.some((item) => item.id === listener.id)) { failed.push(outcome.actorId ?? '<absent>'); continue; }
     if (outcome.diagnostics.safeOutcome === true) { failed.push(listener.id); continue; }
     if (outcome.terminalAction?.name === 'end_turn') {
       effects.memoryWrites!.push(...outcome.memoryWrites);
       if (!outcome.memoryWrites.length) {
-        const content = `# Listener notes\n\nSynthetic observation after ${session.currentSpeakerId}.`;
+        const content = `# Listener notes\n\nSynthetic observation after ${speakerId}.`;
         effects.memoryWrites!.push({ kind: 'notebook', delegateId: listener.id, content, codePoints: codePointLength(content) });
       }
       effects.cursorAdvances!.push({ delegateId: listener.id, publicSeq: latestPublic });
     }
   }
+  // Listener settlement: the speaker identity is no longer needed.
+  active.currentSpeakerId = null;
   active.stage = 'floor_window';
   return update(state, session, 'cotw.listener_batch_completed', 'cotw.listener_batch_completed', [event('system', 'cotw.listener_batch_completed', 'All non-speakers completed the listener barrier.', null, { listeners: listeners.map((delegate) => delegate.id), failed })], effects);
 }
@@ -216,7 +230,7 @@ export const cotwSessionHandler: SessionHandler<ConsultationOfWholeSession> = {
           : plan(run, workerEpoch, retryOrdinal, [systemActivity(run, workerEpoch, 1, retryOrdinal, 'chair_ruling', 'cotw.speaker_absent')]);
       }
       case 'listener_batch':
-        return planDelegateBatch(run, workerEpoch, delegates.filter((delegate) => delegate.id !== session.currentSpeakerId), 'listen_to_cotw_speech', 'cotw_listen', retryOrdinal);
+        return planDelegateBatch(run, workerEpoch, listenerDelegates(session, delegates), 'listen_to_cotw_speech', 'cotw_listen', retryOrdinal);
     }
   },
 

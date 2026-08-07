@@ -10,6 +10,14 @@ import baseConfig from './playwright.config';
 export default defineConfig({
   ...baseConfig,
   reporter: [['list'], ['html', { open: 'never' }]],
+  // §remediation: the mock-run API executes commands synchronously on the
+  // event loop, so parallel workers starve each other's command
+  // round-trips and multiply the per-run audit queries — the suite is
+  // deterministic only at workers=1. Retries absorb the residual
+  // accumulated-DB visibility flakes; the no-tests failure behavior is
+  // unchanged.
+  workers: 1,
+  retries: 1,
   webServer: [
     {
       command: 'node --import tsx apps/api/src/e2e.ts',

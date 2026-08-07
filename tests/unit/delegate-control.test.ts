@@ -19,6 +19,16 @@ import { DeterministicMockAdapter } from '../../packages/providers/src/index.js'
 
 const SCENARIOS = resolve(process.cwd(), 'scenarios');
 
+/** Run a throwing fn and return the error code property. */
+const codeOf = (fn: () => void): string | undefined => {
+  try {
+    fn();
+  } catch (error) {
+    return (error as { code?: string }).code;
+  }
+  return undefined;
+};
+
 async function freshRun(seed = 'delegate-unit'): Promise<{ store: HarnessDatabase; app: HarnessApplication }> {
   const root = mkdtempSync(join(tmpdir(), 'mun-delegate-'));
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
@@ -71,37 +81,72 @@ describe('delegate control', () => {
     store.close();
   });
 
-  it('validates human submissions against committed state only', async () => {
+  it('validates human submissions against committed state and a trusted actor only', async () => {
     const { store, app } = await freshRun('delegate-submit');
     const runs = store.db.prepare('SELECT id FROM runs').all() as Array<{ id: string }>;
     const runId = runs[0]!.id;
     const delegateId = app.store.delegates(runId)[0]!.id;
     const run = app.getRun(runId);
-    // No open opportunity exists yet.
-    const bad = app.submitDelegateAction(runId, {
+    // A principal with no active assignment cannot submit at all (§6.3).
+    const unauthorized = (): void => {
+      app.submitDelegateAction(runId, { principalId: 'principal-1', delegateId, controllerType: 'human', assignmentId: 'asg_fake' }, {
+        opportunityId: 'win_missing', delegateId, actionType: 'motion_intent', payload: { motionType: 'moderated_caucus' },
+        expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 1,
+        commandId: 'sub-0',
+      });
+    };
+    expect(codeOf(unauthorized)).toBe('delegate_control_forbidden');
+    expect(app.listDelegateSubmissions(runId)).toHaveLength(0);
+
+    // A valid actor (active human assignment) submits; the window is missing
+    // so the submission is recorded as REJECTED, never validated.
+    app.assignDelegateController(runId, delegateId, 'human', 'principal-1');
+    const actor = app.delegateActorFor(runId, delegateId, 'principal-1');
+    expect(actor).toMatchObject({ principalId: 'principal-1', delegateId, controllerType: 'human' });
+    const bad = app.submitDelegateAction(runId, actor, {
       opportunityId: 'win_missing', delegateId, actionType: 'motion_intent', payload: { motionType: 'moderated_caucus' },
-      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 0,
-      principalId: 'principal-1', commandId: 'sub-1',
+      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 1,
+      commandId: 'sub-1',
     });
     expect(bad.status).toBe('rejected');
     // A submission with a stale step expectation is rejected.
-    const stale = app.submitDelegateAction(runId, {
+    const stale = app.submitDelegateAction(runId, actor, {
       opportunityId: 'win_missing', delegateId, actionType: 'motion_intent', payload: { motionType: 'moderated_caucus' },
-      expectedStepSeq: run.stepSeq + 99, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 0,
-      principalId: 'principal-1', commandId: 'sub-2',
+      expectedStepSeq: run.stepSeq + 99, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 1,
+      commandId: 'sub-2',
     });
     expect(stale.status).toBe('rejected');
-    // Open a window and submit against it — validated.
+    // A stale opportunity revision is rejected too (§8.4).
     const { window } = app.delegateControl(runId).openWindow(runId, 'motion_intent', 'all_required', null, run.stepSeq);
-    const validated = app.submitDelegateAction(runId, {
+    expect(window.revision).toBe(1);
+    const staleRevision = app.submitDelegateAction(runId, actor, {
       opportunityId: window.id, delegateId, actionType: 'motion_intent', payload: { motionType: 'moderated_caucus' },
       expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 0,
-      principalId: 'principal-1', commandId: 'sub-3',
+      commandId: 'sub-4',
+    });
+    expect(staleRevision.status).toBe('rejected');
+    // Correct revision against the open window: validated.
+    const validated = app.submitDelegateAction(runId, actor, {
+      opportunityId: window.id, delegateId, actionType: 'motion_intent', payload: { motionType: 'moderated_caucus' },
+      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 1,
+      commandId: 'sub-3',
     });
     expect(validated.status).toBe('validated');
+    expect((validated as unknown as { principal_id: string }).principal_id).toBe('principal-1');
     // Consuming marks it consumed; repeats with the same command id replay.
     const consumed = app.delegateControl(runId).consumeSubmission(runId, validated.id);
     expect(consumed.status).toBe('consumed');
+    // Ending the assignment revokes the actor: even a previously valid actor
+    // id can no longer submit (§6.3).
+    app.delegateControl(runId).endAssignment(runId, actor.assignmentId);
+    const ended = (): void => {
+      app.submitDelegateAction(runId, actor, {
+        opportunityId: window.id, delegateId, actionType: 'motion_intent', payload: { motionType: 'moderated_caucus' },
+        expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 1,
+        commandId: 'sub-5',
+      });
+    };
+    expect(codeOf(ended)).toBe('delegate_control_forbidden');
     store.close();
   });
 

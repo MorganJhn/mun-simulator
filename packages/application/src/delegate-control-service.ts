@@ -21,10 +21,23 @@ export interface ParticipationWindowView {
   sessionId: string | null;
   settlementPolicy: ParticipationWindowSettlementPolicy;
   status: ParticipationWindowStatus;
+  /** §remediation 8.4: authoritative window revision — submissions must
+   * echo it; a stale echo is rejected. */
+  revision: number;
   openedStepId: string;
   closedStepId: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/** §remediation 6.2: the trusted authorization context for a human/assisted
+ * submission. Resolved from the principal and the ACTIVE controller
+ * assignment — never invented by request bodies. */
+export interface AuthorizedDelegateActor {
+  principalId: string;
+  delegateId: string;
+  controllerType: 'human' | 'assisted';
+  assignmentId: string;
 }
 
 export interface DelegateMessageInput {
@@ -155,6 +168,7 @@ export class DelegateControlService {
       sessionId: row.session_id as string | null,
       settlementPolicy: row.settlement_policy as ParticipationWindowSettlementPolicy,
       status: row.status as ParticipationWindowStatus,
+      revision: Number(row.revision ?? 1),
       openedStepId: String(row.opened_step_id),
       closedStepId: row.closed_step_id as string | null,
       createdAt: String(row.created_at),
@@ -166,10 +180,37 @@ export class DelegateControlService {
   // Delegate action submissions (human / assisted)
   // ---------------------------------------------------------------------------
 
+  /**
+   * §remediation 6.2: resolve the trusted actor for a principal acting as
+   * `delegateId`. The ACTIVE human/assisted controller assignment is the
+   * only authority — no active assignment means the principal cannot act.
+   * The operator resolves through the same assignment (recorded as the
+   * authorizing principal). Throws delegate_control_forbidden (403).
+   */
+  resolveActor(runId: string, delegateId: string, principalId: string | null): AuthorizedDelegateActor {
+    const run = this.store.getRun(runId);
+    if (!run) throw Object.assign(new Error('Run not found'), { code: 'not_found' });
+    const assignment = this.store.controlAssignmentRows(runId, delegateId).find(
+      (row) => (row.controller_type === 'human' || row.controller_type === 'assisted') && row.status === 'active',
+    );
+    if (!assignment) {
+      throw Object.assign(new Error('No active human/assisted controller assignment governs this delegate.'), { code: 'delegate_control_forbidden' });
+    }
+    return {
+      principalId: principalId ?? 'operator',
+      delegateId,
+      controllerType: assignment.controller_type as 'human' | 'assisted',
+      assignmentId: String(assignment.id),
+    };
+  }
+
   /** A human/assisted principal submits an action against an open opportunity.
    * Validated against committed state exactly; a rejected submission never
-   * disturbs a running worker. Idempotent by command id. */
-  submit(runId: string, submission: {
+   * disturbs a running worker. Idempotent by command id. The actor is
+   * re-validated against committed assignments — a fabricated actor, an
+   * ended assignment, or a mismatched principal is rejected (403) before
+   * anything is recorded. */
+  submit(runId: string, actor: AuthorizedDelegateActor, submission: {
     opportunityId: string;
     delegateId: string;
     actionType: string;
@@ -178,15 +219,25 @@ export class DelegateControlService {
     expectedPhase: string;
     expectedSessionId: string | null;
     expectedOpportunityRevision: number;
-    principalId: string;
     commandId: string;
   }): DelegateActionSubmission {
     const run = this.store.getRun(runId);
     if (!run) throw Object.assign(new Error('Run not found'), { code: 'not_found' });
+    if (submission.delegateId !== actor.delegateId) {
+      throw Object.assign(new Error('The submission delegate does not match the authorized actor.'), { code: 'delegate_control_forbidden' });
+    }
+    const assignment = this.store.controlAssignmentRows(runId, actor.delegateId).find((row) => row.id === actor.assignmentId);
+    const operatorImpersonation = actor.principalId === 'operator';
+    if (!assignment || assignment.status !== 'active' || (!operatorImpersonation && String(assignment.principal_id) !== actor.principalId) || !(assignment.controller_type === 'human' || assignment.controller_type === 'assisted')) {
+      throw Object.assign(new Error('The actor assignment is no longer active or does not match the principal.'), { code: 'delegate_control_forbidden' });
+    }
     const state = this.store.state(runId) as { activeSession: { id: string } | null };
     const window = this.store.participationWindowRows(runId, 'open').find((row) => row.id === submission.opportunityId);
     const errors: string[] = [];
     if (!window) errors.push('No open participation window matches the opportunity.');
+    else if (submission.expectedOpportunityRevision !== Number(window.revision ?? 1)) {
+      errors.push(`Expected opportunity revision ${submission.expectedOpportunityRevision}; the window is at revision ${String(window.revision ?? 1)}.`);
+    }
     if (submission.expectedStepSeq !== run.stepSeq) errors.push(`Expected step ${submission.expectedStepSeq}; committed step is ${run.stepSeq}.`);
     if (submission.expectedPhase !== run.phase) errors.push(`Expected phase ${submission.expectedPhase}; committed phase is ${run.phase}.`);
     if (submission.expectedSessionId !== (state.activeSession?.id ?? null)) errors.push('The expected session does not match the active session.');
@@ -208,7 +259,7 @@ export class DelegateControlService {
       expectedPhase: submission.expectedPhase,
       expectedSessionId: submission.expectedSessionId,
       expectedOpportunityRevision: submission.expectedOpportunityRevision,
-      principalId: submission.principalId,
+      principalId: actor.principalId,
       commandId: submission.commandId,
       status,
     });

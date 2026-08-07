@@ -158,6 +158,7 @@ export class HarnessDatabase {
     25: '025_add_deliberation_rooms.sql',
     26: '026_add_draft_resolution_questions.sql',
     27: '027_add_chair_controls.sql',
+    28: '028_participation_window_revision.sql',
   };
   private applyMigrations(): void {
     this.db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
@@ -1008,10 +1009,11 @@ export class HarnessDatabase {
   latestCommittedStepId(runId: string): string | null {
     return (this.db.prepare('SELECT id FROM resolution_steps WHERE run_id=? ORDER BY step_seq DESC LIMIT 1').get(runId) as { id: string } | undefined)?.id ?? null;
   }
-  insertParticipationWindow(record: { id: string; runId: string; kind: string; phase: string; sessionId: string | null; settlementPolicy: string; status: 'open' | 'ready_to_settle' | 'settling' | 'settled' | 'cancelled'; openedStepId: string | null }): void {
+  insertParticipationWindow(record: { id: string; runId: string; kind: string; phase: string; sessionId: string | null; settlementPolicy: string; status: 'open' | 'ready_to_settle' | 'settling' | 'settled' | 'cancelled'; openedStepId: string | null; revision?: number }): void {
     const timestamp = now();
-    this.db.prepare('INSERT INTO participation_windows(id,run_id,kind,phase,session_id,settlement_policy,status,opened_step_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
-      .run(record.id, record.runId, record.kind, record.phase, record.sessionId, record.settlementPolicy, record.status, record.openedStepId, timestamp, timestamp);
+    const revision = record.revision ?? 1;
+    this.db.prepare('INSERT INTO participation_windows(id,run_id,kind,phase,session_id,settlement_policy,status,opened_step_id,revision,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+      .run(record.id, record.runId, record.kind, record.phase, record.sessionId, record.settlementPolicy, record.status, record.openedStepId, revision, timestamp, timestamp);
   }
   participationWindowRows(runId: string, status?: string): Array<Record<string, unknown>> {
     return status === undefined

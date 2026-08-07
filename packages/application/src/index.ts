@@ -255,8 +255,13 @@ export class HarnessApplication {
   }
   listControllerAssignments(runId: string): Array<Record<string, unknown>> { return this.delegateControl(runId).controlAssignmentRows(runId); }
   listParticipationWindows(runId: string, status?: string): ParticipationWindowView[] { return this.delegateControl(runId).windows(runId, status as ParticipationWindowView['status']); }
-  submitDelegateAction(runId: string, submission: Parameters<DelegateControlService['submit']>[1]): DelegateActionSubmission {
-    return this.delegateControl(runId).submit(runId, submission);
+  submitDelegateAction(runId: string, actor: Parameters<DelegateControlService['submit']>[1], submission: Parameters<DelegateControlService['submit']>[2]): DelegateActionSubmission {
+    return this.delegateControl(runId).submit(runId, actor, submission);
+  }
+  /** §remediation 6.2: resolve the trusted actor for a principal (server
+   * derives identity; the active controller assignment is the authority). */
+  delegateActorFor(runId: string, delegateId: string, principalId: string | null): ReturnType<DelegateControlService['resolveActor']> {
+    return this.delegateControl(runId).resolveActor(runId, delegateId, principalId);
   }
   listDelegateSubmissions(runId: string): Array<Record<string, unknown>> { return this.delegateControl(runId).submissions(runId); }
   sendDirectNote(runId: string, input: Omit<DelegateMessageInput, 'runId'>): Record<string, unknown> { return this.delegateControl(runId).sendDirectNote(runId, { ...input, runId }); }

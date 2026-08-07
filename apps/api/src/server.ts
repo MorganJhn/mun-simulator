@@ -201,11 +201,20 @@ app.projector.syncTo(runId,lastEventId);const buffered:unknown[]=[];const replay
     catch(error){const known=error as Error & {code?:string};return reply.code(known.code==='not_found'?404:400).send({error:{code:known.code??'internal_error',message:known.message,request_id:request.id,details:{}}});}
   });
   server.get('/api/v2/runs/:runId/opportunities',{schema:{params:IdParamsSchema}},async(request)=>app.listParticipationWindows((request.params as {runId:string}).runId));
-  server.post('/api/v2/runs/:runId/opportunities/:opportunityId/submissions',{schema:{params:{type:'object',properties:{runId:{type:'string'},opportunityId:{type:'string'}},required:['runId','opportunityId'],additionalProperties:false},body:{type:'object',properties:{delegateId:{type:'string'},actionType:{type:'string'},payload:{type:'object'},expectedStepSeq:{type:'number'},expectedPhase:{type:'string'},expectedSessionId:{type:['string','null']},expectedOpportunityRevision:{type:'number'},principalId:{type:'string'}},required:['delegateId','actionType','payload','expectedStepSeq','expectedPhase','expectedOpportunityRevision','principalId'],additionalProperties:false}}},async(request,reply)=>{
+  server.post('/api/v2/runs/:runId/opportunities/:opportunityId/submissions',{schema:{params:{type:'object',properties:{runId:{type:'string'},opportunityId:{type:'string'}},required:['runId','opportunityId'],additionalProperties:false},body:{type:'object',properties:{delegateId:{type:'string'},actionType:{type:'string'},payload:{type:'object'},expectedStepSeq:{type:'number'},expectedPhase:{type:'string'},expectedSessionId:{type:['string','null']},expectedOpportunityRevision:{type:'number'}},required:['delegateId','actionType','payload','expectedStepSeq','expectedPhase','expectedOpportunityRevision'],additionalProperties:false},response:{400:ErrorResponseSchema,403:ErrorResponseSchema,409:ErrorResponseSchema}}},async(request,reply)=>{
     const key=idempotencyKey(request,reply);if(!key)return;
-    const params=request.params as {runId:string;opportunityId:string};const body=request.body as Parameters<typeof app.submitDelegateAction>[1];
-    try{return app.submitDelegateAction(params.runId,{...body,opportunityId:params.opportunityId,principalId:body.principalId,commandId:key});}
-    catch(error){const known=error as Error & {code?:string};return reply.code(known.code==='idempotency_conflict'?409:400).send({error:{code:known.code??'internal_error',message:known.message,request_id:request.id,details:{}}});}
+    const params=request.params as {runId:string;opportunityId:string};
+    const body=request.body as {delegateId:string;actionType:string;payload:Record<string,unknown>;expectedStepSeq:number;expectedPhase:string;expectedSessionId?:string|null;expectedOpportunityRevision:number};
+    // §remediation 6: identity is server-derived. A delegate principal needs
+    // a submit_action grant; the operator impersonates explicitly through
+    // the active assignment (recorded as the authorizing principal).
+    const principal=principalFrom(request);
+    if(principal.kind!=='operator')requireDelegateGrant(principal,params.runId,body.delegateId,'submit_action');
+    try{
+      const actor=app.delegateActorFor(params.runId,body.delegateId,principal.principalId??null);
+      return app.submitDelegateAction(params.runId,actor,{opportunityId:params.opportunityId,delegateId:body.delegateId,actionType:body.actionType,payload:body.payload,expectedStepSeq:body.expectedStepSeq,expectedPhase:body.expectedPhase,expectedSessionId:body.expectedSessionId??null,expectedOpportunityRevision:body.expectedOpportunityRevision,commandId:key});
+    }
+    catch(error){const known=error as Error & {code?:string};const auth=known.code==='delegate_control_forbidden'||known.code==='principal_required'||known.code==='visibility_forbidden';const conflict=known.code==='idempotency_conflict';return reply.code(auth?403:conflict?409:400).send({error:{code:known.code??'internal_error',message:known.message,request_id:request.id,details:{}}});}
   });
   server.get('/api/v2/runs/:runId/submissions',{schema:{params:IdParamsSchema,response:{403:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;return app.listDelegateSubmissions(runId);});
   server.get('/api/v2/runs/:runId/notes',{schema:{params:IdParamsSchema,response:{403:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;return app.listDirectNotes(runId);});

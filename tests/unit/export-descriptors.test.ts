@@ -106,10 +106,11 @@ describe('export descriptor registry', () => {
     // Private substrate: an assignment, a submission, and a direct note.
     app.assignDelegateController(run.id, delegateId, 'human', 'principal-1');
     app.delegateControl(run.id).openWindow(run.id, 'motion_intent', 'all_required', null, run.stepSeq);
-    app.submitDelegateAction(run.id, {
+    const actor = app.delegateActorFor(run.id, delegateId, 'principal-1');
+    app.submitDelegateAction(run.id, actor, {
       opportunityId: `win_${run.id}_motion_intent_${run.stepSeq}`, delegateId, actionType: 'motion_intent', payload: { motionType: 'moderated_caucus' },
-      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 0,
-      principalId: 'principal-1', commandId: 'sub-audience',
+      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 1,
+      commandId: 'sub-audience',
     });
     app.delegateControl(run.id).openWindow(run.id, 'procedural_vote', 'all_required', null, run.stepSeq);
     const note = app.sendDirectNote(run.id, { senderDelegateId: delegateId, recipientKind: 'delegate', recipientJson: `{"delegateId":"${delegateId}"}`, text: 'Private coordination note.' });

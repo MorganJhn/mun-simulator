@@ -40,10 +40,7 @@ export function ChairCommandSheet({ open, onOpenChange, runId, capabilities, del
           runId={runId ?? ''}
           capabilities={capabilities}
           delegates={delegates}
-          onRefetch={() => {
-            onRefetch();
-            onOpenChange(false);
-          }}
+          onRefetch={onRefetch}
         />
       )}
     </SideSheet>

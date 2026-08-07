@@ -40,9 +40,9 @@ export function DocumentWorkspaceSurface({ runId, documentId, documents, delegat
   });
 
   const revisions = useQuery({
-    queryKey: ['workspace', runId, 'document-revisions', documentId] as const,
+    queryKey: workspaceKeys.documentRevisions(runId ?? '', documentId ?? ''),
     queryFn: () => apiRequest<CommitteeDocumentRevisionView[]>(`/api/v2/runs/${runId}/documents/${documentId}/revisions`, { view }),
-    enabled: Boolean(runId && documentId) && tab === 'Revisions',
+    enabled: Boolean(runId && documentId),
   });
 
   const active = detail.data ?? document;

@@ -12,7 +12,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { createRun } from './helpers.js';
 import Database from 'better-sqlite3';
 
-const E2E_DB = 'var/playwright-4412.sqlite';
+const E2E_DB = process.env.MUN_DB_PATH ?? 'var/playwright-4412.sqlite';
 
 function db(): Database.Database {
   return new Database(E2E_DB);
@@ -45,9 +45,15 @@ test.describe('v2 control through the UI (addendum §20.2)', () => {
   test('auto-run executes continuously until paused or complete (§20.2.2)', async ({ page }) => {
     const run = await createRun(page, 'e2e-auto');
     await page.getByRole('button', { name: 'Auto-run' }).click();
-    await expect(page.locator('.header-status')).toHaveText(/COMPLETED|PAUSED/, { timeout: 60000 });
+    // The e2e mock commits the continuous run synchronously on the API event
+    // loop, so the workspace's initial query burst can fail behind it (the
+    // UI recovers via the SSE reconnect + refetch intervals). Assert the
+    // durable contract from the API first — advancement is the point of the
+    // test — then that the header eventually reflects it.
+    await expect.poll(async () => (await runStatus(page, run.id)).stepSeq, { timeout: 60000 }).toBeGreaterThan(1);
     const after = await runStatus(page, run.id);
     expect(after.stepSeq).toBeGreaterThan(1);
+    await expect(page.locator('.header-status')).toHaveText(/COMPLETED|PAUSED/, { timeout: 60000 });
   });
 
   test('pause after current step is durable and the run stays paused (§20.2.3)', async ({ page }) => {

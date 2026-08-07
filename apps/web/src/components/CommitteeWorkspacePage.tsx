@@ -34,7 +34,7 @@ import { useSubstream, useSubstreams } from '../api/substream-queries.js';
 import type { TraceNodeVm, ActivityTraceVm } from '../committeeWorkspace.model.js';
 import { defaultExpanded } from './ActivityTraceInspector.js';
 import { activityTraceSummary, buildV2TraceTree } from '../traceTree.v2.js';
-import { traceStatus } from '../committeeWorkspace.model.js';
+import { invocationStep, traceStatus } from '../committeeWorkspace.model.js';
 import { queryClient } from '../query.js';
 import {
   clearPrivateSelection,
@@ -279,7 +279,13 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const selectActivity = (activityId: string, focusToolCallIdArg?: string) => {
     const resolved = resolveActivityId(activityId);
     const moment = moments.find((item) => item.activityId === resolved);
-    const step = moment ? proceedingsMomentStep(moment, invocations) : 0;
+    let step = moment ? proceedingsMomentStep(moment, invocations) : 0;
+    if (step === 0) {
+      // The v2 stream moment may not carry the activity id yet (projection
+      // gap); the committed invocation record always knows its step.
+      const invocation = invocations.find((item) => item.activity_id === resolved || item.id === resolved);
+      if (invocation) step = invocationStep(invocation);
+    }
     const currentStep = run?.stepSeq ?? 0;
     if (terminal || step < currentStep) {
       onCursorChange({ mode: 'historical', stepSeq: step, activityId: resolved });

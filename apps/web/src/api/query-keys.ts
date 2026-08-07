@@ -34,6 +34,7 @@ export const workspaceKeys = {
 
   documents: (runId: string) => ['workspace', runId, 'documents'] as const,
   document: (runId: string, documentId: string) => ['workspace', runId, 'document', documentId] as const,
+  documentRevisions: (runId: string, documentId: string) => ['workspace', runId, 'document-revisions', documentId] as const,
 
   substreams: (runId: string) => ['workspace', runId, 'substreams'] as const,
   substream: (runId: string, roomId: string, delegateId?: string) => ['workspace', runId, 'substream', roomId, delegateId ?? ''] as const,

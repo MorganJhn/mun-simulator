@@ -65,7 +65,8 @@ test.describe('phase 7 procedural chair control', () => {
     await driveToPhase(page, run.id, 'motion_window');
 
     await page.goto(`/#workspace?run=${run.id}`);
-    // The rail exposes one trigger; the sheet hosts the server-driven panel.
+    // The rail exposes one trigger; the sheet hosts the server-driven panel
+    // and stays open across commands (capabilities refresh on SSE).
     await page.locator('.chair-trigger__button').click();
     const panel = page.locator('.chair-panel');
     await expect(panel).toBeVisible();
@@ -83,7 +84,7 @@ test.describe('phase 7 procedural chair control', () => {
     await expect(phaseOf(page, run.id)).resolves.toBe('session_execution');
     await expect(page.locator('.session-bar')).toContainText('Unmoderated caucus');
 
-    // Close the active session from the panel.
+    // Close the active session from the panel (SSE refreshed capabilities).
     const closeButton = panel.getByRole('button', { name: /Close active session/ });
     await expect(closeButton).toBeEnabled({ timeout: 15_000 });
     await closeButton.click();
@@ -133,8 +134,9 @@ test.describe('phase 7 procedural chair control', () => {
     const entry = page.locator('.documents-surface__row');
     await expect(entry.first()).toBeVisible({ timeout: 15_000 });
     await entry.first().click();
-    await expect(page.locator('.document-workspace')).toBeVisible();
-    await expect(page.locator('.document-workspace')).toContainText('Approved and frozen');
-    await expect(page.locator('.document-workspace')).toContainText('Transparency and verification measures');
+    const surface = page.locator('.ws-surface--document');
+    await expect(surface).toBeVisible();
+    await expect(surface).toContainText('Approved and frozen');
+    await expect(surface).toContainText('Transparency and verification measures');
   });
 });

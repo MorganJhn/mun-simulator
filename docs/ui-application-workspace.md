@@ -221,7 +221,14 @@ surfaces; bottom panel removed.
   delegate input" + non-executing banner when the corrected backend supplies
   `control.blockingReason` (additive `RunControlView` field; nothing renders
   until the rebase lands).
-- §17 presentation queue/linked exchanges: in progress.
+- §17 presentation queue/linked exchanges (`7ad38d6`): `api/document-queries.ts`
+  questions adapter over `GET /api/v2/runs/:runId/sessions/:sessionId/questions`
+  (raw `draft_resolution_questions` rows → typed view model), DocumentPresentationCard
+  lead-sponsor + sponsors + revision + highlighted clauses,
+  `view-models/presentation.ts` (submitted/eligible/selected/answered queue,
+  linked question+answer objects, closing result cards: `no_questions`,
+  presentation closed, unanswered), ProceedingsStream session threading; 16
+  unit tests.
 - §18.8 workspace integrity (`27a50b9`): one-line status
   (`.workspace-integrity`, passed/warning/unavailable) linking to Diagnostics.
 
@@ -234,9 +241,167 @@ View models for §18.3-18.5 (`view-models/participation.ts`, forms per domain
 kind, statuses open/ready_to_settle/settling/settled/cancelled/expired) are
 complete and unit-ready. No push/rebase of this branch by the UI agent.
 
-### Stage 10 — Verification (pending)
+### Stage 10 — Verification (commit `4c303d8`)
 
-E2E selector updates for the new chrome (chair trigger + command sheet,
-documents surface, session bar) committed (`feae798`); full suite run,
-screenshots at 1280/960/1920, bundle evidence, §29 report — pending final gate.
+E2E suite green: **62/62 passed** on `playwright.prod.config.ts`
+(`--workers=1`, production build, API 4412 / preview 4413, fresh DB per
+boot). Full gate set on the ending SHA:
 
+- `pnpm lint` — 0 errors
+- `npx tsc --noEmit` — clean (0 errors)
+- `npx vitest run` — **279 passed** (16 files of unit tests across COTW,
+  presentation, session history, motion window, plus the pre-existing suite)
+- `pnpm build` — green; main bundle 542.18 kB (154.01 gzip), CSS 123.32 kB;
+  async `TraceGraphLazy-*.js` 188.70 kB (61.37 gzip) — React Flow stays out
+  of the initial bundle (verified: `@xyflow/react` imported only by
+  `TraceGraphLazy.tsx`)
+
+Bugs found and fixed during verification (`4c303d8`):
+
+- **Chair retry never succeeded**: `ChairControlPanel.doSubmit` awaited
+  `onRefetch()` (a `void` arrow — returned immediately) then re-read the
+  cache, so a stale 409 retry re-submitted with the same stale expectations.
+  Retry now awaits `queryClient.refetchQueries` and re-reads the cache
+  before the second attempt; `setNotice(undefined)` restored per submit so
+  stale ok-notices never satisfy later submits.
+- **Document inspector showed "No committed revision content"**: the
+  revisions query was `enabled` only on the Revisions tab, but the Document
+  tab's reading pane reads `revisions.data.at(-1)`. Enabled the query for
+  the surface; added `workspaceKeys.documentRevisions`.
+- **Inspector "Viewing step 0"**: v2 stream moments carry no `activityId`
+  (backend projection gap), so the activity lookup failed. Added an
+  invocation fallback (`invocations.find(activity_id === resolved || id ===
+  resolved)`) in `CommitteeWorkspacePage.selectActivity`.
+- **e2e DB path drift**: `controls.spec` hardcoded
+  `var/playwright-4412.sqlite`; made env-driven (`MUN_DB_PATH ?? default`).
+- **§20.2.2 raced the synchronous mock run**: the auto-run commits steps on
+  the API event loop, so the UI's initial query burst can fail behind it;
+  the test now polls the API for durable advancement before asserting the
+  header.
+- Selector drift: `.chair-trigger__button` opens the command sheet before
+  `.chair-panel` is located; `.session-bar` replaces the old session-status
+  header; documents rows are `.documents-surface__row` inside
+  `.ws-surface--document`; committee spec anchors moved to `.stream-slot` /
+  `.stream-step-section`.
+
+Screenshots (revised): `.omp/ui-report/revised/workspace-operator-{1280,960,
+1920}.webp`, `workspace-public-1920.webp` — operator workspace mid-procedure
+(proceedings stream with recognition/floor-request rows, play-by-play
+control, chair procedure, delegates, resource tabs) at 1280×800, 960×700,
+1920×1080; public view at 1920×1080. Visual inspection: no overlap, no
+clipping, no empty panes.
+
+---
+
+## §29 Final report (ui-revamp)
+
+1. **Starting SHA** `2763e7e` (pre-revamp head; phase-5-7 acceptance report).
+2. **Ending SHA** `4c303d8`.
+3. **Ordered commits** (17): `3467b6c` stage-1 baseline audit → `ba21005`
+   app primitives → `22f7d44` workspace shell/navigation → `deb1aa7` shell +
+   public-view styles → `492084f` lazy trace graph → `63062ea` motion-window
+   module → `6c96432`/`663d087`/`22261ae` session history → `2c56965` export
+   audiences + CSS import fix → `27a50b9` workspace integrity →
+   `3aa7daf` COTW enrichments → `feae798` chair e2e adaptation →
+   `93074e1` blocking state → `babaac2` docs stages 2-8 → `7ad38d6`
+   presentation queue → `4c303d8` verification fixes.
+4. **Files added** 66 (apps/web/src/components/*: ChairControlPanel,
+   DocumentInspector, DocumentPresentationCard, QuestionExchangeCard,
+   SubstreamRoom/Lobby/Members, trace-graph/*, workspace surfaces, ui/*
+   primitives; api/*: chair/workspace/document/participation/substream
+   queries + client + query-keys; view-models/*: sessions, proceedings,
+   documents, participation, presentation, sessionHistory, workspace;
+   tests: cotw-stream, presentation-queue, session-history,
+   motion-window, unmoderated-session, chair-controls/committee e2e specs,
+   unit suites; docs: ui-application-workspace.md, .omp/ui-report/*).
+5. **Files removed** 1: `SubstreamsSection.tsx` (replaced by the phase-4
+   lobby/room surfaces).
+6. **Dependencies added**: `@xyflow/react@^12.11.2` (trace graph renderer;
+   the only added runtime dep — approved).
+7. **Dependencies considered but rejected**: react-flow-renderer (superseded
+   by @xyflow/react), dagre/d3-hierarchy layout engines (deterministic
+   top-to-bottom leaf-slot layout implemented in `view-models/trace.ts`),
+   @radix-ui primitives kept internal, no chart/PDF libs (export surfaces
+   are backend-served).
+8. **Initial bundle** `index-*.js` 479.11 kB (137.26 gzip) → **final**
+   542.18 kB (154.01 gzip); CSS 95.30 → 123.32 kB.
+9. **Lazy trace chunk** `TraceGraphLazy-*.js` 188.70 kB (61.37 gzip) + CSS
+   20.33 kB.
+10. **React Flow absent from the initial bundle**: confirmed — `@xyflow/react`
+    is imported only by `TraceGraphLazy.tsx`, loaded on demand.
+11. **Workspace architecture**: left rail (play-by-play control, chair
+    procedure, delegate roster, resource tabs, participation region,
+    integrity line) + main surface (Proceedings stream with density control,
+    search, follow; Sessions inspector; Substreams lobby/rooms; Documents
+    list/workspace). One `CommitteeWorkspacePage` + surface router; SSE
+    stream patches moments and invalidates workspace queries in batches.
+12. **Obsolete UI removed**: old `.diagnostics`-era bottom panel
+    (`SubstreamsSection`), `.document-inspector` sheet (replaced by
+    `DocumentWorkspaceSurface`), session-status header (replaced by
+    `SessionBar`), `.documents-entry__item` rows, chair panel moved into the
+    command sheet.
+13. **Proceedings stream changes**: moment-card event renderers (motion
+    window live module, COTW floor-request clusters + recognition
+    enrichment + speech chip + listener batches, presentation/DRP cards,
+    question-exchange cards, blocking banner, session-kind stage labels,
+    density modes story/story+activity/full-detail).
+14. **Trace inspector**: lazy React Flow graph (`.trace-graph`), min/max
+    zoom, auto-fit, branch collapse with hidden counts, select→detail with
+    the invocation fallback for activity-less moments; raw trace rows in the
+    inspector sheet.
+15. **Phase 1 integration**: workspace shell, proceedings density, session
+    history inspector, motion-window module, export-audience descriptions.
+16. **Phase 2 integration**: motion rows + generic motion views
+    (`.stream-procedure`), invalid-motion rulings, ballot procedure rows.
+17. **Phase 3 integration**: document list + workspace surfaces (tabs,
+    revisions, review; honest unavailable states for operations/conflicts/
+    roles), document inspector e2e.
+18. **Phase 4 integration**: substream lobby/rooms, form-based turns with
+    `X-MUN-Delegate` + idempotency, room conversation live updates,
+    invite-only privacy, budgets/members in operator room view.
+19. **Phase 5 integration**: COTW stream enrichments (event-grounded window,
+    honest requesters/recognition provenance), chair command sheet + panel,
+    capabilities-driven action availability, workspace integrity line.
+20. **Phase 6 integration**: presentation question queue + linked
+    exchanges, lead sponsor + highlighted clauses, closing result cards.
+21. **Phase 7 integration**: NOT data-bound — participation adapters are
+    scaffolded with `[REMEDIATION]` markers (empty-inbox adapter, controller
+    assignments, delegate opportunities), `RunControlView.blockingReason`
+    wired into PBP (renders "Waiting for delegate input" only when the
+    corrected backend supplies it). The §30 gate ("Phase 1-7 complete") is
+    NOT claimed until the rebase onto the corrected backend head lands.
+22. **Backend-remediation adaptation points**: `[REMEDIATION]` markers in
+    `api/participation-queries.ts` / `api/substream-queries.ts`;
+    `blockingReason` additive field; inspector activity fallback for the
+    missing stream `activityId`; COTW window detection never infers session
+    kind from empty caucus payloads.
+23. **Public View privacy**: operator-only queries gated (`view ===
+    'operator'` for invocations/tool-calls/context/traces/integrity/
+    chair-capabilities); stream density story mode hides private operations;
+    public stream connects without a ticket.
+24. **Human/assisted UI**: SubstreamRoom turn composer (form-based, delegate
+    header, idempotent), participation forms unit-ready, chair command sheet
+    for operator-only actions.
+25. **Responsive**: 960/1280/1920 screenshots in `.omp/ui-report/revised/`
+    show the three-column workspace collapsing without overlap or clipping.
+26. **Accessibility**: `tests/e2e/accessibility.spec.ts` passed (a11y tree
+    names, keyboard palette, skip-to-content); focus management in
+    primitives (onClose ref), reduced-motion gating for the trace graph.
+27. **Lint** `pnpm lint`: 0 errors.
+28. **Typecheck** `npx tsc --noEmit`: clean.
+29. **Unit tests** `npx vitest run`: 279 passed.
+30. **Integration tests** `vitest run -c vitest.integration.config.ts`: 236
+    passed.
+31. **Build** `pnpm build`: green (vite 6.4.3), chunk warning for the main
+    bundle size accepted.
+32. **E2E** `playwright.prod.config.ts --workers=1`: 62 passed / 0 failed.
+33. **Screenshots**: `.omp/ui-report/revised/` (operator 1280/960/1920,
+    public 1920); baseline set in `.omp/ui-report/baseline/`.
+34. **Remaining limitations**: Phase 7 data binding + rebase onto the
+    corrected backend head (blocked on the backend agent); stream moments
+    lack `activityId` (inspector uses the invocation fallback); main-bundle
+    growth (+63 kB) accepted for the session-history/motion-window/presentation
+    modules; the 409-retry path and e2e control tests assume the mock's
+    synchronous commit loop (documented in the spec).
+
+---

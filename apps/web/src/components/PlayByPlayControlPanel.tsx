@@ -4,6 +4,7 @@ import type { ControlAction, Delegate, Invocation, ProceduralState, ResolutionSt
 import { formatClock } from '../lib.js';
 import { deriveRunSnapshot, selectControlEnablement } from '../committeeWorkspace.selectors.js';
 import { invocationStep } from '../committeeWorkspace.model.js';
+import { blockingLabel } from '../view-models/workspace.js';
 import { StatusIndicator, Tip } from './primitives.js';
 import '../styles/workspace.css';
 
@@ -65,7 +66,12 @@ export function PlayByPlayControlPanel({ run, control, state, delegates, steps, 
   const modeDetail = run ? (run.seed ? `· ${run.seed}` : '') : '';
   const speaker = snapshot.currentSpeakerId ?? 'None';
 
+  const blocking = blockingLabel(control?.blockingReason ?? undefined);
   const currentStatus = (() => {
+    if (blocking !== undefined && (lifecycle === 'running' || lifecycle === 'starting')) {
+      // §18.6: a run blocked on required human input is NOT executing.
+      return blocking;
+    }
     switch (lifecycle) {
       case 'completed':
         return 'Finished';
@@ -124,6 +130,17 @@ export function PlayByPlayControlPanel({ run, control, state, delegates, steps, 
         <span className="pbp__context-item"><span className="pbp__context-label">Current speaker</span><b>{speaker}</b></span>
         <span className="pbp__context-item"><span className="pbp__context-label">Active delegates</span><b>{snapshot.activeDelegateCount} of {snapshot.totalDelegateCount}</b></span>
       </div>
+
+      {control?.blockingReason ? (
+        <div className="pbp__blocking" role="status" data-reason={control.blockingReason}>
+          <span className="pbp__blocking-title">{blocking ?? 'Blocked'}</span>
+          <span className="pbp__blocking-detail">
+            The worker is not executing — the run waits on required human input.
+            {/* [REMEDIATION] revision-instruction.md §8.2: show the open
+                participation-item count once the corrected backend exposes it. */}
+          </span>
+        </div>
+      ) : null}
 
       <div className="pbp__controls" aria-label="Execution controls">
         <Tip label="Pause after the current step settles; stop before the next step (Shift+Enter)">

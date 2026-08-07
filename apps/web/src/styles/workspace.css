@@ -286,6 +286,30 @@
   color: var(--color-text-muted);
 }
 
+/* §18.6: the run is blocked on required human input — never looks executing. */
+.pbp__blocking {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-warning-border, var(--line-subtle));
+  border-radius: var(--radius-sm);
+  background: var(--color-warning-subtle, var(--surface-subtle));
+}
+
+.pbp__blocking-title {
+  font-weight: 600;
+  font-size: var(--text-xs);
+  color: var(--color-warning, var(--text-secondary));
+}
+
+.pbp__blocking-detail {
+  font-size: var(--text-2xs);
+  line-height: 1.45;
+  color: var(--color-text-muted);
+}
+
 .pbp__controls {
   display: grid;
   grid-template-columns: 1fr 1fr;

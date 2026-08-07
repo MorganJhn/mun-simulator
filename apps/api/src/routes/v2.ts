@@ -4,7 +4,7 @@ import type { HarnessApplication } from '../../../../packages/application/src/in
 import type { ControlAction } from '../../../../packages/domain/src/run-control.js';
 import type { SubstreamAction } from '../../../../packages/application/src/substream-service.js';
 import { requireDelegateGrant } from '../../../../packages/application/src/visibility.js';
-import { ChairCommandRequestSchema, DocumentIdParamsSchema, DocumentRevisionParamsSchema, ErrorResponseSchema, MotionIdParamsSchema, SessionIdParamsSchema, SubstreamActionBodySchema, SubstreamMessagesQuerySchema, SubstreamRoomParamsSchema, SubstreamSubmissionBodySchema, type ChairCommandRequest, type RoomTurnSubmissionToolArgs } from '../../../../packages/contracts/src/index.js';
+import { ChairCommandRequestSchema, DelegateParamsSchema, DocumentIdParamsSchema, DocumentRevisionParamsSchema, ErrorResponseSchema, MotionIdParamsSchema, SessionIdParamsSchema, SubstreamActionBodySchema, SubstreamMessagesQuerySchema, SubstreamRoomParamsSchema, SubstreamSubmissionBodySchema, type ChairCommandRequest, type RoomTurnSubmissionToolArgs } from '../../../../packages/contracts/src/index.js';
 import type { RouteContext } from './context.js';
 
 export function registerV2Routes(server: FastifyInstance, app: HarnessApplication, ctx: RouteContext) {

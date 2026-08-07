@@ -428,13 +428,17 @@ export class HarnessApplication {
    * Chair/operator only (never to a public viewer). */
   listDocuments(runId: string, view: MUNView): CommitteeDocumentView[] {
     const operator = view === 'omniscient';
-    return this.documents.listVisible(runId, null, operator).filter((document) => operator || document.visibilityScope !== 'private');
+    // §audit PRIV-01: non-operator views see public-scope documents only
+    // (committee scope is not a spectator surface).
+    return this.documents.listVisible(runId, null, operator).filter((document) => operator || document.visibilityScope === 'public');
   }
   getDocument(runId: string, documentId: string, view: MUNView): CommitteeDocumentView | undefined {
     const operator = view === 'omniscient';
     const document = this.documents.get(runId, documentId);
     if (!document) return undefined;
-    if (!operator && document.visibilityScope === 'private') throw Object.assign(new Error('The document is private.'), { code: 'visibility_forbidden' });
+    // §audit PRIV-01: only public-scope documents are readable outside the
+    // operator view; committee and private documents are not spectator data.
+    if (!operator && document.visibilityScope !== 'public') throw Object.assign(new Error('The document is not public.'), { code: 'visibility_forbidden' });
     return document;
   }
   listDocumentRevisions(runId: string, documentId: string, view: MUNView): CommitteeDocumentRevisionView[] {

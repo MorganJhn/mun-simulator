@@ -162,9 +162,14 @@ describe('committee documents (§Phase-3)', () => {
     expect(JSON.parse(revisions[1]!.content_json)).toMatchObject({ operativeClauses: [{ id: 'c1', text: 'Calls for full transparency.', revision: 1 }] });
     const ops = store.db.prepare('SELECT status,record_state,committed_step_id,committed_revision FROM committee_document_operations WHERE document_id=?').all(documentId) as Array<{ status: string; record_state: string; committed_step_id: string | null; committed_revision: number | null }>;
     expect(ops).toMatchObject([{ status: 'committed', record_state: 'committed', committed_step_id: committed.stepId, committed_revision: 1 }]);
-    const events = store.events(run.id, 'public');
-    expect(events.some((item) => item.type === 'document.operation_accepted')).toBe(true);
-    expect(events.some((item) => item.type === 'document.operation_proposed')).toBe(true);
+    // §audit PRIV-01: working papers are committee-scope; their events never
+    // enter the public stream (present on the operator stream only).
+    const publicEvents = store.events(run.id, 'public');
+    expect(publicEvents.some((item) => item.type === 'document.operation_accepted')).toBe(false);
+    expect(publicEvents.some((item) => item.type === 'document.operation_proposed')).toBe(false);
+    const operatorEvents = store.events(run.id);
+    expect(operatorEvents.some((item) => item.type === 'document.operation_accepted')).toBe(true);
+    expect(operatorEvents.some((item) => item.type === 'document.operation_proposed')).toBe(true);
     store.close();
   });
 
@@ -195,8 +200,9 @@ describe('committee documents (§Phase-3)', () => {
     expect(blocked.effects.documentOperationResults![0]!.status).toBe('rejected');
     expect(blocked.effects.documentOperationResults![0]!.rejectionCode).toBe('document_not_editable');
     expect(app.documents.get(run.id, documentId)!.currentRevision).toBe(1);
-    const rejectedEvent = store.events(run.id, 'public').find((item) => item.type === 'document.operation_rejected');
+    const rejectedEvent = store.events(run.id).find((item) => item.type === 'document.operation_rejected');
     expect(rejectedEvent?.content).toContain('not editable');
+    expect(store.events(run.id, 'public').find((item) => item.type === 'document.operation_rejected')).toBeUndefined();
     store.close();
   });
 
@@ -222,8 +228,11 @@ describe('committee documents (§Phase-3)', () => {
       operations: [add('c1', null, 'No.')], context: 'document_consolidation', isSponsor: true,
     });
     expect(blocked.effects.documentOperationResults![0]!.rejectionCode).toBe('document_not_editable');
-    const approvedEvent = store.events(run.id, 'public').find((item) => item.type === 'document.approved');
+    // The working paper was committee-scope at creation; approval promotes
+    // the type, not the scope — its approval event stays off the public stream.
+    const approvedEvent = store.events(run.id).find((item) => item.type === 'document.approved');
     expect(approvedEvent?.content).toContain('A/RES/2026/1');
+    expect(store.events(run.id, 'public').find((item) => item.type === 'document.approved')).toBeUndefined();
     store.close();
   });
 
@@ -262,8 +271,10 @@ describe('committee documents (§Phase-3)', () => {
     // Operator sees everything; a public viewer sees only non-private docs.
     const operatorView = app.documents.listVisible(run.id, null, true);
     expect(operatorView).toHaveLength(2);
+    // §audit PRIV-01: a spectator sees only public-scope documents; the
+    // committee-scope working paper is participants/operator data.
     const publicView = app.documents.listVisible(run.id, null, false);
-    expect(publicView.map((document) => document.documentType)).toEqual(['working_paper']);
+    expect(publicView).toEqual([]);
     // The owner sees their private paper; a non-owner delegate does not.
     expect(app.documents.listVisible(run.id, owner.id, false).map((document) => document.documentType).sort()).toEqual(['position_paper', 'working_paper']);
     expect(app.documents.listVisible(run.id, other.id, false).map((document) => document.documentType)).toEqual(['working_paper']);

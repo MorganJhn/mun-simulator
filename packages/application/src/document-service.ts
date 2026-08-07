@@ -10,6 +10,7 @@ import { sha256Canonical } from '../../domain/src/canonical-json.js';
 import { editModeFor, validateRoleChange, canTransitionStatus, defaultStatusFor, defaultVisibilityFor, defaultWorkflowFor, type CommitteeDocumentType, type CommitteeDocumentView, type DocumentEditMode, type ResolutionDocumentContent } from '../../domain/src/documents.js';
 import { operationHash, operationTarget, type DocumentOperation, type DocumentOperationBatch } from '../../domain/src/document-operations.js';
 import { settleDocumentOperations } from './document-settlement.js';
+import { documentEventVisibility } from './visibility-policy.js';
 import type { ProposedTraceEvent } from '../../domain/src/resolution-outcome.js';
 import type { CommitEffects, PendingDocumentOperationResult, PendingDocumentRevision } from '../../domain/src/resolution-outcome.js';
 import type { HarnessDatabase, SqliteDocumentRepository } from '../../persistence/src/index.js';
@@ -143,14 +144,17 @@ export class DocumentService {
     const visibilityScope = defaultVisibilityFor(input.documentType);
     const workflowKind = defaultWorkflowFor(input.documentType);
     const content: ResolutionDocumentContent = { title: input.title, topic: input.topic, preambulatoryClauses: [], operativeClauses: [] };
-    const privateDocument = input.documentType === 'position_paper';
+    // §audit PRIV-01: event visibility derives from the authoritative
+    // document scope, never the document type. Committee-scope events are
+    // delegate_private on the transport (operator stream only).
+    const eventVisibility = documentEventVisibility({ visibilityScope, ownerDelegateId, createdByDelegateId }, createdByDelegateId);
     const events: ProposedTraceEvent[] = [{
-      visibility: privateDocument ? 'delegate_private' : 'public',
+      visibility: eventVisibility,
       type: 'document.created',
-      content: privateDocument
-        ? `${this.delegateCountry(input.runId, createdByDelegateId)} prepares a position paper on “${input.topic}”.`
-        : `The Chair recognizes a new ${input.documentType === 'draft_resolution' ? 'draft resolution' : 'working paper'} “${input.title}” by ${this.delegateCountry(input.runId, createdByDelegateId)}.`,
-      actorId: privateDocument ? createdByDelegateId : null,
+      content: eventVisibility === 'public'
+        ? `The Chair recognizes a new ${input.documentType === 'draft_resolution' ? 'draft resolution' : 'working paper'} “${input.title}” by ${this.delegateCountry(input.runId, createdByDelegateId)}.`
+        : `${this.delegateCountry(input.runId, createdByDelegateId)} prepares a ${visibilityScope === 'committee' ? 'working paper' : 'position paper'} on “${input.topic}”.`,
+      actorId: eventVisibility === 'public' ? null : createdByDelegateId,
       payload: { documentId: id, documentType: input.documentType, visibilityScope },
     }];
     return {
@@ -262,8 +266,10 @@ export class DocumentService {
 
     const country = this.delegateCountry(input.runId, input.delegateId);
     const title = this.titleOf(input.runId, input.documentId);
+    // §audit PRIV-01: operation events inherit the document's authoritative scope.
+    const eventVisibility = documentEventVisibility(document, input.delegateId);
     const events: ProposedTraceEvent[] = [{
-      visibility: 'public',
+      visibility: eventVisibility,
       type: 'document.operation_proposed',
       content: `${country} proposes ${input.operations.length} operation${input.operations.length === 1 ? '' : 's'} on “${title}”: ${input.operations.map(documentOperationSummary).join('; ')}.`,
       actorId: input.delegateId,
@@ -271,7 +277,7 @@ export class DocumentService {
     }];
     for (const operation of settlement.accepted) {
       events.push({
-        visibility: 'public',
+        visibility: eventVisibility,
         type: 'document.operation_accepted',
         content: `${country}'s proposal is accepted: ${documentOperationSummary(operation)} of “${title}”.`,
         actorId: input.delegateId,
@@ -281,7 +287,7 @@ export class DocumentService {
     for (const rejection of settlement.rejected) {
       if (!gate(rejection.operation)) continue;
       events.push({
-        visibility: 'public',
+        visibility: eventVisibility,
         type: 'document.operation_rejected',
         content: `The Chair rules ${country}'s proposal out of order: ${rejection.message ?? rejection.code}.`,
         actorId: input.delegateId,
@@ -291,7 +297,7 @@ export class DocumentService {
     for (const operation of input.operations) {
       if (!gate(operation)) {
         events.push({
-          visibility: 'public',
+          visibility: eventVisibility,
           type: 'document.operation_rejected',
           content: `The Chair rules ${country}'s proposal out of order: the document is not editable in this context.`,
           actorId: input.delegateId,
@@ -338,9 +344,10 @@ export class DocumentService {
     }
     const country = this.delegateCountry(input.runId, input.delegateId);
     const title = this.titleOf(input.runId, input.documentId);
+    const eventVisibility = documentEventVisibility(document, input.delegateId);
     return {
       events: [{
-        visibility: 'public',
+        visibility: eventVisibility,
         type: 'document.submitted',
         content: `${country} submits “${title}” for Chair review.`,
         actorId: input.delegateId,
@@ -376,9 +383,10 @@ export class DocumentService {
       }
       const current = this.documents.currentRevision(input.runId, input.documentId);
       const title = this.titleOf(input.runId, input.documentId);
+      const eventVisibility = documentEventVisibility(document, input.delegateId);
       return {
         events: [{
-          visibility: 'public',
+          visibility: eventVisibility,
           type: 'document.approved',
           content: `The Chair approves the draft resolution “${title}”${input.assignedSymbol === undefined ? '' : ` under symbol ${input.assignedSymbol}`}.`,
           actorId: input.delegateId,
@@ -410,9 +418,10 @@ export class DocumentService {
     // § Phase 3: rejection preserves the prior submission — submitted_revision
     // and submitted_content_hash stay frozen on the row (COALESCE in commitStep).
     const title = this.titleOf(input.runId, input.documentId);
+    const eventVisibility = documentEventVisibility(document, input.delegateId);
     return {
       events: [{
-        visibility: 'public',
+        visibility: eventVisibility,
         type: 'document.rejected',
         content: `The Chair rejects the submission of “${title}”: ${input.summary}${input.revisable ? ' The sponsors may revise and resubmit.' : ''}`,
         actorId: input.delegateId,
@@ -446,9 +455,10 @@ export class DocumentService {
       throw Object.assign(new Error('A submitted or approved document cannot change sponsors.'), { code: 'document_not_editable' });
     }
     const country = this.delegateCountry(input.runId, input.delegateId);
+    const eventVisibility = documentEventVisibility(document, input.delegateId);
     return {
       events: [{
-        visibility: 'public',
+        visibility: eventVisibility,
         type: 'document.role_changed',
         content: input.action === 'add'
           ? `${country} becomes a ${input.role} of “${this.titleOf(input.runId, input.documentId)}”.`

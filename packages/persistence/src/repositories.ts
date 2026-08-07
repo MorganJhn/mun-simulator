@@ -543,7 +543,10 @@ export class SqliteDocumentRepository implements DocumentRepository, DocumentOpe
     const rows = this.db.prepare('SELECT * FROM committee_documents WHERE run_id=? ORDER BY created_at, id').all(input.runId) as Array<Record<string, unknown>>;
     return rows.map(rowToDocumentView).filter((document) => {
       if (input.operator) return true;
-      if (document.visibilityScope === 'public' || document.visibilityScope === 'committee') return true;
+      // §audit PRIV-01: committee scope = participants + operator, never a
+      // public spectator; private scope = owner/creator (+ operator).
+      if (document.visibilityScope === 'public') return true;
+      if (document.visibilityScope === 'committee') return input.viewerDelegateId !== null;
       if (input.viewerDelegateId === null) return false;
       return document.ownerDelegateId === input.viewerDelegateId || document.createdByDelegateId === input.viewerDelegateId;
     });

@@ -109,7 +109,9 @@ test.describe('phase 7 procedural chair control', () => {
     const transcript = (await (await page.request.get(`/api/v1/runs/${run.id}/transcript`)).json()) as Array<{ type: string }>;
     const types = transcript.map((entry) => entry.type);
     expect(types).toContain('chair.session_opened');
-    expect(types).toContain('session.closed');
+    // §remediation 9: a Chair-forced close is handler-owned — the caucus
+    // handler emits its own closed event, not a generic session.closed.
+    expect(types).toContain('substream.unmoderated_caucus_closed');
     expect(types).toContain('committee.adjourned');
   });
 

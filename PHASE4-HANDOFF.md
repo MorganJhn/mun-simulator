@@ -1,5 +1,9 @@
 # Phase 4 + Step 4A — Implementation and Acceptance Report
 
+> **Superseded.** This is the historical Phase 4 + Step 4A report. The
+> complete Phase 4–7 implementation, remediation, and acceptance report
+> lives in [PHASES4-7-HANDOFF.md](PHASES4-7-HANDOFF.md).
+
 Implements `phase-4-substreams-unmoderated.md` (deliberation substreams and
 unmoderated caucuses) plus `step-4a-phase4-integration-audit-ci-hardening.md`
 (export determinism, audit boundaries, CI evolution) on branch

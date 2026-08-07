@@ -24,11 +24,41 @@ Procedural control uses a separate command type from execution control:
   exactly; otherwise `409 stale_expectations` with the actual values. The
   engine executes accepted commands on its next advance with coordinator
   priority; stale accepted commands are rejected automatically.
+- `close_active_session` / `adjourn_committee` delegate teardown to the
+  active session's handler (`forceClose`): rooms settle or go dormant,
+  presence clears, room opportunities and participation windows expire,
+  and the session closes in one fenced resolution before returning to the
+  motion window (or completing the run on adjournment).
 
 Delegate-facing surfaces: controller assignments
 (`/controllers`), durable opportunities (`/opportunities`), action
 submissions (`/opportunities/:id/submissions`), direct notes (`/notes`), and
 the position-paper workflow (`/delegates/:id/position-paper`).
+
+## Security model
+
+- **Operators:** `MUN_OPERATOR_TOKEN` (default `e2e-operator-token` in e2e)
+  authenticates operator surfaces via `Authorization: Bearer`, optionally
+  with `X-MUN-View: omniscient`.
+- **Principals:** `MUN_PRINCIPAL_TOKENS` maps a token to a principal;
+  `X-MUN-Principal` carries the principal bearer. `X-MUN-Delegate` binds a
+  principal to a specific delegation, and every represented-delegate
+  request must match a persisted grant (`store.principalGrantRows` /
+  `delegateControlService.delegateGrantsFor`). A principal cannot act for a
+  delegation it does not represent.
+- **Submissions:** the request body never carries `principalId`; identity
+  is server-derived from the authenticated principal and the represented
+  delegate. Opportunity revision is required and validated; stale
+  submissions receive a stable `stale_submission` rejection.
+- **Validation:** unknown body fields are rejected (Fastify ajv runs with
+  `removeAdditional: false`), and every endpoint documents the status
+  codes it can actually emit.
+- **Human delegates:** a human-controlled delegate's participation window
+  defers the branch (`deferred` outcome, `awaiting_delegate_input`), the
+  worker lease is released, and the coordinator pauses — no worker waits
+  on a human. Human submissions normalize to the same terminal tool-call
+  shape as agent results. Humans cannot execute Chair commands (those run
+  as system `chair_ruling` activities with zero delegate invocations).
 
 ## Provider setup
 

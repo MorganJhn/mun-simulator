@@ -75,8 +75,11 @@ jobs:
 
   # §23 Option B: heavy integration work lives in its own job so a slow
   # integration failure does not block fast static checks (and vice versa).
-  phase4-integration:
-    name: phase4-integration
+  # §remediation 15: renamed to cover every phase's integration surface
+  # (substreams, COTW, presentations, Chair controls, delegate
+  # participation) and runs every verifier the acceptance report claims.
+  procedure-integration:
+    name: procedure-integration
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -107,6 +110,9 @@ jobs:
         timeout-minutes: 30
       - name: Substream verification
         run: pnpm substream:verify 2>&1 | tee ci-artifacts/substream-verify.log
+        timeout-minutes: 30
+      - name: Documents verification
+        run: pnpm documents:verify 2>&1 | tee ci-artifacts/documents-verify.log
         timeout-minutes: 30
       - name: Mock smoke
         run: pnpm mock:smoke 2>&1 | tee ci-artifacts/mock-smoke.log
@@ -187,21 +193,21 @@ jobs:
   ci-gate:
     name: CI Gate
     runs-on: ubuntu-latest
-    needs: [quality, phase4-integration, e2e]
+    needs: [quality, procedure-integration, e2e]
     if: always()
     timeout-minutes: 10
     steps:
       - name: Report job results
         run: |
           echo "quality: ${{ needs.quality.result }}"
-          echo "phase4-integration: ${{ needs.phase4-integration.result }}"
+          echo "procedure-integration: ${{ needs.procedure-integration.result }}"
           echo "e2e: ${{ needs.e2e.result }}"
         timeout-minutes: 2
       - name: Fail when a required job failed
-        if: needs.quality.result != 'success' || needs.phase4-integration.result != 'success' || needs.e2e.result != 'success'
+        if: needs.quality.result != 'success' || needs.procedure-integration.result != 'success' || needs.e2e.result != 'success'
         run: |
           echo "quality: ${{ needs.quality.result }}"
-          echo "phase4-integration: ${{ needs.phase4-integration.result }}"
+          echo "procedure-integration: ${{ needs.procedure-integration.result }}"
           echo "e2e: ${{ needs.e2e.result }}"
           exit 1
         timeout-minutes: 2

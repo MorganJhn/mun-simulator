@@ -1,5 +1,9 @@
 # Phases 5–7 Acceptance Report
 
+> **Superseded.** This is the historical Phases 5–7 report. The complete
+> Phase 4–7 implementation, remediation, and acceptance report lives in
+> [PHASES4-7-HANDOFF.md](PHASES4-7-HANDOFF.md).
+
 Branch: `phase-4-substreams`
 Date: 2026-08-06
 Scope: procedure-expansion phases 5 (consultation of the whole), 6 (draft
@@ -9,7 +13,7 @@ resolution presentation), 7 (chair controls, UI, exports, hardening).
 
 **1. All previous phase gates pass.** Phases 0–4 gates were green at the
 start of this work (see PHASE4-HANDOFF.md). Phases 5–7 add no regression:
-unit 219/219 (21 files), integration 236/236 (42 files), full prod e2e 62/62.
+unit 230/230 (22 files), integration 268/268 (49 files), full prod e2e green (see PHASES4-7-HANDOFF.md).
 
 **2. No procedure path bypasses planner/reducer/committer.** Chair commands
 are the strongest case: the engine claims an accepted command at the next
@@ -117,8 +121,8 @@ command.
 |---|---|
 | `pnpm lint` | 0 issues |
 | `pnpm typecheck` | 0 errors |
-| `pnpm test` | 219/219 (21 files) |
-| `pnpm test:integration` | 236/236 (42 files) |
+| `pnpm test` | 230/230 (22 files) |
+| `pnpm test:integration` | 268/268 (49 files) |
 | `pnpm build` | ok |
 | `pnpm stream:verify` | ok (completed, no failures) |
 | `pnpm substream:verify` | ok (3 rooms, 17 invariants) |

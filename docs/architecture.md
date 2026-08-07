@@ -140,7 +140,12 @@ session handler. Each kind is implemented by a registered handler
 
 Sessions record their origin (`passed_motion`, `chair_command`,
 `scenario_fallback`); committed session events project as their own moment
-kinds (`document_presentation`, `question_exchange`).
+kinds (`document_presentation`, `question_exchange`). Speaker and
+questioner identity are attribution-correct: the COTW speaker identity
+survives through the listener batch (the speaker is never a listener), and
+presentation questions resolve by `outcome.actorId` against a shared
+non-sponsor selector, so persisted requester ids, fairness counters, and
+public events always name the actual requester.
 
 ## Procedural Chair control (Phase 7)
 
@@ -169,12 +174,47 @@ in `delegate_action_submissions` without blocking anything. Direct notes
 never part of the public projection; position papers are Phase-3 documents of
 type `position_paper` owned by one delegate.
 
-## Public versus omniscient export (Phase 7)
+## Public versus omniscient export (Phases 7 + remediation)
 
-Exports carry an audience (`public`, `operator_audit`). A public export
-omits the private tables (direct notes, deliveries, submissions, controller
-assignments); the omniscient audit export includes private committee content
-but strips provider wire bodies and never includes secrets. Exports of the
-same database are byte-reproducible (`pnpm documents:verify`,
-`pnpm stream:verify`, `pnpm substream:verify` rebuild projections and
-compare canonical outputs).
+Exports carry an audience (`public`, `operator_audit`, `delegate_private`).
+A **public** export is allowlisted, not denylisted: it contains only public
+committee facts — public events, motions and rulings, session lifecycle
+rows (without the internal session state blobs), public ballots,
+procedural draws, Chair orders, participation windows, presentation Q&A,
+and public documents with parent-scoped children. Provider messages,
+invocations, tool calls, telemetry, attempts, activities, trace nodes,
+runtime events, steps, snapshots, agent sessions, room internals, private
+documents, opportunities, submissions, controller assignments, direct
+notes, and per-delegate files never appear, and run metadata is sanitized
+of provider configuration. The **operator_audit** export includes the
+private committee record (including per-delegate research banks,
+notebooks, and session traces) but strips provider wire bodies and never
+includes secrets. **delegate_private** is rejected until correctly
+implemented. Exports of the same database are byte-reproducible
+(`pnpm documents:verify`, `pnpm stream:verify`, `pnpm substream:verify`
+rebuild projections and compare canonical outputs).
+
+## Request principals and grants (remediation)
+
+Protected endpoints resolve a `RequestPrincipal` from the request — the
+operator token (`MUN_OPERATOR_TOKEN`, `X-MUN-View: omniscient`) or a
+per-delegate bearer principal (`MUN_PRINCIPAL_TOKENS`, `X-MUN-Principal`)
+— never from the request body. `requireOperator`, `requireDelegateGrant`,
+and `resolveRepresentedDelegate` centralize the checks; a delegate may
+act only for a delegation it represents (`X-MUN-Delegate` binding), and
+submission bodies reject `principalId` (identity is server-derived).
+Fastify validation runs with `removeAdditional: false` so unknown fields
+are rejected rather than silently stripped, and response schemas are
+per-status-code.
+
+## Forced session closure and participation windows (remediation)
+
+`close_active_session` and `adjourn_committee` delegate teardown to the
+active session's handler (`forceClose`): rooms settle or go dormant,
+presence clears, room opportunities and participation windows expire, and
+the session closes inside one fenced resolution before returning to the
+motion window or completing the run. Participation windows are durable
+(`open → ready_to_settle → settling → settled | cancelled | expired`)
+with a required-responder set; a human-controlled delegate's open window
+defers the branch, releases the worker lease, and pauses the coordinator
+instead of closing the window.

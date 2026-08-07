@@ -1,0 +1,156 @@
+/**
+ * PRIV-03 / §9: the API route-security matrix.
+ *
+ * Walks the LIVE Fastify route table and enforces the explicit security
+ * classification:
+ *  - every registered route MUST have a class in ROUTE_SECURITY (a new
+ *    sensitive route added without a class fails this test);
+ *  - every class entry MUST be registered (stale entries fail);
+ *  - operator-class routes MUST reject anonymous requests with 403 and
+ *    accept an authenticated operator principal;
+ *  - public/delegate-class routes MUST NOT reject anonymous requests.
+ */
+import { describe, expect, it } from 'vitest';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { HarnessDatabase } from '../../packages/persistence/src/index.js';
+import { HarnessApplication } from '../../packages/application/src/index.js';
+import { buildServer } from '../../apps/api/src/server.js';
+import { ROUTE_SECURITY } from '../../apps/api/src/route-security.js';
+import type { RouteSecurity } from '../../apps/api/src/route-security.js';
+
+const OPERATOR_TOKEN = 'matrix-operator-token';
+process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;
+
+interface RouteEntry {
+  method: string;
+  path: string;
+}
+
+/** Server-sent-event endpoints hijack the socket; they cannot be probed
+ * with inject() (their class is still enforced by the completeness tests). */
+const SSE_PATHS = new Set(['/api/v1/runs/:runId/stream', '/api/v1/runs/:runId/events/stream', '/api/v2/runs/:runId/live']);
+
+/** Parse Fastify's printRoutes() tree into {method, path} entries.
+ * Segments nest by indentation; leaves carry a `(GET, POST)` method list;
+ * HEAD is Fastify's automatic twin of GET and is ignored. */
+function parseRouteTable(printed: string): RouteEntry[] {
+  const routes: RouteEntry[] = [];
+  const stack: Array<{ indent: number; segment: string }> = [];
+  for (const rawLine of printed.split('\n')) {
+    // The tree connector column (│) is not indentation; strip it so depth is
+    // measured by leading spaces only.
+    const line = rawLine.replaceAll('│', '');
+    const match = /^(\s*)(?:├──|└──) (.+)$/.exec(line);
+    if (!match) continue;
+    const indent = match[1]!.length;
+    const rest = match[2]!;
+    const methodMatch = /^(.*) \(([^)]+)\)$/.exec(rest);
+    const segment = methodMatch ? methodMatch[1]! : rest;
+    while (stack.length > 0 && stack[stack.length - 1]!.indent >= indent) stack.pop();
+    const path = [...stack.map((entry) => entry.segment), segment].join('').replaceAll('//', '/');
+    if (methodMatch) {
+      for (const method of methodMatch[2]!.split(',').map((item) => item.trim())) {
+        if (method === 'HEAD') continue;
+        routes.push({ method, path });
+      }
+      // A radix-tree node can be BOTH an endpoint ('/runs') and a prefix
+      // for deeper routes; keep it on the stack for its children. Sibling
+      // or shallower nodes pop it by indent comparison.
+      stack.push({ indent, segment });
+    } else {
+      stack.push({ indent, segment });
+    }
+  }
+  return routes;
+}
+
+/** Fill path params with placeholder values; '*' wildcards get a filename. */
+function concreteUrl(path: string): string {
+  return `/${path.replace(/^\//, '')
+    .split('/')
+    .map((part) => {
+      if (part === '*') return 'placeholder.json';
+      if (part.startsWith(':')) return 'x';
+      return part;
+    })
+    .join('/')}`;
+}
+
+async function boot() {
+  const root = mkdtempSync(join(tmpdir(), 'mun-matrix-'));
+  const store = new HarnessDatabase(join(root, 'db.sqlite'));
+  const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+  const server = buildServer(app);
+  return { store, app, server };
+}
+
+describe('API route-security matrix (§9)', () => {
+  it('every registered route has an explicit security class', async () => {
+    const { server } = await boot();
+    const routes = parseRouteTable(server.printRoutes());
+    expect(routes.length).toBeGreaterThan(40);
+    const missing: string[] = [];
+    for (const route of routes) {
+      const key = `${route.method} ${route.path}`;
+      if (ROUTE_SECURITY[key] === undefined) missing.push(key);
+    }
+    expect(missing).toEqual([]);
+    await server.close();
+  });
+
+  it('every class entry is registered (no stale classification)', async () => {
+    const { server } = await boot();
+    const routes = parseRouteTable(server.printRoutes());
+    const registered = new Set(routes.map((route) => `${route.method} ${route.path}`));
+    const stale: string[] = [];
+    for (const key of Object.keys(ROUTE_SECURITY)) {
+      // Internal e2e routes exist only under MUN_E2E boots.
+      if (ROUTE_SECURITY[key] === 'internal_e2e' && process.env.MUN_E2E !== '1') continue;
+      if (!registered.has(key)) stale.push(key);
+    }
+    expect(stale).toEqual([]);
+    await server.close();
+  });
+
+  it('operator-class routes reject anonymous requests with 403 and accept the operator token', async () => {
+    const { server } = await boot();
+    const routes = parseRouteTable(server.printRoutes());
+    const operatorRoutes = routes.filter((route) => ROUTE_SECURITY[`${route.method} ${route.path}`] === 'operator' && !SSE_PATHS.has(route.path));
+    expect(operatorRoutes.length).toBeGreaterThan(20);
+    for (const route of operatorRoutes) {
+      const url = concreteUrl(route.path);
+      const anonymous = await server.inject(route.method === 'POST'
+        ? { method: 'POST', url, payload: {}, headers: { 'idempotency-key': 'matrix-key' } }
+        : { method: 'GET', url, headers: { 'idempotency-key': 'matrix-key' } });
+      // Rejected: 403 from the operator gate, or 400 when Fastify schema
+      // validation runs first. Never 2xx (data served) or 500.
+      expect([403, 400], `${route.method} ${url} anonymous`).toContain(anonymous.statusCode);
+      const authenticated = await server.inject(route.method === 'POST'
+        ? { method: 'POST', url, payload: {}, headers: { 'idempotency-key': 'matrix-key', authorization: `Bearer ${OPERATOR_TOKEN}`, 'x-mun-view': 'omniscient' } }
+        : { method: 'GET', url, headers: { 'idempotency-key': 'matrix-key', authorization: `Bearer ${OPERATOR_TOKEN}`, 'x-mun-view': 'omniscient' } });
+      expect(authenticated.statusCode, `${route.method} ${url} authenticated`).not.toBe(403);
+      expect(authenticated.statusCode, `${route.method} ${url} authenticated`).not.toBe(500);
+    }
+    await server.close();
+  });
+
+  it('public and delegate-class routes never reject anonymous requests', async () => {
+    const { server } = await boot();
+    const routes = parseRouteTable(server.printRoutes());
+    const openRoutes = routes.filter((route) => {
+      const security = ROUTE_SECURITY[`${route.method} ${route.path}`];
+      return (security === 'public' || security === 'delegate') && !SSE_PATHS.has(route.path);
+    });
+    for (const route of openRoutes) {
+      const url = concreteUrl(route.path);
+      const response = await server.inject(route.method === 'POST'
+        ? { method: 'POST', url, payload: {}, headers: { 'idempotency-key': 'matrix-key' } }
+        : { method: 'GET', url, headers: { 'idempotency-key': 'matrix-key' } });
+      expect(response.statusCode, `${route.method} ${url}`).not.toBe(403);
+      expect(response.statusCode, `${route.method} ${url}`).not.toBe(500);
+    }
+    await server.close();
+  });
+});

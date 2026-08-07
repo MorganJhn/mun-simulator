@@ -251,7 +251,7 @@ export class HarnessApplication {
   integrity(runId:string):ReturnType<HarnessDatabase['integrity']>{return this.store.integrity(runId,this.exportRoot);}
   createExports(runId:string,outputRoot=this.exportRoot,audience: 'public' | 'operator_audit' = 'operator_audit'):ReturnType<typeof createExports>{return createExports(this.store,runId,outputRoot,audience);}
   listExports(runId: string, audience?: 'public' | 'operator_audit' | 'delegate_private'): unknown[] { return this.store.listExports(runId, audience); }
-  readExport(runId:string,artifact:string):Buffer{const root=resolve(this.exportRoot);const directory=resolve(root,runId);const target=resolve(directory,artifact);const path=relative(directory,target);if(path.startsWith('..')||path.includes(`..${String.fromCharCode(47)}`)||!existsSync(target))throw new Error('Unsafe export path');const actualRoot=realpathSync(root);const actualTarget=realpathSync(target);if(relative(actualRoot,actualTarget).startsWith('..'))throw new Error('Unsafe export path');return readFileSync(actualTarget);}
+  readExport(runId:string,artifact:string):Buffer{const root=resolve(this.exportRoot);const directory=resolve(root,runId);const target=resolve(directory,artifact);const path=relative(directory,target);if(path.startsWith('..')||path.includes(`..${String.fromCharCode(47)}`))throw new Error('Unsafe export path');if(!existsSync(target))throw new Error('Export not found');const actualRoot=realpathSync(root);const actualTarget=realpathSync(target);if(relative(actualRoot,actualTarget).startsWith('..'))throw new Error('Unsafe export path');return readFileSync(actualTarget);}
   /** §Phase-7: procedural Chair control — accept a command (idempotent by
    * command id; the chair_commands row and the application-command record
    * commit together). The engine executes it on its next advance. */
@@ -259,10 +259,16 @@ export class HarnessApplication {
     return this.engine(this.store.getRun(runId)!).chairCommandService().submit(runId, commandId, request);
   }
   chairCapabilities(runId: string): ChairCapabilities {
-    return this.engine(this.store.getRun(runId)!).chairCommandService().capabilities(runId);
+    const run = this.store.getRun(runId);
+    if (!run) throw Object.assign(new Error('Run not found'), { code: 'not_found' });
+    return this.engine(run).chairCommandService().capabilities(runId);
   }
   // §Phase-7 controller-neutral delegate surface.
-  delegateControl(runId: string): DelegateControlService { return this.engine(this.store.getRun(runId)!).delegateControlService(); }
+  delegateControl(runId: string): DelegateControlService {
+    const run = this.store.getRun(runId);
+    if (!run) throw Object.assign(new Error('Run not found'), { code: 'not_found' });
+    return this.engine(run).delegateControlService();
+  }
   /** §remediation: authoritative delegate grants for a principal (server-side
    * grant derivation — a request header can never supply grants). */
   delegateGrantsFor(principalId: string): import('./visibility.js').DelegateGrant[] {
@@ -342,6 +348,8 @@ export class HarnessApplication {
     this.commitDocumentProposal(runId, 'document.submitted', 'document.submitted', submitted.events, submitted.effects);
   }
   async executeCommand(runId: string, commandId: string, type: 'advance_one_step'|'run_to_pause'|'pause'|'resume'|'export'): Promise<unknown> {
+    // An unknown run is a 404, never an FK-constraint 500 from the command row.
+    if (!this.getRun(runId)) throw new Error('Run not found');
     // §17: command records with canonical request hash; repeats replay.
     const request = { runId, type };
     const record = this.store.getCommandRecord(commandId);

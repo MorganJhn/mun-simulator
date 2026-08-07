@@ -1,5 +1,5 @@
 import type { ParticipationItemVm } from '../view-models/participation.js';
-import { FORM_LABEL, participationStatusLabel } from '../view-models/participation.js';
+import { CONTROLLER_TYPE_LABEL, FORM_LABEL, participationStatusLabel } from '../view-models/participation.js';
 import { DefinitionList, InlineNotice, SectionHeader, StatusIndicator } from './primitives.js';
 import { CloseButton } from './primitives.js';
 
@@ -9,10 +9,11 @@ export type ParticipationInspectorProps = {
   onClose: () => void;
 };
 
-/** Participation inspector (ui-revamp §18.3-§18.5): one human/assisted
- * opportunity with its domain form. The corrected backend binds live items
- * (see api/participation-queries.ts); until then the surface shows the
- * empty/unavailable state — nothing is invented. */
+/** Participation inspector (ui-revamp §18.3-§18.5; corrective revision
+ * §5.7): the EXACT selected (window, delegate) item — country, action,
+ * controller type, window status, per-delegate responded state, revision,
+ * opened step, settlement policy. Never shows "Waiting for human input"
+ * when this delegate has already responded. */
 export function ParticipationInspector({ item, loading, onClose }: ParticipationInspectorProps) {
   return (
     <div className="inspector">
@@ -31,20 +32,25 @@ export function ParticipationInspector({ item, loading, onClose }: Participation
           </InlineNotice>
         ) : (
           <div className="participation-inspector">
-            <SectionHeader title={FORM_LABEL[item.form.kind]} detail={`for delegate ${item.delegateId}`} />
+            <SectionHeader title={FORM_LABEL[item.form.kind]} detail={`for ${item.delegateCountry} (${item.delegateId})`} />
             <DefinitionList
               variant="compact"
               items={[
+                { term: 'Delegate', detail: `${item.delegateCountry} (${item.delegateId})` },
                 { term: 'Action', detail: item.actionKind.replaceAll('_', ' ') },
-                { term: 'Status', detail: participationStatusLabel(item.status) },
-                { term: 'Required', detail: item.required ? 'Yes' : 'Optional' },
+                { term: 'Controller', detail: CONTROLLER_TYPE_LABEL[item.controllerType] },
+                { term: 'Window status', detail: participationStatusLabel(item.windowStatus) },
+                { term: 'Responded', detail: item.responded ? 'Yes' : 'No' },
                 { term: 'Revision', detail: String(item.revision) },
                 { term: 'Opened step', detail: item.openedStep > 0 ? String(item.openedStep) : (item.openedStepId ?? '—') },
-                ...(item.deadlineAt ? [{ term: 'Deadline', detail: item.deadlineAt }] : []),
+                { term: 'Settlement policy', detail: item.settlementPolicy.replaceAll('_', ' ') },
               ]}
             />
             <div className="participation-inspector__status">
-              <StatusIndicator tone={item.required ? 'warning' : 'neutral'} label={item.required ? 'Waiting for human input' : 'Optional'} />
+              <StatusIndicator
+                tone={item.responded ? 'success' : item.windowStatus === 'open' ? 'warning' : 'neutral'}
+                label={item.responded ? 'Submitted' : item.windowStatus === 'open' ? 'Waiting for human input' : participationStatusLabel(item.windowStatus)}
+              />
             </div>
             {item.suggestion ? (
               <InlineNotice title="Suggestion" tone="info">

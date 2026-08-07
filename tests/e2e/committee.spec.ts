@@ -344,13 +344,14 @@ test.describe('delegate roster and inspector (corrective §26, §21, kept)', () 
 });
 
 test.describe('workspace responsive behavior (corrective §12-15, kept)', () => {
-  test('left column becomes a Play-by-play controls sheet below 960 px', async ({ page }) => {
+  test('left column becomes a Workspace controls sheet below 960 px', async ({ page }) => {
     await page.setViewportSize({ width: 860, height: 900 });
     await createRun(page);
-    await expect(page.getByRole('button', { name: /Play-by-play controls/ })).toBeVisible();
+    // The rail hides; the shared workspace-header trigger is the only entry.
+    await expect(page.getByRole('button', { name: 'Open workspace controls' })).toBeVisible();
     await expect(page.locator('.workspace-col--left')).toBeHidden();
-    await page.getByRole('button', { name: /Play-by-play controls/ }).click();
-    const sheet = page.getByRole('dialog', { name: 'Play-by-play controls' });
+    await page.getByRole('button', { name: 'Open workspace controls' }).click();
+    const sheet = page.getByRole('dialog', { name: 'Workspace controls' });
     await expect(sheet).toBeVisible();
     await expect(sheet.locator('.pbp')).toBeVisible();
     await expect(sheet.locator('.roster')).toBeVisible();

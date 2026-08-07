@@ -9,7 +9,7 @@ import type {
   SubstreamSubmissionResponse,
   SubstreamSummary,
 } from '../types.js';
-import { apiRequest, type ApiView } from './client.js';
+import { apiRequest } from './client.js';
 import { workspaceKeys } from './query-keys.js';
 
 /** Represented-delegate header — a SELECTION among the caller's delegate
@@ -20,49 +20,47 @@ function representedHeader(delegateId: string | undefined): Record<string, strin
   return delegateId ? { 'X-MUN-Delegate': delegateId } : {};
 }
 
-/** Lobby — view-filtered by the server (§15.2). */
-export function useSubstreams(runId: string | undefined, view: ApiView) {
+/** Lobby — operator console always reads the full operator-visible set;
+ * server-side visibility filtering is unchanged. */
+export function useSubstreams(runId: string | undefined) {
   return useQuery({
     queryKey: workspaceKeys.substreams(runId ?? ''),
-    queryFn: () => apiRequest<{ rooms: SubstreamSummary[] }>(`/api/v2/runs/${runId}/substreams`, { view }),
+    queryFn: () => apiRequest<{ rooms: SubstreamSummary[] }>(`/api/v2/runs/${runId}/substreams`),
     enabled: Boolean(runId),
   });
 }
 
 /** Selected room detail — fetched only when a room is selected (§19.1). */
-export function useSubstream(runId: string | undefined, roomId: string | undefined, representedDelegateId: string | undefined, view: ApiView) {
+export function useSubstream(runId: string | undefined, roomId: string | undefined, representedDelegateId: string | undefined) {
   return useQuery({
     queryKey: workspaceKeys.substream(runId ?? '', roomId ?? '', representedDelegateId),
     queryFn: () => apiRequest<SubstreamDetail>(`/api/v2/runs/${runId}/substreams/${roomId}`, {
-      view,
       headers: representedHeader(representedDelegateId),
     }),
-    enabled: Boolean(runId && roomId) && view === 'operator',
+    enabled: Boolean(runId && roomId),
   });
 }
 
 /** Room messages — incremental by room sequence (§24.4); the room surface
  * polls only the selected room. */
-export function useSubstreamMessages(runId: string | undefined, roomId: string | undefined, representedDelegateId: string | undefined, view: ApiView) {
+export function useSubstreamMessages(runId: string | undefined, roomId: string | undefined, representedDelegateId: string | undefined) {
   return useQuery({
     queryKey: workspaceKeys.substreamMessages(runId ?? '', roomId ?? '', representedDelegateId),
     queryFn: () => apiRequest<SubstreamMessagesResponse>(`/api/v2/runs/${runId}/substreams/${roomId}/messages?after=0&limit=200`, {
-      view,
       headers: representedHeader(representedDelegateId),
     }),
-    enabled: Boolean(runId && roomId) && view === 'operator',
+    enabled: Boolean(runId && roomId),
     refetchInterval: 2000,
   });
 }
 
-export function useSubstreamMembers(runId: string | undefined, roomId: string | undefined, representedDelegateId: string | undefined, view: ApiView) {
+export function useSubstreamMembers(runId: string | undefined, roomId: string | undefined, representedDelegateId: string | undefined) {
   return useQuery({
     queryKey: workspaceKeys.substreamMembers(runId ?? '', roomId ?? '', representedDelegateId),
     queryFn: () => apiRequest<SubstreamMembersResponse>(`/api/v2/runs/${runId}/substreams/${roomId}/members`, {
-      view,
       headers: representedHeader(representedDelegateId),
     }),
-    enabled: Boolean(runId && roomId) && view === 'operator',
+    enabled: Boolean(runId && roomId),
   });
 }
 
@@ -72,7 +70,8 @@ function invalidateSubstreams(queryClient: ReturnType<typeof useQueryClient>, ru
   void queryClient.invalidateQueries({ queryKey: ['workspace', runId, 'substream'] });
 }
 
-/** Room action (join/enter/leave). */
+/** Room action (join/enter/leave). Writes remain authorized through the
+ * authenticated operator principal and represented-delegate selection. */
 export function useSubstreamAction(runId: string | undefined) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -85,7 +84,6 @@ export function useSubstreamAction(runId: string | undefined) {
       if (!runId) throw new Error('No run selected.');
       return apiRequest<SubstreamActionResponse>(`/api/v2/runs/${runId}/substreams/${roomId}/actions`, {
         method: 'POST',
-        view: 'operator',
         headers: { 'Idempotency-Key': commandId, ...representedHeader(representedDelegateId) },
         body: JSON.stringify(body),
       });
@@ -107,7 +105,6 @@ export function useSubstreamSubmission(runId: string | undefined) {
       if (!runId) throw new Error('No run selected.');
       return apiRequest<SubstreamSubmissionResponse>(`/api/v2/runs/${runId}/substreams/${roomId}/submissions`, {
         method: 'POST',
-        view: 'operator',
         headers: { 'Idempotency-Key': commandId, ...representedHeader(representedDelegateId) },
         body: JSON.stringify(body),
       });

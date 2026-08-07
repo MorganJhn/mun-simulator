@@ -20,7 +20,7 @@ export type MotionInspectorProps = {
 export function MotionInspector({ runId, motionId, delegates, onClose, overlay }: MotionInspectorProps) {
   const motion = useQuery({
     queryKey: workspaceKeys.document(runId, `motion-${motionId}`),
-    queryFn: () => apiRequest<MotionView>(`/api/v2/runs/${runId}/motions/${motionId}`, { view: 'operator' }),
+    queryFn: () => apiRequest<MotionView>(`/api/v2/runs/${runId}/motions/${motionId}`),
     enabled: Boolean(runId && motionId),
   });
 

@@ -34,5 +34,15 @@ export default defineConfig({
       reuseExistingServer: false,
       timeout: 30_000,
     },
+    {
+      // §3.5: tokenless build — proves the operator console fails closed
+      // without VITE_OPERATOR_TOKEN (no spectator UI). Requires `vite build
+      // --config apps/web/vite.tokenless.config.ts` (dist-tokenless) before
+      // the suite, same as the operator build.
+      command: 'node node_modules/vite/bin/vite.js preview --config apps/web/vite.tokenless.config.ts',
+      url: 'http://127.0.0.1:4414',
+      reuseExistingServer: false,
+      timeout: 30_000,
+    },
   ],
 });

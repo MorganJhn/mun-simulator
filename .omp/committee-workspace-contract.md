@@ -354,3 +354,10 @@ empty states, and `tests/e2e/public-view.spec.ts`. Kept: the
 `/api/v1/runs/:id/transcript` API route (read-only public probe still used by
 e2e helpers) and the public-event inspector (public cards without a related
 activity, e.g. `vote.cast`, still open `PublicEventInspector`).
+
+**Reaffirmed (corrective revision 2026-08-07):** the later application-workspace
+revision (ui-revamp Stage 3) accidentally re-introduced a switchable
+Operator/Public split; that regression was removed again. This decision is
+stable: the web application is an operator-only console; public/spectator
+behavior is a backend security/export concern, never a frontend mode. Any
+future UI document claiming a Public View mode is superseded by C14.

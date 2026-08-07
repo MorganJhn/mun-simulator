@@ -60,7 +60,9 @@ matrix. Phase 0 must be green before Phases 1–7 begin.
    `Authorization` + `X-MUN-View: omniscient` on every fetch, and the live
    stream effect exchanges the token for a ticket (EventSource cannot set
    headers) with reconnect-on-error refreshing the ticket. A build without the
-   define ships a public-viewer UI.
+   define FAILS CLOSED at bootstrap (`apps/web/src/main.tsx` operator-config
+   gate, corrective revision §3.5): it renders a configuration error and
+   never mounts a spectator/public workspace.
 5. **Regression suite** `tests/integration/remediation-regressions.test.ts`
    (19 tests) replaces the deleted `tests/integration/known-defects.test.ts`.
    Covers: pause-vs-lease, lease-takeover fencing, late staged writes,

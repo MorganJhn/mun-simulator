@@ -1,4 +1,4 @@
-import { ChevronRight } from 'lucide-react';
+import { PanelLeft } from 'lucide-react';
 import type { WorkspaceSurface } from '../../workspace-model.js';
 import { surfaceLabel } from '../../workspace-model.js';
 
@@ -6,6 +6,10 @@ export type WorkspaceHeaderProps = {
   surface: WorkspaceSurface;
   /** Concise status line, e.g. "Live · Session 2 · Consultation of the Whole". */
   status?: string | undefined;
+  /** §6.1: narrow entry point for the workspace controls sheet. Rendered
+   * only below the rail breakpoint; every center surface keeps a way to
+   * reopen the rail controls once the sheet is closed. */
+  onOpenWorkspaceControls?: (() => void) | undefined;
   primaryActions?: React.ReactNode;
   secondaryActions?: React.ReactNode;
 };
@@ -13,7 +17,7 @@ export type WorkspaceHeaderProps = {
 /** Shared workspace header (ui-revamp §9.1): breadcrumb/surface label,
  * surface title, concise status, primary actions. Never repeats the global
  * application title. */
-export function WorkspaceHeader({ surface, status, primaryActions, secondaryActions }: WorkspaceHeaderProps) {
+export function WorkspaceHeader({ surface, status, onOpenWorkspaceControls, primaryActions, secondaryActions }: WorkspaceHeaderProps) {
   return (
     <header className="ws-header">
       <div className="ws-header__identity">
@@ -24,6 +28,12 @@ export function WorkspaceHeader({ surface, status, primaryActions, secondaryActi
         </div>
       </div>
       <div className="ws-header__actions">
+        {onOpenWorkspaceControls ? (
+          <button type="button" className="btn btn--ghost btn--sm ws-header__controls-trigger" onClick={onOpenWorkspaceControls} aria-label="Open workspace controls" title="Open workspace controls">
+            <PanelLeft size={14} />
+            <span>Workspace controls</span>
+          </button>
+        ) : null}
         {primaryActions}
         {secondaryActions}
       </div>

@@ -99,7 +99,15 @@
   min-height: 0;
 }
 
-/* Narrow (< 960, §15): the stream is the page; controls live in a drawer. */
+/* Narrow (< 960, §15): the stream is the page; controls live in a drawer.
+   The shared header trigger (corrective revision §6.1) is the ONLY narrow
+   entry point to the Workspace controls sheet, so it is hidden whenever the
+   rail is visible and shown only in the drawer regime. Specificity beats
+   the .btn base display so the rule survives the bundle cascade. */
+.ws-header .ws-header__controls-trigger {
+  display: none;
+}
+
 @media (max-width: 959px) {
   .workspace-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -110,6 +118,9 @@
   }
   .workspace-col--right {
     display: none;
+  }
+  .ws-header .ws-header__controls-trigger {
+    display: inline-flex;
   }
 }
 
@@ -312,13 +323,16 @@
 
 .pbp__controls {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: var(--space-2);
 }
 
 .pbp__btn {
   justify-content: flex-start;
   width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -592,16 +606,6 @@
   align-items: center;
   gap: var(--space-2);
   flex: none;
-}
-
-.committee-stream__header .committee-stream__controls-btn {
-  display: none;
-}
-
-@media (max-width: 959px) {
-  .committee-stream__header .committee-stream__controls-btn {
-    display: inline-flex;
-  }
 }
 
 /* ---------------------------------------------------------------------------

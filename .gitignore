@@ -10,6 +10,7 @@ var/
 # Build and test output
 dist/
 apps/*/dist/
+apps/*/dist-tokenless/
 test-results/
 playwright-report/
 output/

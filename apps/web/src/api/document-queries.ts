@@ -1,38 +1,36 @@
 import { useQuery } from '@tanstack/react-query';
 import type { CommitteeDocumentView } from '../types.js';
 import type { PresentationQuestionRow } from '../view-models/presentation.js';
-import { apiRequest, type ApiView } from './client.js';
+import { apiRequest } from './client.js';
 import { workspaceKeys } from './query-keys.js';
 
-/** Documents landing list. The server filters by view: public viewers see
- * only documents whose visibilityScope is public (§14.1). */
-export function useDocuments(runId: string | undefined, view: ApiView) {
-  const options = view === 'operator' ? { refetchInterval: 2000 } : {};
+/** Documents landing list. The operator console always reads the full
+ * operator-visible set; server-side visibility filtering is unchanged. */
+export function useDocuments(runId: string | undefined) {
   return useQuery({
     queryKey: workspaceKeys.documents(runId ?? ''),
-    queryFn: () => apiRequest<CommitteeDocumentView[]>(`/api/v2/runs/${runId}/documents`, { view }),
+    queryFn: () => apiRequest<CommitteeDocumentView[]>(`/api/v2/runs/${runId}/documents`),
     enabled: Boolean(runId),
-    ...options,
+    refetchInterval: 2000,
   });
 }
 
 /** Selected document detail — fetched only when a document is selected. */
-export function useDocument(runId: string | undefined, documentId: string | undefined, view: ApiView) {
+export function useDocument(runId: string | undefined, documentId: string | undefined) {
   return useQuery({
     queryKey: workspaceKeys.document(runId ?? '', documentId ?? ''),
-    queryFn: () => apiRequest<CommitteeDocumentView>(`/api/v2/runs/${runId}/documents/${documentId}`, { view }),
+    queryFn: () => apiRequest<CommitteeDocumentView>(`/api/v2/runs/${runId}/documents/${documentId}`),
     enabled: Boolean(runId && documentId),
   });
 }
 
 /** §Phase-6 question queue (§17.2): raw `draft_resolution_questions` rows
- * for one presentation session. The endpoint ignores view (the rows are
- * public), but the adapter still forwards it for future-proofing. The query
- * key stays out of the private segment map: this data is public. */
-export function usePresentationQuestions(runId: string | undefined, sessionId: string | undefined, view: ApiView | undefined) {
+ * for one presentation session. The rows are public-record data; the query
+ * key stays out of any private segment map. */
+export function usePresentationQuestions(runId: string | undefined, sessionId: string | undefined) {
   return useQuery({
     queryKey: ['workspace', runId ?? '', 'presentation-questions', sessionId ?? ''],
-    queryFn: () => apiRequest<PresentationQuestionRow[]>(`/api/v2/runs/${runId}/sessions/${sessionId}/questions`, { view }),
+    queryFn: () => apiRequest<PresentationQuestionRow[]>(`/api/v2/runs/${runId}/sessions/${sessionId}/questions`),
     enabled: Boolean(runId && sessionId),
   });
 }

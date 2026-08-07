@@ -20,6 +20,7 @@ import type {
   ProceedingsPublicItemVm,
   ProceedingsStepVm,
 } from '../../view-models/proceedings.js';
+import { motionWindowState, type MotionWindowState } from '../../view-models/motions.js';
 import type { MomentAmbientRow, MomentOperationBundle, MomentPublicCard, MomentToolRow } from '../../committeeMoments.model.js';
 import { Menu, Tip } from '../primitives.js';
 import { StreamSearchJump } from '../StreamSearchJump.js';
@@ -455,6 +456,41 @@ const MOMENT_ICONS: Record<string, ReactNode> = {
   question_exchange: <MessageSquareQuote size={14} />,
 };
 
+/** §13.2: motion-window module state — live while the window collects,
+ * closed through the validation/ballot pipeline, historical once the phase
+ * has moved past the motion flow (collapsible). */
+export type MotionWindowModuleState = 'live' | 'closed' | 'historical';
+
+/** §13.2: compact in-flow motion-window status strip rendered inside the
+ * stream scroll region above the first step group — not a dashboard card.
+ * Historical windows collapse via <details>; the label strip stays visible. */
+function MotionWindowModule({ state, moduleState }: { state: MotionWindowState; moduleState: MotionWindowModuleState }) {
+  const orderingLabel = state.ordered ? 'ordering complete' : 'ordering pending';
+  const stats = `${state.submitted} submitted · ${state.valid} valid · ${orderingLabel}`;
+  if (moduleState === 'historical') {
+    return (
+      <details
+        className="motion-window-module motion-window-module--historical"
+        data-state="historical"
+        data-testid="motion-window-module"
+      >
+        <summary className="motion-window-module__summary">
+          <span className="motion-window-module__label">Motion window</span>
+        </summary>
+        <div className="motion-window-module__body">
+          <span className="motion-window-module__stats">{stats}</span>
+        </div>
+      </details>
+    );
+  }
+  return (
+    <div className="motion-window-module" data-state={moduleState} data-testid="motion-window-module">
+      <span className="motion-window-module__label">Motion window</span>
+      <span className="motion-window-module__stats">{stats}</span>
+    </div>
+  );
+}
+
 /** The center column: step-grouped continuous proceedings timeline
  * (ui-revamp §10): public record + private activity groups under a sticky
  * step header — no universal moment-card nesting. */
@@ -474,6 +510,17 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
     () => stepsVm.reduce((total, stepVm) => total + stepVm.publicItems.length + stepVm.privateItems.length + (stepVm.outcome ? 1 : 0), 0),
     [stepsVm],
   );
+
+  // §13.2: motion-window live status — pure derivation over committed events;
+  // the strip renders only when a motion-window step exists in the corpus.
+  const motionWindow = useMemo(() => motionWindowState(events), [events]);
+  const motionWindowModule = useMemo<MotionWindowModuleState | undefined>(() => {
+    if (motionWindow === undefined) return undefined;
+    const phase = run?.phase;
+    if (phase === 'motion_window') return 'live';
+    if (phase === 'motion_validation' || phase === 'motion_ballot') return 'closed';
+    return 'historical';
+  }, [motionWindow, run?.phase]);
 
   const flat = useMemo(() => flattenProceedings(stepsVm, density), [stepsVm, density]);
   const focusable = flat.filter(
@@ -933,6 +980,9 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
         onScroll={handleRegionScroll}
         onKeyDown={handleListKeyDown}
       >
+        {motionWindow && motionWindowModule && density !== 'story' ? (
+          <MotionWindowModule state={motionWindow} moduleState={motionWindowModule} />
+        ) : null}
         {stepsVm.length === 0 ? (
           <div className="committee-stream__empty">
             <SkeletonRowsStub />

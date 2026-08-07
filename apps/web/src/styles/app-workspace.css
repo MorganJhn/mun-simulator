@@ -837,6 +837,82 @@
   display: flex;
 }
 
+/* -- Motion-window status module (ui-revamp §13.2) --------------------------- */
+
+.motion-window-module {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-2) var(--space-3) 0;
+  padding: 6px var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  flex: none;
+}
+
+.motion-window-module[data-state='live'] {
+  border-color: var(--color-primary);
+  background: var(--color-primary-subtle);
+}
+
+.motion-window-module[data-state='closed'] {
+  border-color: var(--color-success);
+  background: var(--color-success-subtle);
+}
+
+.motion-window-module--historical {
+  display: block;
+  background: var(--color-surface-subtle);
+}
+
+.motion-window-module__label {
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.motion-window-module__stats {
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.motion-window-module__summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  cursor: pointer;
+  list-style: none;
+}
+
+.motion-window-module__summary::-webkit-details-marker {
+  display: none;
+}
+
+.motion-window-module__summary::before {
+  content: '›';
+  color: var(--color-text-muted);
+  transform: rotate(0deg);
+  transition: transform 120ms ease;
+}
+
+.motion-window-module--historical[open] .motion-window-module__summary::before {
+  transform: rotate(90deg);
+}
+
+.motion-window-module__body {
+  padding: 4px 0 2px;
+  font-size: var(--text-xs);
+}
+
 /* Narrow: header view control hides to avoid overflow. */
 @media (max-width: 959px) {
   .app-header__view {

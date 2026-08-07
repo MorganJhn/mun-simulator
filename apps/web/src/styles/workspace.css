@@ -2380,3 +2380,62 @@
 .document-inspector__clause { margin: 4px 0; font-size: 12.5px; color: #d7dee8; line-height: 1.45; }
 .document-inspector__clause-index { color: #8b96a8; }
 .document-inspector__presentation { margin: 4px 0; font-size: 12.5px; color: #d7dee8; }
+
+/* ---------------------------------------------------------------------------
+ * Session history inspector (§12.2-§12.3): compact session rows in the
+ * right inspector. Canonical tokens only (styles.css :root).
+ * ------------------------------------------------------------------------- */
+.session-history {
+  list-style: none;
+  margin: 0;
+  padding: var(--space-2) var(--space-4) var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.session-history__row {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  padding: var(--space-3);
+}
+
+.session-history__row[data-status='open'] {
+  border-left: 3px solid var(--color-success);
+}
+
+.session-history__row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.session-history__kind {
+  font-size: var(--text-sm);
+  font-weight: 650;
+  color: var(--color-text);
+}
+
+.session-history__topic {
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  line-height: 1.45;
+}
+
+.session-history__row .definition-list {
+  margin-top: var(--space-2);
+}
+
+.session-history__row .definition-list__row {
+  grid-template-columns: 64px minmax(0, 1fr);
+}
+
+/* Workspace header Sessions entry (ui-revamp §12.2). */
+.session-entry-button.is-active {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+  background: var(--color-primary-subtle);
+}

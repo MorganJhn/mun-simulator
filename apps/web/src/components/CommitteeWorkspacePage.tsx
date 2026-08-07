@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Gavel as GavelIcon, SearchX } from 'lucide-react';
+import { Gavel as GavelIcon, History, SearchX } from 'lucide-react';
 import type {
   ActivityDetail,
   ActivityTraceResponse,
@@ -42,6 +42,8 @@ import {
   type WorkspaceSurface,
 } from '../workspace-model.js';
 import { buildProceedings, proceedingsDefaultOpenStep, proceedingsMomentStep } from '../view-models/proceedings.js';
+import { buildSessionHistory } from '../view-models/sessionHistory.js';
+import { SessionHistoryPanel } from './workspace/SessionHistoryPanel.js';
 import { selectActivityIsHistorical, selectShouldCollapseLeftRail } from '../committeeWorkspace.selectors.js';
 import type { StreamDisplayMode } from './workspace/ProceedingsStream.js';
 import { PlayByPlayControlPanel } from './PlayByPlayControlPanel.js';
@@ -188,6 +190,10 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
     [moments, events, invocations, toolCalls, steps, delegates],
   );
   const publicEvents = useMemo(() => events.filter((item) => item.visibility === 'public'), [events]);
+
+  // Session history (§12.2): pure derivation from the committed events the
+  // stream query already fetched — no extra endpoint.
+  const sessionHistory = useMemo(() => buildSessionHistory(events), [events]);
 
   const terminal = run?.status === 'completed' || run?.status === 'failed';
   const live = run?.status === 'running' || run?.status === 'paused';
@@ -448,6 +454,9 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
       const item = participation.items.find((candidate) => candidate.id === selection.opportunityId);
       return <ParticipationInspector item={item} loading={participation.loading} onClose={closeInspector} />;
     }
+    if (selection.kind === 'sessions') {
+      return <SessionHistoryPanel sessions={sessionHistory} onClose={closeInspector} />;
+    }
     return <EmptyInspectorState />;
   })();
 
@@ -594,7 +603,26 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
         {controls}
       </div>
       <div className="workspace-col workspace-col--center">
-        <WorkspaceHeader surface={surface} status={surfaceStatus} />
+        <WorkspaceHeader
+          surface={surface}
+          status={surfaceStatus}
+          primaryActions={
+            <Button
+              variant="outline"
+              size="sm"
+              icon={<History size={13} />}
+              className={selection.kind === 'sessions' ? 'session-entry-button is-active' : 'session-entry-button'}
+              aria-pressed={selection.kind === 'sessions'}
+              title="Inspect previous sessions"
+              onClick={() => {
+                onSelectionChange({ kind: 'sessions' });
+                setControlsOpen(false);
+              }}
+            >
+              Sessions
+            </Button>
+          }
+        />
         {center}
       </div>
       {desktop ? (
@@ -616,7 +644,9 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
                   ? 'Step'
                   : selection.kind === 'motion'
                     ? 'Motion'
-                    : 'Activity trace'
+                    : selection.kind === 'sessions'
+                      ? 'Sessions'
+                      : 'Activity trace'
           }
           subtitle={
             selection.kind === 'delegate'

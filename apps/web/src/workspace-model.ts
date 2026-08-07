@@ -21,6 +21,7 @@ export type InspectorSelection =
   | { kind: 'substream'; roomId: string }
   | { kind: 'document'; documentId: string }
   | { kind: 'participation'; opportunityId: string }
+  | { kind: 'sessions' }
   | { kind: 'none' };
 
 export type WorkspaceSurfaceAction =

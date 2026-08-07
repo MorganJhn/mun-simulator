@@ -1627,6 +1627,13 @@
   flex: none;
 }
 
+.inspector__header-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: none;
+}
+
 .inspector__eyebrow {
   font-size: 10px;
   font-weight: 700;

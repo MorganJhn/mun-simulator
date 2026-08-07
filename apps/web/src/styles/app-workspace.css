@@ -235,33 +235,34 @@
 
 .ws-participation__item-label {
   font-weight: 550;
+}
+
+.ws-participation__item-action {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-secondary);
   text-transform: capitalize;
 }
 
 .ws-participation__item-meta {
   color: var(--color-text-muted);
+  flex: none;
 }
 
-/* -- Public View (§7.7): the inspector region is reclaimed by the center. ---- */
-
-.workspace-grid--public {
-  grid-template-columns: 336px minmax(680px, 1fr);
+.ws-participation__list--submitted {
+  margin-top: 4px;
 }
 
-@media (max-width: 1449px) and (min-width: 1322px) {
-  .workspace-grid--public {
-    grid-template-columns: 300px minmax(620px, 1fr);
-  }
+.ws-participation__item--submitted {
+  cursor: default;
+  opacity: 0.72;
 }
 
-@media (max-width: 1321px) and (min-width: 960px) {
-  .workspace-grid--public {
-    grid-template-columns: 300px minmax(0, 1fr);
-  }
-}
-
-.workspace-grid--public .workspace-col--right {
-  display: none;
+.ws-participation__item--submitted:hover {
+  background: var(--color-surface);
 }
 
 /* -- Proceedings: procedure rows and groups (§10) ---------------------------- */
@@ -773,14 +774,6 @@
   font-size: var(--text-xs);
 }
 
-/* -- Header view control -------------------------------------------------------- */
-
-.app-header__view {
-  flex: none;
-  display: flex;
-  align-items: center;
-}
-
 /* -- Session bar ------------------------------------------------------------------ */
 
 .session-bar {
@@ -1074,11 +1067,4 @@
   margin-top: 3px;
   font-size: var(--text-xs);
   color: var(--color-text-muted);
-}
-
-/* Narrow: header view control hides to avoid overflow. */
-@media (max-width: 959px) {
-  .app-header__view {
-    display: none;
-  }
 }

@@ -34,8 +34,8 @@ export function operatorToken(): string | undefined {
 
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   // §12.3/§F1: omniscient is requested only alongside a trusted operator
-  // principal; a build without VITE_OPERATOR_TOKEN stays a public viewer and
-  // never asks for elevation.
+  // principal; a build without VITE_OPERATOR_TOKEN fails closed at bootstrap
+  // (main.tsx) — it never renders a spectator workspace.
   const token = operatorToken();
   const headers = { 'Content-Type': 'application/json', ...(token ? { 'X-MUN-View': 'omniscient', Authorization: `Bearer ${token}` } : {}), ...(init?.headers as Record<string, string> | undefined) };
   const response = await fetch(path, { ...init, headers });

@@ -46,28 +46,4 @@ export const workspaceKeys = {
   opportunities: (runId: string, delegateId: string) => ['workspace', runId, 'opportunities', delegateId] as const,
 };
 
-/** Private-scoped query key segments (position 2 within workspace keys).
- * Public View must disable + remove these from the client cache. The
- * server-filtered keys (events, steps, state, control, delegates, stream,
- * documents, substreams lobby) stay enabled in public mode. */
-const PRIVATE_KEY_SEGMENTS: Record<string, true> = {
-  invocations: true,
-  'tool-calls': true,
-  context: true,
-  traces: true,
-  activity: true,
-  'activity-trace': true,
-  'delegate-debug': true,
-  'step-detail': true,
-  'chair-capabilities': true,
-  'chair-commands': true,
-  substream: true, // room detail/messages/members carry private room data
-  participation: true,
-  controllers: true,
-  opportunities: true,
-};
 
-/** True when the query key belongs to a private-scoped workspace query. */
-export function isPrivateQueryKey(key: readonly unknown[]): boolean {
-  return key.length >= 3 && key[0] === 'workspace' && PRIVATE_KEY_SEGMENTS[String(key[2])] === true;
-}

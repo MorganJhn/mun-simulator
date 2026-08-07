@@ -1,14 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ChairCapabilities, ChairCommandView, Delegate } from '../types.js';
-import { apiRequest, type ApiView } from './client.js';
+import { apiRequest } from './client.js';
 import { runKeys, workspaceKeys } from './query-keys.js';
 
 /** Chair capabilities are operator-only; the UI never infers them (§18.1). */
-export function useChairCapabilities(runId: string | undefined, view: ApiView) {
+export function useChairCapabilities(runId: string | undefined) {
   return useQuery({
     queryKey: workspaceKeys.chairCapabilities(runId ?? ''),
-    queryFn: () => apiRequest<ChairCapabilities>(`/api/v2/runs/${runId}/chair-capabilities`, { view }),
-    enabled: Boolean(runId) && view === 'operator',
+    queryFn: () => apiRequest<ChairCapabilities>(`/api/v2/runs/${runId}/chair-capabilities`),
+    enabled: Boolean(runId),
     retry: 1,
   });
 }
@@ -30,7 +30,6 @@ export function useSubmitChairCommand(runId: string | undefined) {
       if (!runId) throw new Error('No run selected.');
       return apiRequest<ChairCommandView>(`/api/v2/runs/${runId}/chair-commands`, {
         method: 'POST',
-        view: 'operator',
         headers: { 'Idempotency-Key': commandId },
         body: JSON.stringify(request),
       });

@@ -10,7 +10,6 @@ import type {
   SubstreamDetail,
   ViewCursor,
 } from '../types.js';
-import type { ApiView } from '../api/client.js';
 import {
   useActivityDetail,
   useActivityTrace,
@@ -37,14 +36,14 @@ import { activityTraceSummary, buildV2TraceTree } from '../traceTree.v2.js';
 import { invocationStep, traceStatus } from '../committeeWorkspace.model.js';
 import { queryClient } from '../query.js';
 import {
-  clearPrivateSelection,
-  publicSafeSurface,
   workspaceSurfaceReducer,
   type InspectorSelection,
   type WorkspaceSurface,
 } from '../workspace-model.js';
 import { buildProceedings, proceedingsDefaultOpenStep, proceedingsMomentStep } from '../view-models/proceedings.js';
 import { buildSessionHistory } from '../view-models/sessionHistory.js';
+import { isParticipationOutstanding } from '../view-models/participation.js';
+import { inspectorSheetMeta, workspaceStatusLabel } from '../view-models/workspace.js';
 import { SessionHistoryPanel } from './workspace/SessionHistoryPanel.js';
 import { selectActivityIsHistorical, selectShouldCollapseLeftRail } from '../committeeWorkspace.selectors.js';
 import type { StreamDisplayMode } from './workspace/ProceedingsStream.js';
@@ -74,8 +73,6 @@ import '../styles/app-workspace.css';
 export type CommitteeWorkspacePageProps = {
   run?: Run | undefined;
   pending?: string | undefined;
-  view: ApiView;
-  onViewChange: (view: ApiView) => void;
   selection: InspectorSelection;
   cursor: ViewCursor;
   onCursorChange: (cursor: ViewCursor) => void;
@@ -128,10 +125,10 @@ function EmptyInspectorState() {
  * The Committee workspace shell (ui-revamp §7-§9): rail | active surface |
  * context inspector. Owns the workspace surface state, the surface-driven
  * queries (selected room/document/trace fetched only when selected), and the
- * responsive rail/sheet rules. Private data is never requested in Public View.
+ * responsive rail/sheet rules. The console is always omniscient (C14).
  */
 export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
-  const { run, pending, view, selection, cursor, onCursorChange, onSelectionChange, onCommand, onOpenRunDetails } = props;
+  const { run, pending, selection, cursor, onCursorChange, onSelectionChange, onCommand, onOpenRunDetails } = props;
 
   const desktop = useMediaQuery(DESKTOP_QUERY);
   const compact = useMediaQuery(COMPACT_QUERY);
@@ -144,10 +141,6 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const navigateSurface = (next: WorkspaceSurface) => {
     setSurface((current) => workspaceSurfaceReducer(current, surfaceActionFor(next)));
   };
-  // Public View forces a public-safe surface (§7.7).
-  useEffect(() => {
-    setSurface((current) => publicSafeSurface(current, view));
-  }, [view]);
 
   const [chairSheetOpen, setChairSheetOpen] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
@@ -162,20 +155,20 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const pendingFocusRef = useRef<string | undefined>(undefined);
 
   // -- Workspace data (all through the api/ adapter boundary) ----------------
-  const eventsQ = useWorkspaceEvents(runId, view);
-  const stateQ = useWorkspaceState(runId, cursor.mode === 'historical' ? cursor.stepSeq : undefined, view);
-  const stepsQ = useWorkspaceSteps(runId, view);
-  const delegatesQ = useWorkspaceDelegates(runId, view);
-  const controlQ = useWorkspaceControl(runId, view);
-  const integrityQ = useWorkspaceIntegrity(runId, view);
-  const streamQ = useWorkspaceStream(runId, view);
-  const invocationsQ = usePrivateInvocations(runId, view);
-  const toolCallsQ = usePrivateToolCalls(runId, view);
-  const contextQ = usePrivateContext(runId, view);
-  const tracesQ = usePrivateTraces(runId, view);
-  const chairCapabilitiesQ = useChairCapabilities(runId, view);
-  const documentsQ = useDocuments(runId, view);
-  const substreamsQ = useSubstreams(runId, view);
+  const eventsQ = useWorkspaceEvents(runId);
+  const stateQ = useWorkspaceState(runId, cursor.mode === 'historical' ? cursor.stepSeq : undefined);
+  const stepsQ = useWorkspaceSteps(runId);
+  const delegatesQ = useWorkspaceDelegates(runId);
+  const controlQ = useWorkspaceControl(runId);
+  const integrityQ = useWorkspaceIntegrity(runId);
+  const streamQ = useWorkspaceStream(runId);
+  const invocationsQ = usePrivateInvocations(runId);
+  const toolCallsQ = usePrivateToolCalls(runId);
+  const contextQ = usePrivateContext(runId);
+  const tracesQ = usePrivateTraces(runId);
+  const chairCapabilitiesQ = useChairCapabilities(runId);
+  const documentsQ = useDocuments(runId);
+  const substreamsQ = useSubstreams(runId);
 
   const events = eventsQ.data ?? [];
   const steps = stepsQ.data ?? [];
@@ -186,17 +179,17 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const documents = documentsQ.data ?? [];
 
   // -- Surface-driven private data -------------------------------------------
-  const grantOptions = useGrantOptions(runId, delegates, view);
+  const grantOptions = useGrantOptions(runId, delegates);
   const [representedDelegateId, setRepresentedDelegateId] = useState<string | undefined>(undefined);
   useEffect(() => { setRepresentedDelegateId(undefined); }, [runId]);
   useEffect(() => {
     setRepresentedDelegateId((current) => current ?? grantOptions[0]?.delegateId);
   }, [grantOptions]);
   const selectedRoomId = surface.kind === 'substream' ? surface.roomId : undefined;
-  const substreamQ = useSubstream(runId, selectedRoomId, representedDelegateId, view);
+  const substreamQ = useSubstream(runId, selectedRoomId, representedDelegateId);
   const selectedDocumentId = surface.kind === 'document' ? surface.documentId : undefined;
 
-  const participation = useParticipation(runId, view, steps);
+  const participation = useParticipation(runId, steps, delegates);
 
   // -- Proceedings view model -------------------------------------------------
   const moments = streamQ.data?.moments ?? [];
@@ -354,13 +347,12 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const selectedPublicEvent = selection.kind === 'public_event' ? publicEvents.find((item) => item.id === selection.eventId) : undefined;
 
   const selectedActivityId = selection.kind === 'activity' ? selection.activityId : undefined;
-  const activityDetail = useActivityDetail(runId, selectedActivityId, view);
-  const activityTrace = useActivityTrace(runId, selectedActivityId, view);
+  const activityDetail = useActivityDetail(runId, selectedActivityId);
+  const activityTrace = useActivityTrace(runId, selectedActivityId);
   const delegateDebug = useDelegateDebug(
     runId,
     selection.kind === 'delegate' ? selection.delegateId : undefined,
     cursor.mode === 'historical' ? cursor.stepSeq : undefined,
-    view,
     selection.kind === 'delegate',
   );
 
@@ -405,11 +397,6 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const leftCollapsed = selectShouldCollapseLeftRail(compact, inspectorOpen);
 
   const inspectorBody = (() => {
-    if (view === 'public') {
-      // Public View never renders private inspectors (cleared on switch,
-      // kept here as a guard — §24.5).
-      return <EmptyInspectorState />;
-    }
     if (selection.kind === 'activity' && activityVm) {
       return (
         <ActivityTraceInspector
@@ -472,7 +459,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
       }
     }
     if (selection.kind === 'participation') {
-      const item = participation.items.find((candidate) => candidate.id === selection.opportunityId);
+      const item = participation.items.find((candidate) => candidate.windowId === selection.windowId && candidate.delegateId === selection.delegateId);
       return <ParticipationInspector item={item} loading={participation.loading} onClose={closeInspector} />;
     }
     if (selection.kind === 'sessions') {
@@ -482,7 +469,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   })();
 
   // -- Left rail (ui-revamp §8) ----------------------------------------------
-  const chairUnavailable = view !== 'operator' || chairCapabilitiesQ.isError;
+  const chairUnavailable = chairCapabilitiesQ.isError;
   const controls = (
     <div className="workspace-controls-stack">
       <PlayByPlayControlPanel
@@ -494,21 +481,32 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
         invocations={invocations}
         pending={pending}
         historical={cursor.mode === 'historical'}
-        blockingItemsCount={participation.items.filter((item) => item.status === 'open' && item.required).length}
+        blockingItemsCount={participation.items.filter((item) => isParticipationOutstanding(item)).length}
         onCommand={onCommand}
-        onOpenRunDetails={onOpenRunDetails}
+        onOpenRunDetails={() => {
+          setControlsOpen(false);
+          onOpenRunDetails?.();
+        }}
         onRewind={(step) => { setJumpRequest({ step, nonce: Date.now() }); }}
       />
-      {view === 'operator' ? (
-        <section className="chair-trigger">
-          <div className="ws-section__label">Chair procedure</div>
-          <Button variant="outline" size="md" className="chair-trigger__button" onClick={() => setChairSheetOpen(true)}>
-            <GavelIcon />
-            Chair actions
-            {chairCapabilitiesQ.data?.actions.some((entry) => entry.enabled) ? <span className="chair-trigger__ready">Ready</span> : null}
-          </Button>
-        </section>
-      ) : null}
+      <section className="chair-trigger">
+        <div className="ws-section__label">Chair procedure</div>
+        <Button
+          variant="outline"
+          size="md"
+          className="chair-trigger__button"
+          onClick={() => {
+            // §6.4: opening the Chair sheet from the narrow controls sheet
+            // closes the controls sheet first — never stack modal sheets.
+            setControlsOpen(false);
+            setChairSheetOpen(true);
+          }}
+        >
+          <GavelIcon />
+          Chair actions
+          {chairCapabilitiesQ.data?.actions.some((entry) => entry.enabled) ? <span className="chair-trigger__ready">Ready</span> : null}
+        </Button>
+      </section>
       <section className="delegates-section">
         <div className="ws-section__label">Delegates</div>
         <DelegateRoster
@@ -520,22 +518,32 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
           onSelect={selectDelegate}
         />
       </section>
-      <WorkspaceResourceNav surface={surface} onNavigate={navigateSurface} substreams={rooms} documents={documents} />
-      {view === 'operator' ? <ParticipationSummary items={participation.items} loading={participation.loading} onOpenItem={(id) => onSelectionChange({ kind: 'participation', opportunityId: id })} /> : null}
+      <WorkspaceResourceNav
+        surface={surface}
+        onNavigate={(next) => {
+          // §6.4: resource navigation from the narrow controls sheet closes
+          // the sheet when a destination is chosen.
+          navigateSurface(next);
+          setControlsOpen(false);
+        }}
+        substreams={rooms}
+        documents={documents}
+      />
+      <ParticipationSummary
+        items={participation.items}
+        loading={participation.loading}
+        onOpenItem={(windowId, delegateId) => {
+          onSelectionChange({ kind: 'participation', windowId, delegateId });
+          setControlsOpen(false);
+        }}
+      />
     </div>
   );
 
   // -- Center surface (ui-revamp §9) ------------------------------------------
-  const surfaceStatus = (() => {
-    if (!run) return undefined;
-    const session = stateQ.data?.activeSession;
-    if (session) {
-      const kind = session.kind.replaceAll('_', ' ');
-      return `Live · Session ${stateQ.data?.sessionCount ?? 0} · ${kind}`;
-    }
-    if (run.status === 'completed') return 'Completed';
-    return run.status === 'failed' ? 'Failed' : 'Paused';
-  })();
+  // §7: status semantics live in the pure view model; run status is the only
+  // source of truth and never contradicts the global header.
+  const surfaceStatus = workspaceStatusLabel(run, stateQ.data);
 
   const center = (() => {
     switch (surface.kind) {
@@ -571,7 +579,6 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
               onSelectionChange({ kind: 'step', stepId });
               setControlsOpen(false);
             }}
-            onOpenControls={() => { setControlsOpen(true); closeInspector(); }}
             jumpRequest={jumpRequest}
           />
         );
@@ -606,7 +613,6 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
             documentId={surface.documentId}
             documents={documents}
             delegates={delegates}
-            view={view}
             onBack={() => navigateSurface({ kind: 'documents' })}
           />
         );
@@ -616,25 +622,32 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const gridClass = [
     'workspace-grid',
     leftCollapsed ? 'workspace-grid--left-collapsed' : '',
-    view === 'public' ? 'workspace-grid--public' : '',
   ].filter(Boolean).join(' ');
+
+  const sheetMeta = inspectorSheetMeta(selection, {
+    delegates,
+    activityDelegateId: activityVm?.activity.delegate_id,
+    publicEventActorId: selectedPublicEvent?.actorId ?? undefined,
+  });
 
   return (
     <div className={gridClass}>
       <div className="workspace-col workspace-col--left">
         {controls}
-        {view === 'operator' ? (
-          <a className="workspace-integrity" href="#diagnostics" data-state={integrityState(integrityQ.data, integrityQ.isError)}>
-            <ShieldCheck size={12} aria-hidden="true" />
-            <span>{integrityLabel(integrityQ.data, integrityQ.isError, integrityQ.isLoading)}</span>
-            <span className="workspace-integrity__link">Diagnostics</span>
-          </a>
-        ) : null}
+        <a className="workspace-integrity" href="#diagnostics" data-state={integrityState(integrityQ.data, integrityQ.isError)}>
+          <ShieldCheck size={12} aria-hidden="true" />
+          <span>{integrityLabel(integrityQ.data, integrityQ.isError, integrityQ.isLoading)}</span>
+          <span className="workspace-integrity__link">Diagnostics</span>
+        </a>
       </div>
       <div className="workspace-col workspace-col--center">
         <WorkspaceHeader
           surface={surface}
           status={surfaceStatus}
+          onOpenWorkspaceControls={() => {
+            setControlsOpen(true);
+            closeInspector();
+          }}
           primaryActions={
             <Button
               variant="outline"
@@ -664,30 +677,8 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
         <SideSheet
           open={inspectorOpen}
           onClose={closeInspector}
-          title={
-            selection.kind === 'delegate'
-              ? 'Delegate'
-              : selection.kind === 'public_event'
-                ? 'Public event'
-                : selection.kind === 'step'
-                  ? 'Step'
-                  : selection.kind === 'motion'
-                    ? 'Motion'
-                    : selection.kind === 'sessions'
-                      ? 'Sessions'
-                      : 'Activity trace'
-          }
-          subtitle={
-            selection.kind === 'delegate'
-              ? selectedDelegate?.country
-              : selection.kind === 'activity'
-                ? delegates.find((item) => item.id === (activityVm?.activity.delegate_id ?? ''))?.country
-                : selection.kind === 'step'
-                  ? `Step ${selection.stepId.slice(-6)}`
-                  : selectedPublicEvent
-                    ? delegates.find((item) => item.id === selectedPublicEvent.actorId)?.country
-                    : undefined
-          }
+          title={sheetMeta.title}
+          subtitle={sheetMeta.subtitle}
           width={440}
           maxWidth={520}
           footer={undefined}
@@ -700,7 +691,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
         <SideSheet
           open={controlsOpen}
           onClose={() => setControlsOpen(false)}
-          title="Play-by-play controls"
+          title="Workspace controls"
           width={360}
           maxWidth={360}
           footer={undefined}

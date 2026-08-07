@@ -1,5 +1,3 @@
-import type { ApiView } from './api/client.js';
-
 /** Workspace surface state (ui-revamp §7.2): Proceedings, Substreams, and
  * Documents are modes of the same Committee workspace — never separate apps
  * and never a bottom panel. */
@@ -18,9 +16,8 @@ export type InspectorSelection =
   | { kind: 'public_event'; eventId: string }
   | { kind: 'step'; stepId: string }
   | { kind: 'motion'; motionId: string }
-  | { kind: 'substream'; roomId: string }
   | { kind: 'document'; documentId: string }
-  | { kind: 'participation'; opportunityId: string }
+  | { kind: 'participation'; windowId: string; delegateId: string }
   | { kind: 'sessions' }
   | { kind: 'none' };
 
@@ -55,48 +52,6 @@ export function workspaceSurfaceReducer(state: WorkspaceSurface, action: Workspa
   }
 }
 
-/** Inspector kinds that may not stay open in Public View (ui-revamp §7.7):
- * activity traces, delegates, steps, rooms, private documents, participation.
- * Public events and motions are public-record objects. */
-const PRIVATE_INSPECTOR_KINDS: Record<string, true> = {
-  activity: true,
-  delegate: true,
-  step: true,
-  substream: true,
-  document: true,
-  participation: true,
-};
-
-/** Public View selection clearing — pure, unit tested (§7.7, §24.5). */
-export function clearPrivateSelection(selection: InspectorSelection, view: ApiView): InspectorSelection {
-  if (view !== 'public') return selection;
-  return selection.kind !== 'none' && PRIVATE_INSPECTOR_KINDS[selection.kind] === true ? { kind: 'none' } : selection;
-}
-
-/** Public View surface forcing (§7.7): private surfaces collapse to a
- * public-safe surface (proceedings; the documents surface renders only
- * backend-visible documents). */
-export function publicSafeSurface(surface: WorkspaceSurface, view: ApiView): WorkspaceSurface {
-  if (view !== 'public') return surface;
-  if (surface.kind === 'substream_lobby' || surface.kind === 'substream') return { kind: 'proceedings' };
-  if (surface.kind === 'document') return { kind: 'documents' };
-  return surface;
-}
-
-/** The inspector selection implied by a workspace surface, when opening a
- * surface should also select it (ui-revamp §7.3: selecting a room may open
- * the room surface). Returns 'none' for surfaces with no inspector object. */
-export function inspectorSelectionForSurface(surface: WorkspaceSurface): InspectorSelection {
-  switch (surface.kind) {
-    case 'substream':
-      return { kind: 'substream', roomId: surface.roomId };
-    case 'document':
-      return { kind: 'document', documentId: surface.documentId };
-    default:
-      return { kind: 'none' };
-  }
-}
-
 /** Humanized surface label for the workspace header. */
 export function surfaceLabel(surface: WorkspaceSurface): string {
   switch (surface.kind) {
@@ -109,6 +64,6 @@ export function surfaceLabel(surface: WorkspaceSurface): string {
     case 'documents':
       return 'Documents';
     case 'document':
-      return 'Document workspace';
+      return 'Document';
   }
 }

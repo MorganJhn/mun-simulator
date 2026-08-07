@@ -15,7 +15,6 @@ import {
 } from 'lucide-react';
 import type { ActiveSession, Delegate, Invocation, MotionInput, MotionView, Run, TraceEvent } from '../../types.js';
 import { compactId, copyText, formatClock, motionLabel, request } from '../../lib.js';
-import type { ApiView } from '../../api/client.js';
 import { usePresentationQuestions } from '../../api/document-queries.js';
 import type {
   ProceedingsPrivateItemVm,
@@ -58,15 +57,12 @@ export type ProceedingsStreamProps = {
   /** The run's active session (state query); the §17.2 question-queue module
    * renders only while a draft-resolution presentation is live. */
   session?: ActiveSession | null | undefined;
-  /** View preference forwarded to the questions adapter (§17.2). */
-  view?: ApiView | undefined;
   historicalBanner: { text: string; actionLabel: string; onReturn: () => void } | undefined;
   onFollowLatest: (value: boolean) => void;
   onSelectActivity: (activityId: string, focusToolCallId?: string) => void;
   onSelectPublicEvent: (eventId: string) => void;
   onSelectDelegate: (delegateId: string) => void;
   onSelectStep: (stepId: string, step: number) => void;
-  onOpenControls: () => void;
   jumpRequest: { step: number; nonce: number } | undefined;
 };
 
@@ -575,14 +571,13 @@ function MotionWindowModule({ state, moduleState }: { state: MotionWindowState; 
  * sessions do not query: their question record derives from committed
  * events instead. The budget is shown only when the session itself carries
  * maxQuestions — never invented from rows. */
-function QuestionQueueModule({ run, session, delegates, view }: {
+function QuestionQueueModule({ run, session, delegates }: {
   run: Run | undefined;
   session: ActiveSession;
   delegates: Delegate[];
-  view: ApiView | undefined;
 }) {
   const runId = run?.id;
-  const questions = usePresentationQuestions(runId, session.id, view);
+  const questions = usePresentationQuestions(runId, session.id);
   const queue = useMemo(
     () => (questions.data ? deriveQuestionQueue(questions.data, delegates) : undefined),
     [questions.data, delegates],
@@ -612,7 +607,7 @@ function QuestionQueueModule({ run, session, delegates, view }: {
  * (ui-revamp §10): public record + private activity groups under a sticky
  * step header — no universal moment-card nesting. */
 export function ProceedingsStream(props: ProceedingsStreamProps) {
-  const { run, stepsVm, events, invocations, delegates, live, followLatest, density, onDensityChange, expandedSteps, onToggleStep, selectedActivityId, selectedEventId, session, view, historicalBanner, onFollowLatest, onSelectActivity, onSelectPublicEvent, onSelectDelegate, onSelectStep, onOpenControls, jumpRequest } = props;
+  const { run, stepsVm, events, invocations, delegates, live, followLatest, density, onDensityChange, expandedSteps, onToggleStep, selectedActivityId, selectedEventId, session, historicalBanner, onFollowLatest, onSelectActivity, onSelectPublicEvent, onSelectDelegate, onSelectStep, jumpRequest } = props;
 
   const regionRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<{ focusInput: () => void }>(null);
@@ -632,8 +627,8 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
   // the strip renders only when a motion-window step exists in the corpus.
   // §16.2: live floor-request cluster for the run's current step — the
   // requesters recorded by floor-request invocations before their
-  // recognition commits. Invocations are only fetched in operator view, so
-  // a public build never renders this cluster.
+  // recognition commits. Invocations are always fetched in the operator
+  // console, so the cluster renders from committed provenance.
   const liveFloorRequesters = useMemo(() => {
     if (!run) return undefined;
     const step = run.stepSeq;
@@ -1139,13 +1134,6 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
               Follow latest: {followLatest ? 'on' : 'off'}
             </button>
           </Tip>
-          <button
-            type="button"
-            className="btn btn--ghost btn--sm committee-stream__controls-btn"
-            onClick={onOpenControls}
-          >
-            <ChevronDown size={14} />Play-by-play controls
-          </button>
         </div>
       </header>
 
@@ -1168,7 +1156,7 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
           <MotionWindowModule state={motionWindow} moduleState={motionWindowModule} />
         ) : null}
         {session?.kind === 'draft_resolution_presentation' && density !== 'story' ? (
-          <QuestionQueueModule run={run} session={session} delegates={delegates} view={view} />
+          <QuestionQueueModule run={run} session={session} delegates={delegates} />
         ) : null}
         {stepsVm.length === 0 ? (
           <div className="committee-stream__empty">

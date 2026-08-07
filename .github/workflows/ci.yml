@@ -151,6 +151,9 @@ jobs:
       - name: Production-build the e2e web app
         run: pnpm exec vite build --config apps/web/vite.e2e.config.ts
         timeout-minutes: 20
+      - name: Build the tokenless web app (operator-config gate e2e)
+        run: pnpm exec vite build --config apps/web/vite.tokenless.config.ts
+        timeout-minutes: 20
       - name: Install Playwright browser
         run: pnpm exec playwright install --with-deps chromium
         timeout-minutes: 20

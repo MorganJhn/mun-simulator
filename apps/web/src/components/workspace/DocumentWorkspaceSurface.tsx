@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { FileText, Lock } from 'lucide-react';
 import type { CommitteeDocumentRevisionView, CommitteeDocumentView, Delegate } from '../../types.js';
-import { apiRequest, type ApiView } from '../../api/client.js';
+import { apiRequest } from '../../api/client.js';
 import { workspaceKeys } from '../../api/query-keys.js';
 import {
   DOCUMENT_TABS,
@@ -20,7 +20,6 @@ export type DocumentWorkspaceSurfaceProps = {
   documentId: string | undefined;
   documents: CommitteeDocumentView[];
   delegates: Delegate[];
-  view: ApiView;
   onBack: () => void;
 };
 
@@ -28,20 +27,20 @@ export type DocumentWorkspaceSurfaceProps = {
  * summary, structured content, and tabs. Tabs appear only when the backend
  * exposes their data — operations/conflicts/roles render an explicit
  * unavailable state rather than invented content (§19.4). */
-export function DocumentWorkspaceSurface({ runId, documentId, documents, delegates, view, onBack }: DocumentWorkspaceSurfaceProps) {
+export function DocumentWorkspaceSurface({ runId, documentId, documents, delegates, onBack }: DocumentWorkspaceSurfaceProps) {
   const [tab, setTab] = useState<DocumentTab>('Document');
 
   const document = useMemo(() => documents.find((item) => item.id === documentId), [documents, documentId]);
 
   const detail = useQuery({
     queryKey: workspaceKeys.document(runId ?? '', documentId ?? ''),
-    queryFn: () => apiRequest<CommitteeDocumentView>(`/api/v2/runs/${runId}/documents/${documentId}`, { view }),
+    queryFn: () => apiRequest<CommitteeDocumentView>(`/api/v2/runs/${runId}/documents/${documentId}`),
     enabled: Boolean(runId && documentId),
   });
 
   const revisions = useQuery({
     queryKey: workspaceKeys.documentRevisions(runId ?? '', documentId ?? ''),
-    queryFn: () => apiRequest<CommitteeDocumentRevisionView[]>(`/api/v2/runs/${runId}/documents/${documentId}/revisions`, { view }),
+    queryFn: () => apiRequest<CommitteeDocumentRevisionView[]>(`/api/v2/runs/${runId}/documents/${documentId}/revisions`),
     enabled: Boolean(runId && documentId),
   });
 
@@ -49,7 +48,7 @@ export function DocumentWorkspaceSurface({ runId, documentId, documents, delegat
   if (!active) {
     return (
       <div className="ws-surface ws-surface--document">
-        <EmptyState icon={<FileText size={20} />} title="Document unavailable" text="The document could not be loaded or is not visible in this view." />
+        <EmptyState icon={<FileText size={20} />} title="Document unavailable" text="The document could not be loaded or is unavailable." />
       </div>
     );
   }

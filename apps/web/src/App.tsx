@@ -1,14 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { AlertCircle, CheckCircle2, X } from 'lucide-react';
+import { AlertCircle, X } from 'lucide-react';
 import { queryClient } from './query.js';
 import { AppHeader } from './components/AppHeader.js';
 import { CommitteeWorkspacePage } from './components/CommitteeWorkspacePage.js';
 import type { InspectorSelection } from './components/CommitteeWorkspacePage.js';
 import type { ViewCursor } from './types.js';
-import type { ApiView } from './api/client.js';
-import { clearPrivateSelection } from './workspace-model.js';
-import { isPrivateQueryKey } from './api/query-keys.js';
 import { DiagnosticsPanel } from './components/DiagnosticsPanel.js';
 import { CommandPalette } from './components/CommandPalette.js';
 import { RunsPage } from './components/RunsPage.js';
@@ -103,19 +100,6 @@ export function App() {
   const [traceActor, setTraceActor] = useState<string | undefined>();
   const [diagTab, setDiagTab] = useState<DiagTab>('state');
   const [selection, setSelection] = useState<InspectorSelection>({ kind: 'none' });
-  // Public / Operator view (ui-revamp §7.1, §7.7): switching to Public View
-  // clears private selection and removes private query data from the cache.
-  const [view, setView] = useState<ApiView>('operator');
-  const switchView = (next: ApiView) => {
-    setView(next);
-    if (next === 'public') {
-      setSelection((current) => clearPrivateSelection(current, 'public'));
-      queryClient.getQueryCache().findAll().forEach((query) => {
-        if (isPrivateQueryKey(query.queryKey)) void queryClient.removeQueries({ queryKey: query.queryKey });
-      });
-      setNotice('Public View: private traces, rooms, documents, and participation data are not shown.');
-    }
-  };
   const [scenarioId, setScenarioId] = useState('paros-2024');
   const [seed, setSeed] = useState('');
   const [mode, setMode] = useState<'mock' | 'provider'>('mock');
@@ -132,7 +116,6 @@ export function App() {
   const [paletteQuery, setPaletteQuery] = useState('');
   const [createSheetOpen, setCreateSheetOpen] = useState(false);
   const [detailsRun, setDetailsRun] = useState<Run | undefined>();
-  const [notice, setNotice] = useState<string | undefined>();
 
   const runs = useQuery({ queryKey: ['runs'], queryFn: () => request<Run[]>('/api/v1/runs') });
   const scenarios = useQuery({ queryKey: ['scenarios'], queryFn: () => request<ScenarioSummary[]>('/api/v1/scenarios') });
@@ -208,11 +191,10 @@ export function App() {
   // alone fans out into hundreds of messages; per-message refetches would
   // storm the API.
   // §F2: the live stream never carries a ?view flag. EventSource cannot set
-  // Authorization headers, so an operator build exchanges its principal for a
-  // short-lived signed stream ticket (scoped to run + view + expiry); a
-  // public build connects without one. Errors close the socket and reconnect
-  // with a fresh ticket, so an expired ticket never silently downgrades the
-  // stream to public.
+  // Authorization headers, so the operator console exchanges its principal
+  // for a short-lived signed stream ticket (scoped to run + view + expiry).
+  // Errors close the socket and reconnect with a fresh ticket, so an expired
+  // ticket never silently downgrades the stream to public.
   useEffect(() => {
     if (!runId) return;
     let disposed = false;
@@ -506,8 +488,6 @@ export function App() {
         onNavigate={navigate}
         run={activeRun}
         scenario={scenario}
-        view={view}
-        onViewChange={switchView}
         onPalette={() => setPaletteOpen(true)}
         onMore={(action) => {
           if (action === 'settings') navigate('settings');
@@ -579,8 +559,6 @@ export function App() {
             <CommitteeWorkspacePage
               run={activeRun}
               pending={pending}
-              view={view}
-              onViewChange={switchView}
               selection={selection}
               onSelectionChange={setSelection}
               cursor={cursor}
@@ -599,7 +577,6 @@ export function App() {
         onResume={(item) => void runCommand(item.id, 'resume')}
         onExport={(item) => void runCommand(item.id, 'export')}
       />
-      {notice ? <div className="notice-toast" role="status"><CheckCircle2 size={16} />{notice}</div> : null}
       {commandError ? (
         <div className="cmd-error" role="alert"><AlertCircle size={16} /><span>{commandError}</span><button type="button" onClick={() => setCommandError(undefined)} aria-label="Dismiss error"><X size={15} /></button></div>
       ) : null}

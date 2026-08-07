@@ -767,3 +767,35 @@ a:hover { color: var(--accent-hover); text-decoration: underline; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }
+
+/* ---------------------------------------------------------------------------
+   Operator-console bootstrap error (§3.5 corrective revision): rendered only
+   when the build has no VITE_OPERATOR_TOKEN. Static, centered, no app shell.
+   --------------------------------------------------------------------------- */
+.operator-config-error {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-3);
+  padding: var(--sp-8);
+  text-align: center;
+  max-width: 560px;
+  margin: 0 auto;
+}
+.operator-config-error h1 {
+  font-size: var(--text-xl);
+  line-height: 1.25;
+}
+.operator-config-error p {
+  color: var(--color-text-muted);
+  max-width: 46ch;
+}
+.operator-config-error code {
+  font-family: var(--font-mono, monospace);
+  background: var(--color-surface-raised, #f1f2f3);
+  padding: 1px 5px;
+  border-radius: 4px;
+}

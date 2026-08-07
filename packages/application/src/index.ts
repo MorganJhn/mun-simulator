@@ -326,7 +326,7 @@ export class HarnessApplication {
     try {
       const run = this.store.getRun(runId); if (!run) throw new Error('Run not found');
       const result = await this.engine(run).advance(runId, { ...(opts?.workerOwner === undefined ? {} : { workerOwner: opts.workerOwner }), ...(opts?.workerEpoch === undefined ? {} : { workerEpoch: opts.workerEpoch }), ...(opts?.signal === undefined ? {} : { signal: opts.signal }) });
-      this.spine.drain(runId);
+      this.spine.catchUpFrom(runId);
       return result;
     } catch (error) {
       const failure = toExecutionError(error);
@@ -472,14 +472,14 @@ export class HarnessApplication {
       else if (type === 'pause') { this.applyControl(runId, 'pause_after_step'); result = this.getRun(runId); }
       else if (type === 'resume') { this.applyControl(runId, 'resume'); result = this.getRun(runId); }
       else result = this.createExports(runId);
-      this.spine.drain(runId);
+      this.spine.catchUpFrom(runId);
       this.store.completeCommand(commandId, result);
       const run = this.getRun(runId);
       this.events.emit('run_committed', runId);
       this.events.emit('run_progress', { runId, requestId: commandId, eventType: type === 'export' ? 'export.ready' : type === 'pause' ? 'pause.requested' : type === 'resume' ? 'run.status_changed' : 'step.committed', stepSeq: run.stepSeq, streamSeq: this.spine.latestSeq(runId) });
       return result;
     } catch (error) {
-      this.spine.drain(runId);
+      this.spine.catchUpFrom(runId);
       const message = error instanceof Error ? error.message : String(error);
       this.store.failCommand(commandId, { message, code: (error as Error & { code?: string }).code ?? null });
       this.events.emit('run_progress', { runId, requestId: commandId, eventType: 'run.error', stepSeq: this.store.getRun(runId)?.stepSeq ?? 0, streamSeq: this.spine.latestSeq(runId) });

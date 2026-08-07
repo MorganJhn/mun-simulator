@@ -29,9 +29,26 @@ export class RuntimeEventService {
     return events;
   }
 
-  /** Publish stored events that this process has not fanned out yet. */
-  drain(runId: string): void {
-    const watermark = this.published.get(runId) ?? this.store.latestSequence(runId);
+  /**
+   * §ARCH-06: seed the in-process publication cursor at the store tail —
+   * nothing is published. Events committed before this process connected
+   * are intentionally NOT live-fanned-out; subscribers observe them via
+   * durable SSE replay from the store. Returns the tail sequence.
+   */
+  seedPublicationCursorAtTail(runId: string): number {
+    const tail = this.store.latestSequence(runId);
+    this.published.set(runId, tail);
+    return tail;
+  }
+
+  /**
+   * §ARCH-06: publish every stored event after the process watermark.
+   * The first call per run seeds the cursor at the current tail (see
+   * seedPublicationCursorAtTail) — the run's pre-connection history is
+   * left to durable replay — then fans out everything committed since.
+   */
+  catchUpFrom(runId: string): void {
+    const watermark = this.published.get(runId) ?? this.seedPublicationCursorAtTail(runId);
     for (const event of this.store.list(runId, watermark, 1000)) this.publish(event);
   }
 

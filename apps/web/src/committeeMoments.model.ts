@@ -229,7 +229,8 @@ function buildToolGroup(rows: MomentToolRow[]): MomentToolGroup[] {
 // Moment building
 // ---------------------------------------------------------------------------
 
-const SPEECH_TYPES = new Set(['speech.delivered']);
+/** §Phase-5: COTW speeches use the standard speech component (§16.4). */
+const SPEECH_TYPES = new Set(['speech.delivered', 'cotw.speech_committed']);
 const MOTION_TYPES = new Set(['motion.submitted']);
 const POINT_TYPES = new Set(['point.raised']);
 const RULING_TYPES = new Set(['point.answered', 'chair.point_ruled', 'chair.point_rejected']);
@@ -246,8 +247,13 @@ function isStrongAnchor(type: string): boolean {
 
 function headlineFor(kind: CommitteeMomentKind, cards: MomentPublicCard[], firstBundle: MomentOperationBundle | undefined, count: number): string {
   switch (kind) {
-    case 'speech':
-      return `${cards[0]?.label ?? 'Speech delivered'}`;
+    case 'speech': {
+      const first = cards[0];
+      if (!first) return 'Speech delivered';
+      // cotw.speech_committed has no label entry; the substance is a
+      // delivered speech, marked as COTW by the stream chip (§16.4).
+      return first.event.type === 'cotw.speech_committed' ? 'Speech delivered' : (first.label ?? 'Speech delivered');
+    }
     case 'motion':
       return count > 1 ? plural(count, 'motion', 'motions') + ' submitted' : 'Motion submitted';
     case 'point_of_order':

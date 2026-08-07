@@ -20,6 +20,7 @@ import type {
   ProceedingsPublicItemVm,
   ProceedingsStepVm,
 } from '../../view-models/proceedings.js';
+import { floorRequestersForStep } from '../../view-models/proceedings.js';
 import { motionWindowState, type MotionWindowState } from '../../view-models/motions.js';
 import type { MomentAmbientRow, MomentOperationBundle, MomentPublicCard, MomentToolRow } from '../../committeeMoments.model.js';
 import { Menu, Tip } from '../primitives.js';
@@ -94,9 +95,11 @@ export function flattenProceedings(stepsVm: ProceedingsStepVm[], density: Stream
           }
         } else if (item.kind === 'concurrent_cluster') {
           for (const row of item.rows) flat.push({ key: row.id, step, kind: 'ambient', row });
-        } else {
+        } else if (item.kind === 'tool_rows') {
           for (const row of item.rows) flat.push({ key: row.id, step, kind: 'tool', row });
         }
+        // floor_requests / listener_batch are informational clusters with no
+        // selectable activity rows; they stay out of search and roving focus.
       }
     }
     if (stepVm.outcome) flat.push({ key: `result-${step}-${stepVm.outcome.id}`, step, kind: 'result' });
@@ -169,13 +172,16 @@ function durationText(bundle: MomentOperationBundle): string | undefined {
 // Public record rows (ui-revamp §10.3-§10.5)
 // ---------------------------------------------------------------------------
 
-/** Speech card: the strongest stream element (§10.4). */
-function SpeechRecordCard({ event, delegates, run, live, selected, onSelect, onSelectDelegate }: {
+/** Speech card: the strongest stream element (§10.4). A COTW speech (inside
+ * a consultation window, preceded by a cotw.* recognition) carries a compact
+ * context chip (§16.4). */
+function SpeechRecordCard({ event, delegates, run, live, selected, cotw, onSelect, onSelectDelegate }: {
   event: TraceEvent;
   delegates: Delegate[];
   run: Run | undefined;
   live: boolean;
   selected: boolean;
+  cotw: boolean;
   onSelect: () => void;
   onSelectDelegate: (id: string) => void;
 }) {
@@ -191,6 +197,7 @@ function SpeechRecordCard({ event, delegates, run, live, selected, onSelect, onS
       <div className="stream-speech__body">
         <div className="stream-speech__head">
           <DelegateIdentityLink delegateId={event.actorId ?? ''} country={country} onSelect={onSelectDelegate} />
+          {cotw ? <span className="speech-card__cotw-mark">Consultation of the whole</span> : null}
           {isLive ? (
             <span className="stream-speech__tag"><Mic size={12} />SPEAKING</span>
           ) : (
@@ -290,17 +297,29 @@ function PointOfOrderRecord({ event, delegates, selected, onSelect, onSelectDele
 }
 
 /** Compact official-record row (§10.3): time | icon | title and detail. No
- * PUBLIC RECORD band on every row. */
-function PublicProcedureRow({ event, delegates, label }: { event: TraceEvent; delegates: Delegate[]; label: string }) {
+ * PUBLIC RECORD band on every row. Recognition rows are enriched with the
+ * recognized country and the engine-recorded requester count (§16.3); the
+ * body keeps the committed event text — provenance is never inferred. */
+function PublicProcedureRow({ event, delegates, label, recognition }: {
+  event: TraceEvent;
+  delegates: Delegate[];
+  label: string;
+  recognition?: { requesterCount: number } | undefined;
+}) {
   const delegate = delegates.find((item) => item.id === event.actorId);
+  const titleParts = [label];
+  if (recognition) {
+    if (delegate) titleParts.push(delegate.country);
+    if (recognition.requesterCount > 0) titleParts.push(`${recognition.requesterCount} requested the floor`);
+  }
   return (
     <article className="stream-procedure">
       <EventTime value={event.createdAt} />
       <span className="stream-procedure__icon" aria-hidden="true"><Gavel size={13} /></span>
       <div className="stream-procedure__body">
-        <span className="stream-procedure__title">{label}</span>
+        <span className="stream-procedure__title">{titleParts.join(' · ')}</span>
         <span className="stream-procedure__text">
-          {delegate ? `${delegate.country} — ` : ''}{event.content}
+          {recognition ? '' : delegate ? `${delegate.country} — ` : ''}{event.content}
         </span>
       </div>
     </article>
@@ -383,6 +402,39 @@ function ConcurrentActivityRow({ row, selected, onSelect, onSelectDelegate }: {
         Inspect
       </button>
     </article>
+  );
+}
+
+/** §16.2 compact floor-request cluster: "Floor requests · France · India".
+ * Only engine-recorded requesters are listed; countries resolve from the
+ * committed delegate roster. */
+function FloorRequestCluster({ requesters, delegates }: { requesters: string[]; delegates: Delegate[] }) {
+  const countries = requesters.map((id) => delegates.find((delegate) => delegate.id === id)?.country ?? id);
+  return (
+    <div className="floor-request-cluster">
+      <span className="floor-request-cluster__heading">Floor requests</span>
+      <span className="floor-request-cluster__list">{countries.join(' · ')}</span>
+    </div>
+  );
+}
+
+/** §16.4 compact listener-batch cluster from the committed system event:
+ * "Listeners · N delegates". `failed` is the engine's own payload term. */
+function ListenerBatchCluster({ listeners, failed, delegates }: {
+  listeners: string[];
+  failed: string[];
+  delegates: Delegate[];
+}) {
+  const countries = listeners.map((id) => delegates.find((delegate) => delegate.id === id)?.country ?? id);
+  return (
+    <div className="listener-batch-cluster">
+      <span className="listener-batch-cluster__heading">Listeners</span>
+      <span className="listener-batch-cluster__list">
+        {listeners.length} {listeners.length === 1 ? 'delegate' : 'delegates'}
+        {countries.length > 0 ? ` · ${countries.join(' · ')}` : ''}
+      </span>
+      {failed.length > 0 ? <span className="listener-batch-cluster__failed">{failed.length} failed</span> : null}
+    </div>
   );
 }
 
@@ -513,6 +565,17 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
 
   // §13.2: motion-window live status — pure derivation over committed events;
   // the strip renders only when a motion-window step exists in the corpus.
+  // §16.2: live floor-request cluster for the run's current step — the
+  // requesters recorded by floor-request invocations before their
+  // recognition commits. Invocations are only fetched in operator view, so
+  // a public build never renders this cluster.
+  const liveFloorRequesters = useMemo(() => {
+    if (!run) return undefined;
+    const step = run.stepSeq;
+    const requesters = floorRequestersForStep(events, invocations, step, step);
+    return requesters.length > 0 ? requesters : undefined;
+  }, [run, events, invocations]);
+
   const motionWindow = useMemo(() => motionWindowState(events), [events]);
   const motionWindowModule = useMemo<MotionWindowModuleState | undefined>(() => {
     if (motionWindow === undefined) return undefined;
@@ -674,7 +737,7 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
     if (item.kind === 'procedure_row') {
       return (
         <div key={item.id} data-row-key={`evt-${item.event.id}`} className="stream-slot stream-slot--event" tabIndex={-1}>
-          <PublicProcedureRow event={item.event} delegates={delegates} label={item.label} />
+          <PublicProcedureRow event={item.event} delegates={delegates} label={item.label} recognition={item.recognition} />
         </div>
       );
     }
@@ -695,7 +758,7 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
           {item.moment.publicCards.map((card) => {
             const event = card.event;
             let body: ReactNode;
-            if (event.type === 'speech.delivered') {
+            if (event.type === 'speech.delivered' || event.type === 'cotw.speech_committed') {
               body = (
                 <SpeechRecordCard
                   event={event}
@@ -703,6 +766,7 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
                   run={run}
                   live={live}
                   selected={selectedEventId === event.id}
+                  cotw={item.kind === 'speech_card' && item.cotw === true}
                   onSelect={() => onSelectCard(card)}
                   onSelectDelegate={onSelectDelegate}
                 />
@@ -816,6 +880,12 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
         </div>
       );
     }
+    if (item.kind === 'floor_requests') {
+      return <FloorRequestCluster key={item.id} requesters={item.requesters} delegates={delegates} />;
+    }
+    if (item.kind === 'listener_batch') {
+      return <ListenerBatchCluster key={item.id} listeners={item.listeners} failed={item.failed} delegates={delegates} />;
+    }
     if (item.kind === 'concurrent_cluster') {
       const speakerCountry = item.speakerId ? delegates.find((delegate) => delegate.id === item.speakerId)?.country : undefined;
       return (
@@ -895,10 +965,13 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
             {stepVm.publicItems.length > 0 ? (
               <div className="stream-public-group">{stepVm.publicItems.map(renderPublicItem)}</div>
             ) : null}
-            {density !== 'story' && stepVm.privateItems.length > 0 ? (
+            {density !== 'story' && (stepVm.privateItems.length > 0 || (liveFloorRequesters && step === run?.stepSeq)) ? (
               <div className="stream-private-group">
                 <div className="stream-private-group__label">Private activity</div>
                 {stepVm.privateItems.map(renderPrivateItem)}
+                {liveFloorRequesters && step === run?.stepSeq && !stepVm.privateItems.some((item) => item.kind === 'floor_requests') ? (
+                  <FloorRequestCluster requesters={liveFloorRequesters} delegates={delegates} />
+                ) : null}
               </div>
             ) : null}
             {stepVm.outcome ? <ResultBlock key="result" result={stepVm.outcome} /> : null}

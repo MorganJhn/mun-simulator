@@ -318,6 +318,85 @@
   color: var(--color-text-muted);
 }
 
+/* -- §16 consultation of the whole ------------------------------------------- */
+
+/* §16.2 compact floor-request cluster: heading + engine-recorded countries. */
+.floor-request-cluster {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: 5px var(--space-4);
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  min-height: 30px;
+}
+
+.floor-request-cluster__heading {
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+  flex: none;
+}
+
+.floor-request-cluster__list {
+  font-weight: 600;
+  color: var(--color-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* §16.4 compact listener-batch cluster: same visual language as the
+ * concurrent cluster, driven by the committed system event payload. */
+.listener-batch-cluster {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: 5px var(--space-4);
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  min-height: 30px;
+}
+
+.listener-batch-cluster__heading {
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+  flex: none;
+}
+
+.listener-batch-cluster__list {
+  font-weight: 600;
+  color: var(--color-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.listener-batch-cluster__failed {
+  color: var(--color-text-muted);
+  flex: none;
+}
+
+/* §16.4 COTW speech context marker on the standard speech card. */
+.speech-card__cotw-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-violet);
+  background: var(--color-violet-subtle);
+  border-radius: 3px;
+  padding: 2px 7px;
+}
+
 .stream-step__committed {
   font-size: 10.5px;
   color: var(--color-text-muted);

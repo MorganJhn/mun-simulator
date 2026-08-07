@@ -170,6 +170,12 @@ export function RunDetailsSheet({ open, onClose, run, scenario, integrity, expor
           />
           {exports && exports.length > 0 ? (
             <div className="run-details__artifact">
+              <p className="run-details__artifact-note">
+                Public record exports exclude private rooms, private documents, traces, memory, notes,
+                principal identity, and controller assignments. Operator audit exports include authorized
+                private committee data but exclude secrets. The audience is enforced by the backend —
+                the frontend never filters the artifact list.
+              </p>
               {exports.map((artifact) => (
                 <div className="run-details__artifact-row" key={artifact.id}>
                   <div className="run-details__artifact-head">

@@ -258,6 +258,12 @@
   background: var(--surface);
 }
 
+.run-details__artifact-note {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted, var(--text-secondary));
+}
+
 .run-details__artifact-row + .run-details__artifact-row {
   border-top: 1px solid var(--line-subtle);
   padding-top: var(--sp-2);

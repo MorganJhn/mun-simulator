@@ -8,6 +8,32 @@ Worktree: `/tmp/mun-ui` (branch `ui/application-workspace-revision`, starting SH
 
 ---
 
+## Corrective revision (2026-08-07) — operator-only console
+
+**Current invariant (C14): the web application is an operator console with
+omniscient access. There is no Public View UI, no Operator/Public toggle, and
+no spectator mode.** `.omp/committee-workspace-contract.md` C14 governs this
+decision and supersedes any historical Public View requirement in
+`ui-revamp-instruction.md`, `redesign-contract.md`, or `redesign-v2-contract.md`.
+
+Stage 3 below accidentally re-introduced a switchable Operator/Public split
+after C14's original removal. That implementation was a **regressed
+intermediate** and has been removed by the corrective revision
+(`revision(1).md`): `ApiView`, `view`/`onViewChange` props, the header
+SegmentedControl, `clearPrivateSelection`, `publicSafeSurface`,
+`isPrivateQueryKey`, `.workspace-grid--public`, `.app-header__view`, and the
+`InspectorSelection` `substream` variant are gone. A tokenless build now
+fails closed at bootstrap (`apps/web/src/main.tsx` operator-config gate)
+instead of shipping a public-viewer UI.
+
+Backend public/spectator behavior is **unchanged and still tested**: request
+principals, `PUBLIC_VISIBILITIES` server-side filtering, public exports with
+their privacy allowlist, stream tickets, substream privacy, and the
+public-record event surface remain backend security contracts, not UI modes.
+`PublicEventInspector` is retained.
+
+---
+
 ## Stage 1 — Baseline audit (frozen 2026-08-07)
 
 ### 1.1 Baseline gate results (starting SHA 2763e7e)
@@ -159,12 +185,15 @@ tooltip + index). Source-owned; no third-party component library.
 
 ### Stage 3 — Workspace shell + public view (commits `22f7d44`, `deb1aa7`)
 
+> **Regressed intermediate (corrective revision):** the Operator/Public split
+> built in this stage was removed again per C14. The workspace shell,
+> surface router, right inspector host, density control, and
+> `CommitteeWorkspacePage` state remain; the Public View branch does not.
+
 Three-column workspace grid (`.workspace-grid`, `.workspace-col--left|center|right`),
 surface switch (proceedings | substream lobby/room | documents | document
 workspace), right inspector host, density control, `CommitteeWorkspacePage`
-state, `App.tsx` Operator/Public view split with private-cache clearing and SSE
-invalidation on `['workspace', runId, ...]` keys. Public View verified live at
-1920 (screenshots `.omp/ui-report/revised/`). `CommitteeStream.tsx` and
+state. `CommitteeStream.tsx` and
 `SubstreamsSection.tsx` deleted (bottom panel removed).
 
 ### Stage 4 — Proceedings revision (complete in `deb1aa7`-era commits)
@@ -304,12 +333,12 @@ Bugs found and fixed during verification (`4c303d8`):
   `.ws-surface--document`; committee spec anchors moved to `.stream-slot` /
   `.stream-step-section`.
 
-Screenshots (revised): `.omp/ui-report/revised/workspace-operator-{1280,960,
-1920}.webp`, `workspace-public-1920.webp` — operator workspace mid-procedure
-(proceedings stream with recognition/floor-request rows, play-by-play
-control, chair procedure, delegates, resource tabs) at 1280×800, 960×700,
-1920×1080; public view at 1920×1080. Visual inspection: no overlap, no
-clipping, no empty panes.
+Screenshots (revised, historical): `.omp/ui-report/revised/workspace-operator-
+{1280,960,1920}.webp` — operator workspace mid-procedure (proceedings stream
+with recognition/floor-request rows, play-by-play control, chair procedure,
+delegates, resource tabs) at 1280×800, 960×700, 1920×1080. The
+`workspace-public-1920.webp` shot of the regressed Public View was **deleted**
+by the corrective revision; a Public View screenshot must not be regenerated.
 
 ---
 
@@ -399,15 +428,18 @@ clipping, no empty panes.
     (server-verified); inspector activity fallback for the missing stream
     `activityId`; COTW window detection never infers session kind from empty
     caucus payloads.
-23. **Public View privacy**: operator-only queries gated (`view ===
-    'operator'` for invocations/tool-calls/context/traces/integrity/
-    chair-capabilities); stream density story mode hides private operations;
-    public stream connects without a ticket.
+23. ~~**Public View privacy**~~ — **Removed by the corrective revision** (C14).
+    The frontend has no view mode; operator queries are always enabled and
+    authorization is the server's job. Stream density story mode still hides
+    private operation rows at the UI's discretion.
 24. **Human/assisted UI**: SubstreamRoom turn composer (form-based, delegate
-    header, idempotent), participation forms unit-ready, chair command sheet
-    for operator-only actions.
-25. **Responsive**: 960/1280/1920 screenshots in `.omp/ui-report/revised/`
-    show the three-column workspace collapsing without overlap or clipping.
+    header, idempotent), participation projection (corrective §5: one row per
+    active human/assisted required delegate, responded state per delegate),
+    chair command sheet for operator-only actions.
+25. **Responsive**: 960/1280/1920 operator screenshots in
+    `.omp/ui-report/revised/` show the three-column workspace collapsing
+    without overlap or clipping; the corrective revision adds a 900×700
+    narrow shot verifying the shared Workspace controls trigger.
 26. **Accessibility**: `tests/e2e/accessibility.spec.ts` passed (a11y tree
     names, keyboard palette, skip-to-content); focus management in
     primitives (onClose ref), reduced-motion gating for the trace graph.
@@ -419,11 +451,13 @@ clipping, no empty panes.
 31. **Build** `pnpm build`: green (vite 6.4.3), chunk warning for the main
     bundle size accepted.
 32. **E2E** `playwright.prod.config.ts --workers=1`: 62 passed / 0 failed
-    (post-rebase).
+    (post-rebase); the corrective revision adds the operator-console and
+    narrow-navigation specs (see the revision report).
 33. **Screenshots**: `.omp/ui-report/revised/` (operator 1280/960/1920,
-    public 1920); baseline set in `.omp/ui-report/baseline/`.
-34. **Remaining limitations**: participation windows bind operator-view data
-    but the human submission forms are not yet interactive (server contract
+    + 900×700 narrow from the corrective revision); the regressed public
+    1920 shot was deleted. Baseline set in `.omp/ui-report/baseline/`.
+34. **Remaining limitations**: participation rows show responded state but
+    the human submission forms are not yet interactive (server contract
     verified by the integration suite; wiring the forms is the next slice);
     stream moments lack `activityId` (inspector uses the invocation
     fallback); main-bundle growth (+65 kB) accepted for the

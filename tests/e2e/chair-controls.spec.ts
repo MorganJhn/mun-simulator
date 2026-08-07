@@ -65,6 +65,8 @@ test.describe('phase 7 procedural chair control', () => {
     await driveToPhase(page, run.id, 'motion_window');
 
     await page.goto(`/#workspace?run=${run.id}`);
+    // The rail exposes one trigger; the sheet hosts the server-driven panel.
+    await page.locator('.chair-trigger__button').click();
     const panel = page.locator('.chair-panel');
     await expect(panel).toBeVisible();
     await expect(panel.getByRole('button', { name: /Open unmoderated caucus/ })).toBeVisible();
@@ -79,7 +81,7 @@ test.describe('phase 7 procedural chair control', () => {
     // The engine executes the command on the next advance.
     await advance(page, 'advance_one_step', run.id);
     await expect(phaseOf(page, run.id)).resolves.toBe('session_execution');
-    await expect(page.locator('.session-status-header')).toContainText('Unmoderated caucus');
+    await expect(page.locator('.session-bar')).toContainText('Unmoderated caucus');
 
     // Close the active session from the panel.
     const closeButton = panel.getByRole('button', { name: /Close active session/ });
@@ -127,12 +129,12 @@ test.describe('phase 7 procedural chair control', () => {
     expect(seeded.ok()).toBe(true);
 
     await page.goto(`/#workspace?run=${run.id}`);
-    const entry = page.locator('.documents-entry__item');
+    await page.locator('.ws-resource-nav__item', { hasText: 'Documents' }).click();
+    const entry = page.locator('.documents-surface__row');
     await expect(entry.first()).toBeVisible({ timeout: 15_000 });
     await entry.first().click();
-    await expect(page.locator('.document-inspector')).toBeVisible();
-    await expect(page.locator('.document-inspector')).toContainText('Approved');
-    await expect(page.locator('.document-inspector')).toContainText('frozen');
-    await expect(page.locator('.document-inspector__title')).toContainText('Transparency');
+    await expect(page.locator('.document-workspace')).toBeVisible();
+    await expect(page.locator('.document-workspace')).toContainText('Approved and frozen');
+    await expect(page.locator('.document-workspace')).toContainText('Transparency and verification measures');
   });
 });

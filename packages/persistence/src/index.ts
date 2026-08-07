@@ -1237,6 +1237,54 @@ for (const change of effects.documentStatusChanges ?? []) {
     }
     return byWindow;
   }
+  /** §audit ARCH-01: application-layer reads move behind the gateway. */
+  activeRunIds(): string[] {
+    return (this.db.prepare("SELECT id FROM runs WHERE status IN ('running','paused')").all() as Array<{ id: string }>).map((row) => row.id);
+  }
+  opportunityRow(runId: string, opportunityId: string): Record<string, unknown> | undefined {
+    return this.db.prepare('SELECT * FROM delegate_action_opportunities WHERE id=? AND run_id=?').get(opportunityId, runId) as Record<string, unknown> | undefined;
+  }
+  documentHead(runId: string, documentId: string): Record<string, unknown> | undefined {
+    return this.db.prepare('SELECT id,title,topic,current_revision,primary_room_id FROM committee_documents WHERE id=? AND run_id=?').get(documentId, runId) as Record<string, unknown> | undefined;
+  }
+  countActiveRoomMembers(runId: string, roomId: string): number {
+    return (this.db.prepare('SELECT COUNT(*) AS n FROM deliberation_room_memberships m JOIN deliberation_rooms r ON r.id=m.room_id WHERE r.run_id=? AND m.room_id=? AND m.status=?').get(runId, roomId, 'active') as { n: number }).n;
+  }
+  activeMembersByRoom(runId: string): Array<{ roomId: string; n: number }> {
+    return this.db.prepare('SELECT m.room_id AS roomId, COUNT(*) AS n FROM deliberation_room_memberships m JOIN deliberation_rooms r ON r.id=m.room_id WHERE r.run_id=? AND m.status=? GROUP BY m.room_id').all(runId, 'active') as Array<{ roomId: string; n: number }>;
+  }
+  activityStatuses(activityIds: string[]): Array<{ id: string; status: string }> {
+    if (activityIds.length === 0) return [];
+    const placeholders = activityIds.map(() => '?').join(',');
+    return this.db.prepare(`SELECT id,status FROM activities WHERE id IN (${placeholders})`).all(...activityIds) as Array<{ id: string; status: string }>;
+  }
+  openedStepSeq(stepId: string): number | undefined {
+    return (this.db.prepare('SELECT step_seq FROM resolution_steps WHERE id=?').get(stepId) as { step_seq: number } | undefined)?.step_seq;
+  }
+  latestAbandonedAttempt(runId: string, intendedStepSeq: number): { id: string } | undefined {
+    return this.db.prepare("SELECT id FROM step_attempts WHERE run_id=? AND status='abandoned' AND intended_step_seq=? ORDER BY started_at DESC LIMIT 1").get(runId, intendedStepSeq) as { id: string } | undefined;
+  }
+  updateRunConfig(runId: string, config: unknown): void {
+    this.db.prepare('UPDATE runs SET config_json=? WHERE id=?').run(JSON.stringify(config), runId);
+  }
+  presentationSessionsForDocument(runId: string, documentId: string): Array<{ id: string; status: string; stage: string }> {
+    return this.db.prepare("SELECT id, status, stage FROM committee_sessions WHERE run_id=? AND session_kind='draft_resolution_presentation' AND json_extract(config_json, '$.draftResolutionId')=? ORDER BY created_at,id").all(runId, documentId) as Array<{ id: string; status: string; stage: string }>;
+  }
+  controlRevision(runId: string): number | undefined {
+    return (this.db.prepare('SELECT control_revision FROM run_control WHERE run_id=?').get(runId) as { control_revision: number } | undefined)?.control_revision;
+  }
+  attemptCountForStep(runId: string, intendedStepSeq: number): number {
+    return (this.db.prepare('SELECT COUNT(*) AS n FROM step_attempts WHERE run_id=? AND intended_step_seq=?').get(runId, intendedStepSeq) as { n: number }).n;
+  }
+  sessionsForRun(runId: string): Array<Record<string, unknown>> {
+    return this.db.prepare('SELECT * FROM committee_sessions WHERE run_id=? ORDER BY id').all(runId) as Array<Record<string, unknown>>;
+  }
+  documentsForRun(runId: string): Array<Record<string, unknown>> {
+    return this.db.prepare('SELECT * FROM committee_documents WHERE run_id=? ORDER BY id').all(runId) as Array<Record<string, unknown>>;
+  }
+  stepSeqByStepId(runId: string): Array<{ id: string; step_seq: number }> {
+    return this.db.prepare('SELECT id,step_seq FROM resolution_steps WHERE run_id=?').all(runId) as Array<{ id: string; step_seq: number }>;
+  }
   submissionRows(runId: string, delegateId?: string): Array<Record<string, unknown>> {
     return delegateId === undefined
       ? this.db.prepare('SELECT * FROM delegate_action_submissions WHERE run_id=? ORDER BY created_at,id').all(runId) as Array<Record<string, unknown>>

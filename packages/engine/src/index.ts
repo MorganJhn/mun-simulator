@@ -182,8 +182,6 @@ export class SimulationEngine {
       case 'motion_validation': return await this.motionValidation(run, state);
       case 'motion_ballot': return await this.motionBallot(run, state);
       case 'session_execution': return await this.executeActiveSession(run, state);
-      case 'document_review':
-        throw new Error('document_review is not implemented in phase 1.');
       case 'run_complete':
         throw new Error('Run is completed');
       default:
@@ -230,7 +228,7 @@ export class SimulationEngine {
     return this.applyCommit(run, state, decision);
   }
   private compactionCandidate(run:RunView):DelegateView|undefined{if(run.phase==='preparation'||run.phase==='conference_reset'||run.phase==='run_complete')return undefined;const delegateId=this.store.compactionCandidate(run.id);return delegateId?this.store.delegates(run.id).find((delegate)=>delegate.id===delegateId):undefined;}
-  private compactionReason(phase:ProceduralPhase,state:State):InvocationReason{return phase==='motion_window'?'motion_intent':phase==='motion_ballot'?'procedural_vote':phase==='document_review'?'motion_intent':phase==='session_execution'?this.sessionCompactionReason(state):'motion_intent';}
+  private compactionReason(phase:ProceduralPhase,state:State):InvocationReason{return phase==='motion_window'?'motion_intent':phase==='motion_ballot'?'procedural_vote':phase==='session_execution'?this.sessionCompactionReason(state):'motion_intent';}
   /** §Phase-1: the session stage the run is currently in decides the reason. */
   private sessionCompactionReason(state:State):InvocationReason{const session=state.activeSession;if(!session||session.kind!=='moderated_caucus')return 'motion_intent';switch(session.stage){case 'floor_window':return 'floor_intent';case 'speech':return 'recognized_speech';case 'listener_batch':return 'listen_to_utterance';case 'formal_point_window':return 'formal_point';case 'point_response':return 'answer_directed_point';default:return 'motion_intent';}}
   private compactSession(run:RunView,state:State,delegate:DelegateView):CommitResult{const scenario=this.store.scenario(run.id);const session=this.store.activeSessionInfo(run.id,delegate.id,'conference');if(!session)throw new Error('Conference session is unavailable for compaction.');const notebook=this.store.readMemory('notebook',run.id,delegate.id);const publicEvents=this.store.events(run.id,'public');const brief=compactionBrief({country:delegate.country,committee:scenario.committee,agenda:scenario.agenda,knowledgeDate:scenario.knowledgeDate,phase:run.phase,cursor:session.cursor,notebook:notebook.content,ownSpeeches:publicEvents.filter((item)=>item.actorId===delegate.id&&item.type==='speech.delivered').map((item)=>item.content),lastPublicEvents:publicEvents.map((item)=>item.content),tools:toolsFor(this.compactionReason(run.phase,state),scenario.procedure.allowPointsOfInformation)});return this.transition(run,state,run.phase,'session.compacted',[event('system','session.compacted',`${delegate.country} received a compacted conference session.`,delegate.id,{fromGeneration:session.id,briefLength:codePointLength(brief)})],undefined,{compactSessions:[{delegateId:delegate.id,brief}]});}

@@ -30,13 +30,11 @@ const delegateActivityType: Record<string, ActivityType> = {
 
 const systemActivityType: Record<ProceduralPhase, ActivityType> = {
   preparation: 'chair_ruling',
-  preparation_finalization: 'chair_ruling',
   conference_reset: 'conference_session_reset',
   motion_window: 'chair_ruling',
   motion_validation: 'validate_and_order_motions',
   motion_ballot: 'chair_ruling',
   session_execution: 'chair_ruling',
-  document_review: 'chair_ruling',
   run_complete: 'complete_run',
 };
 
@@ -118,12 +116,6 @@ export function planNextStep(input: {
       const continuation = state.preparationContinuations?.[delegate.id] ?? 0;
       const reason = continuation >= run.config.limits.preparationContinuations ? 'preparation_finalize' : 'preparation_research';
       add(delegateActivity(run, workerEpoch, 1, retryOrdinal, delegate, reason, `opp_prepare_${run.stepSeq + 1}_${delegate.id}`));
-      break;
-    }
-    case 'preparation_finalization': {
-      const delegate = delegates.find((item) => !(state.prepared ?? []).includes(item.id));
-      if (!delegate) { add(systemActivity(run, workerEpoch, 1, retryOrdinal, 'chair_ruling', 'preparation.completed')); break; }
-      add(delegateActivity(run, workerEpoch, 1, retryOrdinal, delegate, 'preparation_finalize', `opp_prepare_${run.stepSeq + 1}_${delegate.id}`));
       break;
     }
     case 'conference_reset':

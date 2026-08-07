@@ -155,13 +155,13 @@ export function verifySubstreams(store: HarnessDatabase, runId: string): Substre
   const decisions = store.roomSchedulerDecisions(runId) as Array<Record<string, unknown>>;
   const wakes = store.roomWakes(runId) as Array<Record<string, unknown>>;
   const workspaceLinks = store.workspaceLinks(runId) as Array<Record<string, unknown>>;
-  const sessions = store.db.prepare('SELECT * FROM committee_sessions WHERE run_id=? ORDER BY id').all(runId) as Array<Record<string, unknown>>;
-  const documents = store.db.prepare('SELECT * FROM committee_documents WHERE run_id=? ORDER BY id').all(runId) as Array<Record<string, unknown>>;
+  const sessions = store.sessionsForRun(runId);
+  const documents = store.documentsForRun(runId);
   const documentRevisions = store.db
     .prepare('SELECT document_id,revision FROM committee_document_revisions WHERE document_id IN (SELECT id FROM committee_documents WHERE run_id=?) ORDER BY document_id,revision')
     .all(runId) as Array<{ document_id: string; revision: number }>;
   const stepSeqById = new Map(
-    (store.db.prepare('SELECT id,step_seq FROM resolution_steps WHERE run_id=?').all(runId) as Array<{ id: string; step_seq: number }>).map((row) => [row.id, row.step_seq]),
+    store.stepSeqByStepId(runId).map((row) => [row.id, row.step_seq]),
   );
 
   const sessionById = new Map(sessions.map((session) => [String(session.id), session]));

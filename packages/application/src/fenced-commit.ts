@@ -42,7 +42,7 @@ export function executeFencedSystemCommit(store: HarnessDatabase, leases: Sqlite
   if (!acquired.ok) throw new Error('Run lease unavailable');
   // The retry ordinal is deterministic: one plus the number of attempts
   // already started for this step.
-  const prior = store.db.prepare('SELECT COUNT(*) AS n FROM step_attempts WHERE run_id=? AND intended_step_seq=?').get(input.runId, run.stepSeq + 1) as { n: number };
+  const prior = { n: store.attemptCountForStep(input.runId, run.stepSeq + 1) };
   const attemptId = fencedCommitId(input.runId, runHash, run.stepSeq + 1, acquired.epoch, (prior?.n ?? 0) + 1);
   try {
     const state = store.state(input.runId);

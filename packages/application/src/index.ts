@@ -20,6 +20,7 @@ import { parseRunTraces, type InvocationTrace } from '../../traces/src/index.js'
 import { RuntimeEventService } from './runtime-event-service.js';
 import { CommitteeStreamProjector } from './stream-projector.js';
 import { SqlitePollingPublisher } from './polling-publisher.js';
+import { ConflictError, ValidationError } from './errors.js';
 import type { MUNView } from './visibility.js';
 import type { CommitteeDocumentRevisionView, CommitteeDocumentView } from '../../domain/src/documents.js';
 import { ControlService } from './control-service.js';
@@ -96,7 +97,7 @@ export class HarnessApplication {
       store: new SqliteRuntimeEventStore(store.db),
       // §audit PERF-05: only executing runs are polled by default; completed
       // runs with live subscribers stay via explicit subscribe().
-      listActiveRunIds: () => (store.db.prepare("SELECT DISTINCT id FROM runs WHERE status IN ('running','paused','stopping')").all() as Array<{ id: string }>).map((row) => row.id),
+      listActiveRunIds: () => store.activeRunIds(),
       ...(options?.pollIntervalMs === undefined ? {} : { intervalMs: options.pollIntervalMs }),
     });
     this.spine = new RuntimeEventService(new SqliteRuntimeEventStore(store.db), publisher ?? this.pollingPublisher);
@@ -166,10 +167,10 @@ export class HarnessApplication {
       if (waiting.length === 0) continue;
       // The deferred attempt is abandoned at deferral; its row is the
       // durable anchor (intended step = the window's opening step + 1).
-      const stepSeq = (this.store.db.prepare('SELECT step_seq FROM resolution_steps WHERE id=?').get(String(window.opened_step_id ?? '')) as { step_seq: number } | undefined)?.step_seq;
+      const stepSeq = this.store.openedStepSeq(String(window.opened_step_id ?? ''));
       const attemptRow = stepSeq === undefined
         ? undefined
-        : this.store.db.prepare("SELECT id FROM step_attempts WHERE run_id=? AND status='abandoned' AND intended_step_seq=? ORDER BY started_at DESC LIMIT 1").get(runId, stepSeq + 1) as { id: string } | undefined;
+        : this.store.latestAbandonedAttempt(runId, stepSeq + 1);
       return {
         kind: 'awaiting_delegate_input',
         attemptId: attemptRow?.id ?? null,
@@ -219,7 +220,7 @@ export class HarnessApplication {
       ...run.config,
       mockScripting: { motionByRosterPosition: Object.fromEntries(Object.entries(motionByRosterPosition).map(([key, value]) => [Number(key), value])) },
     };
-    this.store.db.prepare('UPDATE runs SET config_json=? WHERE id=?').run(JSON.stringify(config), runId);
+    this.store.updateRunConfig(runId, config);
     this.engines.delete(runId);
     return this.store.getRun(runId)!;
   }
@@ -229,10 +230,10 @@ export class HarnessApplication {
     const requestHash = sha256Canonical(input);
     if (!this.store.reserveCreateRequest(commandId, requestHash)) {
       const cached = this.store.getCreateRequest(commandId);
-      if (!cached) throw Object.assign(new Error('The create reservation disappeared.'), { code: 'create_reservation_lost' });
-      if (cached.requestHash !== requestHash) throw Object.assign(new Error('The Idempotency-Key belongs to a different create request.'), { code: 'idempotency_conflict' });
+      if (!cached) throw new ConflictError('The create reservation disappeared.', 'create_reservation_lost');
+      if (cached.requestHash !== requestHash) throw new ConflictError('The Idempotency-Key belongs to a different create request.', 'idempotency_conflict');
       if (cached.status === 'completed' && cached.result && typeof cached.result === 'object' && 'id' in cached.result) return this.getRun(String((cached.result as { id: string }).id));
-      if (cached.status === 'failed') throw Object.assign(new Error('The original create request failed.'), { code: 'create_failed', failure: cached.failure });
+      if (cached.status === 'failed') throw Object.assign(new ConflictError('The original create request failed.', 'create_failed'), { failure: cached.failure });
       if (cached.leaseExpiresAt && Date.parse(cached.leaseExpiresAt) <= Date.now()) { this.store.releaseCreateRequest(commandId); return this.createRunIdempotent(commandId, input); }
       // §audit PERF-06: concurrent duplicate creates await an in-process
       // promise instead of busy-polling SQLite every 10ms. The holder
@@ -252,22 +253,22 @@ export class HarnessApplication {
         if (this.createWaiters.get(commandId) === waiter) this.createWaiters.delete(commandId);
       }
       const record = this.store.getCreateRequest(commandId);
-      if (!record) throw Object.assign(new Error('The create reservation disappeared.'), { code: 'create_reservation_lost' });
-      if (record.requestHash !== requestHash) throw Object.assign(new Error('The Idempotency-Key belongs to a different create request.'), { code: 'idempotency_conflict' });
+      if (!record) throw new ConflictError('The create reservation disappeared.', 'create_reservation_lost');
+      if (record.requestHash !== requestHash) throw new ConflictError('The Idempotency-Key belongs to a different create request.', 'idempotency_conflict');
       if (record.status === 'completed' && record.result && typeof record.result === 'object' && 'id' in record.result) return this.getRun(String((record.result as { id: string }).id));
-      if (record.status === 'failed') throw Object.assign(new Error('The original create request failed.'), { code: 'create_failed', failure: record.failure });
+      if (record.status === 'failed') throw Object.assign(new ConflictError('The original create request failed.', 'create_failed'), { failure: record.failure });
       if (record.leaseExpiresAt && Date.parse(record.leaseExpiresAt) <= Date.now()) { this.store.releaseCreateRequest(commandId); return this.createRunIdempotent(commandId, input); }
       const deadline = Date.now() + 10_000;
       while (Date.now() < deadline) {
         await new Promise((resolveTick) => setTimeout(resolveTick, 10));
         const next = this.store.getCreateRequest(commandId);
-        if (!next) throw Object.assign(new Error('The create reservation disappeared.'), { code: 'create_reservation_lost' });
-        if (next.requestHash !== requestHash) throw Object.assign(new Error('The Idempotency-Key belongs to a different create request.'), { code: 'idempotency_conflict' });
+        if (!next) throw new ConflictError('The create reservation disappeared.', 'create_reservation_lost');
+        if (next.requestHash !== requestHash) throw new ConflictError('The Idempotency-Key belongs to a different create request.', 'idempotency_conflict');
         if (next.status === 'completed' && next.result && typeof next.result === 'object' && 'id' in next.result) return this.getRun(String((next.result as { id: string }).id));
-        if (next.status === 'failed') throw Object.assign(new Error('The original create request failed.'), { code: 'create_failed', failure: next.failure });
+        if (next.status === 'failed') throw Object.assign(new ConflictError('The original create request failed.', 'create_failed'), { failure: next.failure });
         if (next.leaseExpiresAt && Date.parse(next.leaseExpiresAt) <= Date.now()) { this.store.releaseCreateRequest(commandId); return this.createRunIdempotent(commandId, input); }
       }
-      throw Object.assign(new Error('The create request is still being bootstrapped.'), { code: 'idempotency_conflict' });
+      throw new ConflictError('The create request is still being bootstrapped.', 'idempotency_conflict');
     }
     try {
       const run = await this.createRun(input, commandId);
@@ -288,7 +289,7 @@ export class HarnessApplication {
     try {
       normalizeProviderOrigin(normalized);
     } catch (error) {
-      throw Object.assign(error instanceof Error ? error : new Error('Invalid provider endpoint.'), { code: 'invalid_request' });
+      throw error instanceof ValidationError ? error : new ValidationError(error instanceof Error ? error.message : 'Invalid provider endpoint.', 'invalid_request');
     }
     return normalized;
   }
@@ -432,7 +433,7 @@ export class HarnessApplication {
     const currentRevisionView = this.documents.getRevision(runId, documentId, revision);
     if (!currentRevisionView) throw new Error(`Position paper revision ${revision} not found`);
     const operations = positionPaperReplaceOperations(currentRevisionView.content, { title: input.title, ...(input.clauses === undefined ? {} : { clauses: input.clauses }) }, documentId, revision);
-    const proposal = this.documents.proposeOperations({ runId, delegateId, documentId, opportunityId: `opp_pos_${runId}_${delegateId}_${revision}`, rationale: 'Position paper revision', operations, context: 'preparation', controllerType: 'delegate' });
+    const proposal = this.documents.settleAndStageDocumentOperations({ runId, delegateId, documentId, opportunityId: `opp_pos_${runId}_${delegateId}_${revision}`, rationale: 'Position paper revision', operations, context: 'preparation', controllerType: 'delegate' });
     this.commitDocumentProposal(runId, 'document.operations', 'document.operations', proposal.events, proposal.effects);
     return { documentId, revision: revision + 1 };
   }
@@ -570,9 +571,7 @@ export class HarnessApplication {
     // The session's committed configuration carries the presented document
     // id (draftResolutionId), so the join is explicit, never "all
     // presentation sessions in the run".
-    const sessions = this.store.db.prepare(
-      "SELECT id, status, stage FROM committee_sessions WHERE run_id=? AND session_kind='draft_resolution_presentation' AND json_extract(config_json, '$.draftResolutionId')=? ORDER BY created_at,id",
-    ).all(runId, documentId) as Array<{ id: string; status: string; stage: string }>;
+    const sessions = this.store.presentationSessionsForDocument(runId, documentId);
     // Committed events are attached PER SESSION (the payload names the
     // session that produced them) — never the same full collection on
     // every returned session.

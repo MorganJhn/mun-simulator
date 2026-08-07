@@ -184,7 +184,15 @@ export class DocumentService {
   // Operation proposals (staged, attempt-scoped) + settlement
   // -------------------------------------------------------------------------
 
-  proposeOperations(input: ProposeOperationsInput): ProposedDocumentCommit {
+  /**
+   * §audit ARCH-02: named for its two responsibilities — settle the
+   * operation batch against the current revision AND stage every row
+   * against the owning step attempt (record_state 'staged'; cancellation
+   * abandons them, commitStep commits/rejects them). Not a pure proposal
+   * generator: the staging write is deliberate (attempt-scoped
+   * observability + retry/fencing), and the name says so.
+   */
+  settleAndStageDocumentOperations(input: ProposeOperationsInput): ProposedDocumentCommit {
     const run = this.store.getRun(input.runId);
     if (!run) throw new Error('Run not found');
     const { document, content } = this.load(input.runId, input.documentId);

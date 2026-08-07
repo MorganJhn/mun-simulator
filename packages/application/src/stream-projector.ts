@@ -14,7 +14,9 @@ import type { RuntimeEventService } from './runtime-event-service.js';
 const PROJECTOR_NAME = 'committee-stream-v1';
 // §10.6: bumping this forces a rebuild of existing projections (stored
 // version mismatch is detected in syncTo and rebuilt before serving).
-const PROJECTION_VERSION = 2;
+// §audit STREAM-02: v3 — listener clusters derive counts from per-activity
+// statuses, never additive counters.
+const PROJECTION_VERSION = 3;
 
 export interface MomentDelta {
   /** Moment created by this event. */
@@ -29,9 +31,10 @@ interface ClusterMetadata {
   stepAttemptId: string;
   listenerActivityIds: string[];
   listenerActorIds: string[];
-  completedCount: number;
-  failedCount: number;
-  runningCount: number;
+  /** §audit STREAM-02: current status per listener activity — counts derive
+   * from these states, so a cluster can never stay 'running' after every
+   * listener terminated (additive runningCount could). */
+  listenerStatuses: Record<string, string>;
 }
 
 export class CommitteeStreamProjector {
@@ -259,14 +262,32 @@ export class CommitteeStreamProjector {
       return existing.firstStreamSeq === event.streamSeq && existing.lastStreamSeq === event.streamSeq ? { created: momentId } : { updated: momentId };
     }
     const stepSeq = this.stepSeqOfAttempt(event.runId, event.stepAttemptId);
-    const metadata = existing ? (existing.metadata as unknown as ClusterMetadata) : { triggerRef, activityType: payload.activityType ?? 'listen_to_speech', stepAttemptId: attemptId, listenerActivityIds: [] as string[], listenerActorIds: [] as string[], completedCount: 0, failedCount: 0, runningCount: 0 };
+    const metadata = existing ? (existing.metadata as unknown as ClusterMetadata) : { triggerRef, activityType: payload.activityType ?? 'listen_to_speech', stepAttemptId: attemptId, listenerActivityIds: [] as string[], listenerActorIds: [] as string[], listenerStatuses: {} };
+    // §audit STREAM-02: legacy clusters (pre-v3 metadata) migrate their
+    // counters to per-activity statuses from the durable activities table —
+    // never a stale additive counter carried forward.
+    if (metadata.listenerStatuses === undefined || typeof metadata.listenerStatuses !== 'object') {
+      metadata.listenerStatuses = {};
+      if (metadata.listenerActivityIds.length > 0) {
+        for (const row of this.store.activityStatuses(metadata.listenerActivityIds)) metadata.listenerStatuses[row.id] = row.status;
+      }
+      const legacy = metadata as unknown as Record<string, unknown>;
+      delete legacy.completedCount;
+      delete legacy.failedCount;
+      delete legacy.runningCount;
+    }
     (metadata as ClusterMetadata & { stepSeq?: number | null }).stepSeq = stepSeq;
     if (event.activityId && !metadata.listenerActivityIds.includes(event.activityId)) metadata.listenerActivityIds.push(event.activityId);
     if (event.actorId && !metadata.listenerActorIds.includes(event.actorId)) metadata.listenerActorIds.push(event.actorId);
-    if (status === 'completed') metadata.completedCount += 1;
-    else if (status === 'failed' || status === 'cancelled') metadata.failedCount += 1;
-    else if (status === 'running') metadata.runningCount += 1;
-    const clusterStatus: StreamMomentStatus = metadata.runningCount > 0 ? 'running' : metadata.failedCount > 0 ? 'failed' : 'completed';
+    // §audit STREAM-02: per-activity state replaces additive counters.
+    if (event.activityId) metadata.listenerStatuses[event.activityId] = status;
+    let runningCount = 0;
+    let failedCount = 0;
+    for (const activityStatus of Object.values(metadata.listenerStatuses)) {
+      if (activityStatus === 'scheduled' || activityStatus === 'running' || activityStatus === 'waiting') runningCount += 1;
+      else if (activityStatus === 'failed' || activityStatus === 'cancelled' || activityStatus === 'abandoned') failedCount += 1;
+    }
+    const clusterStatus: StreamMomentStatus = runningCount > 0 ? 'running' : failedCount > 0 ? 'failed' : 'completed';
     if (existing) {
       const updated = this.withRevision(existing, {
         status: clusterStatus,

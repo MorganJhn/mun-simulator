@@ -55,5 +55,3 @@ export type RunBlockingState =
       actionKind: string;
     };
 
-/** Persisted run statuses (§16.5); 'stopping' added to RunStatus. */
-export type ExtendedRunStatus = RunStatus | 'stopping';

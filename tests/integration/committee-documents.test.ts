@@ -114,7 +114,7 @@ describe('committee documents (§Phase-3)', () => {
     const attemptId = `sat_${runHash}_${String(1).padStart(10, '0')}_e1_r2`;
     store.insertAttempt(attemptId, run.id, null, 1, 'preparation', 'document_consolidation', 'running', 'worker', 1, 0, null, now(), null, null, null, 2);
 
-    const proposal = app.documents.proposeOperations({
+    const proposal = app.documents.settleAndStageDocumentOperations({
       runId: run.id,
       delegateId: delegate.id,
       documentId,
@@ -142,7 +142,7 @@ describe('committee documents (§Phase-3)', () => {
     const { store, app, run } = await setup('revision-seed');
     const documentId = await createWorkingPaper(app, run.id);
     const delegate = store.delegates(run.id)[0]!;
-    const proposal = app.documents.proposeOperations({
+    const proposal = app.documents.settleAndStageDocumentOperations({
       runId: run.id,
       delegateId: delegate.id,
       documentId,
@@ -177,7 +177,7 @@ describe('committee documents (§Phase-3)', () => {
     const { store, app, run } = await setup('submit-seed');
     const documentId = await createWorkingPaper(app, run.id);
     const delegate = store.delegates(run.id)[0]!;
-    const first = app.documents.proposeOperations({
+    const first = app.documents.settleAndStageDocumentOperations({
       runId: run.id, delegateId: delegate.id, documentId, opportunityId: 'opp_1', rationale: 'Draft the clause.',
       operations: [add('c1', null, 'Requests verification.')], context: 'document_consolidation', isSponsor: true,
     });
@@ -192,7 +192,7 @@ describe('committee documents (§Phase-3)', () => {
 
     // A further proposal is rejected by the lock (backend-authoritative)
     // and no revision is created.
-    const blocked = app.documents.proposeOperations({
+    const blocked = app.documents.settleAndStageDocumentOperations({
       runId: run.id, delegateId: delegate.id, documentId, opportunityId: 'opp_3', rationale: 'Try to amend.',
       operations: [add('c2', null, 'Unwanted clause.')], context: 'document_consolidation', isSponsor: true,
     });
@@ -223,7 +223,7 @@ describe('committee documents (§Phase-3)', () => {
     expect(row.assigned_symbol).toBe('A/RES/2026/1');
     expect(row.approved_step_id).not.toBeNull();
 
-    const blocked = app.documents.proposeOperations({
+    const blocked = app.documents.settleAndStageDocumentOperations({
       runId: run.id, delegateId: delegate.id, documentId, opportunityId: 'opp_2', rationale: 'Try to amend the frozen text.',
       operations: [add('c1', null, 'No.')], context: 'document_consolidation', isSponsor: true,
     });
@@ -285,12 +285,12 @@ describe('committee documents (§Phase-3)', () => {
     const { store, app, run } = await setup('export-seed');
     const documentId = await createWorkingPaper(app, run.id);
     const delegate = store.delegates(run.id)[0]!;
-    const proposal = app.documents.proposeOperations({
+    const proposal = app.documents.settleAndStageDocumentOperations({
       runId: run.id, delegateId: delegate.id, documentId, opportunityId: 'opp_1', rationale: 'Draft.',
       operations: [add('c1', null, 'Requests verification.')], context: 'document_consolidation', isSponsor: true,
     });
     commitDirect(store, run.id, 'document_consolidation', 'document_consolidation', proposal.events, proposal.effects);
-    const second = app.documents.proposeOperations({
+    const second = app.documents.settleAndStageDocumentOperations({
       runId: run.id, delegateId: delegate.id, documentId, opportunityId: 'opp_2', rationale: 'Revise.',
       operations: [edit('c1', 'Demands verification.', 1)], context: 'document_consolidation', isSponsor: true,
     });
@@ -332,7 +332,7 @@ describe('committee documents (§Phase-3)', () => {
 
     // The read_only lock rejects the proposal authoritatively; the rejected
     // ruling row commits at base revision 0.
-    const blocked = app.documents.proposeOperations({
+    const blocked = app.documents.settleAndStageDocumentOperations({
       runId: run.id, delegateId: delegate.id, documentId, opportunityId: 'opp_2', rationale: 'Draft the clause.',
       operations: [add('c1', null, 'Calls for transparency.')], context: 'document_consolidation', isSponsor: true,
     });
@@ -351,7 +351,7 @@ describe('committee documents (§Phase-3)', () => {
 
     // The identical proposal is now ACCEPTED — the rejected ruling did not
     // authoritatively suppress it.
-    const retry = app.documents.proposeOperations({
+    const retry = app.documents.settleAndStageDocumentOperations({
       runId: run.id, delegateId: delegate.id, documentId, opportunityId: 'opp_3', rationale: 'Draft the clause.',
       operations: [add('c1', null, 'Calls for transparency.')], context: 'document_consolidation', isSponsor: true,
     });

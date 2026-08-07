@@ -12,6 +12,7 @@
  */
 import type { ChairCapabilities, ChairCommandRequest, ChairCommandView, DelegateView, MotionView, ParticipationWindowKind, ProceduralPhase, ProcedureChairCommand, RunView } from '../../contracts/src/index.js';
 import type { DocumentRepository } from '../../ports/src/index.js';
+import { ConflictError } from './errors.js';
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
 import { canTransitionStatus } from '../../domain/src/documents.js';
 import { committeeCompletionReached, sessionFromPassedMotion, type PresentationDocumentResolution } from '../../domain/src/session.js';
@@ -71,8 +72,7 @@ export class ChairCommandService {
   constructor(private readonly store: HarnessDatabase, private readonly documents: DocumentRepository) {}
 
   private controlRevision(runId: string): number {
-    const row = this.store.db.prepare('SELECT control_revision FROM run_control WHERE run_id=?').get(runId) as { control_revision: number } | undefined;
-    return row?.control_revision ?? 0;
+    return this.store.controlRevision(runId) ?? 0;
   }
 
   /**
@@ -87,10 +87,10 @@ export class ChairCommandService {
     const recorded = this.store.getCommandRecord(commandId);
     if (recorded) {
       if (recorded.runId !== runId || recorded.type !== 'chair_command') {
-        throw Object.assign(new Error('The command id was already used for a different request.'), { code: 'idempotency_conflict' });
+        throw new ConflictError('The command id was already used for a different request.', 'idempotency_conflict');
       }
       if (recorded.requestHash !== sha256Canonical(request)) {
-        throw Object.assign(new Error('The command id was already used with different content.'), { code: 'idempotency_conflict' });
+        throw new ConflictError('The command id was already used with different content.', 'idempotency_conflict');
       }
       if (recorded.status === 'completed' && recorded.resultJson) return chairCommandView(JSON.parse(recorded.resultJson) as Record<string, unknown>);
       const row = this.store.chairCommandRow(commandId);

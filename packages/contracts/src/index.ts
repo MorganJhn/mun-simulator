@@ -1,13 +1,13 @@
 import { Type, type Static } from '@sinclair/typebox';
 
 export const RunStatus = Type.Union([
-  Type.Literal('created'), Type.Literal('running'), Type.Literal('pausing'),
-  Type.Literal('stopping'), Type.Literal('paused'), Type.Literal('completed'), Type.Literal('failed')
+  Type.Literal('created'), Type.Literal('running'),
+  Type.Literal('paused'), Type.Literal('completed'), Type.Literal('failed')
 ]);
 export const ProceduralPhase = Type.Union([
-  Type.Literal('preparation'), Type.Literal('preparation_finalization'), Type.Literal('conference_reset'),
+  Type.Literal('preparation'), Type.Literal('conference_reset'),
   Type.Literal('motion_window'), Type.Literal('motion_validation'), Type.Literal('motion_ballot'),
-  Type.Literal('session_execution'), Type.Literal('document_review'), Type.Literal('run_complete')
+  Type.Literal('session_execution'), Type.Literal('run_complete')
 ]);
 export type RunStatus = Static<typeof RunStatus>;
 export type ProceduralPhase = Static<typeof ProceduralPhase>;
@@ -529,7 +529,6 @@ export type {
 } from '../../domain/src/resolution-outcome.js';
 export type {
   ControlAction,
-  ExtendedRunStatus,
   RunControlView,
   RunDesiredState,
   RunExecutionMode,

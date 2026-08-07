@@ -73,12 +73,12 @@ describe('export convergence (§remediation Part VII)', () => {
 
     // Two committed revisions (add + edit) plus a role and a status
     // transition (submit → read_only) plus a staged→abandoned operation.
-    const first = app.documents.proposeOperations({
+    const first = app.documents.settleAndStageDocumentOperations({
       runId: run.id, delegateId: delegate.id, documentId, opportunityId: 'opp_1', rationale: 'Draft.',
       operations: [add('c1', null, 'Requests verification.')], context: 'document_consolidation', isSponsor: true,
     });
     commitDirect(store, run.id, 'document_consolidation', 'document_consolidation', first.events, first.effects);
-    const second = app.documents.proposeOperations({
+    const second = app.documents.settleAndStageDocumentOperations({
       runId: run.id, delegateId: delegate.id, documentId, opportunityId: 'opp_2', rationale: 'Revise.',
       operations: [edit('c1', 'Demands verification.', 1)], context: 'document_consolidation', isSponsor: true,
     });
@@ -89,8 +89,8 @@ describe('export convergence (§remediation Part VII)', () => {
     // commit — the export must mark it non-authoritative.
     const runHash = createHash('sha256').update(run.id).digest('hex').slice(0, 24);
     const attemptId = `sat_${runHash}_${String(store.getRun(run.id)!.stepSeq + 1).padStart(10, '0')}_e1_r2`;
-    store.insertAttempt(attemptId, run.id, null, store.getRun(run.id)!.stepSeq + 1, 'document_review', 'document_consolidation', 'running', 'worker', 1, 0, null, now(), null, null, null, 2);
-    const abandoned = app.documents.proposeOperations({
+    store.insertAttempt(attemptId, run.id, null, store.getRun(run.id)!.stepSeq + 1, 'session_execution', 'document_consolidation', 'running', 'worker', 1, 0, null, now(), null, null, null, 2);
+    const abandoned = app.documents.settleAndStageDocumentOperations({
       runId: run.id, delegateId: delegate.id, documentId, opportunityId: 'opp_4', rationale: 'Never settles.',
       operations: [add('c2', null, 'Unwanted clause.')], context: 'document_consolidation', isSponsor: true, attemptId,
     });
@@ -153,12 +153,12 @@ describe('export convergence (§remediation Part VII)', () => {
     const second = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'iso-2' });
     const firstDoc = await createCommittedDocument(app, first.id);
     const secondDoc = await createCommittedDocument(app, second.id);
-    const firstProposal = app.documents.proposeOperations({
+    const firstProposal = app.documents.settleAndStageDocumentOperations({
       runId: first.id, delegateId: store.delegates(first.id)[0]!.id, documentId: firstDoc, opportunityId: 'opp_1', rationale: 'Draft.',
       operations: [add('c1', null, 'First run clause.')], context: 'document_consolidation', isSponsor: true,
     });
     commitDirect(store, first.id, 'document_consolidation', 'document_consolidation', firstProposal.events, firstProposal.effects);
-    const secondProposal = app.documents.proposeOperations({
+    const secondProposal = app.documents.settleAndStageDocumentOperations({
       runId: second.id, delegateId: store.delegates(second.id)[0]!.id, documentId: secondDoc, opportunityId: 'opp_1', rationale: 'Draft.',
       operations: [add('c1', null, 'Second run clause.')], context: 'document_consolidation', isSponsor: true,
     });
@@ -227,7 +227,7 @@ describe('export convergence (§remediation Part VII)', () => {
     const documentId = await createCommittedDocument(app, run.id);
     // Same-step operations: the document rows share the commit timestamp,
     // which is exactly the tie the id tie-break must resolve.
-    const proposal = app.documents.proposeOperations({
+    const proposal = app.documents.settleAndStageDocumentOperations({
       runId: run.id, delegateId: delegate.id, documentId, opportunityId: 'opp_1', rationale: 'Draft.',
       operations: [add('c1', null, 'Requests verification.'), add('c2', null, 'Calls for reporting.')], context: 'document_consolidation', isSponsor: true,
     });

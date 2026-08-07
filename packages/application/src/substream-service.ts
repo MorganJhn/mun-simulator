@@ -270,7 +270,7 @@ export class SubstreamService {
     if (row.parent_session_id === null || String(row.parent_session_id) !== body.expectedParentSessionId) {
       throw Object.assign(new Error('The room parent session does not match the submission.'), { code: 'room_state_conflict' });
     }
-    const opportunity = this.store.db.prepare('SELECT * FROM delegate_action_opportunities WHERE id=? AND run_id=?').get(submission.opportunity_id, runId) as Record<string, unknown> | undefined;
+    const opportunity = this.store.opportunityRow(runId, submission.opportunity_id);
     if (!opportunity) throw Object.assign(new Error('The opportunity does not exist in this run.'), { code: 'opportunity_conflict' });
     if (String(opportunity.delegate_id) !== delegateId) throw Object.assign(new Error('The opportunity belongs to a different delegate.'), { code: 'opportunity_conflict' });
     if (String(opportunity.status) !== 'open') throw Object.assign(new Error('The opportunity is not open for submission.'), { code: 'opportunity_conflict' });
@@ -358,7 +358,7 @@ export class SubstreamService {
 
   private documentFor(runId: string, row: Record<string, unknown>): SubstreamDocument | null {
     if (row.primary_document_id === null) return null;
-    const document = this.store.db.prepare('SELECT id,title,topic,current_revision,primary_room_id FROM committee_documents WHERE id=? AND run_id=?').get(String(row.primary_document_id), runId) as Record<string, unknown> | undefined;
+    const document = this.store.documentHead(runId, String(row.primary_document_id));
     if (!document) return null;
     return {
       id: String(document.id),
@@ -370,12 +370,12 @@ export class SubstreamService {
   }
 
   private activeMemberCount(runId: string, roomId: string): number {
-    const row = this.store.db.prepare('SELECT COUNT(*) AS n FROM deliberation_room_memberships m JOIN deliberation_rooms r ON r.id=m.room_id WHERE r.run_id=? AND m.room_id=? AND m.status=?').get(runId, roomId, 'active') as { n: number };
+    const row = { n: this.store.countActiveRoomMembers(runId, roomId) };
     return row.n;
   }
 
   private activeMemberCounts(runId: string): Map<string, number> {
-    const rows = this.store.db.prepare('SELECT m.room_id AS roomId, COUNT(*) AS n FROM deliberation_room_memberships m JOIN deliberation_rooms r ON r.id=m.room_id WHERE r.run_id=? AND m.status=? GROUP BY m.room_id').all(runId, 'active') as Array<{ roomId: string; n: number }>;
+    const rows = this.store.activeMembersByRoom(runId);
     return new Map(rows.map((row) => [row.roomId, row.n]));
   }
 }

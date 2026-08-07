@@ -10,6 +10,7 @@ import type { CommitEffects } from '../../../packages/persistence/src/index.js';
 import { ChairCommandRequestSchema, CommandSchema, CreateRunSchema, DelegateParamsSchema, DocumentIdParamsSchema, DocumentRevisionParamsSchema, ErrorResponseSchema, ExportParamsSchema, MotionIdParamsSchema, ProviderParamsSchema, ProviderProbeSchema, RunIdParamsSchema, RunViewSchema, RuntimeSettingsSchema, SessionIdParamsSchema, StateQuerySchema, SubstreamActionBodySchema, SubstreamMessagesQuerySchema, SubstreamRoomParamsSchema, SubstreamSubmissionBodySchema, ToolCallViewSchema, type ChairCommandRequest, type RoomTurnSubmissionToolArgs, type RunConfig } from '../../../packages/contracts/src/index.js';
 import type { ControlAction } from '../../../packages/domain/src/run-control.js';
 import { requireDelegateGrant, requireOperator, requireOperatorGlobal, resolvePrincipal, resolveRepresentedDelegate, resolveView, type MUNView, type RequestPrincipal } from '../../../packages/application/src/visibility.js';
+import { ConflictError, ForbiddenError, InternalInvariantError, NotFoundError, ProviderError, StaleExpectationError, ValidationError } from '../../../packages/application/src/errors.js';
 import { SubstreamService, type SubstreamAction } from '../../../packages/application/src/substream-service.js';
 export function buildServer(app: HarnessApplication) {
   const requestedLogLevel=process.env.MUN_LOG_LEVEL??'info';const logLevel=['fatal','error','warn','info','debug','trace','silent'].includes(requestedLogLevel)?requestedLogLevel:'info';

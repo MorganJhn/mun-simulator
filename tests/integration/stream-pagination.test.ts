@@ -159,7 +159,7 @@ describe('stream pagination + projector concurrency (§10)', () => {
     const snapshot = app.streamSnapshot(run.id, 0, 200);
     expect(snapshot.latestStreamSeq).toBe(app.spine.latestSeq(run.id));
     const state = app.store.db.prepare('SELECT projection_version,projection_generation FROM stream_projection_state WHERE run_id=?').get(run.id) as { projection_version: number; projection_generation: number };
-    expect(state.projection_version).toBe(2);
+    expect(state.projection_version).toBe(3); // §audit STREAM-02: projector v3 (per-activity listener statuses)
     expect(state.projection_generation).toBe(1);
     expect((snapshot.moments as unknown[]).length).toBeGreaterThan(0);
     store.close();

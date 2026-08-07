@@ -6,8 +6,11 @@ describe('procedure transitions', () => {
   it('allows session execution to self-advance, return to motions, or complete', () => {
     expect(() => assertTransition('session_execution', 'session_execution')).not.toThrow();
     expect(() => assertTransition('session_execution', 'motion_window')).not.toThrow();
-    expect(() => assertTransition('session_execution', 'document_review')).not.toThrow();
     expect(() => assertTransition('session_execution', 'run_complete')).not.toThrow();
+  });
+  it('§audit ARCH-04: the removed residue phases are not valid phases', () => {
+    expect(() => assertTransition('session_execution', 'document_review' as ProceduralPhase)).toThrow('Illegal phase transition');
+    expect(() => assertTransition('preparation', 'preparation_finalization' as ProceduralPhase)).toThrow('Illegal phase transition');
   });
   it('allows the ballot and validation to open a session', () => {
     expect(() => assertTransition('motion_validation', 'session_execution')).not.toThrow();

@@ -3,7 +3,7 @@
  * scope — never the document type — and committee/private documents never
  * leak into public streams, spectator reads, or public exports.
  *
- * Regression guard for the audit finding "proposeOperations emits ALL
+ * Regression guard for the audit finding "settleAndStageDocumentOperations emits ALL
  * document events with visibility 'public' regardless of scope".
  */
 import { describe, expect, it } from 'vitest';
@@ -60,7 +60,7 @@ describe('PRIV-01: document event visibility follows scope, not type', () => {
     expect(doc.events[0]!.visibility).toBe('delegate_private');
     commitDirect(store, run.id, 'document.created', 'document.created', doc.events, doc.effects);
 
-    const proposal = app.documents.proposeOperations({
+    const proposal = app.documents.settleAndStageDocumentOperations({
       runId: run.id, delegateId: delegate.id, documentId: doc.effects.documentCreates![0]!.id,
       opportunityId: 'opp_1', rationale: 'Draft clause', context: 'preparation',
       operations: [{ type: 'add_clause', clauseId: 'c1', section: 'operative', afterClauseId: null, text: 'Calls for transparency.' }],

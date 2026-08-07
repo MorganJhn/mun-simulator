@@ -1,3 +1,4 @@
+import { ConflictError, StaleExpectationError } from './errors.js';
 /**
  * §Phase-7 controller-neutral delegate architecture.
  *
@@ -312,7 +313,7 @@ export class DelegateControlService {
     const duplicate = this.store.submissionRows(runId, submission.delegateId).find((row) => row.command_id === submission.commandId);
     if (duplicate) {
       if (duplicate.payload_hash === sha256Canonical(submission.payload)) return duplicate as unknown as DelegateActionSubmission;
-      throw Object.assign(new Error('The command id was already used for a different submission.'), { code: 'idempotency_conflict' });
+      throw new ConflictError('The command id was already used for a different submission.', 'idempotency_conflict');
     }
     const status = errors.length === 0 ? 'validated' : 'rejected';
     this.store.insertDelegateActionSubmission({

@@ -35,14 +35,12 @@ export function evaluateSpeech(text: string, speakerSeconds: number, wordsPerMin
   return { kind: 'publish', targetWords, published: text };
 }
 const NEXT: Record<ProceduralPhase, ProceduralPhase[]> = {
-  preparation: ['preparation', 'preparation_finalization', 'conference_reset'],
-  preparation_finalization: ['preparation_finalization', 'conference_reset'],
+  preparation: ['preparation', 'conference_reset'],
   conference_reset: ['motion_window'],
   motion_window: ['motion_validation', 'session_execution', 'run_complete'],
   motion_validation: ['motion_ballot', 'session_execution'],
   motion_ballot: ['motion_ballot', 'session_execution'],
-  session_execution: ['session_execution', 'motion_window', 'document_review', 'run_complete'],
-  document_review: ['document_review', 'motion_window', 'session_execution', 'run_complete'],
+  session_execution: ['session_execution', 'motion_window', 'run_complete'],
   run_complete: [],
 };
 export function assertTransition(from: ProceduralPhase, to: ProceduralPhase): void { if (!NEXT[from].includes(to)) throw new Error(`Illegal phase transition: ${from} -> ${to}`); }

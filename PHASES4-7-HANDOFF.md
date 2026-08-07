@@ -34,7 +34,7 @@ records.
   | `7f0fcae` | fix(remediation): public exports are allowlisted, not denylisted |
   | `aeb7b1d` | docs(remediation): expand CI gate, update docs, fix e2e close contract |
 
-- **Ending SHA:** `aeb7b1d` (see §Final gate for the verification run on
+- **Ending SHA:** `2c74603` (see §Final gate for the verification run on
   this commit; the CI job names and workflow are updated in the same
   series — see §CI).
 
@@ -215,7 +215,7 @@ Known limitations).
 
 ## Final gate (11 commands, local)
 
-| Command | Result (final SHA `aeb7b1d`) |
+| Command | Result (final SHA `2c74603`) |
 |---|---|
 | `pnpm lint` | 0 issues |
 | `pnpm typecheck` | 0 errors |
@@ -235,7 +235,7 @@ Known limitations).
   workflow was expanded and renamed per §15 but no workflow run exists
   yet. The required §15.3 CI evidence (workflow run id, job conclusions)
   will be produced from that run once triggered. The complete 11-command
-  local gate ran green on the final SHA `aeb7b1d` (above).
+  local gate ran green on the final SHA `2c74603` (above).
 - E2E flake class: within one Playwright invocation the e2e API database
   accumulates across all 62 specs (it is wiped only at API boot), so
   late-running specs can time out on the Runs-page audit flood on

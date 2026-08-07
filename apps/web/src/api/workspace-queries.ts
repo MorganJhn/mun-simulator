@@ -7,6 +7,7 @@ import type {
   ContextReading,
   Delegate,
   DelegateDebug,
+  IntegrityReport,
   Invocation,
   InvocationTrace,
   ProceduralState,
@@ -91,6 +92,18 @@ export function useWorkspaceControl(runId: string | undefined, view: ApiView) {
     queryFn: () => apiRequest<RunControlView>(`/api/v2/runs/${runId}/control`, { view }),
     enabled: Boolean(runId),
     refetchInterval: 1500,
+  });
+}
+
+/** Workspace integrity status (ui-revamp §18.8): the workspace renders only a
+ * compact passed/warning/unavailable line with a link to Diagnostics — never
+ * the full report. Operator view only; Public View never requests it. */
+export function useWorkspaceIntegrity(runId: string | undefined, view: ApiView) {
+  return useQuery({
+    queryKey: runKeys.integrity(runId ?? ''),
+    queryFn: () => apiRequest<IntegrityReport>(`/api/v1/runs/${runId}/integrity`, { view }),
+    enabled: Boolean(runId) && view === 'operator',
+    retry: false,
   });
 }
 

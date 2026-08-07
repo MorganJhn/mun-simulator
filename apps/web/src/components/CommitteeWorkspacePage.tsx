@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Gavel as GavelIcon, History, SearchX } from 'lucide-react';
+import { Gavel as GavelIcon, History, SearchX, ShieldCheck } from 'lucide-react';
 import type {
   ActivityDetail,
   ActivityTraceResponse,
   Delegate,
   DelegateDebug,
+  IntegrityReport,
   Run,
   SubstreamDetail,
   ViewCursor,
@@ -21,6 +22,7 @@ import {
   useWorkspaceControl,
   useWorkspaceDelegates,
   useWorkspaceEvents,
+  useWorkspaceIntegrity,
   useWorkspaceState,
   useWorkspaceSteps,
   useWorkspaceStream,
@@ -97,6 +99,18 @@ function useMediaQuery(query: string): boolean {
   return matches;
 }
 
+type IntegrityState = 'passed' | 'warning' | 'unavailable';
+
+function integrityState(report: IntegrityReport | undefined, isError: boolean): IntegrityState {
+  if (isError || !report) return 'unavailable';
+  return report.ok ? 'passed' : 'warning';
+}
+
+function integrityLabel(report: IntegrityReport | undefined, isError: boolean, isLoading: boolean): string {
+  if (isError || !report) return isLoading ? 'Integrity checking…' : 'Integrity unavailable';
+  return report.ok ? 'Integrity checks passed' : 'Integrity warning';
+}
+
 /** Empty inspector state. */
 function EmptyInspectorState() {
   return (
@@ -153,6 +167,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const stepsQ = useWorkspaceSteps(runId, view);
   const delegatesQ = useWorkspaceDelegates(runId, view);
   const controlQ = useWorkspaceControl(runId, view);
+  const integrityQ = useWorkspaceIntegrity(runId, view);
   const streamQ = useWorkspaceStream(runId, view);
   const invocationsQ = usePrivateInvocations(runId, view);
   const toolCallsQ = usePrivateToolCalls(runId, view);
@@ -601,6 +616,13 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
     <div className={gridClass}>
       <div className="workspace-col workspace-col--left">
         {controls}
+        {view === 'operator' ? (
+          <a className="workspace-integrity" href="#diagnostics" data-state={integrityState(integrityQ.data, integrityQ.isError)}>
+            <ShieldCheck size={12} aria-hidden="true" />
+            <span>{integrityLabel(integrityQ.data, integrityQ.isError, integrityQ.isLoading)}</span>
+            <span className="workspace-integrity__link">Diagnostics</span>
+          </a>
+        ) : null}
       </div>
       <div className="workspace-col workspace-col--center">
         <WorkspaceHeader

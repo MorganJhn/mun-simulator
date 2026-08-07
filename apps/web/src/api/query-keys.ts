@@ -6,6 +6,7 @@ export const runKeys = {
   scenarios: ['scenarios'] as const,
   settings: ['settings'] as const,
   export: (runId: string) => ['exports', runId] as const,
+  integrity: (runId: string) => ['integrity', runId] as const,
 };
 
 export const workspaceKeys = {

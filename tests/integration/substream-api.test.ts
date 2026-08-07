@@ -76,7 +76,7 @@ describe('substream v2 API (§C)', () => {
     }
   });
 
-  it('member delegate sees messages; a non-member sees none', async () => {
+  it('member delegate sees messages; a non-member sees none; grants gate the represented delegate', async () => {
     const { store, app, runId } = await completedRun();
     const server = buildServer(app);
     try {
@@ -85,26 +85,54 @@ describe('substream v2 API (§C)', () => {
       const members = store.roomMemberships(runId, roomId).filter((row) => String(row.status) === 'active');
       expect(members.length).toBeGreaterThan(0);
       const memberId = String(members[0]!.delegate_id);
-      const nonMemberId = store.delegates(runId).find((delegate) => delegate.id !== memberId && !store.roomMemberships(runId, roomId).some((row) => String(row.delegate_id) === delegate.id))!.id;
       const allMessages = store.roomMessages(runId, roomId);
       expect(allMessages.length).toBeGreaterThan(0);
 
-      const asMember = await server.inject({ method: 'GET', url: `/api/v2/runs/${runId}/substreams/${roomId}/messages`, headers: { 'x-mun-delegate': memberId } });
+      // A delegate principal with a grant for the member reads the room;
+      // the header alone never authorizes (§5.2).
+      app.assignDelegateController(runId, memberId, 'human', 'principal-m');
+      process.env.MUN_PRINCIPAL_TOKENS = JSON.stringify({ 'principal-m': 'secret-m' });
+      const grantedHeaders = { 'x-mun-delegate': memberId, authorization: 'Bearer secret-m' };
+      const asMember = await server.inject({ method: 'GET', url: `/api/v2/runs/${runId}/substreams/${roomId}/messages`, headers: grantedHeaders });
       expect(asMember.statusCode).toBe(200);
       expect((asMember.json() as { messages: unknown[] }).messages.length).toBe(allMessages.length);
 
-      const asNonMember = await server.inject({ method: 'GET', url: `/api/v2/runs/${runId}/substreams/${roomId}/messages`, headers: { 'x-mun-delegate': nonMemberId } });
-      expect(asNonMember.statusCode).toBe(200);
-      expect((asNonMember.json() as { messages: unknown[] }).messages).toEqual([]);
+      // Same member id WITHOUT a grant: the header is inert — 403, and no
+      // private rows are returned.
+      const spoofed = await server.inject({ method: 'GET', url: `/api/v2/runs/${runId}/substreams/${roomId}/messages`, headers: { 'x-mun-delegate': memberId } });
+      expect(spoofed.statusCode).toBe(403);
+      expect((spoofed.json() as { error: { code: string } }).error.code).toBe('delegate_control_forbidden');
 
+      // A granted principal cannot represent a different delegate.
+      const otherDelegate = store.delegates(runId).find((delegate) => delegate.id !== memberId)!;
+      const crossRepresent = await server.inject({ method: 'GET', url: `/api/v2/runs/${runId}/substreams/${roomId}/messages`, headers: { 'x-mun-delegate': otherDelegate.id, authorization: 'Bearer secret-m' } });
+      expect(crossRepresent.statusCode).toBe(403);
+
+      // Ending the assignment removes the grant (§5.6 item 5).
+      const assignment = app.listControllerAssignments(runId).find((row) => row.delegateId === memberId)!;
+      app.delegateControl(runId).endAssignment(runId, String(assignment.id));
+      const ended = await server.inject({ method: 'GET', url: `/api/v2/runs/${runId}/substreams/${roomId}/messages`, headers: grantedHeaders });
+      expect(ended.statusCode).toBe(403);
+
+      // No header at all: public facts only, private arrays empty.
       const asPublic = await server.inject({ method: 'GET', url: `/api/v2/runs/${runId}/substreams/${roomId}/messages` });
       expect(asPublic.statusCode).toBe(200);
       expect((asPublic.json() as { messages: unknown[] }).messages).toEqual([]);
+
+      // An operator may inspect every room and every message.
+      const asOperator = await server.inject({ method: 'GET', url: `/api/v2/runs/${runId}/substreams/${roomId}/messages`, headers: { 'x-mun-view': 'omniscient', authorization: `Bearer ${OPERATOR_TOKEN}` } });
+      expect(asOperator.statusCode).toBe(200);
+      expect((asOperator.json() as { messages: unknown[] }).messages.length).toBe(allMessages.length);
 
       // An invite_only room stays hidden from a non-member viewer.
       const inviteOnly = store.roomRows(runId).find((row) => String(row.access) === 'invite_only')!;
       const hidden = await server.inject({ method: 'GET', url: `/api/v2/runs/${runId}/substreams/${String(inviteOnly.id)}` });
       expect(hidden.statusCode).toBe(403);
+      // ... even when the caller supplies an active member id without a grant.
+      const inviteMembers = store.roomMemberships(runId, String(inviteOnly.id)).filter((row) => String(row.status) === 'active');
+      const inviteMemberId = String(inviteMembers[0]!.delegate_id);
+      const hiddenSpoof = await server.inject({ method: 'GET', url: `/api/v2/runs/${runId}/substreams/${String(inviteOnly.id)}`, headers: { 'x-mun-delegate': inviteMemberId } });
+      expect(hiddenSpoof.statusCode).toBe(403);
     } finally {
       await server.close();
       store.close();
@@ -222,14 +250,33 @@ describe('substream v2 API (§C)', () => {
       const roomId = String(room.id);
       const url = `/api/v2/runs/${runId}/substreams/${roomId}/actions`;
 
-      const noOperator = await server.inject({ method: 'POST', url, headers: { 'x-mun-delegate': store.delegates(runId)[0]!.id }, payload: { expected_parent_session_id: String(room.parent_session_id), expected_cycle: 1, action: { action: 'request_to_join' } } });
-      expect(noOperator.statusCode).toBe(403);
+      // A spectator cannot act even with an X-MUN-Delegate header (§5.5).
+      const noAuth = await server.inject({ method: 'POST', url, headers: { 'x-mun-delegate': store.delegates(runId)[0]!.id }, payload: { expected_parent_session_id: String(room.parent_session_id), expected_cycle: 1, action: { action: 'request_to_join' } } });
+      expect(noAuth.statusCode).toBe(403);
+      expect((noAuth.json() as { error: { code: string } }).error.code).toBe('delegate_control_forbidden');
+
+      // A principal WITHOUT a grant cannot act for a delegate either.
+      process.env.MUN_PRINCIPAL_TOKENS = JSON.stringify({ 'principal-x': 'secret-x' });
+      const ungranted = await server.inject({ method: 'POST', url, headers: { 'idempotency-key': 'k0', 'x-mun-delegate': store.delegates(runId)[0]!.id, authorization: 'Bearer secret-x' }, payload: { expected_parent_session_id: String(room.parent_session_id), expected_cycle: 1, action: { action: 'request_to_join' } } });
+      expect(ungranted.statusCode).toBe(403);
 
       const noDelegate = await server.inject({ method: 'POST', url, headers: { 'idempotency-key': 'k1', 'x-mun-view': 'omniscient', authorization: `Bearer ${OPERATOR_TOKEN}` }, payload: { expected_parent_session_id: String(room.parent_session_id), expected_cycle: 1, action: { action: 'request_to_join' } } });
       expect(noDelegate.statusCode).toBe(400);
 
       const unknownDelegate = await server.inject({ method: 'POST', url, headers: { 'idempotency-key': 'k2', 'x-mun-view': 'omniscient', authorization: `Bearer ${OPERATOR_TOKEN}`, 'x-mun-delegate': 'del_unknown' }, payload: { expected_parent_session_id: String(room.parent_session_id), expected_cycle: 1, action: { action: 'request_to_join' } } });
       expect(unknownDelegate.statusCode).toBe(400);
+
+      // A granted delegate principal may act WITHOUT the operator view
+      // (human control is the point of the grant).
+      const actingMember = store.roomMemberships(runId, roomId).find((row) => String(row.status) === 'active')!;
+      const actingDelegateId = String(actingMember.delegate_id);
+      app.assignDelegateController(runId, actingDelegateId, 'human', 'principal-a');
+      process.env.MUN_PRINCIPAL_TOKENS = JSON.stringify({ 'principal-a': 'secret-a' });
+      const grantedWrite = await server.inject({ method: 'POST', url, headers: { 'idempotency-key': 'k3', 'x-mun-delegate': actingDelegateId, authorization: 'Bearer secret-a' }, payload: { expected_parent_session_id: String(room.parent_session_id), expected_cycle: 1, action: { action: 'request_to_join' } } });
+      // The room is active (re-opened above) but the delegate is already a
+      // member — the grant gate passed, so this fails on room state (409),
+      // never on authorization.
+      expect(grantedWrite.statusCode).toBe(409);
 
       const missingRoom = await server.inject({ method: 'GET', url: `/api/v2/runs/${runId}/substreams/room_does_not_exist` });
       expect(missingRoom.statusCode).toBe(404);

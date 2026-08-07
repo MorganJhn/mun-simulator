@@ -13,7 +13,7 @@ import { SubstreamService, type SubstreamAction } from '../../../packages/applic
 export function buildServer(app: HarnessApplication) {
   const requestedLogLevel=process.env.MUN_LOG_LEVEL??'info';const logLevel=['fatal','error','warn','info','debug','trace','silent'].includes(requestedLogLevel)?requestedLogLevel:'info';
   const server=Fastify({logger:{level:logLevel},ajv:{customOptions:{removeAdditional:false}}});
-  server.setErrorHandler((error,request,reply)=>{if(process.env.MUN_LOG_LEVEL==='debug')console.error('[api error]',(error as Error).stack??(error as Error).message);const known=error as Error&{code?:string;validation?:unknown};const validation=known.validation!==undefined;const missing=/not found/i.test(known.message);const status=validation?400:missing?404:known.code==='visibility_forbidden'?403:known.code==='run_busy'||known.code==='room_state_conflict'||known.code==='opportunity_conflict'?409:known.code==='invalid_request'||known.code==='invalid_submission'?400:500;return reply.code(status).send({error:{code:validation?'invalid_request':known.code??(missing?'not_found':'internal_error'),message:validation?'The request does not match the API contract.':status===500?'The server could not complete the request.':known.message,request_id:request.id,details:{}}});});
+  server.setErrorHandler((error,request,reply)=>{if(process.env.MUN_LOG_LEVEL==='debug')console.error('[api error]',(error as Error).stack??(error as Error).message);const known=error as Error&{code?:string;validation?:unknown};const validation=known.validation!==undefined;const missing=/not found/i.test(known.message);const auth=known.code==='visibility_forbidden'||known.code==='delegate_control_forbidden'||known.code==='principal_required'||known.code==='run_access_forbidden';const status=validation?400:missing?404:auth?403:known.code==='run_busy'||known.code==='room_state_conflict'||known.code==='opportunity_conflict'?409:known.code==='invalid_request'||known.code==='invalid_submission'?400:500;return reply.code(status).send({error:{code:validation?'invalid_request':known.code??(missing?'not_found':'internal_error'),message:validation?'The request does not match the API contract.':status===500?'The server could not complete the request.':known.message,request_id:request.id,details:{}}});});
   const idempotencyKey=(request:{id:string;headers:Record<string,unknown>},reply:{code:(status:400)=>{send:(body:unknown)=>unknown}}):string|undefined=>{const value=request.headers['idempotency-key'];if(typeof value==='string'&&value.trim())return value;reply.code(400).send({error:{code:'idempotency_required',message:'Provide an Idempotency-Key header for this request.',request_id:request.id,details:{}}});return undefined;};
   // §12.3/§F1: X-MUN-View / ?view are display preferences, never
   // authorization. An omniscient request resolves to public unless the
@@ -259,21 +259,28 @@ app.projector.syncTo(runId,lastEventId);const buffered:unknown[]=[];const replay
     } catch(error){const known=error as Error&{code?:string};const conflict=known.code==='run_worker_alive'||known.code==='run_completed'||known.code==='idempotency_conflict'||known.code==='recovery_conflict';return reply.code(known.code==='run_not_found'?404:conflict?409:400).send({error:{code:known.code??'invalid_request',message:known.message,request_id:request.id,details:{}}});}
   });
   // §Phase-4/§C: v2 substream API — authorization-aware room reads plus the
-  // human action/submission path. Read authorization happens in the service
-  // BEFORE any private room data is returned (never hidden in the frontend);
-  // writes require the operator view AND an X-MUN-Delegate naming the acting
-  // delegate, and are idempotent under the application_commands protocol.
+  // human action/submission path. §remediation 5: X-MUN-Delegate is a
+  // SELECTION among the caller's delegate grants, never authority. Read
+  // authorization resolves the represented delegate through the principal's
+  // grants BEFORE the service loads any private row; writes additionally
+  // require a submit_action grant and stay idempotent under the
+  // application_commands protocol.
   const substreams = new SubstreamService(app.store);
   // X-MUN-Delegate: the represented delegate for reads (optional) and the
-  // acting delegate for writes (required). Validated against the run's
-  // roster — an unknown delegate is a 400, never a silent spectator.
-  const representedDelegate=(request:{headers:Record<string,unknown>},runId:string):string|undefined=>{
+  // acting delegate for writes (required). An unknown delegate is a 400; a
+  // delegate the principal has no grant for is a 403 — never a silent
+  // spectator. An operator may represent any roster delegate (explicit
+  // impersonation: the operator is the authorizing principal).
+  const representedDelegate=(request:{id:string;headers:Record<string,unknown>},runId:string):string|undefined=>{
     const header=request.headers['x-mun-delegate'];
     if(header===undefined)return undefined;
     if(typeof header!=='string'||!header.trim())throw Object.assign(new Error('The X-MUN-Delegate header must name a delegate.'),{code:'invalid_request'});
     if(!app.store.getRun(runId))throw new Error('Substream run not found');
-    if(!app.store.delegates(runId).some((delegate)=>delegate.id===header))throw Object.assign(new Error('The X-MUN-Delegate header does not name a delegate of this run.'),{code:'invalid_request'});
-    return header;
+    const principal=principalFrom(request);
+    const resolved=resolveRepresentedDelegate(principal,runId,header);
+    if(resolved===undefined)throw Object.assign(new Error('The principal has no delegate-control grant for the represented delegate.'),{code:'delegate_control_forbidden'});
+    if(!app.store.delegates(runId).some((delegate)=>delegate.id===resolved))throw Object.assign(new Error('The X-MUN-Delegate header does not name a delegate of this run.'),{code:'invalid_request'});
+    return resolved;
   };
   // §17: canonical request hash; a repeat replays the first result only when
   // run, room, delegate, endpoint kind, AND body all match.
@@ -291,25 +298,25 @@ app.projector.syncTo(runId,lastEventId);const buffered:unknown[]=[];const replay
       const result=apply();
       app.store.completeCommand(key,result);
       return reply.code(200).send(result);
-    } catch(error){const known=error as Error&{code?:string};const conflict=known.code==='room_state_conflict'||known.code==='opportunity_conflict'||known.code==='idempotency_conflict';return reply.code(known.code==='invalid_submission'?400:conflict?409:known.code==='visibility_forbidden'?403:400).send({error:{code:known.code??'invalid_request',message:known.message,request_id:request.id,details:{}}});}
+    } catch(error){const known=error as Error&{code?:string};const conflict=known.code==='room_state_conflict'||known.code==='opportunity_conflict'||known.code==='idempotency_conflict';const auth=known.code==='visibility_forbidden'||known.code==='delegate_control_forbidden'||known.code==='principal_required'||known.code==='run_access_forbidden';return reply.code(known.code==='invalid_submission'?400:conflict?409:auth?403:400).send({error:{code:known.code??'invalid_request',message:known.message,request_id:request.id,details:{}}});}
   };
   server.get('/api/v2/runs/:runId/substreams',{schema:{params:IdParamsSchema}},async(request)=>{const runId=(request.params as {runId:string}).runId;return substreams.listSubstreams(runId,viewOf(request));});
   server.get('/api/v2/runs/:runId/substreams/:roomId',{schema:{params:SubstreamRoomParamsSchema}},async(request)=>{const params=request.params as {runId:string;roomId:string};return substreams.getSubstream(params.runId,params.roomId,viewOf(request),representedDelegate(request,params.runId));});
   server.get('/api/v2/runs/:runId/substreams/:roomId/messages',{schema:{params:SubstreamRoomParamsSchema,querystring:SubstreamMessagesQuerySchema}},async(request)=>{const params=request.params as {runId:string;roomId:string};const query=request.query as {after?:string;limit?:string};const after=query.after!==undefined&&Number.isFinite(Number(query.after))?Math.max(0,Number(query.after)):0;const limit=query.limit!==undefined&&Number.isFinite(Number(query.limit))?Number(query.limit):100;return substreams.listMessages(params.runId,params.roomId,viewOf(request),representedDelegate(request,params.runId),after,limit);});
   server.get('/api/v2/runs/:runId/substreams/:roomId/members',{schema:{params:SubstreamRoomParamsSchema}},async(request)=>{const params=request.params as {runId:string;roomId:string};return substreams.listMembers(params.runId,params.roomId,viewOf(request),representedDelegate(request,params.runId));});
-  server.post('/api/v2/runs/:runId/substreams/:roomId/actions',{schema:{params:SubstreamRoomParamsSchema,body:SubstreamActionBodySchema}},async(request,reply)=>{
+  server.post('/api/v2/runs/:runId/substreams/:roomId/actions',{schema:{params:SubstreamRoomParamsSchema,body:SubstreamActionBodySchema,response:{400:ErrorResponseSchema,403:ErrorResponseSchema,409:ErrorResponseSchema}}},async(request,reply)=>{
     const params=request.params as {runId:string;roomId:string};
-    if(viewOf(request)!=='omniscient')return reply403(request,reply);
     const delegateId=representedDelegate(request,params.runId);
     if(delegateId===undefined)return reply.code(400).send({error:{code:'invalid_request',message:'Provide an X-MUN-Delegate header naming the acting delegate.',request_id:request.id,details:{}}});
+    requireDelegateGrant(principalFrom(request),params.runId,delegateId,'submit_action');
     const body=request.body as {expected_parent_session_id:string;expected_cycle:number;action:SubstreamAction};
     return substreamCommand(request,reply,params.runId,params.roomId,delegateId,'substream_action',body,()=>substreams.applyAction(params.runId,params.roomId,delegateId,{expectedParentSessionId:body.expected_parent_session_id,expectedCycle:body.expected_cycle,action:body.action}));
   });
-  server.post('/api/v2/runs/:runId/substreams/:roomId/submissions',{schema:{params:SubstreamRoomParamsSchema,body:SubstreamSubmissionBodySchema}},async(request,reply)=>{
+  server.post('/api/v2/runs/:runId/substreams/:roomId/submissions',{schema:{params:SubstreamRoomParamsSchema,body:SubstreamSubmissionBodySchema,response:{400:ErrorResponseSchema,403:ErrorResponseSchema,409:ErrorResponseSchema}}},async(request,reply)=>{
     const params=request.params as {runId:string;roomId:string};
-    if(viewOf(request)!=='omniscient')return reply403(request,reply);
     const delegateId=representedDelegate(request,params.runId);
     if(delegateId===undefined)return reply.code(400).send({error:{code:'invalid_request',message:'Provide an X-MUN-Delegate header naming the acting delegate.',request_id:request.id,details:{}}});
+    requireDelegateGrant(principalFrom(request),params.runId,delegateId,'submit_action');
     const body=request.body as {expected_parent_session_id:string;expected_cycle:number;expected_room_seq:number;submission:RoomTurnSubmissionToolArgs};
     return substreamCommand(request,reply,params.runId,params.roomId,delegateId,'substream_submission',body,()=>substreams.submitTurn(params.runId,params.roomId,delegateId,{expectedParentSessionId:body.expected_parent_session_id,expectedCycle:body.expected_cycle,expectedRoomSeq:body.expected_room_seq,submission:body.submission}));
   });

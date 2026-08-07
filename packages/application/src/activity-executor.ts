@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import { HarnessDatabase, SqliteActivityRepository } from '../../persistence/src/index.js';
 import { DeterministicIdGenerator, SqliteDocumentRepository } from '../../persistence/src/index.js';
 import { roomContextPromptFor } from './deliberation-room-context.js';
+import { buildDelegateProceduralView } from './delegate-procedural-view.js';
 import { parseRoomOpportunityId } from '../../domain/src/deliberation-room.js';
 import { ToolSchemas } from '../../contracts/src/index.js';
 import type { DelegateView, InvocationReason, RunView, ToolCallInput, ToolName, ToolResult } from '../../contracts/src/index.js';
@@ -527,7 +528,7 @@ export class ActivityExecutor {
       {role:'system',content:buildProtocolPrompt()},
       {role:'system',content:buildAssignmentPrompt({country:delegate.country,committee:scenario.committee,agenda:scenario.agenda,knowledgeDate:scenario.knowledgeDate})},
       ...(session?.history??[]),
-      {role:'user',content:`${roomContextLine}${buildInvocationPrompt({reason,publicEvents:unseen,phase:run.phase,tools:allowedTools,obligation:mandatory?'mandatory':'optional'})}\n\nProcedure snapshot:\n${JSON.stringify(this.store.state(run.id))}\n\nOpportunity ID: ${opportunityId}.`}
+      {role:'user',content:`${roomContextLine}${buildInvocationPrompt({reason,publicEvents:unseen,phase:run.phase,tools:allowedTools,obligation:mandatory?'mandatory':'optional'})}\n\nProcedure snapshot:\n${JSON.stringify(buildDelegateProceduralView({ store: this.store, documents: new SqliteDocumentRepository(this.store.db), run, state: this.store.state(run.id) as unknown as import('./step-committer.js').ProceduralState, delegateId: delegate.id }))}\n\nOpportunity ID: ${opportunityId}.`}
     ];
     const executed=new Set<string>(session?this.store.executedProviderCallIds(run.id,session.id):[]); const deadline=ctx?.deadlineAt??Date.now()+run.config.provider.opportunityTimeoutSeconds*1000;let correctionUsed=false;let sourceReads=sourceReadsStart;let conferenceReads=0;const memoryWrites:PendingMemoryWrite[]=[];
     const maxContinuations=reason==='preparation_finalize'?Math.max(0,2-finalizationStart):phase==='preparation'?Math.max(0,run.config.limits.preparationContinuations-continuationStart):run.config.limits.conferenceContinuations;

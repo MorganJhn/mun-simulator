@@ -11,6 +11,7 @@
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
 import type { HarnessDatabase } from '../../persistence/src/index.js';
 import type { DelegateControllerType, DelegateActionSubmission, DelegateControlAssignment, ParticipationWindowKind, ParticipationWindowSettlementPolicy, ParticipationWindowStatus } from '../../contracts/src/index.js';
+import { permissionsForControllerType, type DelegateGrant } from './visibility.js';
 
 export interface ParticipationWindowView {
   id: string;
@@ -96,6 +97,22 @@ export class DelegateControlService {
   controllerTypeOf(runId: string, delegateId: string): DelegateControllerType {
     const row = this.store.controlAssignmentRows(runId, delegateId).find((item) => (item.status as string) === 'active');
     return (row?.controllerType as DelegateControllerType) ?? 'agent';
+  }
+
+  /**
+   * §remediation: the authoritative delegate grants for a principal. A human
+   * or assisted controller assignment grants the principal the full
+   * permission set for its (run, delegate). Ended or scheduled assignments
+   * grant nothing (a scheduled controller has not yet taken effect; an ended
+   * one has surrendered authority).
+   */
+  delegateGrantsFor(principalId: string): DelegateGrant[] {
+    const rows = this.store.principalGrantRows(principalId);
+    return rows.map((row) => ({
+      runId: row.run_id,
+      delegateId: row.delegate_id,
+      permissions: permissionsForControllerType(row.controller_type as 'human' | 'assisted'),
+    }));
   }
 
   // ---------------------------------------------------------------------------

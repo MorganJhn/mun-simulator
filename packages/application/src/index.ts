@@ -242,6 +242,14 @@ export class HarnessApplication {
   }
   // §Phase-7 controller-neutral delegate surface.
   delegateControl(runId: string): DelegateControlService { return this.engine(this.store.getRun(runId)!).delegateControlService(); }
+  /** §remediation: authoritative delegate grants for a principal (server-side
+   * grant derivation — a request header can never supply grants). */
+  delegateGrantsFor(principalId: string): import('./visibility.js').DelegateGrant[] {
+    return this.delegateControlServiceGrants(principalId);
+  }
+  private delegateControlServiceGrants(principalId: string): import('./visibility.js').DelegateGrant[] {
+    return new DelegateControlService(this.store, { currentStepId: (runId) => this.store.latestCommittedStepId(runId) }).delegateGrantsFor(principalId);
+  }
   assignDelegateController(runId: string, delegateId: string, controllerType: DelegateControllerType, principalId?: string): DelegateControlAssignment {
     return this.delegateControl(runId).assignController(runId, delegateId, controllerType, principalId ?? null);
   }

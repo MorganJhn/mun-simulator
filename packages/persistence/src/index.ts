@@ -997,6 +997,12 @@ export class HarnessDatabase {
   setControlAssignmentEnded(assignmentId: string, activeThroughStepSeq: number): void {
     this.db.prepare("UPDATE delegate_control_assignments SET status='ended',active_through_step_seq=? WHERE id=? AND status!='ended'").run(activeThroughStepSeq, assignmentId);
   }
+  /** §remediation: the authoritative grant source for a principal — every
+   * ACTIVE human/assisted assignment. A header can never create a grant;
+   * grants are always derived from these committed rows. */
+  principalGrantRows(principalId: string): Array<{ run_id: string; delegate_id: string; controller_type: string }> {
+    return this.db.prepare("SELECT run_id,delegate_id,controller_type FROM delegate_control_assignments WHERE principal_id=? AND status='active' AND controller_type IN ('human','assisted') ORDER BY run_id,delegate_id").all(principalId) as Array<{ run_id: string; delegate_id: string; controller_type: string }>;
+  }
   /** The latest COMMITTED step id — the anchor for notes and windows opened
    * during an attempt (their own step id materializes only at commit). */
   latestCommittedStepId(runId: string): string | null {

@@ -474,3 +474,123 @@ export function applyOperations(content: ResolutionDocumentContent, accepted: Do
   }
   return { content: next, applied };
 }
+// ---------------------------------------------------------------------------
+// Position-paper replace semantics (§audit DOC-01 / §15)
+// ---------------------------------------------------------------------------
+
+/** The full position-paper form: a whole-paper revision REPLACES the prior
+ * draft. The diff expresses the replacement as document operations. */
+export interface PositionPaperDraft {
+  title: string;
+  clauses?: Array<{ section: 'preambulatory' | 'operative'; text: string }>;
+}
+
+/**
+ * §audit DOC-01 (§15): compute the document-diff that REPLACES the current
+ * position-paper content with the submitted draft:
+ *
+ *   - clauses whose text matches an input clause are KEPT (matched by text,
+ *     position-independent — the deterministic ids the first revision used
+ *     cannot be relied on after deletions);
+ *   - remaining clauses pair positionally as EDITS (an amended clause keeps
+ *     its id);
+ *   - kept clauses whose ORDER changed become `move_clause`;
+ *   - current clauses with no match become `delete_clause`;
+ *   - input clauses with no match become `add_clause` with fresh,
+ *     collision-free ids.
+ *
+ * Subclauses of a kept clause are retained as-is (the position-paper form
+ * does not model them). The settlement validates every operation against
+ * the BASE content, so all anchors reference kept (base-existing) clauses
+ * or null; operations apply deletes → edits → moves → adds, which places
+ * every new clause exactly after its kept anchor's FINAL position.
+ */
+export function positionPaperReplaceOperations(
+  current: ResolutionDocumentContent,
+  draft: PositionPaperDraft,
+  documentId: string,
+  expectedDocumentRevision: number,
+): DocumentOperation[] {
+  const operations: DocumentOperation[] = [{ type: 'set_title', expectedDocumentRevision, title: draft.title }];
+  const existingIds = new Set<string>([
+    ...current.preambulatoryClauses.map((clause) => clause.id),
+    ...current.operativeClauses.map((clause) => clause.id),
+  ]);
+  let newOrdinal = 1;
+  const freshId = (): string => {
+    let id = `cl_${documentId}_p${newOrdinal}`;
+    while (existingIds.has(id)) {
+      newOrdinal += 1;
+      id = `cl_${documentId}_p${newOrdinal}`;
+    }
+    existingIds.add(id);
+    return id;
+  };
+  for (const section of ['preambulatory', 'operative'] as const) {
+    const currentClauses = current[section === 'preambulatory' ? 'preambulatoryClauses' : 'operativeClauses'];
+    const inputClauses = (draft.clauses ?? []).filter((clause) => clause.section === section);
+    const inputTexts = inputClauses.map((clause) => clause.text.trim());
+    // Pass 1: exact-text matches retain the clause (position-independent).
+    const consumedInput = new Set<number>();
+    const currentIdForInput = new Map<number, string>();
+    for (const clause of currentClauses) {
+      const matchIndex = inputTexts.findIndex((text, index) => !consumedInput.has(index) && text === clause.text.trim());
+      if (matchIndex === -1) continue;
+      consumedInput.add(matchIndex);
+      currentIdForInput.set(matchIndex, clause.id);
+    }
+    // Pass 2: the REMAINING current and input clauses pair positionally as
+    // EDITS — a whole-paper replacement where the author amended a clause
+    // keeps its id (the settlement validates against base content only).
+    const remainingCurrent = currentClauses.filter((clause) => ![...currentIdForInput.values()].includes(clause.id));
+    const remainingInput = inputTexts.map((text, index) => ({ text, index })).filter((entry) => !consumedInput.has(entry.index));
+    const inputIdFor = new Map<number, string>();
+    remainingInput.forEach((entry, offset) => {
+      const partner = remainingCurrent[offset];
+      if (partner) inputIdFor.set(entry.index, partner.id);
+    });
+    // Operations per section: deletes, edits, then moves, then adds — moves
+    // run before adds so every new clause lands after its kept anchor's
+    // FINAL position.
+    const deleted: DocumentOperation[] = [];
+    const edited: DocumentOperation[] = [];
+    for (const clause of currentClauses) {
+      const pairedIndex = [...inputIdFor.entries()].find(([, id]) => id === clause.id)?.[0];
+      if (pairedIndex !== undefined) {
+        if (inputTexts[pairedIndex] !== clause.text.trim()) {
+          edited.push({ type: 'edit_clause', clauseId: clause.id, expectedClauseRevision: clause.revision, text: inputTexts[pairedIndex]! });
+        }
+        continue;
+      }
+      if ([...currentIdForInput.values()].includes(clause.id)) continue; // exact match — identical text, no op.
+      deleted.push({ type: 'delete_clause', clauseId: clause.id, expectedClauseRevision: clause.revision });
+    }
+    // Final chain in INPUT order: exact-kept id, paired (edited) id, fresh.
+    const chain: Array<{ id: string; isNew: boolean }> = inputTexts.map((_text, index) => {
+      const keptId = currentIdForInput.get(index) ?? inputIdFor.get(index);
+      return keptId ? { id: keptId, isNew: false } : { id: freshId(), isNew: true };
+    });
+    const currentOrder = currentClauses.map((clause) => clause.id);
+    const currentIndexOf = (id: string): number => currentOrder.indexOf(id);
+    // Anchor rule: the nearest KEPT (base-existing) predecessor in the
+    // chain, or null — never a freshly added clause.
+    const keptAnchorFor = (index: number): string | null => {
+      for (let i = index - 1; i >= 0; i -= 1) {
+        if (!chain[i]!.isNew) return chain[i]!.id;
+      }
+      return null;
+    };
+    const moves: DocumentOperation[] = [];
+    for (const [index, member] of chain.entries()) {
+      if (member.isNew || currentIndexOf(member.id) === index) continue;
+      moves.push({ type: 'move_clause', clauseId: member.id, afterClauseId: keptAnchorFor(index) });
+    }
+    const adds: DocumentOperation[] = [];
+    for (const [index, member] of chain.entries()) {
+      if (!member.isNew) continue;
+      adds.push({ type: 'add_clause', clauseId: member.id, section, afterClauseId: keptAnchorFor(index), text: inputTexts[index]! });
+    }
+    operations.push(...deleted, ...edited, ...moves, ...adds);
+  }
+  return operations;
+}

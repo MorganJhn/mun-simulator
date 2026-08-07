@@ -4,6 +4,7 @@ import Fastify from 'fastify';
 import type { FastifyReply } from 'fastify';
 import type { HarnessApplication } from '../../../packages/application/src/index.js';
 import { SqliteWorkerLeaseRepository } from '../../../packages/persistence/src/index.js';
+import { executeFencedSystemCommit } from '../../../packages/application/src/fenced-commit.js';
 import type { ProposedDocumentCommit } from '../../../packages/application/src/document-service.js';
 import type { CommitEffects } from '../../../packages/persistence/src/index.js';
 import { ChairCommandRequestSchema, CommandSchema, CreateRunSchema, DelegateParamsSchema, DocumentIdParamsSchema, DocumentRevisionParamsSchema, ErrorResponseSchema, ExportParamsSchema, MotionIdParamsSchema, ProviderParamsSchema, ProviderProbeSchema, RunIdParamsSchema, RunViewSchema, RuntimeSettingsSchema, SessionIdParamsSchema, StateQuerySchema, SubstreamActionBodySchema, SubstreamMessagesQuerySchema, SubstreamRoomParamsSchema, SubstreamSubmissionBodySchema, ToolCallViewSchema, type ChairCommandRequest, type RoomTurnSubmissionToolArgs, type RunConfig } from '../../../packages/contracts/src/index.js';
@@ -128,19 +129,11 @@ app.projector.syncTo(runId,lastEventId);const buffered:unknown[]=[];const replay
   // through a real fenced worker attempt, exactly like the engine.
   if (process.env.MUN_E2E === '1') {
     const e2eNow = (): string => new Date().toISOString();
+    // §audit DOC-02 (§16): the e2e seed goes through the SAME reusable
+    // fenced-commit primitive as every direct document commit — one fencing
+    // protocol, no duplicated half-versions.
     const e2eCommit = (runId: string, type: string, summary: string, events: ProposedDocumentCommit['events'], effects: CommitEffects): void => {
-      const run = app.store.getRun(runId);
-      if (!run) throw new Error('Run not found');
-      const runHash = createHash('sha256').update(runId).digest('hex').slice(0, 24);
-      const attemptId = `sat_${runHash}_${String(run.stepSeq + 1).padStart(10, '0')}_e1_r1`;
-      const owner = `worker-${runHash}`;
-      const leases = new SqliteWorkerLeaseRepository(app.store.db);
-      const acquired = leases.acquire({ runId, owner, ttlMs: 30_000, now: e2eNow() });
-      if (!acquired.ok) throw new Error('Run lease unavailable');
-      app.store.insertAttempt(attemptId, runId, null, run.stepSeq + 1, run.phase, type, 'running', owner, acquired.epoch, 0, null, e2eNow(), null, null);
-      app.store.setActiveAttempt(runId, attemptId, owner);
-      app.store.commitStep(runId, type, summary, { phase: run.phase, state: app.store.state(runId), events, effects, attempt: { id: attemptId } });
-      leases.release(runId, owner, acquired.epoch);
+      executeFencedSystemCommit(app.store, new SqliteWorkerLeaseRepository(app.store.db), { runId, resolutionType: type, summary, events, effects, now: e2eNow() });
     };
     server.post('/api/v1/e2e/runs/:runId/script-motions',{schema:{params:IdParamsSchema,body:{type:'object',properties:{motions:{type:'object'}},required:['motions'],additionalProperties:false}}},async(request,reply)=>{
       const runId = (request.params as { runId: string }).runId;

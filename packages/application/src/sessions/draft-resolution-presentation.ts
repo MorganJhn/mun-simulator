@@ -156,7 +156,7 @@ function reducePresentation(run: RunView, state: ProceduralState, session: Draft
   active.remainingSeconds -= session.presentationSeconds;
   active.stage = 'question_window';
   return update(state, session, 'document.presentation_committed', 'document.presentation_committed', [
-    event('public', 'document.presentation_committed', evaluated.published, session.leadSponsorId ?? null, { documentId: session.draftResolutionId, revision: session.approvedRevision, highlightedClauseIds: highlighted }),
+    event('public', 'document.presentation_committed', evaluated.published, session.leadSponsorId ?? null, { documentId: session.draftResolutionId, sessionId: session.id, revision: session.approvedRevision, highlightedClauseIds: highlighted }),
     ...(evaluated.kind === 'cutoff' ? [event('public', 'chair.speech_cutoff', 'The Chair calls the sponsors to order at the time limit.', session.leadSponsorId ?? null)] : []),
   ]);
 }

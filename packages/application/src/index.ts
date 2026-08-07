@@ -6,12 +6,13 @@ import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 import { loadScenario } from '../../scenario/src/index.js';
 import { HarnessDatabase, NodeLivePublisher, SqliteDocumentRepository, SqliteRunControlRepository, SqliteRuntimeEventStore, SqliteStreamMomentRepository, SqliteTraceRepository, SqliteWorkerLeaseRepository } from '../../persistence/src/index.js';
+import { executeFencedSystemCommit } from './fenced-commit.js';
 import { SimulationEngine, initialState } from '../../engine/src/index.js';
 import { DeterministicMockAdapter, OpenCodeGoAdapter } from '../../providers/src/index.js';
 import { isApprovedCredentialOrigin, normalizeProviderOrigin, resolveProviderProfile, type ProviderCredentialSource, type ResolvedProviderProfile } from '../../providers/src/origin-policy.js';
 import type { CommitEffects } from '../../persistence/src/index.js';
 import type { ProposedDocumentCommit } from './document-service.js';
-import type { DocumentOperation } from '../../domain/src/document-operations.js';
+import { positionPaperReplaceOperations, type DocumentOperation } from '../../domain/src/document-operations.js';
 import type { ChairCapabilities, ChairCommandRequest, ChairCommandView, DelegateActionSubmission, DelegateControlAssignment, DelegateControllerType } from '../../contracts/src/index.js';
 import { DelegateControlService, type DelegateMessageInput, type ParticipationWindowView } from './delegate-control-service.js';
 import { createExports } from '../../export/src/index.js';
@@ -362,19 +363,10 @@ export class HarnessApplication {
   // proposal is committed as a fenced attempt — one bounded commit per
   // request, never a multi-LLM loop.
   commitDocumentProposal(runId: string, type: string, summary: string, events: ProposedDocumentCommit['events'], effects: CommitEffects, now = new Date().toISOString()): void {
-    const run = this.store.getRun(runId);
-    if (!run) throw new Error('Run not found');
-    const runHash = createHash('sha256').update(runId).digest('hex').slice(0, 24);
-    const attemptId = `sat_${runHash}_${String(run.stepSeq + 1).padStart(10, '0')}_e1_r1`;
-    const owner = `worker-${runHash}`;
-    const leases = new SqliteWorkerLeaseRepository(this.store.db);
-    const acquired = leases.acquire({ runId, owner, ttlMs: 30_000, now });
-    if (!acquired.ok) throw new Error('Run lease unavailable');
-    const state = this.store.state(runId);
-    this.store.insertAttempt(attemptId, runId, null, run.stepSeq + 1, run.phase, type, 'running', owner, acquired.epoch, 0, null, now, null, null, sha256Canonical(state));
-    this.store.setActiveAttempt(runId, attemptId, owner);
-    this.store.commitStep(runId, type, summary, { phase: run.phase, state, events, effects, attempt: { id: attemptId } });
-    leases.release(runId, owner, acquired.epoch);
+    // §audit DOC-02 (§16): ONE reusable fenced-commit primitive owns lease
+    // acquisition, the actual epoch/retry-ordinal attempt id, the active
+    // attempt lifecycle, commit, failure terminalization, and finally-release.
+    executeFencedSystemCommit(this.store, new SqliteWorkerLeaseRepository(this.store.db), { runId, resolutionType: type, summary, events, effects, now });
   }
   positionPaper(runId: string, delegateId: string): { document: import('../../domain/src/documents.js').CommitteeDocumentView; revisions: ReturnType<DocumentService['listRevisions']> } | null {
     const document = this.documents.listVisible(runId, null, true).find((item) => item.documentType === 'position_paper' && item.ownerDelegateId === delegateId);
@@ -392,13 +384,13 @@ export class HarnessApplication {
     const document = this.documents.get(runId, documentId);
     if (!document) throw new Error('Position paper not found');
     const revision = document.currentRevision;
-    const operations: DocumentOperation[] = [{ type: 'set_title', expectedDocumentRevision: revision, title: input.title }];
-    let afterClauseId: string | null = null;
-    (input.clauses ?? []).forEach((clause, index) => {
-      const clauseId = `cl_${documentId}_${index + 1}`;
-      operations.push({ type: 'add_clause', clauseId, section: clause.section, afterClauseId, text: clause.text });
-      afterClauseId = clauseId;
-    });
+    // §audit DOC-01 (§15): a whole-paper revision REPLACES the prior draft.
+    // The operations are a document-diff against the current content — edit
+    // matching clauses, delete removed clauses, insert new clauses, move
+    // reordered clauses — never an additive replay that duplicates ids.
+    const currentRevisionView = this.documents.getRevision(runId, documentId, revision);
+    if (!currentRevisionView) throw new Error(`Position paper revision ${revision} not found`);
+    const operations = positionPaperReplaceOperations(currentRevisionView.content, { title: input.title, ...(input.clauses === undefined ? {} : { clauses: input.clauses }) }, documentId, revision);
     const proposal = this.documents.proposeOperations({ runId, delegateId, documentId, opportunityId: `opp_pos_${runId}_${delegateId}_${revision}`, rationale: 'Position paper revision', operations, context: 'preparation', controllerType: 'delegate' });
     this.commitDocumentProposal(runId, 'document.operations', 'document.operations', proposal.events, proposal.effects);
     return { documentId, revision: revision + 1 };
@@ -533,16 +525,30 @@ export class HarnessApplication {
     questions: Array<Record<string, unknown>>;
   }> {
     this.getDocument(runId, documentId, view);
-    const sessions = this.store.db.prepare("SELECT id, status, stage FROM committee_sessions WHERE run_id=? AND session_kind='draft_resolution_presentation' ORDER BY created_at,id").all(runId) as Array<{ id: string; status: string; stage: string }>;
-    const committedEvents = this.store.events(runId, 'public').filter((event) => event.type === 'document.presentation_committed' && (event.payload as { documentId?: string }).documentId === documentId);
+    // §audit DOC-03 (§17): only the presentation sessions FOR THIS DOCUMENT.
+    // The session's committed configuration carries the presented document
+    // id (draftResolutionId), so the join is explicit, never "all
+    // presentation sessions in the run".
+    const sessions = this.store.db.prepare(
+      "SELECT id, status, stage FROM committee_sessions WHERE run_id=? AND session_kind='draft_resolution_presentation' AND json_extract(config_json, '$.draftResolutionId')=? ORDER BY created_at,id",
+    ).all(runId, documentId) as Array<{ id: string; status: string; stage: string }>;
+    // Committed events are attached PER SESSION (the payload names the
+    // session that produced them) — never the same full collection on
+    // every returned session.
+    const committedBySession = new Map<string, Array<{ revision: number; highlightedClauseIds: string[]; presentedBy: string | null }>>();
+    for (const event of this.store.events(runId, 'public')) {
+      if (event.type !== 'document.presentation_committed') continue;
+      const payload = event.payload as { documentId?: string; sessionId?: string; revision?: number; highlightedClauseIds?: string[]; actorId?: string | null };
+      if (payload.documentId !== documentId) continue;
+      const list = committedBySession.get(payload.sessionId ?? '') ?? [];
+      list.push({ revision: payload.revision ?? 0, highlightedClauseIds: payload.highlightedClauseIds ?? [], presentedBy: event.actorId ?? payload.actorId ?? null });
+      committedBySession.set(payload.sessionId ?? '', list);
+    }
     return sessions.map((session) => ({
       sessionId: session.id,
       status: session.status,
       stage: session.stage,
-      committed: committedEvents.map((event) => {
-        const payload = event.payload as { revision?: number; highlightedClauseIds?: string[]; actorId?: string | null };
-        return { revision: payload.revision ?? 0, highlightedClauseIds: payload.highlightedClauseIds ?? [], presentedBy: event.actorId ?? payload.actorId ?? null };
-      }),
+      committed: committedBySession.get(session.id) ?? [],
       questions: this.store.draftQuestionRows(runId, session.id),
     }));
   }

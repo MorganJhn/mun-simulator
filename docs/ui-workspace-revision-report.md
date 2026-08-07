@@ -1,3 +1,5 @@
+> **STATUS: SUPERSEDED** — Historical implementation report for the ui/application-workspace-revision branch (PR #2). The workspace it describes has been superseded by the current operator console; kept for audit trail only.
+>
 # ui/application-workspace-revision — Implementation report (§18)
 
 Corrective implementation pass against `revision(1).md`, branch

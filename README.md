@@ -21,6 +21,41 @@ Use the web **Settings** page to view API-key readiness, test the provider, and
 save provider and simulation defaults for new runs. The API key stays in the
 API server environment and never enters the browser.
 
+The SQLite database is authoritative. The stream projection is the
+public committee stream; operator observability (activity lifecycle,
+invocations, tool calls, traces) is served by the typed activity/trace API
+(§STREAM-01) — the operator console composes both and never reconstructs
+provenance by id-parsing.
+
+The API server is operator-only: no Public View UI, no view switching, and
+the browser app fails closed at bootstrap when operator authentication is
+not configured. Backend public/spectator semantics (public transcript,
+public exports, stream privacy, spectator principals) remain tested.
+
+## Verification gate
+
+Run the full gate before merging audit-remediation work:
+
+```sh
+pnpm lint
+pnpm typecheck
+pnpm test
+pnpm test:integration
+pnpm build
+pnpm scenario:validate
+pnpm stream:verify
+pnpm substream:verify
+pnpm documents:verify
+pnpm mock:smoke
+pnpm test:e2e:prod
+node scripts/bundle-budget.mjs
+```
+
+The audit remediation report lives at `docs/remediation-2026-08-report.md`;
+the corrective pass is documented in `docs/architecture.md` (stream
+division), `docs/operations.md` (delegate control), and the commit messages
+of the remediation series.
+
 The SQLite database is authoritative. Runs execute through a durable runtime
 event spine; committed steps, step attempts, activities, and their persisted
 trace trees are stored per run. Export files are deterministic audit views

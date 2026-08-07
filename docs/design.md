@@ -1,3 +1,5 @@
+> **STATUS: SUPERSEDED** — Superseded by the current operator console (see docs/ui-application-workspace.md and docs/architecture.md). Kept as historical design context; do not implement against it.
+>
 # Precision Workspace design direction
 
 Visual thesis: A calm, high-density procedural console uses ink, paper, and one signal blue accent.

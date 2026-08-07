@@ -116,6 +116,24 @@ the CLI `verify` command additionally checks event continuity, activity
 rooting, step/attempt links, projection equivalence, and integrity in a
 temporary copy of the database.
 
+## Stream architecture (§STREAM-01)
+
+The public projection and the operator activity layer are separate,
+server-owned surfaces:
+
+- **Public proceeding projection** — `CommitteeStreamProjector` materializes
+  `public`/`system` runtime events into `stream_moments` (committee events,
+  step boundaries, control notices, attempt notices, presentations).
+  Delegate-private and omniscient events never materialize (a §22.15 privacy
+  boundary, not an omission); activity lifecycle events are emitted
+  omniscient and therefore never project — operator activity status lives in
+  the typed activity/trace API (`/api/v2/runs/:runId/activities/...`,
+  `invocations`, `tool-calls`), which is the authoritative operator view.
+- **Frontend proceedings composition** — the operator console combines both
+  surfaces; it never reconstructs authority by parsing ids, because moments
+  and activity resources carry `activityId`/`stepAttemptId`/`committedStepId`
+  directly.
+
 ## Determinism
 
 `run_seed:purpose:step_seq` feeds SHA-256 and xoshiro128** for every

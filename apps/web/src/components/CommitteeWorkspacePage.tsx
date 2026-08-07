@@ -196,7 +196,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const substreamQ = useSubstream(runId, selectedRoomId, representedDelegateId, view);
   const selectedDocumentId = surface.kind === 'document' ? surface.documentId : undefined;
 
-  const participation = useParticipation(runId, view);
+  const participation = useParticipation(runId, view, steps);
 
   // -- Proceedings view model -------------------------------------------------
   const moments = streamQ.data?.moments ?? [];
@@ -494,6 +494,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
         invocations={invocations}
         pending={pending}
         historical={cursor.mode === 'historical'}
+        blockingItemsCount={participation.items.filter((item) => item.status === 'open' && item.required).length}
         onCommand={onCommand}
         onOpenRunDetails={onOpenRunDetails}
         onRewind={(step) => { setJumpRequest({ step, nonce: Date.now() }); }}

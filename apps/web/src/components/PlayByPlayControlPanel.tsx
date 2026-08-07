@@ -21,6 +21,9 @@ export type PlayByPlayControlPanelProps = {
   onRewind?: ((step: number) => void) | undefined;
   /** §19.6.6: true while viewing a historical step — all controls disabled. */
   historical?: boolean | undefined;
+  /** §18.6: open required participation items (from the participation
+   * windows query) shown in the blocking banner. */
+  blockingItemsCount?: number | undefined;
 };
 
 /** Elapsed time of the step currently executing, from the first recorded
@@ -55,7 +58,7 @@ function StepElapsed({ run, invocations }: { run: Run; invocations: Invocation[]
  * matrix follows §3.6. Boundary execution (start_auto + boundary) is a
  * distinct action, never labeled "Pause after current step".
  */
-export function PlayByPlayControlPanel({ run, control, state, delegates, steps, invocations, pending, historical, onCommand, onOpenRunDetails, onRewind }: PlayByPlayControlPanelProps) {
+export function PlayByPlayControlPanel({ run, control, state, delegates, steps, invocations, pending, historical, onCommand, onOpenRunDetails, onRewind, blockingItemsCount }: PlayByPlayControlPanelProps) {
   // §19.4/§19.6.6: while the inspector is on a historical step, every control
   // is disabled — history is read-only and never mutates the run.
   const blocked = historical;
@@ -135,9 +138,8 @@ export function PlayByPlayControlPanel({ run, control, state, delegates, steps, 
         <div className="pbp__blocking" role="status" data-reason={control.blockingReason}>
           <span className="pbp__blocking-title">{blocking ?? 'Blocked'}</span>
           <span className="pbp__blocking-detail">
-            The worker is not executing — the run waits on required human input.
-            {/* [REMEDIATION] revision-instruction.md §8.2: show the open
-                participation-item count once the corrected backend exposes it. */}
+            The worker is not executing — the run waits on required human input
+            {blockingItemsCount !== undefined && blockingItemsCount > 0 ? ` (${blockingItemsCount} open required response${blockingItemsCount === 1 ? '' : 's'})` : ''}.
           </span>
         </div>
       ) : null}

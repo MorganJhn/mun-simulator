@@ -33,10 +33,13 @@ export type ParticipationItemVm = {
   id: string;
   delegateId: string;
   actionKind: string;
-  controllerType: Exclude<ControllerType, 'agent'>;
+  controllerType: Exclude<ControllerType, 'agent'> | undefined;
   status: ParticipationItemStatus;
   revision: number;
   openedStep: number;
+  /** The committed opening step id (resolved to `openedStep` when the step
+   * is loaded; shown as-is when the step list lags the window). */
+  openedStepId?: string | undefined;
   deadlineAt?: string | undefined;
   required: boolean;
   suggestion?: { summary: string; payload: unknown } | undefined;

@@ -39,7 +39,7 @@ export function ParticipationInspector({ item, loading, onClose }: Participation
                 { term: 'Status', detail: participationStatusLabel(item.status) },
                 { term: 'Required', detail: item.required ? 'Yes' : 'Optional' },
                 { term: 'Revision', detail: String(item.revision) },
-                { term: 'Opened step', detail: String(item.openedStep) },
+                { term: 'Opened step', detail: item.openedStep > 0 ? String(item.openedStep) : (item.openedStepId ?? '—') },
                 ...(item.deadlineAt ? [{ term: 'Deadline', detail: item.deadlineAt }] : []),
               ]}
             />

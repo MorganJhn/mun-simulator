@@ -12,10 +12,10 @@ import type {
 import { apiRequest, type ApiView } from './client.js';
 import { workspaceKeys } from './query-keys.js';
 
-/** Represented-delegate header — the CURRENT spoofable transport seam.
- * [REMEDIATION] revision-instruction.md §5 replaces X-MUN-Delegate with
- * server-derived delegate grants; this function is the single place to swap
- * the header for the grant-resolved actor. Do not expand its authority. */
+/** Represented-delegate header — a SELECTION among the caller's delegate
+ * grants (§remediation 5): the server resolves it through the principal's
+ * grants and rejects a delegate the principal may not represent. The
+ * operator may represent any roster delegate (explicit impersonation). */
 function representedHeader(delegateId: string | undefined): Record<string, string> {
   return delegateId ? { 'X-MUN-Delegate': delegateId } : {};
 }

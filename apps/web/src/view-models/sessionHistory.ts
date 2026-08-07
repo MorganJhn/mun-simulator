@@ -131,10 +131,10 @@ function findOpenTarget(sessions: SessionHistoryEntry[], event: TraceEvent): Ses
  * remaining open session. The origin motion is the last motion.submitted
  * before the open event — a chair-command or fallback open carries none.
  *
- * [REMEDIATION] The forced-close distinction (§12.3: normal vs forced close)
- * must come from the backend remediation — the Chair close command carries a
- * reason, and the committed close event should eventually expose a forced
- * flag. Until then every chair_closed renders as a plain Chair close.
+ * Forced closes (§remediation 9): a Chair close_active_session/adjourn now
+ * delegates teardown to the session handler, which emits its own closed
+ * event — `substream.unmoderated_caucus_closed` carries `forced: true`;
+ * natural unmoderated closes emit the same type without the flag.
  */
 export function buildSessionHistory(events: TraceEvent[]): SessionHistoryEntry[] {
   const ordered = [...events].sort((a, b) => a.eventSeq - b.eventSeq);
@@ -172,6 +172,15 @@ export function buildSessionHistory(events: TraceEvent[]): SessionHistoryEntry[]
         if (session.status !== 'open') continue;
         closeSession(session, openedAtBySession, event, 'run_completed');
       }
+      lastMotionId = null;
+      continue;
+    }
+    if (event.type === 'substream.unmoderated_caucus_closed') {
+      const target = findOpenTarget(sessions, event);
+      if (target === undefined) continue;
+      // §remediation 9: `forced: true` marks a Chair-forced close; the
+      // natural close (rooms idle) carries no flag.
+      closeSession(target, openedAtBySession, event, event.payload.forced === true ? 'chair_closed' : 'time_expired');
       lastMotionId = null;
       continue;
     }

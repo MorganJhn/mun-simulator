@@ -1,4 +1,5 @@
 import type { ProceduralPhase } from './run.js';
+import type { ToolName } from './tools.js';
 
 export type DelegateControllerType = 'agent' | 'human' | 'assisted';
 export type ParticipationWindowKind = 'motion_intent' | 'procedural_vote' | 'floor_request' | 'recognized_speech' | 'substream_room_turn' | 'document_action' | 'presentation_question' | 'presentation_answer';
@@ -58,58 +59,76 @@ export interface DelegateActionSubmission {
  * `opportunity_id`, distinct from the durable window id. Stored on the
  * window as `context_json`; operator-only — never exported publicly and
  * never included in public event payloads (§7.4).
+ * §corrective post-9afd2cc §7-§8: every variant ALSO carries the
+ * `terminalContract` — the exact terminal tool the window resolves to
+ * (`window.kind` is not sufficient authority: floor_intent → request_floor
+ * vs request_cotw_floor, recognized_speech → give_speech vs
+ * give_cotw_speech). The API response schema in responses.ts mirrors this
+ * shape exactly; keep them in lockstep.
  */
-export type ParticipationWindowContext =
+export type ParticipationTerminalContract =
   | {
+      type: 'tool';
+      primaryTool: ToolName;
+      /** Whether an explicit decline may canonicalize to end_turn/no_action. */
+      allowNoAction: boolean;
+    }
+  | {
+      type: 'document_operation_batch';
+    };
+
+type ParticipationContextBase = {
+  toolOpportunityId: string;
+  terminalContract: ParticipationTerminalContract;
+};
+
+export type ParticipationWindowContext =
+  | (ParticipationContextBase & {
       kind: 'motion_intent';
-      toolOpportunityId: string;
       allowedMotionTypes: string[];
       approvedDraftResolutions: Array<{ id: string; title: string; revision: number }>;
-    }
-  | {
+    })
+  | (ParticipationContextBase & {
       kind: 'procedural_vote';
-      toolOpportunityId: string;
       ballotId: string;
       motionId: string;
-    }
-  | {
+    })
+  | (ParticipationContextBase & {
       kind: 'floor_request';
-      toolOpportunityId: string;
       sessionId: string;
-    }
-  | {
+    })
+  | (ParticipationContextBase & {
       kind: 'recognized_speech';
-      toolOpportunityId: string;
       sessionId: string;
-    }
-  | {
+    })
+  | (ParticipationContextBase & {
       kind: 'substream_room_turn';
-      toolOpportunityId: string;
       roomId: string;
       parentSessionId: string;
       cycle: number;
       latestRoomSeq: number;
       allowedTerminalActions: string[];
-      primaryDocument: { id: string; currentRevision: number } | null;
-    }
-  | {
+      primaryDocument: {
+        id: string;
+        currentRevision: number;
+        clauseIds: string[];
+      } | null;
+    })
+  | (ParticipationContextBase & {
       kind: 'presentation_question';
-      toolOpportunityId: string;
       draftResolutionId: string;
       revision: number;
       clauseOptions: Array<{ id: string; label: string }>;
-    }
-  | {
+    })
+  | (ParticipationContextBase & {
       kind: 'presentation_answer';
-      toolOpportunityId: string;
       draftResolutionId: string;
       revision: number;
       questionId: string;
       clauseOptions: Array<{ id: string; label: string }>;
-    }
-  | {
+    })
+  | (ParticipationContextBase & {
       kind: 'document_action';
-      toolOpportunityId: string;
       documentId: string;
       currentRevision: number;
       clauses: Array<{
@@ -118,7 +137,7 @@ export type ParticipationWindowContext =
         revision: number;
         subclauses: Array<{ id: string; revision: number }>;
       }>;
-    };
+    });
 
 /** The window view the operator console reads: the durable window plus the
  * terminal-tool opportunity identity and the typed execution context. */

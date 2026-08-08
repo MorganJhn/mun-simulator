@@ -82,24 +82,55 @@ const buffered:unknown[]=[];const replayTail=app.spine.latestSeq(runId);const li
       view=ticketView;
     }
     reply.hijack();reply.raw.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive'});
-    let lastSent=cursor;
+
+    // §corrective post-9afd2cc §5: the SSE route is protocol hardening for
+    // callback ordering. The server enforces contiguous durable ordering
+    // itself (the route sees EVERY runtime event, including events later
+    // hidden by view filtering) instead of asking the browser to infer
+    // hidden sequences. Out-of-order callbacks are buffered; a connection
+    // never advances its internal cursor across an absent lower event.
+    let nextExpected=cursor+1;
+    const pending=new Map<number,RuntimeEvent>();
+
     // ONE durable frame per runtime sequence. The envelope carries every
     // client-visible consequence (moment delta, substream delta, signals),
     // so a reconnect can never skip one consequence of a sequence while
     // replaying another.
-    const writeEnvelope=(envelope:LiveUpdateEnvelope)=>{if(envelope.streamSeq<=lastSent)return;lastSent=envelope.streamSeq;reply.raw.write(`id: ${envelope.streamSeq}\nevent: live.update\ndata: ${JSON.stringify(envelope)}\n\n`);};
-    const emitEvent=(event:RuntimeEvent)=>{const envelope=buildLiveUpdate(event,app.projector.applyForSse(event),(id)=>app.projector.moment(id),view);if(envelope!==null)writeEnvelope(envelope);};
+    const writeEnvelope=(envelope:LiveUpdateEnvelope)=>{reply.raw.write(`id: ${envelope.streamSeq}\nevent: live.update\ndata: ${JSON.stringify(envelope)}\n\n`);};
+    const applyOne=(event:RuntimeEvent)=>{
+      const envelope=buildLiveUpdate(event,app.projector.applyForSse(event),(id)=>app.projector.moment(id),view);
+      // Hidden events advance nextExpected but emit no frame.
+      if(envelope!==null)writeEnvelope(envelope);
+    };
+    const enqueue=(event:RuntimeEvent)=>{
+      if(event.streamSeq<nextExpected)return;
+      pending.set(event.streamSeq,event);
+      while(true){
+        const next=pending.get(nextExpected);
+        if(next===undefined)break;
+        pending.delete(nextExpected);
+        try{
+          applyOne(next);
+        }catch{
+          // Do not advance across a projection/application failure.
+          pending.set(nextExpected,next);
+          break;
+        }
+        nextExpected+=1;
+      }
+    };
+
     // §E3: gap-free handoff — subscribe first, record the replay tail, replay
     // the backlog in bounded pages, then flush buffered appends; anything
-    // arriving after the flush is delivered directly, and writeEnvelope
-    // deduplicates by streamSeq so nothing is delivered twice.
+    // arriving after the flush is delivered directly through the reorder
+    // buffer, so out-of-order callbacks still emit in ascending order.
     const buffered:RuntimeEvent[]=[];const replayTail=app.spine.latestSeq(runId);let replayFinished=false;
-    const off=app.spine.subscribe((event)=>{if(event.runId!==runId)return;if(!replayFinished){if(event.streamSeq>replayTail)buffered.push(event as RuntimeEvent);return;}emitEvent(event as RuntimeEvent);});
+    const off=app.spine.subscribe((event)=>{if(event.runId!==runId)return;if(!replayFinished){if(event.streamSeq>replayTail)buffered.push(event as RuntimeEvent);return;}enqueue(event as RuntimeEvent);});
     app.subscribeLive(runId);
     request.raw.on('close',()=>{off();app.unsubscribeLive(runId);});
-    let pageCursor=cursor;while(pageCursor<replayTail){const page=app.spine.store.list(runId,pageCursor,500);if(page.length===0)break;for(const event of page)emitEvent(event);pageCursor=page[page.length-1]!.streamSeq;}
+    let pageCursor=cursor;while(pageCursor<replayTail){const page=app.spine.store.list(runId,pageCursor,500);if(page.length===0)break;for(const event of page)enqueue(event);pageCursor=page[page.length-1]!.streamSeq;}
     replayFinished=true;
-    for(const bufferedEvent of buffered.sort((a,b)=>a.streamSeq-b.streamSeq))emitEvent(bufferedEvent);
+    for(const bufferedEvent of buffered.sort((a,b)=>a.streamSeq-b.streamSeq))enqueue(bufferedEvent);
   };
   const IdParamsSchema={type:'object',properties:{runId:{type:'string'}},required:['runId'],additionalProperties:false};
   const ControlActionSchema={type:'object',properties:{action:{type:'string',enum:['play_next','start_auto','pause_after_step','stop_now','resume']},executionMode:{type:'string',enum:['continuous','boundary']}},required:['action'],additionalProperties:false};

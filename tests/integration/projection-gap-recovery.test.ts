@@ -49,8 +49,8 @@ function startedEvent(runId: string, stepAttemptId: string): NewRuntimeEvent {
   };
 }
 
-describe('projection gap recovery (§corrective S1)', () => {
-  it('a direct store append (publication bypassed) is never jumped over by later live applications', async () => {
+describe('projection gap recovery (§corrective S1, post-9afd2cc §17)', () => {
+  it('a direct store append (publication bypassed) is repaired before a later live event materializes', async () => {
     const { store, app, run } = await setup();
     const spine = app.spine;
     const baseline = spine.latestSeq(run.id); // run bootstrap events (1..N)
@@ -74,7 +74,9 @@ describe('projection gap recovery (§corrective S1)', () => {
     });
 
     // In-order live events that FOLLOW the direct append are published and
-    // applied — but must not advance the offset past the unapplied gap.
+    // applied — the new contract REPAIRS the lower durable history first
+    // (syncTo fills the gap) instead of materializing the later event ahead
+    // of it.
     const after = spine.emit({
       runId: run.id,
       eventType: 'run.status_changed',
@@ -86,11 +88,12 @@ describe('projection gap recovery (§corrective S1)', () => {
       payload: { from: 'paused', to: 'running' },
     });
     app.projector.applyForSse(after);
-    expect(app.projector.latestProjectedSeq(run.id)).toBe(baseline); // the gap holds the offset
+    // The gap was repaired automatically: the offset now covers both events.
+    expect(app.projector.latestProjectedSeq(run.id)).toBe(after.streamSeq);
 
-    // syncTo (the polling/HTTP path) reads from the offset and fills the gap.
+    // A subsequent syncTo is a no-op (already converged).
     const applied = app.projector.syncTo(run.id, after.streamSeq);
-    expect(applied).toBe(after.streamSeq - baseline); // the two new events, gap included
+    expect(applied).toBe(0);
     expect(app.projector.latestProjectedSeq(run.id)).toBe(after.streamSeq);
     const repo = new SqliteStreamMomentRepository(store.db);
     const moments = repo.listForRun(run.id);
@@ -98,7 +101,7 @@ describe('projection gap recovery (§corrective S1)', () => {
     store.close();
   });
 
-  it('a failed live application leaves the offset behind and heals via syncTo', async () => {
+  it('an unrepairable gap fails the later live application without materializing it', async () => {
     const { store, app, run } = await setup();
     const spine = app.spine;
     const baseline = spine.latestSeq(run.id);
@@ -112,8 +115,9 @@ describe('projection gap recovery (§corrective S1)', () => {
     expect(() => app.projector.applyForSse(started)).toThrow(/FOREIGN KEY|constraint/);
     expect(app.projector.latestProjectedSeq(run.id)).toBe(baseline);
 
-    // Later in-order events still materialize their moments but never jump
-    // the offset over the failed event.
+    // A later in-order event CANNOT materialize above the missing durable
+    // event: the repair attempt fails and the application throws, leaving
+    // the offset exactly where it was.
     const later = spine.emit({
       runId: run.id,
       eventType: 'run.status_changed',
@@ -124,8 +128,12 @@ describe('projection gap recovery (§corrective S1)', () => {
       summary: 'Run status changed.',
       payload: { from: 'paused', to: 'running' },
     });
-    app.projector.applyForSse(later);
+    expect(() => app.projector.applyForSse(later)).toThrow(/Projection gap remains|FOREIGN KEY|constraint/);
     expect(app.projector.latestProjectedSeq(run.id)).toBe(baseline);
+    // No moment attributable solely to `later` was created before the gap
+    // was repairable.
+    const beforeRepair = new SqliteStreamMomentRepository(store.db).listForRun(run.id);
+    expect(beforeRepair.some((m) => m.firstStreamSeq === later.streamSeq)).toBe(false);
 
     // The attempt row commits; the next syncTo retries the failed event and
     // converges the offset.
@@ -183,15 +191,16 @@ describe('projection gap recovery (§corrective S1)', () => {
     const b = spine.emit({ runId: run.id, eventType: 'run.status_changed', authority: 'observational', visibility: 'system', channel: 'control', status: 'running', summary: 's', payload: { from: 'running', to: 'running' } });
     app.projector.syncTo(run.id, baseline);
 
-    // FUTURE cursor: the client claims to have processed `a` — the route
-    // materializes the moments past the cursor but must not advance the
-    // offset over the unprocessed history between the offset and the cursor.
+    // FUTURE cursor: the client claims to have processed `a`. The route
+    // materializes the moments past the cursor — and the projector REPAIRS
+    // the lower durable history first (a is applied in order) instead of
+    // leaving a gap behind the offset.
     const future = await server.inject({ method: 'GET', url: `/api/v2/runs/${run.id}/stream-updates?after=${a.streamSeq}&limit=100`, headers });
     expect(future.statusCode).toBe(200);
-    expect(app.projector.latestProjectedSeq(run.id)).toBe(baseline);
+    expect(app.projector.latestProjectedSeq(run.id)).toBe(b.streamSeq);
 
     // HISTORY cursor (client reconnects from the offset): the re-apply of
-    // `a` is idempotent and the offset advances contiguously to `b`.
+    // `a` is idempotent and the offset stays converged at `b`.
     const history = await server.inject({ method: 'GET', url: `/api/v2/runs/${run.id}/stream-updates?after=${baseline}&limit=100`, headers });
     expect(history.statusCode).toBe(200);
     expect(app.projector.latestProjectedSeq(run.id)).toBe(b.streamSeq);

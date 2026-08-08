@@ -96,10 +96,14 @@ export function buildFormForWindow(windowKind: ParticipationWindowView['kind'], 
     case 'motion_intent': {
       const motion = context?.kind === 'motion_intent' ? context : null;
       const drafts = (motion?.approvedDraftResolutions ?? []).map((draft) => ({ value: draft.id, label: draft.title || draft.id }));
+      // §corrective post-9afd2cc §14.3: expose ONLY the motion types the
+      // authoritative context allows — never the global enum.
+      const allowed = new Set(motion?.allowedMotionTypes ?? MOTION_TYPE_VALUES);
+      const motionOptions = MOTION_TYPE_OPTIONS.filter((option) => allowed.has(option.value));
       return {
         kind: 'motion',
         fields: [
-          { key: 'motion_type', label: 'Motion type', kind: 'select', options: [...MOTION_TYPE_OPTIONS], defaultValue: 'moderated_caucus' },
+          { key: 'motion_type', label: 'Motion type', kind: 'select', options: motionOptions, defaultValue: motionOptions[0]?.value ?? 'moderated_caucus' },
           { key: 'topic', label: 'Topic', kind: 'text', placeholder: 'Short topic for the caucus', dependsOn: { key: 'motion_type', equals: 'moderated_caucus' } },
           { key: 'purpose', label: 'Purpose', kind: 'text', placeholder: 'Purpose of the caucus', dependsOn: { key: 'motion_type', equals: 'unmoderated_caucus' } },
           { key: 'topic', label: 'Topic', kind: 'text', placeholder: 'Short topic of the consultation', dependsOn: { key: 'motion_type', equals: 'consultation_of_whole' } },
@@ -108,11 +112,28 @@ export function buildFormForWindow(windowKind: ParticipationWindowView['kind'], 
           { key: 'total_duration_seconds', label: 'Total duration (s)', kind: 'number', defaultValue: 300, dependsOn: { key: 'motion_type', equals: 'consultation_of_whole' } },
           { key: 'speaker_time_seconds', label: 'Speaker time (s)', kind: 'number', defaultValue: 60, dependsOn: { key: 'motion_type', equals: 'moderated_caucus' } },
           { key: 'turn_duration_seconds', label: 'Turn duration (s)', kind: 'number', defaultValue: 60, dependsOn: { key: 'motion_type', equals: 'consultation_of_whole' } },
-          // §corrective S5: presentable drafts come from the context (the
-          // approved/frozen set) — a selector, never free text.
-          ...(drafts.length > 0
-            ? [{ key: 'draft_resolution_id', label: 'Draft resolution', kind: 'select' as const, options: drafts, dependsOn: { key: 'motion_type', equals: 'present_draft_resolution' } }]
-            : [{ key: 'draft_resolution_id', label: 'Draft resolution id', kind: 'text' as const, placeholder: 'Approved draft resolution id', dependsOn: { key: 'motion_type', equals: 'present_draft_resolution' } }]),
+          // §corrective post-9afd2cc §14.4: with authoritative context, the
+          // draft field is either the approved selector or ABSENT — a
+          // free-text draft id only exists for legacy context-less windows.
+          ...(motion !== null
+            ? (
+                drafts.length > 0
+                  ? [{
+                      key: 'draft_resolution_id',
+                      label: 'Draft resolution',
+                      kind: 'select' as const,
+                      options: drafts,
+                      dependsOn: { key: 'motion_type', equals: 'present_draft_resolution' },
+                    }]
+                  : []
+              )
+            : [{
+                key: 'draft_resolution_id',
+                label: 'Draft resolution id',
+                kind: 'text' as const,
+                placeholder: 'Approved draft resolution id',
+                dependsOn: { key: 'motion_type', equals: 'present_draft_resolution' },
+              }]),
         ],
       };
     }
@@ -153,13 +174,30 @@ export function buildFormForWindow(windowKind: ParticipationWindowView['kind'], 
     case 'presentation_question': {
       const question = context?.kind === 'presentation_question' ? context : null;
       const fields: ParticipationFormField[] = [];
-      if (question === null) fields.push({ key: 'draft_resolution_id', label: 'Draft resolution id', kind: 'text' });
-      fields.push(
-        ...(question !== null && question.clauseOptions.length > 0
-          ? [{ key: 'clause_id', label: 'Clause (optional)', kind: 'select' as const, options: [{ value: '', label: '— no specific clause —' }, ...question.clauseOptions.map((clause) => ({ value: clause.id, label: clause.label || clause.id }))], optional: true }]
-          : [{ key: 'clause_id', label: 'Clause id (optional)', kind: 'text' as const, optional: true }]),
-        { key: 'text', label: 'Question', kind: 'textarea' },
-      );
+      // §corrective post-9afd2cc §14.5: free-text draft ids exist ONLY for
+      // legacy context-less windows; authoritative context uses the
+      // selector or omits the field entirely (never free text).
+      if (question === null) {
+        fields.push(
+          { key: 'draft_resolution_id', label: 'Draft resolution id', kind: 'text' },
+          { key: 'clause_id', label: 'Clause id (optional)', kind: 'text', optional: true },
+        );
+      } else if (question.clauseOptions.length > 0) {
+        fields.push({
+          key: 'clause_id',
+          label: 'Clause (optional)',
+          kind: 'select',
+          options: [
+            { value: '', label: '— no specific clause —' },
+            ...question.clauseOptions.map((clause) => ({
+              value: clause.id,
+              label: clause.label || clause.id,
+            })),
+          ],
+          optional: true,
+        });
+      }
+      fields.push({ key: 'text', label: 'Question', kind: 'textarea' });
       return { kind: 'question', fields };
     }
     case 'presentation_answer': {
@@ -168,12 +206,15 @@ export function buildFormForWindow(windowKind: ParticipationWindowView['kind'], 
       if (answer === null) {
         fields.push({ key: 'draft_resolution_id', label: 'Draft resolution id', kind: 'text' }, { key: 'question_id', label: 'Question id', kind: 'text' });
       }
-      fields.push(
-        ...(answer !== null && answer.clauseOptions.length > 0
-          ? [{ key: 'cited_clause_ids', label: 'Cited clauses (comma-separated ids)', kind: 'select' as const, options: answer.clauseOptions.map((clause) => ({ value: clause.id, label: clause.label || clause.id })), optional: true }]
-          : [{ key: 'cited_clause_ids', label: 'Cited clause ids (comma-separated)', kind: 'text' as const, optional: true }]),
-        { key: 'text', label: 'Answer', kind: 'textarea' },
-      );
+      // §corrective post-9afd2cc §14.5: authoritative context with zero
+      // clause options omits the cited-clauses field instead of allowing
+      // arbitrary free text.
+      if (answer === null) {
+        fields.push({ key: 'cited_clause_ids', label: 'Cited clause ids (comma-separated)', kind: 'text', optional: true });
+      } else if (answer.clauseOptions.length > 0) {
+        fields.push({ key: 'cited_clause_ids', label: 'Cited clauses (comma-separated ids)', kind: 'select', options: answer.clauseOptions.map((clause) => ({ value: clause.id, label: clause.label || clause.id })), optional: true });
+      }
+      fields.push({ key: 'text', label: 'Answer', kind: 'textarea' });
       return { kind: 'answer', fields };
     }
     case 'document_action':
@@ -280,16 +321,49 @@ export function submissionPayloadFor(windowKind: ParticipationWindowView['kind']
     }
     case 'floor_request':
       return withId({});
-    case 'recognized_speech':
+    case 'recognized_speech': {
+      // §corrective post-9afd2cc §14.2: the exact terminal tool comes from
+      // the authoritative terminalContract — COTW speech carries the
+      // give_cotw_speech payload shape (references array).
+      const primaryTool =
+        context?.kind === 'recognized_speech'
+        && context.terminalContract.type === 'tool'
+          ? context.terminalContract.primaryTool
+          : 'give_speech';
+
+      if (primaryTool === 'give_cotw_speech') {
+        return withId({
+          text: text('text') ?? '',
+          references: [],
+        });
+      }
+
       return withId({ text: text('text') ?? '' });
+    }
     case 'substream_room_turn': {
       const roomId = context !== null && context !== undefined && context.kind === 'substream_room_turn' && context.roomId !== ''
         ? context.roomId
         : text('room_id') ?? '';
-      const message: Record<string, unknown> = { text: text('message_text') ?? '' };
+
+      const terminalAction = text('terminal_action') ?? 'post_room_message';
+      const messageText = text('message_text');
       const basedOn = number('based_on_room_seq');
-      if (basedOn !== undefined) message.based_on_room_seq = basedOn;
-      return withId({ room_id: roomId, message, room_actions: [], terminal_action: text('terminal_action') ?? 'post_room_message' });
+
+      // §corrective post-9afd2cc §14.6: a yield/leave turn omits the empty
+      // message entirely — {message:{text:''}} is never produced.
+      const message = messageText === undefined
+        ? undefined
+        : {
+            text: messageText,
+            ...(basedOn === undefined ? {} : { based_on_room_seq: basedOn }),
+          };
+
+      return withId({
+        room_id: roomId,
+        ...(message === undefined ? {} : { message }),
+        room_actions: [],
+        terminal_action: terminalAction,
+      });
     }
     case 'presentation_question': {
       const draftResolutionId = context !== null && context !== undefined && context.kind === 'presentation_question' && context.draftResolutionId !== ''
@@ -368,15 +442,35 @@ function documentOperationPayload(values: Record<string, unknown>, context?: Par
     case 'move_clause':
       ops.push({ type: 'move_clause', clause_id: text('clause_id') ?? '', after_clause_id: text('after_clause_id') ?? null });
       break;
-    case 'add_subclause':
+    case 'add_subclause': {
+      // §corrective post-9afd2cc §14.7: the UI stores parentClauseId::
+      // subclauseId; the canonical payload needs only the subclause id and
+      // the anchor must belong to the selected parent — a cross-parent
+      // anchor is intentionally schema-invalid so the form cannot submit.
+      const parentClauseId = text('clause_id') ?? '';
+      const combinedAnchor = text('after_subclause_id');
+
+      let afterSubclauseId: string | null = null;
+
+      if (combinedAnchor !== undefined) {
+        const [anchorParentId, anchorSubclauseId] = combinedAnchor.split('::');
+
+        if (anchorParentId !== parentClauseId || !anchorSubclauseId) {
+          afterSubclauseId = '__invalid_parent_anchor__';
+        } else {
+          afterSubclauseId = anchorSubclauseId;
+        }
+      }
+
       ops.push({
         type: 'add_subclause',
-        clause_id: text('clause_id') ?? '',
+        clause_id: parentClauseId,
         subclause_id: text('subclause_id') ?? '',
-        after_subclause_id: text('after_subclause_id') ?? null,
+        after_subclause_id: afterSubclauseId,
         text: text('text') ?? '',
       });
       break;
+    }
     case 'edit_subclause': {
       const target = subclause(text('subclause'));
       ops.push({ type: 'edit_subclause', clause_id: target?.clauseId ?? '', subclause_id: target?.subclauseId ?? '', expected_subclause_revision: target?.revision ?? 0, text: text('text') ?? '' });

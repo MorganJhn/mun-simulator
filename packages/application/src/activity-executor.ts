@@ -382,7 +382,17 @@ export class ActivityExecutor {
    * terminal-tool values (ballot id, room id, document head, clause ids,
    * revisions) come from committed state — never from client free text. */
   private buildWindowContext(run: RunView, windowKind: ParticipationWindowKind, opportunityId: string, sessionId: string | null): ParticipationWindowContext {
-    const state = this.store.state(run.id) as { selectedMotionId: string | null; activeSession: { id: string; cycle?: number; draftResolutionId?: string; approvedRevision?: number; activeQuestionId?: string | null } | null };
+    const state = this.store.state(run.id) as {
+      selectedMotionId: string | null;
+      activeSession: {
+        id: string;
+        kind?: string;
+        cycle?: number;
+        draftResolutionId?: string;
+        approvedRevision?: number;
+        activeQuestionId?: string | null;
+      } | null;
+    };
     switch (windowKind) {
       case 'motion_intent': {
         // §corrective S5: approved/FROZEN drafts are the only presentable
@@ -410,7 +420,17 @@ export class ActivityExecutor {
         const scenario = this.store.scenario(run.id);
         const scenarioAllowed = scenario?.procedure.allowedMotionTypes ?? MOTION_TYPE_VALUES;
         const allowedMotionTypes = scenarioAllowed.filter((motionType) => motionType !== 'present_draft_resolution' || approvedDraftResolutions.length > 0);
-        return { kind: 'motion_intent', toolOpportunityId: opportunityId, allowedMotionTypes, approvedDraftResolutions };
+        return {
+          kind: 'motion_intent',
+          toolOpportunityId: opportunityId,
+          terminalContract: {
+            type: 'tool',
+            primaryTool: 'raise_motion',
+            allowNoAction: true,
+          },
+          allowedMotionTypes,
+          approvedDraftResolutions,
+        };
       }
       case 'procedural_vote': {
         // §corrective S5: the REAL ballot id (the reducer's canonical
@@ -419,12 +439,50 @@ export class ActivityExecutor {
         const ballotId = state.selectedMotionId !== null && run.phase === 'motion_ballot'
           ? `${run.id}_bal_${String(run.stepSeq + 1).padStart(6, '0')}`
           : '';
-        return { kind: 'procedural_vote', toolOpportunityId: opportunityId, ballotId, motionId: state.selectedMotionId ?? '' };
+        return {
+          kind: 'procedural_vote',
+          toolOpportunityId: opportunityId,
+          terminalContract: {
+            type: 'tool',
+            primaryTool: 'cast_vote',
+            allowNoAction: false,
+          },
+          ballotId,
+          motionId: state.selectedMotionId ?? '',
+        };
       }
-      case 'floor_request':
-        return { kind: 'floor_request', toolOpportunityId: opportunityId, sessionId: state.activeSession?.id ?? sessionId ?? '' };
-      case 'recognized_speech':
-        return { kind: 'recognized_speech', toolOpportunityId: opportunityId, sessionId: state.activeSession?.id ?? sessionId ?? '' };
+      case 'floor_request': {
+        // §corrective post-9afd2cc §9.3: COTW floor windows require the
+        // COTW terminal tool — window.kind alone is not authority.
+        const cotw = state.activeSession?.kind === 'consultation_of_whole';
+
+        return {
+          kind: 'floor_request',
+          toolOpportunityId: opportunityId,
+          terminalContract: {
+            type: 'tool',
+            primaryTool: cotw ? 'request_cotw_floor' : 'request_floor',
+            allowNoAction: true,
+          },
+          sessionId: state.activeSession?.id ?? sessionId ?? '',
+        };
+      }
+      case 'recognized_speech': {
+        // §corrective post-9afd2cc §9.4: COTW speech windows require
+        // give_cotw_speech — the exact terminal tool travels with context.
+        const cotw = state.activeSession?.kind === 'consultation_of_whole';
+
+        return {
+          kind: 'recognized_speech',
+          toolOpportunityId: opportunityId,
+          terminalContract: {
+            type: 'tool',
+            primaryTool: cotw ? 'give_cotw_speech' : 'give_speech',
+            allowNoAction: false,
+          },
+          sessionId: state.activeSession?.id ?? sessionId ?? '',
+        };
+      }
       case 'substream_room_turn': {
         const parsed = parseRoomOpportunityId(opportunityId);
         const roomId = parsed?.roomId ?? '';
@@ -433,15 +491,68 @@ export class ActivityExecutor {
         const latestRoomSeq = shared !== undefined && roomId !== ''
           ? (shared.latestMessages.get(roomId)?.roomSeq ?? this.store.roomLatestSeq(run.id, roomId))
           : this.store.roomLatestSeq(run.id, roomId);
-        let primaryDocument: { id: string; currentRevision: number } | null = null;
+        let primaryDocument: { id: string; currentRevision: number; clauseIds: string[] } | null = null;
         if (shared !== undefined && roomId !== '') {
           const link = shared.workspaceLinks.find((item) => item.roomId === roomId && item.isPrimary);
           if (link !== undefined) {
             const document = shared.documents.get(link.documentId);
-            if (document !== undefined) primaryDocument = { id: document.id, currentRevision: shared.documentRevisions.get(document.id) ?? document.currentRevision ?? 0 };
+
+            if (document !== undefined) {
+              const revision =
+                shared.documentRevisions.get(document.id)
+                ?? document.currentRevision
+                ?? 0;
+
+              let clauseIds: string[] = [];
+
+              try {
+                const content = new SqliteDocumentRepository(this.store.db)
+                  .currentRevision(run.id, document.id)
+                  .content;
+
+                clauseIds = [
+                  ...content.preambulatoryClauses,
+                  ...content.operativeClauses,
+                ].flatMap((clause) => [
+                  clause.id,
+                  ...(clause.subclauses ?? []).map((subclause) => subclause.id),
+                ]);
+              } catch {
+                clauseIds = [];
+              }
+
+              primaryDocument = {
+                id: document.id,
+                currentRevision: revision,
+                clauseIds,
+              };
+            }
           }
         }
-        return { kind: 'substream_room_turn', toolOpportunityId: opportunityId, roomId, parentSessionId: state.activeSession?.id ?? sessionId ?? '', cycle, latestRoomSeq, allowedTerminalActions: [...ROOM_TURN_TERMINAL_VALUES], primaryDocument };
+        // §corrective post-9afd2cc §9.5: human participation supports only
+        // message/yield/leave — hidden room-management operations are not
+        // exposed until the context carries their full authority.
+        const humanTerminalActions = ROOM_TURN_TERMINAL_VALUES.filter(
+          (value) =>
+            value === 'post_room_message'
+            || value === 'yield_room_turn'
+            || value === 'leave_room',
+        );
+        return {
+          kind: 'substream_room_turn',
+          toolOpportunityId: opportunityId,
+          terminalContract: {
+            type: 'tool',
+            primaryTool: 'submit_room_turn',
+            allowNoAction: false,
+          },
+          roomId,
+          parentSessionId: state.activeSession?.id ?? sessionId ?? '',
+          cycle,
+          latestRoomSeq,
+          allowedTerminalActions: humanTerminalActions,
+          primaryDocument,
+        };
       }
       case 'presentation_question':
       case 'presentation_answer': {
@@ -459,9 +570,32 @@ export class ActivityExecutor {
           } catch { /* a missing revision degrades to empty clause options */ }
         }
         if (windowKind === 'presentation_question') {
-          return { kind: 'presentation_question', toolOpportunityId: opportunityId, draftResolutionId, revision, clauseOptions };
+          return {
+            kind: 'presentation_question',
+            toolOpportunityId: opportunityId,
+            terminalContract: {
+              type: 'tool',
+              primaryTool: 'ask_draft_resolution_question',
+              allowNoAction: true,
+            },
+            draftResolutionId,
+            revision,
+            clauseOptions,
+          };
         }
-        return { kind: 'presentation_answer', toolOpportunityId: opportunityId, draftResolutionId, revision, questionId: state.activeSession?.activeQuestionId ?? '', clauseOptions };
+        return {
+          kind: 'presentation_answer',
+          toolOpportunityId: opportunityId,
+          terminalContract: {
+            type: 'tool',
+            primaryTool: 'answer_draft_resolution_question',
+            allowNoAction: false,
+          },
+          draftResolutionId,
+          revision,
+          questionId: state.activeSession?.activeQuestionId ?? '',
+          clauseOptions,
+        };
       }
       case 'document_action': {
         // §corrective S5: document_action windows are not opened by the
@@ -478,7 +612,16 @@ export class ActivityExecutor {
               .map((clause) => ({ id: clause.id, section: clause.section, revision: clause.revision, subclauses: (clause.subclauses ?? []).map((subclause) => ({ id: subclause.id, revision: subclause.revision })) }));
           } catch { /* degraded to empty clause list */ }
         }
-        return { kind: 'document_action', toolOpportunityId: opportunityId, documentId, currentRevision, clauses };
+        return {
+          kind: 'document_action',
+          toolOpportunityId: opportunityId,
+          terminalContract: {
+            type: 'document_operation_batch',
+          },
+          documentId,
+          currentRevision,
+          clauses,
+        };
       }
     }
   }
@@ -503,6 +646,28 @@ export class ActivityExecutor {
       this.spine.emit({ runId: run.id, eventType: 'delegate.opportunity_opened', authority: 'observational', visibility: 'public', channel: 'proceeding', scope: 'committee', stepAttemptId: ctx.attemptId, status: 'open', summary: `${windowKind} opportunity opened.`, payload: { windowId: window.id, kind: windowKind, opportunityId, intendedStepSeq: ctx.intendedStepSeq } });
     }
     return created ? window.id : undefined;
+  }
+
+  /** §corrective post-9afd2cc §3.1: current durable runtime-event tail for this run. */
+  runtimeTail(runId: string): number {
+    return this.spine.latestSeq(runId);
+  }
+
+  /**
+   * §corrective post-9afd2cc §3.1: publish a durable runtime-event interval
+   * that has already committed. Used by StepCommitter to preserve
+   * commit-range-before-post-commit ordering.
+   */
+  publishCommittedRuntimeRange(
+    runId: string,
+    afterExclusive: number,
+    throughInclusive: number,
+  ): void {
+    this.spine.publishStoredRange(
+      runId,
+      afterExclusive,
+      throughInclusive,
+    );
   }
 
   /** §remediation 8.3: the delegates whose activities map to a window kind

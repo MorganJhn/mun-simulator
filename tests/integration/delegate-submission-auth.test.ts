@@ -104,7 +104,7 @@ describe('delegate submission authorization (§6)', () => {
       app.assignDelegateController(run.id, delegateId, 'human', 'principal-1');
       process.env.MUN_PRINCIPAL_TOKENS = JSON.stringify({ 'principal-1': 'secret-1' });
       const toolOpportunityId = `opp_motion_${liveRun.stepSeq + 1}_${delegateId}`;
-      const { window } = app.delegateControl(run.id).openWindow(run.id, 'motion_intent', 'all_required', null, liveRun.stepSeq, [], toolOpportunityId, { kind: 'motion_intent', toolOpportunityId, allowedMotionTypes: ['moderated_caucus', 'unmoderated_caucus', 'consultation_of_whole', 'present_draft_resolution'], approvedDraftResolutions: [] });
+      const { window } = app.delegateControl(run.id).openWindow(run.id, 'motion_intent', 'all_required', null, liveRun.stepSeq, [], toolOpportunityId, { kind: 'motion_intent', toolOpportunityId, terminalContract: { type: 'tool', primaryTool: 'raise_motion', allowNoAction: true }, allowedMotionTypes: ['moderated_caucus', 'unmoderated_caucus', 'consultation_of_whole', 'present_draft_resolution'], approvedDraftResolutions: [] });
       const response = await server.inject({
         method: 'POST',
         url: `/api/v2/runs/${run.id}/opportunities/${window.id}/submissions`,
@@ -128,7 +128,7 @@ describe('delegate submission authorization (§6)', () => {
       process.env.MUN_PRINCIPAL_TOKENS = JSON.stringify({ 'principal-1': 'secret-1' });
       const liveRun = app.getRun(run.id);
       const toolOpportunityId = `opp_motion_${liveRun.stepSeq + 1}_${delegateId}`;
-      const { window } = app.delegateControl(run.id).openWindow(run.id, 'motion_intent', 'all_required', null, liveRun.stepSeq, [], toolOpportunityId, { kind: 'motion_intent', toolOpportunityId, allowedMotionTypes: ['moderated_caucus', 'unmoderated_caucus', 'consultation_of_whole', 'present_draft_resolution'], approvedDraftResolutions: [] });
+      const { window } = app.delegateControl(run.id).openWindow(run.id, 'motion_intent', 'all_required', null, liveRun.stepSeq, [], toolOpportunityId, { kind: 'motion_intent', toolOpportunityId, terminalContract: { type: 'tool', primaryTool: 'raise_motion', allowNoAction: true }, allowedMotionTypes: ['moderated_caucus', 'unmoderated_caucus', 'consultation_of_whole', 'present_draft_resolution'], approvedDraftResolutions: [] });
       const response = await server.inject({
         method: 'POST',
         url: `/api/v2/runs/${run.id}/opportunities/${window.id}/submissions`,
@@ -190,7 +190,7 @@ describe('delegate submission authorization (§6)', () => {
       // §remediation 7.4: the covered step is the NEXT one (the motion
       // window step) — the durable window is keyed to its intended step.
       const toolOpportunityId = `opp_motion_${liveRun.stepSeq + 1}_${delegateId}`;
-      const { window } = app.delegateControl(run.id).openWindow(run.id, 'motion_intent', 'all_required', null, liveRun.stepSeq + 1, [], toolOpportunityId, { kind: 'motion_intent', toolOpportunityId, allowedMotionTypes: ['moderated_caucus', 'unmoderated_caucus', 'consultation_of_whole', 'present_draft_resolution'], approvedDraftResolutions: [] });
+      const { window } = app.delegateControl(run.id).openWindow(run.id, 'motion_intent', 'all_required', null, liveRun.stepSeq + 1, [], toolOpportunityId, { kind: 'motion_intent', toolOpportunityId, terminalContract: { type: 'tool', primaryTool: 'raise_motion', allowNoAction: true }, allowedMotionTypes: ['moderated_caucus', 'unmoderated_caucus', 'consultation_of_whole', 'present_draft_resolution'], approvedDraftResolutions: [] });
       await server.inject({
         method: 'POST',
         url: `/api/v2/runs/${run.id}/opportunities/${window.id}/submissions`,

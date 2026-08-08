@@ -12,7 +12,7 @@ import { ConflictError, StaleExpectationError } from './errors.js';
 import { createHash } from 'node:crypto';
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
 import type { HarnessDatabase } from '../../persistence/src/index.js';
-import type { DelegateControllerType, DelegateActionSubmission, DelegateControlAssignment, ParticipationWindowContext, ParticipationWindowKind, ParticipationWindowSettlementPolicy, ParticipationWindowStatus } from '../../contracts/src/index.js';
+import type { DelegateControllerType, DelegateActionSubmission, DelegateControlAssignment, ParticipationTerminalContract, ParticipationWindowContext, ParticipationWindowKind, ParticipationWindowSettlementPolicy, ParticipationWindowStatus } from '../../contracts/src/index.js';
 import { ToolSchemas, DocumentOperationBatchSchema, type ToolName } from '../../contracts/src/index.js';
 import { Value } from '@sinclair/typebox/value';
 import { permissionsForControllerType, type DelegateGrant } from './visibility.js';
@@ -312,126 +312,484 @@ export class DelegateControlService {
     };
   }
 
-  /** §corrective S4: the ONE terminal tool a submission may carry per window
-   * kind. A payload in provider form ({name, arguments}) must name this tool;
-   * a plain payload is validated as this tool's arguments. */
-  private static readonly TERMINAL_TOOL_FOR_WINDOW_KIND: Partial<Record<ParticipationWindowKind, ToolName>> = {
-    motion_intent: 'raise_motion',
-    procedural_vote: 'cast_vote',
-    floor_request: 'request_floor',
-    recognized_speech: 'give_speech',
-    substream_room_turn: 'submit_room_turn',
-    presentation_question: 'ask_draft_resolution_question',
-    presentation_answer: 'answer_draft_resolution_question',
-  };
+  /**
+   * §corrective post-9afd2cc §11.1: parse the window's persisted
+   * authoritative context. A malformed/legacy blob returns null — the
+   * caller falls back to the conservative legacy contract.
+   */
+  private windowContext(
+    window: Record<string, unknown>,
+  ): ParticipationWindowContext | null {
+    try {
+      const parsed = JSON.parse(String(window.context_json ?? '{}')) as unknown;
 
-  /** §corrective S4: server-authoritative payload validation. Every
-   * backend-owned identity (opportunity id, ballot, room, document,
-   * question, clause, revision) must come from the persisted window
-   * context — never from client free text — and the payload must be the
-   * window kind's exact terminal tool schema. An explicit decline
-   * ({action:'no_action'}, any kind except the vote) is the agent-side
-   * end_turn no_action contract and carries nothing client-invented. */
-  private validateTerminalPayload(window: Record<string, unknown>, submission: { actionType: string; payload: unknown }, errors: string[]): void {
-    if (submission.actionType !== String(window.kind)) errors.push(`Action type ${submission.actionType} does not match the window kind ${String(window.kind)}.`);
-    const raw = submission.payload as Record<string, unknown> | null;
-    const decline = typeof raw === 'object' && raw !== null && raw.action === 'no_action' && String(window.kind) !== 'procedural_vote';
-    if (decline) return;
-    const expected = DelegateControlService.TERMINAL_TOOL_FOR_WINDOW_KIND[String(window.kind) as ParticipationWindowKind];
-    if (!expected) {
-      if (String(window.kind) === 'document_action') {
-        // §corrective S4/§5: document-operation windows (not opened by the
-        // engine today) carry a DocumentOperationBatchSchema value — every
-        // operation (including set_topic) maps 1:1 to DocumentOperationSchema.
-        if (!Value.Check(DocumentOperationBatchSchema, raw ?? {})) errors.push('The submission payload is not a valid document operation batch.');
-      } else {
-        errors.push(`No terminal tool contract is defined for window kind ${String(window.kind)}.`);
-        return;
+      if (
+        typeof parsed !== 'object'
+        || parsed === null
+        || !('kind' in parsed)
+        || !('toolOpportunityId' in parsed)
+      ) {
+        return null;
       }
-    } else {
-      let toolName: ToolName;
-      let args: Record<string, unknown>;
-      if (typeof raw === 'object' && raw !== null && typeof raw.name === 'string' && 'arguments' in raw) {
-        toolName = raw.name as ToolName;
-        args = (raw.arguments ?? {}) as Record<string, unknown>;
-      } else {
-        toolName = expected;
-        args = (raw ?? {}) as Record<string, unknown>;
-      }
-      if (toolName !== expected) errors.push(`The submission names tool ${toolName}, but window kind ${String(window.kind)} requires ${expected}.`);
-      // Capture before the schema guard narrows `args` to the tool union.
-      const opportunityId = args.opportunity_id;
-      if (!Value.Check(ToolSchemas[expected], args)) errors.push('The submission payload does not conform to the terminal tool schema for this window.');
-      if (opportunityId !== String(window.tool_opportunity_id ?? '')) errors.push('The payload opportunity_id does not match the open window opportunity.');
-      this.validateContextIds(window, args, errors);
+
+      return parsed as ParticipationWindowContext;
+    } catch {
+      return null;
     }
   }
 
-  /** §corrective S4: cross-check backend-owned ids/revisions in the payload
-   * against the window's persisted authoritative context_json. A legacy
-   * window without context still passes (schema + opportunity checks apply). */
-  private validateContextIds(window: Record<string, unknown>, args: Record<string, unknown>, errors: string[]): void {
-    let ctx: Record<string, unknown> | null = null;
-    try {
-      const parsed = JSON.parse(String(window.context_json ?? '{}')) as unknown;
-      ctx = typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : null;
-    } catch { ctx = null; }
-    if (!ctx || Object.keys(ctx).length === 0) return;
-    switch (String(window.kind)) {
+  /**
+   * §corrective post-9afd2cc §11.2: conservative legacy fallback for old
+   * persisted rows without a terminalContract. It cannot infer COTW.
+   */
+  private legacyTerminalContract(
+    windowKind: ParticipationWindowKind,
+  ): ParticipationTerminalContract | null {
+    switch (windowKind) {
+      case 'motion_intent':
+        return { type: 'tool', primaryTool: 'raise_motion', allowNoAction: true };
+      case 'procedural_vote':
+        return { type: 'tool', primaryTool: 'cast_vote', allowNoAction: false };
+      case 'floor_request':
+        return { type: 'tool', primaryTool: 'request_floor', allowNoAction: true };
+      case 'recognized_speech':
+        return { type: 'tool', primaryTool: 'give_speech', allowNoAction: false };
+      case 'substream_room_turn':
+        return { type: 'tool', primaryTool: 'submit_room_turn', allowNoAction: false };
+      case 'presentation_question':
+        return { type: 'tool', primaryTool: 'ask_draft_resolution_question', allowNoAction: true };
+      case 'presentation_answer':
+        return { type: 'tool', primaryTool: 'answer_draft_resolution_question', allowNoAction: false };
+      case 'document_action':
+        return { type: 'document_operation_batch' };
+    }
+  }
+
+  /**
+   * §corrective post-9afd2cc §11.3: server-authoritative payload
+   * normalization + validation. Returns the CANONICAL payload that is
+   * actually persisted and consumed (never raw {action:'no_action'}).
+   * Every backend-owned identity (opportunity id, ballot, room, document,
+   * question, clause, revision) must come from the persisted window
+   * context — never from client free text — and the payload must satisfy
+   * the window's exact terminal contract. Invalid payloads never become
+   * `validated`; the engine consumes only validated submissions.
+   */
+  private normalizeAndValidateTerminalPayload(
+    window: Record<string, unknown>,
+    submission: { actionType: string; payload: unknown },
+    errors: string[],
+  ): unknown {
+    const windowKind = String(window.kind) as ParticipationWindowKind;
+
+    if (submission.actionType !== windowKind) {
+      errors.push(
+        `Action type ${submission.actionType} does not match the window kind ${windowKind}.`,
+      );
+    }
+
+    const context = this.windowContext(window);
+    const contract = context?.terminalContract ?? this.legacyTerminalContract(windowKind);
+
+    if (contract === null) {
+      errors.push(`No terminal contract is defined for window kind ${windowKind}.`);
+      return submission.payload;
+    }
+
+    const raw =
+      typeof submission.payload === 'object' && submission.payload !== null
+        ? submission.payload as Record<string, unknown>
+        : {};
+
+    if (contract.type === 'document_operation_batch') {
+      if (!Value.Check(DocumentOperationBatchSchema, raw)) {
+        errors.push('The submission payload is not a valid document operation batch.');
+      }
+
+      if (raw.opportunity_id !== String(window.tool_opportunity_id ?? '')) {
+        errors.push('The payload opportunity_id does not match the open window opportunity.');
+      }
+
+      this.validateContextIds(window, raw, errors);
+      return raw;
+    }
+
+    let toolName: ToolName;
+    let args: Record<string, unknown>;
+
+    /** Backward-compatible input; never persist raw {action:no_action}. */
+    if (raw.action === 'no_action') {
+      if (!contract.allowNoAction) {
+        errors.push('This participation opportunity cannot be declined.');
+      }
+
+      toolName = 'end_turn';
+      args = {
+        opportunity_id: String(window.tool_opportunity_id ?? ''),
+        outcome: 'no_action',
+      };
+    } else if (typeof raw.name === 'string' && 'arguments' in raw) {
+      toolName = raw.name as ToolName;
+      args =
+        typeof raw.arguments === 'object' && raw.arguments !== null
+          ? raw.arguments as Record<string, unknown>
+          : {};
+    } else {
+      toolName = contract.primaryTool;
+      args = raw;
+    }
+
+    const toolAllowed =
+      toolName === contract.primaryTool
+      || (contract.allowNoAction && toolName === 'end_turn');
+
+    if (!toolAllowed) {
+      errors.push(
+        `The submission names tool ${toolName}, but this window allows ${contract.primaryTool}`
+        + (contract.allowNoAction ? ' or canonical end_turn/no_action.' : '.'),
+      );
+    }
+
+    if (
+      toolName === 'end_turn'
+      && (args.outcome !== 'no_action' || !contract.allowNoAction)
+    ) {
+      errors.push('Only end_turn with outcome no_action is permitted as a human decline.');
+    }
+
+    const schema = ToolSchemas[toolName as keyof typeof ToolSchemas];
+    // Capture before the schema guard narrows `args` to the tool union.
+    const payloadOpportunityId = args.opportunity_id;
+    if (schema === undefined || !Value.Check(schema, args)) {
+      errors.push('The submission payload does not conform to its canonical terminal tool schema.');
+    }
+
+    if (payloadOpportunityId !== String(window.tool_opportunity_id ?? '')) {
+      errors.push('The payload opportunity_id does not match the open window opportunity.');
+    }
+
+    if (toolName !== 'end_turn') {
+      this.validateContextIds(window, args, errors);
+    }
+
+    return {
+      name: toolName,
+      arguments: args,
+    };
+  }
+
+  /** §corrective post-9afd2cc §12: cross-check backend-owned ids/revisions
+   * in the payload against the window's persisted authoritative
+   * context_json — operation-aware per window kind. A legacy window without
+   * context still passes (schema + opportunity checks apply). */
+  private validateContextIds(
+    window: Record<string, unknown>,
+    args: Record<string, unknown>,
+    errors: string[],
+  ): void {
+    const context = this.windowContext(window);
+    if (context === null) return;
+
+    switch (context.kind) {
       case 'motion_intent': {
-        const allowed = Array.isArray(ctx.allowedMotionTypes) ? (ctx.allowedMotionTypes as string[]) : [];
-        if (typeof args.motion_type === 'string' && !allowed.includes(args.motion_type)) errors.push('The motion type is not permitted for this window.');
+        const allowed = new Set(context.allowedMotionTypes);
+        if (typeof args.motion_type === 'string' && !allowed.has(args.motion_type)) {
+          errors.push('The motion type is not permitted for this window.');
+        }
+
         if (args.motion_type === 'present_draft_resolution') {
-          const approved = Array.isArray(ctx.approvedDraftResolutions) ? (ctx.approvedDraftResolutions as Array<{ id: string }>) : [];
-          if (typeof args.draft_resolution_id !== 'string' || !approved.some((doc) => doc.id === args.draft_resolution_id)) errors.push('The draft resolution is not an approved presentation choice for this window.');
+          const eligible = new Set(
+            context.approvedDraftResolutions.map((document) => document.id),
+          );
+          if (
+            typeof args.draft_resolution_id !== 'string'
+            || !eligible.has(args.draft_resolution_id)
+          ) {
+            errors.push('The draft resolution is not an approved presentation choice for this window.');
+          }
         }
         break;
       }
+
       case 'procedural_vote': {
-        if (typeof ctx.ballotId === 'string' && args.ballot_id !== ctx.ballotId) errors.push('The ballot does not match the window context.');
+        if (args.ballot_id !== context.ballotId) {
+          errors.push('The ballot does not match the window context.');
+        }
         break;
       }
+
+      case 'floor_request':
+      case 'recognized_speech':
+        break;
+
       case 'substream_room_turn': {
-        if (typeof ctx.roomId === 'string' && args.room_id !== ctx.roomId) errors.push('The room does not match the window context.');
-        break;
-      }
-      case 'presentation_question': {
-        if (typeof ctx.draftResolutionId === 'string' && args.draft_resolution_id !== ctx.draftResolutionId) errors.push('The draft resolution does not match the window context.');
-        if (typeof args.clause_id === 'string' && Array.isArray(ctx.clauseOptions) && !(ctx.clauseOptions as Array<{ id: string }>).some((clause) => clause.id === args.clause_id)) errors.push('The cited clause is not part of the presented draft resolution.');
-        break;
-      }
-      case 'presentation_answer': {
-        if (typeof ctx.draftResolutionId === 'string' && args.draft_resolution_id !== ctx.draftResolutionId) errors.push('The draft resolution does not match the window context.');
-        if (typeof ctx.questionId === 'string' && args.question_id !== ctx.questionId) errors.push('The question does not match the window context.');
-        break;
-      }
-      case 'document_action': {
-        if (typeof ctx.documentId === 'string' && args.document_id !== undefined && args.document_id !== ctx.documentId) errors.push('The document does not match the window context.');
-        if (typeof ctx.currentRevision === 'number' && typeof args.expected_document_revision === 'number' && args.expected_document_revision !== ctx.currentRevision) errors.push('The document revision does not match the window context.');
-        // §corrective S5: every clause/subclause identity in the operations
-        // must exist in the window context at the context's revision.
-        const clauses = Array.isArray(ctx.clauses) ? (ctx.clauses as Array<{ id: string; revision: number; subclauses: Array<{ id: string; revision: number }> }>) : [];
-        const operations = Array.isArray(args.operations) ? (args.operations as Array<Record<string, unknown>>) : [];
-        for (const operation of operations) {
-          const clauseId = typeof operation.clause_id === 'string' ? operation.clause_id : typeof operation.target_id === 'string' ? operation.target_id : null;
-          if (clauseId !== null && !clauses.some((clause) => clause.id === clauseId)) errors.push(`The operation references clause ${clauseId}, which is not part of the window document.`);
-          if (typeof operation.expected_clause_revision === 'number') {
-            const clause = clauses.find((item) => item.id === clauseId);
-            if (clause !== undefined && operation.expected_clause_revision !== clause.revision) errors.push('The operation clause revision does not match the window context.');
+        if (args.room_id !== context.roomId) {
+          errors.push('The room does not match the window context.');
+        }
+
+        const terminalAction =
+          typeof args.terminal_action === 'string' ? args.terminal_action : '';
+
+        if (!context.allowedTerminalActions.includes(terminalAction)) {
+          errors.push('The room terminal action is not allowed by this window.');
+        }
+
+        const message =
+          typeof args.message === 'object' && args.message !== null
+            ? args.message as Record<string, unknown>
+            : null;
+
+        if (
+          terminalAction === 'post_room_message'
+          && (
+            message === null
+            || typeof message.text !== 'string'
+            || message.text.trim() === ''
+          )
+        ) {
+          errors.push('post_room_message requires a non-empty message.');
+        }
+
+        // Participation UI does not expose room administration yet.
+        if (Array.isArray(args.room_actions) && args.room_actions.length > 0) {
+          errors.push('Human participation room_actions are not enabled for this window contract.');
+        }
+
+        if (args.document_operation_batch !== undefined) {
+          errors.push('Human participation document operation batches are not enabled for this room-turn window contract.');
+        }
+
+        const primary = context.primaryDocument;
+        const allowedDocumentIds = new Set(primary === null ? [] : [primary.id]);
+        const allowedClauseIds = new Set(primary?.clauseIds ?? []);
+
+        if (message !== null) {
+          const referencedDocuments = Array.isArray(message.referenced_document_ids)
+            ? message.referenced_document_ids
+            : [];
+
+          for (const id of referencedDocuments) {
+            if (typeof id !== 'string' || !allowedDocumentIds.has(id)) {
+              errors.push('The message references a document outside the authoritative room context.');
+            }
           }
-          if (typeof operation.subclause_id === 'string') {
-            const parent = clauses.find((item) => item.subclauses.some((sub) => sub.id === operation.subclause_id));
-            if (parent === undefined) errors.push(`The operation references subclause ${String(operation.subclause_id)}, which is not part of the window document.`);
-          }
-          if (typeof operation.expected_subclause_revision === 'number' && typeof operation.subclause_id === 'string') {
-            const sub = clauses.flatMap((item) => item.subclauses).find((item) => item.id === operation.subclause_id);
-            if (sub !== undefined && operation.expected_subclause_revision !== sub.revision) errors.push('The operation subclause revision does not match the window context.');
+
+          const referencedClauses = Array.isArray(message.referenced_clause_ids)
+            ? message.referenced_clause_ids
+            : [];
+
+          for (const id of referencedClauses) {
+            if (typeof id !== 'string' || !allowedClauseIds.has(id)) {
+              errors.push('The message references a clause outside the authoritative room context.');
+            }
           }
         }
         break;
       }
-      // floor_request / recognized_speech carry no backend-owned id beyond
-      // opportunity_id (checked in validateTerminalPayload).
+
+      case 'presentation_question': {
+        if (args.draft_resolution_id !== context.draftResolutionId) {
+          errors.push('The draft resolution does not match the window context.');
+        }
+
+        if (typeof args.clause_id === 'string') {
+          const allowed = new Set(context.clauseOptions.map((clause) => clause.id));
+          if (!allowed.has(args.clause_id)) {
+            errors.push('The cited clause is not part of the presented draft resolution.');
+          }
+        }
+        break;
+      }
+
+      case 'presentation_answer': {
+        if (args.draft_resolution_id !== context.draftResolutionId) {
+          errors.push('The draft resolution does not match the window context.');
+        }
+        if (args.question_id !== context.questionId) {
+          errors.push('The question does not match the window context.');
+        }
+
+        const allowedClauses = new Set(context.clauseOptions.map((clause) => clause.id));
+        const cited = Array.isArray(args.cited_clause_ids) ? args.cited_clause_ids : [];
+
+        for (const id of cited) {
+          if (typeof id !== 'string' || !allowedClauses.has(id)) {
+            errors.push('The answer cites a clause outside the presented draft resolution.');
+          }
+        }
+        break;
+      }
+
+      case 'document_action':
+        this.validateDocumentOperationContext(context, args, errors);
+        break;
+    }
+  }
+
+  /** §corrective post-9afd2cc §12: document-operation authority checks.
+   * Creation IDs in add_clause/add_subclause MUST be new; mutation target
+   * IDs MUST already exist; every revision must match the window context. */
+  private validateDocumentOperationContext(
+    context: Extract<ParticipationWindowContext, { kind: 'document_action' }>,
+    args: Record<string, unknown>,
+    errors: string[],
+  ): void {
+    if (args.document_id !== context.documentId) {
+      errors.push('The document does not match the window context.');
+    }
+
+    if (args.expected_document_revision !== context.currentRevision) {
+      errors.push('The document revision does not match the window context.');
+    }
+
+    const clauses = new Map(
+      context.clauses.map((clause) => [clause.id, clause] as const),
+    );
+
+    const allSubclauses = new Map<
+      string,
+      { parentId: string; revision: number }
+    >();
+
+    for (const clause of context.clauses) {
+      for (const subclause of clause.subclauses) {
+        allSubclauses.set(subclause.id, {
+          parentId: clause.id,
+          revision: subclause.revision,
+        });
+      }
+    }
+
+    const operations = Array.isArray(args.operations)
+      ? args.operations as Array<Record<string, unknown>>
+      : [];
+
+    const existingIdentity = (id: unknown): boolean =>
+      typeof id === 'string' && (clauses.has(id) || allSubclauses.has(id));
+
+    for (const operation of operations) {
+      const type = String(operation.type ?? '');
+
+      switch (type) {
+        case 'set_title':
+        case 'set_topic': {
+          if (operation.expected_document_revision !== context.currentRevision) {
+            errors.push(`${type} carries a stale document revision.`);
+          }
+          break;
+        }
+
+        case 'add_clause': {
+          const newId = operation.clause_id;
+          if (typeof newId !== 'string' || newId === '') {
+            errors.push('add_clause requires a new clause id.');
+            break;
+          }
+          if (existingIdentity(newId)) {
+            errors.push(`add_clause id ${newId} already exists.`);
+          }
+
+          const after = operation.after_clause_id;
+          if (after !== null) {
+            const anchor = typeof after === 'string' ? clauses.get(after) : undefined;
+            if (anchor === undefined) {
+              errors.push('add_clause after_clause_id is not an existing clause.');
+            } else if (anchor.section !== operation.section) {
+              errors.push('add_clause anchor must be in the same clause section.');
+            }
+          }
+          break;
+        }
+
+        case 'edit_clause':
+        case 'delete_clause': {
+          const id = typeof operation.clause_id === 'string' ? operation.clause_id : '';
+          const clause = clauses.get(id);
+          if (clause === undefined) {
+            errors.push(`${type} references an unknown clause.`);
+            break;
+          }
+          if (operation.expected_clause_revision !== clause.revision) {
+            errors.push(`${type} carries a stale clause revision.`);
+          }
+          break;
+        }
+
+        case 'move_clause': {
+          const id = typeof operation.clause_id === 'string' ? operation.clause_id : '';
+          const clause = clauses.get(id);
+          if (clause === undefined) {
+            errors.push('move_clause references an unknown clause.');
+            break;
+          }
+
+          const after = operation.after_clause_id;
+          if (after === id) {
+            errors.push('move_clause cannot anchor a clause after itself.');
+            break;
+          }
+
+          if (after !== null) {
+            const anchor = typeof after === 'string' ? clauses.get(after) : undefined;
+            if (anchor === undefined) {
+              errors.push('move_clause anchor is not an existing clause.');
+            } else if (anchor.section !== clause.section) {
+              errors.push('move_clause anchor must be in the same section.');
+            }
+          }
+          break;
+        }
+
+        case 'add_subclause': {
+          const parentId = typeof operation.clause_id === 'string' ? operation.clause_id : '';
+          const parent = clauses.get(parentId);
+          if (parent === undefined) {
+            errors.push('add_subclause references an unknown parent clause.');
+            break;
+          }
+
+          const newId = operation.subclause_id;
+          if (typeof newId !== 'string' || newId === '') {
+            errors.push('add_subclause requires a new subclause id.');
+          } else if (existingIdentity(newId)) {
+            errors.push(`add_subclause id ${newId} already exists.`);
+          }
+
+          const after = operation.after_subclause_id;
+          if (after !== null) {
+            const anchor = typeof after === 'string' ? allSubclauses.get(after) : undefined;
+            if (anchor === undefined || anchor.parentId !== parentId) {
+              errors.push('add_subclause anchor must be an existing subclause of the selected parent.');
+            }
+          }
+          break;
+        }
+
+        case 'edit_subclause':
+        case 'delete_subclause': {
+          const parentId = typeof operation.clause_id === 'string' ? operation.clause_id : '';
+          const subId = typeof operation.subclause_id === 'string' ? operation.subclause_id : '';
+          const parent = clauses.get(parentId);
+          const sub = allSubclauses.get(subId);
+
+          if (parent === undefined || sub === undefined || sub.parentId !== parentId) {
+            errors.push(`${type} references an unknown subclause or wrong parent clause.`);
+            break;
+          }
+
+          if (operation.expected_subclause_revision !== sub.revision) {
+            errors.push(`${type} carries a stale subclause revision.`);
+          }
+          break;
+        }
+
+        case 'comment': {
+          if (!existingIdentity(operation.target_id)) {
+            errors.push('comment target is not an existing clause or subclause.');
+          }
+          break;
+        }
+      }
     }
   }
 
@@ -468,6 +826,7 @@ export class DelegateControlService {
     const state = this.store.state(runId) as { activeSession: { id: string } | null };
     const window = this.store.participationWindowRows(runId, 'open').find((row) => row.id === submission.opportunityId);
     const errors: string[] = [];
+    let normalizedPayload: unknown = submission.payload;
     if (!window) errors.push('No open participation window matches the opportunity.');
     else {
       if (submission.expectedOpportunityRevision !== Number(window.revision ?? 1)) {
@@ -479,16 +838,23 @@ export class DelegateControlService {
       if (submission.expectedContextVersion !== Number(window.context_version ?? 1)) {
         errors.push(`Expected context version ${submission.expectedContextVersion}; the window context is at version ${String(window.context_version ?? 1)}.`);
       }
-      // §corrective S4: exact terminal tool schema, exact opportunity id,
-      // and backend-owned ids/revisions against the window context.
-      this.validateTerminalPayload(window, submission, errors);
+      // §corrective post-9afd2cc §13: the canonical terminal payload is
+      // derived from the window's authoritative terminalContract and then
+      // validated — the persisted form is what the engine consumes (COTW
+      // submissions already name give_cotw_speech; no_action is normalized
+      // to end_turn {opportunity_id, outcome:no_action}).
+      normalizedPayload = this.normalizeAndValidateTerminalPayload(
+        window,
+        submission,
+        errors,
+      );
     }
     if (submission.expectedStepSeq !== run.stepSeq) errors.push(`Expected step ${submission.expectedStepSeq}; committed step is ${run.stepSeq}.`);
     if (submission.expectedPhase !== run.phase) errors.push(`Expected phase ${submission.expectedPhase}; committed phase is ${run.phase}.`);
     if (submission.expectedSessionId !== (state.activeSession?.id ?? null)) errors.push('The expected session does not match the active session.');
     const duplicate = this.store.submissionRows(runId, submission.delegateId).find((row) => row.command_id === submission.commandId);
     if (duplicate) {
-      if (duplicate.payload_hash === sha256Canonical(submission.payload)) return duplicate as unknown as DelegateActionSubmission;
+      if (duplicate.payload_hash === sha256Canonical(normalizedPayload)) return duplicate as unknown as DelegateActionSubmission;
       throw new ConflictError('The command id was already used for a different submission.', 'idempotency_conflict');
     }
     const status = errors.length === 0 ? 'validated' : 'rejected';
@@ -498,8 +864,8 @@ export class DelegateControlService {
       opportunityId: submission.opportunityId,
       delegateId: submission.delegateId,
       actionType: submission.actionType,
-      payloadJson: JSON.stringify(submission.payload),
-      payloadHash: sha256Canonical(submission.payload),
+      payloadJson: JSON.stringify(normalizedPayload),
+      payloadHash: sha256Canonical(normalizedPayload),
       expectedStepSeq: submission.expectedStepSeq,
       expectedPhase: submission.expectedPhase,
       expectedSessionId: submission.expectedSessionId,

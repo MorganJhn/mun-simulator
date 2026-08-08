@@ -1,180 +1,188 @@
-# Corrective Pass (blocker-revision.md) — Debug Report
+# Corrective Pass (post-9afd2cc revision) — Debug Report
 
-Status: **FINAL — all nine sections implemented, gate green**
+Status: **FINAL — post-9afd2cc publication/terminal-contract corrective pass complete, full gate green**
 
-- base: `80d80b8` (docs: corrective-pass report head → 5f85481, reference blockers handoff)
-- instruction: `C:\Users\morga\Downloads\blocker-revision.md` — 9-section corrective pass (S1–S9)
-- Objective: diagnose and fix the long-standing stream-viewer flake (question_exchange moments
-  vanishing when the web app is open) and implement the revision.
-- This report documents exactly what exists in the tree, the root cause of the flake, and the
-  gate result, from the final HEAD.
-
----
-
-## 1. Root cause — question-exchange moment flake (3 mechanisms)
-
-The web app opens the SSE stream, the poll fills gaps, and the projection advances per event.
-Three defects combined to make moments (e.g. `question_exchange`) silently vanish while the
-app was open:
-
-1. **`step_attempt.started` emitted before `insertAttempt`.** The SSE-fold savepoint then hit
-   an FK failure on the not-yet-inserted attempt; the exception was swallowed while the
-   per-run stream cursor had already advanced — the moment was permanently lost from the
-   projection. Fix: emit moved to after `insertAttempt` (`packages/application/src/activity-executor.ts`).
-2. **`commitStep` direct-appends events without `spine.emit`.** SSE never saw those events;
-   the poll publisher seeded at the stream tail, past the gap. Fix: gap-filling poll —
-   `from = Math.min(cursor, projected)` with a per-event try/catch so a failed apply does
-   not skip the remainder (`packages/application/src/polling-publisher.ts`).
-3. **`applyForSse` advanced projection state non-contiguously.** With the cursor past the
-   gap, the next SSE event was applied against state already ahead of it, dropping events.
-   Fix: contiguity rule — an event applies only when `event.streamSeq === projected + 1`
-   (`packages/application/src/stream-projector.ts`), plus CAS-monotonic
-   `setProjectionState` / `resetProjectionState` (`packages/persistence/src/repositories.ts`).
-
-Regression coverage: `tests/integration/projection-gap-recovery.test.ts`,
-`tests/unit/live-envelope-sink.test.ts`.
+- base: `9afd2cc` ("corrective pass S4-S9 — participation validation, context contract, credential restart, stream paging")
+- instruction: `C:\Users\morga\Downloads\revision-revision.md` — post-`9afd2cc` corrective revision (R1–R13)
+- Objective: fix the two defect families that kept the branch from gate-ready — (a) live
+  publication could surface events out of durable order or across durable gaps, so a
+  connected browser's projection diverged from an unattended one (the original
+  question_exchange flake family); (b) human/assisted participation resolved terminal
+  tool contracts from `window.kind` alone, which is not sufficient authority (COTW
+  windows need `give_cotw_speech`, not `give_speech`), and `no_action` declines were not
+  canonicalized to the engine's terminal tool contract.
+- This report documents exactly what exists in the tree at final HEAD and the fresh gate result.
 
 ---
 
-## 2. Section status
+## 1. Publication ordering — root causes fixed (R1–R5)
 
-### S1 — projection gaps: DONE, GREEN.
-Emit order repaired, contiguity rule in `applyForSse`, CAS `setProjectionState`, gap-filling
-poll from `min(cursor, projected)`. Tests: `projection-gap-recovery` (integration),
-`live-envelope-sink` (unit).
+The durable `runtime_events` store is authoritative; live publication is retryable delivery.
+Four defects allowed publication to diverge from durable order, plus one projector defect
+that materialized moments across gaps:
 
-### S2 — SSE client ack semantics: DONE, GREEN.
-`apps/web/src/api/live-envelope-sink.ts` tracks received-vs-applied stream sequences on the
-client; regression test covers a disconnect before the buffered flush. Unit suite green.
+1. **Commit events were published before the committed range.** `StepCommitter` announced
+   post-commit settlements (Q+1+) and the commit block published the step's own events
+   separately, so an SSE client could observe a settlement before the step events that
+   caused it. Fix (`step-committer.ts`): the commit block captures
+   `beforeCommitStreamSeq`/`afterCommitStreamSeq` around `store.commitStep(...)` and calls
+   `executor.publishCommittedRuntimeRange(runId, afterExclusive, throughInclusive)` BEFORE
+   `announceCommittedWindowSettlements(...)` — commit-range publication precedes every
+   post-commit event.
+2. **`RuntimeEventService` could certify/publish across a durable gap.** A direct store
+   append (worker process crash recovery, test seam) left a hole below the next `emit`;
+   the spine published past it, so SSE never saw the hole and the projector applied
+   out-of-order. Fix (`runtime-event-service.ts` rewrite): a single CONTIGUOUS
+   process-local high-water `published` map; `publishStoredRange` pages 1000
+   events/request and never certifies or publishes across a missing durable row;
+   `catchUpFrom` pages the ENTIRE interval from the high-water; `emit` gap-fills from the
+   known cursor; `seedPublicationCursorAtTail` covers restart semantics.
+3. **Polling publisher fanned non-contiguously and could heal the projection only after
+   fanout.** Fix (`polling-publisher.ts` rewrite): `projectAndFanThrough` heals the
+   projection via `projector.syncTo` BEFORE any fanout, cursors never jump across gaps,
+   `MAX_EVENTS_PER_TICK=10000`, `MAX_POLL_WORK_MS=25`, `POLL_PAGE_SIZE=1000`, and a poll
+   failure stops the tick silently (no debug instrumentation; the next tick re-arms).
+4. **The `/live` SSE route applied callbacks in arrival order.** The polling publisher and
+   direct `spine.emit` interleave, so a connected client could see N-1 after N. Fix
+   (`apps/api/src/server.ts`): server-side reorder buffer — `nextExpected` high-water,
+   `pending` map, `enqueue` early-returns below the high-water and blocks the cursor on
+   apply failure, bounded-page replay, then a sorted `buffered` flush.
+5. **The projector materialized a later event before missing lower durable history.**
+   Fix (`stream-projector.ts` `applyForSse` rewrite): `event.streamSeq <= projected` →
+   idempotent `apply`; `> projected+1` → repair via `syncTo(streamSeq - 1)`; then THROW
+   `Projection gap remains…` if the gap is not closed; the apply + `setProjectionState`
+   advance in ONE transaction.
 
-### S3 — pagination: DONE, GREEN.
-Paged stream uses a single immutable cursor `(first_stream_seq, id)`; no mutation while
-paging. `tests/integration/stream-pagination-immutable.test.ts` asserts stability across
-concurrent writes.
+Regression coverage: `tests/integration/live-publication-order.test.ts` (direct durable
+gap fanned in order before a later emit; catch-up pages 2505 events across 1000-row
+pages), `tests/integration/projection-gap-recovery.test.ts` (repairable gap healed
+automatically; unrepairable FK gap throws without materializing; future `/stream-updates`
+cursor repairs), `tests/unit/live-envelope-sink.test.ts` (received-vs-applied ACK; replay
+and duplicate envelopes deduplicated exactly-once).
 
-### S4 — participation validation: DONE, GREEN.
-`packages/application/src/delegate-control-service.ts` is now server-authoritative:
-- `TERMINAL_TOOL_FOR_WINDOW_KIND` maps window kinds to terminal tools
-  (`motion_intent→raise_motion`, `procedural_vote→cast_vote`, `floor_request→request_floor`,
-  `recognized_speech→give_speech`, `substream_room_turn→submit_room_turn`,
-  `presentation_question→ask_draft_resolution_question`,
-  `presentation_answer→answer_draft_resolution_question`; `document_action` has no tool
-  name and submits a `DocumentOperationBatchSchema` value).
-- `validateTerminalPayload`: `actionType` must equal the window kind; the provider-form
-  `{name, arguments}` must name the window's terminal tool; a plain payload is validated as
-  that tool's arguments via `Value.Check(ToolSchemas[expected], args)`; `opportunity_id`
-  must equal the window's `tool_opportunity_id`; `{action:'no_action'}` decline validates
-  for every kind except `procedural_vote`.
-- `validateContextIds`: `ballot_id` / `room_id` / `draft_resolution_id` / `question_id` /
-  `clause_id` / `expected_document_revision` checked against the persisted `context_json`,
-  with subclause membership checks.
-- `tests/integration/participation-forgery.test.ts` — 13 direct-API forged-payload tests.
+## 2. Terminal contracts — root causes fixed (R6–R10)
 
-### S5 — context contract: DONE, GREEN.
-- `expectedContextVersion` added to `DelegateActionSubmission` (`packages/contracts/src/delegates.ts`);
-  persisted via `migrations/039_submission_context_version.sql`; enforced as an optimistic
-  concurrency check in `submit()` (persistence + application); `POST
-  /api/v2/runs/:runId/opportunities/:opportunityId/submissions` requires it (Fastify schema).
-- `ParticipationInspector` echoes `contextVersion`; `ParticipationItemVm` gains it; the UI
-  mutation (`apps/web/src/api/participation-queries.ts`) carries it.
-- `buildWindowContext` motion_intent: `allowedMotionTypes` derived from
-  `scenario?.procedure.allowedMotionTypes ?? MOTION_TYPE_VALUES`; `present_draft_resolution`
-  gated on `repository.listApprovedDraftResolutionIds` (approved + frozen + submitted +
-  approved_step_id); `approvedDraftResolutions` filtered to the eligible set.
-- Web `participation.ts`: `set_topic` form field and switch case.
+1. **`window.kind` is not sufficient authority for the terminal tool.** One kind maps to
+   different tools depending on the active session (floor → `request_floor` vs
+   `request_cotw_floor`; recognized speech → `give_speech` vs `give_cotw_speech`), and
+   the old `TERMINAL_TOOL_FOR_WINDOW_KIND` table could not express that. Fix
+   (`packages/contracts/src/delegates.ts`): `ParticipationTerminalContract`
+   (`{type:'tool', primaryTool, allowNoAction}` | `{type:'document_operation_batch'}`)
+   is persisted in each window's authoritative `context_json`; all 8
+   `ParticipationWindowContext` variants carry `toolOpportunityId` + `terminalContract`;
+   `substream_room_turn.primaryDocument` now carries `{ id, currentRevision, clauseIds }`.
+   The API response schema (`ParticipationWindowContextSchema` in
+   `packages/contracts/src/responses.ts`) mirrors the domain shape EXACTLY — a mismatch
+   surfaces as a serialization 500 on `GET /opportunities`, which this pass caught and
+   fixed during the gate (see §4).
+2. **COTW speech used the wrong tool.** `ActivityExecutor.buildWindowContext` now detects
+   `state.activeSession?.kind === 'consultation_of_whole'` and resolves
+   `request_cotw_floor`/`give_cotw_speech`; the executor state type was widened to carry
+   `activeSession.kind/cycle` etc. The mock adapter and engine already name the COTW tools;
+   persisted canonical payloads pass through `terminalToolCallFor` unchanged, so the exact
+   tool name survives consumption with no re-inference from window kind.
+3. **`no_action` was not the engine's terminal contract.** A human decline was stored as
+   `{action:'no_action'}` (a client-invented shape). Fix (`delegate-control-service.ts`):
+   `normalizeAndValidateTerminalPayload` canonicalizes `{action:'no_action'}` to
+   `{name:'end_turn', arguments:{opportunity_id, outcome:'no_action'}}` (only when
+   `allowNoAction`), validates it against `ToolSchemas.end_turn`, and persists the
+   canonical provider-form payload; `payloadHash` + idempotency compare
+   `sha256Canonical(normalizedPayload)`; the legacy `{action:'no_action'}` acceptance for
+   non-vote kinds is gone.
+4. **Room/presentation/document authority checks were context-less.** `validateContextIds`
+   was replaced with operation-aware checks per kind: motion_intent (allowedMotionTypes,
+   approved draft resolutions), procedural_vote (ballotId), substream_room_turn (roomId,
+   allowedTerminalActions — human room turns are limited to
+   `post_room_message|yield_room_turn|leave_room`; `room_actions` and document batches are
+   REJECTED for human windows; referenced document/clause ids must match the primary
+   document), presentation_question/answer (draftResolutionId, questionId, clause options),
+   and `validateDocumentOperationContext` (documentId, expected_document_revision,
+   per-op target/revision/section-anchor/subclause-parent checks).
+5. **UI derived forms and validation from kind alone.** `apps/web` now consumes the
+   authoritative context: motion options = `context.allowedMotionTypes` (never the global
+   enum); the draft field is an approved-draft selector when authoritative, ABSENT when the
+   context has zero drafts, free-text only for legacy `context === null`; clause fields are
+   select-or-omit for presentation windows; `yield_room_turn`/`leave_room` never send an
+   empty `{message:{text:''}}`; add-subclause anchors use a `parentClauseId::subclauseId`
+   combined key with a schema-invalid cross-parent sentinel; COTW speech payloads use
+   `give_cotw_speech`. `ParticipationInspector.terminalSchemaFor` reads
+   `item.context.terminalContract` (document batches → `DocumentOperationBatchSchema`,
+   tools → `ToolSchemas[primaryTool]`), with a legacy kind fallback only for old
+   context-less windows.
 
-### S6 — credential restart: DONE, GREEN.
-- `createRun` throws `invalid_request` when `provider.apiKey !== undefined` (raw key is
-  probe-only) and when `mode==='provider' && credentialSource==='explicit_dev' &&
-  credentialProfileId===undefined` — a persistent run always carries a restartable
-  profile reference.
-- `tests/integration/provider-origin.test.ts` (16 tests): raw-key persistent runs rejected
-  (probe path still accepts keys on loopback), secrets absent from every SQLite table,
-  config, and export artifacts.
+## 3. Regression suites (R11)
 
-### S7 — small fixes: DONE, GREEN.
-- `create-run-idempotency.ts`: waiter-race deadline timer `unref()`'d and cleared in
-  `finally`; poll tick timer likewise.
-- `apps/web/src/api/live-signals.ts` (extracted invalidation map): `run.control_updated`,
-  `participation.updated`, `step.committed` invalidate `workspaceKeys.control(runId)`;
-  `App.tsx` consumes it. `tests/unit/live-signals.test.ts`.
-- Provider HTTP taxonomy (`packages/providers/src/index.ts`, `execution.ts`, `errors.ts`):
-  adapter 4xx → `provider_request_rejected` (thrown immediately — the outer retry catch
-  rethrows it instead of swallowing); `TimeoutError` → `provider_timeout` (wrapped, since
-  DOMException is not extensible); TypeError chain → `provider_transport`. HTTP mapping:
-  `provider_transport` → 502, `provider_timeout` → 504, else 422.
-  `tests/unit/provider-http-mapping.test.ts` + `execution-classification.test.ts` case.
+- `tests/integration/live-publication-order.test.ts` — NEW (§16): contiguous publication,
+  direct-gap fanout, >1000-event catch-up paging.
+- `tests/integration/projection-gap-recovery.test.ts` — EXTENDED (§17): repair-or-fail
+  contract for `applyForSse`, future-cursor repairs.
+- `tests/integration/stream-viewer-equivalence.test.ts` — NEW (§28): same scenario + seed +
+  scripting run three ways — unattended (polling heal only), connected viewer (every fanned
+  event applied via `applyForSse`), and adversarial reverse-chunked delivery — and asserts
+  EXACT equality of the canonical projection (kind/revision/status/visibility/
+  hierarchy/stream positions), equal durable stream lengths, and presence of
+  `question_exchange` moments (the original flake's missing kind).
+- `tests/integration/participation-forgery.test.ts` — EXTENDED (§18-§20): canonical
+  `no_action` → persisted `end_turn` payload; COTW `give_cotw_speech`; `submit_room_turn`
+  terminal-action/room_actions/reference forgery rejections (19 cases total); document
+  operation authority (same-section add_clause anchors, cross-parent add_subclause,
+  unknown/stale targets, move_clause section bounds).
+- `tests/unit/participation.test.ts` — EXTENDED: `yield_room_turn` omits the empty message
+  and passes `ToolSchemas.submit_room_turn`; motion form options equal context
+  `allowedMotionTypes` with no draft field; clause-field omission.
+- Fixtures updated for `terminalContract` across `delegate-submission-auth`,
+  `delegate-control` (unit), `participation-context`, `participation-window`,
+  `participation-live`, `human-control`, `participation-forms-e2e`, `blocking-state`.
 
-### S8 — cleanup: DONE.
-- Removed all temporary instrumentation: `[PROJ]` syncTo/sse/apply logs and the
-  `APPLY_CRASH`/`APPLY_DEFAULT` wrappers in `stream-projector.ts`, `BOUNDARY_NOID` /
-  `BOUNDARY_APPLY` console.error in `stepBoundary` (the `if (!stepId)` guard stays),
-  `DRP-DEBUG` log in `tests/e2e/draft-presentation.spec.ts`, `OVERFLOW-CHECK` log in
-  `tests/e2e/no-overflow.spec.ts`; the poll failure log in `polling-publisher.ts` reworded
-  to production phrasing.
-- No diagnostic/debug e2e specs remain in `tests/e2e` — every spec exercises a product
-  surface (the `diagnostics.spec.ts` file tests the Diagnostics panel feature).
-- This report rewritten from final HEAD.
+## 4. Gate fix discovered during the run
 
-### S9 — full quality gate: see §3.
+`test:e2e:prod` failed `participation-live.spec.ts`: `GET /api/v2/runs/:runId/opportunities`
+returned **500** once a real window existed, so the participation rail showed
+"No delegate input required" forever. Root cause: `ParticipationWindowContextSchema`
+(`packages/contracts/src/responses.ts`) was still the OLD shape — no `terminalContract`,
+old `primaryDocument` — and with `additionalProperties:false` Fastify response
+serialization rejected every window context written by the R7 executor. Fix: the schema
+now mirrors the domain `ParticipationWindowContext` exactly (terminalContract on all 8
+variants, `primaryDocument.clauseIds`). This is the lockstep hazard the report now calls
+out in both files' doc comments. After the fix: `participation-live.spec.ts` green, full
+prod suite 71/71.
 
----
+## 5. Cleanup (R13 preconditions)
 
-## 3. Gate snapshot (run 2026-08-08, on final tree)
+Verified at final HEAD: no `console.log`/`console.error` debugging probes in the touched
+paths (only the pre-existing `MUN_LOG_LEVEL==='debug'`-gated API error handler remains);
+no `SSE_APPLY` / `APPLY_CRASH` / `BOUNDARY_*` / `DRP-DEBUG` / `OVERFLOW-CHECK`
+instrumentation; no sleeps added to hide ordering races; no global mutex; no projection
+rebuild on every read; no weakened assertions.
+
+## 6. Full quality gate (run 2026-08-08, on final tree)
 
 | Check | Result | Notes |
 |---|---|---|
 | `pnpm lint` | PASS | 0 errors |
 | `pnpm typecheck` | PASS | `tsc --noEmit -p tsconfig.json` |
-| `pnpm test` (unit) | PASS | 37 files, **374/374** |
-| `pnpm test:integration` | PASS | 71 files, **395/395** |
-| `pnpm build` | PASS | tsc + vite; 665 kB chunk warning (pre-existing) |
-| `pnpm scenario:validate` | PASS | paros-2024, smoke-paros, motion-matrix, substream-2024, cotw-2024, presentation-2024 valid |
+| `pnpm test` (unit) | PASS | **376/376** |
+| `pnpm test:integration` | PASS | **409/409** (incl. live-publication-order, stream-viewer-equivalence, projection-gap-recovery) |
+| `pnpm build` | PASS | tsc + vite |
+| `pnpm scenario:validate` | PASS | all 6 scenarios valid |
 | `pnpm mock:smoke` | PASS | run completed, export produced |
 | `pnpm stream:verify` | PASS | exit 0 |
-| `pnpm substream:verify` | PASS | 3 rooms, 17 invariants |
+| `pnpm substream:verify` | PASS | exit 0 |
 | `pnpm documents:verify` | PASS | exit 0 |
-| `pnpm test:e2e:prod` | PASS | **71/71**; workers:1, fresh servers + DB, dist built from `vite.e2e.config.ts`, `dist-tokenless` from `vite.tokenless.config.ts` |
+| `vite build --config apps/web/vite.e2e.config.ts` | PASS | dist |
+| `vite build --config apps/web/vite.tokenless.config.ts` | PASS | dist-tokenless |
+| `pnpm test:e2e:prod` | PASS | **71/71**, workers:1, fresh servers + DB |
+| `pnpm test:e2e` (dev server) | PASS | **70 passed, 1 skipped** (tokenless spec is prod-config-only) |
 
-### Gate fix discovered during the run (S3 follow-up — stream-paging e2e)
+## 7. API surface changes (post-9afd2cc)
 
-`stream-paging.spec.ts` failed its final assertion ("Load earlier events" never
-disappears after paging the whole history). Root cause: in
-`usePagedWorkspaceStream` (`apps/web/src/api/workspace-queries.ts`) the next
-`before` cursor was derived as
-`oldestPageData?.olderCursor ?? live.data?.olderCursor` — when the oldest
-loaded page is COMPLETE its `olderCursor` is `null`, and the `??` fell through
-to the live edge's cursor, keeping `hasEarlier` true and re-fetching the same
-final page on every click. Fixed: the live-edge cursor is the fallback ONLY
-while no older page has loaded; a complete oldest page's `null` is final.
-Verification: the spec passes (and the whole suite is 71/71).
-
----
-
-## 4. Test inventory
-
-New suites:
-- `tests/integration/participation-forgery.test.ts` (13) — S4
-- `tests/integration/projection-gap-recovery.test.ts` — S1
-- `tests/integration/stream-pagination-immutable.test.ts` — S3
-- `tests/unit/live-envelope-sink.test.ts` — S2
-- `tests/unit/live-signals.test.ts` — S7
-- `tests/unit/provider-http-mapping.test.ts` — S7
-
-Modified for the strict contracts (payloads now carry the window `toolOpportunityId` and
-`expectedContextVersion`; migration registry now 39 entries):
-`participation-window`, `human-control`, `participation-live`, `participation-forms-e2e`,
-`boundary-semantics`, `delegate-submission-auth`, `participation-context`, `provider-origin`,
-`blocking-state`, `export-privacy`, `api-response-schemas`, `repositories`, `migrations`,
-`generic-motions`, `identity`, `export-remediation`, `mock-run`, `execution-classification`,
-`export-descriptors`, `participation` (unit), `tests/e2e/participation-live.spec.ts`,
-`tests/e2e/draft-presentation.spec.ts`, `tests/e2e/no-overflow.spec.ts`.
-
-## 5. API surface changes (final)
-
-- `POST /api/v2/runs/:runId/opportunities/:opportunityId/submissions` **requires**
-  `expectedContextVersion` in the body (Fastify schema rejects 400 without it).
-- `createRun` rejects raw `provider.apiKey` for persistent runs and
-  `explicit_dev` without `credentialProfileId` (`invalid_request`).
-- Provider failure taxonomy on the HTTP boundary: `provider_transport` → 502,
-  `provider_timeout` → 504, `provider_request_rejected` → 422.
+- `GET /api/v2/runs/:runId/opportunities` window contexts now carry
+  `terminalContract` on every variant and the full `primaryDocument.clauseIds`
+  (`ParticipationWindowContextSchema` mirrors `ParticipationWindowContext`).
+- `POST /api/v2/runs/:runId/opportunities/:opportunityId/submissions` persists the
+  CANONICAL provider-form payload (`{name, arguments}` or the raw document batch) instead
+  of client-invented shapes; `no_action` persists as `end_turn`/`no_action`; idempotency
+  compares `sha256Canonical` of the normalized payload.
+- Human `substream_room_turn` windows reject `room_actions` and document operation batches
+  (`invalid_submission`) until fully authorized; only
+  `post_room_message|yield_room_turn|leave_room` are terminal actions for human windows.

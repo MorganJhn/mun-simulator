@@ -165,7 +165,7 @@ describe('§13 domain participation forms (CTRL-03)', () => {
   });
 
   it('§corrective S5: the document form exposes a topic field for set_topic and maps it to the schema operation', () => {
-    const context: ParticipationWindowContext = { kind: 'document_action', toolOpportunityId: 'opp_doc', documentId: 'doc_3', currentRevision: 1, clauses: [] };
+    const context: ParticipationWindowContext = { kind: 'document_action', toolOpportunityId: 'opp_doc', terminalContract: { type: 'document_operation_batch' }, documentId: 'doc_3', currentRevision: 1, clauses: [] };
     const items = project([window({ id: 'win_doc', kind: 'document_action', context })], [assignment('del_a', 'human')]);
     const form = items[0]!.form;
     expect(form.kind).toBe('document_operation');
@@ -200,13 +200,13 @@ describe('§13 domain participation forms (CTRL-03)', () => {
   });
 
   it('§corrective S5: the opportunity id is the CONTEXT tool opportunity id, not the window id', () => {
-    const context: ParticipationWindowContext = { kind: 'motion_intent', toolOpportunityId: 'opp_engine_9', allowedMotionTypes: ['moderated_caucus'], approvedDraftResolutions: [] };
+    const context: ParticipationWindowContext = { kind: 'motion_intent', toolOpportunityId: 'opp_engine_9', terminalContract: { type: 'tool', primaryTool: 'raise_motion', allowNoAction: true }, allowedMotionTypes: ['moderated_caucus'], approvedDraftResolutions: [] };
     const payload = submissionPayloadFor('motion_intent', { motion_type: 'moderated_caucus', topic: 'Space', total_duration_seconds: 180, speaker_time_seconds: 60 }, context);
     expect(payload.opportunity_id).toBe('opp_engine_9');
   });
 
   it('vote form builds cast_vote arguments with the REAL ballot id from context', () => {
-    const context = { kind: 'procedural_vote', toolOpportunityId: 'opp_2', ballotId: 'run_test_bal_000002', motionId: 'm_1' } as const;
+    const context = { kind: 'procedural_vote', toolOpportunityId: 'opp_2', terminalContract: { type: 'tool', primaryTool: 'cast_vote', allowNoAction: false } as const, ballotId: 'run_test_bal_000002', motionId: 'm_1' } as const;
     expect(submissionPayloadFor('procedural_vote', { choice: 'no' }, context))
       .toEqual({ opportunity_id: 'opp_2', ballot_id: 'run_test_bal_000002', choice: 'no' });
     // Legacy window without context: the operator supplies the ballot id.
@@ -233,7 +233,7 @@ describe('§13 domain participation forms (CTRL-03)', () => {
   });
 
   it('§corrective S5: room identity is context — the room_turn form has no editable room_id', () => {
-    const context: ParticipationWindowContext = { kind: 'substream_room_turn', toolOpportunityId: 'opp_room_5', roomId: 'room_9', parentSessionId: 'sess_1', cycle: 2, latestRoomSeq: 12, allowedTerminalActions: ['post_room_message', 'yield_room_turn', 'leave_room'], primaryDocument: null };
+    const context: ParticipationWindowContext = { kind: 'substream_room_turn', toolOpportunityId: 'opp_room_5', terminalContract: { type: 'tool', primaryTool: 'submit_room_turn', allowNoAction: false }, roomId: 'room_9', parentSessionId: 'sess_1', cycle: 2, latestRoomSeq: 12, allowedTerminalActions: ['post_room_message', 'yield_room_turn', 'leave_room'], primaryDocument: null };
     const item = project([window({ kind: 'substream_room_turn', context })], [assignment('del_a', 'human')])[0]!;
     expect(item.form.fields.some((field) => field.key === 'room_id')).toBe(false);
     const payload = submissionPayloadFor('substream_room_turn', { message_text: 'I concur' }, context);
@@ -248,8 +248,8 @@ describe('§13 domain participation forms (CTRL-03)', () => {
   });
 
   it('§corrective S5: question/answer ids come from context, never free text', () => {
-    const questionContext: ParticipationWindowContext = { kind: 'presentation_question', toolOpportunityId: 'opp_q', draftResolutionId: 'doc_9', revision: 4, clauseOptions: [{ id: 'cl_1', label: 'Clause one' }] };
-    const answerContext: ParticipationWindowContext = { kind: 'presentation_answer', toolOpportunityId: 'opp_a', draftResolutionId: 'doc_9', revision: 4, questionId: 'q_42', clauseOptions: [] };
+    const questionContext: ParticipationWindowContext = { kind: 'presentation_question', toolOpportunityId: 'opp_q', terminalContract: { type: 'tool', primaryTool: 'ask_draft_resolution_question', allowNoAction: true }, draftResolutionId: 'doc_9', revision: 4, clauseOptions: [{ id: 'cl_1', label: 'Clause one' }] };
+    const answerContext: ParticipationWindowContext = { kind: 'presentation_answer', toolOpportunityId: 'opp_a', terminalContract: { type: 'tool', primaryTool: 'answer_draft_resolution_question', allowNoAction: false }, draftResolutionId: 'doc_9', revision: 4, questionId: 'q_42', clauseOptions: [] };
     const questionItem = project([window({ kind: 'presentation_question', context: questionContext })], [assignment('del_a', 'human')])[0]!;
     expect(questionItem.form.fields.some((field) => field.key === 'draft_resolution_id' && field.kind === 'text')).toBe(false);
     expect(questionItem.form.fields.some((field) => field.key === 'clause_id' && field.kind === 'select')).toBe(true);
@@ -265,6 +265,7 @@ describe('§13 domain participation forms (CTRL-03)', () => {
     const context: ParticipationWindowContext = {
       kind: 'document_action',
       toolOpportunityId: 'opp_doc',
+      terminalContract: { type: 'document_operation_batch' },
       documentId: 'doc_3',
       currentRevision: 7,
       clauses: [
@@ -333,6 +334,7 @@ describe('§13 payloads conform to the terminal tool schemas (CTRL-03)', () => {
     const context: ParticipationWindowContext = {
       kind: 'document_action',
       toolOpportunityId: 'opp_doc',
+      terminalContract: { type: 'document_operation_batch' },
       documentId: 'doc_3',
       currentRevision: 7,
       clauses: [
@@ -359,5 +361,78 @@ describe('§13 payloads conform to the terminal tool schemas (CTRL-03)', () => {
       expect(Value.Check(DocumentOperationBatchSchema, submissionPayloadFor('document_action', values, context))).toBe(true);
       expect(Value.Check(DocumentOperationSchema, batch.operations[0])).toBe(true);
     }
+  });
+
+  it('§corrective post-9afd2cc §19: yield_room_turn omits an empty message', () => {
+    const context: ParticipationWindowContext = {
+      kind: 'substream_room_turn',
+      toolOpportunityId: 'opp_room_1',
+      terminalContract: {
+        type: 'tool',
+        primaryTool: 'submit_room_turn',
+        allowNoAction: false,
+      },
+      roomId: 'room_1',
+      parentSessionId: 'session_1',
+      cycle: 1,
+      latestRoomSeq: 0,
+      allowedTerminalActions: [
+        'post_room_message',
+        'yield_room_turn',
+        'leave_room',
+      ],
+      primaryDocument: null,
+    };
+
+    const payload = submissionPayloadFor(
+      'substream_room_turn',
+      {
+        message_text: '',
+        terminal_action: 'yield_room_turn',
+      },
+      context,
+    );
+
+    expect(payload).toEqual({
+      opportunity_id: 'opp_room_1',
+      room_id: 'room_1',
+      room_actions: [],
+      terminal_action: 'yield_room_turn',
+    });
+
+    expect(Value.Check(ToolSchemas.submit_room_turn, payload)).toBe(true);
+  });
+
+  it('§corrective post-9afd2cc §21: motion form exposes only context-allowed motion types', () => {
+    const context: ParticipationWindowContext = {
+      kind: 'motion_intent',
+      toolOpportunityId: 'opp_motion_1',
+      terminalContract: {
+        type: 'tool',
+        primaryTool: 'raise_motion',
+        allowNoAction: true,
+      },
+      allowedMotionTypes: ['moderated_caucus'],
+      approvedDraftResolutions: [],
+    };
+
+    const item = project(
+      [window({ kind: 'motion_intent', context })],
+      [assignment('del_a', 'human')],
+    )[0]!;
+
+    const field = item.form.fields.find(
+      (candidate) => candidate.key === 'motion_type',
+    )!;
+
+    expect(field.options?.map((option) => option.value)).toEqual([
+      'moderated_caucus',
+    ]);
+
+    expect(
+      item.form.fields.some(
+        (candidate) => candidate.key === 'draft_resolution_id',
+      ),
+    ).toBe(false);
   });
 });

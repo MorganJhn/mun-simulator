@@ -78,7 +78,9 @@ describe('§corrective S4 forged-payload rejection', () => {
 
   it('rejects a provider-form payload naming the WRONG tool', async () => {
     const fixture = await motionFixture('s4-wrong-tool');
-    const result = submit(fixture.app, fixture, { name: 'end_turn', arguments: { opportunity_id: fixture.window.toolOpportunityId, outcome: 'no_action' } }, 'motion_intent', 'forgery-tool');
+    // give_speech is never part of the motion window contract — not even
+    // with allowNoAction (only end_turn is the canonical decline).
+    const result = submit(fixture.app, fixture, { name: 'give_speech', arguments: { opportunity_id: fixture.window.toolOpportunityId, text: 'Hello' } }, 'motion_intent', 'forgery-tool');
     expect(result.status).toBe('rejected');
     fixture.store.close();
   });
@@ -167,7 +169,7 @@ describe('§corrective S4 forged-payload rejection', () => {
     // Open a room-turn window DIRECTLY with an authoritative context, the
     // way the engine would for an unmoderated-caucus cycle.
     const toolOpportunityId = `opp_room_${runId}_step_0000000016_room_roomA_${delegateA}`;
-    const context: ParticipationWindowContext = { kind: 'substream_room_turn', toolOpportunityId, roomId: 'roomA', parentSessionId: `${runId}_ses_000001`, cycle: 1, latestRoomSeq: 0, allowedTerminalActions: ['post_room_message', 'propose_document_operations', 'administer_room', 'request_room_switch', 'yield_room_turn', 'leave_room'], primaryDocument: null };
+    const context: ParticipationWindowContext = { kind: 'substream_room_turn', toolOpportunityId, terminalContract: { type: 'tool', primaryTool: 'submit_room_turn', allowNoAction: false }, roomId: 'roomA', parentSessionId: `${runId}_ses_000001`, cycle: 1, latestRoomSeq: 0, allowedTerminalActions: ['post_room_message', 'propose_document_operations', 'administer_room', 'request_room_switch', 'yield_room_turn', 'leave_room'], primaryDocument: null };
     const { window: roomWindow } = app.delegateControl(runId).openWindow(runId, 'substream_room_turn', 'deadline', null, fixture.run.stepSeq + 1, [delegateA], toolOpportunityId, context);
     const actor = app.delegateActorFor(runId, delegateA, 'principal-1');
     const run = app.getRun(runId);
@@ -191,7 +193,7 @@ describe('§corrective S4 forged-payload rejection', () => {
     const fixture = await motionFixture('s4-presentation');
     const { app, runId, delegateA, window } = fixture;
     const toolOpportunityId = `opp_present_${runId}_1_${delegateA}`;
-    const context: ParticipationWindowContext = { kind: 'presentation_question', toolOpportunityId, draftResolutionId: 'doc_1', revision: 3, clauseOptions: [{ id: 'clause_A', label: 'A' }, { id: 'clause_B', label: 'B' }] };
+    const context: ParticipationWindowContext = { kind: 'presentation_question', toolOpportunityId, terminalContract: { type: 'tool', primaryTool: 'ask_draft_resolution_question', allowNoAction: true }, draftResolutionId: 'doc_1', revision: 3, clauseOptions: [{ id: 'clause_A', label: 'A' }, { id: 'clause_B', label: 'B' }] };
     const { window: qWindow } = app.delegateControl(runId).openWindow(runId, 'presentation_question', 'deadline', null, fixture.run.stepSeq + 1, [delegateA], toolOpportunityId, context);
     const actor = app.delegateActorFor(runId, delegateA, 'principal-1');
     const run = app.getRun(runId);
@@ -222,6 +224,118 @@ describe('§corrective S4 forged-payload rejection', () => {
     const result = submit(fixture.app, fixture, { action: 'no_action' }, 'motion_intent', 'forgery-decline');
     expect(result.status).toBe('validated');
     // A vote window cannot decline — the vote must be an explicit choice.
+    fixture.store.close();
+  });
+
+  it('§corrective post-9afd2cc §18.1: normalizes human no_action to canonical end_turn arguments', async () => {
+    const fixture = await motionFixture('no-action-normalization');
+
+    const result = submit(
+      fixture.app,
+      fixture,
+      { action: 'no_action' },
+      'motion_intent',
+      'no-action-canonical',
+    );
+
+    expect(result.status).toBe('validated');
+
+    const persisted = fixture.app
+      .delegateControl(fixture.runId)
+      .validatedSubmissionFor(
+        fixture.runId,
+        fixture.delegateA,
+        fixture.window.id,
+      );
+
+    expect(persisted).not.toBeNull();
+    expect(persisted!.payload).toEqual({
+      name: 'end_turn',
+      arguments: {
+        opportunity_id: fixture.window.toolOpportunityId,
+        outcome: 'no_action',
+      },
+    });
+
+    fixture.store.close();
+  });
+
+  it('§corrective post-9afd2cc §18.2: recognized_speech context can require give_cotw_speech', async () => {
+    const fixture = await motionFixture('cotw-terminal-contract');
+
+    const toolOpportunityId =
+      `opp_cotw_speech_${fixture.runId}_${fixture.delegateA}`;
+
+    const context: ParticipationWindowContext = {
+      kind: 'recognized_speech',
+      toolOpportunityId,
+      terminalContract: {
+        type: 'tool',
+        primaryTool: 'give_cotw_speech',
+        allowNoAction: false,
+      },
+      sessionId: `${fixture.runId}_cotw`,
+    };
+
+    const { window } = fixture.app
+      .delegateControl(fixture.runId)
+      .openWindow(
+        fixture.runId,
+        'recognized_speech',
+        'deadline',
+        context.sessionId,
+        fixture.run.stepSeq + 1,
+        [fixture.delegateA],
+        toolOpportunityId,
+        context,
+      );
+
+    const actor = fixture.app.delegateActorFor(
+      fixture.runId,
+      fixture.delegateA,
+      'principal-1',
+    );
+
+    const run = fixture.app.getRun(fixture.runId);
+
+    const submitted = fixture.app.submitDelegateAction(
+      fixture.runId,
+      actor,
+      {
+        opportunityId: window.id,
+        delegateId: fixture.delegateA,
+        actionType: 'recognized_speech',
+        payload: {
+          opportunity_id: toolOpportunityId,
+          text: 'Distinguished delegates.',
+          references: [],
+        },
+        expectedStepSeq: run.stepSeq,
+        expectedPhase: run.phase,
+        // The fixture run has no active session in state; the validator
+        // test targets the terminal contract, not session matching.
+        expectedSessionId: null,
+        expectedOpportunityRevision: window.revision,
+        expectedContextVersion: window.contextVersion,
+        commandId: 'cotw-human-speech',
+      },
+    );
+
+    expect(submitted.status).toBe('validated');
+
+    const persisted = fixture.app
+      .delegateControl(fixture.runId)
+      .validatedSubmissionFor(fixture.runId, fixture.delegateA, window.id);
+
+    expect(persisted!.payload).toEqual({
+      name: 'give_cotw_speech',
+      arguments: {
+        opportunity_id: toolOpportunityId,
+        text: 'Distinguished delegates.',
+        references: [],
+      },
+    });
+
     fixture.store.close();
   });
 
@@ -284,6 +398,162 @@ describe('§corrective S4 forged-payload rejection', () => {
     expect(motions.n).toBe(0);
     const submissions = fixture.store.db.prepare('SELECT status FROM delegate_action_submissions WHERE run_id=?').all(fixture.runId) as Array<{ status: string }>;
     expect(submissions.every((row) => row.status === 'rejected')).toBe(true);
+    fixture.store.close();
+  });
+});
+
+describe('§corrective post-9afd2cc §19 room-turn authority rejection', () => {
+  async function roomFixture(seed: string) {
+    const fixture = await motionFixture(seed);
+    const { app, runId, delegateA } = fixture;
+    const toolOpportunityId = `opp_room_${runId}_step_0000000016_room_roomA_${delegateA}`;
+    const context: ParticipationWindowContext = {
+      kind: 'substream_room_turn',
+      toolOpportunityId,
+      terminalContract: { type: 'tool', primaryTool: 'submit_room_turn', allowNoAction: false },
+      roomId: 'roomA',
+      parentSessionId: `${runId}_ses_000001`,
+      cycle: 1,
+      latestRoomSeq: 0,
+      allowedTerminalActions: ['post_room_message', 'yield_room_turn', 'leave_room'],
+      primaryDocument: { id: 'doc_1', currentRevision: 1, clauseIds: ['cl_A', 'sub_1'] },
+    };
+    const { window: roomWindow } = app.delegateControl(runId).openWindow(runId, 'substream_room_turn', 'deadline', null, fixture.run.stepSeq + 1, [delegateA], toolOpportunityId, context);
+    const actor = app.delegateActorFor(runId, delegateA, 'principal-1');
+    const run = app.getRun(runId);
+    const base = { expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: roomWindow.revision, expectedContextVersion: roomWindow.contextVersion };
+    const submitRoom = (payload: unknown, commandId: string) => app.submitDelegateAction(runId, actor, {
+      opportunityId: roomWindow.id, delegateId: delegateA, actionType: 'substream_room_turn',
+      payload: { opportunity_id: toolOpportunityId, ...(payload as Record<string, unknown>) }, ...base, commandId,
+    });
+    return { fixture, submitRoom };
+  }
+
+  it('rejects a terminal_action outside context.allowedTerminalActions', async () => {
+    const { fixture, submitRoom } = await roomFixture('room-terminal-action');
+    const result = submitRoom({ room_id: 'roomA', room_actions: [], terminal_action: 'administer_room' }, 'room-terminal-forged');
+    expect(result.status).toBe('rejected');
+    fixture.store.close();
+  });
+
+  it('rejects non-empty room_actions (administration not enabled for human contracts)', async () => {
+    const { fixture, submitRoom } = await roomFixture('room-admin-forged');
+    const result = submitRoom({ room_id: 'roomA', room_actions: [{ action: 'create_room', title: 'Secret room' }], terminal_action: 'yield_room_turn' }, 'room-admin-forged-1');
+    expect(result.status).toBe('rejected');
+    fixture.store.close();
+  });
+
+  it('rejects forged referenced_document_ids and referenced_clause_ids', async () => {
+    const { fixture, submitRoom } = await roomFixture('room-refs-forged');
+    const doc = submitRoom({
+      room_id: 'roomA',
+      message: { text: 'See attached.', referenced_document_ids: ['doc_X'] },
+      room_actions: [], terminal_action: 'post_room_message',
+    }, 'room-docref-forged');
+    expect(doc.status).toBe('rejected');
+    const clause = submitRoom({
+      room_id: 'roomA',
+      message: { text: 'See clause.', referenced_clause_ids: ['cl_Z'] },
+      room_actions: [], terminal_action: 'post_room_message',
+    }, 'room-clauseref-forged');
+    expect(clause.status).toBe('rejected');
+    // The context-owned references validate.
+    const valid = submitRoom({
+      room_id: 'roomA',
+      message: { text: 'See attached.', referenced_document_ids: ['doc_1'], referenced_clause_ids: ['cl_A'] },
+      room_actions: [], terminal_action: 'post_room_message',
+    }, 'room-refs-valid');
+    expect(valid.status).toBe('validated');
+    fixture.store.close();
+  });
+
+  it('rejects post_room_message without a message', async () => {
+    const { fixture, submitRoom } = await roomFixture('room-message-missing');
+    const result = submitRoom({ room_id: 'roomA', room_actions: [], terminal_action: 'post_room_message' }, 'room-nomsg-forged');
+    expect(result.status).toBe('rejected');
+    const empty = submitRoom({ room_id: 'roomA', message: { text: '   ' }, room_actions: [], terminal_action: 'post_room_message' }, 'room-emptymsg-forged');
+    expect(empty.status).toBe('rejected');
+    fixture.store.close();
+  });
+});
+
+describe('§corrective post-9afd2cc §20 document add/mutation authority', () => {
+  async function documentFixture(seed: string) {
+    const fixture = await motionFixture(seed);
+    const { app, runId, delegateA } = fixture;
+    const toolOpportunityId = `opp_doc_${runId}_${delegateA}`;
+    const context: ParticipationWindowContext = {
+      kind: 'document_action',
+      toolOpportunityId,
+      terminalContract: { type: 'document_operation_batch' },
+      documentId: 'doc_1',
+      currentRevision: 7,
+      clauses: [
+        { id: 'cl_A', section: 'preambulatory', revision: 2, subclauses: [] },
+        { id: 'cl_B', section: 'operative', revision: 3, subclauses: [{ id: 'sub_B1', revision: 1 }] },
+      ],
+    };
+    const { window: docWindow } = app.delegateControl(runId).openWindow(runId, 'document_action', 'deadline', null, fixture.run.stepSeq + 1, [delegateA], toolOpportunityId, context);
+    const actor = app.delegateActorFor(runId, delegateA, 'principal-1');
+    const run = app.getRun(runId);
+    const base = { expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: docWindow.revision, expectedContextVersion: docWindow.contextVersion };
+    const submitBatch = (operations: Array<Record<string, unknown>>, commandId: string, revision = 7) => app.submitDelegateAction(runId, actor, {
+      opportunityId: docWindow.id, delegateId: delegateA, actionType: 'document_action',
+      payload: { opportunity_id: toolOpportunityId, document_id: 'doc_1', expected_document_revision: revision, operations, rationale: 'Corrective test' },
+      ...base, commandId,
+    });
+    return { fixture, submitBatch };
+  }
+
+  it('accepts new creation ids and existing anchors', async () => {
+    const { fixture, submitBatch } = await documentFixture('doc-add-valid');
+    const addClause = submitBatch([{ type: 'add_clause', clause_id: 'web_new1', section: 'operative', after_clause_id: null, text: 'New operative clause.' }], 'doc-add-clause');
+    expect(addClause.status).toBe('validated');
+    const addClauseAfter = submitBatch([{ type: 'add_clause', clause_id: 'web_new2', section: 'operative', after_clause_id: 'cl_B', text: 'After B.' }], 'doc-add-clause-after');
+    expect(addClauseAfter.status).toBe('validated');
+    const addSubclause = submitBatch([{ type: 'add_subclause', clause_id: 'cl_B', subclause_id: 'web_sub1', after_subclause_id: null, text: 'New sub.' }], 'doc-add-sub');
+    expect(addSubclause.status).toBe('validated');
+    const addSubclauseAfter = submitBatch([{ type: 'add_subclause', clause_id: 'cl_B', subclause_id: 'web_sub2', after_subclause_id: 'sub_B1', text: 'After sub.' }], 'doc-add-sub-after');
+    expect(addSubclauseAfter.status).toBe('validated');
+    fixture.store.close();
+  });
+
+  it('rejects creation ids that already exist', async () => {
+    const { fixture, submitBatch } = await documentFixture('doc-add-duplicate');
+    const clause = submitBatch([{ type: 'add_clause', clause_id: 'cl_A', section: 'preambulatory', after_clause_id: null, text: 'Duplicate.' }], 'doc-add-dup-clause');
+    expect(clause.status).toBe('rejected');
+    const sub = submitBatch([{ type: 'add_subclause', clause_id: 'cl_B', subclause_id: 'sub_B1', after_subclause_id: null, text: 'Duplicate.' }], 'doc-add-dup-sub');
+    expect(sub.status).toBe('rejected');
+    const crossParent = submitBatch([{ type: 'add_subclause', clause_id: 'cl_A', subclause_id: 'web_sub_x', after_subclause_id: 'sub_B1', text: 'Cross parent.' }], 'doc-add-cross-parent');
+    expect(crossParent.status).toBe('rejected');
+    fixture.store.close();
+  });
+
+  it('rejects unknown or stale mutation targets', async () => {
+    const { fixture, submitBatch } = await documentFixture('doc-mutation-stale');
+    const unknown = submitBatch([{ type: 'edit_clause', clause_id: 'cl_Z', expected_clause_revision: 1, text: 'Ghost.' }], 'doc-edit-unknown');
+    expect(unknown.status).toBe('rejected');
+    const staleClause = submitBatch([{ type: 'edit_clause', clause_id: 'cl_B', expected_clause_revision: 1, text: 'Stale.' }], 'doc-edit-stale');
+    expect(staleClause.status).toBe('rejected');
+    const staleDelete = submitBatch([{ type: 'delete_clause', clause_id: 'cl_A', expected_clause_revision: 1 }], 'doc-delete-stale');
+    expect(staleDelete.status).toBe('rejected');
+    const wrongParent = submitBatch([{ type: 'edit_subclause', clause_id: 'cl_A', subclause_id: 'sub_B1', expected_subclause_revision: 1, text: 'Wrong parent.' }], 'doc-edit-wrong-parent');
+    expect(wrongParent.status).toBe('rejected');
+    const staleSub = submitBatch([{ type: 'delete_subclause', clause_id: 'cl_B', subclause_id: 'sub_B1', expected_subclause_revision: 2 }], 'doc-delete-stale-sub');
+    expect(staleSub.status).toBe('rejected');
+    const comment = submitBatch([{ type: 'comment', target_id: 'cl_Z', text: 'Ghost.' }], 'doc-comment-unknown');
+    expect(comment.status).toBe('rejected');
+    fixture.store.close();
+  });
+
+  it('rejects move_clause after itself or across sections', async () => {
+    const { fixture, submitBatch } = await documentFixture('doc-move-invalid');
+    const self = submitBatch([{ type: 'move_clause', clause_id: 'cl_A', after_clause_id: 'cl_A' }], 'doc-move-self');
+    expect(self.status).toBe('rejected');
+    const cross = submitBatch([{ type: 'move_clause', clause_id: 'cl_A', after_clause_id: 'cl_B' }], 'doc-move-cross');
+    expect(cross.status).toBe('rejected');
+    const valid = submitBatch([{ type: 'move_clause', clause_id: 'cl_A', after_clause_id: null }], 'doc-move-valid');
+    expect(valid.status).toBe('validated');
     fixture.store.close();
   });
 });

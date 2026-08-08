@@ -93,7 +93,7 @@ describe('LiveEnvelopeSink (§corrective S2)', () => {
     expect(sink.reconnectCursor).toBe(11);
   });
 
-  it('out-of-order and duplicate envelopes are handled idempotently', () => {
+  it('replay and duplicate envelopes are deduplicated exactly-once (ordering is the server contract)', () => {
     const patches: StreamMoment[][] = [];
     const sink = new LiveEnvelopeSink({ patchMoments: (batch) => patches.push(batch), scheduleInvalidations: () => {}, flushInvalidations: () => {} });
     sink.onEnvelope(envelope(5));

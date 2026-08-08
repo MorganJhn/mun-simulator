@@ -18,12 +18,24 @@ export type ParticipationInspectorProps = {
   onClose: () => void;
 };
 
-/** §corrective S5 (§7.8): the terminal tool schema a window kind's payload
- * must satisfy — the SAME canonical schemas the agent tool loop validates
- * against. The frontend validates as a UX layer; the backend stays
- * authoritative. */
-function terminalSchemaFor(windowKind: ParticipationWindowView['kind']): TSchema {
-  switch (windowKind) {
+/** §corrective post-9afd2cc §14.1: the terminal schema comes from the
+ * window's AUTHORITATIVE terminalContract — never from window.kind alone
+ * (COTW windows require give_cotw_speech, not give_speech). The legacy
+ * fallback exists only for old context-less windows. The frontend validates
+ * as a UX layer; the backend stays authoritative. */
+function terminalSchemaFor(item: ParticipationItemVm): TSchema {
+  const contract = item.context?.terminalContract;
+
+  if (contract?.type === 'document_operation_batch') {
+    return DocumentOperationBatchSchema;
+  }
+
+  if (contract?.type === 'tool') {
+    return ToolSchemas[contract.primaryTool];
+  }
+
+  // Legacy-window fallback only.
+  switch (item.actionKind as ParticipationWindowView['kind']) {
     case 'motion_intent': return ToolSchemas.raise_motion;
     case 'procedural_vote': return ToolSchemas.cast_vote;
     case 'floor_request': return ToolSchemas.request_floor;
@@ -83,7 +95,7 @@ export function ParticipationInspector({ item, loading, runId, stepSeq, phase, a
   }, [item, values]);
   const validation = useMemo(() => {
     if (!item || payload === undefined) return undefined;
-    const errors = [...Value.Errors(terminalSchemaFor(item.actionKind as ParticipationWindowView['kind']), payload)];
+    const errors = [...Value.Errors(terminalSchemaFor(item), payload)];
     return errors[0]?.message;
   }, [item, payload]);
   const canSubmit = Boolean(item) && !item?.responded && item?.windowStatus === 'open' && validation === undefined && !submit.isPending && !submitted;

@@ -88,26 +88,48 @@ export class CommitteeStreamProjector {
     return applied;
   }
 
-  /** Apply one event (used by the live SSE handler) and report what it changed. */
+  /** Apply one event (used by the live SSE handler) and report what it changed.
+   * §corrective post-9afd2cc §15: a later event is NEVER materialized before
+   * missing lower durable history. Repair the gap first (syncTo), or fail
+   * without materializing the later event. */
   applyForSse(event: RuntimeEvent): MomentDelta {
     // §10.7: while a rebuild holds the lease, drop live application — the
     // rebuild folds every event up to its snapshot, and any event past it is
     // picked up by the next syncTo/applyForSse from the advanced offset.
     if (this.moments.isRebuilding(event.runId, PROJECTOR_NAME)) return {};
+
+    const projected = this.latestProjectedSeq(event.runId);
+
+    // Already-projected replay: apply() is idempotent and returns the delta.
+    if (event.streamSeq <= projected) {
+      return this.apply(event);
+    }
+
+    // Do not materialize N ahead of missing durable history.
+    if (event.streamSeq > projected + 1) {
+      this.syncTo(event.runId, event.streamSeq - 1);
+    }
+
+    const afterRepair = this.latestProjectedSeq(event.runId);
+
+    if (event.streamSeq !== afterRepair + 1) {
+      throw new Error(
+        `Projection gap remains for ${event.runId}: projected ${afterRepair}, received ${event.streamSeq}.`,
+      );
+    }
+
     let delta: MomentDelta = {};
-    // §corrective S1: moment write and projection offset advance in the same
-    // transaction; the offset moves only after the event's changes succeed.
-    // The advancement is CONTIGUOUS — the offset advances from N to N+1 only
-    // when this event IS N+1. Events that bypassed in-process publication
-    // (direct store appends in commitStep) or failed a live application
-    // would otherwise be jumped over by later in-order applications; they
-    // are folded in by syncTo and the polling publisher, which read from
-    // the projection offset itself.
+
     this.store.transaction(() => {
       delta = this.apply(event);
-      const projected = this.latestProjectedSeq(event.runId);
-      if (event.streamSeq === projected + 1) this.moments.setProjectionState(event.runId, PROJECTOR_NAME, PROJECTION_VERSION, event.streamSeq);
+      this.moments.setProjectionState(
+        event.runId,
+        PROJECTOR_NAME,
+        PROJECTION_VERSION,
+        event.streamSeq,
+      );
     });
+
     return delta;
   }
 

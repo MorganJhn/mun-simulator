@@ -9,6 +9,7 @@ import { Type, type Static } from '@sinclair/typebox';
 import { OpaqueId, ErrorResponseSchema } from './api.js';
 import { ProceduralPhase, RunViewSchema, RunViewResponseSchema, toRunViewResponse } from './run.js';
 import { MotionInputSchema } from './motions.js';
+import { TOOL_NAMES } from './tools.js';
 
 export { ErrorResponseSchema };
 
@@ -214,43 +215,68 @@ export const DocumentsListResponseSchema = Type.Array(CommitteeDocumentViewSchem
 
 /** §corrective S5: the authoritative typed execution context of a window —
  * all non-user-authored terminal-tool values. Operator surfaces only;
- * never exported publicly and never in public event payloads (§7.4). */
+ * never exported publicly and never in public event payloads (§7.4).
+ * §corrective post-9afd2cc §7-§8: the schema mirrors the domain
+ * `ParticipationWindowContext` EXACTLY — every variant carries the
+ * authoritative `terminalContract` (window.kind is not sufficient
+ * authority for the terminal tool), and `substream_room_turn` carries the
+ * full `primaryDocument.clauseIds`. A mismatch here surfaces as a
+ * serialization 500 on GET /opportunities, so this must stay in lockstep
+ * with `packages/contracts/src/delegates.ts`. */
+const TerminalToolContractSchema = Type.Object({
+  type: Type.Literal('tool'),
+  primaryTool: Type.Union(TOOL_NAMES.map((name) => Type.Literal(name))),
+  allowNoAction: Type.Boolean(),
+}, { additionalProperties: false });
+
+const TerminalDocumentBatchContractSchema = Type.Object({
+  type: Type.Literal('document_operation_batch'),
+}, { additionalProperties: false });
+
+const ParticipationTerminalContractSchema = Type.Union([TerminalToolContractSchema, TerminalDocumentBatchContractSchema]);
+
 export const ParticipationWindowContextSchema = Type.Union([
   Type.Object({
     kind: Type.Literal('motion_intent'),
     toolOpportunityId: Type.String({ minLength: 1 }),
+    terminalContract: ParticipationTerminalContractSchema,
     allowedMotionTypes: Type.Array(Type.String({ minLength: 1 })),
     approvedDraftResolutions: Type.Array(Type.Object({ id: Type.String({ minLength: 1 }), title: Type.String(), revision: Type.Integer({ minimum: 0 }) }, { additionalProperties: false })),
   }, { additionalProperties: false }),
   Type.Object({
     kind: Type.Literal('procedural_vote'),
     toolOpportunityId: Type.String({ minLength: 1 }),
+    terminalContract: ParticipationTerminalContractSchema,
     ballotId: Type.String(),
     motionId: Type.String(),
   }, { additionalProperties: false }),
   Type.Object({
     kind: Type.Literal('floor_request'),
     toolOpportunityId: Type.String({ minLength: 1 }),
+    terminalContract: ParticipationTerminalContractSchema,
     sessionId: Type.String(),
   }, { additionalProperties: false }),
   Type.Object({
     kind: Type.Literal('recognized_speech'),
     toolOpportunityId: Type.String({ minLength: 1 }),
+    terminalContract: ParticipationTerminalContractSchema,
     sessionId: Type.String(),
   }, { additionalProperties: false }),
   Type.Object({
     kind: Type.Literal('substream_room_turn'),
     toolOpportunityId: Type.String({ minLength: 1 }),
+    terminalContract: ParticipationTerminalContractSchema,
     roomId: Type.String(),
     parentSessionId: Type.String(),
     cycle: Type.Integer({ minimum: 0 }),
     latestRoomSeq: Type.Integer({ minimum: 0 }),
     allowedTerminalActions: Type.Array(Type.String({ minLength: 1 })),
-    primaryDocument: Type.Union([Type.Object({ id: Type.String({ minLength: 1 }), currentRevision: Type.Integer({ minimum: 0 }) }, { additionalProperties: false }), Type.Null()]),
+    primaryDocument: Type.Union([Type.Object({ id: Type.String({ minLength: 1 }), currentRevision: Type.Integer({ minimum: 0 }), clauseIds: Type.Array(Type.String({ minLength: 1 })) }, { additionalProperties: false }), Type.Null()]),
   }, { additionalProperties: false }),
   Type.Object({
     kind: Type.Literal('presentation_question'),
     toolOpportunityId: Type.String({ minLength: 1 }),
+    terminalContract: ParticipationTerminalContractSchema,
     draftResolutionId: Type.String(),
     revision: Type.Integer({ minimum: 0 }),
     clauseOptions: Type.Array(Type.Object({ id: Type.String({ minLength: 1 }), label: Type.String() }, { additionalProperties: false })),
@@ -258,6 +284,7 @@ export const ParticipationWindowContextSchema = Type.Union([
   Type.Object({
     kind: Type.Literal('presentation_answer'),
     toolOpportunityId: Type.String({ minLength: 1 }),
+    terminalContract: ParticipationTerminalContractSchema,
     draftResolutionId: Type.String(),
     revision: Type.Integer({ minimum: 0 }),
     questionId: Type.String(),
@@ -266,6 +293,7 @@ export const ParticipationWindowContextSchema = Type.Union([
   Type.Object({
     kind: Type.Literal('document_action'),
     toolOpportunityId: Type.String({ minLength: 1 }),
+    terminalContract: ParticipationTerminalContractSchema,
     documentId: Type.String(),
     currentRevision: Type.Integer({ minimum: 0 }),
     clauses: Type.Array(Type.Object({

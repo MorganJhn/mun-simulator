@@ -96,6 +96,11 @@ export class StepCommitter {
     // §4: a stale/fenced worker is rejected INSIDE the commit transaction
     // (worker_fenced/stale_execution/stale_attempt_state); the run is left
     // unchanged and the engine classifies the error as fenced.
+    // §corrective post-9afd2cc §3.2: capture the durable tail immediately
+    // before commitStep — the commit range must be published BEFORE any
+    // later post-commit runtime event (window settlements) is emitted.
+    const beforeCommitStreamSeq = this.executor.runtimeTail(input.run.id);
+
     const result = this.store.commitStep(input.run.id, input.type, input.summary, {
       phase: input.phase,
       state: input.state,
@@ -104,6 +109,22 @@ export class StepCommitter {
       ...(input.effects === undefined ? {} : { effects: input.effects }),
       ...(input.attempt ? { attempt: { id: input.attempt.attemptId } } : {}),
     });
+
+    const afterCommitStreamSeq = this.executor.runtimeTail(input.run.id);
+
+    /**
+     * CRITICAL ORDERING INVARIANT:
+     * commitStep() directly appends durable runtime events. Publish them before
+     * any later post-commit runtime event can be emitted.
+     */
+    if (afterCommitStreamSeq > beforeCommitStreamSeq) {
+      this.executor.publishCommittedRuntimeRange(
+        input.run.id,
+        beforeCommitStreamSeq,
+        afterCommitStreamSeq,
+      );
+    }
+
     // §remediation S4: windows settled atomically with this step are
     // announced AFTER the durable commit — the live edge must see the
     // settlement at the commit, never on a later event.

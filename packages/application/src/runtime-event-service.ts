@@ -1,21 +1,41 @@
 /**
- * Runtime event service (revision directive §5.1): appends lifecycle events
- * to the durable store and fans them out in-process. The store is the source
- * of truth; publication is an optimization (§10.2).
+ * Runtime event service (revision directive §5.1, post-9afd2cc §1-§2).
+ *
+ * Durable runtime_events are authoritative. Live publication is retryable
+ * delivery. `published` is a CONTIGUOUS process-local publication high-water:
+ * this service never publishes sequence N before every durable event in the
+ * process's delivery interval below N has been published in order.
  */
 import type { LivePublisher, RuntimeEventStore } from '../../ports/src/index.js';
-import type { ControlEventType, NewRuntimeEvent, RuntimeEvent } from '../../domain/src/runtime-event.js';
+import type {
+  ControlEventType,
+  NewRuntimeEvent,
+  RuntimeEvent,
+} from '../../domain/src/runtime-event.js';
+
+const PUBLISH_PAGE_SIZE = 1000;
 
 export class RuntimeEventService {
-  /** Per-run watermark of events already fanned out in this process. */
+  /**
+   * Highest contiguous runtime sequence this service has handed to the
+   * LivePublisher for each run.
+   *
+   * This is NOT a "largest seen" watermark.
+   */
   private readonly published = new Map<string, number>();
 
-  constructor(readonly store: RuntimeEventStore, private readonly publisher: LivePublisher) {}
+  constructor(
+    readonly store: RuntimeEventStore,
+    private readonly publisher: LivePublisher,
+  ) {}
 
-  latestSeq(runId: string): number { return this.store.latestSequence(runId); }
+  latestSeq(runId: string): number {
+    return this.store.latestSequence(runId);
+  }
 
-  /** Subscribe to every event fanned out in this process (§10.2). */
-  subscribe(listener: (event: RuntimeEvent) => void): () => void { return this.publisher.on(listener); }
+  subscribe(listener: (event: RuntimeEvent) => void): () => void {
+    return this.publisher.on(listener);
+  }
 
   emit(input: NewRuntimeEvent): RuntimeEvent {
     const event = this.store.append(input);
@@ -23,29 +43,26 @@ export class RuntimeEventService {
     return event;
   }
 
-  /** §corrective S1: append a durable event WITHOUT fanning it out. The
-   * caller publishes it via publishStaged() once every FK dependency the
-   * live projection references (e.g. the step_attempts row) is committed in
-   * the surrounding transaction — a live listener that folds the event into
-   * the projection before its referenced rows exist would fail the moment
-   * write and leave a permanently skipped sequence. */
-  append(input: NewRuntimeEvent): RuntimeEvent { return this.store.append(input); }
+  /** Append without publication when projection dependencies are not ready. */
+  append(input: NewRuntimeEvent): RuntimeEvent {
+    return this.store.append(input);
+  }
 
-  /** §corrective S1: fan out an event previously appended via append() and
-   * advance the process watermark. */
-  publishStaged(event: RuntimeEvent): void { this.publish(event); }
+  /** Publish an event previously appended via append(). */
+  publishStaged(event: RuntimeEvent): void {
+    this.publish(event);
+  }
 
   emitMany(inputs: NewRuntimeEvent[]): RuntimeEvent[] {
     const events = this.store.appendMany(inputs);
-    for (const event of events) this.publish(event);
+    const last = events.at(-1);
+    if (last !== undefined) this.publish(last);
     return events;
   }
 
   /**
-   * §ARCH-06: seed the in-process publication cursor at the store tail —
-   * nothing is published. Events committed before this process connected
-   * are intentionally NOT live-fanned-out; subscribers observe them via
-   * durable SSE replay from the store. Returns the tail sequence.
+   * Seed a restarted process at the current durable tail without publishing
+   * historical events. Historical delivery belongs to SSE durable replay.
    */
   seedPublicationCursorAtTail(runId: string): number {
     const tail = this.store.latestSequence(runId);
@@ -54,14 +71,70 @@ export class RuntimeEventService {
   }
 
   /**
-   * §ARCH-06: publish every stored event after the process watermark.
-   * The first call per run seeds the cursor at the current tail (see
-   * seedPublicationCursorAtTail) — the run's pre-connection history is
-   * left to durable replay — then fans out everything committed since.
+   * Publish the durable range (afterExclusive, throughInclusive] in strict
+   * stream_seq order, paging until the captured target is reached.
+   */
+  publishStoredRange(
+    runId: string,
+    afterExclusive: number,
+    throughInclusive: number,
+  ): number {
+    const durableTail = this.store.latestSequence(runId);
+    const target = Math.min(throughInclusive, durableTail);
+
+    const known = this.published.get(runId);
+    let cursor = known === undefined
+      ? afterExclusive
+      : Math.max(afterExclusive, known);
+
+    if (cursor >= target) {
+      if (known === undefined) this.published.set(runId, cursor);
+      return cursor;
+    }
+
+    while (cursor < target) {
+      const pageLimit = Math.min(PUBLISH_PAGE_SIZE, target - cursor);
+      const page = this.store.list(runId, cursor, pageLimit);
+
+      if (page.length === 0) {
+        // Never manufacture progress across a missing durable row.
+        break;
+      }
+
+      for (const event of page) {
+        if (event.streamSeq > target) break;
+
+        const expected = cursor + 1;
+        if (event.streamSeq !== expected) {
+          // Never certify/publish across a durable sequence gap.
+          return cursor;
+        }
+
+        this.publisher.publish(event);
+        cursor = event.streamSeq;
+        this.published.set(runId, cursor);
+      }
+    }
+
+    return cursor;
+  }
+
+  /**
+   * Catch up from this process's contiguous publication high-water to a
+   * captured durable tail. The entire interval is paged; one 1000-row page
+   * is not sufficient.
    */
   catchUpFrom(runId: string): void {
-    const watermark = this.published.get(runId) ?? this.seedPublicationCursorAtTail(runId);
-    for (const event of this.store.list(runId, watermark, 1000)) this.publish(event);
+    const known = this.published.get(runId);
+
+    if (known === undefined) {
+      // Restart semantics: old history is SSE replay history.
+      this.seedPublicationCursorAtTail(runId);
+      return;
+    }
+
+    const tail = this.store.latestSequence(runId);
+    this.publishStoredRange(runId, known, tail);
   }
 
   runStatusChanged(runId: string, from: string, to: string): RuntimeEvent {
@@ -85,12 +158,25 @@ export class RuntimeEventService {
       visibility: 'system',
       channel: 'control',
       summary: `${eventType} accepted.`,
-      payload: { action: eventType.replace(/^control\./, ''), requestId },
+      payload: {
+        action: eventType.replace(/^control\./, ''),
+        requestId,
+      },
     });
   }
 
+  /**
+   * Publish one newly observed event. Once a local high-water exists, every
+   * later publication gap-fills from that high-water.
+   */
   private publish(event: RuntimeEvent): void {
-    this.publisher.publish(event);
-    this.published.set(event.runId, event.streamSeq);
+    const known = this.published.get(event.runId);
+    const afterExclusive = known ?? (event.streamSeq - 1);
+
+    this.publishStoredRange(
+      event.runId,
+      afterExclusive,
+      event.streamSeq,
+    );
   }
 }

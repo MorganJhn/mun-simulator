@@ -1,5 +1,6 @@
+import { Type, type Static } from '@sinclair/typebox';
+import { TOOL_NAMES } from './tools.js';
 import type { ProceduralPhase } from './run.js';
-import type { ToolName } from './tools.js';
 
 export type DelegateControllerType = 'agent' | 'human' | 'assisted';
 export type ParticipationWindowKind = 'motion_intent' | 'procedural_vote' | 'floor_request' | 'recognized_speech' | 'substream_room_turn' | 'document_action' | 'presentation_question' | 'presentation_answer';
@@ -50,94 +51,92 @@ export interface DelegateActionSubmission {
   status: DelegateActionSubmissionStatus;
 }
 
-/**
- * §corrective S5: the AUTHORITATIVE execution context of a participation
- * window — the discriminated shape a client needs to build the terminal
- * tool call. All non-user-authored values (opportunity id, ballot id, room
- * id, document head, clause ids, revisions) come from here, NEVER from
- * free-text fields. `toolOpportunityId` is the terminal tool's
- * `opportunity_id`, distinct from the durable window id. Stored on the
- * window as `context_json`; operator-only — never exported publicly and
- * never included in public event payloads (§7.4).
- * §corrective post-9afd2cc §7-§8: every variant ALSO carries the
- * `terminalContract` — the exact terminal tool the window resolves to
- * (`window.kind` is not sufficient authority: floor_intent → request_floor
- * vs request_cotw_floor, recognized_speech → give_speech vs
- * give_cotw_speech). The API response schema in responses.ts mirrors this
- * shape exactly; keep them in lockstep.
- */
-export type ParticipationTerminalContract =
-  | {
-      type: 'tool';
-      primaryTool: ToolName;
-      /** Whether an explicit decline may canonicalize to end_turn/no_action. */
-      allowNoAction: boolean;
-    }
-  | {
-      type: 'document_operation_batch';
-    };
+/** §10.2: schema-first — ONE canonical TypeBox definition lives here; the
+ * type is derived from it (Static). responses.ts imports and reuses the
+ * SCHEMA; nothing mirrors this shape by hand anymore. §corrective S5: every
+ * variant carries the authoritative `terminalContract` (window.kind is not
+ * sufficient authority: floor_intent → request_floor vs request_cotw_floor,
+ * recognized_speech → give_speech vs give_cotw_speech), and
+ * `substream_room_turn` carries the full `primaryDocument.clauseIds`.
+ * §7.4: operator surfaces only — never exported publicly. */
+export const ParticipationTerminalContractSchema = Type.Union([
+  Type.Object({
+    type: Type.Literal('tool'),
+    primaryTool: Type.Union(TOOL_NAMES.map((name) => Type.Literal(name))),
+    /** Whether an explicit decline may canonicalize to end_turn/no_action. */
+    allowNoAction: Type.Boolean(),
+  }, { additionalProperties: false }),
+  Type.Object({
+    type: Type.Literal('document_operation_batch'),
+  }, { additionalProperties: false }),
+]);
 
-type ParticipationContextBase = {
-  toolOpportunityId: string;
-  terminalContract: ParticipationTerminalContract;
-};
+export type ParticipationTerminalContract = Static<typeof ParticipationTerminalContractSchema>;
 
-export type ParticipationWindowContext =
-  | (ParticipationContextBase & {
-      kind: 'motion_intent';
-      allowedMotionTypes: string[];
-      approvedDraftResolutions: Array<{ id: string; title: string; revision: number }>;
-    })
-  | (ParticipationContextBase & {
-      kind: 'procedural_vote';
-      ballotId: string;
-      motionId: string;
-    })
-  | (ParticipationContextBase & {
-      kind: 'floor_request';
-      sessionId: string;
-    })
-  | (ParticipationContextBase & {
-      kind: 'recognized_speech';
-      sessionId: string;
-    })
-  | (ParticipationContextBase & {
-      kind: 'substream_room_turn';
-      roomId: string;
-      parentSessionId: string;
-      cycle: number;
-      latestRoomSeq: number;
-      allowedTerminalActions: string[];
-      primaryDocument: {
-        id: string;
-        currentRevision: number;
-        clauseIds: string[];
-      } | null;
-    })
-  | (ParticipationContextBase & {
-      kind: 'presentation_question';
-      draftResolutionId: string;
-      revision: number;
-      clauseOptions: Array<{ id: string; label: string }>;
-    })
-  | (ParticipationContextBase & {
-      kind: 'presentation_answer';
-      draftResolutionId: string;
-      revision: number;
-      questionId: string;
-      clauseOptions: Array<{ id: string; label: string }>;
-    })
-  | (ParticipationContextBase & {
-      kind: 'document_action';
-      documentId: string;
-      currentRevision: number;
-      clauses: Array<{
-        id: string;
-        section: 'preambulatory' | 'operative';
-        revision: number;
-        subclauses: Array<{ id: string; revision: number }>;
-      }>;
-    });
+const participationContextBase = <T extends Record<string, unknown>>(fields: T) => ({
+  toolOpportunityId: Type.String({ minLength: 1 }),
+  terminalContract: ParticipationTerminalContractSchema,
+  ...fields,
+});
+
+export const ParticipationWindowContextSchema = Type.Union([
+  Type.Object(participationContextBase({
+    kind: Type.Literal('motion_intent'),
+    allowedMotionTypes: Type.Array(Type.String({ minLength: 1 })),
+    approvedDraftResolutions: Type.Array(Type.Object({ id: Type.String({ minLength: 1 }), title: Type.String(), revision: Type.Integer({ minimum: 0 }) }, { additionalProperties: false })),
+  }), { additionalProperties: false }),
+  Type.Object(participationContextBase({
+    kind: Type.Literal('procedural_vote'),
+    ballotId: Type.String(),
+    motionId: Type.String(),
+  }), { additionalProperties: false }),
+  Type.Object(participationContextBase({
+    kind: Type.Literal('floor_request'),
+    sessionId: Type.String(),
+  }), { additionalProperties: false }),
+  Type.Object(participationContextBase({
+    kind: Type.Literal('recognized_speech'),
+    sessionId: Type.String(),
+  }), { additionalProperties: false }),
+  Type.Object(participationContextBase({
+    kind: Type.Literal('substream_room_turn'),
+    roomId: Type.String(),
+    parentSessionId: Type.String(),
+    cycle: Type.Integer({ minimum: 0 }),
+    latestRoomSeq: Type.Integer({ minimum: 0 }),
+    allowedTerminalActions: Type.Array(Type.String({ minLength: 1 })),
+    primaryDocument: Type.Union([
+      Type.Object({ id: Type.String({ minLength: 1 }), currentRevision: Type.Integer({ minimum: 0 }), clauseIds: Type.Array(Type.String({ minLength: 1 })) }, { additionalProperties: false }),
+      Type.Null(),
+    ]),
+  }), { additionalProperties: false }),
+  Type.Object(participationContextBase({
+    kind: Type.Literal('presentation_question'),
+    draftResolutionId: Type.String(),
+    revision: Type.Integer({ minimum: 0 }),
+    clauseOptions: Type.Array(Type.Object({ id: Type.String({ minLength: 1 }), label: Type.String() }, { additionalProperties: false })),
+  }), { additionalProperties: false }),
+  Type.Object(participationContextBase({
+    kind: Type.Literal('presentation_answer'),
+    draftResolutionId: Type.String(),
+    revision: Type.Integer({ minimum: 0 }),
+    questionId: Type.String(),
+    clauseOptions: Type.Array(Type.Object({ id: Type.String({ minLength: 1 }), label: Type.String() }, { additionalProperties: false })),
+  }), { additionalProperties: false }),
+  Type.Object(participationContextBase({
+    kind: Type.Literal('document_action'),
+    documentId: Type.String(),
+    currentRevision: Type.Integer({ minimum: 0 }),
+    clauses: Type.Array(Type.Object({
+      id: Type.String({ minLength: 1 }),
+      section: Type.Union([Type.Literal('preambulatory'), Type.Literal('operative')]),
+      revision: Type.Integer({ minimum: 0 }),
+      subclauses: Type.Array(Type.Object({ id: Type.String({ minLength: 1 }), revision: Type.Integer({ minimum: 0 }) }, { additionalProperties: false })),
+    }, { additionalProperties: false })),
+  }), { additionalProperties: false }),
+]);
+
+export type ParticipationWindowContext = Static<typeof ParticipationWindowContextSchema>;
 
 /** The window view the operator console reads: the durable window plus the
  * terminal-tool opportunity identity and the typed execution context. */

@@ -8,8 +8,8 @@
 import { Type, type Static } from '@sinclair/typebox';
 import { OpaqueId, ErrorResponseSchema } from './api.js';
 import { ProceduralPhase, RunViewSchema, RunViewResponseSchema } from './run.js';
+import { ParticipationWindowContextSchema } from './delegates.js';
 import { MotionInputSchema } from './motions.js';
-import { TOOL_NAMES } from './tools.js';
 
 export { ErrorResponseSchema };
 
@@ -90,32 +90,41 @@ export const RuntimeEventSchema = Type.Object({
   payload: Type.Record(Type.String(), Type.Unknown()),
 }, { additionalProperties: false });
 
+/** §10.3: the canonical live-signal set — the SSE /live edge and
+ * GET /stream-updates derive envelopes from these. */
+export const LiveSignalSchema = Type.Union([
+  Type.Literal('activity.updated'), Type.Literal('trace.updated'), Type.Literal('step.committed'),
+  Type.Literal('run.control_updated'), Type.Literal('run.status_changed'), Type.Literal('participation.updated'),
+  Type.Literal('document.updated'), Type.Literal('chair.capabilities_changed'), Type.Literal('motion.updated'),
+  Type.Literal('session.updated'),
+]);
+
+export const LiveUpdateEnvelopeSchema = Type.Object({
+  runId: OpaqueId(),
+  streamSeq: Type.Integer({ minimum: 0 }),
+  occurredAt: Type.String(),
+  runtimeEvent: RuntimeEventSchema,
+  momentDelta: Type.Optional(Type.Object({
+    kind: Type.Union([Type.Literal('added'), Type.Literal('updated')]),
+    moment: StreamMomentSchema,
+  }, { additionalProperties: false })),
+  substreamMomentDelta: Type.Optional(Type.Object({
+    kind: Type.Union([Type.Literal('added'), Type.Literal('updated')]),
+    moment: StreamMomentSchema,
+  }, { additionalProperties: false })),
+  signals: Type.Array(LiveSignalSchema),
+}, { additionalProperties: false });
+
+export type LiveSignal = Static<typeof LiveSignalSchema>;
+export type LiveUpdateEnvelope = Static<typeof LiveUpdateEnvelopeSchema>;
+
 export const StreamUpdatesResponseSchema = Type.Object({
   runId: OpaqueId(),
   after: Type.Integer({ minimum: 0 }),
   latestStreamSeq: Type.Integer({ minimum: 0 }),
   nextAfter: Type.Integer({ minimum: 0 }),
   hasMore: Type.Boolean(),
-  updates: Type.Array(Type.Object({
-    runId: OpaqueId(),
-    streamSeq: Type.Integer({ minimum: 0 }),
-    occurredAt: Type.String(),
-    runtimeEvent: RuntimeEventSchema,
-    momentDelta: Type.Optional(Type.Object({
-      kind: Type.Union([Type.Literal('added'), Type.Literal('updated')]),
-      moment: StreamMomentSchema,
-    }, { additionalProperties: false })),
-    substreamMomentDelta: Type.Optional(Type.Object({
-      kind: Type.Union([Type.Literal('added'), Type.Literal('updated')]),
-      moment: StreamMomentSchema,
-    }, { additionalProperties: false })),
-    signals: Type.Array(Type.Union([
-      Type.Literal('activity.updated'), Type.Literal('trace.updated'), Type.Literal('step.committed'),
-      Type.Literal('run.control_updated'), Type.Literal('run.status_changed'), Type.Literal('participation.updated'),
-      Type.Literal('document.updated'), Type.Literal('chair.capabilities_changed'), Type.Literal('motion.updated'),
-      Type.Literal('session.updated'),
-    ])),
-  }, { additionalProperties: false })),
+  updates: Type.Array(LiveUpdateEnvelopeSchema),
 }, { additionalProperties: false });
 
 // ---------------------------------------------------------------------------
@@ -212,98 +221,6 @@ export const DocumentsListResponseSchema = Type.Array(CommitteeDocumentViewSchem
 // ---------------------------------------------------------------------------
 // Participation windows (GET /api/v2/runs/:runId/opportunities)
 // ---------------------------------------------------------------------------
-
-/** §corrective S5: the authoritative typed execution context of a window —
- * all non-user-authored terminal-tool values. Operator surfaces only;
- * never exported publicly and never in public event payloads (§7.4).
- * §corrective post-9afd2cc §7-§8: the schema mirrors the domain
- * `ParticipationWindowContext` EXACTLY — every variant carries the
- * authoritative `terminalContract` (window.kind is not sufficient
- * authority for the terminal tool), and `substream_room_turn` carries the
- * full `primaryDocument.clauseIds`. A mismatch here surfaces as a
- * serialization 500 on GET /opportunities, so this must stay in lockstep
- * with `packages/contracts/src/delegates.ts`. */
-const TerminalToolContractSchema = Type.Object({
-  type: Type.Literal('tool'),
-  primaryTool: Type.Union(TOOL_NAMES.map((name) => Type.Literal(name))),
-  allowNoAction: Type.Boolean(),
-}, { additionalProperties: false });
-
-const TerminalDocumentBatchContractSchema = Type.Object({
-  type: Type.Literal('document_operation_batch'),
-}, { additionalProperties: false });
-
-const ParticipationTerminalContractSchema = Type.Union([TerminalToolContractSchema, TerminalDocumentBatchContractSchema]);
-
-export const ParticipationWindowContextSchema = Type.Union([
-  Type.Object({
-    kind: Type.Literal('motion_intent'),
-    toolOpportunityId: Type.String({ minLength: 1 }),
-    terminalContract: ParticipationTerminalContractSchema,
-    allowedMotionTypes: Type.Array(Type.String({ minLength: 1 })),
-    approvedDraftResolutions: Type.Array(Type.Object({ id: Type.String({ minLength: 1 }), title: Type.String(), revision: Type.Integer({ minimum: 0 }) }, { additionalProperties: false })),
-  }, { additionalProperties: false }),
-  Type.Object({
-    kind: Type.Literal('procedural_vote'),
-    toolOpportunityId: Type.String({ minLength: 1 }),
-    terminalContract: ParticipationTerminalContractSchema,
-    ballotId: Type.String(),
-    motionId: Type.String(),
-  }, { additionalProperties: false }),
-  Type.Object({
-    kind: Type.Literal('floor_request'),
-    toolOpportunityId: Type.String({ minLength: 1 }),
-    terminalContract: ParticipationTerminalContractSchema,
-    sessionId: Type.String(),
-  }, { additionalProperties: false }),
-  Type.Object({
-    kind: Type.Literal('recognized_speech'),
-    toolOpportunityId: Type.String({ minLength: 1 }),
-    terminalContract: ParticipationTerminalContractSchema,
-    sessionId: Type.String(),
-  }, { additionalProperties: false }),
-  Type.Object({
-    kind: Type.Literal('substream_room_turn'),
-    toolOpportunityId: Type.String({ minLength: 1 }),
-    terminalContract: ParticipationTerminalContractSchema,
-    roomId: Type.String(),
-    parentSessionId: Type.String(),
-    cycle: Type.Integer({ minimum: 0 }),
-    latestRoomSeq: Type.Integer({ minimum: 0 }),
-    allowedTerminalActions: Type.Array(Type.String({ minLength: 1 })),
-    primaryDocument: Type.Union([Type.Object({ id: Type.String({ minLength: 1 }), currentRevision: Type.Integer({ minimum: 0 }), clauseIds: Type.Array(Type.String({ minLength: 1 })) }, { additionalProperties: false }), Type.Null()]),
-  }, { additionalProperties: false }),
-  Type.Object({
-    kind: Type.Literal('presentation_question'),
-    toolOpportunityId: Type.String({ minLength: 1 }),
-    terminalContract: ParticipationTerminalContractSchema,
-    draftResolutionId: Type.String(),
-    revision: Type.Integer({ minimum: 0 }),
-    clauseOptions: Type.Array(Type.Object({ id: Type.String({ minLength: 1 }), label: Type.String() }, { additionalProperties: false })),
-  }, { additionalProperties: false }),
-  Type.Object({
-    kind: Type.Literal('presentation_answer'),
-    toolOpportunityId: Type.String({ minLength: 1 }),
-    terminalContract: ParticipationTerminalContractSchema,
-    draftResolutionId: Type.String(),
-    revision: Type.Integer({ minimum: 0 }),
-    questionId: Type.String(),
-    clauseOptions: Type.Array(Type.Object({ id: Type.String({ minLength: 1 }), label: Type.String() }, { additionalProperties: false })),
-  }, { additionalProperties: false }),
-  Type.Object({
-    kind: Type.Literal('document_action'),
-    toolOpportunityId: Type.String({ minLength: 1 }),
-    terminalContract: ParticipationTerminalContractSchema,
-    documentId: Type.String(),
-    currentRevision: Type.Integer({ minimum: 0 }),
-    clauses: Type.Array(Type.Object({
-      id: Type.String({ minLength: 1 }),
-      section: Type.Union([Type.Literal('preambulatory'), Type.Literal('operative')]),
-      revision: Type.Integer({ minimum: 0 }),
-      subclauses: Type.Array(Type.Object({ id: Type.String({ minLength: 1 }), revision: Type.Integer({ minimum: 0 }) }, { additionalProperties: false })),
-    }, { additionalProperties: false })),
-  }, { additionalProperties: false }),
-]);
 
 export const ParticipationWindowViewSchema = Type.Object({
   id: OpaqueId(),
@@ -616,6 +533,13 @@ export type RunListResponse = Static<typeof RunListResponseSchema>;
 export type MotionsListResponse = Static<typeof MotionsListResponseSchema>;
 export type DocumentsListResponse = Static<typeof DocumentsListResponseSchema>;
 export type ParticipationWindowsResponse = Static<typeof ParticipationWindowsResponseSchema>;
+export type ParticipationWindowView = Static<typeof ParticipationWindowViewSchema>;
+export type SubstreamSummary = Static<typeof SubstreamSummarySchema>;
+export type SubstreamMessage = Static<typeof SubstreamMessageSchema>;
+export type SubstreamMember = Static<typeof SubstreamMemberSchema>;
+export type SubstreamBudget = Static<typeof SubstreamBudgetSchema>;
+export type SubstreamDocument = Static<typeof SubstreamDocumentSchema>;
+export type SubstreamOpportunity = Static<typeof SubstreamOpportunitySchema>;
 export type SubstreamLobbyResponse = Static<typeof SubstreamLobbyResponseSchema>;
 export type SubstreamRoomResponse = Static<typeof SubstreamRoomResponseSchema>;
 export type SubstreamMessagesResponse = Static<typeof SubstreamMessagesResponseSchema>;

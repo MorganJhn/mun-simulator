@@ -9,24 +9,20 @@ import { DeterministicIdGenerator } from '../../persistence/src/index.js';
 import type { DelegateView, ProceduralPhase, RunView } from '../../contracts/src/index.js';
 import type { Scenario } from '../../scenario/src/index.js';
 import type { ActivityType } from '../../domain/src/activity.js';
+import { INVOCATIONS } from '../../domain/src/invocation-registry.js';
 import type { PlannedActivity, ResolutionPlan } from '../../domain/src/resolution-plan.js';
 import { sessionHandlerFor } from './session-registry.js';
 import type { ProceduralState } from './step-committer.js';
 
 const ids = new DeterministicIdGenerator();
 
-/** §14 phase-to-activity mappings for one delegate opportunity. */
-const delegateActivityType: Record<string, ActivityType> = {
-  preparation_research: 'research_assignment',
-  preparation_finalize: 'preparation_finalization',
-  motion_intent: 'prepare_motion',
-  procedural_vote: 'cast_vote',
-  floor_intent: 'request_floor',
-  recognized_speech: 'deliver_speech',
-  listen_to_utterance: 'listen_to_speech',
-  formal_point: 'raise_point',
-  answer_directed_point: 'answer_point',
-};
+/** § Phase 6: planner activity types derive from the canonical
+ * InvocationRegistry — one owner, no mirrored tables. */
+const delegateActivityType: Record<string, ActivityType> = Object.fromEntries(
+  Object.entries(INVOCATIONS)
+    .filter(([, spec]) => spec.activityType !== null)
+    .map(([reason, spec]) => [reason, spec.activityType]),
+) as Record<string, ActivityType>;
 
 const systemActivityType: Record<ProceduralPhase, ActivityType> = {
   preparation: 'chair_ruling',

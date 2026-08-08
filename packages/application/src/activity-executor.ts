@@ -19,6 +19,7 @@ import type { PlannedActivity, ResolutionPlan } from '../../domain/src/resolutio
 import { contextLevel } from '../../domain/src/context.js';
 import { codePointLength, normalizeText } from '../../domain/src/text.js';
 import { toolError, toolsFor, validateToolBatch } from '../../domain/src/tools.js';
+import { isMandatoryInvocation, reasonForActivityType, terminalToolForReason, windowKindForReason } from '../../domain/src/invocation-registry.js';
 import { buildAssignmentPrompt, buildInvocationPrompt, buildProtocolPrompt, PROMPT_TEMPLATE_VERSION } from '../../prompts/src/index.js';
 import type { ProviderAdapter, ProviderCallResult, ProviderMessage } from '../../providers/src/index.js';
 import { DelegateToolExecutor } from './tool-executor.js';
@@ -39,49 +40,12 @@ const toolMessage=(toolCallId:string,content:string):ProviderMessage=>({role:'to
 const storeToolMessage=(store:HarnessDatabase,runId:string,delegateId:string,phase:'preparation'|'conference',providerCallId:string,content:string,links?:ActivityLinks):void=>{const sessionInfo=store.activeSessionInfo(runId,delegateId,phase);const invocation=links?.invocationId;if(!invocation)throw new Error('Tool message provenance requires an invocation id.');store.saveProviderMessage(`pmsg_tool_${invocation}_${providerCallId}`,runId,sessionInfo?.id??null,invocation,1,'tool',content,JSON.stringify(toolMessage(providerCallId,content)),null,null,links?.attemptId??null,links?.activityId??null,'staged',new Date().toISOString());};
 const conferenceReadTools=new Set(['read_research_bank','read_conference_notes','read_transcript','inspect_current_state']);
 
-/** §Phase-1: activity type → invocation reason (inverse of the planner's
- * delegateActivityType) for the common session execution path. */
-/** §Phase-7: which participation-window kind a worker loop opens (if any).
- * Listener/preparation/point loops are not durable human opportunities. */
-const windowKindForReason = (reason: InvocationReason): ParticipationWindowKind | null => {
-  switch (reason) {
-    case 'motion_intent': return 'motion_intent';
-    case 'procedural_vote': return 'procedural_vote';
-    case 'floor_intent': return 'floor_request';
-    case 'cotw_floor_intent': return 'floor_request';
-    case 'recognized_speech': return 'recognized_speech';
-    case 'cotw_speech': return 'recognized_speech';
-    case 'substream_room_turn': return 'substream_room_turn';
-    case 'draft_resolution_question': return 'presentation_question';
-    case 'draft_resolution_answer': return 'presentation_answer';
-    default: return null;
-  }
-};
-
 /** §remediation 7: a step that cannot commit yet — a human-controlled
  * delegate has no validated submission. The attempt is abandoned, the
  * window stays open, and the run pauses until a submission lands. */
 export type DeferredAnswer = { deferred: true; blockingReason: 'awaiting_delegate_input' };
 export const isDeferredAnswer = (value: unknown): value is DeferredAnswer =>
   typeof value === 'object' && value !== null && (value as { deferred?: unknown }).deferred === true;
-
-/** §remediation 8.5: the terminal tool a human submission maps to per
- * action kind — the SAME normalized contract the agent tool loop produces,
- * so reducers never see transport-specific request bodies. */
-const TERMINAL_TOOL_FOR_REASON: Record<string, ToolName> = {
-  motion_intent: 'raise_motion',
-  procedural_vote: 'cast_vote',
-  floor_intent: 'request_floor',
-  recognized_speech: 'give_speech',
-  cotw_floor_intent: 'request_cotw_floor',
-  cotw_speech: 'give_cotw_speech',
-  draft_resolution_presentation: 'present_draft_resolution',
-  draft_resolution_question: 'ask_draft_resolution_question',
-  draft_resolution_answer: 'answer_draft_resolution_question',
-  substream_room_turn: 'submit_room_turn',
-  listen_to_utterance: 'end_turn',
-  cotw_listen: 'end_turn',
-};
 
 /** Normalize a human/assisted submission payload to the typed terminal tool
  * call for its action kind. The payload is either a full tool call
@@ -91,7 +55,7 @@ function terminalToolCallFor(reason: InvocationReason, payload: unknown): { name
     const candidate = payload as { name: string; arguments?: unknown };
     return { name: candidate.name as ToolName, arguments: (candidate.arguments ?? {}) as Record<string, unknown> };
   }
-  const name = TERMINAL_TOOL_FOR_REASON[reason];
+  const name = terminalToolForReason(reason);
   if (!name) throw new Error(`No terminal tool contract for human reason ${reason}.`);
   // §remediation 7.2: an explicit decline submits the agent-side end_turn
   // contract (reducers read it as no_action / no vote).
@@ -100,29 +64,6 @@ function terminalToolCallFor(reason: InvocationReason, payload: unknown): { name
   }
   return { name, arguments: (payload ?? {}) as Record<string, unknown> };
 }
-const reasonForActivityType = (activityType: string): InvocationReason => {
-  switch (activityType) {
-    case 'research_assignment': return 'preparation_research';
-    case 'preparation_finalization': return 'preparation_finalize';
-    case 'prepare_motion': return 'motion_intent';
-    case 'cast_vote': return 'procedural_vote';
-    case 'request_floor': return 'floor_intent';
-    case 'deliver_speech': return 'recognized_speech';
-    case 'listen_to_speech': return 'listen_to_utterance';
-    case 'raise_point': return 'formal_point';
-    case 'answer_point': return 'answer_directed_point';
-    case 'deliberation_room_turn': return 'substream_room_turn';
-    case 'administer_deliberation_room': return 'substream_room_turn';
-    case 'request_cotw_floor': return 'cotw_floor_intent';
-    case 'deliver_cotw_speech': return 'cotw_speech';
-    case 'listen_to_cotw_speech': return 'cotw_listen';
-    case 'present_draft_resolution': return 'draft_resolution_presentation';
-    case 'ask_draft_resolution_question': return 'draft_resolution_question';
-    case 'answer_draft_resolution_question': return 'draft_resolution_answer';
-    default: throw new Error(`No invocation reason for activity type ${activityType}.`);
-  }
-};
-
 export interface AttemptContext extends AttemptExecutionContext {
   attemptId: string;
   runId: string;
@@ -795,7 +736,7 @@ export class ActivityExecutor {
   async runToolLoopInner(run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, continuationStart = 0, sourceReadsStart = 0, finalizationStart = 0, pointsEnabled = false, links: ActivityLinks, ctx?: AttemptContext): Promise<ToolLoopResult> {
     const phase=reason.startsWith('preparation')?'preparation':'conference';
     const scenario=this.store.scenario(run.id);const session=this.store.activeSessionInfo(run.id,delegate.id,phase);// §audit PERF-01: bounded public tail after the delegate cursor — never the full history.
-      const unseen=this.store.publicEventsAfter(run.id, session?.cursor ?? 0, 400).map((item)=>item.content);const baseTools=toolsFor(reason,pointsEnabled);const allowedTools=reason==='preparation_research'&&sourceReadsStart>=run.config.limits.sourceReads?baseTools.filter((tool)=>tool!=='search_sources'&&tool!=='read_source'):baseTools;const mandatory=reason==='procedural_vote'||reason==='recognized_speech'||reason==='listen_to_utterance'||reason==='answer_directed_point'||reason==='cotw_speech'||reason==='draft_resolution_presentation'||reason==='draft_resolution_answer';
+      const unseen=this.store.publicEventsAfter(run.id, session?.cursor ?? 0, 400).map((item)=>item.content);const baseTools=toolsFor(reason,pointsEnabled);const allowedTools=reason==='preparation_research'&&sourceReadsStart>=run.config.limits.sourceReads?baseTools.filter((tool)=>tool!=='search_sources'&&tool!=='read_source'):baseTools;const mandatory=isMandatoryInvocation(reason);
     // §Phase-4: room turns carry their committed room context inline so the
     // deterministic mock can script from state alone (no invented ids).
     let roomContextLine = '';

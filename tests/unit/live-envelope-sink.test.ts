@@ -31,7 +31,7 @@ function envelope(seq: number, kind: 'added' | 'updated' = 'added', signals: str
     runId: 'run_test',
     streamSeq: seq,
     occurredAt: '2026-08-08T00:00:00.000Z',
-    runtimeEvent: {},
+    runtimeEvent: {} as LiveUpdateEnvelope['runtimeEvent'],
     momentDelta: { kind, moment },
     signals: signals as LiveUpdateEnvelope['signals'],
   };

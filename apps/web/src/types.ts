@@ -1,3 +1,17 @@
+// Canonical contracts wire types that this file's local view models
+// reference by name — imported (not just re-exported) so the names are
+// bound in-module; they are re-exported below so import sites keep working
+// unchanged.
+import type {
+  DelegateView as Delegate,
+  SessionOrigin,
+  SubstreamBudget,
+  SubstreamDocument,
+  SubstreamMember,
+  SubstreamMessage,
+  SubstreamOpportunity,
+} from '../../../packages/contracts/src/index.js';
+
 export type ProviderConfig = {
   endpoint: string;
   model: string;
@@ -22,67 +36,18 @@ export type Limits = {
 // draft shape, not the run-wire shape.)
 export type { RunConfigResponse as RunConfig, RunViewResponse as Run } from '../../../packages/contracts/src/index.js';
 
-/** §3.4/§3.5: persistent control state — the UI derives lifecycle from
- * these fields (activeAttemptId, desiredState, stopRequested,
- * pauseAfterStep), never from local pending state alone. */
-export type RunControlView = {
-  runId: string;
-  desiredState: 'paused' | 'running';
-  executionMode: 'manual' | 'continuous' | 'boundary';
-  remainingStepBudget: number | null;
-  pauseAfterStep: boolean;
-  stopRequested: boolean;
-  controlRevision: number;
-  workerOwner: string | null;
-  workerEpoch: number;
-  leaseExpiresAt: string | null;
-  heartbeatAt: string | null;
-  activeAttemptId: string | null;
-  /** Server-supplied reason the run is blocked (§18.6): the corrected
-   * backend returns `'awaiting_delegate_input' | null`; the UI only labels
-   * what the server sends. */
-  blockingReason?: string | null;
-  /** §audit CTRL-02 (§12): full blocking state from the server. */
-  blockingState?: { kind: 'none' } | { kind: 'awaiting_delegate_input'; attemptId: string | null; windowId: string; delegateIds: string[]; actionKind: string };
-  updatedAt: string;
-};
-
-export type ControlAction = 'play_next' | 'start_auto' | 'pause_after_step' | 'stop_now' | 'resume';
+/** §3.4/§3.5: persistent control state — canonical run-control domain
+ * types (contracts run-control.ts), re-exported so the client type can
+ * never silently drift from the API. */
+export type { RunControlView, ControlAction } from '../../../packages/contracts/src/index.js';
 
 
-/** §Phase-2: generic motion view served by the v2 motions API. */
-export type MotionInput =
-  | { motionType: 'moderated_caucus'; topic: string; totalDurationSeconds: number; speakerTimeSeconds: number }
-  | { motionType: 'unmoderated_caucus'; purpose: string; totalDurationSeconds: number }
-  | { motionType: 'consultation_of_whole'; topic: string; totalDurationSeconds: number; turnDurationSeconds: number }
-  | { motionType: 'present_draft_resolution'; draftResolutionId: string };
+/** §Phase-2: generic motion view served by the v2 motions API — canonical
+ * contracts types (motions.ts), re-exported. */
+export type { MotionInput, MotionView } from '../../../packages/contracts/src/index.js';
 
-export type MotionView = {
-  id: string;
-  runId: string;
-  proposerDelegateId: string;
-  motionType: MotionInput['motionType'];
-  payload: MotionInput;
-  payloadHash: string;
-  validity: 'valid' | 'invalid' | 'withdrawn';
-  rulingCode: string | null;
-  rulingSummary: string | null;
-  createdStepSeq: number;
-  createdAt: string;
-};
-
-export type TraceEvent = {
-  id: string;
-  stepId: string;
-  type: string;
-  content: string;
-  visibility: 'public' | 'delegate_private' | 'system' | 'debug';
-  actorId: string | null;
-  payload: Record<string, unknown>;
-  eventSeq: number;
-  publicSeq: number | null;
-  createdAt: string;
-};
+/** Canonical trace-event model (contracts run.ts), re-exported. */
+export type { TraceEvent } from '../../../packages/contracts/src/index.js';
 
 export type ScenarioSummary = {
   id: string;
@@ -102,12 +67,8 @@ export type ContextReading = {
   createdAt: string;
 };
 
-export type Delegate = {
-  id: string;
-  country: string;
-  rosterPosition: number;
-  speakingCount: number;
-};
+/** Canonical delegate roster row (contracts run.ts DelegateView), re-exported. */
+export type { Delegate };
 
 export type Invocation = {
   id: string;
@@ -234,99 +195,19 @@ export type IntegrityReport = { ok: boolean; checks: Record<string, boolean> };
 // v2 stream and trace API (backend revision §20)
 // ---------------------------------------------------------------------------
 
-export type StreamMomentKind =
-  | 'activity'
-  | 'listener_cluster'
-  | 'proceeding'
-  | 'step_boundary'
-  | 'control_notice'
-  | 'technical_notice'
-  | 'document_presentation'
-  | 'question_exchange';
-export type StreamMomentHierarchy = 'primary' | 'secondary' | 'ambient' | 'technical';
-export type StreamMomentStatus = 'scheduled' | 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled';
+/** One materialized stream moment; stable id + revision (§11.2) — canonical
+ * domain type (contracts stream-moment.ts), re-exported. */
+export type { StreamMoment } from '../../../packages/contracts/src/index.js';
 
-/** One materialized stream moment; stable id + revision (§11.2). */
-export type StreamMoment = {
-  id: string;
-  runId: string;
-  firstStreamSeq: number;
-  lastStreamSeq: number;
-  revision: number;
-  projectionVersion: number;
-  kind: StreamMomentKind;
-  hierarchyLevel: StreamMomentHierarchy;
-  visibility: string;
-  activityId?: string;
-  stepAttemptId?: string;
-  committedStepId?: string;
-  actorId?: string;
-  status: StreamMomentStatus;
-  title: string;
-  summary?: string;
-  metadata: Record<string, unknown>;
-  startedAt: string;
-  completedAt?: string;
-};
+/** GET /api/v2/runs/:runId/stream (§20.1, §corrective F2): canonical
+ * contracts response type (responses.ts StreamSnapshotResponse),
+ * re-exported. */
+export type { StreamSnapshotResponse as StreamSnapshot } from '../../../packages/contracts/src/index.js';
 
-/** GET /api/v2/runs/:runId/stream (§20.1, §corrective F2): full-state
- * snapshot, paginated by STABLE KEYSET CURSORS. `before`/`after` are opaque
- * moment cursors — never numeric offsets — so a growing live tail cannot
- * shift already-loaded pages. `total` is display metadata only. */
-export type StreamSnapshot = {
-  runId: string;
-  total: number;
-  latestStreamSeq: number;
-  moments: StreamMoment[];
-  /** Opaque cursor of the oldest moment on this page, when older history
-   * exists — pass it as `before` to fetch the previous page. */
-  olderCursor: string | null;
-  /** Opaque cursor of the newest moment on this page, when newer history
-   * exists — pass it as `after` to fetch the next page. */
-  newerCursor: string | null;
-  /** Convenience for `olderCursor !== null`. */
-  hasEarlier: boolean;
-};
-
-/** §corrective F1: GET /api/v2/runs/:runId/stream-updates — the canonical
- * LiveUpdateEnvelope feed: ONE runtime sequence → ONE update (moment delta,
- * substream delta, signals). The SSE /live edge derives the same shape. */
-export type LiveSignal =
-  | 'activity.updated'
-  | 'trace.updated'
-  | 'step.committed'
-  | 'run.control_updated'
-  | 'run.status_changed'
-  | 'participation.updated'
-  | 'document.updated'
-  | 'chair.capabilities_changed'
-  | 'motion.updated'
-  | 'session.updated';
-
-export type LiveUpdateEnvelope = {
-  runId: string;
-  streamSeq: number;
-  occurredAt: string;
-  runtimeEvent: unknown;
-  momentDelta?: {
-    kind: 'added' | 'updated';
-    moment: StreamMoment;
-  };
-  substreamMomentDelta?: {
-    kind: 'added' | 'updated';
-    moment: StreamMoment;
-  };
-  signals: LiveSignal[];
-};
-
-export type StreamUpdatePage = {
-  runId: string;
-  after: number;
-  latestStreamSeq: number;
-  updates: LiveUpdateEnvelope[];
-  nextAfter: number;
-  hasMore: boolean;
-};
+/** §corrective F1: GET /api/v2/runs/:runId/stream-updates — canonical
+ * contracts types (responses.ts), re-exported. */
+export type { LiveSignal, LiveUpdateEnvelope } from '../../../packages/contracts/src/index.js';
+export type { StreamUpdatesResponse as StreamUpdatePage } from '../../../packages/contracts/src/index.js';
 
 /** GET /api/v2/runs/:runId/activities/:activityId (§20.3, §19.1/§19.2):
  * exact camelCase models — the API boundary never sends raw snake_case rows. */
@@ -481,10 +362,7 @@ export type ExportArtifact = {
   createdAt: string;
 };
 
-export type SessionOrigin =
-  | { type: 'passed_motion'; motionId: string }
-  | { type: 'chair_command'; chairCommandId: string }
-  | { type: 'scenario_fallback' };
+export type { SessionOrigin };
 
 export type ActiveSession = {
   id: string;
@@ -504,80 +382,17 @@ export type ActiveSession = {
   [key: string]: unknown;
 };
 
-export type ChairActionName =
-  | 'open_unmoderated_caucus'
-  | 'open_consultation_of_whole'
-  | 'open_draft_resolution_presentation'
-  | 'recognize_cotw_speaker'
-  | 'close_active_session'
-  | 'approve_draft_resolution'
-  | 'reject_draft_resolution'
-  | 'adjourn_committee';
+/** Canonical chair-control types (contracts chair.ts), re-exported. The
+ * local `ChairActionName` was identical to the domain's
+ * `ProcedureChairCommandAction`. */
+export type {
+  ChairCapabilities,
+  ChairCommandView,
+  ProcedureChairCommandAction as ChairActionName,
+} from '../../../packages/contracts/src/index.js';
 
-export type ChairCapabilities = {
-  runId: string;
-  stepSeq: number;
-  phase: string;
-  controlRevision: number;
-  activeSessionId: string | null;
-  actions: Array<{
-    action: ChairActionName;
-    enabled: boolean;
-    reason?: string;
-    eligibleDelegateIds?: string[];
-    eligibleDocumentIds?: string[];
-    constraints?: Record<string, unknown>;
-  }>;
-};
-
-export type ChairCommandView = {
-  id: string;
-  runId: string;
-  commandType: ChairActionName;
-  payloadJson: string;
-  expectedStepSeq: number;
-  expectedPhase: string;
-  status: 'accepted' | 'running' | 'completed' | 'rejected' | 'cancelled';
-  rejectionCode: string | null;
-  rejectionSummary: string | null;
-  createdAt: string;
-  completedAt: string | null;
-};
-
-export type CommitteeDocumentView = {
-  id: string;
-  runId: string;
-  documentType: 'position_paper' | 'working_paper' | 'draft_resolution';
-  status: string;
-  editMode: string;
-  ownerDelegateId: string | null;
-  primaryRoomId: string | null;
-  currentRevision: number;
-  submittedRevision: number | null;
-  submittedContentHash: string | null;
-  createdByDelegateId: string;
-  createdStepSeq: number;
-  createdAt: string;
-  updatedAt: string;
-  visibilityScope: string;
-  workflowKind: string;
-  rejectionCode: string | null;
-  rejectionSummary: string | null;
-};
-
-export type CommitteeDocumentRevisionView = {
-  id: string;
-  documentId: string;
-  revision: number;
-  contentHash: string;
-  content: {
-    title: string;
-    topic: string;
-    preambulatoryClauses: Array<{ id: string; revision: number; text: string }>;
-    operativeClauses: Array<{ id: string; revision: number; text: string }>;
-  };
-  createdAt: string;
-};
+/** Canonical committee-document types (contracts documents.ts), re-exported. */
+export type { CommitteeDocumentView, CommitteeDocumentRevisionView } from '../../../packages/contracts/src/index.js';
 
 export type PresentationHistoryEntry = {
   sessionId: string;
@@ -715,57 +530,16 @@ export type SubstreamSummary = {
   createdStepSeq: number;
 };
 
-export type SubstreamMember = {
-  roomId: string;
-  delegateId: string;
-  role: string;
-  status: string;
-  invitedByDelegateId: string | null;
-  joinedStepSeq: number | null;
-  leftStepSeq: number | null;
-};
-
-export type SubstreamMessage = {
-  roomSeq: number;
-  senderDelegateId: string;
-  text: string;
-  textHash: string;
-  basedOnRoomSeq: number | null;
-  replyToMessageId: string | null;
-  addressedDelegateIds: string[];
-  referencedDocumentIds: string[];
-  referencedClauseIds: string[];
-  responseRequested: boolean;
-  controllerType: string | null;
-  createdAt: string;
-};
-
-export type SubstreamBudget = {
-  roomId: string;
-  cycle: number;
-  turnBudget: number;
-  turnsConsumed: number;
-  staleRetriesUsed: number;
-};
-
-export type SubstreamDocument = {
-  id: string;
-  title: string;
-  topic: string;
-  currentRevision: number;
-  primaryRoomId: string | null;
-};
-
-export type SubstreamOpportunity = {
-  id: string;
-  windowId: string;
-  delegateId: string;
-  actionKind: string;
-  status: string;
-  cycle: number | null;
-  roomId: string | null;
-  createdAt: string;
-  submissionJson: string | null;
+/** §Phase-4: canonical substream wire types (contracts responses.ts),
+ * re-exported. The server always sends basedOnRoomSeq and controllerType
+ * non-null (verified against substream-service.ts row mapping), so the
+ * local nullable mirrors were defensive and are dropped. */
+export type {
+  SubstreamMember,
+  SubstreamMessage,
+  SubstreamBudget,
+  SubstreamDocument,
+  SubstreamOpportunity,
 };
 
 export type SubstreamSession = {

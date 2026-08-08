@@ -15,6 +15,11 @@
  * The publisher never fans out past an unprojectable or unpublished lower
  * event: projection recovery and fanout ordering are separate
  * responsibilities, and the poll heals projection BEFORE fanning anything.
+ *
+ * Failure isolation: a transient error in one run's poll must never stop
+ * the timer or suppress the other runs. Only an explicit `stop()` clears
+ * the interval; per-run failures are reported through `onPollError` and
+ * retried on the next tick.
  */
 import type { LivePublisher, RuntimeEventStore } from '../../ports/src/index.js';
 import type { RuntimeEvent } from '../../domain/src/runtime-event.js';
@@ -29,10 +34,11 @@ export class SqlitePollingPublisher implements LivePublisher {
   private readonly fanout = new NodeLivePublisher();
   /** Highest CONTIGUOUS stream_seq fanned by this process. */
   private readonly cursors = new Map<string, number>();
-  /** §audit PERF-05: explicitly subscribed run ids (live SSE clients). A
-   * completed run with a watching client stays polled; a run nobody watches
-   * and that is not executing is never polled again. */
-  private readonly subscribed = new Set<string>();
+  /** Explicitly subscribed run ids (live SSE clients) with a reference
+   * count: two clients watching one run keep it subscribed until BOTH
+   * disconnect. A completed run with a watching client stays polled; a run
+   * nobody watches and that is not executing is never polled again. */
+  private readonly subscriptions = new Map<string, number>();
   private timer: NodeJS.Timeout | undefined;
   private projector: CommitteeStreamProjector | undefined;
   private stopped = false;
@@ -44,6 +50,9 @@ export class SqlitePollingPublisher implements LivePublisher {
        * population the poll ever scans. */
       listActiveRunIds: () => string[];
       intervalMs?: number;
+      /** Per-run poll failure hook. The error is reported here and the
+       * next tick retries the run; it never stops the timer. */
+      onPollError?: (runId: string, error: Error) => void;
     },
   ) {}
 
@@ -78,14 +87,21 @@ export class SqlitePollingPublisher implements LivePublisher {
     return this.fanout.on(listener);
   }
 
-  /** §audit PERF-05: keep polling this run while a live client watches it. */
+  /** §audit PERF-05: keep polling this run while a live client watches it.
+   * Reference-counted: N subscriptions require N unsubscribes before the
+   * run stops being polled. */
   subscribe(runId: string): void {
-    this.subscribed.add(runId);
+    this.subscriptions.set(runId, (this.subscriptions.get(runId) ?? 0) + 1);
   }
 
-  /** §audit PERF-05: drop the explicit subscription (client disconnected). */
+  /** §audit PERF-05: drop one subscription (client disconnected). */
   unsubscribe(runId: string): void {
-    this.subscribed.delete(runId);
+    const current = this.subscriptions.get(runId) ?? 0;
+    if (current <= 1) {
+      this.subscriptions.delete(runId);
+      return;
+    }
+    this.subscriptions.set(runId, current - 1);
   }
 
   start(): void {
@@ -117,50 +133,64 @@ export class SqlitePollingPublisher implements LivePublisher {
   private poll(): void {
     if (this.stopped) return;
 
+    let runIds: Set<string>;
     try {
-      const runIds = new Set([
+      runIds = new Set([
         ...this.options.listActiveRunIds(),
-        ...this.subscribed,
+        ...this.subscriptions.keys(),
       ]);
+    } catch (error) {
+      // Discovery itself can fail (e.g. the store closed under a test);
+      // report and keep the timer armed.
+      this.options.onPollError?.(
+        '*',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      return;
+    }
 
-      for (const runId of runIds) {
-        let cursor = this.cursors.get(runId);
-
-        if (cursor === undefined) {
-          // A run created after start: seed the DELIVERY cursor at the tail
-          // (history is delivered by SSE Last-Event-ID replay, never live
-          // polling), but still heal the projection below the seed.
-          cursor = this.options.store.latestSequence(runId);
-          this.cursors.set(runId, cursor);
-        }
-
-        const tail = this.options.store.latestSequence(runId);
-
-        // Heal projection before fanout. If projection fails, fan nothing
-        // above the failure; the next poll retries from the same offset.
-        try {
-          this.projector?.syncTo(runId, tail);
-        } catch {
-          continue;
-        }
-
-        if (tail <= cursor) continue;
-
-        this.projectAndFanThrough(
+    for (const runId of runIds) {
+      try {
+        this.pollRun(runId);
+      } catch (error) {
+        // A failing poll (e.g. the store closed under a test) must not
+        // crash the process, spam output, or stop the timer. The durable
+        // store is authoritative; SSE Last-Event-ID replay covers any
+        // missed window, and the next tick retries this run.
+        this.options.onPollError?.(
           runId,
-          cursor,
-          tail,
-          MAX_EVENTS_PER_TICK,
-          MAX_POLL_WORK_MS,
+          error instanceof Error ? error : new Error(String(error)),
         );
       }
-    } catch {
-      // §corrective F3: a failing poll (e.g. the store closed under a test)
-      // must not crash the process or spam output. The durable store is
-      // authoritative; SSE Last-Event-ID replay covers any missed window,
-      // and start() re-arms the timer after a stop.
-      this.stop();
     }
+  }
+
+  private pollRun(runId: string): void {
+    let cursor = this.cursors.get(runId);
+
+    if (cursor === undefined) {
+      // A run created after start: seed the DELIVERY cursor at the tail
+      // (history is delivered by SSE Last-Event-ID replay, never live
+      // polling), but still heal the projection below the seed.
+      cursor = this.options.store.latestSequence(runId);
+      this.cursors.set(runId, cursor);
+    }
+
+    const tail = this.options.store.latestSequence(runId);
+
+    // Heal projection before fanout. If projection fails, fan nothing
+    // above the failure; the next poll retries from the same offset.
+    this.projector?.syncTo(runId, tail);
+
+    if (tail <= cursor) return;
+
+    this.projectAndFanThrough(
+      runId,
+      cursor,
+      tail,
+      MAX_EVENTS_PER_TICK,
+      MAX_POLL_WORK_MS,
+    );
   }
 
   private projectAndFanThrough(

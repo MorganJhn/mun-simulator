@@ -52,7 +52,7 @@ const buffered:unknown[]=[];const replayTail=app.spine.latestSeq(runId);const li
     request.raw.on('close',()=>{app.events.off('run_progress',listener);app.unsubscribeLive(runId);});
     let cursor=lastEventId;while(cursor<replayTail){const page=app.spine.store.list(runId,cursor,500);if(!page.length)break;for(const event of page){if(view!=='public'||event.visibility==='public'||event.visibility==='system')reply.raw.write(`id: ${event.streamSeq}\nevent: ${event.eventType}\ndata: ${JSON.stringify(event)}\n\n`);cursor=event.streamSeq;}}for(const bufferedEvent of buffered.sort((a,b)=>(a as {streamSeq:number}).streamSeq-(b as {streamSeq:number}).streamSeq)){if(typeof bufferedEvent==='object'&&bufferedEvent!==null&&'runId' in bufferedEvent&&'eventType' in bufferedEvent&&'stepSeq' in bufferedEvent&&'streamSeq' in bufferedEvent)send(bufferedEvent as {runId:string;requestId?:string;eventType:string;stepSeq:number;streamSeq:number;visibility?:string});}const current=app.getRun(runId);if(app.spine.latestSeq(runId)<=lastEventId)send({runId,eventType:'run.status_changed',stepSeq:current.stepSeq,streamSeq:app.spine.latestSeq(runId)});request.raw.on('close',()=>app.events.off('run_progress',listener));};
   
-  const live=(request:{id:string;params:unknown;headers:Record<string,unknown>;query?:unknown;raw:{on:(event:string,listener:()=>void)=>void}},reply:{hijack:()=>void;code:(status:number)=>{send:(body:unknown)=>unknown};raw:{writeHead:(status:number,headers:Record<string,string>)=>void;write:(chunk:string)=>void}})=>{
+  const live=async(request:{id:string;params:unknown;headers:Record<string,unknown>;query?:unknown;raw:{on:(event:string,listener:()=>void)=>void};log:{warn:(obj:Record<string,unknown>,msg:string)=>void}},reply:{hijack:()=>void;code:(status:number)=>{send:(body:unknown)=>unknown};raw:{writeHead:(status:number,headers:Record<string,string>)=>void;write:(chunk:string)=>boolean;end:()=>void;once:(event:'drain',listener:()=>void)=>void}})=>{
     const runId=(request.params as {runId:string}).runId;
     // §corrective F1: cursor precedence is deterministic — max(valid
     // Last-Event-ID header, valid ?after= query). Native EventSource retries
@@ -72,7 +72,30 @@ const buffered:unknown[]=[];const replayTail=app.spine.latestSeq(runId);const li
       if(ticketView===null){reply.code(403).send({error:{code:'invalid_ticket',message:'The stream ticket is invalid or expired.',request_id:request.id,details:{}}});return;}
       view=ticketView;
     }
+    // §7.3: a client-supplied cursor beyond the durable tail indicates
+    // corrupted/stale client state. Reject explicitly BEFORE hijacking —
+    // never clamp silently, or the client would silently miss every real
+    // event until the stream catches up.
+    const durableTail=app.spine.latestSeq(runId);
+    if(cursor>durableTail){
+      reply.code(409).send({error:{code:'stream_cursor_ahead',message:`The requested stream cursor ${cursor} is ahead of the durable tail ${durableTail}.`,request_id:request.id,details:{requested:cursor,latest:durableTail}}});
+      return;
+    }
     reply.hijack();reply.raw.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive'});
+
+    // §7.6: backpressure-aware frame writer. `write()` returning false means
+    // the socket buffer is full; large replays must wait for 'drain' instead
+    // of buffering unboundedly in the kernel.
+    const writeChunk=(chunk:string):Promise<void>=>{
+      if(reply.raw.write(chunk))return Promise.resolve();
+      return new Promise((resolve)=>reply.raw.once('drain',resolve));
+    };
+
+    // §7.5: keepalive comment frame every 15s so proxies and the client do
+    // not time the connection out during quiet periods. No event id is
+    // assigned to comment frames.
+    const keepalive=setInterval(()=>{if(!closed)reply.raw.write(': keepalive\n\n');},15_000);
+    keepalive.unref?.();
 
     // §corrective post-9afd2cc §5: the SSE route is protocol hardening for
     // callback ordering. The server enforces contiguous durable ordering
@@ -82,19 +105,39 @@ const buffered:unknown[]=[];const replayTail=app.spine.latestSeq(runId);const li
     // never advances its internal cursor across an absent lower event.
     let nextExpected=cursor+1;
     const pending=new Map<number,RuntimeEvent>();
+    // §7.4: the reorder buffer is bounded. If a lower event never arrives
+    // (or the client stops draining), the connection is closed and the
+    // client reconnects from its last emitted id; durable replay heals it.
+    // Arbitrary lower events are never discarded.
+    const MAX_PENDING_LIVE_EVENTS=5_000;
+    let closed=false;
+    let detach:()=>void=()=>{};
 
     // ONE durable frame per runtime sequence. The envelope carries every
     // client-visible consequence (moment delta, substream delta, signals),
     // so a reconnect can never skip one consequence of a sequence while
     // replaying another.
-    const writeEnvelope=(envelope:LiveUpdateEnvelope)=>{reply.raw.write(`id: ${envelope.streamSeq}\nevent: live.update\ndata: ${JSON.stringify(envelope)}\n\n`);};
+    const writeEnvelope=(envelope:LiveUpdateEnvelope)=>{void writeChunk(`id: ${envelope.streamSeq}\nevent: live.update\ndata: ${JSON.stringify(envelope)}\n\n`);};
+    const closeOverflow=()=>{
+      if(closed)return;
+      closed=true;
+      clearInterval(keepalive);
+      detach();
+      app.unsubscribeLive(runId);
+      reply.raw.end();
+    };
     const applyOne=(event:RuntimeEvent)=>{
       const envelope=buildLiveUpdate(event,app.projector.applyForSse(event),(id)=>app.projector.moment(id),view);
       // Hidden events advance nextExpected but emit no frame.
       if(envelope!==null)writeEnvelope(envelope);
     };
     const enqueue=(event:RuntimeEvent)=>{
-      if(event.streamSeq<nextExpected)return;
+      if(closed||event.streamSeq<nextExpected)return;
+      if(pending.size>=MAX_PENDING_LIVE_EVENTS){
+        request.log.warn({runId,nextExpected,arriving:event.streamSeq,limit:MAX_PENDING_LIVE_EVENTS},'live reorder buffer overflow; closing SSE connection for durable replay');
+        closeOverflow();
+        return;
+      }
       pending.set(event.streamSeq,event);
       while(true){
         const next=pending.get(nextExpected);
@@ -117,9 +160,22 @@ const buffered:unknown[]=[];const replayTail=app.spine.latestSeq(runId);const li
     // buffer, so out-of-order callbacks still emit in ascending order.
     const buffered:RuntimeEvent[]=[];const replayTail=app.spine.latestSeq(runId);let replayFinished=false;
     const off=app.spine.subscribe((event)=>{if(event.runId!==runId)return;if(!replayFinished){if(event.streamSeq>replayTail)buffered.push(event);return;}enqueue(event);});
+    detach=off;
     app.subscribeLive(runId);
-    request.raw.on('close',()=>{off();app.unsubscribeLive(runId);});
-    let pageCursor=cursor;while(pageCursor<replayTail){const page=app.spine.store.list(runId,pageCursor,500);if(page.length===0)break;for(const event of page)enqueue(event);pageCursor=page[page.length-1]!.streamSeq;}
+    request.raw.on('close',()=>{if(closed)return;closed=true;clearInterval(keepalive);off();app.unsubscribeLive(runId);});
+    let pageCursor=cursor;
+    while(pageCursor<replayTail){
+      const page=app.spine.store.list(runId,pageCursor,500);
+      if(page.length===0)break;
+      for(const event of page){
+        if(event.streamSeq>replayTail)break;
+        enqueue(event);
+        // Backpressure: wait for the socket to drain between pages of
+        // replay; enqueue() emits synchronously through the buffer.
+        await writeChunk('');
+      }
+      pageCursor=page[page.length-1]!.streamSeq;
+    }
     replayFinished=true;
     for(const bufferedEvent of buffered.sort((a,b)=>a.streamSeq-b.streamSeq))enqueue(bufferedEvent);
   };

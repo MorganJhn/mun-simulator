@@ -1,0 +1,74 @@
+/**
+ * MemoryRepository — methods moved verbatim from HarnessDatabase
+ * (persistence decomposition §13). Table group: memory-repository.
+ *
+ * Kept byte-compatible with the original method bodies; only the
+ * receiver changed (`this.db` stays the raw better-sqlite3 connection).
+ */
+import { createHash } from 'node:crypto';
+import type { Sqlite } from './repositories.js';
+
+export class MemoryRepository {
+  constructor(
+    private readonly db: Sqlite,
+  ) {
+  }
+  transaction<T>(work: () => T): T { return this.db.transaction(work)(); }
+
+  saveMemory(kind: 'research' | 'notebook', runId: string, delegateId: string, content: string, codePoints: number, stepSeq: number): number { const table = kind === 'research' ? 'research_revisions' : 'notebook_revisions'; const row = this.db.prepare(`SELECT COALESCE(MAX(revision),-1) revision FROM ${table} WHERE run_id=? AND delegate_id=?`).get(runId,delegateId) as {revision:number}; const revision = row.revision + 1; this.db.prepare(`INSERT INTO ${table}(run_id,delegate_id,revision,content,code_points,hash,parent_revision,committed_step_seq) VALUES(?,?,?,?,?,?,?,?)`).run(runId,delegateId,revision,content,codePoints,createHash('sha256').update(content).digest('hex'),revision-1,stepSeq); return revision; }
+
+  readMemory(kind: 'research' | 'notebook', runId: string, delegateId: string): { revision:number; content:string; codePoints:number } { const table = kind === 'research' ? 'research_revisions' : 'notebook_revisions'; const row = this.db.prepare(`SELECT revision,content,code_points FROM ${table} WHERE run_id=? AND delegate_id=? ORDER BY revision DESC LIMIT 1`).get(runId,delegateId) as {revision:number;content:string;code_points:number}|undefined; if (!row) return { revision: 0, content: '', codePoints: 0 }; return { revision:row.revision,content:row.content,codePoints:row.code_points }; }
+
+  /** §19.5: the memory revision committed at or before stepSeq (NULL
+   * committed_step_seq is the bootstrap revision zero at step 0) — historical
+   * inspection never leaks future private state. */
+  readMemoryAtStep(kind: 'research' | 'notebook', runId: string, delegateId: string, stepSeq: number): { revision:number; content:string; codePoints:number } { const table = kind === 'research' ? 'research_revisions' : 'notebook_revisions'; const row = this.db.prepare(`SELECT revision,content,code_points FROM ${table} WHERE run_id=? AND delegate_id=? AND (committed_step_seq IS NULL OR committed_step_seq<=?) ORDER BY revision DESC LIMIT 1`).get(runId,delegateId,stepSeq) as {revision:number;content:string;code_points:number}|undefined; if (!row) return { revision: 0, content: '', codePoints: 0 }; return { revision:row.revision,content:row.content,codePoints:row.code_points }; }
+
+  addSession(runId: string, delegateId: string, phase: 'preparation' | 'conference', generation: number): void { this.db.prepare('INSERT INTO agent_sessions(id,run_id,delegate_id,phase,generation,status,prompt_version,event_cursor,history_json) VALUES(?,?,?,?,?,?,?,0,?)').run(`ses_${delegateId}_${phase}_${generation}`,runId,delegateId,phase,generation,'active','v1','[]'); }
+
+  // §audit PERF-08: session history materializes from the canonical
+  // provider_messages rows (committed, session-scoped, ordered) — the
+  // history_json blob is never parsed/appended/reserialized on the hot path.
+  activeSessionInfo(runId:string,delegateId:string,phase:'preparation'|'conference'):{id:string;cursor:number;history:Array<{role:'system'|'user'|'assistant'|'tool';content:string;toolCalls?:Array<{id:string;name:string;arguments:Record<string,unknown>}>;toolCallId?:string}>}|undefined{const row=this.db.prepare("SELECT id,event_cursor FROM agent_sessions WHERE run_id=? AND delegate_id=? AND phase=? AND status='active' ORDER BY generation DESC LIMIT 1").get(runId,delegateId,phase) as {id:string;event_cursor:number}|undefined;if(!row)return undefined;const rows=this.db.prepare("SELECT role,normalized_content,normalized_payload_json FROM provider_messages WHERE session_id=? AND record_state='committed' ORDER BY created_at,message_order,id").all(row.id) as Array<{role:string;normalized_content:string;normalized_payload_json:string|null}>;const history:Array<{role:'system'|'user'|'assistant'|'tool';content:string;toolCalls?:Array<{id:string;name:string;arguments:Record<string,unknown>}>;toolCallId?:string}>=[];for(const message of rows){if(!['system','user','assistant','tool'].includes(message.role))continue;const item=message.normalized_payload_json?JSON.parse(message.normalized_payload_json) as Record<string,unknown>:{role:message.role,content:message.normalized_content};history.push({role:item.role as 'system'|'user'|'assistant'|'tool',content:String(item.content??''),...(item.toolCalls?{toolCalls:item.toolCalls as Array<{id:string;name:string;arguments:Record<string,unknown>}>}:{}),...(item.toolCallId?{toolCallId:String(item.toolCallId)}:{})});}return {id:row.id,cursor:row.event_cursor,history};}
+
+  activeSession(runId:string,delegateId:string,phase:'preparation'|'conference'):{cursor:number;history:Array<{role:'system'|'user'|'assistant'|'tool';content:string;toolCalls?:Array<{id:string;name:string;arguments:Record<string,unknown>}>;toolCallId?:string}>}|undefined{const session=this.activeSessionInfo(runId,delegateId,phase);return session&&{cursor:session.cursor,history:session.history};}
+
+  // §audit PERF-08: appendSessionHistory removed — provider_messages rows are canonical.
+  advanceSessionCursor(runId:string,delegateId:string,publicSeq:number):void{this.db.prepare("UPDATE agent_sessions SET event_cursor=MAX(event_cursor,?) WHERE run_id=? AND delegate_id=? AND phase='conference' AND status='active'").run(publicSeq,runId,delegateId);}
+
+  traceSessions(runId: string): unknown[] { return this.db.prepare('SELECT id,phase FROM agent_sessions WHERE run_id=?').all(runId); }
+
+  /** Earliest compaction candidate (committed record_state, active session, compact/hard_stop telemetry). */
+  compactionCandidate(runId: string): string | undefined {
+    const row = this.db.prepare("SELECT context_telemetry.delegate_id FROM context_telemetry JOIN agent_sessions ON agent_sessions.id=context_telemetry.session_id WHERE context_telemetry.run_id=? AND context_telemetry.record_state='committed' AND agent_sessions.status='active' AND context_telemetry.level IN ('compact','hard_stop') ORDER BY context_telemetry.created_at,context_telemetry.id LIMIT 1").get(runId) as { delegate_id: string } | undefined;
+    return row?.delegate_id;
+  }
+
+  /** §Phase-1: one persisted committee session row with parsed JSON columns. */
+  sessionState(sessionId: string): Record<string, unknown> | null {
+    // §Phase-4: the active UnmoderatedCaucusSession JSON is persisted in
+    // committee_sessions.config_json (migration 020) — there is no
+    // state_json column.
+    const row = this.db.prepare('SELECT config_json FROM committee_sessions WHERE id=?').get(sessionId) as { config_json: string } | undefined;
+    return row ? (JSON.parse(row.config_json) as Record<string, unknown>) : null;
+  }
+
+  sessionRow(id: string): { id: string; runId: string; kind: string; status: string; stage: string; topic: string; totalSeconds: number; remainingSeconds: number; originType: string; originRefId: string | null; suspendedPhase: string; returnPhase: string; config: Record<string, unknown>; finalState: Record<string, unknown> | null; openedStepId: string | null; closedStepId: string | null; createdAt: string; completedAt: string | null } | undefined {
+    const row = this.db.prepare('SELECT * FROM committee_sessions WHERE id=?').get(id) as Record<string, unknown> | undefined;
+    if (!row) return undefined;
+    return { id: String(row.id), runId: String(row.run_id), kind: String(row.session_kind), status: String(row.status), stage: String(row.stage), topic: String(row.topic), totalSeconds: Number(row.total_seconds), remainingSeconds: Number(row.remaining_seconds), originType: String(row.origin_type), originRefId: row.origin_ref_id === null ? null : String(row.origin_ref_id), suspendedPhase: String(row.suspended_phase), returnPhase: String(row.return_phase), config: JSON.parse(String(row.config_json)) as Record<string, unknown>, finalState: row.final_state_json === null ? null : (JSON.parse(String(row.final_state_json)) as Record<string, unknown>), openedStepId: row.opened_step_id === null ? null : String(row.opened_step_id), closedStepId: row.closed_step_id === null ? null : String(row.closed_step_id), createdAt: String(row.created_at), completedAt: row.completed_at === null ? null : String(row.completed_at) };
+  }
+
+  /** §Phase-1: full session history for a run in open order (oldest first). */
+  sessionHistory(runId: string): Array<{ id: string; kind: string; status: string; stage: string; topic: string; totalSeconds: number; remainingSeconds: number; originType: string; suspendedPhase: string; returnPhase: string; openedStepId: string | null; closedStepId: string | null; createdAt: string; completedAt: string | null }> {
+    return (this.db.prepare('SELECT id,session_kind,status,stage,topic,total_seconds,remaining_seconds,origin_type,suspended_phase,return_phase,opened_step_id,closed_step_id,created_at,completed_at FROM committee_sessions WHERE run_id=? ORDER BY id').all(runId) as Record<string, unknown>[]).map((row) => ({ id: String(row.id), kind: String(row.session_kind), status: String(row.status), stage: String(row.stage), topic: String(row.topic), totalSeconds: Number(row.total_seconds), remainingSeconds: Number(row.remaining_seconds), originType: String(row.origin_type), suspendedPhase: String(row.suspended_phase), returnPhase: String(row.return_phase), openedStepId: row.opened_step_id === null ? null : String(row.opened_step_id), closedStepId: row.closed_step_id === null ? null : String(row.closed_step_id), createdAt: String(row.created_at), completedAt: row.completed_at === null ? null : String(row.completed_at) }));
+  }
+
+  sessionsForRun(runId: string): Array<Record<string, unknown>> {
+    return this.db.prepare('SELECT * FROM committee_sessions WHERE run_id=? ORDER BY id').all(runId) as Array<Record<string, unknown>>;
+  }
+
+  presentationSessionsForDocument(runId: string, documentId: string): Array<{ id: string; status: string; stage: string }> {
+    return this.db.prepare("SELECT id, status, stage FROM committee_sessions WHERE run_id=? AND session_kind='draft_resolution_presentation' AND json_extract(config_json, '$.draftResolutionId')=? ORDER BY created_at,id").all(runId, documentId) as Array<{ id: string; status: string; stage: string }>;
+  }
+}

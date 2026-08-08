@@ -96,8 +96,10 @@ describe('query shape (§52): bounded repository reads', () => {
     submit('win_b', 1, delegates[1]!.id);
     submit('win_c', 1, delegates[2]!.id);
     const { result, prepares } = counted(store, () => store.submissionResponderSets(runId));
-    // One statement serves all three windows (PERF-02: no per-window scan).
-    expect(prepares).toBe(1);
+    // One statement serves all three windows (PERF-02: no per-window scan);
+    // §13.4 hoists preparation to the repository constructor, so the call
+    // itself prepares nothing (0) or at most one statement (1).
+    expect(prepares).toBeLessThanOrEqual(1);
     expect(result.get('win_a')).toEqual([delegates[0]!.id, delegates[1]!.id]);
     expect(result.get('win_b')).toEqual([delegates[1]!.id]);
     expect(result.get('win_c')).toEqual([delegates[2]!.id]);

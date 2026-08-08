@@ -27,6 +27,20 @@ import { workspaceKeys } from './query-keys.js';
  * older pages on demand via opaque keyset cursors. */
 export const STREAM_PAGE_SIZE = 200;
 
+/** §15.5: anti-entropy polling cadence. SSE signals provide immediacy; the
+ * poll is a fallback only — slow while running (10s), slower while paused
+ * (30s), disabled for terminal runs and immutable historical views. */
+export const ANTI_ENTROPY_POLL_MS = { running: 10_000, paused: 30_000 } as const;
+
+/** §15.5: the refetch interval for a run's live state/control queries,
+ * derived from the run status. `false` disables polling (immutable state:
+ * terminal runs, unknown runs, historical snapshots). */
+export function antiEntropyPollInterval(runStatus: string | undefined): number | false {
+  if (runStatus === 'running') return ANTI_ENTROPY_POLL_MS.running;
+  if (runStatus === 'paused') return ANTI_ENTROPY_POLL_MS.paused;
+  return false;
+}
+
 /** The LIVE EDGE of the stream: only the latest page of moments, cached
  * under workspaceKeys.stream so the App-level SSE patch/invalidation keeps
  * it fresh. The server returns the TAIL page directly — no offset probe —
@@ -170,7 +184,10 @@ export function useWorkspaceState(runId: string | undefined, stepSeq: number | u
     queryKey: workspaceKeys.state(runId ?? '', stepSeq),
     queryFn: () => apiRequest<ProceduralState>(`/api/v1/runs/${runId}/state${stepSeq === undefined ? '' : `?stepSeq=${stepSeq}`}`),
     enabled: Boolean(runId),
-    refetchInterval: options?.refetchInterval ?? 1500,
+    // §15.5: SSE signals invalidate the live state on every change; the poll
+    // is anti-entropy only. Callers pass antiEntropyPollInterval(run?.status)
+    // for live views and false for immutable historical snapshots.
+    refetchInterval: options?.refetchInterval ?? false,
   });
 }
 
@@ -190,12 +207,14 @@ export function useWorkspaceDelegates(runId: string | undefined) {
   });
 }
 
-export function useWorkspaceControl(runId: string | undefined) {
+export function useWorkspaceControl(runId: string | undefined, options?: { refetchInterval?: number | false }) {
   return useQuery({
     queryKey: workspaceKeys.control(runId ?? ''),
     queryFn: () => apiRequest<RunControlView>(`/api/v2/runs/${runId}/control`),
     enabled: Boolean(runId),
-    refetchInterval: 1500,
+    // §15.5: run.control_updated/step.committed signals refresh control on
+    // every change; the poll is anti-entropy only (see antiEntropyPollInterval).
+    refetchInterval: options?.refetchInterval ?? false,
   });
 }
 

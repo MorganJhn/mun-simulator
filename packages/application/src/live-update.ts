@@ -48,6 +48,9 @@ export function signalsFor(eventType: string, payload: Record<string, unknown>):
     return [];
   }
   switch (eventType) {
+    // §15.5: activity.skipped is emitted standalone — no companion event in
+    // the batch — and changes the activity's visible status, so it must
+    // signal like every other activity transition.
     case 'activity.scheduled':
     case 'activity.started':
     case 'activity.waiting':
@@ -55,6 +58,7 @@ export function signalsFor(eventType: string, payload: Record<string, unknown>):
     case 'activity.failed':
     case 'activity.cancelled':
     case 'activity.abandoned':
+    case 'activity.skipped':
       return ['activity.updated'];
     case 'trace.node_added':
     case 'trace.node_updated':
@@ -64,10 +68,15 @@ export function signalsFor(eventType: string, payload: Record<string, unknown>):
       return ['step.committed'];
     case 'run.status_changed':
       return ['run.status_changed'];
+    // §15.5: the engine emits `control.stop_requested` for stop_now
+    // (control-service.ts) — the stop_now_requested case above is a dead
+    // name. Without this edge the control view would only refresh on the
+    // anti-entropy poll (now 10s).
     case 'control.play_next_requested':
     case 'control.auto_start_requested':
     case 'control.pause_after_step_requested':
     case 'control.stop_now_requested':
+    case 'control.stop_requested':
     case 'control.resume_requested':
       return ['run.control_updated'];
     case 'session.draft_resolution_presentation_opened':

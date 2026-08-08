@@ -11,6 +11,7 @@ import {
 } from '../present.js';
 import { compactId, copyText, formatTime } from '../lib.js';
 import {
+  antiEntropyPollInterval,
   usePrivateCalls,
   usePrivateContext,
   usePrivateTraces,
@@ -112,7 +113,11 @@ export function DiagnosticsPanel(props: DiagnosticsPanelProps) {
   const showState = tab === 'state';
   const showContext = tab === 'state' || tab === 'context';
   const showCalls = tab === 'calls';
-  const stateQ = useWorkspaceState(showState ? runId : undefined, historicalStep);
+  const stateQ = useWorkspaceState(showState ? runId : undefined, historicalStep, {
+    // §15.5: live state polls by run status (10s running / 30s paused);
+    // a historical step snapshot is immutable — never poll it.
+    refetchInterval: historicalStep === undefined ? antiEntropyPollInterval(run?.status) : false,
+  });
   const delegatesQ = useWorkspaceDelegates(runId);
   const eventsQ = useWorkspaceEvents(showState || showContext ? runId : undefined);
   const stepsQ = useWorkspaceSteps(showState ? runId : undefined);

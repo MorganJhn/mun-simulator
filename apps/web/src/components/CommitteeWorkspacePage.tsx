@@ -6,6 +6,7 @@ import type {
   ViewCursor,
 } from '../types.js';
 import {
+  antiEntropyPollInterval,
   useActivityDetail,
   useActivityTrace,
   useDelegateDebug,
@@ -160,9 +161,14 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const delegateOpen = selection.kind === 'delegate';
   const publicEventOpen = selection.kind === 'public_event';
   const eventsQ = useWorkspaceEvents(sessionsOpen || delegateOpen || publicEventOpen ? runId : undefined);
-  const stateQ = useWorkspaceState(runId, cursor.mode === 'historical' ? cursor.stepSeq : undefined);
+  // §15.5: SSE signals invalidate live state/control on every change; the
+  // poll is anti-entropy only — 10s running / 30s paused, disabled for
+  // terminal runs and immutable historical snapshots.
+  const stateQ = useWorkspaceState(runId, cursor.mode === 'historical' ? cursor.stepSeq : undefined, {
+    refetchInterval: cursor.mode === 'historical' ? false : antiEntropyPollInterval(run?.status),
+  });
   const delegatesQ = useWorkspaceDelegates(runId);
-  const controlQ = useWorkspaceControl(runId);
+  const controlQ = useWorkspaceControl(runId, { refetchInterval: antiEntropyPollInterval(run?.status) });
   const integrityQ = useRunHealth(runId);
   const pagedStream = usePagedWorkspaceStream(runId);
   // §remediation S2: invocations/tool calls are fetched only while the

@@ -197,6 +197,7 @@ export function ParticipationInspector({ item, loading, runId, stepSeq, phase, a
                     expectedPhase: phase,
                     expectedSessionId: activeSessionId,
                     expectedOpportunityRevision: item.revision,
+                    expectedContextVersion: item.contextVersion,
                   }).then(() => setSubmitted(true)).catch(() => { /* error surfaced below */ });
                 }}
               >

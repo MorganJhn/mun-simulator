@@ -84,22 +84,45 @@ export class SqlitePollingPublisher implements LivePublisher {
       // §audit PERF-05: the candidate population is the active run set plus
       // explicit subscriptions — never the whole historical run universe.
       for (const runId of new Set([...this.options.listActiveRunIds(), ...this.subscribed])) {
-        const from = this.cursors.get(runId);
-        if (from === undefined) {
-          // A run created after start: seed at its tail, never replay history.
-          this.cursors.set(runId, this.options.store.latestSequence(runId));
-          continue;
+        let cursor = this.cursors.get(runId);
+        if (cursor === undefined) {
+          // A run created after start: seed the DELIVERY cursor at the tail
+          // (history is delivered by SSE Last-Event-ID replay, never live
+          // polling), but still read from the projection offset so durable
+          // events before the seed are folded in by this poll.
+          cursor = this.options.store.latestSequence(runId);
+          this.cursors.set(runId, cursor);
         }
+        // §corrective S1: read from the EARLIER of the delivery cursor and
+        // the projection offset. Direct store appends (commitStep effects)
+        // bypass in-process publication, and live applications that failed
+        // inside an engine transaction leave the projection offset behind —
+        // a poll that only read past its own cursor would skip both forever.
+        const projected = this.projector?.latestProjectedSeq(runId) ?? 0;
+        const from = Math.min(cursor, projected);
         const deadline = Date.now() + 25;
-        let cursor = from;
+        let current = from;
         let count = 0;
         while (Date.now() < deadline && count < 10_000) {
-          const events = this.options.store.list(runId, cursor, 1000);
+          const events = this.options.store.list(runId, current, 1000);
           if (!events.length) break;
-          for (const event of events) { this.projector?.applyForSse(event); this.fanout.publish(event); cursor = event.streamSeq; count += 1; }
+          for (const event of events) {
+            try {
+              this.projector?.applyForSse(event);
+              this.fanout.publish(event);
+            } catch (error) {
+              // §corrective S1: one event's projection failure (e.g. an FK
+              // still mid-commit in another process) must not kill the poll
+              // or advance past it — the next tick re-reads from the same
+              // offset and retries. Publication stays retryable delivery.
+              console.error('Projection apply failed during polling publication', event.runId, event.streamSeq, event.eventType, (error as Error).message);
+            }
+            current = event.streamSeq;
+            count += 1;
+          }
           if (events.length < 1000) break;
         }
-        if (cursor > from) this.cursors.set(runId, cursor);
+        if (current > from) this.cursors.set(runId, Math.max(cursor, current));
       }
     } catch {
       // §corrective F3: a failing poll (e.g. the store closed under a test)

@@ -385,22 +385,32 @@ export class ActivityExecutor {
     const state = this.store.state(run.id) as { selectedMotionId: string | null; activeSession: { id: string; cycle?: number; draftResolutionId?: string; approvedRevision?: number; activeQuestionId?: string | null } | null };
     switch (windowKind) {
       case 'motion_intent': {
-        // §corrective S5: approved/frozen drafts are the only presentable
-        // choices — the UI shows a selector, never free text.
-        const documents = new SqliteDocumentRepository(this.store.db).listAll(run.id);
+        // §corrective S5: approved/FROZEN drafts are the only presentable
+        // choices — the UI shows a selector, never free text. The eligible
+        // set is the repository's canonical query (approved + frozen +
+        // submitted + approved step recorded), not a loose status filter.
+        const repository = new SqliteDocumentRepository(this.store.db);
+        const eligibleIds = new Set(repository.listApprovedDraftResolutionIds(run.id));
         const approvedDraftResolutions: Array<{ id: string; title: string; revision: number }> = [];
-        for (const document of documents) {
-          if (document.status !== 'approved') continue;
+        for (const document of repository.listAll(run.id)) {
+          if (!eligibleIds.has(document.id)) continue;
           let title = document.id;
           let revision = 0;
           try {
-            const revisionRow = new SqliteDocumentRepository(this.store.db).currentRevision(run.id, document.id);
+            const revisionRow = repository.currentRevision(run.id, document.id);
             revision = revisionRow.revision;
             title = revisionRow.content.title || document.id;
           } catch { revision = 0; }
           approvedDraftResolutions.push({ id: document.id, title, revision });
         }
-        return { kind: 'motion_intent', toolOpportunityId: opportunityId, allowedMotionTypes: [...MOTION_TYPE_VALUES], approvedDraftResolutions };
+        // §corrective S5: allowedMotionTypes derives from the SCENARIO's
+        // procedural contract (never the global enum) — and
+        // present_draft_resolution is only presentable while eligible
+        // approved/frozen drafts exist.
+        const scenario = this.store.scenario(run.id);
+        const scenarioAllowed = scenario?.procedure.allowedMotionTypes ?? MOTION_TYPE_VALUES;
+        const allowedMotionTypes = scenarioAllowed.filter((motionType) => motionType !== 'present_draft_resolution' || approvedDraftResolutions.length > 0);
+        return { kind: 'motion_intent', toolOpportunityId: opportunityId, allowedMotionTypes, approvedDraftResolutions };
       }
       case 'procedural_vote': {
         // §corrective S5: the REAL ballot id (the reducer's canonical
@@ -762,10 +772,15 @@ export class ActivityExecutor {
     }
     const context: AttemptContext = { attemptId, runId: run.id, intendedStepSeq: plan.intendedStepSeq, phaseBefore: plan.phaseBefore, resolutionType: plan.resolutionType, workerOwner, workerEpoch, firstStreamSeq: 0, signal: controller.signal, abort: (reason?: unknown) => { context.abortReason = reason; controller.abort(reason); }, deadlineAt: Date.now() + run.config.provider.opportunityTimeoutSeconds * 1000, stagedWrites: [], dispose: () => removeParentAbort() };
     this.store.transaction(() => {
-      const started = this.spine.emit({ runId: run.id, eventType: 'step_attempt.started', authority: 'observational', visibility: 'system', channel: 'technical', stepAttemptId: attemptId, status: 'running', summary: `Step attempt ${plan.intendedStepSeq} started.`, payload: { attemptId, intendedStepSeq: plan.intendedStepSeq, phaseBefore: plan.phaseBefore, resolutionType: plan.resolutionType, workerEpoch, ...(retryOf ? { retryOfAttemptId: retryOf } : {}) } });
+      // §corrective S1: append the started event FIRST (its streamSeq seeds
+      // the attempt row), but publish it only after insertAttempt — the live
+      // projection's technical-notice moment FK-references step_attempts and
+      // a listener folding the event mid-transaction must find the row.
+      const started = this.spine.append({ runId: run.id, eventType: 'step_attempt.started', authority: 'observational', visibility: 'system', channel: 'technical', stepAttemptId: attemptId, status: 'running', summary: `Step attempt ${plan.intendedStepSeq} started.`, payload: { attemptId, intendedStepSeq: plan.intendedStepSeq, phaseBefore: plan.phaseBefore, resolutionType: plan.resolutionType, workerEpoch, ...(retryOf ? { retryOfAttemptId: retryOf } : {}) } });
       context.firstStreamSeq = started.streamSeq;
       this.store.insertAttempt(attemptId, run.id, retryOf, plan.intendedStepSeq, plan.phaseBefore, plan.resolutionType, 'running', workerOwner, workerEpoch, started.streamSeq, null, started.occurredAt, null, null, sha256Canonical(this.store.state(run.id)), plan.retryOrdinal);
       this.store.setActiveAttempt(run.id, attemptId, workerOwner);
+      this.spine.publishStaged(started);
       for (const activity of plan.activities) { this.store.insertActivity(activity.id, run.id, attemptId, null, null, null, activity.opportunityId ?? null, activity.actorId, activity.activityType, activity.triggerType, activity.triggerRef ?? null, 'scheduled', null, null, null, started.streamSeq, null, started.occurredAt, null); this.spine.emit({ runId: run.id, eventType: 'activity.scheduled', authority: 'observational', visibility: 'omniscient', channel: 'ambient', stepAttemptId: attemptId, activityId: activity.id, ...(activity.actorId ? { actorId: activity.actorId } : {}), status: 'scheduled', summary: `${activity.activityType} scheduled.`, payload: { activityId: activity.id, activityType: activity.activityType, actorId: activity.actorId, ordinal: activity.ordinal, triggerType: activity.triggerType, ...(activity.triggerRef ? { triggerRef: activity.triggerRef } : {}) } }); }
     });
     this.activityByKey = new Map(plan.activities.map((activity) => [this.activityKey(activity), activity]));

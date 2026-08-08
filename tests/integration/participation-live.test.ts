@@ -53,8 +53,9 @@ describe('participation lifecycle live events (§remediation S4)', () => {
     const actor = app.delegateActorFor(runId, delegateA, 'principal-1');
     const submitted = app.submitDelegateAction(runId, actor, {
       opportunityId: window.id, delegateId: delegateA, actionType: 'motion_intent',
-      payload: { motion_type: 'moderated_caucus', topic: 'Security', total_duration_seconds: 180, speaker_time_seconds: 60 },
-      expectedStepSeq: stepBefore, expectedPhase: app.getRun(runId).phase, expectedSessionId: null, expectedOpportunityRevision: window.revision, commandId: 'live-echo-1',
+      payload: { opportunity_id: window.toolOpportunityId!, motion_type: 'moderated_caucus', topic: 'Security', total_duration_seconds: 180, speaker_time_seconds: 60 },
+      expectedStepSeq: stepBefore, expectedPhase: app.getRun(runId).phase, expectedSessionId: null, expectedOpportunityRevision: window.revision,
+      expectedContextVersion: window.contextVersion, commandId: 'live-echo-1',
     });
     expect(submitted.status).toBe('validated');
     const validated = seen.filter((event) => event.eventType === 'delegate.submission_updated' && event.status === 'validated');
@@ -94,8 +95,9 @@ describe('participation lifecycle live events (§remediation S4)', () => {
     // Stale revision → rejected; the event still announces the rejection.
     const rejected = app.submitDelegateAction(runId, actor, {
       opportunityId: window.id, delegateId: delegateA, actionType: 'motion_intent',
-      payload: { motion_type: 'moderated_caucus', topic: 'Security', total_duration_seconds: 180, speaker_time_seconds: 60 },
-      expectedStepSeq: stepBefore, expectedPhase: app.getRun(runId).phase, expectedSessionId: null, expectedOpportunityRevision: window.revision + 7, commandId: 'live-reject-1',
+      payload: { opportunity_id: window.toolOpportunityId!, motion_type: 'moderated_caucus', topic: 'Security', total_duration_seconds: 180, speaker_time_seconds: 60 },
+      expectedStepSeq: stepBefore, expectedPhase: app.getRun(runId).phase, expectedSessionId: null, expectedOpportunityRevision: window.revision + 7,
+      expectedContextVersion: window.contextVersion, commandId: 'live-reject-1',
     });
     expect(rejected.status).toBe('rejected');
     const rejectedEvents = seen.filter((event) => event.eventType === 'delegate.submission_updated' && event.status === 'rejected');

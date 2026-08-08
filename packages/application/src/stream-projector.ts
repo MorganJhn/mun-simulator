@@ -93,15 +93,20 @@ export class CommitteeStreamProjector {
     // §10.7: while a rebuild holds the lease, drop live application — the
     // rebuild folds every event up to its snapshot, and any event past it is
     // picked up by the next syncTo/applyForSse from the advanced offset.
-    if (event.eventType === 'proceeding.step_committed') console.error('SSE_APPLY', event.streamSeq);
     if (this.moments.isRebuilding(event.runId, PROJECTOR_NAME)) return {};
     let delta: MomentDelta = {};
-    // §10.5: moment write and projection offset advance in the same
+    // §corrective S1: moment write and projection offset advance in the same
     // transaction; the offset moves only after the event's changes succeed.
+    // The advancement is CONTIGUOUS — the offset advances from N to N+1 only
+    // when this event IS N+1. Events that bypassed in-process publication
+    // (direct store appends in commitStep) or failed a live application
+    // would otherwise be jumped over by later in-order applications; they
+    // are folded in by syncTo and the polling publisher, which read from
+    // the projection offset itself.
     this.store.transaction(() => {
       delta = this.apply(event);
       const projected = this.latestProjectedSeq(event.runId);
-      if (event.streamSeq > projected) this.moments.setProjectionState(event.runId, PROJECTOR_NAME, PROJECTION_VERSION, event.streamSeq);
+      if (event.streamSeq === projected + 1) this.moments.setProjectionState(event.runId, PROJECTOR_NAME, PROJECTION_VERSION, event.streamSeq);
     });
     return delta;
   }
@@ -112,12 +117,7 @@ export class CommitteeStreamProjector {
    * never skip an event that touched a moment).
    */
   deltaFor(event: RuntimeEvent): MomentDelta {
-    try {
-      return this.apply(event);
-    } catch (error) {
-      console.error('APPLY_CRASH', event.eventType, event.streamSeq, (error as Error).stack);
-      throw error;
-    }
+    return this.apply(event);
   }
 
   /** §11.3/§10.7: wipe the projection for one run and replay the whole stream. */
@@ -132,7 +132,9 @@ export class CommitteeStreamProjector {
       alreadyInProgress = !this.moments.claimRebuild(runId, PROJECTOR_NAME);
       if (alreadyInProgress) return; // a competing rebuild owns the lease.
       this.moments.deleteForRun(runId);
-      this.moments.setProjectionState(runId, PROJECTOR_NAME, PROJECTION_VERSION, 0);
+      // §corrective S1: explicit reset path — the CAS state advancement must
+      // not block a rebuild from re-anchoring the offset at 0.
+      this.moments.resetProjectionState(runId, PROJECTOR_NAME, PROJECTION_VERSION, 0);
       latest = this.spine.latestSeq(runId);
       const events = this.spine.store.list(runId, 0, latest);
       for (const event of events) {
@@ -159,6 +161,10 @@ export class CommitteeStreamProjector {
   }
 
   private apply(event: RuntimeEvent): MomentDelta {
+    return this.applyInner(event);
+  }
+
+  private applyInner(event: RuntimeEvent): MomentDelta {
     // §remediation S2/S3: the projection is the OPERATOR proceedings stream.
     // Public/system events carry the public narrative; activity lifecycle
     // events (omniscient) materialize as operator-only ambient moments so
@@ -193,7 +199,6 @@ export class CommitteeStreamProjector {
       case 'step_attempt.cancelled':
       case 'step_attempt.abandoned': return this.attemptNotice(event, 'cancelled');
       default:
-        if (event.eventType.startsWith('proceeding')) console.error('APPLY_DEFAULT', event.eventType, event.streamSeq, JSON.stringify(event.payload).slice(0, 200));
         return {};
     }
   }
@@ -396,8 +401,7 @@ export class CommitteeStreamProjector {
   private stepBoundary(event: RuntimeEvent): MomentDelta {
     const payload = event.payload as { committedStepId?: string; stepSeq?: number; type?: string; phaseBefore?: string; phaseAfter?: string; firstStreamSeq?: number; lastStreamSeq?: number; stateAfterHash?: string };
     const stepId = payload.committedStepId ?? '';
-    if (!stepId) { console.error('BOUNDARY_NOID', event.streamSeq, JSON.stringify(payload)); return {}; }
-    console.error('BOUNDARY_APPLY', event.streamSeq, payload.stepSeq, stepId);
+    if (!stepId) return {};
     const momentId = this.id(event.runId, 'step', stepId);
     const existing = this.moments.get(momentId);
     if (existing && existing.lastStreamSeq >= event.streamSeq) {

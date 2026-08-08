@@ -51,7 +51,7 @@ export function useChangeController(runId: string | undefined) {
 export function useSubmitParticipation(runId: string | undefined) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async ({ commandId, opportunityId, delegateId, actionType, payload, expectedStepSeq, expectedPhase, expectedSessionId, expectedOpportunityRevision }: {
+    mutationFn: async ({ commandId, opportunityId, delegateId, actionType, payload, expectedStepSeq, expectedPhase, expectedSessionId, expectedOpportunityRevision, expectedContextVersion }: {
       commandId: string;
       opportunityId: string;
       delegateId: string;
@@ -61,12 +61,13 @@ export function useSubmitParticipation(runId: string | undefined) {
       expectedPhase: string;
       expectedSessionId: string | null;
       expectedOpportunityRevision: number;
+      expectedContextVersion: number;
     }) => {
       if (!runId) throw new Error('No run selected.');
       return apiRequest<{ status: string; commandId?: string }>(`/api/v2/runs/${runId}/opportunities/${opportunityId}/submissions`, {
         method: 'POST',
         headers: { 'Idempotency-Key': commandId },
-        body: JSON.stringify({ delegateId, actionType, payload, expectedStepSeq, expectedPhase, expectedSessionId, expectedOpportunityRevision }),
+        body: JSON.stringify({ delegateId, actionType, payload, expectedStepSeq, expectedPhase, expectedSessionId, expectedOpportunityRevision, expectedContextVersion }),
       });
     },
     onSuccess: () => {

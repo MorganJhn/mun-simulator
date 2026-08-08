@@ -193,7 +193,7 @@ describe('API response schemas (§API-04)', () => {
       const submission = await server.inject({
         method: 'POST', url: `/api/v2/runs/${run}/opportunities/${open.id}/submissions`,
         headers: { ...operator, 'idempotency-key': 'schema-submission' },
-        payload: { delegateId, actionType: 'end_turn', payload: {}, expectedStepSeq: app.getRun(run).stepSeq, expectedPhase: app.getRun(run).phase, expectedOpportunityRevision: 1 },
+        payload: { delegateId, actionType: 'end_turn', payload: {}, expectedStepSeq: app.getRun(run).stepSeq, expectedPhase: app.getRun(run).phase, expectedOpportunityRevision: 1, expectedContextVersion: 1 },
       });
       expect(submission.statusCode).toBe(200);
       expect(Value.Check(SubmissionResultResponseSchema, submission.json())).toBe(true);

@@ -86,7 +86,7 @@ describe('§12 run blocking state (CTRL-02)', () => {
     store.insertDelegateActionSubmission({
       id: `sub_${runId}_blk_1`, runId, opportunityId: windowId, delegateId: delegate, actionType: 'motion_intent', payloadJson: JSON.stringify(MOTION_PAYLOAD), payloadHash: 'x',
       status: 'validated', expectedStepSeq: 0, expectedPhase: 'motion_window',
-      expectedSessionId: null, expectedOpportunityRevision: 1, commandId: 'blk-1', principalId: 'principal-1',
+      expectedSessionId: null, expectedOpportunityRevision: 1, expectedContextVersion: 1, commandId: 'blk-1', principalId: 'principal-1',
     });
     // Validated but not consumed → still blocked (the run is paused until the resume advance commits it).
     expect(app.blockingStateFor(runId).kind).toBe('awaiting_delegate_input');

@@ -79,7 +79,7 @@ export interface StreamSnapshotPage {
   total: number;
 }
 
-const cursorOf = (moment: StreamMoment): MomentCursor => ({ firstStreamSeq: moment.firstStreamSeq, lastStreamSeq: moment.lastStreamSeq, id: moment.id });
+const cursorOf = (moment: StreamMoment): MomentCursor => ({ firstStreamSeq: moment.firstStreamSeq, id: moment.id });
 
 export class HarnessApplication {
   private readonly engines = new Map<string,SimulationEngine>(); private readonly busy = new Set<string>();
@@ -214,7 +214,20 @@ export class HarnessApplication {
     const blockingState = this.blockingStateFor(runId);
     return { ...control, blockingReason: blockingState.kind === 'awaiting_delegate_input' ? 'awaiting_delegate_input' : null, blockingState };
   }
-  async createRun(input: CreateRunInput, commandId?: string, lease?: CreateReservationLease): Promise<RunView> { const scenarioId=input.scenarioId??'paros-2024';const scenario=loadScenario(this.scenarioRoot,scenarioId);const mode=input.mode??'mock';const mockProfile=input.mockProfile??'happy_path';const provider=input.provider??{};const defaults=this.runtimeSettings().provider;const limits=input.limits??{};const scripted=input.mockScripting?.motionByRosterPosition??{};const mockScripting=input.mockScripting?{motionByRosterPosition:Object.fromEntries(Object.entries(scripted).map(([key,value])=>[Number(key),value]))}:undefined;const profile=mode==='provider'?this.providerProfile(provider.endpoint,provider.credentialSource,provider.apiKey,provider.credentialProfileId):{endpoint:this.validateEndpointSyntax(provider.endpoint),apiKey:undefined as string|undefined,credentialSource:'none' as const};const config:RunConfig={scenarioId,seed:input.seed??scenario.defaultSeed,mode,mockProfile,rosterSize:scenario.delegations.length,...(mockScripting?{mockScripting}:{}),provider:{endpoint:profile.endpoint,credentialSource:profile.credentialSource,...(provider.credentialProfileId?{credentialProfileId:provider.credentialProfileId}:{}),model:provider.model??input.model??defaults.model,reasoningEffort:provider.reasoningEffort??input.reasoningEffort??defaults.reasoningEffort,timeoutSeconds:provider.timeoutSeconds??defaults.timeoutSeconds,opportunityTimeoutSeconds:provider.opportunityTimeoutSeconds??defaults.opportunityTimeoutSeconds,concurrency:provider.concurrency??defaults.concurrency},limits:{preparationContinuations:limits.preparationContinuations??16,sourceReads:limits.sourceReads??12,bankCodePoints:limits.bankCodePoints??16000,notebookCodePoints:limits.notebookCodePoints??8000,conferenceContinuations:limits.conferenceContinuations??8,speechRate:limits.speechRate??130}};if(mode==='provider')await this.ensureProviderProbe(config);const id=`run_${randomUUID().replaceAll('-','')}`;const snapshotId=`snap_${randomUUID().replaceAll('-','')}`;
+  async createRun(input: CreateRunInput, commandId?: string, lease?: CreateReservationLease): Promise<RunView> { const scenarioId=input.scenarioId??'paros-2024';const scenario=loadScenario(this.scenarioRoot,scenarioId);const mode=input.mode??'mock';const mockProfile=input.mockProfile??'happy_path';const provider=input.provider??{};const defaults=this.runtimeSettings().provider;const limits=input.limits??{};const scripted=input.mockScripting?.motionByRosterPosition??{};const mockScripting=input.mockScripting?{motionByRosterPosition:Object.fromEntries(Object.entries(scripted).map(([key,value])=>[Number(key),value]))}:undefined;
+    // §corrective S6: a persistent run NEVER consumes a raw API key — the
+    // key cannot be persisted (restart-safe runs reconstruct the engine by
+    // re-resolving the profile secret from MUN_CREDENTIAL_PROFILE_<ID>), so
+    // a raw-key run would silently lose its credential on restart. Raw keys
+    // are accepted for provider PROBES only; explicit_dev runs must bind a
+    // named credential profile.
+    if (provider.apiKey !== undefined) {
+      throw Object.assign(new Error('A raw provider API key is accepted for provider probes only; a persistent run must bind a credentialProfileId (resolved from MUN_CREDENTIAL_PROFILE_<ID>).'), { code: 'invalid_request' });
+    }
+    if (mode === 'provider' && provider.credentialSource === 'explicit_dev' && provider.credentialProfileId === undefined) {
+      throw Object.assign(new Error('Persistent explicit_dev runs require a credentialProfileId — a raw API key cannot be persisted for restart-safe runs.'), { code: 'invalid_request' });
+    }
+    const profile=mode==='provider'?this.providerProfile(provider.endpoint,provider.credentialSource,undefined,provider.credentialProfileId):{endpoint:this.validateEndpointSyntax(provider.endpoint),apiKey:undefined as string|undefined,credentialSource:'none' as const};const config:RunConfig={scenarioId,seed:input.seed??scenario.defaultSeed,mode,mockProfile,rosterSize:scenario.delegations.length,...(mockScripting?{mockScripting}:{}),provider:{endpoint:profile.endpoint,credentialSource:profile.credentialSource,...(provider.credentialProfileId?{credentialProfileId:provider.credentialProfileId}:{}),model:provider.model??input.model??defaults.model,reasoningEffort:provider.reasoningEffort??input.reasoningEffort??defaults.reasoningEffort,timeoutSeconds:provider.timeoutSeconds??defaults.timeoutSeconds,opportunityTimeoutSeconds:provider.opportunityTimeoutSeconds??defaults.opportunityTimeoutSeconds,concurrency:provider.concurrency??defaults.concurrency},limits:{preparationContinuations:limits.preparationContinuations??16,sourceReads:limits.sourceReads??12,bankCodePoints:limits.bankCodePoints??16000,notebookCodePoints:limits.notebookCodePoints??8000,conferenceContinuations:limits.conferenceContinuations??8,speechRate:limits.speechRate??130}};if(mode==='provider')await this.ensureProviderProbe(config);const id=`run_${randomUUID().replaceAll('-','')}`;const snapshotId=`snap_${randomUUID().replaceAll('-','')}`;
     // §15.1: the ENTIRE bootstrap — run records, scenario sources + FTS,
     // preparation sessions, initial procedural snapshot, and (when given) the
     // create-run idempotency record — commits in ONE store transaction. No

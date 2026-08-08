@@ -19,6 +19,7 @@ export type ExecutionFailureKind =
   | 'activity_failure'
   | 'provider_timeout'
   | 'provider_transport'
+  | 'provider_request_rejected'
   | 'cancelled'
   | 'fenced'
   | 'lease_lost'
@@ -55,6 +56,8 @@ const CODE_KINDS: Record<string, ExecutionFailureKind> = {
   provider_timeout: 'provider_timeout',
   transport: 'provider_transport',
   provider_transport: 'provider_transport',
+  // §corrective S7: the provider rejected the request/capability (HTTP 4xx).
+  provider_request_rejected: 'provider_request_rejected',
   opportunity_deadline_exceeded: 'provider_timeout',
   tool_unavailable: 'validation_failure',
   duplicate_tool_call: 'validation_failure',

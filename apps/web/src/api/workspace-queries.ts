@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery, type UseQueryResult } from '@tanstack/react-query';
+import { useQuery, useQueries, type UseQueryResult } from '@tanstack/react-query';
 import type {
   ActivityDetail,
   ActivityTraceResponse,
@@ -50,38 +50,82 @@ export type PagedStreamView = {
   loadEarlier: () => void;
 };
 
+/** §corrective S3: one source of truth for the paged stream. The page DATA
+ * lives in the query cache (workspaceKeys.streamPage) — the same cache the
+ * App-level SSE patch updates by moment id — so a live update to a moment in
+ * a loaded older page re-renders that row in place. No local-state copy of
+ * page data exists to drift from the cache. `pages` are the loaded older
+ * pages in load order (index 0 = nearest the live edge, last = oldest);
+ * `live` is the live-edge snapshot. */
+export function mergeStreamPages(pages: StreamSnapshot[], live: StreamSnapshot | undefined): StreamMoment[] {
+  const seen = new Set<string>();
+  const merged: StreamMoment[] = [];
+  for (const page of pages) {
+    for (const moment of page.moments) {
+      if (seen.has(moment.id)) continue;
+      seen.add(moment.id);
+      merged.push(moment);
+    }
+  }
+  for (const moment of live?.moments ?? []) {
+    if (seen.has(moment.id)) continue;
+    seen.add(moment.id);
+    merged.push(moment);
+  }
+  return merged;
+}
+
 /** §audit PERF-15/§corrective F2: paged stream composition for the
  * workspace. The default screen loads only the LATEST page (≤ 200 moments);
  * "load earlier" fetches the page strictly before the oldest loaded cursor
  * and prepends it — keyset anchors never shift when the live tail grows.
  * Every page is cached under its own cursor key, so revisits are instant.
  * SSE live updates keep flowing into the newest page through
- * workspaceKeys.stream and patch matching moments across ALL loaded pages.
+ * workspaceKeys.stream and patch matching moments across ALL loaded pages
+ * (§corrective S3: the pages render FROM those patched caches — there is no
+ * second copy).
  *
  * NOTE ON THE VIEW MODEL: the proceedings timeline (buildProceedings) is
  * rendered from THESE stream moments (§remediation S2) — the v1 committed
  * record layer is fetched only on demand for detail surfaces. */
 export function usePagedWorkspaceStream(runId: string | undefined): PagedStreamView {
   const live = useWorkspaceStream(runId);
-  // Pages in LOAD ORDER (index 0 = nearest the live edge, last = oldest).
-  const [olderPages, setOlderPages] = useState<Array<{ beforeCursor: string; page: StreamSnapshot }>>([]);
+  // Cursors of the loaded older pages, in LOAD ORDER (index 0 = nearest the
+  // live edge, last = oldest). The page DATA is NOT stored here — it lives
+  // in the query cache under workspaceKeys.streamPage and is observed below.
+  const [pageCursors, setPageCursors] = useState<string[]>([]);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
-  const [initializedRun, setInitializedRun] = useState<string | undefined>(undefined);
 
-  const total = live.data?.total ?? 0;
-  const liveMoments = live.data?.moments ?? [];
-
-  // Reset accumulated older pages when the run changes or the live page
-  // first resolves after a run switch.
+  // Drop the loaded-page list when the run changes (the old run's page
+  // caches stay keyed under the old runId and are untouched).
   useEffect(() => {
-    if (!runId || live.data === undefined) return;
-    if (initializedRun === runId) return;
-    setInitializedRun(runId);
-    setOlderPages([]);
-  }, [runId, live.data, initializedRun]);
+    setPageCursors([]);
+  }, [runId]);
 
-  const oldestPage = olderPages[olderPages.length - 1]?.page;
-  const nextBefore = oldestPage?.olderCursor ?? live.data?.olderCursor ?? null;
+  // Observe every loaded page from the query cache: the App-level SSE patch
+  // updates these entries in place, and the rendered rows follow.
+  const pageQueries = useQueries({
+    queries: pageCursors.map((cursor) => ({
+      queryKey: workspaceKeys.streamPage(runId ?? '', cursor, STREAM_PAGE_SIZE),
+      queryFn: () => apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?before=${encodeURIComponent(cursor)}&limit=${STREAM_PAGE_SIZE}`),
+      enabled: Boolean(runId),
+    })),
+  });
+
+  // The oldest LOADED page's data drives the next `before` cursor (its
+  // `olderCursor` is authoritative once the page is loaded). The live-edge
+  // cursor is the fallback ONLY while no older page has loaded yet — when
+  // the oldest page is complete its `olderCursor` is null, and that null is
+  // final (a `?? live.data?.olderCursor` fallback would resurrect the
+  // load-earlier affordance forever).
+  let oldestPageData: StreamSnapshot | undefined;
+  for (let index = pageQueries.length - 1; index >= 0; index -= 1) {
+    const data = pageQueries[index]?.data;
+    if (data !== undefined && data !== null) { oldestPageData = data; break; }
+  }
+  const nextBefore = oldestPageData !== undefined
+    ? oldestPageData.olderCursor
+    : (live.data?.olderCursor ?? null);
   const hasEarlier = nextBefore !== null;
 
   const loadEarlier = useCallback(() => {
@@ -92,34 +136,21 @@ export function usePagedWorkspaceStream(runId: string | undefined): PagedStreamV
         queryKey: workspaceKeys.streamPage(runId, nextBefore, STREAM_PAGE_SIZE),
         queryFn: () => apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?before=${encodeURIComponent(nextBefore)}&limit=${STREAM_PAGE_SIZE}`),
       })
-      .then((page) => {
-        setOlderPages((current) => [...current, { beforeCursor: nextBefore, page }]);
+      .then(() => {
+        setPageCursors((current) => (current.includes(nextBefore) ? current : [...current, nextBefore]));
       })
       .finally(() => setLoadingEarlier(false));
   }, [runId, loadingEarlier, nextBefore]);
 
-  const moments = useMemo(() => {
-    const seen = new Set<string>();
-    const merged: StreamMoment[] = [];
-    for (const entry of olderPages) {
-      for (const moment of entry.page.moments) {
-        if (seen.has(moment.id)) continue;
-        seen.add(moment.id);
-        merged.push(moment);
-      }
-    }
-    for (const moment of liveMoments) {
-      if (seen.has(moment.id)) continue;
-      seen.add(moment.id);
-      merged.push(moment);
-    }
-    return merged;
-  }, [olderPages, liveMoments]);
+  const moments = useMemo(
+    () => mergeStreamPages(pageQueries.map((query) => query.data).filter((data): data is StreamSnapshot => data !== undefined), live.data),
+    [pageQueries, live.data],
+  );
 
   return {
     moments,
     latestStreamSeq: live.data?.latestStreamSeq ?? 0,
-    total,
+    total: live.data?.total ?? 0,
     hasEarlier,
     loadingEarlier,
     loadEarlier,

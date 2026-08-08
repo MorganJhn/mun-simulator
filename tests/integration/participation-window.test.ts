@@ -37,7 +37,10 @@ async function freshRun(seed: string, mockProfile: 'no_action' | 'happy_path' = 
   return { store, app, engine, runId, delegateA: app.store.delegates(runId)[0]!.id };
 }
 
-const motionPayload = { motion_type: 'moderated_caucus', topic: 'Security', total_duration_seconds: 180, speaker_time_seconds: 60 };
+// §corrective S4: the payload is the raise_motion tool contract — the
+// opportunity_id must be the window's terminal-tool opportunity id, never
+// the durable window id.
+const motionPayload = (opportunityId: string) => ({ opportunity_id: opportunityId, motion_type: 'moderated_caucus', topic: 'Security', total_duration_seconds: 180, speaker_time_seconds: 60 });
 
 describe('participation-window lifecycle (§8)', () => {
   it('keeps a window open after one delegate finishes when the policy requires more responses', async () => {
@@ -63,8 +66,9 @@ describe('participation-window lifecycle (§8)', () => {
     // the step must not commit until the human response lands.
     const actor = app.delegateActorFor(runId, delegateA, 'principal-1');
     const submitted = app.submitDelegateAction(runId, actor, {
-      opportunityId: window!.id, delegateId: delegateA, actionType: 'motion_intent', payload: motionPayload,
-      expectedStepSeq: stepBefore, expectedPhase: app.getRun(runId).phase, expectedSessionId: null, expectedOpportunityRevision: window!.revision, commandId: 'window-commit-1',
+      opportunityId: window!.id, delegateId: delegateA, actionType: 'motion_intent', payload: motionPayload(window!.toolOpportunityId!),
+      expectedStepSeq: stepBefore, expectedPhase: app.getRun(runId).phase, expectedSessionId: null, expectedOpportunityRevision: window!.revision,
+      expectedContextVersion: window!.contextVersion, commandId: 'window-commit-1',
     });
     expect(submitted.status).toBe('validated');
     // The window now shows the human responder as received.
@@ -90,22 +94,25 @@ describe('participation-window lifecycle (§8)', () => {
     const actor = app.delegateActorFor(runId, delegateA, 'principal-1');
     const window = app.listParticipationWindows(runId, 'open').find((item) => item.kind === 'motion_intent')!;
     const first = app.submitDelegateAction(runId, actor, {
-      opportunityId: windowId, delegateId: delegateA, actionType: 'motion_intent', payload: motionPayload,
-      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: window.revision, commandId: 'window-replay-1',
+      opportunityId: windowId, delegateId: delegateA, actionType: 'motion_intent', payload: motionPayload(window.toolOpportunityId!),
+      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: window.revision,
+      expectedContextVersion: window!.contextVersion, commandId: 'window-replay-1',
     });
     expect(first.status).toBe('validated');
     // Exact replay: same command id + same payload -> the same row, no insert.
     const replay = app.submitDelegateAction(runId, actor, {
-      opportunityId: windowId, delegateId: delegateA, actionType: 'motion_intent', payload: motionPayload,
-      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: window.revision, commandId: 'window-replay-1',
+      opportunityId: windowId, delegateId: delegateA, actionType: 'motion_intent', payload: motionPayload(window.toolOpportunityId!),
+      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: window.revision,
+      expectedContextVersion: window!.contextVersion, commandId: 'window-replay-1',
     });
     expect(replay.id).toBe(first.id);
     expect(replay.status).toBe('validated');
     expect(app.listDelegateSubmissions(runId)).toHaveLength(1);
     // Same command id, different content -> a stable 409, nothing recorded.
     expect(() => app.submitDelegateAction(runId, actor, {
-      opportunityId: windowId, delegateId: delegateA, actionType: 'motion_intent', payload: { ...motionPayload, topic: 'Different' },
-      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: window.revision, commandId: 'window-replay-1',
+      opportunityId: windowId, delegateId: delegateA, actionType: 'motion_intent', payload: { ...motionPayload(window.toolOpportunityId!), topic: 'Different' },
+      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: window.revision,
+      expectedContextVersion: window!.contextVersion, commandId: 'window-replay-1',
     })).toThrow('already used');
     expect(app.listDelegateSubmissions(runId)).toHaveLength(1);
     store.close();
@@ -123,8 +130,9 @@ describe('participation-window lifecycle (§8)', () => {
     const window = human.app.listParticipationWindows(human.runId, 'open').find((item) => item.kind === 'motion_intent')!;
     const actor = human.app.delegateActorFor(human.runId, human.delegateA, 'principal-1');
     const submitted = human.app.submitDelegateAction(human.runId, actor, {
-      opportunityId: windowId, delegateId: human.delegateA, actionType: 'motion_intent', payload: motionPayload,
-      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: window.revision, commandId: 'normalize-human-1',
+      opportunityId: windowId, delegateId: human.delegateA, actionType: 'motion_intent', payload: motionPayload(window.toolOpportunityId!),
+      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: window.revision,
+      expectedContextVersion: window!.contextVersion, commandId: 'normalize-human-1',
     });
     expect(submitted.status).toBe('validated');
     await leasedAdvance(human.store, human.engine, human.runId);

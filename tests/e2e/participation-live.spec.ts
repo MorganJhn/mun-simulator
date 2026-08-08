@@ -33,7 +33,7 @@ test('a deferred participation window opens and settles with live rail updates (
   await expect(page.locator('.ws-participation__waiting')).toContainText('Waiting for delegate input', { timeout: 30000 });
   await expect(page.locator('.ws-participation__count')).toHaveText('1 outstanding response');
 
-  const opportunities = (await (await page.request.get(`/api/v2/runs/${run.id}/opportunities`, { headers: OPERATOR_HEADERS })).json()) as Array<{ id: string; kind: string; revision: number; status: string }>;
+  const opportunities = (await (await page.request.get(`/api/v2/runs/${run.id}/opportunities`, { headers: OPERATOR_HEADERS })).json()) as Array<{ id: string; kind: string; revision: number; status: string; toolOpportunityId: string | null; contextVersion: number }>;
   const window = opportunities.find((item) => item.kind === 'motion_intent' && item.status === 'open');
   expect(window).toBeDefined();
   const runState = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as { stepSeq: number; phase: string; status: string };
@@ -47,8 +47,8 @@ test('a deferred participation window opens and settles with live rail updates (
     headers: { 'Idempotency-Key': key, ...OPERATOR_HEADERS },
     data: {
       delegateId, actionType: 'motion_intent',
-      payload: { motion_type: 'moderated_caucus', topic: 'Security', total_duration_seconds: 180, speaker_time_seconds: 60 },
-      expectedStepSeq: runState.stepSeq, expectedPhase: runState.phase, expectedSessionId: null, expectedOpportunityRevision: window!.revision,
+      payload: { opportunity_id: window!.toolOpportunityId!, motion_type: 'moderated_caucus', topic: 'Security', total_duration_seconds: 180, speaker_time_seconds: 60 },
+      expectedStepSeq: runState.stepSeq, expectedPhase: runState.phase, expectedSessionId: null, expectedOpportunityRevision: window!.revision, expectedContextVersion: window!.contextVersion,
     },
   });
   expect(submit.ok()).toBe(true);

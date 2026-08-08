@@ -78,6 +78,7 @@ describe('participation window context (§corrective S5)', () => {
       expectedPhase: run.phase,
       expectedSessionId: null,
       expectedOpportunityRevision: window!.revision,
+      expectedContextVersion: window!.contextVersion,
       commandId: 's5-sub-1',
     });
     expect(submitted.status).toBe('validated');
@@ -103,7 +104,7 @@ describe('participation window context (§corrective S5)', () => {
     const window = app.listParticipationWindows(runId, 'open').find((item) => item.id === windowId)!;
     expect(app.submitDelegateAction(runId, actor, {
       opportunityId: windowId, delegateId: delegateA, actionType: 'motion_intent', payload: { ...motionPayload, opportunity_id: window.toolOpportunityId! },
-      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: window.revision, commandId: 's5-sub-2',
+      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: window.revision, expectedContextVersion: window.contextVersion, commandId: 's5-sub-2',
     }).status).toBe('validated');
     expect((await leasedAdvance(store, engine, runId)).outcome).toBe('committed');
     // Validation step (mechanical) then the ballot phase opens.
@@ -123,7 +124,7 @@ describe('participation window context (§corrective S5)', () => {
     const vote = app.submitDelegateAction(runId, voteActor, {
       opportunityId: voteWindow!.id, delegateId: delegateA, actionType: 'procedural_vote',
       payload: { opportunity_id: voteWindow!.toolOpportunityId!, ballot_id: voteContext.ballotId, choice: 'yes' },
-      expectedStepSeq: app.getRun(runId).stepSeq, expectedPhase: 'motion_ballot', expectedSessionId: null, expectedOpportunityRevision: voteWindow!.revision, commandId: 's5-sub-3',
+      expectedStepSeq: app.getRun(runId).stepSeq, expectedPhase: 'motion_ballot', expectedSessionId: null, expectedOpportunityRevision: voteWindow!.revision, expectedContextVersion: voteWindow!.contextVersion, commandId: 's5-sub-3',
     });
     expect(vote.status).toBe('validated');
     store.close();
@@ -159,7 +160,7 @@ describe('participation window context (§corrective S5)', () => {
     expect(app.submitDelegateAction(run.id, actor, {
       opportunityId: motionWindowId, delegateId: delegateA, actionType: 'motion_intent',
       payload: { motion_type: 'unmoderated_caucus', purpose: 'Draft the verification annex', total_duration_seconds: 300, opportunity_id: motionContext.toolOpportunityId },
-      expectedStepSeq: app.getRun(run.id).stepSeq, expectedPhase: 'motion_window', expectedSessionId: null, expectedOpportunityRevision: motionWindow.revision, commandId: 's5-room-sub-1',
+      expectedStepSeq: app.getRun(run.id).stepSeq, expectedPhase: 'motion_window', expectedSessionId: null, expectedOpportunityRevision: motionWindow.revision, expectedContextVersion: motionWindow.contextVersion, commandId: 's5-room-sub-1',
     }).status).toBe('validated');
     done = await app.runToPause(run.id); // motion step commits
     done = await app.runToPause(run.id); // validation step commits → motion_ballot
@@ -170,7 +171,7 @@ describe('participation window context (§corrective S5)', () => {
     expect(app.submitDelegateAction(run.id, actor, {
       opportunityId: voteWindow.id, delegateId: delegateA, actionType: 'procedural_vote',
       payload: { opportunity_id: voteWindow.toolOpportunityId!, ballot_id: voteContext.ballotId, choice: 'yes' },
-      expectedStepSeq: app.getRun(run.id).stepSeq, expectedPhase: 'motion_ballot', expectedSessionId: null, expectedOpportunityRevision: voteWindow.revision, commandId: 's5-room-sub-2',
+      expectedStepSeq: app.getRun(run.id).stepSeq, expectedPhase: 'motion_ballot', expectedSessionId: null, expectedOpportunityRevision: voteWindow.revision, expectedContextVersion: voteWindow.contextVersion, commandId: 's5-room-sub-2',
     }).status).toBe('validated');
     // The ballot commits; the unmoderated caucus session opens; the room
     // turn dispatch defers on the human delegate (the dispatch is a

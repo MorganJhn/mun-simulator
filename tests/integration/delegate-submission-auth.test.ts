@@ -43,15 +43,19 @@ async function setup(seed = 'delegate-submission'): Promise<Fixture> {
   return { store, app, run, server, delegateId };
 }
 
-function submissionBody(run: RunView, delegateId: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
+// §corrective S4: the payload is the raise_motion tool contract — snake_case
+// and carrying the window's terminal-tool opportunity id, never the durable
+// window id.
+function submissionBody(run: RunView, delegateId: string, toolOpportunityId: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     delegateId,
     actionType: 'motion_intent',
-    payload: { motionType: 'moderated_caucus', topic: 'Security', totalDurationSeconds: 180, speakerSeconds: 60 },
+    payload: { opportunity_id: toolOpportunityId, motion_type: 'moderated_caucus', topic: 'Security', total_duration_seconds: 180, speaker_time_seconds: 60 },
     expectedStepSeq: run.stepSeq,
     expectedPhase: run.phase,
     expectedSessionId: null,
     expectedOpportunityRevision: 1,
+    expectedContextVersion: 1,
     ...extra,
   };
 }
@@ -65,7 +69,7 @@ describe('delegate submission authorization (§6)', () => {
         method: 'POST',
         url: `/api/v2/runs/${run.id}/opportunities/win_any/submissions`,
         headers: { 'idempotency-key': 'sub-body-principal', authorization: `Bearer ${OPERATOR_TOKEN}`, 'x-mun-delegate': delegateId },
-        payload: { ...submissionBody(run, delegateId), principalId: 'principal-1' },
+        payload: { ...submissionBody(run, delegateId, 'opp_motion_dummy'), principalId: 'principal-1' },
       });
       expect(response.statusCode).toBe(400);
       expect((response.json() as { error: { code: string } }).error.code).toBe('invalid_request');
@@ -83,7 +87,7 @@ describe('delegate submission authorization (§6)', () => {
         method: 'POST',
         url: `/api/v2/runs/${run.id}/opportunities/win_any/submissions`,
         headers: { 'idempotency-key': 'sub-no-assignment', authorization: 'Bearer secret-1' },
-        payload: submissionBody(run, delegateId),
+        payload: submissionBody(run, delegateId, 'opp_motion_dummy'),
       });
       expect(response.statusCode).toBe(403);
       expect((response.json() as { error: { code: string } }).error.code).toBe('delegate_control_forbidden');
@@ -99,12 +103,13 @@ describe('delegate submission authorization (§6)', () => {
       const liveRun = app.getRun(run.id);
       app.assignDelegateController(run.id, delegateId, 'human', 'principal-1');
       process.env.MUN_PRINCIPAL_TOKENS = JSON.stringify({ 'principal-1': 'secret-1' });
-      const { window } = app.delegateControl(run.id).openWindow(run.id, 'motion_intent', 'all_required', null, liveRun.stepSeq);
+      const toolOpportunityId = `opp_motion_${liveRun.stepSeq + 1}_${delegateId}`;
+      const { window } = app.delegateControl(run.id).openWindow(run.id, 'motion_intent', 'all_required', null, liveRun.stepSeq, [], toolOpportunityId, { kind: 'motion_intent', toolOpportunityId, allowedMotionTypes: ['moderated_caucus', 'unmoderated_caucus', 'consultation_of_whole', 'present_draft_resolution'], approvedDraftResolutions: [] });
       const response = await server.inject({
         method: 'POST',
         url: `/api/v2/runs/${run.id}/opportunities/${window.id}/submissions`,
         headers: { 'idempotency-key': 'sub-granted', authorization: 'Bearer secret-1' },
-        payload: { ...submissionBody(liveRun, delegateId), expectedOpportunityRevision: window.revision },
+        payload: { ...submissionBody(liveRun, delegateId, toolOpportunityId), expectedOpportunityRevision: window.revision },
       });
       expect(response.statusCode).toBe(200);
       expect((response.json() as { status: string }).status).toBe('validated');
@@ -122,12 +127,13 @@ describe('delegate submission authorization (§6)', () => {
       app.assignDelegateController(run.id, delegateId, 'human', 'principal-1');
       process.env.MUN_PRINCIPAL_TOKENS = JSON.stringify({ 'principal-1': 'secret-1' });
       const liveRun = app.getRun(run.id);
-      const { window } = app.delegateControl(run.id).openWindow(run.id, 'motion_intent', 'all_required', null, liveRun.stepSeq);
+      const toolOpportunityId = `opp_motion_${liveRun.stepSeq + 1}_${delegateId}`;
+      const { window } = app.delegateControl(run.id).openWindow(run.id, 'motion_intent', 'all_required', null, liveRun.stepSeq, [], toolOpportunityId, { kind: 'motion_intent', toolOpportunityId, allowedMotionTypes: ['moderated_caucus', 'unmoderated_caucus', 'consultation_of_whole', 'present_draft_resolution'], approvedDraftResolutions: [] });
       const response = await server.inject({
         method: 'POST',
         url: `/api/v2/runs/${run.id}/opportunities/${window.id}/submissions`,
         headers: { 'idempotency-key': 'sub-stale-revision', authorization: 'Bearer secret-1' },
-        payload: { ...submissionBody(liveRun, delegateId), expectedOpportunityRevision: window.revision + 5 },
+        payload: { ...submissionBody(liveRun, delegateId, toolOpportunityId), expectedOpportunityRevision: window.revision + 5 },
       });
       expect(response.statusCode).toBe(200);
       expect((response.json() as { status: string }).status).toBe('rejected');
@@ -147,7 +153,7 @@ describe('delegate submission authorization (§6)', () => {
         method: 'POST',
         url: `/api/v2/runs/${run.id}/opportunities/win_any/submissions`,
         headers: { 'idempotency-key': 'sub-ended', authorization: 'Bearer secret-1' },
-        payload: submissionBody(run, delegateId),
+        payload: submissionBody(run, delegateId, 'opp_motion_dummy'),
       });
       expect(response.statusCode).toBe(403);
       expect((response.json() as { error: { code: string } }).error.code).toBe('delegate_control_forbidden');
@@ -183,13 +189,14 @@ describe('delegate submission authorization (§6)', () => {
       const liveRun = app.getRun(run.id);
       // §remediation 7.4: the covered step is the NEXT one (the motion
       // window step) — the durable window is keyed to its intended step.
-      const { window } = app.delegateControl(run.id).openWindow(run.id, 'motion_intent', 'all_required', null, liveRun.stepSeq + 1);
+      const toolOpportunityId = `opp_motion_${liveRun.stepSeq + 1}_${delegateId}`;
+      const { window } = app.delegateControl(run.id).openWindow(run.id, 'motion_intent', 'all_required', null, liveRun.stepSeq + 1, [], toolOpportunityId, { kind: 'motion_intent', toolOpportunityId, allowedMotionTypes: ['moderated_caucus', 'unmoderated_caucus', 'consultation_of_whole', 'present_draft_resolution'], approvedDraftResolutions: [] });
       await server.inject({
         method: 'POST',
         url: `/api/v2/runs/${run.id}/opportunities/${window.id}/submissions`,
         headers: { 'idempotency-key': 'sub-privacy', authorization: 'Bearer secret-1' },
         payload: {
-          ...submissionBody(liveRun, delegateId, { payload: { motion_type: 'moderated_caucus', topic: 'Security', total_duration_seconds: 180, speaker_time_seconds: 60 } }),
+          ...submissionBody(liveRun, delegateId, toolOpportunityId, { payload: { opportunity_id: toolOpportunityId, motion_type: 'moderated_caucus', topic: 'Security', total_duration_seconds: 180, speaker_time_seconds: 60 } }),
           expectedOpportunityRevision: window.revision,
         },
       });

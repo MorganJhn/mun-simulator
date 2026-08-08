@@ -41,6 +41,9 @@ export interface DelegateActionSubmission {
   expectedPhase: ProceduralPhase;
   expectedSessionId: string | null;
   expectedOpportunityRevision: number;
+  /** §corrective S5: the window context_version the client echoed — real
+   * OCC; a stale echo is rejected. */
+  expectedContextVersion: number;
   principalId: string;
   commandId: string;
   status: DelegateActionSubmissionStatus;

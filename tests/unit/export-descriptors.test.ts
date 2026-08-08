@@ -110,6 +110,7 @@ describe('export descriptor registry', () => {
     app.submitDelegateAction(run.id, actor, {
       opportunityId: `win_${run.id}_motion_intent_${run.stepSeq}`, delegateId, actionType: 'motion_intent', payload: { motionType: 'moderated_caucus' },
       expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 1,
+      expectedContextVersion: 1,
       commandId: 'sub-audience',
     });
     app.delegateControl(run.id).openWindow(run.id, 'procedural_vote', 'all_required', null, run.stepSeq);

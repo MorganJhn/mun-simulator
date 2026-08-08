@@ -99,6 +99,7 @@ describe('delegate control', () => {
       app.submitDelegateAction(runId, { principalId: 'principal-1', delegateId, controllerType: 'human', assignmentId: 'asg_fake' }, {
         opportunityId: 'win_missing', delegateId, actionType: 'motion_intent', payload: { motionType: 'moderated_caucus' },
         expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 1,
+        expectedContextVersion: 1,
         commandId: 'sub-0',
       });
     };
@@ -113,6 +114,7 @@ describe('delegate control', () => {
     const bad = app.submitDelegateAction(runId, actor, {
       opportunityId: 'win_missing', delegateId, actionType: 'motion_intent', payload: { motionType: 'moderated_caucus' },
       expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 1,
+      expectedContextVersion: 1,
       commandId: 'sub-1',
     });
     expect(bad.status).toBe('rejected');
@@ -120,22 +122,28 @@ describe('delegate control', () => {
     const stale = app.submitDelegateAction(runId, actor, {
       opportunityId: 'win_missing', delegateId, actionType: 'motion_intent', payload: { motionType: 'moderated_caucus' },
       expectedStepSeq: run.stepSeq + 99, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 1,
+      expectedContextVersion: 1,
       commandId: 'sub-2',
     });
     expect(stale.status).toBe('rejected');
     // A stale opportunity revision is rejected too (§8.4).
-    const { window } = app.delegateControl(runId).openWindow(runId, 'motion_intent', 'all_required', null, run.stepSeq);
+    // §corrective S5: the window carries its terminal-tool opportunity id
+    // and authoritative context; the submission payload must echo both.
+    const toolOpportunityId = `opp_motion_${run.stepSeq + 1}_${delegateId}`;
+    const { window } = app.delegateControl(runId).openWindow(runId, 'motion_intent', 'all_required', null, run.stepSeq, [], toolOpportunityId, { kind: 'motion_intent', toolOpportunityId, allowedMotionTypes: ['moderated_caucus'], approvedDraftResolutions: [] });
     expect(window.revision).toBe(1);
     const staleRevision = app.submitDelegateAction(runId, actor, {
-      opportunityId: window.id, delegateId, actionType: 'motion_intent', payload: { motionType: 'moderated_caucus' },
+      opportunityId: window.id, delegateId, actionType: 'motion_intent', payload: { opportunity_id: toolOpportunityId, motion_type: 'moderated_caucus', topic: 'Security', total_duration_seconds: 180, speaker_time_seconds: 60 },
       expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 0,
+      expectedContextVersion: 1,
       commandId: 'sub-4',
     });
     expect(staleRevision.status).toBe('rejected');
     // Correct revision against the open window: validated.
     const validated = app.submitDelegateAction(runId, actor, {
-      opportunityId: window.id, delegateId, actionType: 'motion_intent', payload: { motionType: 'moderated_caucus' },
+      opportunityId: window.id, delegateId, actionType: 'motion_intent', payload: { opportunity_id: toolOpportunityId, motion_type: 'moderated_caucus', topic: 'Security', total_duration_seconds: 180, speaker_time_seconds: 60 },
       expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 1,
+      expectedContextVersion: 1,
       commandId: 'sub-3',
     });
     expect(validated.status).toBe('validated');
@@ -150,6 +158,7 @@ describe('delegate control', () => {
       app.submitDelegateAction(runId, actor, {
         opportunityId: window.id, delegateId, actionType: 'motion_intent', payload: { motionType: 'moderated_caucus' },
         expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 1,
+        expectedContextVersion: 1,
         commandId: 'sub-5',
       });
     };

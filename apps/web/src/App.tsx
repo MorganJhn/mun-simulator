@@ -14,6 +14,8 @@ import { SettingsPage } from './components/SettingsPage.js';
 import { fallbackDraft, operatorToken, request, settingsStorageKey } from './lib.js';
 import { useRun, useRunsRegistry, useScenarios, useSettings } from './api/runs-queries.js';
 import { runKeys, workspaceFamily, workspaceKeys } from './api/query-keys.js';
+import { LiveEnvelopeSink } from './api/live-envelope-sink.js';
+import { INVALIDATIONS } from './api/live-signals.js';
 import type {
   ControlAction,
   DiagTab,
@@ -134,29 +136,43 @@ export function App() {
   // §corrective F1: one durable runtime sequence → one `live.update`
   // envelope carrying the moment delta, optional substream delta, and the
   // semantic signals. Every envelope is processed IDENTICALLY (no
-  // first-message special case), the client advances a local
-  // lastSeenStreamSeq cursor on every envelope, and explicit reconnects open
-  // `?after=<lastSeen>` so a recreated EventSource never replays from zero.
-  // Invalid tickets fail with 403 on the server — the stream never silently
-  // downgrades to public.
+  // first-message special case). §corrective S2: a LiveEnvelopeSink owns
+  // the received-vs-applied split — explicit reconnects open
+  // `?after=<applied>` (never the receive watermark, never a snapshot's
+  // latestStreamSeq), so a recreated EventSource replays only what was
+  // truly lost. Invalid tickets fail with 403 on the server — the stream
+  // never silently downgrades to public.
   useEffect(() => {
     if (!runId) return;
     let disposed = false;
     let stream: EventSource | null = null;
     let retryTimer: number | undefined;
-    let lastSeenStreamSeq = 0;
-    const attachStream = (source: EventSource) => {
-      const pendingKeys = new Set<string>();
-      let flushTimer: number | undefined;
-      // Moment deltas are merged in batches: a connect replays a large
-      // backlog, and patching the cache per message would re-render the
-      // whole stream view hundreds of times (each patch changes the moments
-      // array).
-      const momentBuffer: StreamMoment[] = [];
-      let patchTimer: number | undefined;
-      const flushMoments = () => {
-        if (momentBuffer.length === 0) return;
-        const batch = momentBuffer.splice(0, momentBuffer.length);
+    // §corrective S2: the receive/applied split lives in a LiveEnvelopeSink
+    // per run — the reconnect cursor (?after=) is the highest sequence whose
+    // COMPLETE envelope effects (moment patches + signal invalidations) were
+    // applied locally, advanced only when the stream disconnects and the
+    // buffered effects drain synchronously. A stream snapshot's
+    // latestStreamSeq is NEVER promoted into the cursor (it reflects the
+    // server's projection, not the client's applied effects); replayed
+    // duplicates are dropped exactly-once.
+    const pendingKeys = new Set<string>();
+    let flushTimer: number | undefined;
+    const flushInvalidations = () => {
+      if (flushTimer !== undefined) { window.clearTimeout(flushTimer); flushTimer = undefined; }
+      if (pendingKeys.size === 0) return;
+      const keys = [...pendingKeys].map((keyText) => JSON.parse(keyText) as string[]);
+      pendingKeys.clear();
+      for (const key of keys) void queryClient.invalidateQueries({ queryKey: key });
+    };
+    const scheduleInvalidate = (key: readonly unknown[]) => {
+      pendingKeys.add(JSON.stringify(key));
+      if (flushTimer !== undefined) return;
+      flushTimer = window.setTimeout(flushInvalidations, 250);
+    };
+    // Moment deltas are merged in batches: a connect replays a large
+    // backlog, and patching the cache per message would re-render the whole
+    // stream view hundreds of times (each patch changes the moments array).
+    const patchMoments = (batch: StreamMoment[]) => {
         queryClient.setQueryData<StreamSnapshot | undefined>(workspaceKeys.stream(runId), (current) => {
           if (!current) return current;
           let next = current.moments.slice();
@@ -199,58 +215,41 @@ export function App() {
           });
           if (pageChanged) queryClient.setQueryData(pageKey, { ...pageData, moments: pageMoments });
         }
-      };
-      const scheduleInvalidate = (key: readonly unknown[]) => {
-        pendingKeys.add(JSON.stringify(key));
-        if (flushTimer !== undefined) return;
-        flushTimer = window.setTimeout(() => {
-          flushTimer = undefined;
-          const keys = [...pendingKeys].map((keyText) => JSON.parse(keyText) as string[]);
-          pendingKeys.clear();
-          for (const key of keys) void queryClient.invalidateQueries({ queryKey: key });
-        }, 250);
-      };
-      const handle = (message: MessageEvent<string>) => {
-        let envelope: LiveUpdateEnvelope | undefined;
-        try {
-          envelope = JSON.parse(message.data) as LiveUpdateEnvelope;
-        } catch {
-          return;
-        }
-        if (envelope === undefined || typeof envelope.streamSeq !== 'number') return;
-        // The client has now fully processed this durable sequence; a
-        // reconnect overlap (duplicate sequence) is applied idempotently.
-        if (envelope.streamSeq > lastSeenStreamSeq) lastSeenStreamSeq = envelope.streamSeq;
-        if (envelope.momentDelta !== undefined) {
-          momentBuffer.push(envelope.momentDelta.moment);
-          if (patchTimer === undefined) {
-            patchTimer = window.setTimeout(() => {
-              patchTimer = undefined;
-              flushMoments();
-            }, 250);
-          }
-        }
-        // §corrective F1: signals drive a centralized invalidation table;
-        // scheduleInvalidate coalesces the burst into one 250ms flush with
-        // deduplicated keys.
-        for (const signal of envelope.signals ?? []) {
+    };
+    // §corrective S2: one sink per run — the reconnect cursor survives
+    // EventSource recreations, and every disconnect drains the buffered
+    // effects synchronously before the cursor advances.
+    const sink = new LiveEnvelopeSink({
+      patchMoments,
+      scheduleInvalidations: (signals) => {
+        for (const signal of signals) {
           for (const key of INVALIDATIONS[signal]?.(runId) ?? []) scheduleInvalidate(key);
         }
-      };
-      source.addEventListener('live.update', handle);
-      return () => {
-        source.removeEventListener('live.update', handle);
-        if (flushTimer !== undefined) window.clearTimeout(flushTimer);
-        if (patchTimer !== undefined) window.clearTimeout(patchTimer);
-      };
+      },
+      flushInvalidations,
+    });
+    const handle = (message: MessageEvent<string>) => {
+      let envelope: LiveUpdateEnvelope | undefined;
+      try {
+        envelope = JSON.parse(message.data) as LiveUpdateEnvelope;
+      } catch {
+        return;
+      }
+      if (envelope === undefined) return;
+      sink.onEnvelope(envelope);
     };
     const openWith = (url: string) => {
       if (disposed) return;
       const source = new EventSource(url);
-      const detach = attachStream(source);
+      source.addEventListener('live.update', handle);
       source.onerror = () => {
         source.close();
-        detach();
+        source.removeEventListener('live.update', handle);
+        // §corrective S2: a disconnect drains the buffered envelope effects
+        // NOW — an already-received sequence is never discarded, and the
+        // recreated stream's ?after= cursor (sink.reconnectCursor) skips
+        // only what was truly applied.
+        sink.drain();
         if (!disposed && retryTimer === undefined) retryTimer = window.setTimeout(connect, 1000);
       };
       stream = source;
@@ -258,17 +257,18 @@ export function App() {
     const connect = () => {
       if (disposed) return;
       retryTimer = undefined;
-      // Initialize the resume cursor from the installed live-edge snapshot:
-      // the server replays only (lastSeen, tail], never the full run.
-      const snapshot = queryClient.getQueryData<StreamSnapshot | undefined>(workspaceKeys.stream(runId));
-      if (snapshot !== undefined && snapshot.latestStreamSeq > lastSeenStreamSeq) lastSeenStreamSeq = snapshot.latestStreamSeq;
+      // §corrective S2: the resume cursor is the client's APPLIED sequence
+      // (sink.reconnectCursor). The server replays only (cursor, tail] —
+      // never the full run. A stream snapshot's latestStreamSeq is not
+      // promoted here: it reflects the server's projection, and promoting
+      // it would skip envelopes whose local effects never ran.
       const token = operatorToken();
       if (!token) {
-        openWith(`/api/v2/runs/${runId}/live?after=${lastSeenStreamSeq}`);
+        openWith(`/api/v2/runs/${runId}/live?after=${sink.reconnectCursor}`);
         return;
       }
       void request<{ ticket: string }>(`/api/v1/runs/${runId}/stream-ticket`, { method: 'POST', body: JSON.stringify({}) })
-        .then(({ ticket }) => openWith(`/api/v2/runs/${runId}/live?after=${lastSeenStreamSeq}&ticket=${encodeURIComponent(ticket)}`))
+        .then(({ ticket }) => openWith(`/api/v2/runs/${runId}/live?after=${sink.reconnectCursor}&ticket=${encodeURIComponent(ticket)}`))
         .catch(() => {
           if (!disposed && retryTimer === undefined) retryTimer = window.setTimeout(connect, 2000);
         });
@@ -277,8 +277,10 @@ export function App() {
     return () => {
       disposed = true;
       if (retryTimer !== undefined) window.clearTimeout(retryTimer);
+      if (flushTimer !== undefined) window.clearTimeout(flushTimer);
       stream?.close();
       stream = null;
+      sink.dispose();
     };
   }, [runId]);
 
@@ -558,54 +560,4 @@ function draftIsDirty(draft: DraftSettings, saved: DraftSettings | undefined, ru
   return JSON.stringify(draft) !== JSON.stringify(baseline);
 }
 
-/** §corrective F1: one signal → the query families it invalidates. Central
- * table (not an if/else chain) so live-signal coverage is testable and the
- * handler stays a pure projection of the envelope. */
-const INVALIDATIONS: Record<LiveSignal, (runId: string) => readonly (readonly unknown[])[]> = {
-  'activity.updated': (runId) => [workspaceFamily(runId, 'activity')],
-  'trace.updated': (runId) => [workspaceFamily(runId, 'activity-trace')],
-  'step.committed': (runId) => [
-    workspaceKeys.steps(runId),
-    workspaceFamily(runId, 'step-detail'),
-    workspaceKeys.events(runId),
-    workspaceKeys.state(runId),
-    workspaceKeys.chairCapabilities(runId),
-    workspaceKeys.documents(runId),
-    workspaceKeys.invocations(runId),
-    workspaceKeys.toolCalls(runId),
-    workspaceKeys.context(runId),
-    workspaceKeys.traces(runId),
-    workspaceKeys.substreams(runId),
-    workspaceFamily(runId, 'substream'),
-    workspaceKeys.stream(runId),
-    workspaceFamily(runId, 'stream-page'),
-  ],
-  'run.status_changed': (runId) => [
-    runKeys.run(runId),
-    workspaceKeys.events(runId),
-    workspaceKeys.invocations(runId),
-    workspaceKeys.substreams(runId),
-    workspaceFamily(runId, 'substream'),
-    workspaceKeys.stream(runId),
-    workspaceFamily(runId, 'stream-page'),
-  ],
-  'run.control_updated': (runId) => [
-    runKeys.run(runId),
-    workspaceKeys.events(runId),
-    workspaceKeys.invocations(runId),
-    workspaceKeys.substreams(runId),
-    workspaceFamily(runId, 'substream'),
-    workspaceKeys.stream(runId),
-    workspaceFamily(runId, 'stream-page'),
-  ],
-  'participation.updated': (runId) => [workspaceKeys.opportunities(runId, '*'), workspaceKeys.controllers(runId)],
-  'document.updated': (runId) => [
-    workspaceKeys.documents(runId),
-    workspaceFamily(runId, 'document'),
-    workspaceFamily(runId, 'document-revisions'),
-    workspaceFamily(runId, 'document-presentations'),
-  ],
-  'chair.capabilities_changed': (runId) => [workspaceKeys.chairCapabilities(runId)],
-  'motion.updated': () => [],
-  'session.updated': (runId) => [workspaceFamily(runId, 'presentation-questions')],
-};
+

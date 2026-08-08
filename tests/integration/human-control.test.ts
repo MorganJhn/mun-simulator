@@ -40,7 +40,13 @@ async function freshRun(seed: string): Promise<{ store: HarnessDatabase; app: Ha
   return { store, app, engine, runId, delegateA: app.store.delegates(runId)[0]!.id };
 }
 
-const motionPayload = { motion_type: 'moderated_caucus', topic: 'Security', total_duration_seconds: 180, speaker_time_seconds: 60 };
+// §corrective S4: the payload is the raise_motion tool contract carrying the
+// window's terminal-tool opportunity id — never the durable window id.
+function motionPayloadFor(app: HarnessApplication, runId: string): Record<string, unknown> {
+  const window = app.listParticipationWindows(runId, 'open').find((item) => item.kind === 'motion_intent');
+  if (!window) throw new Error('No open motion_intent window.');
+  return { opportunity_id: window.toolOpportunityId!, motion_type: 'moderated_caucus', topic: 'Security', total_duration_seconds: 180, speaker_time_seconds: 60 };
+}
 
 describe('human control (§7)', () => {
   it('a human-controlled delegate produces zero provider invocations and the step defers', async () => {
@@ -90,8 +96,9 @@ describe('human control (§7)', () => {
     // The principal submits against the open window; the server path resumes.
     const actor = app.delegateActorFor(runId, delegateA, 'principal-1');
     const submitted = app.submitDelegateAction(runId, actor, {
-      opportunityId: windowId, delegateId: delegateA, actionType: 'motion_intent', payload: motionPayload,
-      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 1, commandId: 'sub-commit-1',
+      opportunityId: windowId, delegateId: delegateA, actionType: 'motion_intent', payload: motionPayloadFor(app, runId),
+      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 1,
+      expectedContextVersion: 1, commandId: 'sub-commit-1',
     });
     expect(submitted.status).toBe('validated');
     expect(app.controlView(runId).blockingReason).toBe('awaiting_delegate_input');
@@ -132,8 +139,9 @@ describe('human control (§7)', () => {
     const run = app.getRun(runId);
     const actor = app.delegateActorFor(runId, delegateA, 'principal-1');
     app.submitDelegateAction(runId, actor, {
-      opportunityId: `win_${runId}_motion_intent_${run.stepSeq + 1}`, delegateId: delegateA, actionType: 'motion_intent', payload: motionPayload,
-      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 1, commandId: 'sub-assisted-1',
+      opportunityId: `win_${runId}_motion_intent_${run.stepSeq + 1}`, delegateId: delegateA, actionType: 'motion_intent', payload: motionPayloadFor(app, runId),
+      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 1,
+      expectedContextVersion: 1, commandId: 'sub-assisted-1',
     });
     const committed = await leasedAdvance(store, engine, runId);
     expect(committed.outcome).toBe('committed');
@@ -151,8 +159,9 @@ describe('human control (§7)', () => {
     const run = app.getRun(runId);
     const actor = app.delegateActorFor(runId, delegateA, 'principal-1');
     app.submitDelegateAction(runId, actor, {
-      opportunityId: `win_${runId}_motion_intent_${run.stepSeq + 1}`, delegateId: delegateA, actionType: 'motion_intent', payload: motionPayload,
-      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 1, commandId: 'sub-single-1',
+      opportunityId: `win_${runId}_motion_intent_${run.stepSeq + 1}`, delegateId: delegateA, actionType: 'motion_intent', payload: motionPayloadFor(app, runId),
+      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 1,
+      expectedContextVersion: 1, commandId: 'sub-single-1',
     });
     expect((await leasedAdvance(store, engine, runId)).outcome).toBe('committed');
     // The step committed exactly ONE authoritative motion (the human's) and
@@ -187,8 +196,9 @@ describe('human control (§7)', () => {
     // the human motion commits.
     const actor = app.delegateActorFor(runId, delegateA, 'principal-1');
     const submitted = app.submitDelegateAction(runId, actor, {
-      opportunityId: `win_${runId}_motion_intent_${run.stepSeq + 1}`, delegateId: delegateA, actionType: 'motion_intent', payload: motionPayload,
-      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 1, commandId: 'coord-sub-1',
+      opportunityId: `win_${runId}_motion_intent_${run.stepSeq + 1}`, delegateId: delegateA, actionType: 'motion_intent', payload: motionPayloadFor(app, runId),
+      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 1,
+      expectedContextVersion: 1, commandId: 'coord-sub-1',
     });
     expect(submitted.status).toBe('validated');
     const blocked = app.controlView(runId);
@@ -215,8 +225,9 @@ describe('human control (§7)', () => {
     const run = app.getRun(runId);
     const actor = app.delegateActorFor(runId, delegateA, 'principal-1');
     app.submitDelegateAction(runId, actor, {
-      opportunityId: `win_${runId}_motion_intent_${run.stepSeq + 1}`, delegateId: delegateA, actionType: 'motion_intent', payload: motionPayload,
-      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 1, commandId: 'sub-boundary-1',
+      opportunityId: `win_${runId}_motion_intent_${run.stepSeq + 1}`, delegateId: delegateA, actionType: 'motion_intent', payload: motionPayloadFor(app, runId),
+      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 1,
+      expectedContextVersion: 1, commandId: 'sub-boundary-1',
     });
     expect((await leasedAdvance(store, engine, runId)).outcome).toBe('committed');
     // ...then control returns to the agent: ending the assignment does not

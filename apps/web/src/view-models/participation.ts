@@ -211,8 +211,9 @@ function buildDocumentOperationForm(context: ParticipationWindowContext | null):
     fields.push({ key: 'expected_document_revision', label: 'Expected document revision', kind: 'number', defaultValue: 0, optional: true });
   }
   fields.push(
-    // set_title
+    // set_title / set_topic
     { key: 'title', label: 'New title', kind: 'text', dependsOn: { key: 'operation', equals: 'set_title' } },
+    { key: 'topic', label: 'New topic', kind: 'text', dependsOn: { key: 'operation', equals: 'set_topic' } },
     // add_clause
     { key: 'section', label: 'Section', kind: 'select', options: [{ value: 'preambulatory', label: 'Preambulatory' }, { value: 'operative', label: 'Operative' }], defaultValue: 'operative', dependsOn: { key: 'operation', equals: 'add_clause' } },
     { key: 'after_clause_id', label: 'After clause (optional)', kind: 'select', options: [{ value: '', label: '— end of section —' }, ...clauseSelects], optional: true, dependsOn: { key: 'operation', equals: 'add_clause' } },
@@ -343,6 +344,12 @@ function documentOperationPayload(values: Record<string, unknown>, context?: Par
     case 'set_title':
       ops.push({ type: 'set_title', expected_document_revision: expectedDocumentRevision, title: text('title') ?? '' });
       break;
+    // §corrective S5: set_topic maps to SetTopicOperationSchema exactly —
+    // the form previously offered the option without a payload mapping, so
+    // the batch failed schema validation (empty operations).
+    case 'set_topic':
+      ops.push({ type: 'set_topic', expected_document_revision: expectedDocumentRevision, topic: text('topic') ?? '' });
+      break;
     case 'add_clause':
       ops.push({
         type: 'add_clause',
@@ -470,6 +477,8 @@ export type ParticipationItemVm = {
    * the terminal tool call) and the terminal-tool opportunity id. */
   context: ParticipationWindowContext | null;
   toolOpportunityId: string | null;
+  /** §corrective S5: the window context version the submission echoes (OCC). */
+  contextVersion: number;
 };
 
 export type ParticipationProjectionInput = {
@@ -509,6 +518,7 @@ export function buildParticipationItems({ windows, controllers, delegates }: Par
         form: buildFormForWindow(window.kind, window.id, window.context),
         context: window.context,
         toolOpportunityId: window.toolOpportunityId,
+        contextVersion: window.contextVersion,
       });
     }
   }

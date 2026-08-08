@@ -13,6 +13,8 @@ import { createHash } from 'node:crypto';
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
 import type { HarnessDatabase } from '../../persistence/src/index.js';
 import type { DelegateControllerType, DelegateActionSubmission, DelegateControlAssignment, ParticipationWindowContext, ParticipationWindowKind, ParticipationWindowSettlementPolicy, ParticipationWindowStatus } from '../../contracts/src/index.js';
+import { ToolSchemas, DocumentOperationBatchSchema, type ToolName } from '../../contracts/src/index.js';
+import { Value } from '@sinclair/typebox/value';
 import { permissionsForControllerType, type DelegateGrant } from './visibility.js';
 
 export interface ParticipationWindowView {
@@ -310,6 +312,129 @@ export class DelegateControlService {
     };
   }
 
+  /** §corrective S4: the ONE terminal tool a submission may carry per window
+   * kind. A payload in provider form ({name, arguments}) must name this tool;
+   * a plain payload is validated as this tool's arguments. */
+  private static readonly TERMINAL_TOOL_FOR_WINDOW_KIND: Partial<Record<ParticipationWindowKind, ToolName>> = {
+    motion_intent: 'raise_motion',
+    procedural_vote: 'cast_vote',
+    floor_request: 'request_floor',
+    recognized_speech: 'give_speech',
+    substream_room_turn: 'submit_room_turn',
+    presentation_question: 'ask_draft_resolution_question',
+    presentation_answer: 'answer_draft_resolution_question',
+  };
+
+  /** §corrective S4: server-authoritative payload validation. Every
+   * backend-owned identity (opportunity id, ballot, room, document,
+   * question, clause, revision) must come from the persisted window
+   * context — never from client free text — and the payload must be the
+   * window kind's exact terminal tool schema. An explicit decline
+   * ({action:'no_action'}, any kind except the vote) is the agent-side
+   * end_turn no_action contract and carries nothing client-invented. */
+  private validateTerminalPayload(window: Record<string, unknown>, submission: { actionType: string; payload: unknown }, errors: string[]): void {
+    if (submission.actionType !== String(window.kind)) errors.push(`Action type ${submission.actionType} does not match the window kind ${String(window.kind)}.`);
+    const raw = submission.payload as Record<string, unknown> | null;
+    const decline = typeof raw === 'object' && raw !== null && raw.action === 'no_action' && String(window.kind) !== 'procedural_vote';
+    if (decline) return;
+    const expected = DelegateControlService.TERMINAL_TOOL_FOR_WINDOW_KIND[String(window.kind) as ParticipationWindowKind];
+    if (!expected) {
+      if (String(window.kind) === 'document_action') {
+        // §corrective S4/§5: document-operation windows (not opened by the
+        // engine today) carry a DocumentOperationBatchSchema value — every
+        // operation (including set_topic) maps 1:1 to DocumentOperationSchema.
+        if (!Value.Check(DocumentOperationBatchSchema, raw ?? {})) errors.push('The submission payload is not a valid document operation batch.');
+      } else {
+        errors.push(`No terminal tool contract is defined for window kind ${String(window.kind)}.`);
+        return;
+      }
+    } else {
+      let toolName: ToolName;
+      let args: Record<string, unknown>;
+      if (typeof raw === 'object' && raw !== null && typeof raw.name === 'string' && 'arguments' in raw) {
+        toolName = raw.name as ToolName;
+        args = (raw.arguments ?? {}) as Record<string, unknown>;
+      } else {
+        toolName = expected;
+        args = (raw ?? {}) as Record<string, unknown>;
+      }
+      if (toolName !== expected) errors.push(`The submission names tool ${toolName}, but window kind ${String(window.kind)} requires ${expected}.`);
+      // Capture before the schema guard narrows `args` to the tool union.
+      const opportunityId = args.opportunity_id;
+      if (!Value.Check(ToolSchemas[expected], args)) errors.push('The submission payload does not conform to the terminal tool schema for this window.');
+      if (opportunityId !== String(window.tool_opportunity_id ?? '')) errors.push('The payload opportunity_id does not match the open window opportunity.');
+      this.validateContextIds(window, args, errors);
+    }
+  }
+
+  /** §corrective S4: cross-check backend-owned ids/revisions in the payload
+   * against the window's persisted authoritative context_json. A legacy
+   * window without context still passes (schema + opportunity checks apply). */
+  private validateContextIds(window: Record<string, unknown>, args: Record<string, unknown>, errors: string[]): void {
+    let ctx: Record<string, unknown> | null = null;
+    try {
+      const parsed = JSON.parse(String(window.context_json ?? '{}')) as unknown;
+      ctx = typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : null;
+    } catch { ctx = null; }
+    if (!ctx || Object.keys(ctx).length === 0) return;
+    switch (String(window.kind)) {
+      case 'motion_intent': {
+        const allowed = Array.isArray(ctx.allowedMotionTypes) ? (ctx.allowedMotionTypes as string[]) : [];
+        if (typeof args.motion_type === 'string' && !allowed.includes(args.motion_type)) errors.push('The motion type is not permitted for this window.');
+        if (args.motion_type === 'present_draft_resolution') {
+          const approved = Array.isArray(ctx.approvedDraftResolutions) ? (ctx.approvedDraftResolutions as Array<{ id: string }>) : [];
+          if (typeof args.draft_resolution_id !== 'string' || !approved.some((doc) => doc.id === args.draft_resolution_id)) errors.push('The draft resolution is not an approved presentation choice for this window.');
+        }
+        break;
+      }
+      case 'procedural_vote': {
+        if (typeof ctx.ballotId === 'string' && args.ballot_id !== ctx.ballotId) errors.push('The ballot does not match the window context.');
+        break;
+      }
+      case 'substream_room_turn': {
+        if (typeof ctx.roomId === 'string' && args.room_id !== ctx.roomId) errors.push('The room does not match the window context.');
+        break;
+      }
+      case 'presentation_question': {
+        if (typeof ctx.draftResolutionId === 'string' && args.draft_resolution_id !== ctx.draftResolutionId) errors.push('The draft resolution does not match the window context.');
+        if (typeof args.clause_id === 'string' && Array.isArray(ctx.clauseOptions) && !(ctx.clauseOptions as Array<{ id: string }>).some((clause) => clause.id === args.clause_id)) errors.push('The cited clause is not part of the presented draft resolution.');
+        break;
+      }
+      case 'presentation_answer': {
+        if (typeof ctx.draftResolutionId === 'string' && args.draft_resolution_id !== ctx.draftResolutionId) errors.push('The draft resolution does not match the window context.');
+        if (typeof ctx.questionId === 'string' && args.question_id !== ctx.questionId) errors.push('The question does not match the window context.');
+        break;
+      }
+      case 'document_action': {
+        if (typeof ctx.documentId === 'string' && args.document_id !== undefined && args.document_id !== ctx.documentId) errors.push('The document does not match the window context.');
+        if (typeof ctx.currentRevision === 'number' && typeof args.expected_document_revision === 'number' && args.expected_document_revision !== ctx.currentRevision) errors.push('The document revision does not match the window context.');
+        // §corrective S5: every clause/subclause identity in the operations
+        // must exist in the window context at the context's revision.
+        const clauses = Array.isArray(ctx.clauses) ? (ctx.clauses as Array<{ id: string; revision: number; subclauses: Array<{ id: string; revision: number }> }>) : [];
+        const operations = Array.isArray(args.operations) ? (args.operations as Array<Record<string, unknown>>) : [];
+        for (const operation of operations) {
+          const clauseId = typeof operation.clause_id === 'string' ? operation.clause_id : typeof operation.target_id === 'string' ? operation.target_id : null;
+          if (clauseId !== null && !clauses.some((clause) => clause.id === clauseId)) errors.push(`The operation references clause ${clauseId}, which is not part of the window document.`);
+          if (typeof operation.expected_clause_revision === 'number') {
+            const clause = clauses.find((item) => item.id === clauseId);
+            if (clause !== undefined && operation.expected_clause_revision !== clause.revision) errors.push('The operation clause revision does not match the window context.');
+          }
+          if (typeof operation.subclause_id === 'string') {
+            const parent = clauses.find((item) => item.subclauses.some((sub) => sub.id === operation.subclause_id));
+            if (parent === undefined) errors.push(`The operation references subclause ${String(operation.subclause_id)}, which is not part of the window document.`);
+          }
+          if (typeof operation.expected_subclause_revision === 'number' && typeof operation.subclause_id === 'string') {
+            const sub = clauses.flatMap((item) => item.subclauses).find((item) => item.id === operation.subclause_id);
+            if (sub !== undefined && operation.expected_subclause_revision !== sub.revision) errors.push('The operation subclause revision does not match the window context.');
+          }
+        }
+        break;
+      }
+      // floor_request / recognized_speech carry no backend-owned id beyond
+      // opportunity_id (checked in validateTerminalPayload).
+    }
+  }
+
   /** A human/assisted principal submits an action against an open opportunity.
    * Validated against committed state exactly; a rejected submission never
    * disturbs a running worker. Idempotent by command id. The actor is
@@ -325,6 +450,9 @@ export class DelegateControlService {
     expectedPhase: string;
     expectedSessionId: string | null;
     expectedOpportunityRevision: number;
+    /** §corrective S5: real OCC — the window context_version the client
+     * echoed; a stale echo is rejected. */
+    expectedContextVersion: number;
     commandId: string;
   }): DelegateActionSubmission {
     const run = this.store.getRun(runId);
@@ -341,8 +469,19 @@ export class DelegateControlService {
     const window = this.store.participationWindowRows(runId, 'open').find((row) => row.id === submission.opportunityId);
     const errors: string[] = [];
     if (!window) errors.push('No open participation window matches the opportunity.');
-    else if (submission.expectedOpportunityRevision !== Number(window.revision ?? 1)) {
-      errors.push(`Expected opportunity revision ${submission.expectedOpportunityRevision}; the window is at revision ${String(window.revision ?? 1)}.`);
+    else {
+      if (submission.expectedOpportunityRevision !== Number(window.revision ?? 1)) {
+        errors.push(`Expected opportunity revision ${submission.expectedOpportunityRevision}; the window is at revision ${String(window.revision ?? 1)}.`);
+      }
+      // §corrective S5: real OCC — the echoed context version must equal the
+      // window's current context version (a stale client context is
+      // rejected; the backend stays authoritative).
+      if (submission.expectedContextVersion !== Number(window.context_version ?? 1)) {
+        errors.push(`Expected context version ${submission.expectedContextVersion}; the window context is at version ${String(window.context_version ?? 1)}.`);
+      }
+      // §corrective S4: exact terminal tool schema, exact opportunity id,
+      // and backend-owned ids/revisions against the window context.
+      this.validateTerminalPayload(window, submission, errors);
     }
     if (submission.expectedStepSeq !== run.stepSeq) errors.push(`Expected step ${submission.expectedStepSeq}; committed step is ${run.stepSeq}.`);
     if (submission.expectedPhase !== run.phase) errors.push(`Expected phase ${submission.expectedPhase}; committed phase is ${run.phase}.`);
@@ -365,6 +504,7 @@ export class DelegateControlService {
       expectedPhase: submission.expectedPhase,
       expectedSessionId: submission.expectedSessionId,
       expectedOpportunityRevision: submission.expectedOpportunityRevision,
+      expectedContextVersion: submission.expectedContextVersion,
       principalId: actor.principalId,
       commandId: submission.commandId,
       status,

@@ -74,13 +74,20 @@ function motionFor(kind: string, opportunityId: string): Record<string, unknown>
   return { opportunity_id: opportunityId, motion_type: 'consultation_of_whole', topic: 'Outer space', total_duration_seconds: 300, turn_duration_seconds: 60 };
 }
 
-function sessionPayloadFor(windowKind: string, opportunityId: string): Record<string, unknown> {
-  switch (windowKind) {
-    case 'motion_intent': return { opportunity_id: opportunityId };
-    case 'recognized_speech': return { opportunity_id: opportunityId, text: 'Remarks.' };
-    case 'floor_request': return { opportunity_id: opportunityId };
-    case 'procedural_vote': return { opportunity_id: opportunityId, ballot_id: 'ballot_current', choice: 'yes' };
-    default: return { opportunity_id: opportunityId };
+// §corrective S4: payloads carry the window's terminal-tool opportunity id
+// and backend-owned ids from the persisted window context (never the durable
+// window id, never placeholders).
+function sessionPayloadFor(window: Record<string, unknown>): Record<string, unknown> {
+  const toolOpportunityId = String(window.tool_opportunity_id ?? '');
+  let context: Record<string, unknown> = {};
+  try { context = JSON.parse(String(window.context_json ?? '{}')) as Record<string, unknown>; } catch { context = {}; }
+  switch (String(window.kind)) {
+    case 'motion_intent': return { opportunity_id: toolOpportunityId, motion_type: 'moderated_caucus', topic: 'Security', total_duration_seconds: 180, speaker_time_seconds: 60 };
+    case 'recognized_speech': return { opportunity_id: toolOpportunityId, text: 'Remarks.' };
+    case 'floor_request': return { opportunity_id: toolOpportunityId };
+    case 'procedural_vote': return { opportunity_id: toolOpportunityId, ballot_id: typeof context.ballotId === 'string' ? context.ballotId : 'ballot_current', choice: 'yes' };
+    case 'substream_room_turn': return { opportunity_id: toolOpportunityId, room_id: typeof context.roomId === 'string' ? context.roomId : '', room_actions: [], terminal_action: 'yield_room_turn' };
+    default: return { opportunity_id: toolOpportunityId };
   }
 }
 
@@ -104,10 +111,12 @@ describe('§14 coordinator boundary pauses per session kind (CTRL-04 e2e)', () =
     expect(deferred.outcome).toBe('deferred');
     const run = app.getRun(runId);
     const windowId = `win_${runId}_motion_intent_${run.stepSeq + 1}`;
+    const motionWindow = app.listParticipationWindows(runId, 'open').find((item) => item.kind === 'motion_intent')!;
     const actor = app.delegateActorFor(runId, delegateA, 'principal-1');
     const submitted = app.submitDelegateAction(runId, actor, {
-      opportunityId: windowId, delegateId: delegateA, actionType: 'motion_intent', payload: motionFor(motionType, windowId),
-      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 1, commandId: `bound-${motionType}`,
+      opportunityId: windowId, delegateId: delegateA, actionType: 'motion_intent', payload: motionFor(motionType, motionWindow.toolOpportunityId!),
+      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 1,
+      expectedContextVersion: motionWindow.contextVersion, commandId: `bound-${motionType}`,
     });
     expect(submitted.status).toBe('validated');
     expect((await leasedAdvance(store, engine, runId)).outcome).toBe('committed');
@@ -144,10 +153,11 @@ describe('§14 coordinator boundary pauses per session kind (CTRL-04 e2e)', () =
         submissions += 1;
         const actor2 = app.delegateActorFor(runId, delegateA, 'principal-1');
         app.submitDelegateAction(runId, actor2, {
-          opportunityId: String(window.id), delegateId: delegateA, actionType: String(window.kind), payload: sessionPayloadFor(String(window.kind), String(window.id)),
+          opportunityId: String(window.id), delegateId: delegateA, actionType: String(window.kind), payload: sessionPayloadFor(window),
           expectedStepSeq: current.stepSeq, expectedPhase: current.phase,
           expectedSessionId: (store.state(runId) as { activeSession: { id: string } | null }).activeSession?.id ?? null,
-          expectedOpportunityRevision: Number(window.revision ?? 1), commandId: `bound-sub-${submissions}`,
+          expectedOpportunityRevision: Number(window.revision ?? 1),
+          expectedContextVersion: Number(window.context_version ?? 1), commandId: `bound-sub-${submissions}`,
         });
       }
       // Continue boundary execution toward the session (a non-session pause

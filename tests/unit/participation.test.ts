@@ -164,6 +164,18 @@ describe('§13 domain participation forms (CTRL-03)', () => {
     }
   });
 
+  it('§corrective S5: the document form exposes a topic field for set_topic and maps it to the schema operation', () => {
+    const context: ParticipationWindowContext = { kind: 'document_action', toolOpportunityId: 'opp_doc', documentId: 'doc_3', currentRevision: 1, clauses: [] };
+    const items = project([window({ id: 'win_doc', kind: 'document_action', context })], [assignment('del_a', 'human')]);
+    const form = items[0]!.form;
+    expect(form.kind).toBe('document_operation');
+    const topic = form.fields.find((field) => field.dependsOn?.equals === 'set_topic');
+    expect(topic?.key).toBe('topic');
+    const batch = submissionPayloadFor('document_action', { operation: 'set_topic', topic: 'Re-topic', rationale: 'r' }, context) as { operations: Array<Record<string, unknown>> };
+    expect(batch.operations[0]).toMatchObject({ type: 'set_topic', expected_document_revision: 1, topic: 'Re-topic' });
+    expect(Value.Check(DocumentOperationBatchSchema, batch)).toBe(true);
+  });
+
   it('motion form builds the moderated-caucus tool arguments', () => {
     const payload = submissionPayloadFor('motion_intent', { motion_type: 'moderated_caucus', topic: 'Outer space', total_duration_seconds: 300, speaker_time_seconds: 60, opportunity_id: 'win_1' });
     expect(payload).toEqual({ opportunity_id: 'win_1', motion_type: 'moderated_caucus', topic: 'Outer space', total_duration_seconds: 300, speaker_time_seconds: 60 });
@@ -329,6 +341,9 @@ describe('§13 payloads conform to the terminal tool schemas (CTRL-03)', () => {
     };
     const cases: Array<Record<string, unknown>> = [
       { operation: 'set_title', title: 'Renamed', rationale: 'r' },
+      // §corrective S5: set_topic maps to SetTopicOperationSchema exactly
+      // (the form previously offered the option without a payload mapping).
+      { operation: 'set_topic', topic: 'Re-topic', rationale: 'r' },
       { operation: 'add_clause', section: 'preambulatory', text: 'Noting…', clause_id: 'web_1', rationale: 'r' },
       { operation: 'edit_clause', clause_id: 'cl_a', text: 'Reworded', rationale: 'r' },
       { operation: 'delete_clause', clause_id: 'cl_a', rationale: 'r' },

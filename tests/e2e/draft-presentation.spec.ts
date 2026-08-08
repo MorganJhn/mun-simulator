@@ -80,7 +80,6 @@ test.describe('phase 6 draft-resolution presentation', () => {
       allMoments.push(...pageResult.moments);
     }
     const kinds = allMoments.map((moment) => moment.kind);
-    console.log('DRP-DEBUG total', pageResult.total, 'collected', allMoments.length, 'firstPageHasEarlier', pageResult.hasEarlier, 'kinds', JSON.stringify([...new Set(kinds)]));
     expect(kinds).toContain('document_presentation');
     expect(kinds).toContain('question_exchange');
     const exchanges = allMoments.filter((moment) => moment.kind === 'question_exchange');

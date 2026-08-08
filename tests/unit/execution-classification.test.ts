@@ -52,4 +52,12 @@ describe('provider failure classification (EXEC-01)', () => {
     const coded = Object.assign(new Error('x'), { code: 'provider_timeout' });
     expect(toExecutionError(coded).kind).toBe('provider_timeout');
   });
+
+  it('classifies an HTTP request rejection (4xx) as provider_request_rejected', () => {
+    const rejected = Object.assign(new Error('Provider request rejected: 401'), { code: 'provider_request_rejected' });
+    expect(toExecutionError(rejected).kind).toBe('provider_request_rejected');
+    // The explicit code wins over the transport-marker heuristic.
+    const both = Object.assign(new Error('Provider request rejected: 403 fetch failed'), { code: 'provider_request_rejected' });
+    expect(toExecutionError(both).kind).toBe('provider_request_rejected');
+  });
 });

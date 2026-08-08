@@ -117,6 +117,7 @@ export function appError(message: string, code?: string): AppError {
     case 'provider_capability_error':
     case 'provider_transport':
     case 'provider_timeout':
+    case 'provider_request_rejected':
     case 'provider_error':
       return new ProviderError(message, code);
     default:
@@ -152,7 +153,13 @@ export function toHttpError(error: unknown): HttpErrorView {
   if (error instanceof StaleExpectationError) return typed(409, 'stale_expectations');
   if (error instanceof ConflictError) return typed(409, 'conflict');
   if (error instanceof ValidationError) return typed(400, 'invalid_request');
-  if (error instanceof ProviderError) return typed(422, 'provider_error');
+  // §corrective S7: provider failure taxonomy — transport → 502, timeout →
+  // 504, request/capability rejection → 422 (the "appropriate 4xx").
+  if (error instanceof ProviderError) {
+    if (error.code === 'provider_transport') return typed(502, 'provider_transport');
+    if (error.code === 'provider_timeout') return typed(504, 'provider_timeout');
+    return typed(422, error.code ?? 'provider_error');
+  }
   if (error instanceof InternalInvariantError) return typed(500, 'internal_invariant', true);
   if (typeof known.statusCode === 'number' && known.statusCode >= 400 && known.statusCode < 600) return typed(known.statusCode, 'internal_error');
   if (typeof known.code === 'string') return toHttpError(appError(message, known.code));

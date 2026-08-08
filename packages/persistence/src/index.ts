@@ -223,6 +223,7 @@ export class HarnessDatabase {
     36: '036_blocking_query_indexes.sql',
     37: '037_planning_snapshot_indexes.sql',
     38: '038_control_assignment_created_at.sql',
+    39: '039_submission_context_version.sql',
   };
   private applyMigrations(): void {
     this.db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
@@ -1462,9 +1463,9 @@ for (const change of effects.documentStatusChanges ?? []) {
       ? this.db.prepare('SELECT * FROM participation_windows WHERE run_id=? ORDER BY created_at,id').all(runId) as Array<Record<string, unknown>>
       : this.db.prepare('SELECT * FROM participation_windows WHERE run_id=? AND status=? ORDER BY created_at,id').all(runId, status) as Array<Record<string, unknown>>;
   }
-  insertDelegateActionSubmission(record: { id: string; runId: string; opportunityId: string; delegateId: string; actionType: string; payloadJson: string; payloadHash: string; expectedStepSeq: number; expectedPhase: string; expectedSessionId: string | null; expectedOpportunityRevision: number; principalId: string; commandId: string; status: 'received' | 'validated' | 'rejected' | 'consumed' }): void {
-    this.db.prepare('INSERT INTO delegate_action_submissions(id,run_id,opportunity_id,delegate_id,action_type,payload_json,payload_hash,expected_step_seq,expected_phase,expected_session_id,expected_opportunity_revision,principal_id,command_id,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-      .run(record.id, record.runId, record.opportunityId, record.delegateId, record.actionType, record.payloadJson, record.payloadHash, record.expectedStepSeq, record.expectedPhase, record.expectedSessionId, record.expectedOpportunityRevision, record.principalId, record.commandId, record.status, now());
+  insertDelegateActionSubmission(record: { id: string; runId: string; opportunityId: string; delegateId: string; actionType: string; payloadJson: string; payloadHash: string; expectedStepSeq: number; expectedPhase: string; expectedSessionId: string | null; expectedOpportunityRevision: number; expectedContextVersion: number; principalId: string; commandId: string; status: 'received' | 'validated' | 'rejected' | 'consumed' }): void {
+    this.db.prepare('INSERT INTO delegate_action_submissions(id,run_id,opportunity_id,delegate_id,action_type,payload_json,payload_hash,expected_step_seq,expected_phase,expected_session_id,expected_opportunity_revision,expected_context_version,principal_id,command_id,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(record.id, record.runId, record.opportunityId, record.delegateId, record.actionType, record.payloadJson, record.payloadHash, record.expectedStepSeq, record.expectedPhase, record.expectedSessionId, record.expectedOpportunityRevision, record.expectedContextVersion, record.principalId, record.commandId, record.status, now());
   }
   settleParticipationWindow(windowId: string, status: string, closedStepId: string | null): void {
     this.db.prepare("UPDATE participation_windows SET status=?,closed_step_id=?,updated_at=? WHERE id=?").run(status, closedStepId, now(), windowId);

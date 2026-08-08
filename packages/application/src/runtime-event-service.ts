@@ -23,6 +23,18 @@ export class RuntimeEventService {
     return event;
   }
 
+  /** §corrective S1: append a durable event WITHOUT fanning it out. The
+   * caller publishes it via publishStaged() once every FK dependency the
+   * live projection references (e.g. the step_attempts row) is committed in
+   * the surrounding transaction — a live listener that folds the event into
+   * the projection before its referenced rows exist would fail the moment
+   * write and leave a permanently skipped sequence. */
+  append(input: NewRuntimeEvent): RuntimeEvent { return this.store.append(input); }
+
+  /** §corrective S1: fan out an event previously appended via append() and
+   * advance the process watermark. */
+  publishStaged(event: RuntimeEvent): void { this.publish(event); }
+
   emitMany(inputs: NewRuntimeEvent[]): RuntimeEvent[] {
     const events = this.store.appendMany(inputs);
     for (const event of events) this.publish(event);

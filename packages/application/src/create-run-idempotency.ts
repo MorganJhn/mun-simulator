@@ -126,14 +126,19 @@ export class CreateRunIdempotency {
     }
     const waiter = this.waiters.get(commandId);
     if (waiter) {
+      // Bounded await: even a local owner that died mid-bootstrap cannot
+      // hang duplicates forever; after the deadline we re-read durable
+      // state and fall into the bounded poll path.
+      // §corrective S7: the deadline timer must not outlive the race —
+      // when the real waiter wins, cancel it (and never hold the process
+      // open with an unref'd pending timer).
+      const { promise: timeout, resolve: resolveTimeout } = Promise.withResolvers<void>();
+      const timer = setTimeout(resolveTimeout, this.pollDeadlineMs);
+      timer.unref?.();
       try {
-        // Bounded await: even a local owner that died mid-bootstrap cannot
-        // hang duplicates forever; after the deadline we re-read durable
-        // state and fall into the bounded poll path.
-        const { promise: timeout, resolve: resolveTimeout } = Promise.withResolvers<void>();
-        setTimeout(resolveTimeout, this.pollDeadlineMs);
         await Promise.race([waiter.promise, timeout]);
       } finally {
+        clearTimeout(timer);
         if (this.waiters.get(commandId) === waiter) this.waiters.delete(commandId);
       }
       // The local owner has finished (or the wait timed out); the durable
@@ -156,8 +161,10 @@ export class CreateRunIdempotency {
     const deadline = Date.now() + this.pollDeadlineMs;
     while (Date.now() < deadline) {
       const { promise: tick, resolve: resolveTick } = Promise.withResolvers<void>();
-      setTimeout(resolveTick, intervalMs);
+      const tickTimer = setTimeout(resolveTick, intervalMs);
+      tickTimer.unref?.();
       await tick;
+      clearTimeout(tickTimer);
       intervalMs = Math.min(intervalMs * 2, this.pollMaxIntervalMs);
       const record = this.store.getCreateRequest(commandId);
       if (!record) throw new ConflictError('The create reservation disappeared.', 'create_reservation_lost');

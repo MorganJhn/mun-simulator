@@ -111,7 +111,7 @@ describe('public export allowlist (§12)', () => {
       id: 'sub_private_1', runId, opportunityId: 'opp_private_1', delegateId: first.id, actionType: 'raise_motion',
       payloadJson: JSON.stringify({ motion_type: 'moderated_caucus', note: SUBMISSION_MARKER }),
       payloadHash: createHash('sha256').update(SUBMISSION_MARKER).digest('hex'),
-      expectedStepSeq: 1, expectedPhase: 'motion_window', expectedSessionId: null, expectedOpportunityRevision: 0,
+      expectedStepSeq: 1, expectedPhase: 'motion_window', expectedSessionId: null, expectedOpportunityRevision: 0, expectedContextVersion: 1,
       principalId: PRINCIPAL, commandId: 'cmd_private_1', status: 'validated',
     });
 

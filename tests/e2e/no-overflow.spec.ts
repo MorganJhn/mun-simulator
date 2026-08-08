@@ -25,7 +25,6 @@ test('no document-level horizontal overflow at any supported width (directive §
       });
       return { sw: document.documentElement.scrollWidth, iw: window.innerWidth, overflowers: overflowers.slice(0, 10) };
     });
-    console.log(`OVERFLOW-CHECK @${width} ` + JSON.stringify(info));
     expect(info.overflowers, `overflow at ${width}px`).toEqual([]);
   }
 });

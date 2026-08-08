@@ -43,12 +43,16 @@ import type { ActivityType, TraceNodeView as TraceNodeViewType } from '../../dom
 
 export type Sqlite = InstanceType<typeof Database>;
 
-/** §corrective F2: the stable keyset cursor of the moment order
- * (first_stream_seq, last_stream_seq, id). Opaque-encoded at the HTTP
- * boundary; the collection can grow while older pages stay anchored. */
+/** §corrective S3: the IMMUTABLE keyset cursor of the moment order
+ * (first_stream_seq, id). `first_stream_seq` is written once at moment
+ * creation and never updated (the upsert CAS only advances
+ * `last_stream_seq`), and `id` is fixed — so a page's identity can never
+ * shift under a loaded page, even when a later event updates a moment.
+ * `last_stream_seq`, revision, and status are deliberately NOT part of the
+ * page identity. Opaque-encoded at the HTTP boundary; the collection can
+ * grow while older pages stay anchored. */
 export interface MomentCursor {
   firstStreamSeq: number;
-  lastStreamSeq: number;
   id: string;
 }
 
@@ -67,11 +71,10 @@ export function decodeMomentCursor(encoded: string): MomentCursor {
   }
   const candidate = parsed as Partial<MomentCursor>;
   if (typeof candidate.firstStreamSeq !== 'number' || !Number.isFinite(candidate.firstStreamSeq) || candidate.firstStreamSeq < 0
-    || typeof candidate.lastStreamSeq !== 'number' || !Number.isFinite(candidate.lastStreamSeq) || candidate.lastStreamSeq < 0
     || typeof candidate.id !== 'string' || candidate.id === '') {
     throw Object.assign(new Error('The stream cursor is malformed.'), { code: 'invalid_request' });
   }
-  return { firstStreamSeq: candidate.firstStreamSeq, lastStreamSeq: candidate.lastStreamSeq, id: candidate.id };
+  return { firstStreamSeq: candidate.firstStreamSeq, id: candidate.id };
 }
 
 export class DefaultClock implements Clock {
@@ -477,40 +480,41 @@ export class SqliteStreamMomentRepository implements StreamMomentRepository {
   }
   listPage(runId: string, offset: number, limit: number, publicOnly = false, projectorName = 'committee-stream-v1'): StreamMoment[] {
     const filter = publicOnly ? " AND visibility IN ('public','system')" : '';
-    return (this.db.prepare(`SELECT * FROM stream_moments WHERE run_id=? AND projector_name=?${filter} ORDER BY first_stream_seq,last_stream_seq,id LIMIT ? OFFSET ?`).all(runId, projectorName, limit, offset) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
+    return (this.db.prepare(`SELECT * FROM stream_moments WHERE run_id=? AND projector_name=?${filter} ORDER BY first_stream_seq,id LIMIT ? OFFSET ?`).all(runId, projectorName, limit, offset) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
   }
-  /** §corrective F2: stable keyset cursor — (first_stream_seq, last_stream_seq,
-   * id) is the total moment order. A live tail can grow while older pages are
-   * loaded; keyset pagination never re-anchors existing pages the way OFFSET
-   * does. */
+  /** §corrective S3: the tail page of the IMMUTABLE order
+   * (first_stream_seq, id) — `last_stream_seq` is deliberately not part of
+   * the order (it mutates when a later event updates a moment, which would
+   * re-anchor loaded pages). */
   listTail(runId: string, limit: number, publicOnly = false, projectorName = 'committee-stream-v1'): StreamMoment[] {
     const filter = publicOnly ? " AND visibility IN ('public','system')" : '';
-    const rows = this.db.prepare(`SELECT * FROM stream_moments WHERE run_id=? AND projector_name=?${filter} ORDER BY first_stream_seq DESC,last_stream_seq DESC,id DESC LIMIT ?`).all(runId, projectorName, limit) as Array<Record<string, unknown>>;
+    const rows = this.db.prepare(`SELECT * FROM stream_moments WHERE run_id=? AND projector_name=?${filter} ORDER BY first_stream_seq DESC,id DESC LIMIT ?`).all(runId, projectorName, limit) as Array<Record<string, unknown>>;
     return rows.reverse().map((row) => this.mapRow(row));
   }
   /** The page strictly OLDER than `before`, ascending (the caller prepends it
-   * before the live page). */
+   * before the live page). §corrective S3: anchored on (first_stream_seq,
+   * id) only. */
   listBefore(runId: string, before: MomentCursor, limit: number, publicOnly = false, projectorName = 'committee-stream-v1'): StreamMoment[] {
     const filter = publicOnly ? " AND visibility IN ('public','system')" : '';
-    const rows = this.db.prepare(`SELECT * FROM stream_moments WHERE run_id=? AND projector_name=?${filter} AND (first_stream_seq<? OR (first_stream_seq=? AND last_stream_seq<?) OR (first_stream_seq=? AND last_stream_seq=? AND id<?)) ORDER BY first_stream_seq DESC,last_stream_seq DESC,id DESC LIMIT ?`).all(runId, projectorName, before.firstStreamSeq, before.firstStreamSeq, before.lastStreamSeq, before.firstStreamSeq, before.lastStreamSeq, before.id, limit) as Array<Record<string, unknown>>;
+    const rows = this.db.prepare(`SELECT * FROM stream_moments WHERE run_id=? AND projector_name=?${filter} AND (first_stream_seq<? OR (first_stream_seq=? AND id<?)) ORDER BY first_stream_seq DESC,id DESC LIMIT ?`).all(runId, projectorName, before.firstStreamSeq, before.firstStreamSeq, before.id, limit) as Array<Record<string, unknown>>;
     return rows.reverse().map((row) => this.mapRow(row));
   }
   /** The page strictly NEWER than `after`, ascending. */
   listAfter(runId: string, after: MomentCursor, limit: number, publicOnly = false, projectorName = 'committee-stream-v1'): StreamMoment[] {
     const filter = publicOnly ? " AND visibility IN ('public','system')" : '';
-    return (this.db.prepare(`SELECT * FROM stream_moments WHERE run_id=? AND projector_name=?${filter} AND (first_stream_seq>? OR (first_stream_seq=? AND last_stream_seq>?) OR (first_stream_seq=? AND last_stream_seq=? AND id>?)) ORDER BY first_stream_seq,last_stream_seq,id LIMIT ?`).all(runId, projectorName, after.firstStreamSeq, after.firstStreamSeq, after.lastStreamSeq, after.firstStreamSeq, after.lastStreamSeq, after.id, limit) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
+    return (this.db.prepare(`SELECT * FROM stream_moments WHERE run_id=? AND projector_name=?${filter} AND (first_stream_seq>? OR (first_stream_seq=? AND id>?)) ORDER BY first_stream_seq,id LIMIT ?`).all(runId, projectorName, after.firstStreamSeq, after.firstStreamSeq, after.id, limit) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
   }
   /** Whether any moment exists strictly older than `before` (the keyset
    * predicate mirrored — bounded by LIMIT 1, never a full scan). */
   hasBefore(runId: string, before: MomentCursor, publicOnly = false, projectorName = 'committee-stream-v1'): boolean {
     const filter = publicOnly ? " AND visibility IN ('public','system')" : '';
-    const row = this.db.prepare(`SELECT 1 FROM stream_moments WHERE run_id=? AND projector_name=?${filter} AND (first_stream_seq<? OR (first_stream_seq=? AND last_stream_seq<?) OR (first_stream_seq=? AND last_stream_seq=? AND id<?)) ORDER BY first_stream_seq DESC,last_stream_seq DESC,id DESC LIMIT 1`).get(runId, projectorName, before.firstStreamSeq, before.firstStreamSeq, before.lastStreamSeq, before.firstStreamSeq, before.lastStreamSeq, before.id) as unknown;
+    const row = this.db.prepare(`SELECT 1 FROM stream_moments WHERE run_id=? AND projector_name=?${filter} AND (first_stream_seq<? OR (first_stream_seq=? AND id<?)) ORDER BY first_stream_seq DESC,id DESC LIMIT 1`).get(runId, projectorName, before.firstStreamSeq, before.firstStreamSeq, before.id) as unknown;
     return row !== undefined;
   }
   /** Whether any moment exists strictly newer than `after`. */
   hasAfter(runId: string, after: MomentCursor, publicOnly = false, projectorName = 'committee-stream-v1'): boolean {
     const filter = publicOnly ? " AND visibility IN ('public','system')" : '';
-    const row = this.db.prepare(`SELECT 1 FROM stream_moments WHERE run_id=? AND projector_name=?${filter} AND (first_stream_seq>? OR (first_stream_seq=? AND last_stream_seq>?) OR (first_stream_seq=? AND last_stream_seq=? AND id>?)) ORDER BY first_stream_seq,last_stream_seq,id LIMIT 1`).get(runId, projectorName, after.firstStreamSeq, after.firstStreamSeq, after.lastStreamSeq, after.firstStreamSeq, after.lastStreamSeq, after.id) as unknown;
+    const row = this.db.prepare(`SELECT 1 FROM stream_moments WHERE run_id=? AND projector_name=?${filter} AND (first_stream_seq>? OR (first_stream_seq=? AND id>?)) ORDER BY first_stream_seq,id LIMIT 1`).get(runId, projectorName, after.firstStreamSeq, after.firstStreamSeq, after.id) as unknown;
     return row !== undefined;
   }
   countForRun(runId: string, publicOnly = false, projectorName = 'committee-stream-v1'): number {
@@ -539,7 +543,19 @@ export class SqliteStreamMomentRepository implements StreamMomentRepository {
     const row = this.db.prepare('SELECT rebuild_in_progress FROM stream_projection_state WHERE run_id=? AND projector_name=?').get(runId, projectorName) as { rebuild_in_progress: number } | undefined;
     return row?.rebuild_in_progress === 1;
   }
+  /** §corrective S1: monotonic/CAS state advancement — the offset only ever
+   * moves FORWARD. Concurrent syncTo/applyForSse from multiple processes can
+   * race a lagging writer; a regressed offset would make a later reader
+   * re-apply (idempotent) events and, worse, could re-anchor a gap. */
   setProjectionState(runId: string, projectorName: string, projectionVersion: number, lastStreamSeq: number): void {
+    this.db.prepare('INSERT INTO stream_projection_state(run_id,projector_name,projection_version,last_stream_seq,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(run_id,projector_name) DO UPDATE SET projection_version=excluded.projection_version,last_stream_seq=excluded.last_stream_seq,updated_at=excluded.updated_at WHERE excluded.last_stream_seq > stream_projection_state.last_stream_seq')
+      .run(runId, projectorName, projectionVersion, lastStreamSeq, new Date().toISOString());
+  }
+  /** Unconditional offset write — REBUILD/RESET ONLY (the claim lease in
+   * claimRebuild already fenced competing writers). The CAS in
+   * setProjectionState would refuse the reset to 0, so the rebuild path
+   * must be able to re-anchor explicitly. */
+  resetProjectionState(runId: string, projectorName: string, projectionVersion: number, lastStreamSeq: number): void {
     this.db.prepare('INSERT INTO stream_projection_state(run_id,projector_name,projection_version,last_stream_seq,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(run_id,projector_name) DO UPDATE SET projection_version=excluded.projection_version,last_stream_seq=excluded.last_stream_seq,updated_at=excluded.updated_at')
       .run(runId, projectorName, projectionVersion, lastStreamSeq, new Date().toISOString());
   }

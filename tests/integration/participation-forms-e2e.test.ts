@@ -17,20 +17,28 @@ import { leasedAdvance } from '../../packages/test-support/src/index.js';
 
 const SCENARIOS = resolve(process.cwd(), 'scenarios');
 
-/** Domain-form-shaped tool arguments per window kind (the same payloads the
- * web participation forms build — pinned by the unit schema tests). */
-function payloadFor(windowKind: string, opportunityId: string): Record<string, unknown> {
-  switch (windowKind) {
+/** §corrective S4: tool arguments per window kind (the same payloads the web
+ * participation forms build — pinned by the unit schema tests). The payload
+ * carries the window's terminal-tool opportunity id and backend-owned ids
+ * from the persisted window context — never the durable window id, never
+ * placeholders. */
+function payloadFor(window: Record<string, unknown>): Record<string, unknown> {
+  const toolOpportunityId = String(window.tool_opportunity_id ?? '');
+  let context: Record<string, unknown> = {};
+  try { context = JSON.parse(String(window.context_json ?? '{}')) as Record<string, unknown>; } catch { context = {}; }
+  switch (String(window.kind)) {
     case 'motion_intent':
-      return { opportunity_id: opportunityId, motion_type: 'moderated_caucus', topic: 'Security', total_duration_seconds: 180, speaker_time_seconds: 60 };
+      return { opportunity_id: toolOpportunityId, motion_type: 'moderated_caucus', topic: 'Security', total_duration_seconds: 180, speaker_time_seconds: 60 };
     case 'recognized_speech':
-      return { opportunity_id: opportunityId, text: 'Distinguished delegates, we must act on transparency and verification.' };
+      return { opportunity_id: toolOpportunityId, text: 'Distinguished delegates, we must act on transparency and verification.' };
     case 'floor_request':
-      return { opportunity_id: opportunityId };
+      return { opportunity_id: toolOpportunityId };
     case 'procedural_vote':
-      return { opportunity_id: opportunityId, ballot_id: 'ballot_current', choice: 'yes' };
+      return { opportunity_id: toolOpportunityId, ballot_id: typeof context.ballotId === 'string' ? context.ballotId : 'ballot_current', choice: 'yes' };
+    case 'substream_room_turn':
+      return { opportunity_id: toolOpportunityId, room_id: typeof context.roomId === 'string' ? context.roomId : '', room_actions: [], terminal_action: 'yield_room_turn' };
     default:
-      return { opportunity_id: opportunityId };
+      return { opportunity_id: toolOpportunityId };
   }
 }
 
@@ -75,11 +83,12 @@ describe('§13 executable participation surface (CTRL-03)', () => {
           opportunityId,
           delegateId: delegateA,
           actionType: String(window.kind),
-          payload: payloadFor(String(window.kind), opportunityId),
+          payload: payloadFor(window),
           expectedStepSeq: run.stepSeq,
           expectedPhase: run.phase,
           expectedSessionId: (store.state(runId) as { activeSession: { id: string } | null }).activeSession?.id ?? null,
           expectedOpportunityRevision: Number(window.revision ?? 1),
+          expectedContextVersion: Number(window.context_version ?? 1),
           commandId: `forms-${submissions}`,
         });
         expect(submitted.status).toBe('validated');

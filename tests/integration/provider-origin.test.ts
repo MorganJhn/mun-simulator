@@ -312,6 +312,73 @@ describe('provider route authorization (SEC-01/PRIV-03)', () => {
       }
     });
 
+    it('a raw API key cannot create a persistent run (probe-only); explicit_dev runs need a profile', async () => {
+      const root = mkdtempSync(join(tmpdir(), 'mun-s6-'));
+      const store = new HarnessDatabase(join(root, 'db.sqlite'));
+      const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+      try {
+        // Raw key with explicit_dev: rejected — the key cannot be persisted,
+        // so a restart-safe run has no way to reconstruct it.
+        await expect(app.createRun({
+          scenarioId: 'smoke-paros', mode: 'provider',
+          provider: { endpoint: 'http://127.0.0.1:1/v1', credentialSource: 'explicit_dev', apiKey: 'dev-key-abc' },
+        })).rejects.toMatchObject({ code: 'invalid_request' });
+        // explicit_dev WITHOUT a profile (and without a key): rejected too.
+        await expect(app.createRun({
+          scenarioId: 'smoke-paros', mode: 'provider',
+          provider: { endpoint: 'http://127.0.0.1:1/v1', credentialSource: 'explicit_dev' },
+        })).rejects.toMatchObject({ code: 'invalid_request' });
+        // No run was created by either attempt.
+        expect(store.listRuns()).toHaveLength(0);
+        // The PROBE path still accepts raw keys (loopback-only).
+        const profile = resolveProviderProfile({ endpoint: 'http://127.0.0.1:1/v1', credentialSource: 'explicit_dev', apiKey: 'dev-key-abc' });
+        expect(profile.apiKey).toBe('dev-key-abc');
+      } finally {
+        store.close();
+      }
+    });
+
+    it('the persisted secret never appears in config, commands, events, exports, or provider traces', async () => {
+      let receivedAuth: string | undefined;
+      const { server, port } = await chatServer({ onRequest: (headers) => { receivedAuth = headers.authorization as string | undefined; } });
+      const root = mkdtempSync(join(tmpdir(), 'mun-s6-hygiene-'));
+      const dbPath = join(root, 'db.sqlite');
+      const exportsDir = join(root, 'exports');
+      setEnv('MUN_CREDENTIAL_PROFILE_hygiene', 'super-secret-token-987');
+      const store = new HarnessDatabase(dbPath);
+      const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), exportsDir);
+      try {
+        const run = await app.createRun({
+          scenarioId: 'smoke-paros', mode: 'provider',
+          provider: { endpoint: `http://127.0.0.1:${port}`, credentialSource: 'explicit_dev', credentialProfileId: 'hygiene', model: 'test-model' },
+        });
+        // Drive one step so the engine actually calls the provider.
+        await app.advanceOneStep(run.id).catch(() => undefined);
+        expect(receivedAuth).toBe('Bearer super-secret-token-987');
+        // Export everything the operator audit would see.
+        await app.createExports(run.id, exportsDir, 'operator_audit');
+        await app.executeCommand(run.id, 'hygiene-command', 'advance_one_step').catch(() => undefined);
+        // Sweep every persisted surface for the secret.
+        const tables = ['runs', 'application_commands', 'create_run_requests', 'trace_events', 'runtime_events', 'provider_capability_probes', 'invocations', 'provider_calls', 'run_control', 'run_stream_sequences', 'schema_migrations'];
+        let dbText = '';
+        for (const table of tables) {
+          try { dbText += JSON.stringify(store.db.prepare(`SELECT * FROM ${table}`).all()); } catch { /* table absent in this schema version */ }
+        }
+        expect(dbText).not.toContain('super-secret-token-987');
+        expect(JSON.stringify(run.config)).not.toContain('super-secret-token-987');
+        // Export artifacts on disk are clean too.
+        const files = store.listExports(run.id, 'operator_audit') as Array<{ path: string }>;
+        let exported = '';
+        for (const file of files) {
+          try { exported += app.readExport(run.id, file.path).toString('utf8'); } catch { /* some artifacts are binary */ }
+        }
+        expect(exported).not.toContain('super-secret-token-987');
+      } finally {
+        await closeServer(server);
+        store.close();
+      }
+    });
+
     it('a named profile without a configured secret fails with provider_credential_profile_unconfigured before any network I/O', async () => {
       const root = mkdtempSync(join(tmpdir(), 'mun-s6-'));
       const store = new HarnessDatabase(join(root, 'db.sqlite'));

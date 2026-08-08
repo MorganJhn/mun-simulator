@@ -3,7 +3,8 @@
 Status: **WORK IN PROGRESS — gate snapshot for external review (sol)**
 
 - base: `567fcbd` (docs: remediation report for the 2026-08 audit pass §63)
-- head: uncommitted working tree (`git status --short` = 41 entries)
+- head: `5f85481` (wip: stream-viewer F1/F2 + participation/substream surfaces; docs: debug blockers handoff for question-exchange flake)
+- New debug blockers handoff: `docs/stream-viewer-blockers.md` (question-exchange moment flake, unresolved — for sol)
 - Instruction: `C:\Users\morga\Downloads\instruction(4).md` — 14-stage corrective pass
 - This report documents exactly what exists in the tree, what passes, and what
   remains, so an external reviewer can recommend the next fixes.

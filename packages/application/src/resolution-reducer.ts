@@ -10,9 +10,7 @@ import type { DelegateView, MotionView, ProceduralPhase, RunView, TraceEvent } f
 import type { CommitEffects } from '../../persistence/src/index.js';
 import { motionEventText, motionIdFor, motionInputFromTool, motionPayloadHash, orderMotions, validateMotion, type MotionPrecedenceRule, type MotionValidationContext } from '../../domain/src/motions.js';
 import { requiredYes } from '../../domain/src/procedure.js';
-import { sessionFromPassedMotion, type PresentationDocumentResolution } from '../../domain/src/session.js';
-import { deterministicPick } from '../../domain/src/prng.js';
-import type { ModeratedCaucusSession, SessionOrigin } from '../../domain/src/session.js';
+import { sessionFromPassedMotion, type ModeratedCaucusSession, type PresentationDocumentResolution, type SessionOrigin } from '../../domain/src/session.js';
 import type { ToolLoopResult } from './activity-executor.js';
 import type { ProceduralState } from './step-committer.js';
 

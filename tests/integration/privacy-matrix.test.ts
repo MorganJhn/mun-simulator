@@ -155,9 +155,9 @@ describe('privacy matrix (§10.1/#50): one fixture across every surface', () => 
     const { store, app, runId, delegateA, delegateB } = await setup();
     const state = store.state(runId) as Parameters<typeof buildDelegateProceduralView>[0]['state'];
     const run = app.getRun(runId);
-    const viewB = buildDelegateProceduralView({ store: store as never, documents: app.documents as never, run, state, delegateId: delegateB.id });
+    const viewB = buildDelegateProceduralView({ store: store, documents: app.documents as never, run, state, delegateId: delegateB.id });
     expect(JSON.stringify(viewB)).not.toContain('room_b_invite');
-    const viewA = buildDelegateProceduralView({ store: store as never, documents: app.documents as never, run, state, delegateId: delegateA.id });
+    const viewA = buildDelegateProceduralView({ store: store, documents: app.documents as never, run, state, delegateId: delegateA.id });
     expect(JSON.stringify(viewA)).not.toContain('A private position');
     store.close();
   });

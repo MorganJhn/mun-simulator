@@ -35,7 +35,7 @@ export interface VisibilityRoom {
 /** The event visibility class for a document lifecycle event.
  * 'public' scope stays public; committee/private never enter the public
  * committee stream. */
-export function documentEventVisibility(document: VisibilityDocument, actor: string | null): Extract<Visibility, 'public' | 'delegate_private'> {
+export function documentEventVisibility(document: VisibilityDocument, _actor: string | null): Extract<Visibility, 'public' | 'delegate_private'> {
   switch (document.visibilityScope) {
     case 'public':
       return 'public';

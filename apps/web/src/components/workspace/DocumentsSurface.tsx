@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { ChevronRight, FileText } from 'lucide-react';
 import type { CommitteeDocumentView, Delegate } from '../../types.js';
-import { documentStatusLabel, documentStatusTone, toDocumentSummary } from '../../view-models/documents.js';
+import { documentStatusTone, toDocumentSummary } from '../../view-models/documents.js';
 import { EmptyState, StatusIndicator } from '../primitives.js';
 
 export type DocumentsSurfaceProps = {

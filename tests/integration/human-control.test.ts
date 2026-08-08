@@ -176,7 +176,7 @@ describe('human control (§7)', () => {
   });
 
   it('the coordinator pauses on deferral and a validated submission resumes it', async () => {
-    const { store, app, engine, runId, delegateA } = await freshRun('coordinator-deferral');
+    const { store, app, runId, delegateA } = await freshRun('coordinator-deferral');
     app.assignDelegateController(runId, delegateA, 'human', 'principal-1');
     // Drive through the coordinator: the motion-window step defers (no
     // submission) and the loop pauses — no worker lease is retained.

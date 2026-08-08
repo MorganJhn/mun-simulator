@@ -70,7 +70,7 @@ class MotionVariantProvider implements ProviderAdapter {
   async complete(input: ProviderCallInput): Promise<ProviderCallResult> {
     const lead = input.delegateId === 'del_1' || input.delegateId.endsWith('_0001');
     if (input.reason === 'motion_intent') {
-      if (lead) return this.inner.complete({ ...input, reason: 'motion_intent' } as ProviderCallInput).then((result) => ({ ...result, toolCalls: [{ id: result.toolCalls[0]?.id ?? 'call_variant', name: 'raise_motion', arguments: { opportunity_id: input.opportunityId, ...this.variant } }] }));
+      if (lead) return this.inner.complete({ ...input, reason: 'motion_intent' }).then((result) => ({ ...result, toolCalls: [{ id: result.toolCalls[0]?.id ?? 'call_variant', name: 'raise_motion', arguments: { opportunity_id: input.opportunityId, ...this.variant } }] }));
       // Only the lead delegate raises, so the variant is the only ordered
       // motion and the ballot must decide on it.
       return this.inner.complete(input).then((result) => ({ ...result, toolCalls: [{ id: result.toolCalls[0]?.id ?? 'call_end', name: 'end_turn', arguments: { opportunity_id: input.opportunityId, outcome: 'no_action' } }] }));
@@ -159,7 +159,7 @@ describe('generic motions (§Phase-2)', () => {
   });
 
   it('§remediation: a valid implemented motion kind opens its session; never an engine failure', async () => {
-    const { store, app, run } = await setup('variant-seed');
+    const { store, run } = await setup('variant-seed');
     allowAllMotionTypes(store, run.id);
     const provider = new MotionVariantProvider(new DeterministicMockAdapter('happy_path'), { motion_type: 'consultation_of_whole', topic: 'Agenda item', total_duration_seconds: 600, turn_duration_seconds: 60 });
     const engine = new SimulationEngine(store, provider);

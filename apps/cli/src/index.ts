@@ -37,7 +37,7 @@ const verifyStream=async()=>{const {mkdtempSync}=await import('node:fs');const {
   const unlinkedSteps=verifyStore.db.prepare("SELECT COUNT(*) AS n FROM resolution_steps r WHERE r.run_id=? AND NOT EXISTS (SELECT 1 FROM step_attempts t WHERE t.run_id=r.run_id AND t.intended_step_seq=r.step_seq AND t.status='committed')").get(runId) as {n:number};
   checks.push({check:'committed steps reference committed attempts',ok:unlinkedSteps.n===0,detail:`${unlinkedSteps.n} unlinked steps`});
   const before=verifyApp.streamSnapshot(runId,{limit:200});
-  await verifyApp.rebuildProjection(runId);
+  verifyApp.rebuildProjection(runId);
   const after=verifyApp.streamSnapshot(runId,{limit:200});
   const canonical=(value:unknown)=>JSON.stringify(value,(key,item)=>key==='moments'?[...item as unknown[]].sort((a,b)=>String((a as {id:string}).id).localeCompare(String((b as {id:string}).id))):item);
   checks.push({check:'projection rebuild equivalence',ok:canonical(before.moments)===canonical(after.moments)});
@@ -73,7 +73,7 @@ const verifyDocumentsCli=async()=>{const {mkdtempSync}=await import('node:fs');c
   checks.push({check:'approved draft resolution frozen',ok:documentRow?.status==='approved'&&documentRow.edit_mode==='frozen',detail:documentRow?`${documentRow.status}/${documentRow.edit_mode}`:'missing'});
   const presentations=verifyStore.db.prepare("SELECT COUNT(*) AS n FROM trace_events WHERE run_id=? AND type='document.presentation_committed'").get(runId) as {n:number};
   checks.push({check:'document presentation committed',ok:presentations.n>0,detail:`${presentations.n} presentation commits`});
-  const before=verifyApp.streamSnapshot(runId,{limit:200});await verifyApp.rebuildProjection(runId);const after=verifyApp.streamSnapshot(runId,{limit:200});
+  const before=verifyApp.streamSnapshot(runId,{limit:200});verifyApp.rebuildProjection(runId);const after=verifyApp.streamSnapshot(runId,{limit:200});
   const canonical=(value:unknown)=>JSON.stringify(value,(key,item)=>key==='moments'?[...item as unknown[]].sort((a,b)=>String((a as {id:string}).id).localeCompare(String((b as {id:string}).id))):item);
   checks.push({check:'projection rebuild equivalence',ok:canonical(before.moments)===canonical(after.moments)});
   const integrity=verifyApp.integrity(runId);const integrityFailures=Object.entries(integrity.checks).filter(([,ok])=>!ok).map(([name])=>name);
@@ -132,7 +132,7 @@ else if(command==='run'&&args[0]==='stop')output(await runStop(args[1]??''));
 else if(command==='run'&&args[0]==='resume')output(await getApp().resumeRun(args[1]??''));
 else if(command==='run'&&args[0]==='inspect'){const runId=args[1]??'';output({run:getApp().getRun(runId),state:getApp().getState(runId),events:getStore().events(runId),integrity:getApp().integrity(runId)});}
 else if(command==='run'&&args[0]==='export')output(getApp().createExports(args[1]??'',flag('--output')===undefined?undefined:resolve(flag('--output')!)));
-else if(command==='stream'&&args[0]==='rebuild')output(await getApp().rebuildProjection(args[1]??''));
+else if(command==='stream'&&args[0]==='rebuild')output(getApp().rebuildProjection(args[1]??''));
 else if(command==='stream'&&args[0]==='moments')output(getApp().streamSnapshot(args[1]??'',{limit:200}));
 else if(command==='verify'||command==='stream:verify')await verifyStream();
 else if(command==='substream:verify')await verifySubstreamsCli();

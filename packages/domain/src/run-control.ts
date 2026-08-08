@@ -3,7 +3,6 @@
  *
  * Execution intent is persistent, not a long-running HTTP command.
  */
-import type { RunStatus } from '../../contracts/src/index.js';
 
 export type RunDesiredState = 'paused' | 'running';
 /** 'boundary': legacy run_to_pause — continuous until a natural boundary step. */

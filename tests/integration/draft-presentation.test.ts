@@ -8,14 +8,12 @@ import { describe, expect, it } from 'vitest';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { HarnessDatabase } from '../../packages/persistence/src/index.js';
+import { HarnessDatabase, SqliteWorkerLeaseRepository, type CommitEffects } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { SimulationEngine } from '../../packages/engine/src/index.js';
 import { DeterministicMockAdapter } from '../../packages/providers/src/index.js';
 import { createHash } from 'node:crypto';
 import type { ProposedDocumentCommit } from '../../packages/application/src/document-service.js';
-import type { CommitEffects } from '../../packages/persistence/src/index.js';
-import { SqliteWorkerLeaseRepository } from '../../packages/persistence/src/index.js';
 import type { RunView } from '../../packages/contracts/src/index.js';
 const now = (): string => new Date().toISOString();
 
@@ -100,7 +98,7 @@ describe('draft-resolution presentation integration', () => {
     expect(sessions.some((session) => session.session_kind === 'draft_resolution_presentation' && session.status === 'closed')).toBe(true);
 
     // Question lifecycle persisted: submitted → selected → answered.
-    const questions = store.draftQuestionRows(run.id) as Array<Record<string, unknown>>;
+    const questions = store.draftQuestionRows(run.id);
     expect(questions.length).toBeGreaterThanOrEqual(1);
     const answered = questions.filter((question) => String(question.status) === 'answered');
     expect(answered.length).toBeGreaterThanOrEqual(1);
@@ -134,7 +132,7 @@ describe('draft-resolution presentation integration', () => {
     const run = await app.createRun({ scenarioId: 'presentation-2024', mode: 'mock', mockProfile: 'fault_injection', seed: 'drp-fault' });
     const documentId = await seedApprovedDraftResolution(store, app, run.id);
     await runWithScriptedPresentation(store, app, run.id, documentId, 'fault_injection');
-    const questions = store.draftQuestionRows(run.id) as Array<Record<string, unknown>>;
+    const questions = store.draftQuestionRows(run.id);
     // The fault profile has two delegates asking the SAME question: the
     // dedup collapses them, so the session persists fewer question rows
     // than askers.

@@ -1,18 +1,16 @@
-import type { DelegateView, InvocationReason, MotionView, ParticipationWindowKind, ProceduralPhase, RunView, TraceEvent } from '../../contracts/src/index.js';
+import type { DelegateView, InvocationReason, MotionView, ParticipationWindowKind, ProceduralPhase, RunView, TraceEvent, ChairCommandView } from '../../contracts/src/index.js';
 import { ActivityExecutor, isDeferredAnswer, type AttemptContext, type DeferredAnswer } from '../../application/src/activity-executor.js';
 import { settleActivities, toExecutionError, STOP_NOW_REASON, type ActivitySettlement } from '../../application/src/execution.js';
 import { StepCommitter, type CommitResult, type ProceduralState } from '../../application/src/step-committer.js';
 import { reduceBallot, reduceMotionValidation, reduceMotionWindow, reducePreparation, reduceReset, type StepDecision } from '../../application/src/resolution-reducer.js';
 import { planCompaction, planNextStep } from '../../application/src/resolution-planner.js';
 import { registeredSessionKinds, sessionHandlerFor } from '../../application/src/session-registry.js';
-import type { PresentationDocumentResolution, DraftResolutionPresentationSession } from '../../domain/src/session.js';
-import { buildRoomPlanContext } from '../../application/src/deliberation-room-context.js';
+import type { PresentationDocumentResolution } from '../../domain/src/session.js';
+import { buildRoomPlanContext, type RoomPlanContext } from '../../application/src/deliberation-room-context.js';
 import { ChairCommandService, chairCommandView, type ChairCommandContext } from '../../application/src/chair-command-service.js';
 import { DelegateControlService } from '../../application/src/delegate-control-service.js';
-import type { ChairCommandView } from '../../contracts/src/index.js';
-import type { RoomPlanContext } from '../../application/src/deliberation-room-context.js';
 import { RuntimeEventService } from '../../application/src/runtime-event-service.js';
-import { DeterministicMockAdapter, type ProviderAdapter } from '../../providers/src/index.js';
+import type { ProviderAdapter } from '../../providers/src/index.js';
 import { HarnessDatabase, NodeLivePublisher, SqliteDocumentRepository, SqliteRuntimeEventStore, type CommitEffects } from '../../persistence/src/index.js';
 import type { DocumentRepository } from '../../ports/src/index.js';
 import { assertTransition } from '../../domain/src/procedure.js';
@@ -119,7 +117,7 @@ export class SimulationEngine {
       // procedural resolution; stale commands are rejected transactionally.
       this.store.rejectStaleChairCommands(run.id, run.stepSeq);
       const claimedRow = compactDelegate ? undefined : this.store.claimChairCommand(run.id, { stepSeq: run.stepSeq, phase: run.phase, activeSessionId: state.activeSession?.id ?? null });
-      this.chairCommand = claimedRow ? (chairCommandView(claimedRow) as ChairCommandView) : undefined;
+      this.chairCommand = claimedRow ? (chairCommandView(claimedRow)) : undefined;
       const plan = compactDelegate ? planCompaction(run, compactDelegate, workerEpoch, retryOrdinal) : this.chairCommand
         ? this.chairCommands.plan(this.chairCommand, { run, state, workerEpoch, retryOrdinal })
         : planNextStep({ run, state, delegates: this.store.delegates(run.id), scenario: this.store.scenario(run.id), workerEpoch, retryOrdinal, ...(this.roomContext ? { rooms: this.roomContext } : {}) });
@@ -177,9 +175,9 @@ export class SimulationEngine {
   private async dispatch(run: RunView, state: State): Promise<CommitResult> {
     switch (run.phase) {
       case 'preparation': return await this.preparation(run, state);
-      case 'conference_reset': return await this.reset(run, state);
+      case 'conference_reset': return this.reset(run, state);
       case 'motion_window': return await this.motionWindow(run, state);
-      case 'motion_validation': return await this.motionValidation(run, state);
+      case 'motion_validation': return this.motionValidation(run, state);
       case 'motion_ballot': return await this.motionBallot(run, state);
       case 'session_execution': return await this.executeActiveSession(run, state);
       case 'run_complete':
@@ -215,7 +213,7 @@ export class SimulationEngine {
         visibleEventIds: new Set(this.store.publicEventIdsThrough(run.id, this.store.latestPublicSeq(run.id))),
         ...(this.plan ? { plan: this.plan } : {}),
         ...(this.roomContext ? { rooms: this.roomContext } : {}),
-        ...(session.kind === 'draft_resolution_presentation' ? { documentContent: this.documents.currentRevision(run.id, (session as DraftResolutionPresentationSession).draftResolutionId).content } : {}),
+        ...(session.kind === 'draft_resolution_presentation' ? { documentContent: this.documents.currentRevision(run.id, (session).draftResolutionId).content } : {}),
       },
     });
     if (windowSettlements.length > 0 || this.executor.pendingSubmissionConsumptions(this.attempt!).length > 0) {

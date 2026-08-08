@@ -12,9 +12,8 @@ import type { DelegateView, RunView, ToolName } from '../../packages/contracts/s
 import { presentationSessionFromMotion, type DraftResolutionPresentationSession } from '../../packages/domain/src/session.js';
 import type { ResolutionDocumentContent } from '../../packages/domain/src/documents.js';
 import { presentationSessionHandler } from '../../packages/application/src/sessions/draft-resolution-presentation.js';
-import { hasSessionHandler, registeredSessionKinds } from '../../packages/application/src/session-registry.js';
+import { hasSessionHandler, registeredSessionKinds, type SessionReduceContext } from '../../packages/application/src/session-registry.js';
 import type { ProceduralState } from '../../packages/application/src/step-committer.js';
-import type { SessionReduceContext } from '../../packages/application/src/session-registry.js';
 
 function makeRun(stepSeq = 20): RunView {
   return {
@@ -148,7 +147,7 @@ describe('draft-resolution presentation — registration and preconditions', () 
     const decision = reduce(s, state, makeDelegates(), [systemOutcome()]);
     expect(decision.type).toBe('presentation.opened');
     expect((state.activeSession as DraftResolutionPresentationSession).stage).toBe('presentation');
-    expect(decision.events![0]!.type).toBe('session.draft_resolution_presentation_opened');
+    expect(decision.events[0]!.type).toBe('session.draft_resolution_presentation_opened');
   });
 
   it('only the lead sponsor may present', () => {
@@ -181,7 +180,7 @@ describe('draft-resolution presentation — registration and preconditions', () 
     expect(active.presentationCompleted).toBe(true);
     expect(active.remainingSeconds).toBe(60);
     expect(active.stage).toBe('question_window');
-    expect(decision.events![0]!.payload.documentId).toBe('doc_run_test_000001');
+    expect(decision.events[0]!.payload.documentId).toBe('doc_run_test_000001');
   });
 
   it('an absent presentation consumes NO time and closes', () => {
@@ -217,7 +216,7 @@ describe('draft-resolution presentation — questions', () => {
     expect(decision.effects!.randomDraws!.length).toBeGreaterThanOrEqual(1);
     // The public selection event is attributed to the actual requester.
     const selectedQuestion = persisted.find((question) => question.id === decision.effects!.draftQuestionUpdates![0]!.id)!;
-    expect(decision.events![0]!.actorId).toBe(selectedQuestion.requesterDelegateId);
+    expect(decision.events[0]!.actorId).toBe(selectedQuestion.requesterDelegateId);
     // Fairness counts are keyed to the requester's own id.
     expect(Object.keys(active.selectedQuestionCounts)).toEqual([selectedQuestion.requesterDelegateId]);
 
@@ -298,7 +297,7 @@ describe('draft-resolution presentation — questions', () => {
     const decision2 = reduce(closing, state2, makeDelegates(), [systemOutcome()]);
     expect(decision2.type).toBe('session.closed');
     expect(decision2.phase).toBe('motion_window');
-    expect(decision2.events!.some((item) => item.type === 'session.draft_resolution_presentation_closed')).toBe(true);
+    expect(decision2.events.some((item) => item.type === 'session.draft_resolution_presentation_closed')).toBe(true);
   });
 
   it('the answer mode picks the sponsor deterministically', () => {

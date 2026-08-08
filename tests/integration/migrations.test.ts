@@ -93,7 +93,7 @@ function seedV11(db: Database.Database): void {
   db.prepare('INSERT INTO run_delegates(id,run_id,country,roster_position,speaking_count) VALUES(?,?,?,?,?)').run('del_v11', 'run_v11', 'USA', 1, 0);
   db.prepare('INSERT INTO resolution_steps(id,run_id,step_seq,type,status,summary,created_at,completed_at) VALUES(?,?,?,?,?,?,?,?)').run('stp_v11', 'run_v11', 1, 'prepare_motion', 'committed', 'Legacy step', now, now);
   db.prepare('INSERT INTO trace_events(id,run_id,step_id,event_seq,public_seq,visibility,type,actor_id,content,payload_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run('evt_v11', 'run_v11', 'stp_v11', 1, 1, 'public', 'proceeding', null, 'Legacy transcript', '{}', now);
-  db.prepare('INSERT INTO procedural_snapshots(run_id,step_seq,state_json,hash,created_at) VALUES(?,?,?,?,?)').run('run_v11', 0, '{}', sha256Canonical({} as never), now);
+  db.prepare('INSERT INTO procedural_snapshots(run_id,step_seq,state_json,hash,created_at) VALUES(?,?,?,?,?)').run('run_v11', 0, '{}', sha256Canonical({}), now);
   db.prepare('INSERT INTO agent_sessions(id,run_id,delegate_id,phase,generation,status,prompt_version,event_cursor,history_json) VALUES(?,?,?,?,?,?,?,?,?)').run('sess_v11', 'run_v11', 'del_v11', 'preparation', 1, 'active', 'v1', 0, '[]');
   db.prepare('INSERT INTO research_revisions(run_id,delegate_id,revision,content,code_points,hash,parent_revision,committed_step_seq) VALUES(?,?,?,?,?,?,?,?)').run('run_v11', 'del_v11', 0, 'Legacy research', 14, sha256Hex('Legacy research'), null, 1);
   db.prepare('INSERT INTO notebook_revisions(run_id,delegate_id,revision,content,code_points,hash,parent_revision,committed_step_seq) VALUES(?,?,?,?,?,?,?,?)').run('run_v11', 'del_v11', 0, 'Legacy notes', 11, sha256Hex('Legacy notes'), null, 1);
@@ -202,7 +202,7 @@ describe('schema migrations', () => {
 describe('legacy motion backfill repair (§remediation Part VI)', () => {
   /** runs + legacy motions on a pre-21 schema (migration 21's JS backfill
    * has not run yet). */
-  function seedLegacyMotions(db: Database.Database, atVersion: 20 | 21): { runA: string; runB: string; motionA: string; motionB: string } {
+  function seedLegacyMotions(db: Database.Database): { runA: string; runB: string; motionA: string; motionB: string } {
     const TS_A = '2024-01-01T00:00:00.000Z';
     const TS_B = '2025-06-01T00:00:00.000Z';
     db.prepare('INSERT INTO scenario_snapshots(id,scenario_id,content_json,hash,created_at) VALUES(?,?,?,?,?)').run('snap_a', 'smoke-paros', CONTENT, SNAP_HASH, TS_A);
@@ -222,7 +222,7 @@ describe('legacy motion backfill repair (§remediation Part VI)', () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-mig-backfill-fresh-'));
     const dbPath = join(root, 'db.sqlite');
     const legacy = applyUpTo(dbPath, 20);
-    const { motionA, motionB } = seedLegacyMotions(legacy, 20);
+    const { motionA, motionB } = seedLegacyMotions(legacy);
     legacy.close();
     const store = new HarnessDatabase(dbPath);
     const rows = store.db.prepare(`SELECT id,created_at FROM motions_v2 WHERE id IN (?,?)`).all(motionA, motionB) as Array<{ id: string; created_at: string }>;
@@ -248,7 +248,7 @@ describe('legacy motion backfill repair (§remediation Part VI)', () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-mig-backfill-repair-'));
     const dbPath = join(root, 'db.sqlite');
     const legacy = applyUpTo(dbPath, 21);
-    const { motionA, motionB } = seedLegacyMotions(legacy, 21);
+    const { motionA, motionB } = seedLegacyMotions(legacy);
     // Simulate the Phase-2 bug: every backfilled row got run A's timestamp.
     legacy.prepare(`INSERT INTO motions_v2 ${MOTIONS_V2_COLUMNS} VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(motionA, 'run_a', null, null, 'del_a1', 'moderated_caucus', canonicalJsonV2({ topic: 'Topic A' }), 'h', 'valid', null, 'accepted', 3, '2024-01-01T00:00:00.000Z');
     legacy.prepare(`INSERT INTO motions_v2 ${MOTIONS_V2_COLUMNS} VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(motionB, 'run_b', null, null, 'del_b1', 'moderated_caucus', canonicalJsonV2({ topic: 'Topic B' }), 'h', 'valid', null, 'accepted', 4, '2024-01-01T00:00:00.000Z');

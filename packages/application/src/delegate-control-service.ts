@@ -12,8 +12,7 @@ import { ConflictError, StaleExpectationError } from './errors.js';
 import { createHash } from 'node:crypto';
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
 import type { HarnessDatabase } from '../../persistence/src/index.js';
-import type { DelegateControllerType, DelegateActionSubmission, DelegateControlAssignment, ParticipationTerminalContract, ParticipationWindowContext, ParticipationWindowKind, ParticipationWindowSettlementPolicy, ParticipationWindowStatus } from '../../contracts/src/index.js';
-import { ToolSchemas, DocumentOperationBatchSchema, type ToolName } from '../../contracts/src/index.js';
+import { ToolSchemas, DocumentOperationBatchSchema, type ToolName, type DelegateControllerType, type DelegateActionSubmission, type DelegateControlAssignment, type ParticipationTerminalContract, type ParticipationWindowContext, type ParticipationWindowKind, type ParticipationWindowSettlementPolicy, type ParticipationWindowStatus } from '../../contracts/src/index.js';
 import { Value } from '@sinclair/typebox/value';
 import { permissionsForControllerType, type DelegateGrant } from './visibility.js';
 
@@ -457,7 +456,7 @@ export class DelegateControlService {
       errors.push('Only end_turn with outcome no_action is permitted as a human decline.');
     }
 
-    const schema = ToolSchemas[toolName as keyof typeof ToolSchemas];
+    const schema = ToolSchemas[toolName];
     // Capture before the schema guard narrows `args` to the tool union.
     const payloadOpportunityId = args.opportunity_id;
     if (schema === undefined || !Value.Check(schema, args)) {

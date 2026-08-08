@@ -22,7 +22,7 @@ function counted<T>(store: HarnessDatabase, fn: () => T): { result: T; prepares:
   const db = store.db as unknown as { prepare: (sql: string) => unknown };
   const original = db.prepare;
   let prepares = 0;
-  db.prepare = ((sql: string) => { prepares += 1; return original.call(db, sql); }) as typeof db.prepare;
+  db.prepare = ((sql: string) => { prepares += 1; return original.call(db, sql); });
   try {
     return { result: fn(), prepares };
   } finally {

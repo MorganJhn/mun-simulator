@@ -9,8 +9,7 @@ import {
   toDocumentSummary,
   type DocumentTab,
 } from '../../view-models/documents.js';
-import { EmptyState, InlineNotice, StatusIndicator } from '../primitives.js';
-import { Tabs } from '../primitives.js';
+import { EmptyState, InlineNotice, StatusIndicator, Tabs } from '../primitives.js';
 
 export type DocumentWorkspaceSurfaceProps = {
   runId: string | undefined;

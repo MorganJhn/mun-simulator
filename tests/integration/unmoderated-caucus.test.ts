@@ -41,7 +41,7 @@ describe('unmoderated caucus integration', () => {
   it('runs three rooms concurrently with ordered sequences and closed parent', async () => {
     const { store, app, script } = scriptedRun();
     const run = await runToCompletion(app, script);
-    const rooms = store.roomRows(run.id) as Array<Record<string, unknown>>;
+    const rooms = store.roomRows(run.id);
     expect(rooms.length).toBe(3);
 
     const kinds = rooms.map((room) => String(room.kind)).sort();
@@ -57,7 +57,7 @@ describe('unmoderated caucus integration', () => {
     // two calls in one room serialize through the roomSeq CAS.
     for (const room of rooms) {
       const roomId = String(room.id);
-      const messages = store.roomMessages(run.id, roomId) as Array<Record<string, unknown>>;
+      const messages = store.roomMessages(run.id, roomId);
       const seqs = messages.map((message) => Number(message.room_seq)).sort((a, b) => a - b);
       expect(seqs).toEqual(Array.from({ length: seqs.length }, (_, index) => index + 1));
       expect(new Set(seqs).size).toBe(seqs.length);
@@ -73,7 +73,7 @@ describe('unmoderated caucus integration', () => {
 
     // One presence row per delegate (the PK enforces one active room per
     // delegate); at close every presence is cleared back to null.
-    const presence = store.roomPresence(run.id) as Array<Record<string, unknown>>;
+    const presence = store.roomPresence(run.id);
     const byDelegate = new Map<string, number>();
     for (const row of presence) byDelegate.set(String(row.delegate_id), (byDelegate.get(String(row.delegate_id)) ?? 0) + 1);
     expect([...byDelegate.values()].every((count) => count === 1)).toBe(true);
@@ -105,7 +105,7 @@ describe('unmoderated caucus integration', () => {
     // The document workspace room holds the primary workspace link, and
     // every committed operation arrived through THAT room (write authority
     // of the canonical workspace).
-    const links = store.workspaceLinks(run.id) as Array<Record<string, unknown>>;
+    const links = store.workspaceLinks(run.id);
     const primary = links.filter((link) => Number(link.is_primary) === 1 && link.unlinked_at_step_seq === null);
     expect(primary.length).toBe(1);
     expect(String(primary[0]!.document_id)).toBe(docs[0]!.id);
@@ -121,7 +121,7 @@ describe('unmoderated caucus integration', () => {
     for (const event of publicEvents) {
       expect(privateTypes.has(String(event.eventType))).toBe(false);
     }
-    const messages = store.roomMessages(run.id) as Array<Record<string, unknown>>;
+    const messages = store.roomMessages(run.id);
     const publicText = publicEvents.map((event) => String(event.summary ?? '')).join('\n');
     for (const message of messages) {
       expect(publicText).not.toContain(String(message.text));
@@ -153,7 +153,7 @@ describe('unmoderated caucus integration', () => {
   it('keeps turn budgets within caps and stale retries bounded', async () => {
     const { store, app, script } = scriptedRun();
     const run = await runToCompletion(app, script);
-    const budgets = store.roomCycleBudgets(run.id) as Array<Record<string, unknown>>;
+    const budgets = store.roomCycleBudgets(run.id);
     expect(budgets.length).toBeGreaterThan(0);
     for (const budget of budgets) {
       expect(Number(budget.turns_consumed)).toBeLessThanOrEqual(Number(budget.turn_budget));

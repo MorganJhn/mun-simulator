@@ -1,13 +1,13 @@
-import { Clock, Flag, UserRound } from 'lucide-react';
+import { Clock, Flag } from 'lucide-react';
 import type { ActiveSession } from '../../types.js';
 import {
+  SESSION_KIND_LABEL,
   formatRemaining,
   sessionKindLabel,
   sessionOriginLabel,
   sessionStageLabel,
   sessionStatusLabel,
 } from '../../view-models/sessions.js';
-import { SESSION_KIND_LABEL } from '../../view-models/sessions.js';
 
 export type SessionBarProps = {
   session: ActiveSession | null | undefined;

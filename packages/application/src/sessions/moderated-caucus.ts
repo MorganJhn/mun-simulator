@@ -24,7 +24,6 @@ import { drawEffect, resetMotionWindowState, type StepDecision } from '../resolu
 import { sessionClosureDecision, sessionWindowExpirations, type SessionHandler } from '../session-registry.js';
 import type { ProceduralState, StepEvent } from '../step-committer.js';
 import {
-  sessionDelegateActivity as delegateActivity,
   sessionEvent as event,
   sessionPlan as plan,
   sessionPlanDelegateBatch as planDelegateBatch,
@@ -179,7 +178,7 @@ function reducePointResponse(state: ProceduralState, session: ModeratedCaucusSes
   const correct = delegate !== undefined && tool?.name === 'answer_point' && String(tool.arguments.point_event_id) === pending.eventId && outcome.diagnostics.safeOutcome !== true;
   delete state.pendingPoint;
   active.stage = 'floor_window';
-  return update(state, session, correct ? 'point.answered' : 'point.unanswered', correct ? 'point.answered' : 'point.unanswered', [correct ? event('public', 'point.answered', `${delegate!.country} answers the directed point.`, delegate!.id, { pointEventId: pending.eventId, text: String(tool?.arguments.text ?? '') }) : event('public', 'chair.point_unanswered', delegate ? `The Chair records no valid answer from ${delegate.country}.` : 'The Chair records no valid answer.', delegate?.id ?? null, { pointEventId: pending.eventId })]);
+  return update(state, session, correct ? 'point.answered' : 'point.unanswered', correct ? 'point.answered' : 'point.unanswered', [correct ? event('public', 'point.answered', `${delegate.country} answers the directed point.`, delegate.id, { pointEventId: pending.eventId, text: String(tool?.arguments.text ?? '') }) : event('public', 'chair.point_unanswered', delegate ? `The Chair records no valid answer from ${delegate.country}.` : 'The Chair records no valid answer.', delegate?.id ?? null, { pointEventId: pending.eventId })]);
 }
 
 /** §Phase-1/§remediation: close the session row and route back into the run

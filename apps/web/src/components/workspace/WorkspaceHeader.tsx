@@ -1,6 +1,5 @@
 import { PanelLeft } from 'lucide-react';
-import type { WorkspaceSurface } from '../../workspace-model.js';
-import { surfaceLabel } from '../../workspace-model.js';
+import { surfaceLabel, type WorkspaceSurface } from '../../workspace-model.js';
 
 export type WorkspaceHeaderProps = {
   surface: WorkspaceSurface;

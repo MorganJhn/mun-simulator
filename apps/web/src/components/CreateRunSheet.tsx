@@ -31,6 +31,9 @@ const MOCK_PROFILES: Array<{ value: 'happy_path' | 'no_action' | 'fault_injectio
   { value: 'fault_injection', label: 'Fault injection', consequence: 'Random steps fail or stall to exercise recovery paths.' },
 ];
 
+// Seeds are user-supplied free text; strip ASCII control characters before
+// persisting so they cannot smuggle terminal/UI control sequences.
+// eslint-disable-next-line no-control-regex
 const SEED_CONTROL_RE = /[\u0000-\u001F\u007F]/;
 
 function randomSeed(): string {

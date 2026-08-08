@@ -7,8 +7,8 @@ import {
   schedulerClockMs,
   scoreRoomCandidate,
   selectRoomTurns,
+  type RunnableRoomParticipant,
 } from '../../packages/domain/src/room-scheduler.js';
-import type { RunnableRoomParticipant } from '../../packages/domain/src/room-scheduler.js';
 
 const participant = (overrides: Partial<RunnableRoomParticipant>): RunnableRoomParticipant => ({
   roomId: 'room_1',

@@ -130,7 +130,7 @@ export function SubstreamRoom({ runId, room, detail, detailLoading, delegates, g
   useEffect(() => {
     if (!newer.data || newer.data.messages.length === 0) return;
     mergeThread(newer.data.messages);
-    setPollCursor((current) => (newer.data!.nextAfter > current ? newer.data!.nextAfter : current));
+    setPollCursor((current) => (newer.data.nextAfter > current ? newer.data.nextAfter : current));
   }, [newer.data, mergeThread]);
 
   const countryOf = (delegateId: string): string =>

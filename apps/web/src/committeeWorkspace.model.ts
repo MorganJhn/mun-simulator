@@ -1,12 +1,10 @@
 import type {
-  Delegate,
   EventTiming,
   Invocation,
   InvocationTrace,
   ResolutionStep,
   TraceEvent,
 } from './types.js';
-import { ambientLabel, ambientPastLabel, opportunityWindow, stepPhaseGroup } from './present.js';
 
 // ---------------------------------------------------------------------------
 // Shared stream helpers (moments model builds on these)
@@ -66,9 +64,6 @@ export function stepFromEventId(eventId: string): number {
   if (match?.[2]) return Number(match[2]);
   return Number(eventId.slice(-6)) || 0;
 }
-
-const delegateById = (delegates: Delegate[], id: string | undefined): Delegate | undefined =>
-  delegates.find((item) => item.id === id);
 
 /** Completion time for an invocation = its last recorded provider message. */
 export function completedAtFor(invocation: Invocation, traces: InvocationTrace[]): string | undefined {
@@ -214,39 +209,10 @@ export type ActivityTraceVm = {
   root: TraceNodeVm;
 };
 
-const WRITE_TOOLS: Record<string, 'research bank update' | 'conference notes'> = {
-  write_research_bank: 'research bank update',
-  write_conference_notes: 'conference notes',
-};
-
-const TERMINAL_TOOLS = new Set([
-  'end_turn',
-  'give_speech',
-  'cast_vote',
-  'raise_motion',
-  'answer_point',
-  'end_preparation',
-  'request_floor',
-  'raise_point',
-]);
-
 export function traceStatus(status: string): TraceNodeStatus {
   if (status === 'running') return 'running';
   if (status === 'failed' || status === 'format_failure') return 'error';
   if (status === 'abandoned') return 'abandoned';
   return 'success';
-}
-
-/** Preview for a tool argument/result blob; keeps payloads out of the tree by default. */
-function previewFor(raw: string | null | undefined, label: string): TracePreviewVm | undefined {
-  if (!raw || raw.trim() === '') return undefined;
-  return { format: 'json', text: raw, openActionLabel: label };
-}
-
-/** Reasoning excerpt: at most 180 characters (spec §39). */
-function reasoningExcerpt(texts: string[]): string | undefined {
-  const joined = texts.join('\n\n').trim();
-  if (joined === '') return undefined;
-  return joined.length > 180 ? `${joined.slice(0, 180)}…` : joined;
 }
 

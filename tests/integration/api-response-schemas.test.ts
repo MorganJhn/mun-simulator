@@ -50,7 +50,7 @@ describe('API response schemas (§API-04)', () => {
       headers: { 'idempotency-key': 'api-schema-create' },
       payload: { scenarioId: 'smoke-paros', mode: 'mock' },
     });
-    const run = created.json() as { id: string };
+    const run: { id: string } = created.json();
     await app.executeCommand(run.id, 'api-schema-step', 'advance_one_step');
     const operator = { 'authorization': `Bearer ${OPERATOR_TOKEN}`, 'x-mun-view': 'omniscient' };
     return { server, app, run: run.id, operator, root, store };
@@ -100,13 +100,13 @@ describe('API response schemas (§API-04)', () => {
     try {
       store.insertAttempt(attemptId, run, null, runState.stepSeq + 1, runState.phase, 'document.created', 'running', worker, acquired.epoch, 0, null, new Date().toISOString(), null, null);
       store.setActiveAttempt(run, attemptId, worker);
-      store.commitStep(run, 'document.created', 'document.created', { phase: runState.phase, state: store.state(run), events: created.events as never[], effects: created.effects as never, attempt: { id: attemptId } });
+      store.commitStep(run, 'document.created', 'document.created', { phase: runState.phase, state: store.state(run), events: created.events, effects: created.effects, attempt: { id: attemptId } });
     } finally {
       leases.release(run, worker, acquired.epoch);
     }
     const withDocument = await server.inject({ method: 'GET', url: `/api/v2/runs/${run}/documents`, headers: operator });
     expect(withDocument.statusCode).toBe(200);
-    expect((withDocument.json() as unknown[]).length).toBeGreaterThan(0);
+    expect((withDocument.json()).length).toBeGreaterThan(0);
     expect(Value.Check(DocumentsListResponseSchema, withDocument.json())).toBe(true);
 
     // A real participation window (motion window in the mock scenario).
@@ -130,7 +130,7 @@ describe('API response schemas (§API-04)', () => {
     const lobby = await server.inject({ method: 'GET', url: `/api/v2/runs/${run}/substreams`, headers: operator });
     expect(lobby.statusCode).toBe(200);
     expect(Value.Check(SubstreamLobbyResponseSchema, lobby.json())).toBe(true);
-    const rooms = (lobby.json() as { rooms: Array<{ id: string }> }).rooms;
+    const rooms = (lobby.json()).rooms;
     expect(rooms.length).toBeGreaterThan(0);
 
     const room = await server.inject({ method: 'GET', url: `/api/v2/runs/${run}/substreams/${rooms[0]!.id}`, headers: operator });
@@ -161,7 +161,7 @@ describe('API response schemas (§API-04)', () => {
     const { server, run, operator } = await boot();
     const created = await server.inject({ method: 'GET', url: `/api/v1/runs/${run}`, headers: operator });
     expect(created.statusCode).toBe(200);
-    const body = created.json() as { config: { mockScripting?: unknown } };
+    const body = created.json();
     expect('mockScripting' in body.config).toBe(false);
     expect(Value.Check(RunViewResponseSchema, body)).toBe(true);
     // A config with mockScripting fails the wire schema (extra field).
@@ -187,8 +187,8 @@ describe('API response schemas (§API-04)', () => {
     expect(Value.Check(ControllerTransitionResponseSchema, transition.json())).toBe(true);
 
     // Submission result (an open window exists for the motion window phase).
-    const window = (await server.inject({ method: 'GET', url: `/api/v2/runs/${run}/opportunities`, headers: operator })).json() as Array<{ id: string; status: string; delegateIds?: Array<{ delegateId: string }> }>;
-    const open = window.find((item) => item.status === 'open');
+    const windows: Array<{ status: string; id: string }> = (await server.inject({ method: 'GET', url: `/api/v2/runs/${run}/opportunities`, headers: operator })).json();
+    const open = windows.find((item) => item.status === 'open');
     if (open) {
       const submission = await server.inject({
         method: 'POST', url: `/api/v2/runs/${run}/opportunities/${open.id}/submissions`,

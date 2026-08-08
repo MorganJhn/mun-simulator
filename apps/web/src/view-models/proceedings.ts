@@ -80,8 +80,6 @@ export type ProceedingsStepVm = {
 /** Committed public event types (payload.type of proceeding moments). */
 const SPEECH_TYPES = new Set(['speech.delivered', 'cotw.speech_committed']);
 const MOTION_TYPES = new Set(['motion.submitted']);
-const RULING_TYPES = new Set(['point.answered', 'chair.point_ruled', 'chair.point_rejected']);
-const VOTE_OPEN_TYPES = new Set(['chair.ballot_opened', 'motion.ballot_closed']);
 const RESULT_TYPES = new Set(['chair.ballot_result', 'chair.motion_rejected', 'motion.window_closed', 'motion.ordered']);
 const RECOGNITION_TYPES = new Set(['chair.speaker_recognized', 'cotw.speaker_recognized']);
 const COTW_OPEN_TYPES = new Set(['session.cotw_opened']);
@@ -269,7 +267,7 @@ function ambientRowsFor(moment: StreamMoment, delegates: Delegate[]): MomentAmbi
   actorIds.forEach((delegateId, index) => {
     const activityId = activityIds[index] ?? moment.id;
     const status = typeof statuses[activityId] === 'string' ? String(statuses[activityId]) : 'running';
-    const running = BUNDLE_LIVE_STATUSES.has(status as StreamMoment['status']);
+    const running = BUNDLE_LIVE_STATUSES.has(status);
     const country = delegates.find((item) => item.id === delegateId)?.country ?? delegateId;
     rows.push({
       id: `amb-${activityId}`,
@@ -352,10 +350,6 @@ function classifyPublicEvent(acc: StepAccumulator, moment: StreamMoment, windowS
     acc.publicItems.push({ kind: 'question_exchange', id: `moment-${moment.id}`, moment: displayMoment(moment, event, 'question_exchange') });
     return;
   }
-  let kind: CommitteeMomentKind = 'phase_transition';
-  if (RULING_TYPES.has(type)) kind = 'ruling';
-  else if (VOTE_OPEN_TYPES.has(type)) kind = 'vote';
-  else if (type === 'point.raised') kind = 'point_of_order';
   const label = type === 'chair.ballot_result' ? event.content : eventLabel(type);
   const recognition = recognitionCount(event);
   acc.publicItems.push({

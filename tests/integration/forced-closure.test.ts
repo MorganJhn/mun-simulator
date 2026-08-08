@@ -93,7 +93,7 @@ describe('forced session closure (§9)', () => {
       return (activeStage(app, runId) === 'rooms_active' || activeStage(app, runId) === 'cycle_settlement') && roomsNow > 0;
     }, 90);
     expect(['rooms_active', 'cycle_settlement']).toContain(activeStage(app, runId));
-    const sessionId = (app.store.state(runId) as { activeSession: { id: string } }).activeSession!.id;
+    const sessionId = (app.store.state(runId) as { activeSession: { id: string } }).activeSession.id;
     const rooms = store.db.prepare('SELECT id, persistence, status FROM deliberation_rooms WHERE run_id=?').all(runId) as Array<{ id: string; persistence: string; status: string }>;
     expect(rooms.length).toBeGreaterThan(0);
     expect(rooms.some((room) => room.status === 'active')).toBe(true);
@@ -131,7 +131,7 @@ describe('forced session closure (§9)', () => {
     // Drive to the speech stage (a speaker has been recognized).
     await advanceTo(app, store, engine, runId, () => activeStage(app, runId) === 'speech' || activeStage(app, runId) === 'listener_batch');
     expect(['speech', 'listener_batch']).toContain(activeStage(app, runId));
-    const sessionId = (app.store.state(runId) as { activeSession: { id: string } }).activeSession!.id;
+    const sessionId = (app.store.state(runId) as { activeSession: { id: string } }).activeSession.id;
     await chairCommand(app, runId, 'fc-cotw-close', { action: 'close_active_session', reason: 'Forced COTW close' });
     const result = await leasedAdvance(store, engine, runId);
     expect(result.outcome).toBe('committed');
@@ -152,7 +152,7 @@ describe('forced session closure (§9)', () => {
     // Drive into the question flow (a question may be selected and active).
     await advanceTo(app, store, engine, runId, () => activeStage(app, runId) === 'question_window' || activeStage(app, runId) === 'question_response');
     expect(['question_window', 'question_response']).toContain(activeStage(app, runId));
-    const sessionId = (app.store.state(runId) as { activeSession: { id: string } }).activeSession!.id;
+    const sessionId = (app.store.state(runId) as { activeSession: { id: string } }).activeSession.id;
     await chairCommand(app, runId, 'fc-drp-close', { action: 'close_active_session', reason: 'Forced presentation close' });
     const result = await leasedAdvance(store, engine, runId);
     expect(result.outcome).toBe('committed');

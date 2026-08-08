@@ -104,7 +104,7 @@ describe('cross-process live delivery (§11)', () => {
     } finally {
       workerApp.pollingPublisher.stop();
       workerStore.close();
-      server.close();
+      await server.close();
       apiApp.pollingPublisher.stop();
       apiStore.close();
     }
@@ -122,7 +122,7 @@ describe('cross-process live delivery (§11)', () => {
       expect(first.map((item) => item.id)).toEqual([tail + 1, tail + 2, tail + 3]);
       // "Restart the API process": stop the server and its poller, boot a
       // fresh app + server on the same db.
-      server.close();
+      await server.close();
       apiApp.pollingPublisher.stop();
       apiStore.close();
       const restartedStore = new HarnessDatabase(dbPath);
@@ -167,7 +167,7 @@ describe('cross-process live delivery (§11)', () => {
     } finally {
       workerApp.pollingPublisher.stop();
       workerStore.close();
-      server.close();
+      await server.close();
       apiApp.pollingPublisher.stop();
       apiStore.close();
     }

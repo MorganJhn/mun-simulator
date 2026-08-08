@@ -81,7 +81,7 @@ export class RecoveryService {
       if (statusChanged) this.store.markRunPaused(runId);
       result = { decision, statusChanged, priorStatus: run.status, abandonedActivities };
     });
-    if (result!.statusChanged) this.spine.runStatusChanged(runId, result!.priorStatus as 'running' | 'failed', 'paused');
+    if (result!.statusChanged) this.spine.runStatusChanged(runId, result!.priorStatus, 'paused');
     for (const activityId of result!.abandonedActivities) this.spine.emit({ runId, eventType: 'activity.abandoned', authority: 'observational', visibility: 'system', channel: 'ambient', activityId, status: 'abandoned', summary: 'Activity abandoned during worker recovery.', payload: { activityId, reason: result!.decision.kind === 'abandon_running_attempt' ? result!.decision.reason : 'worker_dead' } });
     if (result!.decision.kind === 'abandon_running_attempt') this.spine.emit({ runId, eventType: 'step_attempt.abandoned', authority: 'observational', visibility: 'system', channel: 'technical', stepAttemptId: result!.decision.attemptId, status: 'abandoned', summary: 'Step attempt abandoned during recovery.', payload: { attemptId: result!.decision.attemptId, reason: result!.decision.reason } });
     this.spine.emit({ runId, eventType: 'technical.recovery_completed', authority: 'observational', visibility: 'system', channel: 'technical', payload: { decision: result!.decision.kind } });

@@ -1,6 +1,5 @@
 import { Inbox } from 'lucide-react';
-import type { ParticipationItemVm } from '../../view-models/participation.js';
-import { isParticipationOutstanding, participationStatusLabel } from '../../view-models/participation.js';
+import { isParticipationOutstanding, participationStatusLabel, type ParticipationItemVm } from '../../view-models/participation.js';
 
 export type ParticipationSummaryProps = {
   items: ParticipationItemVm[];

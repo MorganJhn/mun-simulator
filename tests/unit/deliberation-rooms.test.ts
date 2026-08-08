@@ -14,8 +14,9 @@ import {
   roomWakeIdFor,
   validateRoomTurnFreshness,
   workingPaperCreationAllowedInCycle,
+  type CurrentRoomState,
+  type ProposedRoomTurn,
 } from '../../packages/domain/src/deliberation-room.js';
-import type { CurrentRoomState, ProposedRoomTurn } from '../../packages/domain/src/deliberation-room.js';
 
 describe('active room cap', () => {
   it('clamps ceil(delegates/4) into [2, 6]', () => {

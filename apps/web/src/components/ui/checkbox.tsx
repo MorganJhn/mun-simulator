@@ -53,7 +53,7 @@ export type SwitchProps = InputHTMLAttributes<HTMLInputElement> & {
   label?: ReactNode | undefined;
 };
 
-export const Switch = forwardRef<HTMLInputElement, SwitchProps>(function Switch({ label, className, id, ...rest }, ref) {
+export const Switch = forwardRef<HTMLInputElement, SwitchProps>(function Switch({ label, className: _className, id, ...rest }, ref) {
   const autoId = useId();
   const controlId = id ?? autoId;
   return (

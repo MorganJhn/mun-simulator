@@ -25,7 +25,6 @@ import type {
   Delegate,
   DiagTab,
   ExportArtifact,
-  IntegrityReport,
   InvocationTrace,
   ProceduralState,
   ProviderMessage,
@@ -1002,7 +1001,7 @@ function CallDetailBody(props: {
   onStep: (step: number) => void;
   openViewer: (title: string, kind: string | undefined, value: string) => void;
 }) {
-  const { trace, delegates, calls, onStep, openViewer } = props;
+  const { trace, calls, onStep, openViewer } = props;
   const [tab, setTab] = useState<CallTab>('summary');
 
   const firstAssistant = trace.messages.find((message) => message.role === 'assistant');

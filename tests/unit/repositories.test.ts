@@ -9,10 +9,10 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import {
   DefaultClock,
   DeterministicIdGenerator,
+  HarnessDatabase,
   SqliteActivityRepository,
   SqliteRunControlRepository,
   SqliteRunRepository,

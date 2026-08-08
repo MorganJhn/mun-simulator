@@ -15,7 +15,7 @@ import { HarnessApplication } from '../../packages/application/src/index.js';
 import { leasedAdvance } from '../../packages/test-support/src/index.js';
 import { SimulationEngine } from '../../packages/engine/src/index.js';
 import { DeterministicMockAdapter } from '../../packages/providers/src/index.js';
-import type { ChairCapabilities, ChairCommandRequest, ChairCommandView, ProceduralPhase, RunView } from '../../packages/contracts/src/index.js';
+import type { ChairCommandRequest, ProceduralPhase, RunView } from '../../packages/contracts/src/index.js';
 import { sha256Canonical } from '../../packages/domain/src/canonical-json.js';
 
 const SCENARIOS = resolve(process.cwd(), 'scenarios');
@@ -47,11 +47,11 @@ describe('chair commands', () => {
 
     // Open an unmoderated caucus by Chair order.
     const openRequest: ChairCommandRequest = { command: { action: 'open_unmoderated_caucus', purpose: 'Draft the verification annex', totalDurationSeconds: 300 }, ...expectationsFor(app, app.getRun(run.id)) };
-    const accepted = app.submitChairCommand(run.id, 'chair-open-1', openRequest) as ChairCommandView;
+    const accepted = app.submitChairCommand(run.id, 'chair-open-1', openRequest);
     expect(accepted.status).toBe('accepted');
     expect(accepted.commandType).toBe('open_unmoderated_caucus');
     // A repeat with the same command id replays the same view (idempotent).
-    const replayed = app.submitChairCommand(run.id, 'chair-open-1', openRequest) as ChairCommandView;
+    const replayed = app.submitChairCommand(run.id, 'chair-open-1', openRequest);
     expect(replayed.id).toBe(accepted.id);
 
     const engine = new SimulationEngine(store, new DeterministicMockAdapter('no_action', {}));
@@ -68,7 +68,7 @@ describe('chair commands', () => {
 
     // Close the active session by Chair order.
     const closeRequest: ChairCommandRequest = { command: { action: 'close_active_session', reason: 'Time is nearly exhausted.' }, ...expectationsFor(app, current) };
-    const close = app.submitChairCommand(run.id, 'chair-close-1', closeRequest) as ChairCommandView;
+    const close = app.submitChairCommand(run.id, 'chair-close-1', closeRequest);
     expect(close.status).toBe('accepted');
     await leasedAdvance(store, engine, run.id);
     current = app.getRun(run.id);
@@ -77,7 +77,7 @@ describe('chair commands', () => {
 
     // Adjourn from the motion window; the run completes.
     const adjournRequest: ChairCommandRequest = { command: { action: 'adjourn_committee', reason: 'The agenda is exhausted.' }, ...expectationsFor(app, current) };
-    const adjourn = app.submitChairCommand(run.id, 'chair-adjourn-1', adjournRequest) as ChairCommandView;
+    const adjourn = app.submitChairCommand(run.id, 'chair-adjourn-1', adjournRequest);
     expect(adjourn.status).toBe('accepted');
     await leasedAdvance(store, engine, run.id);
     current = app.getRun(run.id);
@@ -115,7 +115,7 @@ describe('chair commands', () => {
     expect(badDuration).toThrow(/duration/);
     // Reject while a session is active.
     const openRequest: ChairCommandRequest = { command: { action: 'open_unmoderated_caucus', purpose: 'Drafting', totalDurationSeconds: 300 }, ...expectationsFor(app, app.getRun(run.id)) };
-    const accepted = app.submitChairCommand(run.id, 'chair-stale-open', openRequest) as ChairCommandView;
+    const accepted = app.submitChairCommand(run.id, 'chair-stale-open', openRequest);
     expect(accepted.status).toBe('accepted');
     const engine = new SimulationEngine(store, new DeterministicMockAdapter('no_action', {}));
     await leasedAdvance(store, engine, run.id);
@@ -130,7 +130,7 @@ describe('chair commands', () => {
   it('computes capabilities from committed state only', async () => {
     const { store, app, run } = await freshRun('chair-caps');
     // In preparation, session-opening commands are disabled; adjourn is not.
-    let caps = app.chairCapabilities(run.id) as ChairCapabilities;
+    let caps = app.chairCapabilities(run.id);
     expect(caps.runId).toBe(run.id);
     let byAction = new Map(caps.actions.map((entry) => [entry.action, entry]));
     expect(byAction.get('open_unmoderated_caucus')!.enabled).toBe(false);
@@ -142,7 +142,7 @@ describe('chair commands', () => {
       const engine = new SimulationEngine(store, new DeterministicMockAdapter('no_action', {}));
       await leasedAdvance(store, engine, run.id);
     }
-    caps = app.chairCapabilities(run.id) as ChairCapabilities;
+    caps = app.chairCapabilities(run.id);
     byAction = new Map(caps.actions.map((entry) => [entry.action, entry]));
     expect(byAction.get('open_unmoderated_caucus')!.enabled).toBe(true);
     const open = byAction.get('open_unmoderated_caucus')!;

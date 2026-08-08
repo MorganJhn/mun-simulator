@@ -508,13 +508,13 @@ export class SqliteStreamMomentRepository implements StreamMomentRepository {
    * predicate mirrored — bounded by LIMIT 1, never a full scan). */
   hasBefore(runId: string, before: MomentCursor, publicOnly = false, projectorName = 'committee-stream-v1'): boolean {
     const filter = publicOnly ? " AND visibility IN ('public','system')" : '';
-    const row = this.db.prepare(`SELECT 1 FROM stream_moments WHERE run_id=? AND projector_name=?${filter} AND (first_stream_seq<? OR (first_stream_seq=? AND id<?)) ORDER BY first_stream_seq DESC,id DESC LIMIT 1`).get(runId, projectorName, before.firstStreamSeq, before.firstStreamSeq, before.id) as unknown;
+    const row = this.db.prepare(`SELECT 1 FROM stream_moments WHERE run_id=? AND projector_name=?${filter} AND (first_stream_seq<? OR (first_stream_seq=? AND id<?)) ORDER BY first_stream_seq DESC,id DESC LIMIT 1`).get(runId, projectorName, before.firstStreamSeq, before.firstStreamSeq, before.id);
     return row !== undefined;
   }
   /** Whether any moment exists strictly newer than `after`. */
   hasAfter(runId: string, after: MomentCursor, publicOnly = false, projectorName = 'committee-stream-v1'): boolean {
     const filter = publicOnly ? " AND visibility IN ('public','system')" : '';
-    const row = this.db.prepare(`SELECT 1 FROM stream_moments WHERE run_id=? AND projector_name=?${filter} AND (first_stream_seq>? OR (first_stream_seq=? AND id>?)) ORDER BY first_stream_seq,id LIMIT 1`).get(runId, projectorName, after.firstStreamSeq, after.firstStreamSeq, after.id) as unknown;
+    const row = this.db.prepare(`SELECT 1 FROM stream_moments WHERE run_id=? AND projector_name=?${filter} AND (first_stream_seq>? OR (first_stream_seq=? AND id>?)) ORDER BY first_stream_seq,id LIMIT 1`).get(runId, projectorName, after.firstStreamSeq, after.firstStreamSeq, after.id);
     return row !== undefined;
   }
   countForRun(runId: string, publicOnly = false, projectorName = 'committee-stream-v1'): number {

@@ -14,7 +14,7 @@ import { join, resolve } from 'node:path';
 import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { SimulationEngine } from '../../packages/engine/src/index.js';
-import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput, type ProviderCallResult } from '../../packages/providers/src/index.js';
+import type { ProviderAdapter, ProviderCallInput, ProviderCallResult } from '../../packages/providers/src/index.js';
 import { abortReasonError } from '../../packages/domain/src/cancellation.js';
 import { buildV2TraceTree } from '../../apps/web/src/traceTree.v2.js';
 import { leasedAdvance } from '../../packages/test-support/src/index.js';
@@ -31,7 +31,7 @@ function scriptedProvider(): ProviderAdapter {
     id: 'trace-script',
     async countTokens() { return { tokens: 1, method: 'byte_estimated' }; },
     async probe() { return {}; },
-    async complete(input: ProviderCallInput): Promise<ProviderCallResult> {
+    async complete(_input: ProviderCallInput): Promise<ProviderCallResult> {
       calls += 1;
       if (calls === 1) return { content: '', toolCalls: [{ id: 'read-1', name: 'read_research_bank', arguments: { revision: 'latest' } }], rawRequest: {}, rawResponse: {}, usage: { inputTokens: 1, outputTokens: 1 } };
       return { content: '', toolCalls: [{ id: 'finish', name: 'end_preparation', arguments: { outcome: 'complete' } }], rawRequest: {}, rawResponse: {}, usage: { inputTokens: 1, outputTokens: 1 } };

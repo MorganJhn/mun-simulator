@@ -1,9 +1,7 @@
-import { ScrollText } from 'lucide-react';
 import type { Delegate, MotionView } from '../types.js';
 import { useMotion } from '../api/motions-queries.js';
 import { motionFields, motionStatus, motionTypeLabel, unavailableRuling } from '../view-models/motions.js';
-import { DefinitionList, InlineNotice, SectionHeader, SkeletonRows, StatusIndicator } from './primitives.js';
-import { CloseButton } from './primitives.js';
+import { CloseButton, DefinitionList, InlineNotice, SectionHeader, SkeletonRows, StatusIndicator } from './primitives.js';
 
 export type MotionInspectorProps = {
   runId: string;
@@ -17,7 +15,7 @@ export type MotionInspectorProps = {
  * validity, ruling, and audit detail in a collapsed section. Shares the
  * cached motion view with the stream card (§audit PERF-14) — one query per
  * (run, motion), never a per-render fetch. */
-export function MotionInspector({ runId, motionId, delegates, onClose, overlay }: MotionInspectorProps) {
+export function MotionInspector({ runId, motionId, delegates, onClose }: MotionInspectorProps) {
   const motion = useMotion(runId, motionId);
 
   const delegate = delegates.find((item) => item.id === motion.data?.proposerDelegateId);

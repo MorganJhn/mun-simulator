@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { HarnessDatabase } from '../../../packages/persistence/src/index.js';
-import { SqliteWorkerLeaseRepository } from '../../../packages/persistence/src/index.js';
+import { SqliteWorkerLeaseRepository, type HarnessDatabase } from '../../../packages/persistence/src/index.js';
 import type { SimulationEngine } from '../../../packages/engine/src/index.js';
 
 /**
@@ -15,7 +14,7 @@ export async function leasedAdvance(store: HarnessDatabase, engine: SimulationEn
   const acquired = leases.acquire({ runId, owner, ttlMs: 30_000, now: new Date().toISOString() });
   if (!acquired.ok) throw new Error('Test lease unavailable');
   try {
-    return (await engine.advance(runId, { workerOwner: owner, workerEpoch: acquired.epoch, ...(opts?.signal === undefined ? {} : { signal: opts.signal }) })) as { outcome: string };
+    return (await engine.advance(runId, { workerOwner: owner, workerEpoch: acquired.epoch, ...(opts?.signal === undefined ? {} : { signal: opts.signal }) }));
   } finally {
     leases.release(runId, owner, acquired.epoch);
   }

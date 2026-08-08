@@ -14,7 +14,7 @@ import { join, resolve } from 'node:path';
 import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { buildServer } from '../../apps/api/src/server.js';
-import type { ChairCapabilities, ChairCommandRequest, ProceduralPhase, RunView } from '../../packages/contracts/src/index.js';
+import type { ChairCommandRequest, ProceduralPhase, RunView } from '../../packages/contracts/src/index.js';
 
 const OPERATOR_TOKEN = 'chair-security-operator-token';
 process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;
@@ -43,7 +43,7 @@ async function setup(seed = 'chair-security'): Promise<Fixture> {
 }
 
 function expectationsFor(app: HarnessApplication, run: RunView): { expectedStepSeq: number; expectedPhase: ProceduralPhase; expectedControlRevision: number; expectedActiveSessionId: string | null } {
-  const capabilities = app.chairCapabilities(run.id) as ChairCapabilities;
+  const capabilities = app.chairCapabilities(run.id);
   return { expectedStepSeq: capabilities.stepSeq, expectedPhase: capabilities.phase, expectedControlRevision: capabilities.controlRevision, expectedActiveSessionId: capabilities.activeSessionId };
 }
 
@@ -63,11 +63,11 @@ describe('chair-command authorization', () => {
     const before = tableCounts(store, run.id);
     const capabilities = await server.inject({ method: 'GET', url: `/api/v2/runs/${run.id}/chair-capabilities` });
     expect(capabilities.statusCode).toBe(403);
-    expect((capabilities.json() as { error: { code: string } }).error.code).toBe('visibility_forbidden');
+    expect((capabilities.json()).error.code).toBe('visibility_forbidden');
     const request: ChairCommandRequest = { command: { action: 'open_unmoderated_caucus', purpose: 'Unauthorized attempt', totalDurationSeconds: 300 }, ...expectationsFor(app, app.getRun(run.id)) };
     const command = await server.inject({ method: 'POST', url: `/api/v2/runs/${run.id}/chair-commands`, headers: { 'idempotency-key': 'sec-no-auth' }, payload: request });
     expect(command.statusCode).toBe(403);
-    expect((command.json() as { error: { code: string } }).error.code).toBe('visibility_forbidden');
+    expect((command.json()).error.code).toBe('visibility_forbidden');
     expect(tableCounts(store, run.id)).toEqual(before);
     await server.close();
     store.close();
@@ -81,7 +81,7 @@ describe('chair-command authorization', () => {
     expect(invalidToken.statusCode).toBe(403);
     const viewOnly = await server.inject({ method: 'POST', url: `/api/v2/runs/${run.id}/chair-commands`, headers: { 'idempotency-key': 'sec-view-only', 'x-mun-view': 'omniscient' }, payload: request });
     expect(viewOnly.statusCode).toBe(403);
-    expect((viewOnly.json() as { error: { code: string } }).error.code).toBe('visibility_forbidden');
+    expect((viewOnly.json()).error.code).toBe('visibility_forbidden');
     expect(tableCounts(store, run.id)).toEqual(before);
     await server.close();
     store.close();
@@ -92,7 +92,7 @@ describe('chair-command authorization', () => {
     const request: ChairCommandRequest = { command: { action: 'open_unmoderated_caucus', purpose: 'Authorized opening', totalDurationSeconds: 300 }, ...expectationsFor(app, app.getRun(run.id)) };
     const response = await server.inject({ method: 'POST', url: `/api/v2/runs/${run.id}/chair-commands`, headers: { 'idempotency-key': 'sec-valid-token', authorization: `Bearer ${OPERATOR_TOKEN}` }, payload: request });
     expect(response.statusCode).toBe(200);
-    expect((response.json() as { status: string }).status).toBe('accepted');
+    expect((response.json()).status).toBe('accepted');
     expect((store.db.prepare('SELECT COUNT(*) AS n FROM chair_commands WHERE run_id=?').get(run.id) as { n: number }).n).toBe(1);
     await server.close();
     store.close();

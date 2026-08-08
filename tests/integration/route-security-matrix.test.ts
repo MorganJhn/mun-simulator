@@ -18,7 +18,6 @@ import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { buildServer } from '../../apps/api/src/server.js';
 import { ROUTE_SECURITY } from '../../apps/api/src/route-security.js';
-import type { RouteSecurity } from '../../apps/api/src/route-security.js';
 
 const OPERATOR_TOKEN = 'matrix-operator-token';
 process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;

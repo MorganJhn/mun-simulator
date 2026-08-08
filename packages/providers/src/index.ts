@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { InvocationReason, MockProfile } from '../../contracts/src/index.js';
-import type { MotionInput } from '../../contracts/src/index.js';
+import type { InvocationReason, MockProfile, MotionInput } from '../../contracts/src/index.js';
 import { OpportunityDeadlineExceededError, abortableSleep, abortReasonError, remainingMs, requestSignal } from '../../domain/src/cancellation.js';
 
 export interface ProviderToolCall { id: string; name: string; arguments: Record<string, unknown>; }

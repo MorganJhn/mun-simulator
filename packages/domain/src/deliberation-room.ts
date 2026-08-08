@@ -8,7 +8,6 @@
  * All functions here are pure and deterministic.
  */
 import type { DocumentOperation } from './document-operations.js';
-import type { ResolutionDocumentContent } from './documents.js';
 
 // ---------------------------------------------------------------------------
 // Room identity

@@ -1,6 +1,6 @@
 import type { ReactElement, ReactNode } from 'react';
 import type { StatusTone } from './components/primitives.js';
-import type { ContextReading, ProceduralState, Run, TraceEvent } from './types.js';
+import type { ContextReading, ProceduralState, Run } from './types.js';
 
 /** Default provider context ceiling (directive §1.7). */
 export const CONTEXT_CEILING = 300_000;

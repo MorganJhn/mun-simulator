@@ -1,9 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ChevronRight, Database, FileSearch, Gauge, LayoutDashboard,
   PauseCircle, Play, RotateCcw, Search, Settings2, Square, Zap,
 } from 'lucide-react';
-import type { ReactNode } from 'react';
 import { Dialog } from './primitives.js';
 import type { ControlAction, DiagTab, Page, Run } from '../types.js';
 

@@ -8,14 +8,12 @@
  */
 import { InternalInvariantError } from './errors.js';
 import { createHash } from 'node:crypto';
-import { HarnessDatabase, SqliteActivityRepository } from '../../persistence/src/index.js';
-import { DeterministicIdGenerator, SqliteDocumentRepository } from '../../persistence/src/index.js';
+import { HarnessDatabase, SqliteActivityRepository, DeterministicIdGenerator, SqliteDocumentRepository } from '../../persistence/src/index.js';
 import { roomContextPromptFor, roomContextPromptForSnapshot } from './deliberation-room-context.js';
 import { buildDelegateProceduralView } from './delegate-procedural-view.js';
 import { parseRoomOpportunityId } from '../../domain/src/deliberation-room.js';
-import { ToolSchemas } from '../../contracts/src/index.js';
+import { ToolSchemas, type DelegateView, type InvocationReason, type ParticipationWindowContext, type RunView, type ToolCallInput, type ToolName, type ToolResult, type ParticipationWindowKind } from '../../contracts/src/index.js';
 import { MOTION_TYPE_VALUES, ROOM_TURN_TERMINAL_VALUES } from '../../contracts/src/enums.js';
-import type { DelegateView, InvocationReason, ParticipationWindowContext, RunView, ToolCallInput, ToolName, ToolResult } from '../../contracts/src/index.js';
 import type { ActivityOutcomeType, TraceNodeStatus, TraceNodeType } from '../../domain/src/activity.js';
 import type { PlannedActivity, ResolutionPlan } from '../../domain/src/resolution-plan.js';
 import { contextLevel } from '../../domain/src/context.js';
@@ -27,7 +25,6 @@ import { DelegateToolExecutor } from './tool-executor.js';
 import type { RuntimeEventService } from './runtime-event-service.js';
 import { assertActive, toExecutionError, STOP_NOW_REASON, settleActivities, type ActivitySettlement, type AttemptExecutionContext } from './execution.js';
 import type { DelegateControlService } from './delegate-control-service.js';
-import type { ParticipationWindowKind } from '../../contracts/src/index.js';
 import type { ActivityOutcome, CommitEffects } from '../../domain/src/resolution-outcome.js';
 import { OpportunityDeadlineExceededError, remainingMs } from '../../domain/src/cancellation.js';
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
@@ -869,7 +866,7 @@ export class ActivityExecutor {
         const toolResult:ToolResult=priorWrites.length>=mutationLimit||priorWrites.some((write)=>write.content===content)?toolError('duplicate_mutation','The Chair can accept only distinct permitted memory updates in this opportunity.',true):Number(mutation.arguments.expected_revision)!==current.revision?toolError('revision_conflict','The stored revision changed. Read the latest revision before you write again.',true):codePoints>limit?toolError('content_too_large','The submitted content exceeds the allowed size.',false):{ok:true,data:{staged:true,kind,revision:current.revision+1,codePoints}};
         this.toolEvent(run,links,mutationInvocationId,mutation.id,mutation.name,mutation.arguments,toolResult.ok?'tool.call_completed':'tool.call_failed',toolResult.ok?'completed':String(toolResult.error?.code));
         const mutationNode=this.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${mutation.id}:${continuation}`);
-        if(mutationNode&&ctx){this.node(ctx,links!.activityId,mutationNode,this.takeOrdinal(ctx,links!.activityId,mutationNode),'artifact_write',toolResult.ok?'completed':'failed','memory write',{kind,revision:current.revision+1,codePoints,ok:toolResult.ok});}
+        if(mutationNode&&ctx){this.node(ctx,links.activityId,mutationNode,this.takeOrdinal(ctx,links.activityId,mutationNode),'artifact_write',toolResult.ok?'completed':'failed','memory write',{kind,revision:current.revision+1,codePoints,ok:toolResult.ok});}
         this.store.updateToolCallResult(run.id,mutation.id,JSON.stringify(toolResult),mutationInvocationId);const contentResult=JSON.stringify(toolResult);messages.push(toolMessage(mutation.id,contentResult));const sessionInfo=this.store.activeSessionInfo(run.id,delegate.id,phase);this.store.saveProviderMessage(`pmsg_tool_${mutationInvocationId}_${mutation.id}`,run.id,sessionInfo?.id??null,mutationInvocationId,1,'tool',contentResult,JSON.stringify(toolMessage(mutation.id,contentResult)),null,null,links.attemptId,links.activityId,'staged',new Date().toISOString());
         if(!toolResult.ok){if(correctionUsed||toolResult.error.retryable===false)return{...this.safeResolution(reason,opportunityId),modelContinuations:localContinuation+1,sourceReads:sourceReads-sourceReadsStart,memoryWrites:[]};this.providerEvent(run,links,ctx,mutationInvocationId,'provider.retry_scheduled',{reason:'mutation_correction'});correctionUsed=true;continue;}
         // §5.6: the attempt signal gates staging a memory mutation.
@@ -891,7 +888,7 @@ export class ActivityExecutor {
         const readKind=call.name==='search_sources'||call.name==='read_source'?'source':call.name==='read_research_bank'?'research':call.name==='read_conference_notes'?'notebook':call.name==='read_transcript'?'transcript':'procedural_state';
         this.artifactEvent(run,links,invocationId,'artifact.read',readKind,delegate.id,{toolName:call.name,ok:toolResult.ok});
         const readNode=this.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${call.id}:${continuation}`);
-        if(readNode&&ctx){this.node(ctx,links!.activityId,readNode,this.takeOrdinal(ctx,links!.activityId,readNode),'artifact_read',toolResult.ok?'completed':'failed',readKind,{toolName:call.name,ok:toolResult.ok});}
+        if(readNode&&ctx){this.node(ctx,links.activityId,readNode,this.takeOrdinal(ctx,links.activityId,readNode),'artifact_read',toolResult.ok?'completed':'failed',readKind,{toolName:call.name,ok:toolResult.ok});}
         this.store.updateToolCallResult(run.id,call.id,JSON.stringify(toolResult),invocationId);
         const content=JSON.stringify(toolResult);
         messages.push(toolMessage(call.id,content));

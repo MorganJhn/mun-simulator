@@ -26,7 +26,7 @@ test.describe('settings (directive §20.6)', () => {
     await page.goto('/#settings');
     const input = page.locator('.settings-form input').first();
     await expect(input).toHaveValue(/https?:\/\//);
-    const original = (await input.inputValue()) as string;
+    const original = (await input.inputValue());
     const bar = page.locator('.settings-savebar');
     // Save flow.
     await input.fill('changed-value');

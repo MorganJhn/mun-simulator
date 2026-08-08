@@ -2,10 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { Value } from '@sinclair/typebox/value';
 import type { TSchema } from '@sinclair/typebox';
 import { DocumentOperationBatchSchema, ToolSchemas } from '../../../../packages/contracts/src/index.js';
-import type { ParticipationItemVm, ParticipationWindowView } from '../view-models/participation.js';
-import { CONTROLLER_TYPE_LABEL, FORM_LABEL, participationStatusLabel, submissionPayloadFor } from '../view-models/participation.js';
-import { DefinitionList, InlineNotice, SectionHeader, StatusIndicator } from './primitives.js';
-import { CloseButton } from './primitives.js';
+import { CONTROLLER_TYPE_LABEL, FORM_LABEL, participationStatusLabel, submissionPayloadFor, type ParticipationItemVm, type ParticipationWindowView } from '../view-models/participation.js';
+import { CloseButton, DefinitionList, InlineNotice, SectionHeader, StatusIndicator } from './primitives.js';
 import { useChangeController, useSubmitParticipation } from '../api/participation-queries.js';
 
 export type ParticipationInspectorProps = {

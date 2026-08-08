@@ -55,7 +55,7 @@ test.describe('accessibility (spec §23)', () => {
   });
 
   test('navigates the workspace with keyboard shortcuts', async ({ page }) => {
-    const run = await createRun(page);
+    await createRun(page);
     // Space runs the next step on the workspace page.
     await page.keyboard.press('Space');
     await expect(page.locator('.pbp__value').first()).not.toHaveText('No step committed yet', { timeout: 20000 });

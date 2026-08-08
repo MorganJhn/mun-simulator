@@ -28,7 +28,7 @@ async function leasedAdvance(store: HarnessDatabase, engine: SimulationEngine, r
   const acquired = leases.acquire({ runId, owner, ttlMs: 30_000, now: new Date().toISOString() });
   if (!acquired.ok) throw new Error('Test lease unavailable');
   try {
-    return (await engine.advance(runId, { workerOwner: owner, workerEpoch: acquired.epoch })) as { outcome: string };
+    return (await engine.advance(runId, { workerOwner: owner, workerEpoch: acquired.epoch }));
   } finally {
     leases.release(runId, owner, acquired.epoch);
   }
@@ -49,7 +49,7 @@ function activities(store: HarnessDatabase, runId: string): Array<{ status: stri
 
 /** §Phase-1: put the run into a session stage (session_execution + activeSession + row). */
 function enterSessionStage(store: HarnessDatabase, runId: string, stage: string, overrides: { currentSpeakerId?: string | null; remainingSeconds?: number } = {}): void {
-  const state = store.state(runId) as Record<string, unknown>;
+  const state = store.state(runId);
   const sessionId = `${runId}_ses_000001`;
   const remainingSeconds = overrides.remainingSeconds ?? 240;
   state.activeSession = { id: sessionId, kind: 'moderated_caucus', stage, status: 'active', topic: 'Test', totalSeconds: 300, remainingSeconds, origin: { type: 'scenario_fallback' }, suspendedPhase: 'motion_validation', returnPhase: 'motion_window', openedStepSeq: 1, speakerSeconds: 60, priorSpeakerId: null, currentSpeakerId: overrides.currentSpeakerId ?? null };
@@ -103,7 +103,7 @@ describe('terminal-state guarantees (§7)', () => {
   });
 
   it('forced preparation closure has only terminal activities', async () => {
-    const { store, app, run } = await base();
+    const { store, run } = await base();
     const delegates = store.delegates(run.id);
     const limit = store.getRun(run.id)!.config.limits.preparationContinuations;
     const state = {

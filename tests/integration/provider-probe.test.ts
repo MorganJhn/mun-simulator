@@ -20,7 +20,7 @@ describe('capability probe',()=>{
     expect(run.config).toMatchObject({provider:{endpoint:'http://127.0.0.1:9876',model:'local-model',reasoningEffort:'low',timeoutSeconds:30,opportunityTimeoutSeconds:90,concurrency:2},limits:{preparationContinuations:4,sourceReads:3,bankCodePoints:9000,notebookCodePoints:4000,conferenceContinuations:4,speechRate:100}});store.close();
   });
   it('runs every provider probe check against a compatible local server',async()=>{
-    const server=createServer(async(request,response)=>{
+    const server=createServer((request,response)=>{void(async()=>{
       const chunks:Buffer[]=[];for await(const chunk of request)chunks.push(Buffer.from(chunk));
       const body=JSON.parse(Buffer.concat(chunks).toString('utf8')) as {messages?:unknown[];tools?:Array<{function:{name:string}}> ;stream?:boolean};
       response.setHeader('content-type',body.stream?'text/event-stream':'application/json');response.setHeader('x-request-id','fake-request');
@@ -28,6 +28,7 @@ describe('capability probe',()=>{
       if(body.stream){response.end('data: [DONE]\n\n');return;}
       const calls=(body.tools??[]).map((tool,index)=>({id:`call-${index}`,type:'function',function:{name:tool.function.name,arguments:JSON.stringify({value:`value-${index}`})}}));
       response.end(JSON.stringify({choices:[{message:{content:'ok',tool_calls:calls},finish_reason:calls.length?'tool_calls':'stop'}],usage:{prompt_tokens:3,completion_tokens:2,prompt_tokens_details:{cached_tokens:1}}}));
+    })();
     });
     await new Promise<void>((done)=>server.listen(0,'127.0.0.1',done));const address=server.address();if(!address||typeof address==='string')throw new Error('The fake server did not listen.');
     try{const result=await new OpenCodeGoAdapter('test-key',`http://127.0.0.1:${address.port}`,'test-model').probe();expect(result).toMatchObject({basicResponse:true,toolCall:true,sequentialTools:true,multipleReadOnlyTools:true,strictSchema:true,reasoningEfforts:{high:true},providerRequestIds:true,invalidRequest:{rejected:true,status:400},streaming:{supported:true}});}finally{await new Promise<void>((done,fail)=>server.close((error)=>error?fail(error):done()));}

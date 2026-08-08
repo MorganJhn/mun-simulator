@@ -5,15 +5,14 @@
  */
 import { describe, expect, it } from 'vitest';
 import { Value } from '@sinclair/typebox/value';
-import { MotionInputSchema } from '../../packages/contracts/src/index.js';
 import {
   DEFAULT_PRECEDENCE,
+  DEFAULT_PROCEDURE_CONFIGURATION,
   orderMotions,
   validateMotion,
   type MotionValidationContext,
 } from '../../packages/domain/src/motions.js';
-import { DEFAULT_PROCEDURE_CONFIGURATION } from '../../packages/domain/src/motions.js';
-import type { MotionInput, MotionView } from '../../packages/contracts/src/index.js';
+import { MotionInputSchema, type MotionInput, type MotionView } from '../../packages/contracts/src/index.js';
 
 const CONTEXT: MotionValidationContext = {
   allowedMotionTypes: new Set(['moderated_caucus', 'unmoderated_caucus', 'consultation_of_whole', 'present_draft_resolution']),

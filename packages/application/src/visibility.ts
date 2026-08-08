@@ -148,7 +148,7 @@ export function resolveRepresentedDelegate(principal: RequestPrincipal, runId: s
 }
 
 /** The grants a human/assisted controller assignment confers. */
-export function permissionsForControllerType(controllerType: 'human' | 'assisted'): DelegatePermission[] {
+export function permissionsForControllerType(_controllerType: 'human' | 'assisted'): DelegatePermission[] {
   return [...DELEGATE_PERMISSIONS];
 }
 

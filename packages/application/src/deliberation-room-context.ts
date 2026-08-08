@@ -8,24 +8,12 @@
  */
 import type { DelegateView, RunView } from '../../contracts/src/index.js';
 import type { DocumentRepository } from '../../ports/src/index.js';
-import type { SqliteDocumentRepository } from '../../persistence/src/index.js';
-import type { HarnessDatabase } from '../../persistence/src/index.js';
+import type { SqliteDocumentRepository, HarnessDatabase } from '../../persistence/src/index.js';
 import type { DocumentConflict } from '../../domain/src/document-operations.js';
-import type {
-  DeliberationRoom,
-  DeliberationRoomAccess,
-  DeliberationRoomKind,
-  DeliberationRoomMembership,
-  DeliberationRoomMessage,
-  DelegateRoomPresence,
-  RoomLimits,
-} from '../../domain/src/deliberation-room.js';
-import { calculateActiveRoomCap, DEFAULT_ROOM_LIMITS } from '../../domain/src/deliberation-room.js';
+import { calculateActiveRoomCap, DEFAULT_ROOM_LIMITS, roomContextPrompt, type DeliberationRoom, type DeliberationRoomAccess, type DeliberationRoomKind, type DeliberationRoomMembership, type DeliberationRoomMessage, type DelegateRoomPresence, type RoomLimits } from '../../domain/src/deliberation-room.js';
 import type { CommitteeDocumentView, ResolutionDocumentContent } from '../../domain/src/documents.js';
-import type { RoomParticipantRuntime, RoomWakeReason } from '../../domain/src/room-scheduler.js';
-import { schedulerClockMs } from '../../domain/src/room-scheduler.js';
+import { schedulerClockMs, type RoomParticipantRuntime, type RoomWakeReason } from '../../domain/src/room-scheduler.js';
 import type { UnmoderatedCaucusSession } from '../../domain/src/session.js';
-import { roomContextPrompt } from '../../domain/src/deliberation-room.js';
 
 /** A committed deliberation-room_cycle_budgets row (pure shape). */
 export interface RoomCycleBudgetRow {
@@ -426,13 +414,13 @@ export function roomContextPromptForSnapshot(
   }
   const discoverableRooms = [...context.rooms.values()]
     .filter((candidate) => candidate.status === 'active' && candidate.id !== roomId && candidate.access !== 'invite_only')
-    .filter((candidate) => !memberships.some((item) => item.delegateId === delegateId))
+    .filter((_candidate) => !memberships.some((item) => item.delegateId === delegateId))
     .map((candidate) => ({ id: candidate.id, title: candidate.title, access: candidate.access }));
   return roomContextPrompt({
     delegateId,
     roomId,
     roomTitle: room ? room.title : '',
-    roomKind: (room ? room.kind : 'negotiation') as DeliberationRoomKind,
+    roomKind: (room ? room.kind : 'negotiation'),
     cycle: session?.cycle ?? 0,
     finalCycle: session?.finalCycle ?? false,
     turnsUsed: runtime ? runtime.turnsUsed : 0,

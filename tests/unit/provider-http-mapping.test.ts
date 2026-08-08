@@ -48,7 +48,7 @@ describe('provider HTTP failure taxonomy (§corrective S7)', () => {
       globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
         requests += 1;
         return original(input, init);
-      }) as typeof fetch;
+      });
       try {
         await expect(adapter.complete(baseInput())).rejects.toMatchObject({ code: 'provider_request_rejected' });
         expect(requests).toBe(1); // 4xx is NOT retried.

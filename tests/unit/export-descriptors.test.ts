@@ -5,11 +5,10 @@
  * reference descriptors by key and can never supply ad hoc order columns.
  */
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { EXPORT_TABLES, HarnessDatabase, type ExportTableKey } from '../../packages/persistence/src/index.js';
+import { EXPORT_TABLES, HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { SimulationEngine } from '../../packages/engine/src/index.js';
 import { DeterministicMockAdapter } from '../../packages/providers/src/index.js';
@@ -90,7 +89,7 @@ describe('export descriptor registry', () => {
 
   it('tableRows rejects an unknown descriptor key with a controlled error', () => {
     const store = new HarnessDatabase(join(mkdtempSync(join(tmpdir(), 'mun-export-unknown-')), 'db.sqlite'));
-    expect(() => (store as unknown as { tableRows(runId: string, key: string): unknown[] }).tableRows('run_x', 'madeUpTable' as ExportTableKey)).toThrow();
+    expect(() => (store as unknown as { tableRows(runId: string, key: string): unknown[] }).tableRows('run_x', 'madeUpTable')).toThrow();
     store.close();
   });
 

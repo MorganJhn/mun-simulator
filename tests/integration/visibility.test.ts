@@ -129,7 +129,7 @@ describe('visibility enforcement and run isolation (§12)', () => {
   });
 
   it('a request without the header defaults to public (remote-safe)', async () => {
-    const { app, runA, server, base } = await setup();
+    const { runA, server, base } = await setup();
     // No X-MUN-View header: behaves exactly like public.
     const events = await get(base, `/api/v1/runs/${runA.id}/events`);
     expect(events.status).toBe(200);

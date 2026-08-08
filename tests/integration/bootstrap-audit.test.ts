@@ -128,10 +128,10 @@ describe('canonical hashing (§16)', () => {
 
   it('changing delegate profiles or source metadata changes the scenario hash', () => {
     const scenario = { id: 's', name: 'n', committee: 'c', agenda: 'a', knowledgeDate: 'd', defaultSeed: 'seed', delegations: ['A'], delegateProfiles: [{ id: 'A', country: 'A', style: 'moderate' }], procedure: {}, backgroundGuide: 'bg', rulesExcerpt: 'rules', sources: [{ id: 'src', title: 't', publisher: 'p', publishedDate: 'd', sourceUrl: 'u', origin: 'harness', knowledgeDate: 'd', documentType: 'doc', text: 'body', hash: 'h', chunks: [] }], hash: 'h' };
-    const withProfile = structuredClone(scenario) as typeof scenario;
+    const withProfile = structuredClone(scenario);
     withProfile.delegateProfiles = [{ id: 'A', country: 'A', style: 'aggressive' }];
     expect(sha256Canonical(withProfile)).not.toBe(sha256Canonical(scenario));
-    const withMetadata = structuredClone(scenario) as typeof scenario;
+    const withMetadata = structuredClone(scenario);
     withMetadata.sources = [{ ...withMetadata.sources[0]!, title: 'renamed' }];
     expect(sha256Canonical(withMetadata)).not.toBe(sha256Canonical(scenario));
   });

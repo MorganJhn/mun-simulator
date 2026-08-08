@@ -25,7 +25,6 @@
  *   frozen.
  */
 import type { DelegateView, RunView } from '../../../contracts/src/index.js';
-import { DeterministicIdGenerator } from '../../../persistence/src/index.js';
 import type { ActivityOutcome } from '../../../domain/src/resolution-outcome.js';
 import { committeeCompletionReached, type CommitteeCompletionPolicy, type DraftResolutionPresentationSession } from '../../../domain/src/session.js';
 import { evaluateSpeech } from '../../../domain/src/procedure.js';
@@ -33,13 +32,11 @@ import { deterministicPick } from '../../../domain/src/prng.js';
 import { sha256Canonical } from '../../../domain/src/canonical-json.js';
 import { findClause } from '../../../domain/src/document-operations.js';
 import type { ResolutionDocumentContent } from '../../../domain/src/documents.js';
-import type { PlannedActivity, ResolutionPlan } from '../../../domain/src/resolution-plan.js';
 import type { CommitEffects } from '../../../persistence/src/index.js';
 import { drawEffect, resetMotionWindowState, type StepDecision } from '../resolution-reducer.js';
 import { sessionClosureDecision, sessionWindowExpirations, type SessionHandler } from '../session-registry.js';
 import type { ProceduralState, StepEvent } from '../step-committer.js';
 import {
-  sessionDelegateActivity as delegateActivity,
   sessionEvent as event,
   sessionPlan as plan,
   sessionPlanDelegateBatch as planDelegateBatch,
@@ -84,11 +81,6 @@ function answerSponsorFor(session: DraftResolutionPresentationSession, delegates
     default:
       return sponsors.find((sponsor) => sponsor.id === session.leadSponsorId) ?? sponsors[0]!;
   }
-}
-
-/** Normalize a question for exact-deduplication (trim + collapse space). */
-function normalizeQuestionText(text: string): string {
-  return text.trim().replace(/\s+/g, ' ');
 }
 
 /** §remediation 11: the single participant selector — non-sponsors only.

@@ -7,13 +7,12 @@
  */
 import type { MotionInput, MotionType, MotionView, RunStatus, RunView } from '../../contracts/src/index.js';
 import type { CommitteeDocumentRevisionView, CommitteeDocumentView } from '../../domain/src/documents.js';
-import type { DocumentConflict, DocumentOperation } from '../../domain/src/document-operations.js';
-import type { PendingDocumentOperationResult } from '../../domain/src/resolution-outcome.js';
+import type { DocumentConflict } from '../../domain/src/document-operations.js';
+import type { PendingDocumentOperationResult, ProposedStepCommit } from '../../domain/src/resolution-outcome.js';
 import type { RunControlView, RunDesiredState, RunExecutionMode } from '../../domain/src/run-control.js';
-import type { ActivityStatus, ActivityView, TraceNodeStatus, TraceNodeType, TraceNodeView } from '../../domain/src/activity.js';
+import type { ActivityStatus, ActivityView, TraceNodeStatus, TraceNodeView } from '../../domain/src/activity.js';
 import type { NewRuntimeEvent, RuntimeEvent } from '../../domain/src/runtime-event.js';
 import type { StreamMoment } from '../../domain/src/stream-moment.js';
-import type { ProposedStepCommit } from '../../domain/src/resolution-outcome.js';
 
 // ---------------------------------------------------------------------------
 // Clock and ids

@@ -13,17 +13,12 @@ import {
   TriangleAlert,
   Wrench,
 } from 'lucide-react';
-import type { ActiveSession, Delegate, Invocation, MotionInput, Run, StreamMoment, TraceEvent } from '../../types.js';
+import type { ActiveSession, Delegate, MotionInput, Run, StreamMoment, TraceEvent } from '../../types.js';
 import { compactId, copyText, formatClock, motionLabel } from '../../lib.js';
 import { useNow } from '../../lib/useNow.js';
 import { useMotion } from '../../api/motions-queries.js';
 import { usePresentationQuestions } from '../../api/document-queries.js';
-import type {
-  ProceedingsPrivateItemVm,
-  ProceedingsPublicItemVm,
-  ProceedingsStepVm,
-} from '../../view-models/proceedings.js';
-import { momentEvents, momentStepSeq } from '../../view-models/proceedings.js';
+import { momentEvents, momentStepSeq, type ProceedingsPrivateItemVm, type ProceedingsPublicItemVm, type ProceedingsStepVm } from '../../view-models/proceedings.js';
 import { motionWindowState, type MotionWindowState } from '../../view-models/motions.js';
 import {
   clauseLabel,
@@ -171,14 +166,6 @@ function ElapsedTicker({ startedAt }: { startedAt: string }) {
 
 export function EventTime({ value }: { value: string }) {
   return <div className="stream-row__time mono">{formatClock(value)}</div>;
-}
-
-function durationText(bundle: MomentOperationBundle): string | undefined {
-  const start = bundle.timing.startedAt ? Date.parse(bundle.timing.startedAt) : Number.NaN;
-  const end = bundle.timing.completedAt ? Date.parse(bundle.timing.completedAt) : Number.NaN;
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return undefined;
-  const seconds = Math.floor((end - start) / 1000);
-  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -361,7 +348,6 @@ function OperationBundleRow({ bundle, run, selected, showTools, onSelect, onSele
   const terminal = run?.status === 'completed' || run?.status === 'failed';
   const started = bundle.timing.startedAt ? formatClock(bundle.timing.startedAt) : '';
   const committed = bundle.timing.committedAt ? formatClock(bundle.timing.committedAt) : undefined;
-  const duration = durationText(bundle);
 
   let timingLabel: string | undefined;
   if (running) timingLabel = undefined;
@@ -397,7 +383,7 @@ function OperationBundleRow({ bundle, run, selected, showTools, onSelect, onSele
 }
 
 /** Concurrent activity row inside a cluster (§10.7). */
-function ConcurrentActivityRow({ row, selected, onSelect, onSelectDelegate }: {
+function ConcurrentActivityRow({ row, selected, onSelect }: {
   row: MomentAmbientRow;
   selected: boolean;
   onSelect: () => void;

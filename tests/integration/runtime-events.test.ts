@@ -26,7 +26,7 @@ async function leasedAdvance(store: HarnessDatabase, engine: SimulationEngine, r
   const acquired = leases.acquire({ runId, owner, ttlMs: 30_000, now: new Date().toISOString() });
   if (!acquired.ok) throw new Error('Test lease unavailable');
   try {
-    return (await engine.advance(runId, { workerOwner: owner, workerEpoch: acquired.epoch, ...(opts?.signal === undefined ? {} : { signal: opts.signal }) })) as { outcome: string };
+    return (await engine.advance(runId, { workerOwner: owner, workerEpoch: acquired.epoch, ...(opts?.signal === undefined ? {} : { signal: opts.signal }) }));
   } finally {
     leases.release(runId, owner, acquired.epoch);
   }
@@ -43,7 +43,7 @@ function scriptedProvider(): ProviderAdapter {
     id: 'scripted-events',
     async countTokens() { return { tokens: 1, method: 'byte_estimated' }; },
     async probe() { return {}; },
-    async complete(input: ProviderCallInput): Promise<ProviderCallResult> {
+    async complete(_input: ProviderCallInput): Promise<ProviderCallResult> {
       calls += 1;
       if (calls === 1) return { content: '', toolCalls: [{ id: 'read-1', name: 'read_research_bank', arguments: { revision: 'latest' } }], rawRequest: {}, rawResponse: {}, usage: { inputTokens: 10, outputTokens: 2 } };
       return { content: '', toolCalls: [{ id: 'finish', name: 'end_preparation', arguments: { outcome: 'complete' } }], rawRequest: {}, rawResponse: {}, usage: { inputTokens: 10, outputTokens: 2 } };
@@ -152,7 +152,7 @@ describe('runtime-event coverage (§8)', () => {
       id: 'retry-events',
       async countTokens() { return { tokens: 1, method: 'byte_estimated' }; },
       async probe() { return {}; },
-      async complete(input: ProviderCallInput): Promise<ProviderCallResult> {
+      async complete(_input: ProviderCallInput): Promise<ProviderCallResult> {
         calls += 1;
         if (calls === 1) return { content: '', toolCalls: [{ id: 'bad', name: 'write_research_bank', arguments: { expected_revision: 99, content: 'x' } }], rawRequest: {}, rawResponse: {}, usage: { inputTokens: 1, outputTokens: 1 } };
         return { content: '', toolCalls: [{ id: 'finish', name: 'end_preparation', arguments: { outcome: 'complete' } }], rawRequest: {}, rawResponse: {}, usage: { inputTokens: 1, outputTokens: 1 } };
@@ -210,7 +210,7 @@ describe('runtime-event coverage (§8)', () => {
       id: 'write-events',
       async countTokens() { return { tokens: 1, method: 'byte_estimated' }; },
       async probe() { return {}; },
-      async complete(input: ProviderCallInput): Promise<ProviderCallResult> {
+      async complete(_input: ProviderCallInput): Promise<ProviderCallResult> {
         calls += 1;
         if (calls === 1) return { content: '', toolCalls: [{ id: 'write-1', name: 'write_research_bank', arguments: { expected_revision: 0, content: 'event test note' } }], rawRequest: {}, rawResponse: {}, usage: { inputTokens: 1, outputTokens: 1 } };
         return { content: '', toolCalls: [{ id: 'finish', name: 'end_preparation', arguments: { outcome: 'complete' } }], rawRequest: {}, rawResponse: {}, usage: { inputTokens: 1, outputTokens: 1 } };

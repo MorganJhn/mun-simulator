@@ -10,7 +10,7 @@ import { createRun } from './helpers.js';
 
 test.describe('operator console (C14; corrective revision §1-§3)', () => {
   test('the app header exposes no View mode control and no Operator/Public toggle', async ({ page }) => {
-    const run = await createRun(page);
+    await createRun(page);
     await page.reload();
     await expect(page.locator('.app-header')).toBeVisible();
 
@@ -30,7 +30,7 @@ test.describe('operator console (C14; corrective revision §1-§3)', () => {
   });
 
   test('private operator capabilities render: chair actions, participation, integrity', async ({ page }) => {
-    const run = await createRun(page);
+    await createRun(page);
     await page.reload();
     await expect(page.locator('.workspace-grid')).toBeVisible();
 

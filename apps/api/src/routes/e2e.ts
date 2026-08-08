@@ -2,8 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type { HarnessApplication } from '../../../../packages/application/src/index.js';
 import type { ProposedDocumentCommit } from '../../../../packages/application/src/document-service.js';
 import { executeFencedSystemCommit } from '../../../../packages/application/src/fenced-commit.js';
-import type { CommitEffects } from '../../../../packages/persistence/src/index.js';
-import { SqliteWorkerLeaseRepository } from '../../../../packages/persistence/src/index.js';
+import { SqliteWorkerLeaseRepository, type CommitEffects } from '../../../../packages/persistence/src/index.js';
 import type { RouteContext } from './context.js';
 
 export function registerE2eRoutes(server: FastifyInstance, app: HarnessApplication, ctx: RouteContext) {

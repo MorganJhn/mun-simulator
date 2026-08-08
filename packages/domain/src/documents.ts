@@ -155,7 +155,7 @@ export function canTransitionStatus(from: CommitteeDocumentStatus, to: Committee
   return STATUS_TRANSITIONS[from]?.has(to) ?? false;
 }
 
-export function defaultStatusFor(documentType: CommitteeDocumentType): CommitteeDocumentStatus {
+export function defaultStatusFor(_documentType: CommitteeDocumentType): CommitteeDocumentStatus {
   return 'draft';
 }
 

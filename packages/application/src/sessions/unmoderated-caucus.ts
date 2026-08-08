@@ -16,21 +16,16 @@
 import type { DelegateView, RunView } from '../../../contracts/src/index.js';
 import type { CommitEffects, ActivityOutcome } from '../../../domain/src/resolution-outcome.js';
 import type { PlannedActivity, ResolutionPlan } from '../../../domain/src/resolution-plan.js';
-import type { SessionHandler } from '../session-registry.js';
-import { sessionClosureDecision, sessionWindowExpirations } from '../session-registry.js';
-import { committeeCompletionReached, type CommitteeCompletionPolicy } from '../../../domain/src/session.js';
-import type { RoomPlanContext, RoomCycleBudgetRow } from '../deliberation-room-context.js';
-import { budgetKey, runtimeKey } from '../deliberation-room-context.js';
+import { sessionClosureDecision, sessionWindowExpirations, type SessionHandler } from '../session-registry.js';
+import type { CommitteeCompletionPolicy, UnmoderatedCaucusSession } from '../../../domain/src/session.js';
+import { budgetKey, runtimeKey, type RoomPlanContext, type RoomCycleBudgetRow } from '../deliberation-room-context.js';
 import type { ProceduralState, StepEvent } from '../step-committer.js';
 import type { StepDecision } from '../resolution-reducer.js';
-import { resetMotionWindowState } from '../resolution-reducer.js';
 import { DeterministicIdGenerator } from '../../../persistence/src/index.js';
 import { sha256Canonical } from '../../../domain/src/canonical-json.js';
-import type { UnmoderatedCaucusSession } from '../../../domain/src/session.js';
-import type { DeliberationRoom, RoomTurnSubmission } from '../../../domain/src/deliberation-room.js';
-import { parseRoomTurnSubmission } from '../../../domain/src/deliberation-room.js';
 import {
   parseRoomOpportunityId,
+  parseRoomTurnSubmission,
   roomCycleBudgetIdFor,
   roomIdFor,
   roomMessageIdFor,
@@ -42,14 +37,17 @@ import {
   workingPaperCreationAllowedInCycle,
   roomJoinAllowedInCycle,
   presenceAllowsEntry,
+  type DeliberationRoom,
+  type RoomTurnSubmission,
 } from '../../../domain/src/deliberation-room.js';
-import type { RunnableRoomParticipant, RoomWakeReason } from '../../../domain/src/room-scheduler.js';
 import {
   nextWakeAt,
   rankRoomCandidates,
   scoreRoomCandidate,
   selectRoomTurns,
   deterministicJitter,
+  type RunnableRoomParticipant,
+  type RoomWakeReason,
 } from '../../../domain/src/room-scheduler.js';
 import { settleDocumentOperations, operationIdFor } from '../document-settlement.js';
 import { DEFAULT_DOCUMENT_POLICY } from '../../../domain/src/document-operations.js';
@@ -373,7 +371,7 @@ function settleOneTurn(input: SettleTurnInput): void {
   }
 
   // Real-room turn: validity gate.
-  if (room!.status !== 'active' && room!.status !== 'forming' && room!.status !== 'idle_for_cycle') { consume('declined', null); return; }
+  if (room.status !== 'active' && room.status !== 'forming' && room.status !== 'idle_for_cycle') { consume('declined', null); return; }
   const membership = (context.memberships.get(dispatch.roomId) ?? []).find((item) => item.delegateId === delegate.id);
   if (!membership || membership.status !== 'active') { consume('declined', null); return; }
   const presence = context.presence.get(delegate.id);
@@ -382,7 +380,7 @@ function settleOneTurn(input: SettleTurnInput): void {
   session.dispatchedTurnsThisCycle += 1;
   const budget = budgetFor(context, dispatch.roomId);
   const runtime = context.runtime.get(runtimeKey(dispatch.roomId, delegate.id));
-  const latestRoomSeq = room!.latestRoomSeq;
+  const latestRoomSeq = room.latestRoomSeq;
 
   if (controllerType === 'agent') {
     // Scheduler decision + wake: recorded for every agent room dispatch.
@@ -586,7 +584,7 @@ function settleDocumentBatch(input: {
   outcome?: ActivityOutcome;
   batchId: string;
 }): void {
-  const { run, session, context, effects, events, delegate, roomId, documentId, expectedRevision, operations, stepSeq, controllerType, outcome, batchId } = input;
+  const { run, session, context, effects, events, delegate, roomId, documentId, expectedRevision, operations, stepSeq, outcome, batchId } = input;
   // Room-turn document control is always delegate-controlled (the CHECK
   // constraint on controller_type only accepts 'delegate' | 'chair').
   const rowControllerType: 'delegate' | 'chair' = 'delegate';
@@ -800,7 +798,7 @@ function forceCloseCaucus(run: RunView, state: ProceduralState, session: Unmoder
 export const unmoderatedCaucusHandler: SessionHandler<UnmoderatedCaucusSession> = {
   kind: 'unmoderated_caucus',
 
-  plan({ run, state, session, workerEpoch, retryOrdinal = 1, rooms }) {
+  plan({ run, session, workerEpoch, retryOrdinal = 1, rooms }) {
     switch (session.stage) {
       case 'opening':
       case 'cycle_open':
@@ -810,7 +808,7 @@ export const unmoderatedCaucusHandler: SessionHandler<UnmoderatedCaucusSession> 
       case 'rooms_active':
       case 'final_consolidation':
         if (!rooms) throw new Error('Unmoderated-caucus planning requires the room context.');
-        return planRoomTurns(run, workerEpoch, retryOrdinal, rooms, session as UnmoderatedCaucusSession);
+        return planRoomTurns(run, workerEpoch, retryOrdinal, rooms, session);
     }
   },
 

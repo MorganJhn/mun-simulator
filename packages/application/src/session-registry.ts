@@ -10,12 +10,10 @@
 import type { RunView, DelegateView, ParticipationWindowKind } from '../../contracts/src/index.js';
 import type { ResolutionPlan } from '../../domain/src/resolution-plan.js';
 import type { ActivityOutcome } from '../../domain/src/resolution-outcome.js';
-import type { ActiveSession, CommitteeCompletionPolicy, CotwEmptyFloorPolicy, SessionKind } from '../../domain/src/session.js';
+import { committeeCompletionReached, type ActiveSession, type CommitteeCompletionPolicy, type CotwEmptyFloorPolicy, type SessionKind } from '../../domain/src/session.js';
 import type { ResolutionDocumentContent } from '../../domain/src/documents.js';
-import { committeeCompletionReached } from '../../domain/src/session.js';
 import type { ProceduralState, StepEvent } from './step-committer.js';
-import type { StepDecision } from './resolution-reducer.js';
-import { resetMotionWindowState } from './resolution-reducer.js';
+import { resetMotionWindowState, type StepDecision } from './resolution-reducer.js';
 import type { RoomPlanContext } from './deliberation-room-context.js';
 import type { CommitEffects } from '../../persistence/src/index.js';
 import { moderatedCaucusHandler } from './sessions/moderated-caucus.js';

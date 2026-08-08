@@ -142,7 +142,7 @@ describe('commit-time fencing (§4)', () => {
   });
 
   it('a cancelled result carries an attempt ID, never a step ID', async () => {
-    const { store, app, run } = await setup();
+    const { store, run } = await setup();
     const controller = new AbortController();
     controller.abort();
     const engine = new SimulationEngine(store, new DeterministicMockAdapter('happy_path'));

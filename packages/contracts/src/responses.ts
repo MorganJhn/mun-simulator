@@ -7,7 +7,7 @@
  */
 import { Type, type Static } from '@sinclair/typebox';
 import { OpaqueId, ErrorResponseSchema } from './api.js';
-import { ProceduralPhase, RunViewSchema, RunViewResponseSchema, toRunViewResponse } from './run.js';
+import { ProceduralPhase, RunViewSchema, RunViewResponseSchema } from './run.js';
 import { MotionInputSchema } from './motions.js';
 import { TOOL_NAMES } from './tools.js';
 

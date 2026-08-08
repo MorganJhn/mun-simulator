@@ -96,14 +96,14 @@ describe('participation-window lifecycle (§8)', () => {
     const first = app.submitDelegateAction(runId, actor, {
       opportunityId: windowId, delegateId: delegateA, actionType: 'motion_intent', payload: motionPayload(window.toolOpportunityId!),
       expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: window.revision,
-      expectedContextVersion: window!.contextVersion, commandId: 'window-replay-1',
+      expectedContextVersion: window.contextVersion, commandId: 'window-replay-1',
     });
     expect(first.status).toBe('validated');
     // Exact replay: same command id + same payload -> the same row, no insert.
     const replay = app.submitDelegateAction(runId, actor, {
       opportunityId: windowId, delegateId: delegateA, actionType: 'motion_intent', payload: motionPayload(window.toolOpportunityId!),
       expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: window.revision,
-      expectedContextVersion: window!.contextVersion, commandId: 'window-replay-1',
+      expectedContextVersion: window.contextVersion, commandId: 'window-replay-1',
     });
     expect(replay.id).toBe(first.id);
     expect(replay.status).toBe('validated');
@@ -112,7 +112,7 @@ describe('participation-window lifecycle (§8)', () => {
     expect(() => app.submitDelegateAction(runId, actor, {
       opportunityId: windowId, delegateId: delegateA, actionType: 'motion_intent', payload: { ...motionPayload(window.toolOpportunityId!), topic: 'Different' },
       expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: window.revision,
-      expectedContextVersion: window!.contextVersion, commandId: 'window-replay-1',
+      expectedContextVersion: window.contextVersion, commandId: 'window-replay-1',
     })).toThrow('already used');
     expect(app.listDelegateSubmissions(runId)).toHaveLength(1);
     store.close();
@@ -132,7 +132,7 @@ describe('participation-window lifecycle (§8)', () => {
     const submitted = human.app.submitDelegateAction(human.runId, actor, {
       opportunityId: windowId, delegateId: human.delegateA, actionType: 'motion_intent', payload: motionPayload(window.toolOpportunityId!),
       expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: window.revision,
-      expectedContextVersion: window!.contextVersion, commandId: 'normalize-human-1',
+      expectedContextVersion: window.contextVersion, commandId: 'normalize-human-1',
     });
     expect(submitted.status).toBe('validated');
     await leasedAdvance(human.store, human.engine, human.runId);

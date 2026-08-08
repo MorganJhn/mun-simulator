@@ -21,7 +21,7 @@ export function DocumentPresentationCard({ event, delegates, sponsorIds, onSelec
 }) {
   const payload = event.payload as { documentId?: string; revision?: number; highlightedClauseIds?: string[] };
   const revision = typeof payload.revision === 'number' ? payload.revision : null;
-  const highlighted = Array.isArray(payload.highlightedClauseIds) ? (payload.highlightedClauseIds as string[]).length : 0;
+  const highlighted = Array.isArray(payload.highlightedClauseIds) ? (payload.highlightedClauseIds).length : 0;
   const leadId = event.actorId;
   const leadCountry = leadId ? delegates.find((delegate) => delegate.id === leadId)?.country ?? leadId : null;
   const sponsorCountries = sponsorIds.map((id) => delegates.find((delegate) => delegate.id === id)?.country ?? id);

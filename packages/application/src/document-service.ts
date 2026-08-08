@@ -12,8 +12,7 @@ import { editModeFor, validateRoleChange, canTransitionStatus, defaultStatusFor,
 import { operationHash, operationTarget, type DocumentOperation, type DocumentOperationBatch } from '../../domain/src/document-operations.js';
 import { settleDocumentOperations } from './document-settlement.js';
 import { documentEventVisibility } from './visibility-policy.js';
-import type { ProposedTraceEvent } from '../../domain/src/resolution-outcome.js';
-import type { CommitEffects, PendingDocumentOperationResult, PendingDocumentRevision } from '../../domain/src/resolution-outcome.js';
+import type { CommitEffects, PendingDocumentOperationResult, PendingDocumentRevision, ProposedTraceEvent } from '../../domain/src/resolution-outcome.js';
 import type { HarnessDatabase, SqliteDocumentRepository } from '../../persistence/src/index.js';
 
 export interface ProposedDocumentCommit {
@@ -384,7 +383,6 @@ export class DocumentService {
 
   reviewDraftResolution(input: ReviewDraftResolutionInput): ProposedDocumentCommit {
     const { document } = this.load(input.runId, input.documentId);
-    const country = this.delegateCountry(input.runId, input.delegateId);
     if (input.action === 'approve_draft_resolution') {
       if (input.expectedRevision !== document.currentRevision) {
         throw new ConflictError(`The review targets revision ${input.expectedRevision} but the document is at ${document.currentRevision}.`, 'revision_conflict');
@@ -392,7 +390,6 @@ export class DocumentService {
       if (!canTransitionStatus(document.status, 'approved')) {
         throw new ValidationError(`Document ${input.documentId} (${document.status}) cannot be approved.`, 'invalid_status_transition');
       }
-      const current = this.documents.currentRevision(input.runId, input.documentId);
       const title = this.titleOf(input.runId, input.documentId);
       const eventVisibility = documentEventVisibility(document, input.delegateId);
       return {

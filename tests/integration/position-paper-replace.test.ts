@@ -237,7 +237,7 @@ describe('§16 fenced system commit (DOC-02)', () => {
     const effects = { sessionUpdates: [{ sessionId: 'ses_missing', stage: 'closing', remainingSeconds: 0, stateJson: '{}' }] };
     expect(() => executeFencedSystemCommit(store, leases, {
       runId, resolutionType: 'document.operations', summary: 'document.operations',
-      events: [], effects: effects as never, now: new Date().toISOString(),
+      events: [], effects: effects, now: new Date().toISOString(),
     })).toThrowError(/not open/);
     const run = app.getRun(runId);
     expect(run.stepSeq).toBe(0); // nothing committed

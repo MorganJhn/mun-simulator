@@ -8,8 +8,7 @@
  * auto-fit on open, branch collapse, running-edge animation (disabled under
  * prefers-reduced-motion), and node selection opening a detail panel.
  */
-import { useEffect, useMemo, useState } from 'react';
-import type { MouseEvent as ReactMouseEvent } from 'react';
+import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { ReactFlow, Background, Controls, useNodesState, useEdgesState, type Edge, type Node, type NodeProps, type NodeTypes } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import '../../styles/trace-graph.css';

@@ -90,7 +90,7 @@ describe('§11 controller transitions (CTRL-01)', () => {
       const step = app.getRun(runId).stepSeq;
       const ok = await server.inject({ method: 'POST', url: `/api/v2/runs/${runId}/delegates/${delegateId}/controller`, payload: { controllerType: 'human', expectedStepSeq: step, principalId: 'principal-api' }, headers: { authorization: 'Bearer ' + OPERATOR_TOKEN } });
       expect(ok.statusCode).toBe(200);
-      const body = ok.json() as { changed: boolean; assignment: { controllerType: string; status: string } | null };
+      const body = ok.json();
       expect(body.changed).toBe(true);
       expect(body.assignment).toMatchObject({ controllerType: 'human', status: 'active' });
       const stale = await server.inject({ method: 'POST', url: `/api/v2/runs/${runId}/delegates/${delegateId}/controller`, payload: { controllerType: 'assisted', expectedStepSeq: step - 1 }, headers: { authorization: 'Bearer ' + OPERATOR_TOKEN } });

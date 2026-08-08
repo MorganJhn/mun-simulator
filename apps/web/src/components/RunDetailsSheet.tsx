@@ -1,5 +1,4 @@
 import { Copy, Download, ExternalLink, RotateCcw } from 'lucide-react';
-import type { ReactNode } from 'react';
 import { compactId, copyText, formatDate, title } from '../lib.js';
 import { phaseLabel, statusTone } from '../present.js';
 import type { ExportArtifact, IntegrityReport, Run, ScenarioSummary } from '../types.js';

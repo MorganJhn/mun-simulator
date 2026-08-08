@@ -2,9 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, X } from 'lucide-react';
 import { queryClient } from './query.js';
 import { AppHeader } from './components/AppHeader.js';
-import { CommitteeWorkspacePage } from './components/CommitteeWorkspacePage.js';
-import type { InspectorSelection } from './components/CommitteeWorkspacePage.js';
-import type { ViewCursor } from './types.js';
+import { CommitteeWorkspacePage, type InspectorSelection } from './components/CommitteeWorkspacePage.js';
 import { DiagnosticsPanel } from './components/DiagnosticsPanel.js';
 import { CommandPalette } from './components/CommandPalette.js';
 import { RunsPage } from './components/RunsPage.js';
@@ -24,10 +22,9 @@ import type {
   Page,
   Run,
   RuntimeSettings,
-  ScenarioSummary,
   StreamMoment,
   StreamSnapshot,
-  LiveSignal,
+  ViewCursor,
 } from './types.js';
 
 const selectedRunKey = 'mun-harness:selected-run';

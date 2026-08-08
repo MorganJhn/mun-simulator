@@ -97,7 +97,7 @@ export function toExecutionError(error: unknown): ExecutionError {
   if (err.name === 'AbortError' || code === 'ABORT_ERR') {
     return new ExecutionError('cancelled', err.message, options);
   }
-  if (code && CODE_KINDS[code]) return new ExecutionError(CODE_KINDS[code]!, err.message, options);
+  if (code && CODE_KINDS[code]) return new ExecutionError(CODE_KINDS[code], err.message, options);
   if (TRANSPORT_MARKERS.some((marker) => err.message.includes(marker))) {
     return new ExecutionError('provider_transport', err.message, options);
   }

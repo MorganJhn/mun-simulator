@@ -4,8 +4,7 @@ import { compactId, copyText, formatDate, title } from '../lib.js';
 import { phaseLabel, statusTone } from '../present.js';
 import type { Run, ScenarioSummary } from '../types.js';
 import { useRunExportsQueries, useRunHealthQueries } from '../api/runs-queries.js';
-import { Badge, DataTable, EmptyState, Menu, PageHeader, SkeletonRows, StatusIndicator, Toolbar } from './primitives.js';
-import type { TableColumn } from './primitives.js';
+import { Badge, DataTable, EmptyState, Menu, PageHeader, SkeletonRows, StatusIndicator, Toolbar, type TableColumn } from './primitives.js';
 import { RunDetailsSheet } from './RunDetailsSheet.js';
 import '../styles/runs.css';
 

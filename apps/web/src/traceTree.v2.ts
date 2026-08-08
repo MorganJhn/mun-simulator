@@ -12,8 +12,7 @@
  * row always exists so the "no structured reasoning" copy can render when
  * the run recorded none.
  */
-import type { ActivityRecord, AttemptRecord } from './types.js';
-import type { ActivityTraceResponse, TraceNodeRecord } from './types.js';
+import type { ActivityRecord, ActivityTraceResponse, AttemptRecord, TraceNodeRecord } from './types.js';
 import { toolSummaryFor, traceStatus, type TraceNodeKind, type TraceNodeVm } from './committeeWorkspace.model.js';
 import { ambientLabel } from './present.js';
 

@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { SimulationEngine } from '../../packages/engine/src/index.js';
-import type { ProviderAdapter, TokenCountMethod } from '../../packages/providers/src/index.js';
+import type { ProviderAdapter } from '../../packages/providers/src/index.js';
 import { leasedAdvance } from '../../packages/test-support/src/index.js';
 
 describe('resume recovery',()=>{

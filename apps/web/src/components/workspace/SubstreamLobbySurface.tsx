@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { ChevronRight } from 'lucide-react';
 import type { SubstreamSummary } from '../../types.js';
-import { groupRoomsByStatus, roomAccessLabel, toRoomSummary } from '../../view-models/substreams.js';
+import { groupRoomsByStatus, toRoomSummary } from '../../view-models/substreams.js';
 import { EmptyState, StatusIndicator } from '../primitives.js';
 import { RoomAccessBadge } from '../SubstreamLobby.js';
 
@@ -41,7 +41,6 @@ export function SubstreamLobbySurface({ rooms, onSelectRoom }: SubstreamLobbySur
           <div className="substream-lobby__list">
             {group.rooms.map((room) => {
               const vm = toRoomSummary(room);
-              const access = roomAccessLabel(room.access);
               return (
                 <button
                   key={room.id}

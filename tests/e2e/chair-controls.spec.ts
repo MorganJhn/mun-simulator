@@ -37,22 +37,6 @@ async function driveToPhase(page: import('@playwright/test').Page, id: string, p
   throw new Error(`run did not reach ${phase}`);
 }
 
-async function submitChairCommand(page: import('@playwright/test').Page, id: string, command: Record<string, unknown>): Promise<{ status: string }> {
-  const capabilities = (await (await page.request.get(`/api/v2/runs/${id}/chair-capabilities`, { headers: OPERATOR_HEADERS })).json()) as { stepSeq: number; phase: string; controlRevision: number; activeSessionId: string | null };
-  const response = await page.request.post(`/api/v2/runs/${id}/chair-commands`, {
-    headers: { ...OPERATOR_HEADERS, 'Idempotency-Key': `e2e-chair-${Date.now()}-${Math.random()}` },
-    data: {
-      command,
-      expectedStepSeq: capabilities.stepSeq,
-      expectedPhase: capabilities.phase,
-      expectedControlRevision: capabilities.controlRevision,
-      expectedActiveSessionId: capabilities.activeSessionId,
-    },
-  });
-  expect(response.ok()).toBe(true);
-  return (await response.json()) as { status: string };
-}
-
 test.describe('phase 7 procedural chair control', () => {
   test('opens a caucus by Chair order, closes it, and adjourns the committee', async ({ page }) => {
     const key = `e2e-chair-${Date.now()}`;

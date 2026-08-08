@@ -6,8 +6,7 @@
  * and turned into conflict records when they collide. The settlement output
  * drives the commit effects; no provider or database call happens here.
  */
-import { applyOperations, canonicalEqual, compareDocumentBatches, conflictIdFor, operationHash, operationTarget, operationsAreCompatible, sortCompatible, validateDocumentOperation, type AppliedOperation, type DocumentConflict, type DocumentOperation, type DocumentOperationBatch, type DocumentPolicy, type RejectedDocumentOperation } from '../../domain/src/document-operations.js';
-import { DEFAULT_DOCUMENT_POLICY } from '../../domain/src/document-operations.js';
+import { DEFAULT_DOCUMENT_POLICY, applyOperations, canonicalEqual, compareDocumentBatches, conflictIdFor, operationHash, operationTarget, operationsAreCompatible, sortCompatible, validateDocumentOperation, type AppliedOperation, type DocumentConflict, type DocumentOperation, type DocumentOperationBatch, type DocumentPolicy, type RejectedDocumentOperation } from '../../domain/src/document-operations.js';
 import type { CommitteeDocumentView, ResolutionDocumentContent } from '../../domain/src/documents.js';
 import type { PendingDocumentConflictChange } from '../../domain/src/resolution-outcome.js';
 

@@ -4,10 +4,9 @@
  * The reducer turns settled activity outcomes into a proposed commit (pure,
  * deterministic, no SQL). The committer applies it inside one transaction.
  */
-import type { MotionInput, MotionType, ProceduralPhase, RunStatus, ToolCallInput } from '../../contracts/src/index.js';
-import type { TraceEvent } from '../../contracts/src/index.js';
+import type { MotionInput, MotionType, ProceduralPhase, RunStatus, ToolCallInput, TraceEvent } from '../../contracts/src/index.js';
 import type { ActiveSession, SessionStatus } from './session.js';
-import type { CommitteeDocumentStatus, CommitteeDocumentType, CommitteeDocumentView, DocumentEditMode, DocumentVisibilityScope, DocumentWorkflowKind, ResolutionDocumentContent } from './documents.js';
+import type { CommitteeDocumentStatus, CommitteeDocumentType, DocumentEditMode, DocumentVisibilityScope, DocumentWorkflowKind, ResolutionDocumentContent } from './documents.js';
 import type { DocumentConflictResolution, DocumentConflictStatus, DocumentOperation } from './document-operations.js';
 import type { DeliberationRoomAccess, DeliberationRoomKind, DeliberationRoomPersistence, DeliberationRoomStatus } from './deliberation-room.js';
 import type { RoomWakeReason } from './room-scheduler.js';

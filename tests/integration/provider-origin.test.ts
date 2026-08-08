@@ -19,7 +19,7 @@ import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { buildServer } from '../../apps/api/src/server.js';
 import { OpenCodeGoAdapter, type ProviderCallInput } from '../../packages/providers/src/index.js';
-import { resolveProviderProfile, type ProviderCredentialSource } from '../../packages/providers/src/origin-policy.js';
+import { resolveProviderProfile } from '../../packages/providers/src/origin-policy.js';
 
 const OPERATOR_TOKEN = 'provider-origin-operator-token';
 
@@ -45,8 +45,9 @@ function chatServer(options: {
   respond?: () => { status: number; body: string; redirectTo?: string };
 } = {}): Promise<{ server: Server; port: number }> {
   return new Promise((done) => {
-    const server = createServer(async (request, response) => {
-      options.onRequest?.(request.headers as Record<string, string | string[] | undefined>);
+    const server = createServer((request, response) => {
+      void (async () => {
+      options.onRequest?.(request.headers);
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(Buffer.from(chunk));
       void Buffer.concat(chunks);
@@ -67,6 +68,7 @@ function chatServer(options: {
       response.statusCode = 200;
       response.setHeader('content-type', 'application/json');
       response.end(JSON.stringify({ choices: [{ message: { content: 'ok', tool_calls: [] }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
+      })();
     });
     server.listen(0, '127.0.0.1', () => {
       const address = server.address();
@@ -356,7 +358,7 @@ describe('provider route authorization (SEC-01/PRIV-03)', () => {
         await app.advanceOneStep(run.id).catch(() => undefined);
         expect(receivedAuth).toBe('Bearer super-secret-token-987');
         // Export everything the operator audit would see.
-        await app.createExports(run.id, exportsDir, 'operator_audit');
+        app.createExports(run.id, exportsDir, 'operator_audit');
         await app.executeCommand(run.id, 'hygiene-command', 'advance_one_step').catch(() => undefined);
         // Sweep every persisted surface for the secret.
         const tables = ['runs', 'application_commands', 'create_run_requests', 'trace_events', 'runtime_events', 'provider_capability_probes', 'invocations', 'provider_calls', 'run_control', 'run_stream_sequences', 'schema_migrations'];

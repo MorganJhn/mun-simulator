@@ -1,6 +1,5 @@
 import { Value } from '@sinclair/typebox/value';
-import type { InvocationReason, ToolCallInput, ToolName, ToolResult } from '../../contracts/src/index.js';
-import { TOOL_NAMES, ToolSchemas } from '../../contracts/src/index.js';
+import { TOOL_NAMES, ToolSchemas, type InvocationReason, type ToolCallInput, type ToolName, type ToolResult } from '../../contracts/src/index.js';
 
 const reads = new Set<ToolName>(['search_sources','read_source','read_research_bank','read_conference_notes','read_transcript','inspect_current_state']);
 const mutations = new Set<ToolName>(['write_research_bank','write_conference_notes']);

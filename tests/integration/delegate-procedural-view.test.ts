@@ -20,7 +20,6 @@ import { DelegateToolExecutor } from '../../packages/application/src/tool-execut
 import { buildDelegateProceduralView } from '../../packages/application/src/delegate-procedural-view.js';
 import type { ProceduralState } from '../../packages/application/src/step-committer.js';
 import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput, type ProviderCallResult, type TokenCountMethod } from '../../packages/providers/src/index.js';
-import type { RunView } from '../../packages/contracts/src/index.js';
 
 const SCENARIOS = resolve(process.cwd(), 'scenarios');
 
@@ -158,7 +157,7 @@ describe('PRIV-02: buildDelegateProceduralView scopes rooms and documents per de
   });
 
   it('keeps everything for a member of the invite-only room', async () => {
-    const { store, app, run } = await boot('priv02-member');
+    const { store, run } = await boot('priv02-member');
     const delegates = store.delegates(run.id);
     const b = delegates[1]!;
     insertRoom(store, run.id, { id: 'room_bloc_1', kind: 'bloc', title: 'Bloc room', purpose: 'Bloc', access: 'invite_only', status: 'active', createdBy: b.id, host: b.id, maxMembers: 2, totalTurnLimit: 10, stepSeq: 1 });

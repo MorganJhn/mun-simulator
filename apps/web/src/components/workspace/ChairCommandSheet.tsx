@@ -1,6 +1,5 @@
 import { Gavel } from 'lucide-react';
 import type { ChairCapabilities, Delegate } from '../../types.js';
-import { Button } from '../ui/button.js';
 import { SideSheet } from '../primitives.js';
 import { ChairControlPanel } from '../ChairControlPanel.js';
 

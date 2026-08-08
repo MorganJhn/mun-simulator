@@ -72,7 +72,7 @@ describe('delegate submission authorization (§6)', () => {
         payload: { ...submissionBody(run, delegateId, 'opp_motion_dummy'), principalId: 'principal-1' },
       });
       expect(response.statusCode).toBe(400);
-      expect((response.json() as { error: { code: string } }).error.code).toBe('invalid_request');
+      expect((response.json()).error.code).toBe('invalid_request');
       expect(app.listDelegateSubmissions(run.id)).toHaveLength(0);
     } finally {
       await server.close();
@@ -90,7 +90,7 @@ describe('delegate submission authorization (§6)', () => {
         payload: submissionBody(run, delegateId, 'opp_motion_dummy'),
       });
       expect(response.statusCode).toBe(403);
-      expect((response.json() as { error: { code: string } }).error.code).toBe('delegate_control_forbidden');
+      expect((response.json()).error.code).toBe('delegate_control_forbidden');
       expect(app.listDelegateSubmissions(run.id)).toHaveLength(0);
     } finally {
       await server.close();
@@ -112,7 +112,7 @@ describe('delegate submission authorization (§6)', () => {
         payload: { ...submissionBody(liveRun, delegateId, toolOpportunityId), expectedOpportunityRevision: window.revision },
       });
       expect(response.statusCode).toBe(200);
-      expect((response.json() as { status: string }).status).toBe('validated');
+      expect((response.json()).status).toBe('validated');
       const row = app.listDelegateSubmissions(run.id)[0] as Record<string, unknown>;
       expect(row.principal_id).toBe('principal-1');
       expect(row.opportunity_id).toBe(window.id);
@@ -136,7 +136,7 @@ describe('delegate submission authorization (§6)', () => {
         payload: { ...submissionBody(liveRun, delegateId, toolOpportunityId), expectedOpportunityRevision: window.revision + 5 },
       });
       expect(response.statusCode).toBe(200);
-      expect((response.json() as { status: string }).status).toBe('rejected');
+      expect((response.json()).status).toBe('rejected');
       expect((app.listDelegateSubmissions(run.id)[0] as Record<string, unknown>).status).toBe('rejected');
     } finally {
       await server.close();
@@ -156,7 +156,7 @@ describe('delegate submission authorization (§6)', () => {
         payload: submissionBody(run, delegateId, 'opp_motion_dummy'),
       });
       expect(response.statusCode).toBe(403);
-      expect((response.json() as { error: { code: string } }).error.code).toBe('delegate_control_forbidden');
+      expect((response.json()).error.code).toBe('delegate_control_forbidden');
     } finally {
       await server.close();
     }

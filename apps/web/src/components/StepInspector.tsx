@@ -1,5 +1,5 @@
 import { X } from 'lucide-react';
-import type { Delegate, StepDetail } from '../types.js';
+import type { Delegate } from '../types.js';
 import { useStepDetail } from '../api/workspace-queries.js';
 import '../styles/workspace.css';
 

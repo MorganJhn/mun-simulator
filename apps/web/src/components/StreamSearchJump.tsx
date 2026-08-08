@@ -1,5 +1,4 @@
-import { useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import type { KeyboardEvent as ReactKeyboardEvent, Ref } from 'react';
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type Ref } from 'react';
 import { CornerDownLeft, Search, X } from 'lucide-react';
 import type { ProceedingsFlatRow } from './workspace/ProceedingsStream.js';
 import '../styles/workspace.css';

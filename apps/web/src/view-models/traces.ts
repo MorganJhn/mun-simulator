@@ -1,4 +1,4 @@
-import type { ActivityTraceResponse, TraceNodeRecord } from '../types.js';
+import type { ActivityTraceResponse } from '../types.js';
 
 /** Trace graph mapping (ui-revamp §11.3): persisted nodes only — the graph
  * NEVER fabricates nodes absent from the trace data. Pure — unit tested. */

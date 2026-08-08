@@ -2,8 +2,7 @@ import { Type } from '@sinclair/typebox';
 
 import { OpaqueId } from './api.js';
 
-import { MOTION_TYPE_VALUES } from './enums.js';
-import type { MotionType } from './enums.js';
+import { MOTION_TYPE_VALUES, type MotionType } from './enums.js';
 export type { MotionType } from './enums.js';
 export type MotionInput =
   | { motionType: 'moderated_caucus'; topic: string; totalDurationSeconds: number; speakerTimeSeconds: number }
@@ -28,10 +27,10 @@ export interface MotionView {
 // §audit WEB-05: the motion_type discriminators derive from the canonical
 // MOTION_TYPE_VALUES — the same array the human participation forms render.
 export const MotionInputSchema = Type.Union([
-  Type.Object({ motion_type: Type.Literal(MOTION_TYPE_VALUES[0]!), topic: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1200 }), speaker_time_seconds: Type.Integer({ minimum: 15, maximum: 180 }) }, { additionalProperties: false }),
-  Type.Object({ motion_type: Type.Literal(MOTION_TYPE_VALUES[1]!), purpose: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1800 }) }, { additionalProperties: false }),
-  Type.Object({ motion_type: Type.Literal(MOTION_TYPE_VALUES[2]!), topic: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1800 }), turn_duration_seconds: Type.Integer({ minimum: 15, maximum: 180 }) }, { additionalProperties: false }),
-  Type.Object({ motion_type: Type.Literal(MOTION_TYPE_VALUES[3]!), draft_resolution_id: OpaqueId() }, { additionalProperties: false }),
+  Type.Object({ motion_type: Type.Literal(MOTION_TYPE_VALUES[0]), topic: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1200 }), speaker_time_seconds: Type.Integer({ minimum: 15, maximum: 180 }) }, { additionalProperties: false }),
+  Type.Object({ motion_type: Type.Literal(MOTION_TYPE_VALUES[1]), purpose: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1800 }) }, { additionalProperties: false }),
+  Type.Object({ motion_type: Type.Literal(MOTION_TYPE_VALUES[2]), topic: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1800 }), turn_duration_seconds: Type.Integer({ minimum: 15, maximum: 180 }) }, { additionalProperties: false }),
+  Type.Object({ motion_type: Type.Literal(MOTION_TYPE_VALUES[3]), draft_resolution_id: OpaqueId() }, { additionalProperties: false }),
 ]);
 /** §Phase-4: JSON wire form of the CAMELCASE domain MotionInput used by
  * mock scripting (the run-config script is NOT the raise_motion tool

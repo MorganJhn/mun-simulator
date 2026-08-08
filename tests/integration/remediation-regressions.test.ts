@@ -188,7 +188,7 @@ describe('remediation regressions (§12.3 matrix)', () => {
       if (event.eventType === 'technical.worker_acquired') owners.push(String((event.payload as { owner?: unknown }).owner));
     });
     await app.runToPause(run.id); // loop 1: boundary execution.
-    await app.acceptControl('ctl-second-loop', run.id, 'play_next'); // loop 2: one step, budget 1.
+    app.acceptControl('ctl-second-loop', run.id, 'play_next'); // loop 2: one step, budget 1.
     await app.coordinator.waitForIdle(run.id);
     off();
     // Each loop acquires with a fresh random owner (§16.2).
@@ -237,7 +237,7 @@ describe('remediation regressions (§12.3 matrix)', () => {
 
   it('a leftover stop_requested between attempts is cleared by the next loop without advancing', async () => {
     const { store, app, run } = await setup();
-    await app.acceptControl('ctl-step-1', run.id, 'play_next');
+    app.acceptControl('ctl-step-1', run.id, 'play_next');
     await app.coordinator.waitForIdle(run.id);
     expect(app.getRun(run.id).stepSeq).toBe(1);
     // Stop was requested while paused with no attempt in flight.

@@ -30,7 +30,7 @@ function moment(kind: StreamMoment['kind'], step: number, overrides: Partial<Str
     content: '',
     payload: {},
   };
-  const mergedMeta = { ...baseMeta, ...(overrides.metadata as Record<string, unknown> | undefined) };
+  const mergedMeta = { ...baseMeta, ...(overrides.metadata) };
   const { metadata: _ignored, ...rest } = overrides;
   return {
     id: `m_${seq}`,

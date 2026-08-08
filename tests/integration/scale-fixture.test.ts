@@ -18,7 +18,6 @@ import { createHash } from 'node:crypto';
 import { HarnessDatabase, SqliteWorkerLeaseRepository } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { SubstreamService } from '../../packages/application/src/substream-service.js';
-import { parseRunTraces } from '../../packages/traces/src/index.js';
 
 const SCENARIOS = resolve(process.cwd(), 'scenarios');
 const now = (): string => new Date().toISOString();
@@ -179,7 +178,7 @@ describe('scale fixture (§10.2/#51): synthetic long run read paths', () => {
       const page = app.streamUpdates(runId, after, 200, 'omniscient');
       total += page.updates.length;
       if (!page.hasMore) break;
-      after = page.nextAfter as number;
+      after = page.nextAfter;
     }
     expect(total).toBeGreaterThan(0);
     expect(performance.now() - catchUpStart).toBeLessThan(5_000);

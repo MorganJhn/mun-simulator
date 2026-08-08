@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseInvocationTrace, parseMessage, parseRunTraces, type TraceRowInputs } from '../../packages/traces/src/index.js';
+import { parseMessage, parseRunTraces, type TraceRowInputs } from '../../packages/traces/src/index.js';
 
 const deepseekResponse = {
   id: '32cea4b0-d25a-446a-bce8-7900b179ab91',

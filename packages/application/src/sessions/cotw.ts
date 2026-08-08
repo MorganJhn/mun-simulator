@@ -21,19 +21,16 @@
  *   observation.
  */
 import type { DelegateView, RunView } from '../../../contracts/src/index.js';
-import { DeterministicIdGenerator } from '../../../persistence/src/index.js';
 import type { ActivityOutcome } from '../../../domain/src/resolution-outcome.js';
 import { committeeCompletionReached, type CommitteeCompletionPolicy, type ConsultationOfWholeSession, type CotwEmptyFloorPolicy } from '../../../domain/src/session.js';
 import { evaluateSpeech, selectSpeaker, validateCotwReferences } from '../../../domain/src/procedure.js';
 import { deterministicPick } from '../../../domain/src/prng.js';
 import { codePointLength } from '../../../domain/src/text.js';
-import type { PlannedActivity, ResolutionPlan } from '../../../domain/src/resolution-plan.js';
 import type { CommitEffects } from '../../../persistence/src/index.js';
 import { drawEffect, resetMotionWindowState, type StepDecision } from '../resolution-reducer.js';
 import { sessionClosureDecision, sessionWindowExpirations, type SessionHandler } from '../session-registry.js';
 import type { ProceduralState, StepEvent } from '../step-committer.js';
 import {
-  sessionDelegateActivity as delegateActivity,
   sessionEvent as event,
   sessionPlan as plan,
   sessionPlanDelegateBatch as planDelegateBatch,

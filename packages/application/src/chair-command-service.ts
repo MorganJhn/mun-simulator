@@ -15,18 +15,15 @@ import type { DocumentRepository } from '../../ports/src/index.js';
 import {ConflictError, NotFoundError, ValidationError} from './errors.js';
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
 import { canTransitionStatus } from '../../domain/src/documents.js';
-import { committeeCompletionReached, sessionFromPassedMotion, type PresentationDocumentResolution } from '../../domain/src/session.js';
-import { validateMotion, type MotionValidationContext } from '../../domain/src/motions.js';
+import { sessionFromPassedMotion, type ActiveSession, type PresentationDocumentResolution } from '../../domain/src/session.js';
+import { motionPayloadHash, validateMotion, type MotionValidationContext } from '../../domain/src/motions.js';
 import { registeredSessionKinds, sessionHandlerFor } from './session-registry.js';
 import type { RoomPlanContext } from './deliberation-room-context.js';
-import type { ActiveSession } from '../../domain/src/session.js';
 import type { ResolutionPlan } from '../../domain/src/resolution-plan.js';
 import { DeterministicIdGenerator, type HarnessDatabase, type CommitEffects } from '../../persistence/src/index.js';
 import type { ProceduralState } from './step-committer.js';
-import type { StepDecision, StepEvent } from './resolution-reducer.js';
-import { resetMotionWindowState } from './resolution-reducer.js';
+import { resetMotionWindowState, type StepDecision, type StepEvent } from './resolution-reducer.js';
 
-import { motionPayloadHash } from '../../domain/src/motions.js';
 
 const event = (visibility: StepEvent['visibility'], type: string, content: string, actorId: string | null = null, payload: Record<string, unknown> = {}): StepEvent => ({ visibility, type, content, actorId, payload });
 type PlannedActivity = import('../../domain/src/resolution-plan.js').PlannedActivity;
@@ -124,7 +121,6 @@ export class ChairCommandService {
     const scenario = this.store.scenario(runId);
     const delegates = this.store.delegates(runId);
     const activeSessionId = state.activeSession?.id ?? null;
-    const inMotionWindow = run.phase === 'motion_window' && state.activeSession === null || run.phase === 'motion_window';
     const approved = this.documents.listApprovedDraftResolutionIds(runId);
     const pending = this.documents.listVisible({ runId, viewerDelegateId: null, operator: true }).filter((document) => document.documentType === 'draft_resolution' && document.status === 'submitted' && document.submittedRevision !== null);
     const bounds = scenario.procedure.configuration;
@@ -275,7 +271,7 @@ export class ChairCommandService {
         };
       }
       case 'recognize_cotw_speaker': {
-        const active = state.activeSession as (ProceduralState['activeSession'] & { kind: string; stage?: string }) | null;
+        const active = state.activeSession;
         if (!active || active.kind !== 'consultation_of_whole') return rejected('no_cotw', 'No consultation of the whole is active.');
         const delegate = delegates.find((item) => item.id === (command.payload as { delegateId: string }).delegateId);
         if (!delegate) return rejected('unknown_delegate', 'The delegate is not on the roster.');
@@ -291,7 +287,7 @@ export class ChairCommandService {
       }
       case 'close_active_session': {
         if (state.activeSession === null) return rejected('no_active_session', 'No active session to close.');
-        const active = state.activeSession as ActiveSession;
+        const active = state.activeSession;
         // §remediation 9.2: the ACTIVE session's handler owns the teardown —
         // the Chair never nulls activeSession directly.
         const decision = this.forceCloseActiveSession(ctx, active);
@@ -329,7 +325,7 @@ export class ChairCommandService {
         let events: StepEvent[] = [];
         let effects: CommitEffects = {};
         if (state.activeSession !== null) {
-          const teardown = this.forceCloseActiveSession(ctx, state.activeSession as ActiveSession);
+          const teardown = this.forceCloseActiveSession(ctx, state.activeSession);
           events = teardown.events;
           effects = teardown.effects ?? {};
         }

@@ -5,7 +5,7 @@ import type { HarnessApplication } from '../../../../packages/application/src/in
 import type { ControlAction } from '../../../../packages/domain/src/run-control.js';
 import type { SubstreamAction } from '../../../../packages/application/src/substream-service.js';
 import { requireDelegateGrant } from '../../../../packages/application/src/visibility.js';
-import { ChairCapabilitiesResponseSchema, LiveQuerySchema, StreamQuerySchema, StreamUpdatesQuerySchema, ChairCommandRequestSchema, ChairCommandResponseSchema, ControllerAssignmentsResponseSchema, ControllerTransitionResponseSchema, ParticipationWindowsResponseSchema, DelegateParamsSchema, DocumentIdParamsSchema, DocumentRevisionParamsSchema, DocumentsListResponseSchema, ErrorResponseSchema, HealthResponseSchema, MotionIdParamsSchema, MotionsListResponseSchema, PositionPaperResponseSchema, PositionPaperRevisionResultSchema, RunControlViewSchema, SessionIdParamsSchema, StreamSnapshotResponseSchema, StreamUpdatesResponseSchema, SubstreamActionBodySchema, SubstreamLobbyResponseSchema, SubstreamMessagesQuerySchema, SubstreamMessagesResponseSchema, SubstreamRoomParamsSchema, SubstreamRoomResponseSchema, SubstreamSubmissionBodySchema, SubmissionResultResponseSchema, type ChairCommandRequest, type RoomTurnSubmissionToolArgs } from '../../../../packages/contracts/src/index.js';
+import { ChairCapabilitiesResponseSchema, LiveQuerySchema, StreamQuerySchema, StreamUpdatesQuerySchema, ChairCommandRequestSchema, ChairCommandResponseSchema, ControllerAssignmentsResponseSchema, ControllerTransitionResponseSchema, ParticipationWindowsResponseSchema, DelegateParamsSchema, DocumentIdParamsSchema, DocumentRevisionParamsSchema, DocumentsListResponseSchema, ErrorResponseSchema, MotionIdParamsSchema, MotionsListResponseSchema, PositionPaperResponseSchema, PositionPaperRevisionResultSchema, RunControlViewSchema, SessionIdParamsSchema, StreamSnapshotResponseSchema, StreamUpdatesResponseSchema, SubstreamActionBodySchema, SubstreamLobbyResponseSchema, SubstreamMessagesQuerySchema, SubstreamMessagesResponseSchema, SubstreamRoomParamsSchema, SubstreamRoomResponseSchema, SubstreamSubmissionBodySchema, SubmissionResultResponseSchema, type ChairCommandRequest, type RoomTurnSubmissionToolArgs } from '../../../../packages/contracts/src/index.js';
 import type { RouteContext } from './context.js';
 import { NotFoundError, toHttpError } from '../../../../packages/application/src/errors.js';
 
@@ -23,7 +23,7 @@ export function registerV2Routes(server: FastifyInstance, app: HarnessApplicatio
   // §Phase-3: committee document reads — private scope requires the
   // operator view; public viewers never see private documents.
   server.get('/api/v2/runs/:runId/documents',{schema:{params:IdParamsSchema,response:{200:DocumentsListResponseSchema,403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request)=>app.listDocuments((request.params as {runId:string}).runId,viewOf(request)));
-  server.get('/api/v2/runs/:runId/documents/:documentId',{schema:{params:DocumentIdParamsSchema}},async(request,reply)=>{const params=request.params as {runId:string;documentId:string};const view=viewOf(request);const document=app.getDocument(params.runId,params.documentId,view);if(!document)throw new NotFoundError(`Document ${params.documentId} not found`);return document;});
+  server.get('/api/v2/runs/:runId/documents/:documentId',{schema:{params:DocumentIdParamsSchema}},async(request,_reply)=>{const params=request.params as {runId:string;documentId:string};const view=viewOf(request);const document=app.getDocument(params.runId,params.documentId,view);if(!document)throw new NotFoundError(`Document ${params.documentId} not found`);return document;});
   server.get('/api/v2/runs/:runId/documents/:documentId/revisions',{schema:{params:DocumentIdParamsSchema}},async(request)=>app.listDocumentRevisions((request.params as {runId:string;documentId:string}).runId,(request.params as {runId:string;documentId:string}).documentId,viewOf(request)));
   server.get('/api/v2/runs/:runId/documents/:documentId/revisions/:revision',{schema:{params:DocumentRevisionParamsSchema}},async(request)=>{const params=request.params as {runId:string;documentId:string;revision:number};const revision=app.getDocumentRevision(params.runId,params.documentId,params.revision,viewOf(request));if(!revision)throw new NotFoundError(`Revision ${params.revision} not found`);return revision;});
   // §Phase-6: draft-resolution presentation reads — the question lifecycle
@@ -49,7 +49,7 @@ export function registerV2Routes(server: FastifyInstance, app: HarnessApplicatio
     const runId=(request.params as {runId:string}).runId;
     if(!guardOperator(request,reply,runId))return;
     const key=idempotencyKey(request,reply);if(!key)return;
-    try{return await app.submitChairCommand(runId,key,request.body as ChairCommandRequest);}
+    try{return app.submitChairCommand(runId,key,request.body as ChairCommandRequest);}
     catch(error){const view=toHttpError(error);reply.raw.statusCode=view.status;return reply.send({error:{code:view.code,message:view.message,request_id:request.id,details:view.details}});}
   });
   // §Phase-7 controller-neutral delegate surface: assignments, durable

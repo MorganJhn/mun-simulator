@@ -12,12 +12,11 @@ import { describe, expect, it } from 'vitest';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { HarnessDatabase, DeterministicIdGenerator } from '../../packages/persistence/src/index.js';
+import { HarnessDatabase, DeterministicIdGenerator, SqliteWorkerLeaseRepository } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { SimulationEngine } from '../../packages/engine/src/index.js';
 import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput, type ProviderCallResult, type TokenCountMethod } from '../../packages/providers/src/index.js';
 import type { RunConfig } from '../../packages/contracts/src/index.js';
-import { SqliteWorkerLeaseRepository } from '../../packages/persistence/src/index.js';
 import { randomUUID } from 'node:crypto';
 
 const generator = new DeterministicIdGenerator();
@@ -29,7 +28,7 @@ async function leasedAdvance(store: HarnessDatabase, engine: SimulationEngine, r
   const acquired = leases.acquire({ runId, owner, ttlMs: 30_000, now: new Date().toISOString() });
   if (!acquired.ok) throw new Error('Test lease unavailable');
   try {
-    return (await engine.advance(runId, { workerOwner: owner, workerEpoch: acquired.epoch })) as { outcome: string };
+    return (await engine.advance(runId, { workerOwner: owner, workerEpoch: acquired.epoch }));
   } finally {
     leases.release(runId, owner, acquired.epoch);
   }
@@ -154,9 +153,9 @@ describe('collision-safe identities (§6)', () => {
 /** Provider that fails every conference/preparation opportunity once. */
 class FailingProvider implements ProviderAdapter {
   readonly id = 'failing';
-  async countTokens(input: { text: string }): Promise<{ tokens: number; method: TokenCountMethod }> { return { tokens: 10, method: 'byte_estimated' }; }
+  async countTokens(_input: { text: string }): Promise<{ tokens: number; method: TokenCountMethod }> { return { tokens: 10, method: 'byte_estimated' }; }
   async probe(): Promise<Record<string, unknown>> { return {}; }
-  async complete(input: ProviderCallInput): Promise<ProviderCallResult> {
+  async complete(_input: ProviderCallInput): Promise<ProviderCallResult> {
     throw new Error('provider failure');
   }
 }

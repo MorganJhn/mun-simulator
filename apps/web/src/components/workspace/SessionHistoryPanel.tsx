@@ -1,6 +1,5 @@
 import { History, X } from 'lucide-react';
-import type { SessionHistoryEntry } from '../../view-models/sessionHistory.js';
-import { sessionCloseReasonLabel } from '../../view-models/sessionHistory.js';
+import { sessionCloseReasonLabel, type SessionHistoryEntry } from '../../view-models/sessionHistory.js';
 import { DefinitionList, EmptyState, SectionHeader, StatusIndicator } from '../primitives.js';
 import '../../styles/workspace.css';
 

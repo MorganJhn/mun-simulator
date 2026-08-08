@@ -302,7 +302,6 @@ test.describe('activity trace inspector (corrective §35-42, kept)', () => {
     await expandStep1(page);
     await expect(page.locator('.stream-bundle').first()).toBeVisible({ timeout: 20000 });
     await page.locator('.stream-bundle').first().click();
-    const before = await page.locator('.trace-node__row').count();
     await page.locator('.trace-node__row').first().getByRole('button', { name: 'Collapse trace node' }).click();
     const collapsedBefore = await page.locator('.trace-node__row').count();
     expect(collapsedBefore).toBe(1);
@@ -340,7 +339,7 @@ test.describe('delegate roster and inspector (corrective §26, §21, kept)', () 
   });
 
   test('a roster row selects the delegate', async ({ page }) => {
-    const run = await createRun(page);
+    await createRun(page);
     await page.reload();
     await page.setViewportSize({ width: 1600, height: 1000 });
     await expect(page.locator('.delegate-row').first()).toBeVisible({ timeout: 20000 });

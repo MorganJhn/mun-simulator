@@ -20,7 +20,7 @@ describe('delegate tool isolation',()=>{
 /** §Phase-1: put the run into a session stage (session_execution + the
  * matching activeSession + its committee_sessions row). */
 function enterSessionStage(store: HarnessDatabase, runId: string, stage: string, overrides: { currentSpeakerId?: string | null; remainingSeconds?: number } = {}): void {
-  const state = store.state(runId) as Record<string, unknown>;
+  const state = store.state(runId);
   const sessionId = `${runId}_ses_000001`;
   const remainingSeconds = overrides.remainingSeconds ?? 240;
   state.activeSession = { id: sessionId, kind: 'moderated_caucus', stage, status: 'active', topic: 'Test', totalSeconds: 300, remainingSeconds, origin: { type: 'scenario_fallback' }, suspendedPhase: 'motion_validation', returnPhase: 'motion_window', openedStepSeq: 1, speakerSeconds: 60, priorSpeakerId: null, currentSpeakerId: overrides.currentSpeakerId ?? null };
@@ -115,7 +115,7 @@ describe('provider tool loop',()=>{
     let materialized: Array<{ role: string; content: string; toolCalls?: Array<{ id: string; name: string }>; toolCallId?: string }> = [];
     for (const session of sessions) {
       const info = store.activeSessionInfo(run.id, session.delegate_id, 'preparation');
-      if (info && info.history.some((entry) => entry.role === 'assistant' && assistantToolIds(entry as unknown).includes('read-bank'))) { materialized = info.history; break; }
+      if (info && info.history.some((entry) => entry.role === 'assistant' && assistantToolIds(entry).includes('read-bank'))) { materialized = info.history; break; }
     }
     const historyAssistant=materialized.find((item)=>item.role==='assistant');const historyTool=materialized.find((item)=>toolCallId(item as unknown)==='read-bank');
     expect(historyAssistant).toMatchObject({role:'assistant',content:'',toolCalls:[{id:'read-bank',name:'read_research_bank'}]});

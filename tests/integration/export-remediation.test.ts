@@ -15,8 +15,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { HarnessDatabase } from '../../packages/persistence/src/index.js';
-import { SqliteWorkerLeaseRepository } from '../../packages/persistence/src/index.js';
+import { HarnessDatabase, SqliteWorkerLeaseRepository } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { applyOperations, canonicalEqual } from '../../packages/domain/src/document-operations.js';
 import { sha256Canonical } from '../../packages/domain/src/canonical-json.js';
@@ -68,7 +67,6 @@ describe('export convergence (§remediation Part VII)', () => {
     const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'export-doc' });
     const delegate = store.delegates(run.id)[0]!;
-    const sponsor = store.delegates(run.id)[1]!;
     const documentId = await createCommittedDocument(app, run.id);
 
     // Two committed revisions (add + edit) plus a role and a status

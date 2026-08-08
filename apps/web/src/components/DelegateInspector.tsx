@@ -3,9 +3,8 @@ import { Wrench, X } from 'lucide-react';
 import type { ContextReading, Delegate, DelegateDebug, Invocation, ProceduralState, Run, ToolCallRecord, TraceEvent } from '../types.js';
 import { formatTime } from '../lib.js';
 import { ambientLabel, contextPct, delegateStatus, humanReason, pctLabel, statusTone, title } from '../present.js';
-import { DefinitionList, Section, StatusIndicator, UtilizationBar } from './primitives.js';
+import { DefinitionList, Section, StatusIndicator, UtilizationBar, type DefItem } from './primitives.js';
 import { FlagAvatar } from './workspace/ProceedingsStream.js';
-import type { DefItem } from './primitives.js';
 import '../styles/workspace.css';
 
 export type DelegateInspectorProps = {

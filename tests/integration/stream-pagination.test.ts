@@ -13,7 +13,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { HarnessDatabase, SqliteStreamMomentRepository, decodeMomentCursor } from '../../packages/persistence/src/index.js';
-import { HarnessApplication, type StreamUpdatePage } from '../../packages/application/src/index.js';
+import { HarnessApplication } from '../../packages/application/src/index.js';
 import type { NewRuntimeEvent, RuntimeEvent } from '../../packages/domain/src/runtime-event.js';
 
 let seedOrdinal = 0;
@@ -76,15 +76,15 @@ describe('stream pagination + projector concurrency (§10)', () => {
     ]);
     const latest = app.spine.latestSeq(run.id);
     // Page 1: events 1..2 (run status + A created).
-    const page1 = app.streamUpdates(run.id, 0, 2) as StreamUpdatePage;
+    const page1 = app.streamUpdates(run.id, 0, 2);
     expect(page1.updates.map((item) => item.streamSeq)).toEqual([1, 2]);
     // Page 2 (limit 2) delivers B and C — nothing is skipped at the page
     // boundary by the old `last_stream_seq > cursor` moments cursor.
-    const page2 = app.streamUpdates(run.id, page1.nextAfter, 2) as StreamUpdatePage;
+    const page2 = app.streamUpdates(run.id, page1.nextAfter, 2);
     expect(page2.updates.map((item) => item.streamSeq)).toEqual([3, 4]);
     // Page 3 delivers A's update — the OLD moment whose update sequence
     // moved past the cursor is still delivered via its event.
-    const page3 = app.streamUpdates(run.id, page2.nextAfter, 2) as StreamUpdatePage;
+    const page3 = app.streamUpdates(run.id, page2.nextAfter, 2);
     expect(page3.updates.map((item) => item.streamSeq)).toEqual([5]);
     const aDelta = page3.updates[0]!.momentDelta;
     expect(aDelta?.kind).toBe('updated');

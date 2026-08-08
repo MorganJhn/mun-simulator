@@ -79,7 +79,7 @@ describe('substream projection and verification (§19-§21, §40)', () => {
     }
     // Reconstruct the same message count as the persisted message table.
     const storedCounts = new Map<string, number>();
-    for (const row of store.roomMessages(runId) as Array<Record<string, unknown>>) {
+    for (const row of store.roomMessages(runId)) {
       const roomId = String(row.room_id);
       storedCounts.set(roomId, (storedCounts.get(roomId) ?? 0) + 1);
     }
@@ -108,7 +108,7 @@ describe('substream projection and verification (§19-§21, §40)', () => {
 
   it('(c) detects a corrupted message row and reports the room mismatch with ok:false', async () => {
     const { store, runId } = await runToCompletion();
-    const messages = store.roomMessages(runId) as Array<Record<string, unknown>>;
+    const messages = store.roomMessages(runId);
     const target = messages[0];
     expect(target).toBeDefined();
     store.db.prepare('UPDATE deliberation_room_messages SET text=? WHERE id=?').run('Corrupted message text that cannot match the stored hash.', String(target!.id));

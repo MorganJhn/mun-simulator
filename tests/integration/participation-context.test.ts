@@ -142,7 +142,6 @@ describe('participation window context (§corrective S5)', () => {
       Array.from({ length: 12 }, (_, index) => [index + 1, { motionType: 'unmoderated_caucus' as const, purpose: 'Draft the verification annex', totalDurationSeconds: 300 }]),
     );
     const run = await app.createRun({ scenarioId: 'substream-2024', seed: 's5-room-1', mode: 'mock', mockProfile: 'happy_path', mockScripting: { motionByRosterPosition: scripting } });
-    const engine = new SimulationEngine(store, new DeterministicMockAdapter('happy_path', { motionByRosterPosition: scripting }));
     const delegateA = store.delegates(run.id)[0]!.id;
     app.assignDelegateController(run.id, delegateA, 'human', 'principal-1');
 
@@ -189,13 +188,14 @@ describe('participation window context (§corrective S5)', () => {
       guard += 1;
     }
     expect(roomWindow).toBeDefined();
-    const roomContext = roomWindow!.context as Extract<ParticipationWindowContext, { kind: 'substream_room_turn' }>;
+    if (!roomWindow) throw new Error('expected an open substream_room_turn window');
+    const roomContext = roomWindow.context as Extract<ParticipationWindowContext, { kind: 'substream_room_turn' }>;
     expect(roomContext.kind).toBe('substream_room_turn');
     expect(roomContext.roomId).not.toBe('');
     expect(roomContext.parentSessionId).not.toBe('');
     expect(roomContext.allowedTerminalActions.length).toBeGreaterThan(0);
     expect(roomContext.latestRoomSeq).toBeGreaterThanOrEqual(0);
-    expect(roomWindow!.toolOpportunityId).not.toBe(roomWindow!.id);
+    expect(roomWindow.toolOpportunityId).not.toBe(roomWindow.id);
     done; // unused guard against lint
     store.close();
   });

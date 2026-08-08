@@ -8,7 +8,7 @@
  */
 import { HarnessDatabase, SqliteStreamMomentRepository, DeterministicIdGenerator } from '../../persistence/src/index.js';
 import type { RuntimeEvent } from '../../domain/src/runtime-event.js';
-import type { StreamMoment, StreamMomentHierarchyLevel, StreamMomentKind, StreamMomentStatus } from '../../domain/src/stream-moment.js';
+import type { StreamMoment, StreamMomentHierarchyLevel, StreamMomentStatus } from '../../domain/src/stream-moment.js';
 import type { RuntimeEventService } from './runtime-event-service.js';
 
 const PROJECTOR_NAME = 'committee-stream-v1';
@@ -411,7 +411,7 @@ export class CommitteeStreamProjector {
       ...(event.actorId ? { actorId: event.actorId } : {}),
       status: 'completed',
       title: event.summary ?? payload.type ?? 'Proceeding',
-      metadata: displayMetadata as unknown as Record<string, unknown>,
+      metadata: displayMetadata,
       startedAt: event.occurredAt,
       completedAt: event.occurredAt,
     };
@@ -453,7 +453,7 @@ export class CommitteeStreamProjector {
     };
     if (existing) {
       const updated = this.withRevision(existing, { lastStreamSeq: event.streamSeq });
-      updated.metadata = metadata as unknown as Record<string, unknown>;
+      updated.metadata = metadata;
       this.write(updated);
       return { updated: momentId };
     }
@@ -472,7 +472,7 @@ export class CommitteeStreamProjector {
       status: 'completed',
       title: `Step ${metadata.stepSeq}`,
       summary: `${metadata.phaseBefore} → ${metadata.phaseAfter}`,
-      metadata: metadata as unknown as Record<string, unknown>,
+      metadata: metadata,
       startedAt: event.occurredAt,
       completedAt: event.occurredAt,
     };
@@ -504,7 +504,7 @@ export class CommitteeStreamProjector {
       status: 'completed',
       title,
       ...(event.summary ? { summary: event.summary } : {}),
-      metadata: payload as Record<string, unknown>,
+      metadata: payload,
       startedAt: event.occurredAt,
       completedAt: event.occurredAt,
     };

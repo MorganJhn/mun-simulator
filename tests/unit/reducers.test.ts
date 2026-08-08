@@ -8,9 +8,8 @@
 import { describe, expect, it } from 'vitest';
 import { deterministicPick } from '../../packages/domain/src/prng.js';
 import { committeeCompletionReached, type CommitteeCompletionPolicy, type ModeratedCaucusSession } from '../../packages/domain/src/session.js';
-import { resetMotionWindowState } from '../../packages/application/src/resolution-reducer.js';
 import type { ActivityOutcome } from '../../packages/domain/src/resolution-outcome.js';
-import type { DelegateView, MotionType, MotionView, RunView, ToolCallInput, ToolName } from '../../packages/contracts/src/index.js';
+import type { DelegateView, MotionType, RunView, ToolCallInput, ToolName } from '../../packages/contracts/src/index.js';
 import { DEFAULT_PRECEDENCE, DEFAULT_PROCEDURE_CONFIGURATION, type MotionPrecedenceRule, type MotionValidationContext } from '../../packages/domain/src/motions.js';
 import {
   drawEffect,
@@ -20,6 +19,7 @@ import {
   reduceMotionWindow,
   reducePreparation,
   reduceReset,
+  resetMotionWindowState,
 } from '../../packages/application/src/resolution-reducer.js';
 import { hasSessionHandler, registeredSessionKinds, sessionHandlerFor } from '../../packages/application/src/session-registry.js';
 import { moderatedCaucusHandler } from '../../packages/application/src/sessions/moderated-caucus.js';

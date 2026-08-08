@@ -62,7 +62,7 @@ describe('projection generation lifecycle (§10.5)', () => {
 
   it('a live write after a rebuild inherits the active generation', async () => {
     const { store, app, run } = await setup();
-    await app.rebuildProjection(run.id);
+    app.rebuildProjection(run.id);
     // A brand-new activity event applied live after the rebuild (the moment
     // row references the activity, so it must exist first).
     const attempt = store.db.prepare('SELECT id FROM step_attempts WHERE run_id=? ORDER BY started_at DESC LIMIT 1').get(run.id) as { id: string };
@@ -87,7 +87,7 @@ describe('projection generation lifecycle (§10.5)', () => {
 
   it('a second rebuild allocates generation 2 everywhere', async () => {
     const { store, app, run } = await setup();
-    await app.rebuildProjection(run.id);
+    app.rebuildProjection(run.id);
     expect(stateGeneration(store, run.id)).toBe(1);
     const second = app.rebuildProjection(run.id);
     expect(second.alreadyInProgress).toBe(false);
@@ -99,7 +99,7 @@ describe('projection generation lifecycle (§10.5)', () => {
 
   it('a competing rebuild claim neither wipes nor advances the generation', async () => {
     const { store, app, run } = await setup();
-    await app.rebuildProjection(run.id);
+    app.rebuildProjection(run.id);
     expect(stateGeneration(store, run.id)).toBe(1);
     const momentsBefore = store.db.prepare('SELECT COUNT(*) AS n FROM stream_moments WHERE run_id=?').get(run.id) as { n: number };
     // Another rebuild holds the lease; a new claim must be refused.

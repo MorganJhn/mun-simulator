@@ -35,7 +35,7 @@ export function QuestionExchangeCard({ event, pair, delegates, onSelect }: Quest
   if (!event) return null;
   const payload = event.payload as { questionId?: string; clauseId?: string | null; citedClauseIds?: string[] };
   const questionId = typeof payload.questionId === 'string' ? payload.questionId : null;
-  const cited = Array.isArray(payload.citedClauseIds) ? (payload.citedClauseIds as string[]).length : 0;
+  const cited = Array.isArray(payload.citedClauseIds) ? (payload.citedClauseIds).length : 0;
   const label = event.type === 'document.question_selected' ? 'QUESTION SELECTED'
     : event.type === 'document.question_answered' ? 'QUESTION ANSWERED'
     : event.type === 'document.question_unanswered' ? 'QUESTION UNANSWERED'

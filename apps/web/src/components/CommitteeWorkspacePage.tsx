@@ -1,13 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Gavel as GavelIcon, History, SearchX, ShieldCheck } from 'lucide-react';
 import type {
-  ActivityDetail,
-  ActivityTraceResponse,
-  Delegate,
-  DelegateDebug,
   IntegrityReport,
   Run,
-  SubstreamDetail,
   ViewCursor,
 } from '../types.js';
 import {
@@ -29,10 +24,9 @@ import { useChairCapabilities } from '../api/chair-queries.js';
 import { useDocuments } from '../api/document-queries.js';
 import { useGrantOptions, useParticipation } from '../api/participation-queries.js';
 import { useSubstream, useSubstreams } from '../api/substream-queries.js';
-import type { TraceNodeVm, ActivityTraceVm } from '../committeeWorkspace.model.js';
-import { defaultExpanded } from './ActivityTraceInspector.js';
+import { traceStatus, type TraceNodeVm, type ActivityTraceVm } from '../committeeWorkspace.model.js';
 import { activityTraceSummary, buildV2TraceTree } from '../traceTree.v2.js';
-import { traceStatus } from '../committeeWorkspace.model.js';
+import { ActivityTraceInspector, defaultExpanded } from './ActivityTraceInspector.js';
 import { queryClient } from '../query.js';
 import {
   workspaceSurfaceReducer,
@@ -48,7 +42,7 @@ import { selectActivityIsHistorical, selectShouldCollapseLeftRail } from '../com
 import type { StreamDisplayMode } from './workspace/ProceedingsStream.js';
 import { PlayByPlayControlPanel } from './PlayByPlayControlPanel.js';
 import { DelegateRoster } from './DelegateRoster.js';
-import { ActivityTraceInspector } from './ActivityTraceInspector.js';
+
 import { DelegateInspector } from './DelegateInspector.js';
 import { PublicEventInspector } from './PublicEventInspector.js';
 import { StepInspector } from './StepInspector.js';
@@ -181,10 +175,10 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const documentsQ = useDocuments(runId);
   const substreamsQ = useSubstreams(runId);
 
-  const events = eventsQ.data ?? [];
-  const delegates = delegatesQ.data ?? [];
-  const invocations = invocationsQ.data ?? [];
-  const toolCalls = toolCallsQ.data ?? [];
+  const events = useMemo(() => eventsQ.data ?? [], [eventsQ.data]);
+  const delegates = useMemo(() => delegatesQ.data ?? [], [delegatesQ.data]);
+  const invocations = useMemo(() => invocationsQ.data ?? [], [invocationsQ.data]);
+  const toolCalls = useMemo(() => toolCallsQ.data ?? [], [toolCallsQ.data]);
   const rooms = substreamsQ.data?.rooms ?? [];
   const documents = documentsQ.data ?? [];
 
@@ -197,7 +191,6 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   }, [grantOptions]);
   const selectedRoomId = surface.kind === 'substream' ? surface.roomId : undefined;
   const substreamQ = useSubstream(runId, selectedRoomId, representedDelegateId);
-  const selectedDocumentId = surface.kind === 'document' ? surface.documentId : undefined;
 
   const participation = useParticipation(runId, delegates);
 
@@ -425,7 +418,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
       ...(summary.step > 0 ? { step_seq: summary.step } : {}),
     };
     const vm: ActivityTraceVm = {
-      activityId: detail.activity.id as string,
+      activityId: detail.activity.id,
       delegateId: summary.delegateId,
       title: summary.title,
       status: traceStatus(summary.status),

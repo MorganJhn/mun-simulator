@@ -165,7 +165,7 @@ describe('§corrective S4 forged-payload rejection', () => {
 
   it('rejects a forged room id on a room-turn window (the room is context)', async () => {
     const fixture = await motionFixture('s4-room');
-    const { app, runId, delegateA, window } = fixture;
+    const { app, runId, delegateA } = fixture;
     // Open a room-turn window DIRECTLY with an authoritative context, the
     // way the engine would for an unmoderated-caucus cycle.
     const toolOpportunityId = `opp_room_${runId}_step_0000000016_room_roomA_${delegateA}`;
@@ -191,7 +191,7 @@ describe('§corrective S4 forged-payload rejection', () => {
 
   it('rejects presentation payloads with a forged draft/question/clause identity', async () => {
     const fixture = await motionFixture('s4-presentation');
-    const { app, runId, delegateA, window } = fixture;
+    const { app, runId, delegateA } = fixture;
     const toolOpportunityId = `opp_present_${runId}_1_${delegateA}`;
     const context: ParticipationWindowContext = { kind: 'presentation_question', toolOpportunityId, terminalContract: { type: 'tool', primaryTool: 'ask_draft_resolution_question', allowNoAction: true }, draftResolutionId: 'doc_1', revision: 3, clauseOptions: [{ id: 'clause_A', label: 'A' }, { id: 'clause_B', label: 'B' }] };
     const { window: qWindow } = app.delegateControl(runId).openWindow(runId, 'presentation_question', 'deadline', null, fixture.run.stepSeq + 1, [delegateA], toolOpportunityId, context);
@@ -379,7 +379,6 @@ describe('§corrective S4 forged-payload rejection', () => {
     const delegateA = store.delegates(runId)[0]!.id;
     app.assignDelegateController(runId, delegateA, 'human', 'principal-1');
     await advanceToMotionWindow(app, store, engine, runId);
-    const run = app.getRun(runId);
     await leasedAdvance(store, engine, runId);
     const window = app.listParticipationWindows(runId, 'open').find((item) => item.kind === 'motion_intent')!;
     const context = window.context as Extract<ParticipationWindowContext, { kind: 'motion_intent' }>;

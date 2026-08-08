@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, PauseCircle, Play, RotateCcw, Square, Zap } from 'lucide-react';
 import type { ControlAction, Delegate, ProceduralState, Run, RunControlView } from '../types.js';
-import { formatClock } from '../lib.js';
 import { useNow } from '../lib/useNow.js';
 import { deriveRunSnapshot, selectControlEnablement } from '../committeeWorkspace.selectors.js';
 import { blockingLabel } from '../view-models/workspace.js';

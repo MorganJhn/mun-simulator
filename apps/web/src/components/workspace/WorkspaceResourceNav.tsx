@@ -1,8 +1,7 @@
 import { useMemo } from 'react';
 import { Files, MessagesSquare, ScrollText } from 'lucide-react';
-import type { SubstreamSummary } from '../../types.js';
+import type { CommitteeDocumentView, SubstreamSummary } from '../../types.js';
 import type { WorkspaceSurface } from '../../workspace-model.js';
-import type { CommitteeDocumentView } from '../../types.js';
 
 export type WorkspaceResourceNavProps = {
   surface: WorkspaceSurface;

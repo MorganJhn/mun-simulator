@@ -1,5 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import {
   ArrowRightCircle,
   Brain,
@@ -51,7 +50,7 @@ export function defaultExpanded(node: TraceNodeVm, focusToolCallId?: string | un
 }
 
 /** Right-column inspector: sticky title + summary + recursive tree (spec §35-41). */
-export function ActivityTraceInspector({ activity, trace, delegates, historical, terminal, loading, traceError, expandedIds, collapsedIds, focusToolCallId, onToggle, onClose, onSelectDelegate, onRetry, overlay = false }: ActivityTraceInspectorProps) {
+export function ActivityTraceInspector({ activity, trace, delegates, historical, terminal, loading, traceError, expandedIds, collapsedIds, focusToolCallId, onToggle, onClose, onRetry, overlay = false }: ActivityTraceInspectorProps) {
   const delegate = delegates.find((item) => item.id === activity.delegate_id);
   const country = delegate?.country ?? activity.delegate_id;
   const [viewer, setViewer] = useState<{ title: string; value: string; kind?: string } | undefined>(undefined);
@@ -348,7 +347,7 @@ function visibleNodeIds(node: TraceNodeVm, expandedIds: Set<string>, collapsedId
 }
 
 /** Node-kind icon with semantic colors (spec §38). */
-export function TraceNodeIcon({ kind, status }: { kind: TraceNodeVm['kind']; status: TraceNodeVm['status'] }) {
+export function TraceNodeIcon({ kind }: { kind: TraceNodeVm['kind']; status: TraceNodeVm['status'] }) {
   switch (kind) {
     case 'root':
       return <Workflow size={14} className="trace-icon trace-icon--root" aria-hidden="true" />;

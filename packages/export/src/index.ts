@@ -49,7 +49,7 @@ const hash = (value: string): string => createHash('sha256').update(value).diges
 const SCHEMA_VERSION = 2;
 /** §26: strip raw provider wire bodies — they may carry secrets and are not part of the audit record. */
 const sanitizeMessage = (row: Record<string, unknown>): Record<string, unknown> => {
-  const { raw_request_json, raw_response_json, ...clean } = row;
+  const { raw_request_json: _raw_request_json, raw_response_json: _raw_response_json, ...clean } = row;
   return clean;
 };
 /**

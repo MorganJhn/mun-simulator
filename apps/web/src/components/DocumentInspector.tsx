@@ -5,7 +5,6 @@
  * presentations are cached queries (§audit PERF-12): fetched only while a
  * document is selected, never raw useEffect fetches.
  */
-import { useState } from 'react';
 import { FileText, X } from 'lucide-react';
 import type { CommitteeDocumentView, Delegate } from '../types.js';
 import { title } from '../lib.js';

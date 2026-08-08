@@ -1,10 +1,9 @@
 import { Mic } from 'lucide-react';
 import type { Delegate, DelegateRosterItem, ProceduralState, Run } from '../types.js';
-import { statusTone, title } from '../present.js';
+import { title } from '../present.js';
 import { useNow } from '../lib/useNow.js';
 import { StatusIndicator } from './primitives.js';
 import { FlagAvatar } from './workspace/ProceedingsStream.js';
-import { selectActivityIsHistorical } from '../committeeWorkspace.selectors.js';
 import '../styles/workspace.css';
 
 /** One live activity (derived from a stream activity moment). */

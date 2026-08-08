@@ -7,13 +7,12 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { ActivityOutcome } from '../../packages/domain/src/resolution-outcome.js';
-import type { DelegateView, MotionView, RunView, ToolCallInput, ToolName } from '../../packages/contracts/src/index.js';
+import type { DelegateView, RunView, ToolCallInput, ToolName } from '../../packages/contracts/src/index.js';
 import { cotwSessionFromMotion, type ConsultationOfWholeSession } from '../../packages/domain/src/session.js';
 import { validateCotwReferences } from '../../packages/domain/src/procedure.js';
 import { cotwSessionHandler } from '../../packages/application/src/sessions/cotw.js';
-import { hasSessionHandler, registeredSessionKinds } from '../../packages/application/src/session-registry.js';
+import { hasSessionHandler, registeredSessionKinds, type SessionReduceContext } from '../../packages/application/src/session-registry.js';
 import type { ProceduralState } from '../../packages/application/src/step-committer.js';
-import type { SessionReduceContext } from '../../packages/application/src/session-registry.js';
 
 function makeRun(stepSeq = 10): RunView {
   return {
@@ -137,7 +136,7 @@ describe('consultation of the whole — floor window and recognition', () => {
     const decision = reduce(session, state, makeDelegates(), [systemOutcome()]);
     expect(decision.type).toBe('cotw.opened');
     expect((state.activeSession as ConsultationOfWholeSession).stage).toBe('floor_window');
-    expect(decision.events![0]!.type).toBe('session.cotw_opened');
+    expect(decision.events[0]!.type).toBe('session.cotw_opened');
   });
 
   it('an empty floor window follows the policy: one retry, then close', () => {
@@ -150,7 +149,7 @@ describe('consultation of the whole — floor window and recognition', () => {
     const second = reduce(session, state, makeDelegates(), makeDelegates(4).map(() => outcome({ terminalAction: toolCall('end_turn', { opportunity_id: 'o2', outcome: 'no_action' }) })));
     expect(second.type).toBe('cotw.no_speakers');
     expect((state.activeSession as ConsultationOfWholeSession).stage).toBe('closing');
-    expect(second.events!.some((item) => item.type === 'session.cotw_closing')).toBe(true);
+    expect(second.events.some((item) => item.type === 'session.cotw_closing')).toBe(true);
   });
 
   it('close_immediately closes at the first empty window', () => {
@@ -173,7 +172,7 @@ describe('consultation of the whole — floor window and recognition', () => {
     expect(decision.type).toBe('cotw.speaker_selected');
     const speakerId = (state.activeSession as ConsultationOfWholeSession).currentSpeakerId;
     expect(['del_3', 'del_4']).toContain(speakerId);
-    expect(decision.events![0]!.type).toBe('cotw.speaker_recognized');
+    expect(decision.events[0]!.type).toBe('cotw.speaker_recognized');
     expect(decision.effects!.randomDraws!.length).toBeGreaterThanOrEqual(1);
   });
 
@@ -215,7 +214,7 @@ describe('consultation of the whole — speech and commit-only time', () => {
     expect(decision.type).toBe('cotw.speech_absent');
     expect((state.activeSession as ConsultationOfWholeSession).remainingSeconds).toBe(120);
     expect((state.activeSession as ConsultationOfWholeSession).stage).toBe('floor_window');
-    expect(decision.events!.some((item) => item.type === 'chair.procedural_absence')).toBe(true);
+    expect(decision.events.some((item) => item.type === 'chair.procedural_absence')).toBe(true);
   });
 
   it('a safe-outcome failure consumes no time', () => {
@@ -231,7 +230,7 @@ describe('consultation of the whole — speech and commit-only time', () => {
     const state = makeState({ activeSession: session });
     const decision = reduce(session, state, makeDelegates(), [outcome({ actorId: 'del_1', terminalAction: toolCall('give_cotw_speech', { opportunity_id: 'o1', text: 'A concise intervention.', references: [{ event_id: 'evt_ghost' }] }) })], { visibleEventIds: new Set(['evt_real']) });
     expect(decision.type).toBe('cotw.speech_absent');
-    expect(decision.events!.some((item) => item.type === 'cotw.reference_rejected')).toBe(true);
+    expect(decision.events.some((item) => item.type === 'cotw.reference_rejected')).toBe(true);
     expect((state.activeSession as ConsultationOfWholeSession).remainingSeconds).toBe(120);
   });
 
@@ -262,7 +261,7 @@ describe('consultation of the whole — listener barrier and closure', () => {
     ];
     const decision = reduce(session, state, delegates, outcomes);
     expect(decision.type).toBe('cotw.listener_batch_completed');
-    expect(decision.events![0]!.payload.failed).toEqual(['del_3']);
+    expect(decision.events[0]!.payload.failed).toEqual(['del_3']);
     expect((state.activeSession as ConsultationOfWholeSession).stage).toBe('floor_window');
   });
 
@@ -274,7 +273,7 @@ describe('consultation of the whole — listener barrier and closure', () => {
     expect(decision.phase).toBe('motion_window');
     expect(state.activeSession).toBeNull();
     expect(decision.effects!.sessionCloses!.length).toBe(1);
-    expect(decision.events!.some((item) => item.type === 'session.cotw_closed')).toBe(true);
+    expect(decision.events.some((item) => item.type === 'session.cotw_closed')).toBe(true);
 
     const session2 = cotwSession('closing');
     const state2 = makeState({ activeSession: session2, sessionCount: 2 });

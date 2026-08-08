@@ -14,8 +14,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { HarnessDatabase, SqliteDocumentRepository } from '../../packages/persistence/src/index.js';
-import { SqliteWorkerLeaseRepository } from '../../packages/persistence/src/index.js';
+import { HarnessDatabase, SqliteDocumentRepository, SqliteWorkerLeaseRepository } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { applyOperations, canonicalEqual } from '../../packages/domain/src/document-operations.js';
 import { sha256Canonical } from '../../packages/domain/src/canonical-json.js';
@@ -182,7 +181,6 @@ describe('committee documents (§Phase-3)', () => {
       operations: [add('c1', null, 'Requests verification.')], context: 'document_consolidation', isSponsor: true,
     });
     commitDirect(store, run.id, 'document_consolidation', 'document_consolidation', first.events, first.effects);
-    const view = app.documents.get(run.id, documentId)!;
     const revision = app.documents.listRevisions(run.id, documentId).find((item) => item.revision === 1)!;
     const submitted = app.documents.submitDocument({ runId: run.id, documentId, delegateId: delegate.id, opportunityId: 'opp_2', submittedRevision: 1, contentHash: revision.contentHash });
     commitDirect(store, run.id, 'document.submitted', 'document.submitted', submitted.events, submitted.effects);

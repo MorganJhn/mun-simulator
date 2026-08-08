@@ -1,20 +1,11 @@
-import { createHash, createHmac } from 'node:crypto';
+import { createHmac } from 'node:crypto';
 import { sha256Canonical } from '../../../packages/domain/src/canonical-json.js';
-import Fastify from 'fastify';
-import type { FastifyReply } from 'fastify';
-import type { HarnessApplication } from '../../../packages/application/src/index.js';
-import { buildLiveUpdate, signalsFor, type LiveUpdateEnvelope } from '../../../packages/application/src/index.js';
+import Fastify, { type FastifyReply } from 'fastify';
+import { buildLiveUpdate, signalsFor, type HarnessApplication, type LiveUpdateEnvelope } from '../../../packages/application/src/index.js';
 import type { RuntimeEvent } from '../../../packages/domain/src/runtime-event.js';
 import { toHttpError } from '../../../packages/application/src/errors.js';
-import { SqliteWorkerLeaseRepository } from '../../../packages/persistence/src/index.js';
-import { executeFencedSystemCommit } from '../../../packages/application/src/fenced-commit.js';
-import type { ProposedDocumentCommit } from '../../../packages/application/src/document-service.js';
-import type { CommitEffects } from '../../../packages/persistence/src/index.js';
-import { ChairCommandRequestSchema, CommandSchema, CreateRunSchema, DelegateParamsSchema, DocumentIdParamsSchema, DocumentRevisionParamsSchema, ErrorResponseSchema, ExportParamsSchema, MotionIdParamsSchema, ProviderParamsSchema, ProviderProbeSchema, RunIdParamsSchema, RunViewSchema, RuntimeSettingsSchema, SessionIdParamsSchema, StateQuerySchema, SubstreamActionBodySchema, SubstreamMessagesQuerySchema, SubstreamRoomParamsSchema, SubstreamSubmissionBodySchema, ToolCallViewSchema, type ChairCommandRequest, type RoomTurnSubmissionToolArgs, type RunConfig } from '../../../packages/contracts/src/index.js';
-import type { ControlAction } from '../../../packages/domain/src/run-control.js';
-import { requireDelegateGrant, requireOperator, requireOperatorGlobal, resolvePrincipal, resolveRepresentedDelegate, resolveView, type MUNView, type RequestPrincipal } from '../../../packages/application/src/visibility.js';
-import { ConflictError, ForbiddenError, InternalInvariantError, NotFoundError, ProviderError, StaleExpectationError, ValidationError } from '../../../packages/application/src/errors.js';
-import { SubstreamService, type SubstreamAction } from '../../../packages/application/src/substream-service.js';
+import { requireOperator, requireOperatorGlobal, resolvePrincipal, resolveRepresentedDelegate, resolveView, type MUNView, type RequestPrincipal } from '../../../packages/application/src/visibility.js';
+import { SubstreamService } from '../../../packages/application/src/substream-service.js';
 import { registerAdminRoutes } from './routes/admin.js';
 import { registerRunsRoutes } from './routes/runs.js';
 import { registerV2Routes } from './routes/v2.js';
@@ -125,7 +116,7 @@ const buffered:unknown[]=[];const replayTail=app.spine.latestSeq(runId);const li
     // arriving after the flush is delivered directly through the reorder
     // buffer, so out-of-order callbacks still emit in ascending order.
     const buffered:RuntimeEvent[]=[];const replayTail=app.spine.latestSeq(runId);let replayFinished=false;
-    const off=app.spine.subscribe((event)=>{if(event.runId!==runId)return;if(!replayFinished){if(event.streamSeq>replayTail)buffered.push(event as RuntimeEvent);return;}enqueue(event as RuntimeEvent);});
+    const off=app.spine.subscribe((event)=>{if(event.runId!==runId)return;if(!replayFinished){if(event.streamSeq>replayTail)buffered.push(event);return;}enqueue(event);});
     app.subscribeLive(runId);
     request.raw.on('close',()=>{off();app.unsubscribeLive(runId);});
     let pageCursor=cursor;while(pageCursor<replayTail){const page=app.spine.store.list(runId,pageCursor,500);if(page.length===0)break;for(const event of page)enqueue(event);pageCursor=page[page.length-1]!.streamSeq;}

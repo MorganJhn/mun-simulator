@@ -1,7 +1,6 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
 import {
-  Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Download,
+  ChevronDown, ChevronLeft, ChevronRight, Copy, Download,
   Info, OctagonAlert, Search, TriangleAlert, WrapText, X,
 } from 'lucide-react';
 import { copyText } from '../lib.js';
@@ -271,6 +270,10 @@ export function Menu({ label, items, align = 'right', icon }: {
     if (!open) return;
     const first = menuRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)');
     first?.focus();
+    // Capture the trigger node now: the cleanup must restore focus to the
+    // element that was mounted when the menu opened, not whatever the ref
+    // points at after the menu unmounts.
+    const trigger = triggerRef.current;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') { event.stopPropagation(); setOpen(false); }
     };
@@ -282,7 +285,7 @@ export function Menu({ label, items, align = 'right', icon }: {
     return () => {
       document.removeEventListener('keydown', onKey, true);
       document.removeEventListener('mousedown', onDown);
-      triggerRef.current?.focus();
+      trigger?.focus();
     };
   }, [open]);
 

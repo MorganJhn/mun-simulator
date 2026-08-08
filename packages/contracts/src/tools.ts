@@ -20,10 +20,10 @@ export const ToolSchemas = {
   // Union of complete objects (not an intersection): an intersection whose
   // first member is additionalProperties:false rejects the variant fields.
   raise_motion: Type.Union([
-    Type.Object({ opportunity_id: OpaqueId(), motion_type: Type.Literal(MOTION_TYPE_VALUES[0]!), topic: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1200 }), speaker_time_seconds: Type.Integer({ minimum: 15, maximum: 180 }) }, { additionalProperties: false }),
-    Type.Object({ opportunity_id: OpaqueId(), motion_type: Type.Literal(MOTION_TYPE_VALUES[1]!), purpose: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1800 }) }, { additionalProperties: false }),
-    Type.Object({ opportunity_id: OpaqueId(), motion_type: Type.Literal(MOTION_TYPE_VALUES[2]!), topic: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1800 }), turn_duration_seconds: Type.Integer({ minimum: 15, maximum: 180 }) }, { additionalProperties: false }),
-    Type.Object({ opportunity_id: OpaqueId(), motion_type: Type.Literal(MOTION_TYPE_VALUES[3]!), draft_resolution_id: OpaqueId() }, { additionalProperties: false }),
+    Type.Object({ opportunity_id: OpaqueId(), motion_type: Type.Literal(MOTION_TYPE_VALUES[0]), topic: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1200 }), speaker_time_seconds: Type.Integer({ minimum: 15, maximum: 180 }) }, { additionalProperties: false }),
+    Type.Object({ opportunity_id: OpaqueId(), motion_type: Type.Literal(MOTION_TYPE_VALUES[1]), purpose: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1800 }) }, { additionalProperties: false }),
+    Type.Object({ opportunity_id: OpaqueId(), motion_type: Type.Literal(MOTION_TYPE_VALUES[2]), topic: Type.String({ minLength: 1, maxLength: 240 }), total_duration_seconds: Type.Integer({ minimum: 60, maximum: 1800 }), turn_duration_seconds: Type.Integer({ minimum: 15, maximum: 180 }) }, { additionalProperties: false }),
+    Type.Object({ opportunity_id: OpaqueId(), motion_type: Type.Literal(MOTION_TYPE_VALUES[3]), draft_resolution_id: OpaqueId() }, { additionalProperties: false }),
   ]),
   request_floor: Type.Object({ opportunity_id: OpaqueId() }, { additionalProperties: false }),
   give_speech: Type.Object({ opportunity_id: OpaqueId(), text: Type.String({ minLength: 1, maxLength: 12000 }) }, { additionalProperties: false }),

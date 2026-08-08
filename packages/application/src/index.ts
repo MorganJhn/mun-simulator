@@ -5,29 +5,26 @@ import { EventEmitter } from 'node:events';
 import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 import { loadScenario } from '../../scenario/src/index.js';
-import { HarnessDatabase, NodeLivePublisher, SqliteDocumentRepository, SqliteRunControlRepository, SqliteRuntimeEventStore, SqliteStreamMomentRepository, SqliteTraceRepository, SqliteWorkerLeaseRepository } from '../../persistence/src/index.js';
-import { encodeMomentCursor, type MomentCursor } from '../../persistence/src/index.js';
+import { HarnessDatabase, SqliteDocumentRepository, SqliteRunControlRepository, SqliteRuntimeEventStore, SqliteStreamMomentRepository, SqliteTraceRepository, SqliteWorkerLeaseRepository, encodeMomentCursor, type MomentCursor, type CommitEffects, type CreateReservationLease } from '../../persistence/src/index.js';
 import { executeFencedSystemCommit } from './fenced-commit.js';
 import { SimulationEngine, initialState } from '../../engine/src/index.js';
 import { DeterministicMockAdapter, OpenCodeGoAdapter } from '../../providers/src/index.js';
 import { isApprovedCredentialOrigin, normalizeProviderOrigin, resolveProviderProfile, type ProviderCredentialSource, type ResolvedProviderProfile } from '../../providers/src/origin-policy.js';
-import type { CommitEffects, CreateReservationLease } from '../../persistence/src/index.js';
-import type { ProposedDocumentCommit } from './document-service.js';
-import { positionPaperReplaceOperations, type DocumentOperation } from '../../domain/src/document-operations.js';
-import type { ChairCapabilities, ChairCommandRequest, ChairCommandView, DelegateActionSubmission, DelegateControlAssignment, DelegateControllerType } from '../../contracts/src/index.js';
+import { DocumentService, type ProposedDocumentCommit } from './document-service.js';
+import { positionPaperReplaceOperations } from '../../domain/src/document-operations.js';
+import type { ChairCapabilities, ChairCommandRequest, ChairCommandView, DelegateActionSubmission, DelegateControlAssignment, DelegateControllerType, MockProfile, RunConfig, RunView } from '../../contracts/src/index.js';
 import { DelegateControlService, type DelegateMessageInput, type ParticipationWindowView } from './delegate-control-service.js';
 import { createExports } from '../../export/src/index.js';
 import { parseRunTraces, type InvocationTrace } from '../../traces/src/index.js';
 import { RuntimeEventService } from './runtime-event-service.js';
 import { CommitteeStreamProjector } from './stream-projector.js';
-import { buildLiveUpdate, type LiveUpdateEnvelope, type LiveSignal } from './live-update.js';
+import { buildLiveUpdate, type LiveUpdateEnvelope } from './live-update.js';
 import { SqlitePollingPublisher } from './polling-publisher.js';
 import {ConflictError, ForbiddenError, NotFoundError, ValidationError} from './errors.js';
 import { CreateRunIdempotency } from './create-run-idempotency.js';
 import type { MUNView } from './visibility.js';
 import type { CommitteeDocumentRevisionView, CommitteeDocumentView } from '../../domain/src/documents.js';
 import { ControlService } from './control-service.js';
-import { DocumentService } from './document-service.js';
 import { RecoveryService } from './recovery-service.js';
 import { toExecutionError } from './execution.js';
 import { RunCoordinator, type AdvanceOptions } from './coordinator.js';
@@ -50,9 +47,7 @@ export type {
 export { buildLiveUpdate, signalsFor, LIVE_SIGNALS } from './live-update.js';
 export type { LiveSignal, LiveUpdateEnvelope } from './live-update.js';
 import type { LivePublisher, WorkerLeaseRepository } from '../../ports/src/index.js';
-import type { MockProfile, RunConfig, RunView } from '../../contracts/src/index.js';
 import type { ControlAction, RunBlockingState, RunControlView, RunExecutionMode } from '../../domain/src/run-control.js';
-import type { RuntimeEvent } from '../../domain/src/runtime-event.js';
 import type { StreamMoment } from '../../domain/src/stream-moment.js';
 
 /** §10.2: incremental stream feed paged by runtime-event sequence.
@@ -668,7 +663,7 @@ export class HarnessApplication {
   } {
     const step = this.store.stepRow(runId, stepId);
     if (!step) throw new NotFoundError('Step not found');
-    const row = step as Record<string, unknown>;
+    const row = step;
     const stepSeq = Number(row.step_seq);
     const attemptId = this.store.attemptIdForCommittedStep(runId, stepId);
     const attempt = attemptId ? this.store.attemptRow(runId, attemptId) : undefined;

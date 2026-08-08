@@ -147,14 +147,14 @@ export function verifySubstreams(store: HarnessDatabase, runId: string): Substre
   // -------------------------------------------------------------------------
   // Persisted room tables (snake_case columns, deterministic orders).
   // -------------------------------------------------------------------------
-  const rooms = (store.roomRows(runId) as Array<Record<string, unknown>>).filter((row) => row.record_state === 'committed');
-  const messages = store.roomMessages(runId) as Array<Record<string, unknown>>;
-  const memberships = store.roomMemberships(runId) as Array<Record<string, unknown>>;
-  const presence = store.roomPresence(runId) as Array<Record<string, unknown>>;
-  const budgets = store.roomCycleBudgets(runId) as Array<Record<string, unknown>>;
-  const decisions = store.roomSchedulerDecisions(runId) as Array<Record<string, unknown>>;
-  const wakes = store.roomWakes(runId) as Array<Record<string, unknown>>;
-  const workspaceLinks = store.workspaceLinks(runId) as Array<Record<string, unknown>>;
+  const rooms = (store.roomRows(runId)).filter((row) => row.record_state === 'committed');
+  const messages = store.roomMessages(runId);
+  const memberships = store.roomMemberships(runId);
+  const presence = store.roomPresence(runId);
+  const budgets = store.roomCycleBudgets(runId);
+  const decisions = store.roomSchedulerDecisions(runId);
+  const wakes = store.roomWakes(runId);
+  const workspaceLinks = store.workspaceLinks(runId);
   const sessions = store.sessionsForRun(runId);
   const documents = store.documentsForRun(runId);
   const documentRevisions = store.db

@@ -56,7 +56,7 @@ export class LiveEnvelopeSink {
         }, this.debounceMs);
       }
     }
-    if ((envelope.signals ?? []).length > 0) this.callbacks.scheduleInvalidations(envelope.signals!);
+    if ((envelope.signals ?? []).length > 0) this.callbacks.scheduleInvalidations(envelope.signals);
   }
 
   /** §corrective S2: synchronously apply every buffered effect and advance

@@ -4,7 +4,8 @@
 
 The application layer (`packages/application`) owns orchestration: commands,
 the coordinator, control intents, the activity executor, the stream
-projector, and queries. It contains **no direct SQL** — every read and write
+projector, the runtime delivery broker, and queries. It contains **no direct
+SQL** — every read and write
 goes through `HarnessDatabase` (the persistence gateway, `packages/persistence`)
 or the revision repositories beside it. The engine (`packages/engine`) reduces
 provider results into resolution effects. Fastify, the CLI, and React contain
@@ -18,8 +19,10 @@ spine (`runtime_events`) with a `stream_seq` unique per run. Events carry an
 `authority` (`authoritative` for committed-step output, `observational` for
 in-flight activity/trace progress), a `visibility`, a `channel`, and a
 structured payload. The spine is append-only: allocations happen inside one
-transaction so sequences stay contiguous. SSE live streams and the stream
-projection both consume the spine; `Last-Event-ID` resumes without missing or
+transaction so sequences stay contiguous. The `RuntimeDeliveryBroker`
+consumes the spine for live delivery (per-run contiguous cursor, projector
+applied exactly once per event); the projector consumes it for durable
+moments. SSE resumes (`Last-Event-ID` / `?after=`) without missing or
 duplicating events.
 
 ## Stream moments as projections
@@ -31,7 +34,16 @@ emitting new rows), a `hierarchy_level` (`primary`, `secondary`, `ambient`,
 `technical`), a visibility, and kind-specific metadata. Steps project as
 `step_boundary` moments carrying the attempt id and stream range; activity
 moments carry the activity id. Moments are authoritative ordering anchors for
-the UI; they are always derived and can be rebuilt (`rebuildProjection`).
+the UI; they are always derived and can be rebuilt.
+
+Moments are keyed by `(id, projection_generation)`: a shadow rebuild claims
+the write generation and chunks the next generation's rows behind the active
+one, then flips `active_generation` in one atomic UPDATE. Readers filter on
+the active generation, so a rebuild never shows a half-built world. Every
+applied event also records a deterministic effect row
+(`stream_projection_effects`) in the same transaction — the read path
+resolves live deltas from effect rows instead of re-projecting (the SSE
+handler is never an accidental projection writer).
 
 ## Activities versus invocations
 
@@ -110,29 +122,43 @@ authoritative state rather than relying on table membership.
 ## Projection rebuild
 
 `pnpm stream:verify` and `app.rebuildProjection(runId)` replay the full spine
-through the projector into `stream_moments` (versioned by
-`projection_version`). A rebuild is idempotent and produces the same moments;
-the CLI `verify` command additionally checks event continuity, activity
-rooting, step/attempt links, projection equivalence, and integrity in a
-temporary copy of the database.
+through the projector into `stream_moments`. A rebuild is idempotent and
+produces the same moments; the CLI `verify` command additionally checks event
+continuity, activity rooting, step/attempt links, projection equivalence, and
+integrity in a temporary copy of the database. `syncTo` applies bounded pages
+(500 events per transaction, per-event budget/deadline) and reports
+`{applied, lastStreamSeq, complete}`; during a shadow rebuild it reports
+`{applied: 0, complete: false}` rather than competing with the write
+generation.
 
-## Stream architecture (§STREAM-01)
+## Stream architecture
 
-The public projection and the operator activity layer are separate,
-server-owned surfaces:
+The live stream has exactly four layers, each with its own cursor and
+authority:
 
-- **Public proceeding projection** — `CommitteeStreamProjector` materializes
-  `public`/`system` runtime events into `stream_moments` (committee events,
-  step boundaries, control notices, attempt notices, presentations).
-  Delegate-private and omniscient events never materialize (a §22.15 privacy
-  boundary, not an omission); activity lifecycle events are emitted
-  omniscient and therefore never project — operator activity status lives in
-  the typed activity/trace API (`/api/v2/runs/:runId/activities/...`,
-  `invocations`, `tool-calls`), which is the authoritative operator view.
-- **Frontend proceedings composition** — the operator console combines both
-  surfaces; it never reconstructs authority by parsing ids, because moments
-  and activity resources carry `activityId`/`stepAttemptId`/`committedStepId`
-  directly.
+1. **Durable runtime event store** (`runtime_events`) — cursor: `stream_seq`
+   (contiguous per run, allocated in one transaction). Authority: append-only
+   source of truth; both consumers below derive from it.
+2. **Projector** (`CommitteeStreamProjector`) — cursor: `last_stream_seq` on
+   `stream_projection_state`, generations via `active_generation` /
+   `projection_generation`. Authority: materialized `stream_moments` +
+   `stream_projection_effects`; operator stream moments include the
+   omniscient activity lifecycle, while delegate-private content never
+   materializes in operator/public moments (a privacy boundary, not an
+   omission).
+3. **Runtime delivery broker** (`SqliteRuntimeDeliveryBroker`) — cursor:
+   per-run `through` watermark (contiguous, CAS-advanced). Authority: fans
+   committed events to subscribers exactly once, in order, applying the
+   projector on the live edge; listener failures are isolated per
+   subscriber.
+4. **SSE handler / client cache** — cursor: `Last-Event-ID` / `?after=`,
+   replay resolved from `stream_projection_effects` via `updateFor`.
+   Authority: client-visible delivery; the read path never re-projects.
+
+The operator console combines moment surfaces with the typed activity/trace
+API (`/api/v2/runs/:runId/activities/...`, `invocations`, `tool-calls`); it
+never reconstructs authority by parsing ids, because moments and activity
+resources carry `activityId`/`stepAttemptId`/`committedStepId` directly.
 
 ## Determinism
 
@@ -185,12 +211,21 @@ Every delegate has a controller type (`agent`, `human`, `assisted`) with one
 active assignment at a time. Participation windows are durable opportunities
 opened around worker loops (`motion_intent`, `procedural_vote`,
 `floor_request`, `recognized_speech`, `substream_room_turn`,
-`presentation_question`, `presentation_answer`); **no worker ever waits on a
-human** — windows settle in the loop's `finally`, and human submissions land
-in `delegate_action_submissions` without blocking anything. Direct notes
-(`delegate_messages`) are distinct from deliberation-room messages and are
-never part of the public projection; position papers are Phase-3 documents of
-type `position_paper` owned by one delegate.
+`presentation_question`, `presentation_answer`).
+
+Human-controlled participation defers: when the authoritative controller for
+the intended step is not the agent, the worker does not invoke a provider —
+the attempt is abandoned/released (`awaiting_delegate_input`), its windows
+stay **open**, and the run pauses reporting `awaiting_delegate_input`. A
+validated human submission later becomes the authority for a new attempt
+(consumed atomically with the committing step via `CommitEffects`); assisted
+controllers may additionally produce a private nonauthoritative suggestion,
+which never commits on its own. Windows settle at the plan boundary —
+atomically with the committing step — never inside a provider loop's
+`finally`. Direct notes (`delegate_messages`) are distinct from
+deliberation-room messages and are never part of the public projection;
+position papers are Phase-3 documents of type `position_paper` owned by one
+delegate.
 
 ## Public versus omniscient export (Phases 7 + remediation)
 

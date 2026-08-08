@@ -102,7 +102,7 @@ describe('export convergence (§remediation Part VII)', () => {
 
     // The real export.
     const { directory, records, manifest } = parseExport(app, run.id);
-    expect(manifest.database_schema_version).toBe(41);
+    expect(manifest.database_schema_version).toBe(43);
     // Manifest verification: every listed file hashes to its entry.
     for (const entry of manifest.files) {
       const content = readFileSync(join(directory, entry.path), 'utf8');

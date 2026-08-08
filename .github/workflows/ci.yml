@@ -63,6 +63,9 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck 2>&1 | tee ci-artifacts/typecheck.log
         timeout-minutes: 15
+      - name: Architecture check (§19.1)
+        run: pnpm check:architecture 2>&1 | tee ci-artifacts/architecture.log
+        timeout-minutes: 10
       - name: Unit tests
         run: pnpm test 2>&1 | tee ci-artifacts/test.log
         timeout-minutes: 30
@@ -105,6 +108,9 @@ jobs:
       - name: Prepare artifact directory
         run: mkdir -p ci-artifacts
         timeout-minutes: 2
+      - name: Focused stream tests (§19.4)
+        run: pnpm test:stream 2>&1 | tee ci-artifacts/test-stream.log
+        timeout-minutes: 20
       - name: Integration tests
         run: pnpm test:integration 2>&1 | tee ci-artifacts/test-integration.log
         timeout-minutes: 30

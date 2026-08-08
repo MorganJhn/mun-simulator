@@ -190,3 +190,76 @@ describe('SqlitePollingPublisher subscription ref-counting (§7.2)', () => {
     expect(() => publisher.unsubscribe('run-y')).not.toThrow();
   });
 });
+
+describe('SqlitePollingPublisher poller resilience (§18.5)', () => {
+  it('a transient discovery failure is reported and never stops the timer', () => {
+    let discoveryCalls = 0;
+    const localPublisher = new SqlitePollingPublisher({
+      broker,
+      listActiveRunIds: () => {
+        discoveryCalls += 1;
+        if (discoveryCalls === 1) throw new Error('store closed');
+        return activeRunIds;
+      },
+      intervalMs: 1000,
+      onPollError: (runId, error) => errors.push({ runId, error }),
+    });
+    localPublisher.start();
+
+    // First tick: discovering the run set itself fails. The error is
+    // reported with the '*' run id and the timer stays armed.
+    store.events.set('run-discovery', [event('run-discovery', 1)]);
+    activeRunIds = ['run-discovery'];
+    vi.advanceTimersByTime(1000);
+    expect(errors).toEqual([{ runId: '*', error: expect.any(Error) }]);
+    expect(broker.fanout).toHaveLength(0);
+
+    // Next tick: discovery recovers and the run is polled normally.
+    vi.advanceTimersByTime(1000);
+    expect(broker.fanout.map((item) => item.runId)).toEqual(['run-discovery']);
+    localPublisher.stop();
+  });
+
+  it('a completed subscribed run keeps being polled every tick while subscribed', () => {
+    publisher.start();
+    // run-done is NOT active (completed) — only the live subscription keeps
+    // it in the poll set.
+    publisher.subscribe('run-done');
+    expect(broker.catchUps.get('run-done')).toBe(1); // subscribe catch-up
+
+    store.events.set('run-done', [event('run-done', 1), event('run-done', 2)]);
+    vi.advanceTimersByTime(1000);
+    expect(broker.fanout.map((item) => item.streamSeq)).toEqual([1, 2]);
+
+    // Even with NO new events, the completed run is polled on every tick
+    // (the catch-up is still invoked — a completed run can accrue durable
+    // events through any writer, so polling must continue).
+    const before = broker.catchUps.get('run-done')!;
+    vi.advanceTimersByTime(1000);
+    vi.advanceTimersByTime(1000);
+    expect(broker.catchUps.get('run-done')).toBe(before + 2);
+
+    // New events landing while subscribed still fan out.
+    store.events.set('run-done', [event('run-done', 1), event('run-done', 2), event('run-done', 3)]);
+    vi.advanceTimersByTime(1000);
+    expect(broker.fanout.map((item) => item.streamSeq)).toEqual([1, 2, 3]);
+    publisher.unsubscribe('run-done');
+  });
+
+  it('unsubscribing the last client stops extra completed-run polling', () => {
+    publisher.start();
+    publisher.subscribe('run-finished');
+    store.events.set('run-finished', [event('run-finished', 1)]);
+    vi.advanceTimersByTime(1000);
+    expect(broker.fanout.map((item) => item.streamSeq)).toEqual([1]);
+
+    // Last client leaves: the completed run is no longer polled at all.
+    publisher.unsubscribe('run-finished');
+    const frozen = broker.catchUps.get('run-finished')!;
+    store.events.set('run-finished', [event('run-finished', 1), event('run-finished', 2), event('run-finished', 3)]);
+    vi.advanceTimersByTime(3000);
+    // No extra catch-ups ran and the new events never fanned out.
+    expect(broker.catchUps.get('run-finished')).toBe(frozen);
+    expect(broker.fanout.map((item) => item.streamSeq)).toEqual([1]);
+  });
+});

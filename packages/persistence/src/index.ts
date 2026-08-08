@@ -227,6 +227,8 @@ export class HarnessDatabase {
     39: '039_submission_context_version.sql',
     40: '040_projection_effects_and_active_generation.sql',
     41: '041_generation_keyed_moments.sql',
+    42: '042_submission_responder_index.sql',
+    43: '043_runs_status_index.sql',
   };
   private applyMigrations(): void {
     this.db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');

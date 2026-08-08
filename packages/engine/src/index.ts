@@ -10,8 +10,9 @@ import { buildRoomPlanContext, type RoomPlanContext } from '../../application/sr
 import { ChairCommandService, chairCommandView, type ChairCommandContext } from '../../application/src/chair-command-service.js';
 import { DelegateControlService } from '../../application/src/delegate-control-service.js';
 import { RuntimeEventService } from '../../application/src/runtime-event-service.js';
+import { SqliteRuntimeDeliveryBroker } from '../../application/src/runtime-delivery-broker.js';
 import type { ProviderAdapter } from '../../providers/src/index.js';
-import { HarnessDatabase, NodeLivePublisher, SqliteDocumentRepository, SqliteRuntimeEventStore, type CommitEffects } from '../../persistence/src/index.js';
+import { HarnessDatabase, SqliteDocumentRepository, SqliteRuntimeEventStore, type CommitEffects } from '../../persistence/src/index.js';
 import type { DocumentRepository } from '../../ports/src/index.js';
 import { assertTransition } from '../../domain/src/procedure.js';
 import { codePointLength } from '../../domain/src/text.js';
@@ -36,7 +37,11 @@ export class SimulationEngine {
   constructor(private readonly store: HarnessDatabase, private readonly provider: ProviderAdapter, spine?: RuntimeEventService, documents: DocumentRepository = new SqliteDocumentRepository(store.db)) {
     this.documents = documents;
     this.delegateControl = new DelegateControlService(store, { currentStepId: (runId) => store.latestCommittedStepId(runId) });
-    this.executor = new ActivityExecutor(store, spine ?? new RuntimeEventService(new SqliteRuntimeEventStore(store.db), new NodeLivePublisher()), provider, this.delegateControl);
+    // §8: a standalone spine (worker process, no polling) fans deliveries
+    // in-process through the broker without a projector — the API process's
+    // poller owns projection for cross-process SSE delivery.
+    const eventStore = new SqliteRuntimeEventStore(store.db);
+    this.executor = new ActivityExecutor(store, spine ?? new RuntimeEventService(eventStore, new SqliteRuntimeDeliveryBroker(eventStore)), provider, this.delegateControl);
     this.committer = new StepCommitter(store, this.executor);
     this.chairCommands = new ChairCommandService(store, documents);
   }

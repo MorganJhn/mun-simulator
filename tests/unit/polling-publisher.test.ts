@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SqlitePollingPublisher } from '../../packages/application/src/polling-publisher.js';
+import type { RuntimeDeliveryBroker } from '../../packages/application/src/runtime-delivery-broker.js';
 import type { RuntimeEvent } from '../../packages/domain/src/runtime-event.js';
 import type { RuntimeEventStore } from '../../packages/ports/src/index.js';
-import type { CommitteeStreamProjector } from '../../packages/application/src/stream-projector.js';
 
 function event(runId: string, streamSeq: number): RuntimeEvent {
   return {
@@ -18,14 +18,7 @@ function event(runId: string, streamSeq: number): RuntimeEvent {
   };
 }
 
-/**
- * In-memory RuntimeEventStore with per-run controllable failure.
- *
- * Note: the publisher seeds delivery cursors at the current tail on start,
- * so events appended BEFORE start() are history (delivered by SSE replay,
- * never live polling). Tests must append events AFTER start() to observe
- * fanout.
- */
+/** In-memory RuntimeEventStore with per-run controllable failure. */
 class FakeStore implements RuntimeEventStore {
   readonly events = new Map<string, RuntimeEvent[]>();
   failLatestFor = new Set<string>();
@@ -49,21 +42,53 @@ class FakeStore implements RuntimeEventStore {
   }
 }
 
-/** Fake projector that can be made to throw once. */
-class FakeProjector {
-  syncedThrough = new Map<string, number>();
-  failOnce = false;
-  syncTo(runId: string, upto: number): void {
-    if (this.failOnce) {
-      this.failOnce = false;
-      throw new Error('projection failure');
+/**
+ * Fake broker with per-run controllable catch-up failure. The publisher's
+ * contract is: report failures, never stop the timer, keep polling every
+ * subscribed/active run every tick.
+ */
+class FakeBroker implements RuntimeDeliveryBroker {
+  readonly listeners = new Set<(delivery: { event: RuntimeEvent; delta: Record<string, unknown> }) => void>();
+  readonly fanout: RuntimeEvent[] = [];
+  readonly catchUps = new Map<string, number>();
+  readonly deliveredUpTo = new Map<string, number>();
+  failCatchUpFor = new Set<string>();
+
+  constructor(private readonly store: FakeStore) {}
+
+  subscribe(listener: (delivery: { event: RuntimeEvent; delta: Record<string, unknown> }) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+  publishThrough(_runId: string, _throughInclusive: number): number {
+    return 0;
+  }
+  publishRange(_runId: string, _afterExclusive: number, _throughInclusive: number): number {
+    return 0;
+  }
+  catchUpRun(runId: string, _throughInclusive?: number): number {
+    if (this.failCatchUpFor.has(runId)) throw new Error('store closed');
+    this.catchUps.set(runId, (this.catchUps.get(runId) ?? 0) + 1);
+    const events = this.store.list(runId, this.deliveredUpTo.get(runId) ?? 0, 1000);
+    for (const item of events) {
+      for (const listener of [...this.listeners]) listener({ event: item, delta: {} });
+      this.fanout.push(item);
+      this.deliveredUpTo.set(runId, item.streamSeq);
     }
-    this.syncedThrough.set(runId, upto);
+    return this.deliveredUpTo.get(runId) ?? 0;
+  }
+  seedAtTail(runId: string): number {
+    return this.store.latestSequence(runId);
+  }
+  cursor(_runId: string): number {
+    return 0;
   }
 }
 
 const store = new FakeStore();
-const projector = new FakeProjector();
+const broker = new FakeBroker(store);
 const errors: Array<{ runId: string; error: Error }> = [];
 let activeRunIds: string[] = [];
 let publisher: SqlitePollingPublisher;
@@ -71,17 +96,17 @@ let publisher: SqlitePollingPublisher;
 beforeEach(() => {
   store.events.clear();
   store.failLatestFor.clear();
-  projector.failOnce = false;
-  projector.syncedThrough.clear();
+  broker.failCatchUpFor.clear();
+  broker.fanout.length = 0;
+  broker.catchUps.clear();
   errors.length = 0;
   activeRunIds = [];
   publisher = new SqlitePollingPublisher({
-    store,
+    broker,
     listActiveRunIds: () => activeRunIds,
     intervalMs: 1000,
     onPollError: (runId, error) => errors.push({ runId, error }),
   });
-  publisher.attachProjector(projector as unknown as CommitteeStreamProjector);
   vi.useFakeTimers();
 });
 
@@ -93,24 +118,22 @@ afterEach(() => {
 describe('SqlitePollingPublisher resilience (§7.1)', () => {
   it('a failing run does not suppress the other runs and does not stop the timer', () => {
     activeRunIds = ['run-a', 'run-b'];
-    const fanout: RuntimeEvent[] = [];
-    publisher.on((item) => fanout.push(item));
     publisher.start();
 
-    // New events land after start; run-a's store reads start failing.
+    // New events land after start; run-a's catch-up starts failing.
     store.events.set('run-a', [event('run-a', 1)]);
     store.events.set('run-b', [event('run-b', 1)]);
-    store.failLatestFor.add('run-a');
+    broker.failCatchUpFor.add('run-a');
     vi.advanceTimersByTime(1000);
 
     // Only run-a reported; run-b was still polled and fanned.
     expect(errors).toEqual([{ runId: 'run-a', error: expect.any(Error) }]);
-    expect(fanout.map((item) => item.runId)).toEqual(['run-b']);
+    expect(broker.fanout.map((item) => item.runId)).toEqual(['run-b']);
 
     // The timer is still alive: the next tick retries run-a.
-    store.failLatestFor.delete('run-a');
+    broker.failCatchUpFor.delete('run-a');
     vi.advanceTimersByTime(1000);
-    expect(fanout.map((item) => item.runId)).toEqual(['run-b', 'run-a']);
+    expect(broker.fanout.map((item) => item.runId)).toEqual(['run-b', 'run-a']);
   });
 
   it('keeps the timer armed across many consecutive failures; only stop() clears it', () => {
@@ -118,7 +141,7 @@ describe('SqlitePollingPublisher resilience (§7.1)', () => {
     publisher.start();
 
     store.events.set('run-a', [event('run-a', 1)]);
-    store.failLatestFor.add('run-a');
+    broker.failCatchUpFor.add('run-a');
     for (let tick = 0; tick < 5; tick += 1) {
       vi.advanceTimersByTime(1000);
     }
@@ -130,53 +153,36 @@ describe('SqlitePollingPublisher resilience (§7.1)', () => {
     vi.advanceTimersByTime(5000);
     expect(errors).toHaveLength(5);
   });
-
-  it('a projection failure is reported and the run is retried next tick', () => {
-    activeRunIds = ['run-a'];
-    const fanout: RuntimeEvent[] = [];
-    publisher.on((item) => fanout.push(item));
-    publisher.start();
-
-    store.events.set('run-a', [event('run-a', 1)]);
-    projector.failOnce = true;
-    vi.advanceTimersByTime(1000);
-    expect(errors).toHaveLength(1);
-    expect(fanout).toHaveLength(0);
-
-    // Next tick: projection succeeds, the event is fanned.
-    vi.advanceTimersByTime(1000);
-    expect(fanout).toHaveLength(1);
-    expect(fanout[0]!.streamSeq).toBe(1);
-  });
 });
 
 describe('SqlitePollingPublisher subscription ref-counting (§7.2)', () => {
   it('two subscribers require two unsubscribes before polling stops', () => {
-    const fanout: RuntimeEvent[] = [];
-    publisher.on((item) => fanout.push(item));
     publisher.start();
 
     publisher.subscribe('run-x');
     publisher.subscribe('run-x');
-    // First tick seeds the delivery cursor at the (empty) tail; a completed
-    // run (not active) with a watching client stays polled.
+    // First tick: a completed run (not active) with a watching client stays
+    // polled; the subscription catch-up runs before the tick.
+    expect(broker.catchUps.get('run-x')).toBe(2);
     vi.advanceTimersByTime(1000);
 
     store.events.set('run-x', [event('run-x', 1)]);
     vi.advanceTimersByTime(1000);
-    expect(fanout).toHaveLength(1);
+    expect(broker.fanout).toHaveLength(1);
 
     // One unsubscribe: still subscribed, so new events still fan.
     publisher.unsubscribe('run-x');
     store.events.set('run-x', [event('run-x', 1), event('run-x', 2)]);
     vi.advanceTimersByTime(1000);
-    expect(fanout.map((item) => item.streamSeq)).toEqual([1, 2]);
+    expect(broker.fanout.map((item) => item.streamSeq)).toEqual([1, 2]);
 
     // Second unsubscribe: no subscribers and not active — never polled again.
     publisher.unsubscribe('run-x');
+    vi.advanceTimersByTime(1000);
+    expect(broker.catchUps.get('run-x')).toBe(5);
     store.events.set('run-x', [event('run-x', 1), event('run-x', 2), event('run-x', 3)]);
     vi.advanceTimersByTime(1000);
-    expect(fanout.map((item) => item.streamSeq)).toEqual([1, 2]);
+    expect(broker.fanout.map((item) => item.streamSeq)).toEqual([1, 2]);
   });
 
   it('unsubscribe of a run with no subscription is a no-op', () => {

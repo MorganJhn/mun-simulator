@@ -1,32 +1,24 @@
 /**
  * Runtime event service (revision directive §5.1, post-9afd2cc §1-§2).
  *
- * Durable runtime_events are authoritative. Live publication is retryable
- * delivery. `published` is a CONTIGUOUS process-local publication high-water:
- * this service never publishes sequence N before every durable event in the
- * process's delivery interval below N has been published in order.
+ * Durable runtime_events are authoritative. This service owns the DURABLE
+ * APPEND API only; ordered publication, projection application, and local
+ * fanout are owned by the RuntimeDeliveryBroker (§8 of the overnight plan).
+ * The broker's process cursor is the single delivery high-water — there is
+ * no second `published` map here anymore.
  */
-import type { LivePublisher, RuntimeEventStore } from '../../ports/src/index.js';
+import type { RuntimeEventStore } from '../../ports/src/index.js';
 import type {
   ControlEventType,
   NewRuntimeEvent,
   RuntimeEvent,
 } from '../../domain/src/runtime-event.js';
-
-const PUBLISH_PAGE_SIZE = 1000;
+import type { RuntimeDeliveryBroker } from './runtime-delivery-broker.js';
 
 export class RuntimeEventService {
-  /**
-   * Highest contiguous runtime sequence this service has handed to the
-   * LivePublisher for each run.
-   *
-   * This is NOT a "largest seen" watermark.
-   */
-  private readonly published = new Map<string, number>();
-
   constructor(
     readonly store: RuntimeEventStore,
-    private readonly publisher: LivePublisher,
+    private readonly delivery: RuntimeDeliveryBroker,
   ) {}
 
   latestSeq(runId: string): number {
@@ -34,12 +26,12 @@ export class RuntimeEventService {
   }
 
   subscribe(listener: (event: RuntimeEvent) => void): () => void {
-    return this.publisher.on(listener);
+    return this.delivery.subscribe(({ event }) => listener(event));
   }
 
   emit(input: NewRuntimeEvent): RuntimeEvent {
     const event = this.store.append(input);
-    this.publish(event);
+    this.delivery.publishThrough(event.runId, event.streamSeq);
     return event;
   }
 
@@ -50,14 +42,36 @@ export class RuntimeEventService {
 
   /** Publish an event previously appended via append(). */
   publishStaged(event: RuntimeEvent): void {
-    this.publish(event);
+    this.delivery.publishThrough(event.runId, event.streamSeq);
   }
 
   emitMany(inputs: NewRuntimeEvent[]): RuntimeEvent[] {
     const events = this.store.appendMany(inputs);
     const last = events.at(-1);
-    if (last !== undefined) this.publish(last);
+    if (last !== undefined) this.delivery.publishThrough(last.runId, last.streamSeq);
     return events;
+  }
+
+  /**
+   * Publish the durable range (afterExclusive, throughInclusive] in strict
+   * stream_seq order. The broker's own cursor makes `afterExclusive`
+   * advisory (the caller captured the tail before its own commit); delivery
+   * always continues from the broker cursor.
+   */
+  publishStoredRange(
+    runId: string,
+    afterExclusive: number,
+    throughInclusive: number,
+  ): number {
+    return this.delivery.publishRange(runId, afterExclusive, throughInclusive);
+  }
+
+  /**
+   * Catch up from this process's contiguous delivery high-water to the
+   * durable tail.
+   */
+  catchUpFrom(runId: string): void {
+    this.delivery.catchUpRun(runId);
   }
 
   /**
@@ -65,76 +79,7 @@ export class RuntimeEventService {
    * historical events. Historical delivery belongs to SSE durable replay.
    */
   seedPublicationCursorAtTail(runId: string): number {
-    const tail = this.store.latestSequence(runId);
-    this.published.set(runId, tail);
-    return tail;
-  }
-
-  /**
-   * Publish the durable range (afterExclusive, throughInclusive] in strict
-   * stream_seq order, paging until the captured target is reached.
-   */
-  publishStoredRange(
-    runId: string,
-    afterExclusive: number,
-    throughInclusive: number,
-  ): number {
-    const durableTail = this.store.latestSequence(runId);
-    const target = Math.min(throughInclusive, durableTail);
-
-    const known = this.published.get(runId);
-    let cursor = known === undefined
-      ? afterExclusive
-      : Math.max(afterExclusive, known);
-
-    if (cursor >= target) {
-      if (known === undefined) this.published.set(runId, cursor);
-      return cursor;
-    }
-
-    while (cursor < target) {
-      const pageLimit = Math.min(PUBLISH_PAGE_SIZE, target - cursor);
-      const page = this.store.list(runId, cursor, pageLimit);
-
-      if (page.length === 0) {
-        // Never manufacture progress across a missing durable row.
-        break;
-      }
-
-      for (const event of page) {
-        if (event.streamSeq > target) break;
-
-        const expected = cursor + 1;
-        if (event.streamSeq !== expected) {
-          // Never certify/publish across a durable sequence gap.
-          return cursor;
-        }
-
-        this.publisher.publish(event);
-        cursor = event.streamSeq;
-        this.published.set(runId, cursor);
-      }
-    }
-
-    return cursor;
-  }
-
-  /**
-   * Catch up from this process's contiguous publication high-water to a
-   * captured durable tail. The entire interval is paged; one 1000-row page
-   * is not sufficient.
-   */
-  catchUpFrom(runId: string): void {
-    const known = this.published.get(runId);
-
-    if (known === undefined) {
-      // Restart semantics: old history is SSE replay history.
-      this.seedPublicationCursorAtTail(runId);
-      return;
-    }
-
-    const tail = this.store.latestSequence(runId);
-    this.publishStoredRange(runId, known, tail);
+    return this.delivery.seedAtTail(runId);
   }
 
   runStatusChanged(runId: string, from: string, to: string): RuntimeEvent {
@@ -163,20 +108,5 @@ export class RuntimeEventService {
         requestId,
       },
     });
-  }
-
-  /**
-   * Publish one newly observed event. Once a local high-water exists, every
-   * later publication gap-fills from that high-water.
-   */
-  private publish(event: RuntimeEvent): void {
-    const known = this.published.get(event.runId);
-    const afterExclusive = known ?? (event.streamSeq - 1);
-
-    this.publishStoredRange(
-      event.runId,
-      afterExclusive,
-      event.streamSeq,
-    );
   }
 }

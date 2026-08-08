@@ -17,7 +17,6 @@ import type {
   ActivityView,
   Clock,
   IdGenerator,
-  LivePublisher,
   RunControlRepository,
   RunDesiredState,
   RunExecutionMode,
@@ -588,23 +587,6 @@ export class SqliteStreamMomentRepository implements StreamMomentRepository {
   }
 }
 
-/** Node.js EventEmitter-backed in-process fanout (§10.2). */
-export class NodeLivePublisher implements LivePublisher {
-  private readonly listeners = new Set<(event: RuntimeEvent) => void>();
-  publish(event: RuntimeEvent): void {
-    for (const listener of this.listeners) {
-      try { listener(event); } catch { /* a failing fanout listener must not break the store */ }
-    }
-  }
-  on(listener: (event: RuntimeEvent) => void): () => void {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
-  }
-}
-
-/** § Phase 3: SQLite committee document repository — reads, visibility,
- * operation staging, and resolved-duplicate lookup. Commit-side effects are
- * applied by HarnessDatabase.commitStep inside the step transaction. */
 export class SqliteDocumentRepository implements DocumentRepository, DocumentOperationRepository {
   constructor(private readonly db: Sqlite) {}
 

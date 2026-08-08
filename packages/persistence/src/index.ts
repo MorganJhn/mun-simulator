@@ -1717,7 +1717,6 @@ for (const change of effects.documentStatusChanges ?? []) {
 export {
   DefaultClock,
   DeterministicIdGenerator,
-  NodeLivePublisher,
   SqliteDocumentRepository,
   SqliteActivityRepository,
   SqliteRunControlRepository,

@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto';
 import { sha256Canonical } from '../../../packages/domain/src/canonical-json.js';
 import Fastify, { type FastifyReply } from 'fastify';
 import { buildLiveUpdate, signalsFor, type HarnessApplication, type LiveUpdateEnvelope } from '../../../packages/application/src/index.js';
+import type { RuntimeDelivery, MomentDelta } from '../../../packages/application/src/runtime-delivery-broker.js';
 import type { RuntimeEvent } from '../../../packages/domain/src/runtime-event.js';
 import { toHttpError } from '../../../packages/application/src/errors.js';
 import { requireOperator, requireOperatorGlobal, resolvePrincipal, resolveRepresentedDelegate, resolveView, type MUNView, type RequestPrincipal } from '../../../packages/application/src/visibility.js';
@@ -104,7 +105,7 @@ const buffered:unknown[]=[];const replayTail=app.spine.latestSeq(runId);const li
     // hidden sequences. Out-of-order callbacks are buffered; a connection
     // never advances its internal cursor across an absent lower event.
     let nextExpected=cursor+1;
-    const pending=new Map<number,RuntimeEvent>();
+    const pending=new Map<number,RuntimeDelivery>();
     // §7.4: the reorder buffer is bounded. If a lower event never arrives
     // (or the client stops draining), the connection is closed and the
     // client reconnects from its last emitted id; durable replay heals it.
@@ -126,25 +127,26 @@ const buffered:unknown[]=[];const replayTail=app.spine.latestSeq(runId);const li
       app.unsubscribeLive(runId);
       reply.raw.end();
     };
-    const applyOne=(event:RuntimeEvent)=>{
-      const envelope=buildLiveUpdate(event,app.projector.applyForSse(event),(id)=>app.projector.moment(id),view);
+    const applyOne=(event:RuntimeEvent, delta:MomentDelta)=>{
+      const envelope=buildLiveUpdate(event,delta,(id)=>app.projector.moment(id),view);
       // Hidden events advance nextExpected but emit no frame.
       if(envelope!==null)writeEnvelope(envelope);
     };
-    const enqueue=(event:RuntimeEvent)=>{
+    const enqueue=(delivery:RuntimeDelivery)=>{
+      const event=delivery.event;
       if(closed||event.streamSeq<nextExpected)return;
       if(pending.size>=MAX_PENDING_LIVE_EVENTS){
         request.log.warn({runId,nextExpected,arriving:event.streamSeq,limit:MAX_PENDING_LIVE_EVENTS},'live reorder buffer overflow; closing SSE connection for durable replay');
         closeOverflow();
         return;
       }
-      pending.set(event.streamSeq,event);
+      pending.set(event.streamSeq,delivery);
       while(true){
         const next=pending.get(nextExpected);
         if(next===undefined)break;
         pending.delete(nextExpected);
         try{
-          applyOne(next);
+          applyOne(next.event,next.delta);
         }catch{
           // Do not advance across a projection/application failure.
           pending.set(nextExpected,next);
@@ -158,8 +160,12 @@ const buffered:unknown[]=[];const replayTail=app.spine.latestSeq(runId);const li
     // the backlog in bounded pages, then flush buffered appends; anything
     // arriving after the flush is delivered directly through the reorder
     // buffer, so out-of-order callbacks still emit in ascending order.
-    const buffered:RuntimeEvent[]=[];const replayTail=app.spine.latestSeq(runId);let replayFinished=false;
-    const off=app.spine.subscribe((event)=>{if(event.runId!==runId)return;if(!replayFinished){if(event.streamSeq>replayTail)buffered.push(event);return;}enqueue(event);});
+    // §8: the live edge subscribes to BROKER DELIVERIES — the broker has
+    // already applied the projector for delivery, so no second applyForSse
+    // happens here. Replayed history is the exception: it is applied
+    // (idempotently) on this path only.
+    const buffered:RuntimeDelivery[]=[];const replayTail=app.spine.latestSeq(runId);let replayFinished=false;
+    const off=app.liveDeliveries.subscribe((delivery)=>{if(delivery.event.runId!==runId)return;if(!replayFinished){if(delivery.event.streamSeq>replayTail)buffered.push(delivery);return;}enqueue(delivery);});
     detach=off;
     app.subscribeLive(runId);
     request.raw.on('close',()=>{if(closed)return;closed=true;clearInterval(keepalive);off();app.unsubscribeLive(runId);});
@@ -169,7 +175,7 @@ const buffered:unknown[]=[];const replayTail=app.spine.latestSeq(runId);const li
       if(page.length===0)break;
       for(const event of page){
         if(event.streamSeq>replayTail)break;
-        enqueue(event);
+        enqueue({event,delta:app.projector.applyForSse(event)});
         // Backpressure: wait for the socket to drain between pages of
         // replay; enqueue() emits synchronously through the buffer.
         await writeChunk('');
@@ -177,7 +183,7 @@ const buffered:unknown[]=[];const replayTail=app.spine.latestSeq(runId);const li
       pageCursor=page[page.length-1]!.streamSeq;
     }
     replayFinished=true;
-    for(const bufferedEvent of buffered.sort((a,b)=>a.streamSeq-b.streamSeq))enqueue(bufferedEvent);
+    for(const bufferedEvent of buffered.sort((a,b)=>a.event.streamSeq-b.event.streamSeq))enqueue(bufferedEvent);
   };
   const IdParamsSchema={type:'object',properties:{runId:{type:'string'}},required:['runId'],additionalProperties:false};
   const ControlActionSchema={type:'object',properties:{action:{type:'string',enum:['play_next','start_auto','pause_after_step','stop_now','resume']},executionMode:{type:'string',enum:['continuous','boundary']}},required:['action'],additionalProperties:false};

@@ -3,7 +3,7 @@
  *
  * Domain logic must not import SQLite; application orchestration must not run
  * direct SQL. Persistence implements these interfaces, and adapters implement
- * ProviderPort / Clock / IdGenerator / LivePublisher.
+ * ProviderPort / Clock / IdGenerator.
  */
 import type { MotionInput, MotionType, MotionView, RunStatus, RunView } from '../../contracts/src/index.js';
 import type { CommitteeDocumentRevisionView, CommitteeDocumentView } from '../../domain/src/documents.js';
@@ -282,12 +282,6 @@ export interface DocumentOperationRepository {
     operationHash: string,
     baseRevision: number,
   ): boolean;
-}
-
-/** In-process fanout of runtime events; durable store is the source of truth. */
-export interface LivePublisher {
-  publish(event: RuntimeEvent): void;
-  on(listener: (event: RuntimeEvent) => void): () => void;
 }
 
 /** Provider adapter port — implemented by packages/providers. */

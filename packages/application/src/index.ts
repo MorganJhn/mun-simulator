@@ -20,6 +20,7 @@ import { RuntimeEventService } from './runtime-event-service.js';
 import { CommitteeStreamProjector } from './stream-projector.js';
 import { buildLiveUpdate, type LiveUpdateEnvelope } from './live-update.js';
 import { SqlitePollingPublisher } from './polling-publisher.js';
+import { SqliteRuntimeDeliveryBroker, type RuntimeDeliveryBroker } from './runtime-delivery-broker.js';
 import {ConflictError, ForbiddenError, NotFoundError, ValidationError} from './errors.js';
 import { CreateRunIdempotency } from './create-run-idempotency.js';
 import type { MUNView } from './visibility.js';
@@ -46,7 +47,7 @@ export type {
 } from './substream-service.js';
 export { buildLiveUpdate, signalsFor, LIVE_SIGNALS } from './live-update.js';
 export type { LiveSignal, LiveUpdateEnvelope } from './live-update.js';
-import type { LivePublisher, WorkerLeaseRepository } from '../../ports/src/index.js';
+import type { WorkerLeaseRepository } from '../../ports/src/index.js';
 import type { ControlAction, RunBlockingState, RunControlView, RunExecutionMode } from '../../domain/src/run-control.js';
 import type { StreamMoment } from '../../domain/src/stream-moment.js';
 
@@ -85,8 +86,11 @@ export class HarnessApplication {
   readonly recovery: RecoveryService;
   /** Materialized stream moments (§11). */
   readonly projector: CommitteeStreamProjector;
-  /** §11: SQLite-polling cross-process live publisher. */
+  /** §11: SQLite-polling cross-process live delivery (tail discovery). */
   readonly pollingPublisher: SqlitePollingPublisher;
+  /** §8: the ONE process-local ordered delivery owner (cursor + fanout).
+   * SSE subscribes to deliveries here; it never re-projects the live edge. */
+  readonly liveDeliveries: RuntimeDeliveryBroker;
   /** §audit PERF-05: explicit live-subscription (SSE clients keep their run
    * polled even after it completes). */
   subscribeLive(runId: string): void { this.pollingPublisher.subscribe(runId); }
@@ -100,19 +104,23 @@ export class HarnessApplication {
   /** Fencing-token worker leases on run_control (§16.2). */
   readonly leases: WorkerLeaseRepository;
   private readonly engineFactory: ((config: RunConfig) => SimulationEngine) | undefined;
-  constructor(readonly store: HarnessDatabase, private readonly scenarioRoot: string, private readonly exportRoot: string, publisher?: LivePublisher, options?: { engineFactory?: (config: RunConfig) => SimulationEngine; pollIntervalMs?: number }) {
-    // §11: live delivery is cross-process — the durable store is polled so a
-    // worker process's appends reach this process's SSE clients.
+  constructor(readonly store: HarnessDatabase, private readonly scenarioRoot: string, private readonly exportRoot: string, delivery?: RuntimeDeliveryBroker, options?: { engineFactory?: (config: RunConfig) => SimulationEngine; pollIntervalMs?: number }) {
+    // §11/§8: cross-process live delivery — the broker owns the delivery
+    // cursor, projection application for delivery, and ordered fanout; the
+    // polling service only discovers durable tails for active/subscribed
+    // runs and asks the broker to catch them up.
+    const eventStore = new SqliteRuntimeEventStore(store.db);
+    this.liveDeliveries = delivery ?? new SqliteRuntimeDeliveryBroker(eventStore);
+    this.spine = new RuntimeEventService(eventStore, this.liveDeliveries);
+    this.projector = new CommitteeStreamProjector(store, this.spine);
+    this.liveDeliveries.attachProjector?.(this.projector);
     this.pollingPublisher = new SqlitePollingPublisher({
-      store: new SqliteRuntimeEventStore(store.db),
+      broker: this.liveDeliveries,
       // §audit PERF-05: only executing runs are polled by default; completed
       // runs with live subscribers stay via explicit subscribe().
       listActiveRunIds: () => store.activeRunIds(),
       ...(options?.pollIntervalMs === undefined ? {} : { intervalMs: options.pollIntervalMs }),
     });
-    this.spine = new RuntimeEventService(new SqliteRuntimeEventStore(store.db), publisher ?? this.pollingPublisher);
-    this.projector = new CommitteeStreamProjector(store, this.spine);
-    this.pollingPublisher.attachProjector(this.projector);
     this.pollingPublisher.start();
     this.leases = new SqliteWorkerLeaseRepository(store.db);
     this.recovery = new RecoveryService(store, this.spine, new SqliteRunControlRepository(store.db));

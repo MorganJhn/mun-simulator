@@ -22,7 +22,7 @@ import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { canonicalJson, sha256Canonical } from '../../packages/domain/src/canonical-json.js';
 import { Xoshiro128StarStar } from '../../packages/domain/src/prng.js';
-import type { LivePublisher } from '../../packages/ports/src/index.js';
+import type { RuntimeDeliveryBroker } from '../../packages/application/src/runtime-delivery-broker.js';
 import type { Scenario } from '../../packages/scenario/src/index.js';
 
 function setup() {
@@ -75,7 +75,14 @@ describe('transactional run bootstrap (§15)', () => {
   it('a post-commit publish failure does not remove the durable run (§15.2)', async () => {
     const { root } = setup();
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const broken: LivePublisher = { publish: () => { throw new Error('publisher down'); }, on: () => () => undefined };
+    const broken: RuntimeDeliveryBroker = {
+      subscribe: () => () => undefined,
+      publishThrough: () => { throw new Error('publisher down'); },
+      publishRange: () => { throw new Error('publisher down'); },
+      catchUpRun: () => { throw new Error('publisher down'); },
+      seedAtTail: () => 0,
+      cursor: () => 0,
+    };
     const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), broken, { pollIntervalMs: 0 });
     const run = await app.createRun({ scenarioId: 'smoke-paros' });
     expect(store.getRun(run.id)).toBeDefined();

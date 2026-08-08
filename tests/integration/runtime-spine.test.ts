@@ -104,15 +104,15 @@ describe('runtime event spine', () => {
     const address = server.server.address() as { port: number };
     const base = `http://127.0.0.1:${address.port}`;
 
-    const readSse = async (after: number, expected: number): Promise<Array<{ id: number; event: string }>> => {
+    const readSse = async (after: number, expected: number): Promise<Array<{ id: number; type: string }>> => {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 10_000);
       try {
-        const response = await fetch(`${base}/api/v1/runs/${run.id}/stream`, { headers: { 'last-event-id': String(after), 'X-MUN-View': 'omniscient', authorization: `Bearer ${OPERATOR_TOKEN}` }, signal: controller.signal });
+        const response = await fetch(`${base}/api/v2/runs/${run.id}/live?after=${after}`, { headers: { 'X-MUN-View': 'omniscient', authorization: `Bearer ${OPERATOR_TOKEN}` }, signal: controller.signal });
         const reader = response.body!.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
-        const seen: Array<{ id: number; event: string }> = [];
+        const seen: Array<{ id: number; type: string }> = [];
         while (seen.length < expected) {
           const { value, done } = await reader.read();
           if (done) break;
@@ -122,8 +122,11 @@ describe('runtime event spine', () => {
             const block = buffer.slice(0, boundary);
             buffer = buffer.slice(boundary + 2);
             const idLine = block.split('\n').find((line) => line.startsWith('id: '));
-            const eventLine = block.split('\n').find((line) => line.startsWith('event: '));
-            if (idLine && eventLine) seen.push({ id: Number(idLine.slice(4)), event: eventLine.slice(7) });
+            const dataLine = block.split('\n').find((line) => line.startsWith('data: '));
+            if (idLine && dataLine) {
+              const envelope = JSON.parse(dataLine.slice(6)) as { streamSeq: number; runtimeEvent: { eventType: string } };
+              seen.push({ id: envelope.streamSeq, type: envelope.runtimeEvent.eventType });
+            }
             boundary = buffer.indexOf('\n\n');
           }
         }
@@ -137,7 +140,7 @@ describe('runtime event spine', () => {
     // Connect after seq 1: every later event must appear exactly once, in order.
     const resumed = await readSse(1, latest - 1);
     expect(resumed.map((item) => item.id)).toEqual(Array.from({ length: latest - 1 }, (_, index) => index + 2));
-    const names = new Set(resumed.map((item) => item.event));
+    const names = new Set(resumed.map((item) => item.type));
     expect(names).toContain('proceeding.step_committed');
     expect(names).toContain('step_attempt.started');
     expect(names).toContain('activity.scheduled');

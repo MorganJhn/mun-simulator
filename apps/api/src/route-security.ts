@@ -85,8 +85,6 @@ export const ROUTE_SECURITY: Record<string, RouteSecurity> = {
   'GET /api/v1/runs/:runId/events': 'public', // view-scoped: public events only
   'GET /api/v1/runs/:runId/transcript': 'public',
   'GET /api/v1/runs/:runId/delegates': 'public',
-  'GET /api/v1/runs/:runId/events/stream': 'public', // ticket may amplify to omniscient
-  'GET /api/v1/runs/:runId/stream': 'public',
   'GET /api/v2/runs/:runId/stream': 'public',
   'GET /api/v2/runs/:runId/stream-updates': 'public',
   'GET /api/v2/runs/:runId/live': 'public',

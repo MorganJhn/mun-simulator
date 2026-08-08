@@ -324,48 +324,6 @@ describe('remediation regressions (§12.3 matrix)', () => {
     reopened.close();
   });
 
-  it('SSE replay pages a backlog beyond the legacy 2000-event cap without gaps', async () => {
-    const { store, app, run } = await setup();
-    app.spine.emitMany(Array.from({ length: 4500 }, (_, index) => ({ runId: run.id, eventType: 'technical.polled', authority: 'observational' as const, visibility: 'system' as const, channel: 'technical' as const, summary: 'poll', payload: { index } })));
-    const expected = app.spine.latestSeq(run.id);
-    expect(expected).toBeGreaterThan(2000);
-    const server = buildServer(app);
-    await server.listen({ host: '127.0.0.1', port: 0 });
-    const port = (server.server.address() as { port: number }).port;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 30_000);
-    try {
-      const response = await fetch(`http://127.0.0.1:${port}/api/v1/runs/${run.id}/stream`, { signal: controller.signal });
-      const reader = response.body!.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-      let done = false;
-      const ids: number[] = [];
-      while (!done) {
-        const { value, done: chunkDone } = await reader.read();
-        if (chunkDone) { done = true; break; }
-        buffer += decoder.decode(value, { stream: true });
-        let boundary = buffer.indexOf('\n\n');
-        while (boundary >= 0) {
-          const block = buffer.slice(0, boundary);
-          buffer = buffer.slice(boundary + 2);
-          const idLine = block.split('\n').find((line) => line.startsWith('id: '));
-          if (idLine) ids.push(Number(idLine.slice(4)));
-          boundary = buffer.indexOf('\n\n');
-        }
-        if (ids.length >= expected) break;
-      }
-      controller.abort();
-      expect(ids.length).toBeGreaterThanOrEqual(expected);
-      const unique = [...new Set(ids)].sort((a, b) => a - b);
-      expect(unique).toEqual(Array.from({ length: expected }, (_, index) => index + 1));
-    } finally {
-      clearTimeout(timeout);
-      await server.close();
-    }
-    store.close();
-  });
-
   it('the v2 live replay covers the same backlog with deduplicated stream_seq ids', async () => {
     const { store, app, run } = await setup();
     app.spine.emitMany(Array.from({ length: 4500 }, (_, index) => ({ runId: run.id, eventType: 'activity.completed', authority: 'observational' as const, visibility: 'system' as const, channel: 'ambient' as const, summary: 'poll', payload: { activityType: 'research', index } })));

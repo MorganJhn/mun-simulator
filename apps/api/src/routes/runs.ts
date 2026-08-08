@@ -5,7 +5,7 @@ import type { RouteContext } from './context.js';
 import { toHttpError } from '../../../../packages/application/src/errors.js';
 
 export function registerRunsRoutes(server: FastifyInstance, app: HarnessApplication, ctx: RouteContext) {
-  const { idempotencyKey, viewOf, reply403, guardOperator, guardOperatorGlobal, mintTicket, stream } = ctx;
+  const { idempotencyKey, viewOf, reply403, guardOperator, guardOperatorGlobal, mintTicket } = ctx;
 
   server.post('/api/v1/runs',{schema:{body:CreateRunSchema,response:{201:RunViewResponseSchema,400:ErrorResponseSchema,403:ErrorResponseSchema,422:ErrorResponseSchema}}},async(request,reply)=>{const key=idempotencyKey(request,reply);if(!key)return;const body=request.body as {scenarioId?:string;seed?:string;mode?:'mock'|'provider';mockProfile?:'happy_path'|'no_action'|'fault_injection';model?:string;reasoningEffort?:string;provider?:Partial<RunConfig['provider']>;limits?:Partial<RunConfig['limits']>;mockScripting?:RunConfig['mockScripting']};if(body.mode==='provider'&&!guardOperatorGlobal(request,reply))return;try{return reply.code(201).send(toRunViewResponse(await app.createRunIdempotent(key,body)));}catch(error){const view=toHttpError(error);reply.raw.statusCode=view.status;return reply.send({error:{code:view.code,message:view.message,request_id:request.id,details:view.details}});}});
   server.get('/api/v1/runs',{schema:{response:{200:RunListResponseSchema}}},async()=>app.store.listRuns().map(toRunViewResponse));
@@ -32,6 +32,4 @@ export function registerRunsRoutes(server: FastifyInstance, app: HarnessApplicat
   server.get('/api/v1/runs/:runId/exports',{schema:{params:RunIdParamsSchema,response:{200:ExportsListResponseSchema,403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request)=>{const runId=(request.params as {runId:string}).runId;const view=viewOf(request);return app.listExports(runId,view==='public'?'public':undefined);});
   server.get('/api/v1/runs/:runId/exports/*',{schema:{params:ExportParamsSchema}},async(request,reply)=>{if(viewOf(request)==='public')return reply403(request,reply);const params=request.params as {runId:string;'*':string};return reply.type('application/octet-stream').send(app.readExport(params.runId,params['*']));});
   server.post('/api/v1/runs/:runId/stream-ticket',{schema:{params:RunIdParamsSchema,response:{200:{type:'object',properties:{ticket:{type:'string'},expiresAt:{type:'string'},view:{type:'string'}},required:['ticket','expiresAt','view'],additionalProperties:false},403:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;const view=viewOf(request);if(view!=='omniscient')return reply403(request,reply);const minted=mintTicket(runId,view);if(minted===null)return reply403(request,reply);return minted;});
-  server.get('/api/v1/runs/:runId/events/stream',{schema:{params:RunIdParamsSchema}},stream);
-  server.get('/api/v1/runs/:runId/stream',{schema:{params:RunIdParamsSchema}},stream);
 }

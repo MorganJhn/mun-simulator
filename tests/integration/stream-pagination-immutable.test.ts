@@ -78,7 +78,7 @@ describe('immutable stream pagination (§corrective S3)', () => {
     // mutate (exactly what the projector does for a touched moment).
     const target = before.byId.get(before.ids[1]!)!;
     const repo = new SqliteStreamMomentRepository(store.db);
-    repo.upsert({ ...target, lastStreamSeq: target.lastStreamSeq + 500, revision: target.revision + 1 } as unknown as import('../../packages/domain/src/stream-moment.js').StreamMoment, 0);
+    repo.upsert({ ...target, lastStreamSeq: target.lastStreamSeq + 500, revision: target.revision + 1 }, 0);
 
     const after = walk();
     expect(after.ids).toEqual(before.ids); // page identity (first_stream_seq, id) is unchanged

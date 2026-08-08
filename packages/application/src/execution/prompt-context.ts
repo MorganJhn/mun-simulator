@@ -1,0 +1,97 @@
+/**
+ * §12.8: invocation prompt assembly — the bounded public-event tail, the
+ * room-context line (shared planning snapshot or store-derived), the
+ * registry-derived mandatory obligation, the procedural snapshot with the
+ * INJECTED document repository, and the opportunity line.
+ * The prompt assembly was inline in the original runToolLoopInner; it is
+ * extracted here as buildPrompt (the §12.8 responsibilities), with the
+ * loop keeping the allowed-tools/budget logic and message progression.
+ */
+import { HarnessDatabase, SqliteDocumentRepository } from '../../../persistence/src/index.js';
+import { roomContextPromptFor, roomContextPromptForSnapshot, type RoomPlanContext } from '../deliberation-room-context.js';
+import { buildDelegateProceduralView } from '../delegate-procedural-view.js';
+import { parseRoomOpportunityId } from '../../../domain/src/deliberation-room.js';
+import type { DelegateView, InvocationReason, RunView, ToolName } from '../../../contracts/src/index.js';
+import { isMandatoryInvocation } from '../../../domain/src/invocation-registry.js';
+import { buildAssignmentPrompt, buildInvocationPrompt, buildProtocolPrompt } from '../../../prompts/src/index.js';
+import type { ProviderMessage } from '../../../providers/src/index.js';
+import type { ProceduralState } from '../step-committer.js';
+
+/** The engine's shared unmoderated-caucus planning snapshot override
+ * (§audit PERF-03); mirrors the field previously on ActivityExecutor. */
+export type RoomContextOverride = {
+  context: RoomPlanContext;
+  session: { cycle: number; finalCycle: boolean } | null;
+} | null;
+
+/** Shape of HarnessDatabase.activeSessionInfo (materialized session history). */
+type SessionInfo = {
+  id: string;
+  cursor: number;
+  history: Array<{ role: 'system' | 'user' | 'assistant' | 'tool'; content: string; toolCalls?: Array<{ id: string; name: string; arguments: Record<string, unknown> }>; toolCallId?: string }>;
+};
+
+/** §12.8: invocation prompt assembly. */
+export class PromptContextBuilder {
+  constructor(
+    private readonly store: HarnessDatabase,
+    private readonly documents: SqliteDocumentRepository,
+    /** Live room-context override (the facade's public field); read at call
+     * time so the engine's in-flight snapshot is always current. */
+    private readonly roomContext: () => RoomContextOverride,
+  ) {}
+
+  /** The full invocation prompt: protocol + assignment + session history +
+   * user turn (room context line, invocation prompt, procedural snapshot,
+   * opportunity line). */
+  buildPrompt(run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, session: SessionInfo | undefined, allowedTools: ToolName[]): ProviderMessage[] {
+    // §audit PERF-01: bounded public tail after the delegate cursor — never
+    // the full history.
+    const unseen = this.store.publicEventsAfter(run.id, session?.cursor ?? 0, 400).map((item) => item.content);
+    const scenario = this.store.scenario(run.id);
+    const mandatory = isMandatoryInvocation(reason);
+    // §Phase-4: room turns carry their committed room context inline so the
+    // deterministic mock can script from state alone (no invented ids).
+    let roomContextLine = '';
+    if (reason === 'substream_room_turn') {
+      const parsed = parseRoomOpportunityId(opportunityId);
+      if (parsed) {
+        // §audit PERF-03: derive the prompt line from the engine's shared
+        // planning snapshot when one is in flight — never re-read the store.
+        const shared = this.roomContext()?.context;
+        const session = this.roomContext()?.session ?? null;
+        roomContextLine = shared !== undefined
+          ? `${roomContextPromptForSnapshot(shared, delegate.id, parsed.roomId, session)}\n\n`
+          : `${roomContextPromptFor(this.store, this.documents, run, delegate.id, parsed.roomId)}\n\n`;
+      }
+    }
+    // §Phase-5: COTW speeches may cite prior public events; the mock reads
+    // the id list from its own prompt (same-run, public-visibility ids).
+    if (reason === 'cotw_speech') {
+      // §audit PERF-01: latest tail slice — never the full history.
+      const citeable = this.store.latestPublicEvents(run.id, 12).map((item) => ({ id: item.id, type: item.type }));
+      if (citeable.length > 0) roomContextLine = `COTW_CITEABLE ${JSON.stringify(citeable)}\n\n`;
+    }
+    // §Phase-6: draft-resolution presentation sessions embed the frozen
+    // document facts (approved revision, clause ids, sponsors, active
+    // question) so the deterministic mock can script from state alone.
+    if (reason === 'draft_resolution_presentation' || reason === 'draft_resolution_question' || reason === 'draft_resolution_answer') {
+      const session = this.store.state(run.id).activeSession as { draftResolutionId?: string; approvedRevision?: number; presentingSponsorIds?: string[]; leadSponsorId?: string | null; activeQuestionId?: string | null } | null;
+      if (session?.draftResolutionId) {
+        const document = this.documents.get(run.id, session.draftResolutionId);
+        let clauseIds: string[] = [];
+        if (document) {
+          const content = this.documents.currentRevision(run.id, session.draftResolutionId).content;
+          clauseIds = [...content.preambulatoryClauses, ...content.operativeClauses].map((clause) => clause.id);
+        }
+        roomContextLine = `PRESENTATION_CONTEXT ${JSON.stringify({ draftResolutionId: session.draftResolutionId, revision: session.approvedRevision ?? 0, clauseIds, sponsorIds: session.presentingSponsorIds ?? [], leadSponsorId: session.leadSponsorId ?? null, activeQuestionId: session.activeQuestionId ?? null })}\n\n`;
+      }
+    }
+    return [
+      { role: 'system', content: buildProtocolPrompt() },
+      { role: 'system', content: buildAssignmentPrompt({ country: delegate.country, committee: scenario.committee, agenda: scenario.agenda, knowledgeDate: scenario.knowledgeDate }) },
+      ...(session?.history ?? []),
+      { role: 'user', content: `${roomContextLine}${buildInvocationPrompt({ reason, publicEvents: unseen, phase: run.phase, tools: allowedTools, obligation: mandatory ? 'mandatory' : 'optional' })}\n\nProcedure snapshot:\n${JSON.stringify(buildDelegateProceduralView({ store: this.store, documents: this.documents, run, state: this.store.state(run.id) as unknown as ProceduralState, delegateId: delegate.id }))}\n\nOpportunity ID: ${opportunityId}.` },
+    ];
+  }
+}

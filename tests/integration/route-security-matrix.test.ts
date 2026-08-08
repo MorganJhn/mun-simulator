@@ -29,7 +29,7 @@ interface RouteEntry {
 
 /** Server-sent-event endpoints hijack the socket; they cannot be probed
  * with inject() (their class is still enforced by the completeness tests). */
-const SSE_PATHS = new Set(['/api/v1/runs/:runId/stream', '/api/v1/runs/:runId/events/stream', '/api/v2/runs/:runId/live']);
+const SSE_PATHS = new Set(['/api/v2/runs/:runId/live']);
 
 /** Parse Fastify's printRoutes() tree into {method, path} entries.
  * Segments nest by indentation; leaves carry a `(GET, POST)` method list;

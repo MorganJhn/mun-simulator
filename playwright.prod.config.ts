@@ -13,11 +13,10 @@ export default defineConfig({
   // §remediation: the mock-run API executes commands synchronously on the
   // event loop, so parallel workers starve each other's command
   // round-trips and multiply the per-run audit queries — the suite is
-  // deterministic only at workers=1. Retries absorb the residual
-  // accumulated-DB visibility flakes; the no-tests failure behavior is
-  // unchanged.
+  // deterministic only at workers=1. §13.1: retries are ZERO — the gate
+  // fails on the first failure; a flaky spec is fixed, not retried.
   workers: 1,
-  retries: 1,
+  retries: 0,
   webServer: [
     {
       command: 'node --import tsx apps/api/src/e2e.ts',

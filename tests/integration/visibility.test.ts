@@ -123,7 +123,7 @@ describe('visibility enforcement and run isolation (§12)', () => {
     const step = await get(base, `/api/v2/runs/${runA.id}/steps/${stepId}`, 'omniscient', true);
     expect(step.status).toBe(200);
     // §F1: the query parameter is equally inert without a principal.
-    const queryDenied = await fetch(`${base}/api/v2/runs/${runA.id}/stream?after=0&limit=10&view=omniscient`);
+    const queryDenied = await fetch(`${base}/api/v2/runs/${runA.id}/stream?limit=10&view=omniscient`);
     expect(queryDenied.status).toBe(200); // public view is served, not elevated
     await server.close();
   });
@@ -137,7 +137,7 @@ describe('visibility enforcement and run isolation (§12)', () => {
     const invocations = await get(base, `/api/v1/runs/${runA.id}/invocations`);
     expect(invocations.status).toBe(403);
     // The v2 stream in public view contains no delegate-private moments.
-    const stream = await get(base, `/api/v2/runs/${runA.id}/stream?after=0&limit=500`);
+    const stream = await get(base, `/api/v2/runs/${runA.id}/stream?limit=500`);
     expect(stream.status).toBe(200);
     const moments = (stream.body as { moments: Array<{ visibility: string }> }).moments;
     expect(moments.every((moment) => moment.visibility === 'public' || moment.visibility === 'system')).toBe(true);
@@ -146,8 +146,8 @@ describe('visibility enforcement and run isolation (§12)', () => {
 
   it('omniscient stream projection contains no private data; private events flow on the event stream (§22.15, §remediation S2)', async () => {
     const { app, runA, server, base } = await setup();
-    const omni = await get(base, `/api/v2/runs/${runA.id}/stream?after=0&limit=500`, 'omniscient', true);
-    const publicStream = await get(base, `/api/v2/runs/${runA.id}/stream?after=0&limit=500`, 'public');
+    const omni = await get(base, `/api/v2/runs/${runA.id}/stream?limit=500`, 'omniscient', true);
+    const publicStream = await get(base, `/api/v2/runs/${runA.id}/stream?limit=500`, 'public');
     const omniMoments = (omni.body as { moments: Array<{ visibility: string }> }).moments;
     const publicMoments = (publicStream.body as { moments: Array<{ visibility: string }> }).moments;
     // §remediation S2: the projection is the OPERATOR proceedings stream.

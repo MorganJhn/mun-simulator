@@ -12,7 +12,7 @@
  */
 import type { ChairCapabilities, ChairCommandRequest, ChairCommandView, DelegateView, MotionView, ParticipationWindowKind, ProceduralPhase, ProcedureChairCommand, RunView } from '../../contracts/src/index.js';
 import type { DocumentRepository } from '../../ports/src/index.js';
-import { ConflictError } from './errors.js';
+import {ConflictError, NotFoundError, ValidationError} from './errors.js';
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
 import { canTransitionStatus } from '../../domain/src/documents.js';
 import { committeeCompletionReached, sessionFromPassedMotion, type PresentationDocumentResolution } from '../../domain/src/session.js';
@@ -82,7 +82,7 @@ export class ChairCommandService {
    */
   submit(runId: string, commandId: string, request: ChairCommandRequest): ChairCommandView {
     const run = this.store.getRun(runId);
-    if (!run) throw Object.assign(new Error('Run not found'), { code: 'not_found' });
+    if (!run) throw new NotFoundError('Run not found', 'not_found');
     const state = this.store.state(runId) as ProceduralState;
     const recorded = this.store.getCommandRecord(commandId);
     if (recorded) {
@@ -95,7 +95,7 @@ export class ChairCommandService {
       if (recorded.status === 'completed' && recorded.resultJson) return chairCommandView(JSON.parse(recorded.resultJson) as Record<string, unknown>);
       const row = this.store.chairCommandRow(commandId);
       if (row) return chairCommandView(row);
-      throw Object.assign(new Error('The command record is incomplete.'), { code: 'command_record_lost' });
+      throw new ConflictError('The command record is incomplete.', 'command_record_lost');
     }
     const requestHash = sha256Canonical(request);
     // Expectations must match the CURRENT committed state exactly.
@@ -119,7 +119,7 @@ export class ChairCommandService {
   /** Server-computed eligibility — the frontend never infers it. */
   capabilities(runId: string): ChairCapabilities {
     const run = this.store.getRun(runId);
-    if (!run) throw Object.assign(new Error('Run not found'), { code: 'not_found' });
+    if (!run) throw new NotFoundError('Run not found', 'not_found');
     const state = this.store.state(runId) as ProceduralState;
     const scenario = this.store.scenario(runId);
     const delegates = this.store.delegates(runId);
@@ -152,40 +152,40 @@ export class ChairCommandService {
     const delegates = this.store.delegates(run.id);
     switch (command.action) {
       case 'open_unmoderated_caucus': {
-        if (phase !== 'motion_window' || state.activeSession !== null) throw Object.assign(new Error('A session is already active or the phase is not the motion window.'), { code: 'invalid_request' });
+        if (phase !== 'motion_window' || state.activeSession !== null) throw new ValidationError('A session is already active or the phase is not the motion window.', 'invalid_request');
         const bounds = scenario.procedure.configuration.unmoderatedCaucus;
         if (command.totalDurationSeconds < bounds.minTotalSeconds || command.totalDurationSeconds > bounds.maxTotalSeconds) {
-          throw Object.assign(new Error(`The duration must be within ${bounds.minTotalSeconds}-${bounds.maxTotalSeconds} seconds.`), { code: 'invalid_request' });
+          throw new ValidationError(`The duration must be within ${bounds.minTotalSeconds}-${bounds.maxTotalSeconds} seconds.`, 'invalid_request');
         }
         break;
       }
       case 'open_consultation_of_whole': {
-        if (phase !== 'motion_window' || state.activeSession !== null) throw Object.assign(new Error('A session is already active or the phase is not the motion window.'), { code: 'invalid_request' });
+        if (phase !== 'motion_window' || state.activeSession !== null) throw new ValidationError('A session is already active or the phase is not the motion window.', 'invalid_request');
         const bounds = scenario.procedure.configuration.consultationOfWhole;
         if (command.totalDurationSeconds < bounds.minTotalSeconds || command.totalDurationSeconds > bounds.maxTotalSeconds || command.turnDurationSeconds < bounds.minTurnSeconds || command.turnDurationSeconds > bounds.maxTurnSeconds) {
-          throw Object.assign(new Error(`The duration must be within the scenario bounds (${bounds.minTotalSeconds}-${bounds.maxTotalSeconds}s total, ${bounds.minTurnSeconds}-${bounds.maxTurnSeconds}s turns).`), { code: 'invalid_request' });
+          throw new ValidationError(`The duration must be within the scenario bounds (${bounds.minTotalSeconds}-${bounds.maxTotalSeconds}s total, ${bounds.minTurnSeconds}-${bounds.maxTurnSeconds}s turns).`, 'invalid_request');
         }
         break;
       }
       case 'open_draft_resolution_presentation': {
-        if (phase !== 'motion_window' || state.activeSession !== null) throw Object.assign(new Error('A session is already active or the phase is not the motion window.'), { code: 'invalid_request' });
+        if (phase !== 'motion_window' || state.activeSession !== null) throw new ValidationError('A session is already active or the phase is not the motion window.', 'invalid_request');
         const approved = this.documents.listApprovedDraftResolutionIds(run.id);
-        if (!approved.includes(command.draftResolutionId)) throw Object.assign(new Error('The document is not an approved frozen draft resolution.'), { code: 'document_not_approved' });
+        if (!approved.includes(command.draftResolutionId)) throw new ConflictError('The document is not an approved frozen draft resolution.', 'document_not_approved');
         break;
       }
       case 'recognize_cotw_speaker': {
-        if (state.activeSession?.kind !== 'consultation_of_whole') throw Object.assign(new Error('No consultation of the whole is active.'), { code: 'invalid_request' });
-        if (!delegates.some((delegate) => delegate.id === command.delegateId)) throw Object.assign(new Error('The delegate is not on the roster.'), { code: 'invalid_request' });
+        if (state.activeSession?.kind !== 'consultation_of_whole') throw new ValidationError('No consultation of the whole is active.', 'invalid_request');
+        if (!delegates.some((delegate) => delegate.id === command.delegateId)) throw new ValidationError('The delegate is not on the roster.', 'invalid_request');
         break;
       }
       case 'close_active_session': {
-        if (state.activeSession === null) throw Object.assign(new Error('No active session to close.'), { code: 'invalid_request' });
+        if (state.activeSession === null) throw new ValidationError('No active session to close.', 'invalid_request');
         break;
       }
       case 'approve_draft_resolution': {
         const document = this.documents.get(run.id, command.documentId);
         if (!document || !canTransitionStatus(document.status, 'approved') || document.currentRevision !== command.expectedRevision) {
-          throw Object.assign(new Error('The document cannot be approved at that revision.'), { code: 'invalid_request' });
+          throw new ValidationError('The document cannot be approved at that revision.', 'invalid_request');
         }
         break;
       }
@@ -193,12 +193,12 @@ export class ChairCommandService {
         const document = this.documents.get(run.id, command.documentId);
         const target = command.revisable ? 'active' : 'rejected';
         if (!document || !canTransitionStatus(document.status, target) || document.currentRevision !== command.expectedRevision) {
-          throw Object.assign(new Error('The document cannot be rejected at that revision.'), { code: 'invalid_request' });
+          throw new ValidationError('The document cannot be rejected at that revision.', 'invalid_request');
         }
         break;
       }
       case 'adjourn_committee': {
-        if (run.status === 'completed' || run.status === 'failed') throw Object.assign(new Error('The committee is already adjourned.'), { code: 'invalid_request' });
+        if (run.status === 'completed' || run.status === 'failed') throw new ValidationError('The committee is already adjourned.', 'invalid_request');
         break;
       }
     }

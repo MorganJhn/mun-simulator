@@ -112,7 +112,7 @@ export function collectRoomCandidates(
       const runtime = context.runtime.get(runtimeKey(roomId, membership.delegateId));
       const latestRoomSeq = room.latestRoomSeq;
       const lastSeenRoomSeq = runtime?.lastSeenRoomSeq ?? 0;
-      const lastMessage = (context.messages.get(roomId) ?? []).at(-1);
+      const lastMessage = context.latestMessages.get(roomId);
       const nowMs = context.nowMs;
       const nextEligible = runtime?.nextEligibleAt ? Number(runtime.nextEligibleAt) : null;
       if (nextEligible !== null && nowMs < nextEligible) continue;
@@ -241,6 +241,9 @@ interface SettleTurnInput {
   effects: CommitEffects;
   /** Messages appended by earlier turns of THIS settle (sequence allocator). */
   pendingMessages: Map<string, number>;
+  /** Ids of messages appended by earlier turns of THIS settle (reply-to
+   * targets that are valid without reading the full thread). */
+  pendingMessageIds: Set<string>;
 }
 
 /** Recompute the tie-break draws for a dispatch round (pure — same inputs
@@ -265,7 +268,11 @@ function settleOneTurn(input: SettleTurnInput): void {
     delegateId: delegate.id,
     cycle: session.cycle,
     latestRoomSeq: room?.latestRoomSeq ?? 0,
-    messageHashes: (context.messages.get(dispatch.roomId) ?? []).map((message) => message.textHash),
+    // §corrective S11 (§13.4): context freshness keys on the LATEST message
+    // (id + hash) — hashing every historical message forced full-thread
+    // reads on every plan.
+    latestMessageId: context.latestMessages.get(dispatch.roomId)?.id ?? null,
+    latestMessageHash: context.latestMessages.get(dispatch.roomId)?.textHash ?? null,
   });
 
   if (controllerType !== 'human') {
@@ -375,7 +382,6 @@ function settleOneTurn(input: SettleTurnInput): void {
   session.dispatchedTurnsThisCycle += 1;
   const budget = budgetFor(context, dispatch.roomId);
   const runtime = context.runtime.get(runtimeKey(dispatch.roomId, delegate.id));
-  const roomMessages = context.messages.get(dispatch.roomId) ?? [];
   const latestRoomSeq = room!.latestRoomSeq;
 
   if (controllerType === 'agent') {
@@ -501,7 +507,17 @@ function settleOneTurn(input: SettleTurnInput): void {
     const pending = input.pendingMessages.get(dispatch.roomId) ?? 0;
     const roomSeq = latestRoomSeq + pending + 1;
     input.pendingMessages.set(dispatch.roomId, pending + 1);
-    const replyTo = message.replyToMessageId && roomMessages.some((item) => item.id === message.replyToMessageId) ? message.replyToMessageId : null;
+    const appendedMessageId = roomMessageIdFor(dispatch.roomId, roomSeq);
+    input.pendingMessageIds.add(appendedMessageId);
+    // §corrective S11 (§13.4): reply-to targets are validated against the
+    // messages the context actually holds — the latest committed message
+    // and this step's own appends. Validating against the full thread
+    // would force a full-history load on every plan.
+    const latestMessage = context.latestMessages.get(dispatch.roomId);
+    const replyTo = message.replyToMessageId !== undefined && message.replyToMessageId !== null
+      && (latestMessage?.id === message.replyToMessageId || input.pendingMessageIds.has(message.replyToMessageId))
+      ? message.replyToMessageId
+      : null;
     const memberIds = (context.memberships.get(dispatch.roomId) ?? []).filter((item) => item.status === 'active').map((item) => item.delegateId);
     const addressed = (message.addressedDelegateIds ?? []).filter((id) => memberIds.includes(id));
     effects.roomMessages = [...(effects.roomMessages ?? []), {
@@ -664,6 +680,7 @@ function settleRoomTurns(input: {
 }): void {
   const { run, session, context, roster, outcomes, activities, events, effects } = input;
   const pendingMessages = new Map<string, number>();
+  const pendingMessageIds = new Set<string>();
   for (const outcome of outcomes) {
     if (outcome.actorId === null) continue;
     const activity = activities.find((item) => item.id === outcome.activityId);
@@ -674,7 +691,7 @@ function settleRoomTurns(input: {
     if (!dispatch || !dispatch.roomId || !dispatch.delegateId) continue;
     const delegate = roster.find((item) => item.id === outcome.actorId);
     if (!delegate) continue;
-    settleOneTurn({ run, session, context, dispatch, delegate, outcome, controllerType: 'agent', stepSeq: run.stepSeq + 1, events, effects, pendingMessages });
+    settleOneTurn({ run, session, context, dispatch, delegate, outcome, controllerType: 'agent', stepSeq: run.stepSeq + 1, events, effects, pendingMessages, pendingMessageIds });
   }
 }
 
@@ -713,6 +730,7 @@ function reduceCycleSettlement(run: RunView, state: ProceduralState, session: Un
       events,
       effects,
       pendingMessages: new Map<string, number>(),
+      pendingMessageIds: new Set<string>(),
     });
   }
   // Open windows close at the boundary (expired).

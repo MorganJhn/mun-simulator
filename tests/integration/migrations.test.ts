@@ -55,6 +55,12 @@ const MIGRATIONS = [
   '030_participation_window_responders.sql',
   '031_submission_opportunity_index.sql',
   '032_context_telemetry_count_method.sql',
+  '033_create_run_reservation_fencing.sql',
+  '034_participation_window_context.sql',
+  '035_controller_effective_unique.sql',
+  '036_blocking_query_indexes.sql',
+  '037_planning_snapshot_indexes.sql',
+  '038_control_assignment_created_at.sql',
 ];
 
 const sha256Hex = (text: string): string => createHash('sha256').update(text).digest('hex');
@@ -254,7 +260,7 @@ describe('legacy motion backfill repair (§remediation Part VI)', () => {
     expect(rows.find((row) => row.id === motionB)?.created_at).toBe('2025-06-01T00:00:00.000Z');
     expect(rows.find((row) => row.id === 'mot_native_0000000005_000001')?.created_at).toBe('2026-02-02T00:00:00.000Z');
     expect(store.db.pragma('foreign_key_check')).toHaveLength(0);
-    expect(store.schemaVersion()).toBe(32);
+    expect(store.schemaVersion()).toBe(38);
     store.close();
   });
 });

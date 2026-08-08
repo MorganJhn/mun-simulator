@@ -7,7 +7,7 @@
  */
 import { Type, type Static } from '@sinclair/typebox';
 import { OpaqueId, ErrorResponseSchema } from './api.js';
-import { RunViewSchema } from './run.js';
+import { ProceduralPhase, RunViewSchema, RunViewResponseSchema, toRunViewResponse } from './run.js';
 import { MotionInputSchema } from './motions.js';
 
 export { ErrorResponseSchema };
@@ -56,12 +56,13 @@ export const StreamMomentSchema = Type.Object({
 
 export const StreamSnapshotResponseSchema = Type.Object({
   runId: OpaqueId(),
-  offset: Type.Integer({ minimum: 0 }),
-  limit: Type.Integer({ minimum: 0 }),
   total: Type.Integer({ minimum: 0 }),
-  hasMore: Type.Boolean(),
   latestStreamSeq: Type.Integer({ minimum: 0 }),
   moments: Type.Array(StreamMomentSchema),
+  // §corrective F2: keyset cursors — opaque strings, never numeric offsets.
+  olderCursor: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
+  newerCursor: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
+  hasEarlier: Type.Boolean(),
 }, { additionalProperties: false });
 
 export const RuntimeEventSchema = Type.Object({
@@ -95,12 +96,24 @@ export const StreamUpdatesResponseSchema = Type.Object({
   nextAfter: Type.Integer({ minimum: 0 }),
   hasMore: Type.Boolean(),
   updates: Type.Array(Type.Object({
+    runId: OpaqueId(),
     streamSeq: Type.Integer({ minimum: 0 }),
+    occurredAt: Type.String(),
+    runtimeEvent: RuntimeEventSchema,
     momentDelta: Type.Optional(Type.Object({
       kind: Type.Union([Type.Literal('added'), Type.Literal('updated')]),
       moment: StreamMomentSchema,
     }, { additionalProperties: false })),
-    runtimeEvent: Type.Optional(RuntimeEventSchema),
+    substreamMomentDelta: Type.Optional(Type.Object({
+      kind: Type.Union([Type.Literal('added'), Type.Literal('updated')]),
+      moment: StreamMomentSchema,
+    }, { additionalProperties: false })),
+    signals: Type.Array(Type.Union([
+      Type.Literal('activity.updated'), Type.Literal('trace.updated'), Type.Literal('step.committed'),
+      Type.Literal('run.control_updated'), Type.Literal('run.status_changed'), Type.Literal('participation.updated'),
+      Type.Literal('document.updated'), Type.Literal('chair.capabilities_changed'), Type.Literal('motion.updated'),
+      Type.Literal('session.updated'),
+    ])),
   }, { additionalProperties: false })),
 }, { additionalProperties: false });
 
@@ -141,7 +154,7 @@ export const RunControlViewSchema = Type.Object({
 // Runs (GET /api/v1/runs), motions (GET /api/v2/runs/:runId/motions)
 // ---------------------------------------------------------------------------
 
-export const RunListResponseSchema = Type.Array(RunViewSchema);
+export const RunListResponseSchema = Type.Array(RunViewResponseSchema);
 export { RunViewSchema };
 
 export const MotionViewResponseSchema = Type.Object({
@@ -186,6 +199,11 @@ export const CommitteeDocumentViewSchema = Type.Object({
   visibilityScope: Type.Union([
     Type.Literal('public'), Type.Literal('committee'), Type.Literal('private'),
   ]),
+  workflowKind: Type.Union([
+    Type.Literal('standard'), Type.Literal('position_paper'),
+  ]),
+  rejectionCode: Type.Union([Type.String(), Type.Null()]),
+  rejectionSummary: Type.Union([Type.String(), Type.Null()]),
 }, { additionalProperties: false });
 
 export const DocumentsListResponseSchema = Type.Array(CommitteeDocumentViewSchema);
@@ -193,6 +211,71 @@ export const DocumentsListResponseSchema = Type.Array(CommitteeDocumentViewSchem
 // ---------------------------------------------------------------------------
 // Participation windows (GET /api/v2/runs/:runId/opportunities)
 // ---------------------------------------------------------------------------
+
+/** §corrective S5: the authoritative typed execution context of a window —
+ * all non-user-authored terminal-tool values. Operator surfaces only;
+ * never exported publicly and never in public event payloads (§7.4). */
+export const ParticipationWindowContextSchema = Type.Union([
+  Type.Object({
+    kind: Type.Literal('motion_intent'),
+    toolOpportunityId: Type.String({ minLength: 1 }),
+    allowedMotionTypes: Type.Array(Type.String({ minLength: 1 })),
+    approvedDraftResolutions: Type.Array(Type.Object({ id: Type.String({ minLength: 1 }), title: Type.String(), revision: Type.Integer({ minimum: 0 }) }, { additionalProperties: false })),
+  }, { additionalProperties: false }),
+  Type.Object({
+    kind: Type.Literal('procedural_vote'),
+    toolOpportunityId: Type.String({ minLength: 1 }),
+    ballotId: Type.String(),
+    motionId: Type.String(),
+  }, { additionalProperties: false }),
+  Type.Object({
+    kind: Type.Literal('floor_request'),
+    toolOpportunityId: Type.String({ minLength: 1 }),
+    sessionId: Type.String(),
+  }, { additionalProperties: false }),
+  Type.Object({
+    kind: Type.Literal('recognized_speech'),
+    toolOpportunityId: Type.String({ minLength: 1 }),
+    sessionId: Type.String(),
+  }, { additionalProperties: false }),
+  Type.Object({
+    kind: Type.Literal('substream_room_turn'),
+    toolOpportunityId: Type.String({ minLength: 1 }),
+    roomId: Type.String(),
+    parentSessionId: Type.String(),
+    cycle: Type.Integer({ minimum: 0 }),
+    latestRoomSeq: Type.Integer({ minimum: 0 }),
+    allowedTerminalActions: Type.Array(Type.String({ minLength: 1 })),
+    primaryDocument: Type.Union([Type.Object({ id: Type.String({ minLength: 1 }), currentRevision: Type.Integer({ minimum: 0 }) }, { additionalProperties: false }), Type.Null()]),
+  }, { additionalProperties: false }),
+  Type.Object({
+    kind: Type.Literal('presentation_question'),
+    toolOpportunityId: Type.String({ minLength: 1 }),
+    draftResolutionId: Type.String(),
+    revision: Type.Integer({ minimum: 0 }),
+    clauseOptions: Type.Array(Type.Object({ id: Type.String({ minLength: 1 }), label: Type.String() }, { additionalProperties: false })),
+  }, { additionalProperties: false }),
+  Type.Object({
+    kind: Type.Literal('presentation_answer'),
+    toolOpportunityId: Type.String({ minLength: 1 }),
+    draftResolutionId: Type.String(),
+    revision: Type.Integer({ minimum: 0 }),
+    questionId: Type.String(),
+    clauseOptions: Type.Array(Type.Object({ id: Type.String({ minLength: 1 }), label: Type.String() }, { additionalProperties: false })),
+  }, { additionalProperties: false }),
+  Type.Object({
+    kind: Type.Literal('document_action'),
+    toolOpportunityId: Type.String({ minLength: 1 }),
+    documentId: Type.String(),
+    currentRevision: Type.Integer({ minimum: 0 }),
+    clauses: Type.Array(Type.Object({
+      id: Type.String({ minLength: 1 }),
+      section: Type.Union([Type.Literal('preambulatory'), Type.Literal('operative')]),
+      revision: Type.Integer({ minimum: 0 }),
+      subclauses: Type.Array(Type.Object({ id: Type.String({ minLength: 1 }), revision: Type.Integer({ minimum: 0 }) }, { additionalProperties: false })),
+    }, { additionalProperties: false })),
+  }, { additionalProperties: false }),
+]);
 
 export const ParticipationWindowViewSchema = Type.Object({
   id: OpaqueId(),
@@ -221,6 +304,13 @@ export const ParticipationWindowViewSchema = Type.Object({
   closedStepId: Type.Union([OpaqueId(), Type.Null()]),
   createdAt: Type.String(),
   updatedAt: Type.String(),
+  /** §corrective S5: the terminal tool's opportunity id (distinct from the
+   * durable window id); null on legacy windows. */
+  toolOpportunityId: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
+  contextVersion: Type.Integer({ minimum: 1 }),
+  /** §corrective S5: the authoritative typed execution context; null on
+   * legacy windows. */
+  context: Type.Union([ParticipationWindowContextSchema, Type.Null()]),
 }, { additionalProperties: false });
 
 export const ParticipationWindowsResponseSchema = Type.Array(ParticipationWindowViewSchema);
@@ -287,6 +377,8 @@ export const SubstreamDocumentSchema = Type.Object({
   id: Type.String({ minLength: 1 }),
   title: Type.String(),
   topic: Type.String(),
+  currentRevision: Type.Integer({ minimum: 0 }),
+  primaryRoomId: Type.Union([Type.String(), Type.Null()]),
 }, { additionalProperties: false });
 
 export const SubstreamOpportunitySchema = Type.Object({
@@ -314,17 +406,175 @@ export const SubstreamRoomResponseSchema = Type.Object({
     Type.Null(),
   ]),
   members: Type.Array(SubstreamMemberSchema),
-  messages: Type.Array(SubstreamMessageSchema),
   budgets: Type.Array(SubstreamBudgetSchema),
   document: Type.Union([SubstreamDocumentSchema, Type.Null()]),
   myOpportunities: Type.Array(SubstreamOpportunitySchema),
 }, { additionalProperties: false });
 
+/** §corrective S10 (§12.3): one paged message transport — no args = latest
+ * tail, `before` = preceding older page, `after` = only newer messages. */
 export const SubstreamMessagesResponseSchema = Type.Object({
   messages: Type.Array(SubstreamMessageSchema),
-  nextAfter: Type.Integer({ minimum: 0 }),
+  oldestRoomSeq: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
   latestRoomSeq: Type.Integer({ minimum: 0 }),
-  hasMore: Type.Boolean(),
+  hasOlder: Type.Boolean(),
+  hasNewer: Type.Boolean(),
+  nextBefore: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
+  nextAfter: Type.Integer({ minimum: 0 }),
+}, { additionalProperties: false });
+
+// ---------------------------------------------------------------------------
+// §corrective S13 (§15.3): controller, submission, position-paper, health,
+// export-metadata and Chair response contracts — the routes declare these
+// schemas so the wire can never silently drift from the contract.
+// ---------------------------------------------------------------------------
+
+export const ControllerAssignmentResponseSchema = Type.Object({
+  id: Type.String({ minLength: 1 }),
+  runId: Type.String({ minLength: 1 }),
+  delegateId: Type.String({ minLength: 1 }),
+  controllerType: Type.Union([Type.Literal('agent'), Type.Literal('human'), Type.Literal('assisted')]),
+  principalId: Type.Union([Type.String(), Type.Null()]),
+  agentProfileId: Type.Union([Type.String(), Type.Null()]),
+  activeFromStepSeq: Type.Integer({ minimum: 0 }),
+  activeThroughStepSeq: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
+  status: Type.Union([Type.Literal('scheduled'), Type.Literal('active'), Type.Literal('ended')]),
+  createdAt: Type.String(),
+}, { additionalProperties: false });
+export const ControllerAssignmentsResponseSchema = Type.Array(ControllerAssignmentResponseSchema);
+export const ControllerTransitionResponseSchema = Type.Object({
+  changed: Type.Boolean(),
+  assignment: Type.Union([ControllerAssignmentResponseSchema, Type.Null()]),
+}, { additionalProperties: false });
+
+/** The wire submission result is the persisted row (snake_case): the
+ * service returns store rows directly, and the web only consumes
+ * {status, commandId}. */
+export const SubmissionResultResponseSchema = Type.Object({
+  id: Type.String({ minLength: 1 }),
+  run_id: Type.String({ minLength: 1 }),
+  opportunity_id: Type.String({ minLength: 1 }),
+  delegate_id: Type.String({ minLength: 1 }),
+  action_type: Type.String({ minLength: 1 }),
+  payload_json: Type.String(),
+  payload_hash: Type.String(),
+  expected_step_seq: Type.Integer({ minimum: 0 }),
+  expected_phase: ProceduralPhase,
+  expected_session_id: Type.Union([Type.String(), Type.Null()]),
+  expected_opportunity_revision: Type.Integer({ minimum: 0 }),
+  principal_id: Type.String(),
+  command_id: Type.String({ minLength: 1 }),
+  status: Type.Union([Type.Literal('received'), Type.Literal('validated'), Type.Literal('rejected'), Type.Literal('consumed')]),
+  committed_step_id: Type.Union([Type.String(), Type.Null()]),
+  created_at: Type.String(),
+}, { additionalProperties: false });
+
+const ResolutionClauseSchema = Type.Object({
+  id: Type.String({ minLength: 1 }),
+  kind: Type.Union([Type.Literal('preambulatory'), Type.Literal('operative')]),
+  orderKey: Type.String(),
+  text: Type.String(),
+  revision: Type.Integer({ minimum: 0 }),
+  subclauses: Type.Array(Type.Object({
+    id: Type.String({ minLength: 1 }),
+    orderKey: Type.String(),
+    text: Type.String(),
+    revision: Type.Integer({ minimum: 0 }),
+  }, { additionalProperties: false })),
+}, { additionalProperties: false });
+const PositionPaperContentSchema = Type.Object({
+  title: Type.String(),
+  topic: Type.String(),
+  preambulatoryClauses: Type.Array(ResolutionClauseSchema),
+  operativeClauses: Type.Array(ResolutionClauseSchema),
+}, { additionalProperties: false });
+export const PositionPaperDocumentSchema = Type.Object({
+  id: Type.String({ minLength: 1 }),
+  runId: Type.String({ minLength: 1 }),
+  documentType: Type.String({ minLength: 1 }),
+  status: Type.String({ minLength: 1 }),
+  editMode: Type.String({ minLength: 1 }),
+  ownerDelegateId: Type.Union([Type.String(), Type.Null()]),
+  primaryRoomId: Type.Union([Type.String(), Type.Null()]),
+  currentRevision: Type.Integer({ minimum: 0 }),
+  submittedRevision: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
+  submittedContentHash: Type.Union([Type.String(), Type.Null()]),
+  createdByDelegateId: Type.String({ minLength: 1 }),
+  createdStepSeq: Type.Integer({ minimum: 0 }),
+  createdAt: Type.String(),
+  updatedAt: Type.String(),
+  visibilityScope: Type.String({ minLength: 1 }),
+  workflowKind: Type.String({ minLength: 1 }),
+  rejectionCode: Type.Union([Type.String(), Type.Null()]),
+  rejectionSummary: Type.Union([Type.String(), Type.Null()]),
+}, { additionalProperties: false });
+export const PositionPaperRevisionSchema = Type.Object({
+  id: Type.String({ minLength: 1 }),
+  documentId: Type.String({ minLength: 1 }),
+  revision: Type.Integer({ minimum: 0 }),
+  parentRevision: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
+  content: PositionPaperContentSchema,
+  contentHash: Type.String(),
+  settlementCycle: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
+  committedStepId: Type.Union([Type.String(), Type.Null()]),
+  createdAt: Type.String(),
+}, { additionalProperties: false });
+export const PositionPaperResponseSchema = Type.Object({
+  document: PositionPaperDocumentSchema,
+  revisions: Type.Array(PositionPaperRevisionSchema),
+}, { additionalProperties: false });
+export const PositionPaperRevisionResultSchema = Type.Object({
+  documentId: Type.String({ minLength: 1 }),
+  revision: Type.Integer({ minimum: 0 }),
+  changed: Type.Boolean(),
+}, { additionalProperties: false });
+
+export const HealthResponseSchema = Type.Object({
+  ok: Type.Boolean(),
+  checks: Type.Record(Type.String(), Type.Boolean()),
+}, { additionalProperties: false });
+export const ExportMetadataSchema = Type.Object({
+  id: Type.String({ minLength: 1 }),
+  path: Type.String({ minLength: 1 }),
+  contentHash: Type.String(),
+  audience: Type.Union([Type.Literal('public'), Type.Literal('operator_audit'), Type.Literal('delegate_private')]),
+  authorizedDelegateId: Type.Union([Type.String(), Type.Null()]),
+  snapshotStepSeq: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
+  createdAt: Type.String(),
+}, { additionalProperties: false });
+export const ExportsListResponseSchema = Type.Array(ExportMetadataSchema);
+
+export const ChairCapabilitiesResponseSchema = Type.Object({
+  runId: Type.String({ minLength: 1 }),
+  stepSeq: Type.Integer({ minimum: 0 }),
+  phase: ProceduralPhase,
+  controlRevision: Type.Integer({ minimum: 0 }),
+  activeSessionId: Type.Union([Type.String(), Type.Null()]),
+  actions: Type.Array(Type.Object({
+    action: Type.String({ minLength: 1 }),
+    enabled: Type.Boolean(),
+    reason: Type.Optional(Type.String()),
+    eligibleDelegateIds: Type.Optional(Type.Array(Type.String())),
+    eligibleDocumentIds: Type.Optional(Type.Array(Type.String())),
+    constraints: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+  }, { additionalProperties: false })),
+}, { additionalProperties: false });
+export const ChairCommandResponseSchema = Type.Object({
+  id: Type.String({ minLength: 1 }),
+  runId: Type.String({ minLength: 1 }),
+  commandType: Type.String({ minLength: 1 }),
+  payload: Type.Record(Type.String(), Type.Unknown()),
+  requestHash: Type.String(),
+  expectedStepSeq: Type.Integer({ minimum: 0 }),
+  expectedPhase: ProceduralPhase,
+  expectedControlRevision: Type.Integer({ minimum: 0 }),
+  expectedActiveSessionId: Type.Union([Type.String(), Type.Null()]),
+  status: Type.Union([Type.Literal('accepted'), Type.Literal('running'), Type.Literal('completed'), Type.Literal('rejected'), Type.Literal('cancelled')]),
+  acceptedStepId: Type.Union([Type.String(), Type.Null()]),
+  rejectionCode: Type.Union([Type.String(), Type.Null()]),
+  rejectionSummary: Type.Union([Type.String(), Type.Null()]),
+  createdAt: Type.String(),
+  completedAt: Type.Union([Type.String(), Type.Null()]),
 }, { additionalProperties: false });
 
 // ---------------------------------------------------------------------------

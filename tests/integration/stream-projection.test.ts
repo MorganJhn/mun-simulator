@@ -16,6 +16,10 @@ import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { buildServer } from '../../apps/api/src/server.js';
 
+// §corrective F1: the live stream needs an operator to resolve the
+// omniscient view (the envelope carries delegate-private deltas).
+process.env.MUN_OPERATOR_TOKEN = 'projection-operator-token';
+
 async function setup() {
   const root = mkdtempSync(join(tmpdir(), 'mun-projection-'));
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
@@ -37,7 +41,7 @@ describe('stream projection (v2)', () => {
   it('projects committed state into moments that match the v1 records', async () => {
     const { store, app, run } = await setup();
     await driveSteps(app, run.id, 12);
-    const snapshot = app.streamSnapshot(run.id, 0, 500) as { latestStreamSeq: number; moments: Array<Record<string, unknown>> };
+    const snapshot = app.streamSnapshot(run.id, { limit: 200 });
     expect(snapshot.latestStreamSeq).toBe(app.spine.latestSeq(run.id));
     const moments = snapshot.moments;
 
@@ -87,7 +91,7 @@ describe('stream projection (v2)', () => {
     store.close();
   });
 
-  it('serves a live SSE feed with stream_seq ids, allowed names, and revisions', async () => {
+  it('serves a live SSE feed with one canonical envelope per stream sequence', async () => {
     const { store, app, run } = await setup();
     const server = buildServer(app);
     await server.listen({ host: '127.0.0.1', port: 0 });
@@ -95,11 +99,15 @@ describe('stream projection (v2)', () => {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 15_000);
     try {
-      const response = await fetch(`http://127.0.0.1:${port}/api/v2/runs/${run.id}/live`, { signal: controller.signal });
+      // §corrective F1: an operator with an omniscient view receives the
+      // canonical envelope — one `live.update` frame per durable sequence,
+      // carrying moment delta + signals. Everything else (trace node names,
+      // stream.moment_* split frames) was consolidated into the envelope.
+      const response = await fetch(`http://127.0.0.1:${port}/api/v2/runs/${run.id}/live`, { signal: controller.signal, headers: { 'X-MUN-View': 'omniscient', Authorization: `Bearer ${process.env.MUN_OPERATOR_TOKEN ?? ''}` } });
       const reader = response.body!.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
-      const seen: Array<{ id: number; event: string; data: Record<string, unknown> }> = [];
+      const seen: Array<{ id: number; event: string; data: { streamSeq: number; momentDelta?: { moment: { revision: number; id: string } }; signals: string[] } }> = [];
       const drain = async () => {
         const { value, done } = await reader.read();
         if (done) return;
@@ -117,24 +125,25 @@ describe('stream projection (v2)', () => {
       };
       store.db.prepare("UPDATE runs SET status='running' WHERE id=?").run(run.id);
       await app.advanceOneStep(run.id);
-      for (let guard = 0; guard < 40 && !seen.some((item) => item.event === 'step.committed'); guard += 1) await drain();
+      for (let guard = 0; guard < 40 && !seen.some((item) => item.data.signals?.includes('step.committed')); guard += 1) await drain();
       controller.abort();
-      expect(seen.some((item) => item.event === 'step.committed')).toBe(true);
-      const allowed = new Set(['stream.moment_added', 'stream.moment_updated', 'activity.updated', 'trace.node_added', 'trace.node_updated', 'trace.node_completed', 'step.committed', 'run.control_updated', 'run.status_changed', 'participation.updated']);
-      for (const item of seen) expect(allowed.has(item.event)).toBe(true);
+      expect(seen.some((item) => item.data.signals?.includes('step.committed'))).toBe(true);
+      // ONE frame per durable sequence, all under the canonical event name.
+      expect(seen.length).toBeGreaterThan(0);
+      for (const item of seen) expect(item.event).toBe('live.update');
       const ids = seen.map((item) => item.id);
-      // Several messages may share one stream_seq (moment delta + mapped
-      // event name); ids must be non-decreasing and always equal a stream seq.
-      expect([...ids].sort((a, b) => a - b)).toEqual(ids);
+      expect([...new Set(ids)].length).toBe(ids.length); // no duplicate frames
+      expect([...ids].sort((a, b) => a - b)).toEqual(ids); // non-decreasing
       const latest = app.spine.latestSeq(run.id);
       for (const id of ids) expect(id).toBeGreaterThanOrEqual(1);
       expect(Math.max(...ids)).toBeLessThanOrEqual(latest);
-      const momentEvents = seen.filter((item) => item.event === 'stream.moment_added' || item.event === 'stream.moment_updated');
+      // The committed step produced a moment delta with a revisioned moment.
+      const momentEvents = seen.filter((item) => item.data.momentDelta !== undefined);
       expect(momentEvents.length).toBeGreaterThan(0);
       for (const item of momentEvents) {
-        const moment = item.data.moment as { revision: number; id: string } | undefined;
-        expect(moment?.revision).toBeGreaterThanOrEqual(1);
-        expect(typeof moment?.id).toBe('string');
+        const moment = item.data.momentDelta!.moment;
+        expect(moment.revision).toBeGreaterThanOrEqual(1);
+        expect(typeof moment.id).toBe('string');
       }
       await server.close();
     } finally {
@@ -146,11 +155,11 @@ describe('stream projection (v2)', () => {
   it('rebuilds the projection deterministically', async () => {
     const { store, app, run } = await setup();
     await driveSteps(app, run.id, 8);
-    const before = app.streamSnapshot(run.id, 0, 500).moments as Array<Record<string, unknown>>;
+    const before = app.streamSnapshot(run.id, { limit: 200 }).moments;
     const beforeLatest = app.spine.latestSeq(run.id);
     const rebuilt = app.rebuildProjection(run.id);
     expect(rebuilt.lastStreamSeq).toBe(beforeLatest);
-    const after = app.streamSnapshot(run.id, 0, 500).moments as Array<Record<string, unknown>>;
+    const after = app.streamSnapshot(run.id, { limit: 200 }).moments;
     expect(after.map((moment) => moment.id).sort()).toEqual(before.map((moment) => moment.id).sort());
     // Deterministic: revisions replay identically.
     expect(after.map((moment) => ({ id: moment.id, revision: moment.revision, status: moment.status }))).toEqual(before.map((moment) => ({ id: moment.id, revision: moment.revision, status: moment.status })));

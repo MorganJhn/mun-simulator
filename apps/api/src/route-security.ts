@@ -51,7 +51,6 @@ export const ROUTE_SECURITY: Record<string, RouteSecurity> = {
 
   // ---- controllers (operator) ----
   'GET /api/v2/runs/:runId/controllers': 'operator',
-  'POST /api/v2/runs/:runId/controllers': 'operator',
   'POST /api/v2/runs/:runId/delegates/:delegateId/controller': 'operator',
 
   // ---- opportunities / submissions (operator listing; delegate submission) ----

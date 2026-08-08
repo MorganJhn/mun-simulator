@@ -47,10 +47,17 @@ describe('delegate control', () => {
     expect(assignment.controllerType).toBe('human');
     expect(assignment.status).toBe('active');
     expect(assignment.principalId).toBe('principal-1');
-    // A second assignment while one is active is rejected.
-    expect(() => app.assignDelegateController(runId, delegateId, 'assisted', 'principal-2')).toThrow(/already has/);
+    // §corrective S7 (§9.1): a second write is a TRANSITION — the active
+    // assignment is ended and the new controller inserted atomically;
+    // exactly one effective row remains.
+    const second = app.assignDelegateController(runId, delegateId, 'assisted', 'principal-2');
+    expect(second.controllerType).toBe('assisted');
+    expect(second.status).toBe('active');
+    const afterTransition = app.listControllerAssignments(runId);
+    expect(afterTransition.filter((row) => row.status === 'active')).toHaveLength(1);
+    expect(afterTransition.find((row) => row.id === assignment.id)?.status).toBe('ended');
     // Ending returns the delegate to agent control.
-    const ended = app.delegateControl(runId).endAssignment(runId, assignment.id);
+    const ended = app.delegateControl(runId).endAssignment(runId, second.id);
     expect(ended.status).toBe('ended');
     const assignments = app.listControllerAssignments(runId);
     expect(assignments.filter((row) => row.status === 'active')).toHaveLength(0);
@@ -171,7 +178,7 @@ describe('delegate control', () => {
     const engine = new SimulationEngine(store, new DeterministicMockAdapter('no_action', {}));
     await leasedAdvance(store, engine, runId);
     const delegateId = app.store.delegates(runId)[0]!.id;
-    const { documentId } = app.revisePositionPaper(runId, delegateId, { title: 'Position of the delegation', clauses: [{ section: 'operative', text: 'The committee should publish verification annexes.' }] });
+    const { documentId } = app.revisePositionPaper(runId, delegateId, { title: 'Position of the delegation', topic: 'Committee procedure', clauses: [{ section: 'operative', text: 'The committee should publish verification annexes.' }] });
     const paper = app.positionPaper(runId, delegateId);
     expect(paper).not.toBeNull();
     expect(paper!.document.documentType).toBe('position_paper');
@@ -182,5 +189,45 @@ describe('delegate control', () => {
     expect(after.document.status).toBe('submitted');
     expect(documentId).toBe(after.document.id);
     store.close();
+  });
+
+  it('§corrective S7 (§9.6): concurrent transitions cannot create two effective rows', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-delegate-race-'));
+    const dbPath = join(root, 'db.sqlite');
+    // Two independent application instances over the SAME database file —
+    // the partial unique index is the only cross-process guard.
+    const storeA = new HarnessDatabase(dbPath);
+    const storeB = new HarnessDatabase(dbPath);
+    const appA = new HarnessApplication(storeA, SCENARIOS, join(root, 'exports'));
+    const appB = new HarnessApplication(storeB, SCENARIOS, join(root, 'exports'));
+    await appA.createRun({ scenarioId: 'motion-matrix', seed: 'delegate-race', mode: 'mock', mockProfile: 'no_action' });
+    const runId = (storeA.db.prepare('SELECT id FROM runs').get() as { id: string }).id;
+    const delegateId = storeA.delegates(runId)[0]!.id;
+    const stepSeq = appA.getRun(runId).stepSeq;
+    // Two independent application instances over the SAME database file —
+    // the partial unique index is the only cross-process guard. Transitions
+    // serialize: the second either sees the first's committed row and
+    // transitions it (both fulfilled, one effective row remains) or races
+    // the insert and fails with a typed conflict.
+    const results = await Promise.allSettled([
+      (async () => appA.changeDelegateController(runId, delegateId, 'human', stepSeq, 'principal-race'))(),
+      (async () => appB.changeDelegateController(runId, delegateId, 'human', stepSeq, 'principal-race'))(),
+    ]);
+    for (const result of results) {
+      if (result.status === 'rejected') expect((result.reason as { code?: string }).code).toBe('conflict');
+    }
+    const effective = storeA.db.prepare("SELECT * FROM delegate_control_assignments WHERE run_id=? AND delegate_id=? AND status IN ('active','scheduled')").all(runId, delegateId) as Array<Record<string, unknown>>;
+    expect(effective).toHaveLength(1);
+    // The database-level invariant: a second effective row for the same
+    // delegate is rejected outright (uq_delegate_control_effective).
+    expect(() => storeA.db.prepare("INSERT INTO delegate_control_assignments (id,run_id,delegate_id,controller_type,principal_id,active_from_step_seq,status) VALUES ('asg_dup', ?, ?, 'human',NULL,0,'active')").run(runId, delegateId)).toThrow(/UNIQUE constraint failed/);
+    // History stays valid: exactly one row — the winner's effective one (the
+    // loser's transaction rolled back entirely, or its row was ended by the
+    // serialized transition).
+    const history = storeA.db.prepare('SELECT status FROM delegate_control_assignments WHERE run_id=? AND delegate_id=?').all(runId, delegateId) as Array<{ status: string }>;
+    expect(history.filter((row) => row.status === 'active').length).toBe(1);
+    expect(history.length).toBeLessThanOrEqual(2);
+    storeA.close();
+    storeB.close();
   });
 });

@@ -16,15 +16,11 @@ export type Limits = {
   speechRate: number;
 };
 
-export type RunConfig = {
-  scenarioId: string;
-  seed: string;
-  mode: 'mock' | 'provider';
-  mockProfile: 'happy_path' | 'no_action' | 'fault_injection';
-  rosterSize: number;
-  provider: ProviderConfig;
-  limits: Limits;
-};
+// §corrective S13 (§15.6): the web consumes the WIRE run config — imported
+// from contracts so the client type can never silently drift from the API.
+// (ProviderConfig/Limits below remain local: they are the SETTINGS form's
+// draft shape, not the run-wire shape.)
+export type { RunConfigResponse as RunConfig, RunViewResponse as Run } from '../../../packages/contracts/src/index.js';
 
 /** §3.4/§3.5: persistent control state — the UI derives lifecycle from
  * these fields (activeAttemptId, desiredState, stopRequested,
@@ -53,17 +49,6 @@ export type RunControlView = {
 
 export type ControlAction = 'play_next' | 'start_auto' | 'pause_after_step' | 'stop_now' | 'resume';
 
-export type Run = {
-  id: string;
-  status: string;
-  phase: string;
-  stepSeq: number;
-  seed: string;
-  mode: 'mock' | 'provider';
-  config: RunConfig;
-  createdAt: string;
-  updatedAt: string;
-};
 
 /** §Phase-2: generic motion view served by the v2 motions API. */
 export type MotionInput =
@@ -284,33 +269,61 @@ export type StreamMoment = {
   completedAt?: string;
 };
 
-/** GET /api/v2/runs/:runId/stream (§20.1, §10.2): full-state snapshot,
- * paginated by stable moment ordering. `after` is an OFFSET, not a stream
- * sequence — incremental updates have their own cursor. */
+/** GET /api/v2/runs/:runId/stream (§20.1, §corrective F2): full-state
+ * snapshot, paginated by STABLE KEYSET CURSORS. `before`/`after` are opaque
+ * moment cursors — never numeric offsets — so a growing live tail cannot
+ * shift already-loaded pages. `total` is display metadata only. */
 export type StreamSnapshot = {
   runId: string;
-  offset: number;
-  limit: number;
   total: number;
-  hasMore: boolean;
   latestStreamSeq: number;
   moments: StreamMoment[];
+  /** Opaque cursor of the oldest moment on this page, when older history
+   * exists — pass it as `before` to fetch the previous page. */
+  olderCursor: string | null;
+  /** Opaque cursor of the newest moment on this page, when newer history
+   * exists — pass it as `after` to fetch the next page. */
+  newerCursor: string | null;
+  /** Convenience for `olderCursor !== null`. */
+  hasEarlier: boolean;
 };
 
-/** GET /api/v2/runs/:runId/stream-updates (§10.2): incremental feed paged by
- * runtime-event sequence — the ONLY incremental cursor. */
+/** §corrective F1: GET /api/v2/runs/:runId/stream-updates — the canonical
+ * LiveUpdateEnvelope feed: ONE runtime sequence → ONE update (moment delta,
+ * substream delta, signals). The SSE /live edge derives the same shape. */
+export type LiveSignal =
+  | 'activity.updated'
+  | 'trace.updated'
+  | 'step.committed'
+  | 'run.control_updated'
+  | 'run.status_changed'
+  | 'participation.updated'
+  | 'document.updated'
+  | 'chair.capabilities_changed'
+  | 'motion.updated'
+  | 'session.updated';
+
+export type LiveUpdateEnvelope = {
+  runId: string;
+  streamSeq: number;
+  occurredAt: string;
+  runtimeEvent: unknown;
+  momentDelta?: {
+    kind: 'added' | 'updated';
+    moment: StreamMoment;
+  };
+  substreamMomentDelta?: {
+    kind: 'added' | 'updated';
+    moment: StreamMoment;
+  };
+  signals: LiveSignal[];
+};
+
 export type StreamUpdatePage = {
   runId: string;
   after: number;
   latestStreamSeq: number;
-  updates: Array<{
-    streamSeq: number;
-    momentDelta?: {
-      kind: 'added' | 'updated';
-      moment: StreamMoment;
-    };
-    runtimeEvent?: unknown;
-  }>;
+  updates: LiveUpdateEnvelope[];
   nextAfter: number;
   hasMore: boolean;
 };
@@ -763,18 +776,18 @@ export type SubstreamSession = {
   finalCycle: boolean;
 };
 
-/** GET /api/v2/runs/:runId/substreams/:roomId (contract §C). */
+/** GET /api/v2/runs/:runId/substreams/:roomId (contract §C) — message
+ * history travels ONLY on the paged /messages transport (§corrective S10). */
 export type SubstreamDetail = {
   room: SubstreamSummary;
   session: SubstreamSession | null;
   members: SubstreamMember[];
-  messages: SubstreamMessage[];
   budgets: SubstreamBudget[];
   document: SubstreamDocument | null;
   myOpportunities: SubstreamOpportunity[];
 };
 
-export type SubstreamMessagesResponse = { messages: SubstreamMessage[]; nextAfter: number; latestRoomSeq: number; hasMore: boolean };
+export type SubstreamMessagesResponse = { messages: SubstreamMessage[]; oldestRoomSeq: number | null; latestRoomSeq: number; hasOlder: boolean; hasNewer: boolean; nextBefore: number | null; nextAfter: number };
 export type SubstreamMembersResponse = { members: SubstreamMember[] };
 export type SubstreamActionResponse = { room: SubstreamSummary; members: SubstreamMember[]; myMembership: SubstreamMember | null };
 export type SubstreamSubmissionResponse = { opportunityId: string; status: string };

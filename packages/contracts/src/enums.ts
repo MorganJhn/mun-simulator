@@ -45,6 +45,7 @@ export type RoomAction = (typeof ROOM_ACTION_VALUES)[number];
 
 export const DOCUMENT_OPERATION_VALUES = [
   'set_title',
+  'set_topic',
   'add_clause',
   'edit_clause',
   'delete_clause',

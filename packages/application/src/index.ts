@@ -6,11 +6,12 @@ import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 import { loadScenario } from '../../scenario/src/index.js';
 import { HarnessDatabase, NodeLivePublisher, SqliteDocumentRepository, SqliteRunControlRepository, SqliteRuntimeEventStore, SqliteStreamMomentRepository, SqliteTraceRepository, SqliteWorkerLeaseRepository } from '../../persistence/src/index.js';
+import { encodeMomentCursor, type MomentCursor } from '../../persistence/src/index.js';
 import { executeFencedSystemCommit } from './fenced-commit.js';
 import { SimulationEngine, initialState } from '../../engine/src/index.js';
 import { DeterministicMockAdapter, OpenCodeGoAdapter } from '../../providers/src/index.js';
 import { isApprovedCredentialOrigin, normalizeProviderOrigin, resolveProviderProfile, type ProviderCredentialSource, type ResolvedProviderProfile } from '../../providers/src/origin-policy.js';
-import type { CommitEffects } from '../../persistence/src/index.js';
+import type { CommitEffects, CreateReservationLease } from '../../persistence/src/index.js';
 import type { ProposedDocumentCommit } from './document-service.js';
 import { positionPaperReplaceOperations, type DocumentOperation } from '../../domain/src/document-operations.js';
 import type { ChairCapabilities, ChairCommandRequest, ChairCommandView, DelegateActionSubmission, DelegateControlAssignment, DelegateControllerType } from '../../contracts/src/index.js';
@@ -19,8 +20,9 @@ import { createExports } from '../../export/src/index.js';
 import { parseRunTraces, type InvocationTrace } from '../../traces/src/index.js';
 import { RuntimeEventService } from './runtime-event-service.js';
 import { CommitteeStreamProjector } from './stream-projector.js';
+import { buildLiveUpdate, type LiveUpdateEnvelope, type LiveSignal } from './live-update.js';
 import { SqlitePollingPublisher } from './polling-publisher.js';
-import { ConflictError, ValidationError } from './errors.js';
+import {ConflictError, ForbiddenError, NotFoundError, ValidationError} from './errors.js';
 import { CreateRunIdempotency } from './create-run-idempotency.js';
 import type { MUNView } from './visibility.js';
 import type { CommitteeDocumentRevisionView, CommitteeDocumentView } from '../../domain/src/documents.js';
@@ -45,28 +47,39 @@ export type {
   SubstreamSubmissionBody,
   SubstreamSummary,
 } from './substream-service.js';
+export { buildLiveUpdate, signalsFor, LIVE_SIGNALS } from './live-update.js';
+export type { LiveSignal, LiveUpdateEnvelope } from './live-update.js';
 import type { LivePublisher, WorkerLeaseRepository } from '../../ports/src/index.js';
 import type { MockProfile, RunConfig, RunView } from '../../contracts/src/index.js';
 import type { ControlAction, RunBlockingState, RunControlView, RunExecutionMode } from '../../domain/src/run-control.js';
 import type { RuntimeEvent } from '../../domain/src/runtime-event.js';
 import type { StreamMoment } from '../../domain/src/stream-moment.js';
 
-/** §10.2: incremental stream feed paged by runtime-event sequence. */
+/** §10.2: incremental stream feed paged by runtime-event sequence.
+ * Each update is the canonical LiveUpdateEnvelope — one durable sequence,
+ * one envelope, shared with the SSE /live edge. */
 export interface StreamUpdatePage {
   runId: string;
   after: number;
   latestStreamSeq: number;
-  updates: Array<{
-    streamSeq: number;
-    momentDelta?: {
-      kind: 'added' | 'updated';
-      moment: StreamMoment;
-    };
-    runtimeEvent?: RuntimeEvent;
-  }>;
+  updates: LiveUpdateEnvelope[];
   nextAfter: number;
   hasMore: boolean;
 }
+
+/** §corrective F2: one keyset-addressed page of the materialized stream. */
+export interface StreamSnapshotPage {
+  runId: string;
+  moments: StreamMoment[];
+  latestStreamSeq: number;
+  olderCursor: string | null;
+  newerCursor: string | null;
+  hasEarlier: boolean;
+  /** Display metadata only; never a pagination anchor. */
+  total: number;
+}
+
+const cursorOf = (moment: StreamMoment): MomentCursor => ({ firstStreamSeq: moment.firstStreamSeq, lastStreamSeq: moment.lastStreamSeq, id: moment.id });
 
 export class HarnessApplication {
   private readonly engines = new Map<string,SimulationEngine>(); private readonly busy = new Set<string>();
@@ -111,8 +124,15 @@ export class HarnessApplication {
     this.control = new ControlService(store, this.spine, new SqliteRunControlRepository(store.db), this.recovery);
     this.engineFactory = options?.engineFactory;
     this.documents = new DocumentService(store, new SqliteDocumentRepository(store.db));
-    this.createIdempotency = new CreateRunIdempotency(store, (input, commandId) => this.createRun(input as CreateRunInput, commandId));
+    this.createIdempotency = new CreateRunIdempotency(store, (input, lease) => this.createRun(input as CreateRunInput, lease.commandId, lease));
     this.coordinator = new RunCoordinator(store, this.control, this.leases, (runId, opts) => this.advanceOneStep(runId, opts));
+  }
+  /** §corrective F3: dispose the polling publisher BEFORE the database
+   * closes — a poll against a closed store would otherwise trip the poll
+   * error guard at teardown. The coordinator's per-run loops are
+   * transactional and idempotent, so no extra drain is required here. */
+  close(): void {
+    this.pollingPublisher.stop();
   }
   /** §16.3/§16.4: apply a control action (short transaction) and wake the coordinator. */
   applyControl(runId: string, action: ControlAction, executionMode?: RunExecutionMode): void {
@@ -140,30 +160,24 @@ export class HarnessApplication {
   blockingStateFor(runId: string): RunBlockingState {
     const windows = this.store.participationWindowRows(runId, 'open');
     if (windows.length === 0) return { kind: 'none' };
-    // Who has CONSUMED their response per window (a validated-but-unconsumed
-    // submission leaves the run blocked until the resume advance commits it).
-    const responded = new Map<string, Set<string>>();
-    for (const submission of this.store.submissionRows(runId)) {
-      const key = String(submission.opportunity_id);
-      const set = responded.get(key) ?? new Set<string>();
-      if (submission.status === 'consumed') set.add(String(submission.delegate_id));
-      responded.set(key, set);
-    }
-    // Open opportunities also name non-responders (room turns, questions).
-    const outstanding = new Map<string, Set<string>>();
-    for (const opportunity of this.store.roomOpportunities(runId, ['open'])) {
-      const key = String(opportunity.window_id);
-      const set = outstanding.get(key) ?? new Set<string>();
-      set.add(String(opportunity.delegate_id));
-      outstanding.set(key, set);
-    }
+    const windowIds = windows.map((window) => String(window.id));
+    // §corrective S9 (§11.2/§11.3): ONLY consumed responses for the OPEN
+    // windows and ONLY open room opportunities for those windows — never a
+    // full submission/history scan of the run.
+    const responded = this.store.consumedResponderSets(runId, windowIds);
+    const outstanding = this.store.openRoomOpportunityResponders(runId, windowIds);
     const waitingFor = (window: Record<string, unknown>): string[] => {
       const byWindow = new Set<string>(outstanding.get(String(window.id)) ?? []);
       let required: string[] = [];
       try { required = JSON.parse(String(window.required_delegate_ids ?? '[]')) as string[]; } catch { required = []; }
       for (const delegateId of required) byWindow.add(delegateId);
       const done = responded.get(String(window.id)) ?? new Set<string>();
-      return [...byWindow].filter((delegateId) => !done.has(delegateId) && this.delegateControl(runId).controllerTypeOf(runId, delegateId) !== 'agent');
+      const candidates = [...byWindow].filter((delegateId) => !done.has(delegateId));
+      if (candidates.length === 0) return [];
+      // §corrective S9 (§11.4): controller types load ONCE per call — no
+      // per-delegate service construction in the predicate.
+      const controllers = this.store.effectiveControllers(runId, candidates);
+      return candidates.filter((delegateId) => (controllers.get(delegateId) ?? 'agent') !== 'agent');
     };
     for (const window of windows) {
       const waiting = waitingFor(window);
@@ -193,19 +207,19 @@ export class HarnessApplication {
   }
   controlView(runId: string): RunControlView {
     const control = this.control.view(runId);
-    if (!control) throw new Error('Run not found');
+    if (!control) throw new NotFoundError('Run not found');
     // §audit CTRL-02 (§12): the blocking state is derived from the
     // authoritative deferred-execution predicate, never from
     // settlementPolicy === 'all_required'.
     const blockingState = this.blockingStateFor(runId);
     return { ...control, blockingReason: blockingState.kind === 'awaiting_delegate_input' ? 'awaiting_delegate_input' : null, blockingState };
   }
-  async createRun(input: CreateRunInput, commandId?: string): Promise<RunView> { const scenarioId=input.scenarioId??'paros-2024';const scenario=loadScenario(this.scenarioRoot,scenarioId);const mode=input.mode??'mock';const mockProfile=input.mockProfile??'happy_path';const provider=input.provider??{};const defaults=this.runtimeSettings().provider;const limits=input.limits??{};const scripted=input.mockScripting?.motionByRosterPosition??{};const mockScripting=input.mockScripting?{motionByRosterPosition:Object.fromEntries(Object.entries(scripted).map(([key,value])=>[Number(key),value]))}:undefined;const profile=mode==='provider'?this.providerProfile(provider.endpoint,provider.credentialSource,provider.apiKey):{endpoint:this.validateEndpointSyntax(provider.endpoint),apiKey:undefined as string|undefined,credentialSource:'none' as const};const config:RunConfig={scenarioId,seed:input.seed??scenario.defaultSeed,mode,mockProfile,rosterSize:scenario.delegations.length,...(mockScripting?{mockScripting}:{}),provider:{endpoint:profile.endpoint,credentialSource:profile.credentialSource,model:provider.model??input.model??defaults.model,reasoningEffort:provider.reasoningEffort??input.reasoningEffort??defaults.reasoningEffort,timeoutSeconds:provider.timeoutSeconds??defaults.timeoutSeconds,opportunityTimeoutSeconds:provider.opportunityTimeoutSeconds??defaults.opportunityTimeoutSeconds,concurrency:provider.concurrency??defaults.concurrency},limits:{preparationContinuations:limits.preparationContinuations??16,sourceReads:limits.sourceReads??12,bankCodePoints:limits.bankCodePoints??16000,notebookCodePoints:limits.notebookCodePoints??8000,conferenceContinuations:limits.conferenceContinuations??8,speechRate:limits.speechRate??130}};if(mode==='provider')await this.ensureProviderProbe(config);const id=`run_${randomUUID().replaceAll('-','')}`;const snapshotId=`snap_${randomUUID().replaceAll('-','')}`;
+  async createRun(input: CreateRunInput, commandId?: string, lease?: CreateReservationLease): Promise<RunView> { const scenarioId=input.scenarioId??'paros-2024';const scenario=loadScenario(this.scenarioRoot,scenarioId);const mode=input.mode??'mock';const mockProfile=input.mockProfile??'happy_path';const provider=input.provider??{};const defaults=this.runtimeSettings().provider;const limits=input.limits??{};const scripted=input.mockScripting?.motionByRosterPosition??{};const mockScripting=input.mockScripting?{motionByRosterPosition:Object.fromEntries(Object.entries(scripted).map(([key,value])=>[Number(key),value]))}:undefined;const profile=mode==='provider'?this.providerProfile(provider.endpoint,provider.credentialSource,provider.apiKey,provider.credentialProfileId):{endpoint:this.validateEndpointSyntax(provider.endpoint),apiKey:undefined as string|undefined,credentialSource:'none' as const};const config:RunConfig={scenarioId,seed:input.seed??scenario.defaultSeed,mode,mockProfile,rosterSize:scenario.delegations.length,...(mockScripting?{mockScripting}:{}),provider:{endpoint:profile.endpoint,credentialSource:profile.credentialSource,...(provider.credentialProfileId?{credentialProfileId:provider.credentialProfileId}:{}),model:provider.model??input.model??defaults.model,reasoningEffort:provider.reasoningEffort??input.reasoningEffort??defaults.reasoningEffort,timeoutSeconds:provider.timeoutSeconds??defaults.timeoutSeconds,opportunityTimeoutSeconds:provider.opportunityTimeoutSeconds??defaults.opportunityTimeoutSeconds,concurrency:provider.concurrency??defaults.concurrency},limits:{preparationContinuations:limits.preparationContinuations??16,sourceReads:limits.sourceReads??12,bankCodePoints:limits.bankCodePoints??16000,notebookCodePoints:limits.notebookCodePoints??8000,conferenceContinuations:limits.conferenceContinuations??8,speechRate:limits.speechRate??130}};if(mode==='provider')await this.ensureProviderProbe(config);const id=`run_${randomUUID().replaceAll('-','')}`;const snapshotId=`snap_${randomUUID().replaceAll('-','')}`;
     // §15.1: the ENTIRE bootstrap — run records, scenario sources + FTS,
     // preparation sessions, initial procedural snapshot, and (when given) the
     // create-run idempotency record — commits in ONE store transaction. No
     // run is visible before that transaction commits.
-    const run=this.store.createRun({id,snapshotId,scenario,mode,seed:config.seed,config,countries:scenario.delegations,state:initialState(),...(commandId===undefined?{}:{commandId})});
+    const run=this.store.createRun({id,snapshotId,scenario,mode,seed:config.seed,config,countries:scenario.delegations,state:initialState(),...(commandId===undefined?{}:{commandId}),...(lease===undefined?{}:{lease})});
     // §15.2: post-commit — cache the engine and publish the initial status
     // event; a publish failure must NOT remove the durable run.
     this.engines.set(id,this.engineFor(config,profile.apiKey));
@@ -218,7 +232,7 @@ export class HarnessApplication {
    * the updated config. */
   replaceMockScript(runId: string, motionByRosterPosition: Record<string, { motionType: 'present_draft_resolution'; draftResolutionId: string }>): RunView {
     const run = this.store.getRun(runId);
-    if (!run) throw new Error('Run not found');
+    if (!run) throw new NotFoundError('Run not found');
     const config: RunConfig = {
       ...run.config,
       mockScripting: { motionByRosterPosition: Object.fromEntries(Object.entries(motionByRosterPosition).map(([key, value]) => [Number(key), value])) },
@@ -250,11 +264,11 @@ export class HarnessApplication {
   }
   /** Resolve the effective provider profile (credential binding policy) for
    * provider-mode endpoints. Never throws for mock mode. */
-  private providerProfile(endpoint: string | undefined, credentialSource: ProviderCredentialSource | undefined, apiKey: string | undefined): ResolvedProviderProfile {
-    return resolveProviderProfile({ endpoint, credentialSource, apiKey });
+  private providerProfile(endpoint: string | undefined, credentialSource: ProviderCredentialSource | undefined, apiKey: string | undefined, credentialProfileId?: string): ResolvedProviderProfile {
+    return resolveProviderProfile({ endpoint, credentialSource, apiKey, credentialProfileId });
   }
   runtimeSettings(): {provider:{id:'opencode-go-v1';apiKeyConfigured:boolean;endpoint:string;model:string;reasoningEffort:string;timeoutSeconds:number;opportunityTimeoutSeconds:number;concurrency:number};runtime:{host:string;port:number}} { const configuredConcurrency=Number(process.env.MUN_PROVIDER_CONCURRENCY??5);const concurrency=Number.isInteger(configuredConcurrency)&&configuredConcurrency>=1&&configuredConcurrency<=50?configuredConcurrency:5;const configuredPort=Number(process.env.MUN_PORT??4310);const port=Number.isInteger(configuredPort)&&configuredPort>=1&&configuredPort<=65535?configuredPort:4310;const endpoint=this.validateEndpointSyntax();return {provider:{id:'opencode-go-v1',apiKeyConfigured:Boolean(process.env.OPENCODE_GO_API_KEY?.trim())&&isApprovedCredentialOrigin(endpoint),endpoint,model:'deepseek-v4-flash',reasoningEffort:'high',timeoutSeconds:120,opportunityTimeoutSeconds:480,concurrency},runtime:{host:process.env.MUN_HOST??'127.0.0.1',port}};}
-  private engineFor(config:RunConfig, explicitApiKey?: string):SimulationEngine { if (this.engineFactory) return this.engineFactory(config); const provider=config.mode==='mock'?new DeterministicMockAdapter(config.mockProfile, { ...(config.mockScripting ?? {}), ...(process.env.MUN_E2E_HOLD_SEED ? { holdSeed: process.env.MUN_E2E_HOLD_SEED, holdMs: Number(process.env.MUN_E2E_HOLD_MS ?? 3000) } : {}) }):new OpenCodeGoAdapter(this.providerProfile(config.provider.endpoint, config.provider.credentialSource, explicitApiKey).apiKey??explicitApiKey,config.provider.endpoint,config.provider.model);return new SimulationEngine(this.store,provider,this.spine); }
+  private engineFor(config:RunConfig, explicitApiKey?: string):SimulationEngine { if (this.engineFactory) return this.engineFactory(config); const provider=config.mode==='mock'?new DeterministicMockAdapter(config.mockProfile, { ...(config.mockScripting ?? {}), ...(process.env.MUN_E2E_HOLD_SEED ? { holdSeed: process.env.MUN_E2E_HOLD_SEED, holdMs: Number(process.env.MUN_E2E_HOLD_MS ?? 3000) } : {}) }):new OpenCodeGoAdapter(this.providerProfile(config.provider.endpoint, config.provider.credentialSource, explicitApiKey, config.provider.credentialProfileId).apiKey??explicitApiKey,config.provider.endpoint,config.provider.model);return new SimulationEngine(this.store,provider,this.spine); }
   private engine(run:RunView):SimulationEngine { const cached=this.engines.get(run.id);if(cached)return cached;const engine=this.engineFor(run.config);this.engines.set(run.id,engine);return engine; }
   /** Legacy CLI path: run until the next natural boundary (deprecated: use v2 control). */
   async runToPause(runId: string): Promise<RunView> { this.applyControl(runId, 'start_auto', 'boundary'); await this.coordinator.waitForIdle(runId); return this.getRun(runId); }
@@ -269,17 +283,17 @@ export class HarnessApplication {
       // §B2: the direct path must be fenced like any worker: busy-guard first
       // (no lease is taken for a request that cannot run), then acquire a
       // real run_control lease and refresh it for the step's duration.
-      if (this.busy.has(runId)) throw Object.assign(new Error('The run is resolving another step.'), { code: 'run_busy' });
+      if (this.busy.has(runId)) throw new ConflictError('The run is resolving another step.', 'run_busy');
       this.busy.add(runId);
       const owner = `test-${randomUUID()}`;
       const acquired = this.leases.acquire({ runId, owner, ttlMs: 30_000, now: new Date().toISOString() });
-      if (!acquired.ok) { this.busy.delete(runId); throw Object.assign(new Error('A worker lease is already held.'), { code: 'run_worker_alive' }); }
+      if (!acquired.ok) { this.busy.delete(runId); throw new ConflictError('A worker lease is already held.', 'run_worker_alive'); }
       lease = { owner, epoch: acquired.epoch };
       opts = { workerOwner: owner, workerEpoch: acquired.epoch, signal: new AbortController().signal };
       heartbeat = setInterval(() => { this.control.heartbeat(runId, owner, acquired.epoch, new Date(Date.now() + 30_000).toISOString()); }, 5_000);
     }
     try {
-      const run = this.store.getRun(runId); if (!run) throw new Error('Run not found');
+      const run = this.store.getRun(runId); if (!run) throw new NotFoundError('Run not found');
       const result = await this.engine(run).advance(runId, { ...(opts?.workerOwner === undefined ? {} : { workerOwner: opts.workerOwner }), ...(opts?.workerEpoch === undefined ? {} : { workerEpoch: opts.workerEpoch }), ...(opts?.signal === undefined ? {} : { signal: opts.signal }) });
       this.spine.catchUpFrom(runId);
       return result;
@@ -300,14 +314,14 @@ export class HarnessApplication {
     this.recovery.recover(runId);
     return this.store.getRun(runId)!;
   }
-  getRun(runId:string):RunView{const run=this.store.getRun(runId);if(!run)throw new Error('Run not found');return run;}
+  getRun(runId:string):RunView{const run=this.store.getRun(runId);if(!run)throw new NotFoundError('Run not found');return run;}
   listScenarios():Array<{id:string;name:string;committee:string;agenda:string;delegates:number}>{return readdirSync(this.scenarioRoot,{withFileTypes:true}).filter((entry)=>entry.isDirectory()).map((entry)=>loadScenario(this.scenarioRoot,entry.name)).sort((left,right)=>left.id.localeCompare(right.id)).map((scenario)=>({id:scenario.id,name:scenario.name,committee:scenario.committee,agenda:scenario.agenda,delegates:scenario.delegations.length}));}
   integrity(runId:string):ReturnType<HarnessDatabase['integrity']>{return this.store.integrity(runId,this.exportRoot);}
   /** §audit PERF-09: cheap per-run health for interactive surfaces. */
   fastHealth(runId:string):ReturnType<HarnessDatabase['fastHealth']>{return this.store.fastHealth(runId);}
   createExports(runId:string,outputRoot=this.exportRoot,audience: 'public' | 'operator_audit' = 'operator_audit'):ReturnType<typeof createExports>{return createExports(this.store,runId,outputRoot,audience);}
   listExports(runId: string, audience?: 'public' | 'operator_audit' | 'delegate_private'): unknown[] { return this.store.listExports(runId, audience); }
-  readExport(runId:string,artifact:string):Buffer{const root=resolve(this.exportRoot);const directory=resolve(root,runId);const target=resolve(directory,artifact);const path=relative(directory,target);if(path.startsWith('..')||path.includes(`..${String.fromCharCode(47)}`))throw new Error('Unsafe export path');if(!existsSync(target))throw new Error('Export not found');const actualRoot=realpathSync(root);const actualTarget=realpathSync(target);if(relative(actualRoot,actualTarget).startsWith('..'))throw new Error('Unsafe export path');return readFileSync(actualTarget);}
+  readExport(runId:string,artifact:string):Buffer{const root=resolve(this.exportRoot);const directory=resolve(root,runId);const target=resolve(directory,artifact);const path=relative(directory,target);if(path.startsWith('..')||path.includes(`..${String.fromCharCode(47)}`))throw new Error('Unsafe export path');if(!existsSync(target))throw new NotFoundError('Export not found');const actualRoot=realpathSync(root);const actualTarget=realpathSync(target);if(relative(actualRoot,actualTarget).startsWith('..'))throw new Error('Unsafe export path');return readFileSync(actualTarget);}
   /** §Phase-7: procedural Chair control — accept a command (idempotent by
    * command id; the chair_commands row and the application-command record
    * commit together). The engine executes it on its next advance. */
@@ -316,13 +330,13 @@ export class HarnessApplication {
   }
   chairCapabilities(runId: string): ChairCapabilities {
     const run = this.store.getRun(runId);
-    if (!run) throw Object.assign(new Error('Run not found'), { code: 'not_found' });
+    if (!run) throw new NotFoundError('Run not found', 'not_found');
     return this.engine(run).chairCommandService().capabilities(runId);
   }
   // §Phase-7 controller-neutral delegate surface.
   delegateControl(runId: string): DelegateControlService {
     const run = this.store.getRun(runId);
-    if (!run) throw Object.assign(new Error('Run not found'), { code: 'not_found' });
+    if (!run) throw new NotFoundError('Run not found', 'not_found');
     return this.engine(run).delegateControlService();
   }
   /** §remediation: authoritative delegate grants for a principal (server-side
@@ -378,31 +392,45 @@ export class HarnessApplication {
     if (!document) return null;
     return { document, revisions: this.documents.listRevisions(runId, document.id) };
   }
-  revisePositionPaper(runId: string, delegateId: string, input: { title: string; topic?: string; clauses?: Array<{ section: 'preambulatory' | 'operative'; text: string }> }): { documentId: string; revision: number } {
+  revisePositionPaper(runId: string, delegateId: string, input: { title: string; topic: string; clauses: Array<{ section: 'preambulatory' | 'operative'; text: string }> }): { documentId: string; revision: number; changed: boolean } {
+    // §corrective S8 (§10.2): whole-paper replacement requires ALL three
+    // fields — omitted clauses/topic are invalid requests, while
+    // `clauses: []` deliberately clears the paper. Topic is editable as a
+    // canonical `set_topic` operation (§10.3), never silently ignored.
+    if (input.topic.trim().length === 0) throw new ValidationError('The topic must not be empty.', 'invalid_request');
     let documentId = this.positionPaper(runId, delegateId)?.document.id;
     if (!documentId) {
-      const created = this.documents.createDocument({ runId, delegateId, documentType: 'position_paper', title: input.title, topic: input.topic ?? input.title, context: 'preparation' });
+      const created = this.documents.createDocument({ runId, delegateId, documentType: 'position_paper', title: input.title, topic: input.topic, context: 'preparation' });
       this.commitDocumentProposal(runId, 'document.created', 'document.created', created.events, created.effects);
       documentId = created.effects.documentCreates?.[0]?.id;
       if (!documentId) throw new Error('Position paper was not created');
     }
     const document = this.documents.get(runId, documentId);
-    if (!document) throw new Error('Position paper not found');
+    if (!document) throw new NotFoundError('Position paper not found');
     const revision = document.currentRevision;
     // §audit DOC-01 (§15): a whole-paper revision REPLACES the prior draft.
     // The operations are a document-diff against the current content — edit
     // matching clauses, delete removed clauses, insert new clauses, move
     // reordered clauses — never an additive replay that duplicates ids.
     const currentRevisionView = this.documents.getRevision(runId, documentId, revision);
-    if (!currentRevisionView) throw new Error(`Position paper revision ${revision} not found`);
-    const operations = positionPaperReplaceOperations(currentRevisionView.content, { title: input.title, ...(input.clauses === undefined ? {} : { clauses: input.clauses }) }, documentId, revision);
+    if (!currentRevisionView) throw new NotFoundError(`Position paper revision ${revision} not found`);
+    const operations = positionPaperReplaceOperations(currentRevisionView.content, input, documentId, revision);
+    // §corrective S8 (§10.4): identical content → NO operations → no staged
+    // rows, no revision, no fake commit. Return the persisted head unchanged.
+    if (operations.length === 0) {
+      return { documentId, revision, changed: false };
+    }
     const proposal = this.documents.settleAndStageDocumentOperations({ runId, delegateId, documentId, opportunityId: `opp_pos_${runId}_${delegateId}_${revision}`, rationale: 'Position paper revision', operations, context: 'preparation', controllerType: 'delegate' });
     this.commitDocumentProposal(runId, 'document.operations', 'document.operations', proposal.events, proposal.effects);
-    return { documentId, revision: revision + 1 };
+    // §corrective S8 (§10.5): return the PERSISTED head after the fenced
+    // commit — never the predicted `revision + 1`.
+    const persisted = this.documents.get(runId, documentId);
+    if (!persisted) throw new NotFoundError('Position paper not found after revision');
+    return { documentId, revision: persisted.currentRevision, changed: persisted.currentRevision !== revision };
   }
   submitPositionPaper(runId: string, delegateId: string): void {
     const current = this.positionPaper(runId, delegateId);
-    if (!current) throw Object.assign(new Error('No position paper to submit.'), { code: 'not_found' });
+    if (!current) throw new NotFoundError('No position paper to submit.', 'not_found');
     const revision = current.revisions.find((item) => item.revision === current.document.currentRevision);
     if (!revision) throw new Error('No current revision');
     const submitted = this.documents.submitDocument({ runId, documentId: current.document.id, delegateId, opportunityId: `opp_pos_submit_${runId}_${delegateId}`, submittedRevision: current.document.currentRevision, contentHash: revision.contentHash });
@@ -410,14 +438,14 @@ export class HarnessApplication {
   }
   async executeCommand(runId: string, commandId: string, type: 'advance_one_step'|'run_to_pause'|'pause'|'resume'|'export'): Promise<unknown> {
     // An unknown run is a 404, never an FK-constraint 500 from the command row.
-    if (!this.getRun(runId)) throw new Error('Run not found');
+    if (!this.getRun(runId)) throw new NotFoundError('Run not found');
     // §17: command records with canonical request hash; repeats replay.
     const request = { runId, type };
     const record = this.store.getCommandRecord(commandId);
     if (record) {
       const requestHash = sha256Canonical(request);
       if (record.runId !== runId || record.type !== type || record.requestHash !== requestHash) {
-        throw Object.assign(new Error('The Idempotency-Key belongs to a different request.'), { code: 'idempotency_conflict' });
+        throw new ConflictError('The Idempotency-Key belongs to a different request.', 'idempotency_conflict');
       }
       if (record.status === 'completed') return record.resultJson ? JSON.parse(record.resultJson) : undefined;
       if (record.status === 'failed') {
@@ -449,44 +477,55 @@ export class HarnessApplication {
       throw error;
     }
   }
-  getState(runId:string,stepSeq?:number):Record<string,unknown>{if(stepSeq===undefined)return this.store.state(runId);return this.store.stateAtStep(runId,stepSeq);}
+  getState(runId:string,stepSeq?:number):Record<string,unknown>{if(!this.store.getRun(runId))throw new NotFoundError('Run not found');if(stepSeq===undefined)return this.store.state(runId);return this.store.stateAtStep(runId,stepSeq);}
   listSteps(runId:string):unknown[]{return this.store.listSteps(runId);}
   listInvocations(runId:string):unknown[]{return this.store.listInvocations(runId);}
   listProviderCalls(runId:string):unknown[]{return this.store.listProviderMessages(runId);}
   listToolCalls(runId:string):unknown[]{return this.store.listToolCalls(runId);}
   listContext(runId:string):unknown[]{return this.store.listContext(runId);}
-  /** §10.2: full-state snapshot with normal pagination by stable moment ordering. */
-  streamSnapshot(runId: string, offset: number, limit: number, view: MUNView = 'omniscient'): { runId: string; offset: number; limit: number; total: number; hasMore: boolean; latestStreamSeq: number; moments: unknown[] } {
+  /** §corrective F2: full-state snapshot with STABLE keyset pagination.
+   * The live tail can grow while older pages are loaded; an offset anchor
+   * would shift underneath retained pages, so pages are addressed by an
+   * opaque (first_stream_seq, last_stream_seq, id) cursor. `total` is
+   * display metadata only — never a pagination anchor. */
+  streamSnapshot(runId: string, options: { limit: number; before?: MomentCursor; after?: MomentCursor }, view: MUNView = 'omniscient'): StreamSnapshotPage {
     // Sync first: a projection-version mismatch triggers a rebuild, which
     // emits a technical notice and advances the stream — read latest after.
     this.projector.syncTo(runId, this.spine.latestSeq(runId));
     const latest = this.spine.latestSeq(runId);
     const publicOnly = view === 'public';
     const repo = new SqliteStreamMomentRepository(this.store.db);
+    const limit = Math.max(1, Math.min(200, options.limit));
+    let moments: StreamMoment[];
+    if (options.before !== undefined) moments = repo.listBefore(runId, options.before, limit, publicOnly);
+    else if (options.after !== undefined) moments = repo.listAfter(runId, options.after, limit, publicOnly);
+    else moments = repo.listTail(runId, limit, publicOnly);
+    // Both continuation cursors are computed for every page: the page can be
+    // entered from either side (before/after), so it must advertise the way
+    // out in both directions.
+    const oldest = moments[0];
+    const newest = moments[moments.length - 1];
+    const olderCursor = oldest !== undefined && repo.hasBefore(runId, cursorOf(oldest), publicOnly)
+      ? encodeMomentCursor(cursorOf(oldest))
+      : null;
+    const newerCursor = newest !== undefined && repo.hasAfter(runId, cursorOf(newest), publicOnly)
+      ? encodeMomentCursor(cursorOf(newest))
+      : null;
     const total = repo.countForRun(runId, publicOnly);
-    const moments = repo.listPage(runId, offset, limit, publicOnly);
-    return { runId, offset, limit, total, hasMore: offset + moments.length < total, latestStreamSeq: latest, moments };
+    return { runId, moments, latestStreamSeq: latest, olderCursor, newerCursor, hasEarlier: olderCursor !== null, total };
   }
 
   /** §10.2: incremental stream updates paged by the runtime-event sequence. */
+  /** §corrective F1: incremental stream updates paged by the runtime-event
+   * sequence. One runtime event → one LiveUpdateEnvelope (moment delta +
+   * signals), identical to the SSE /live projection. */
   streamUpdates(runId: string, after: number, limit: number, view: MUNView = 'omniscient'): StreamUpdatePage {
     const latest = this.spine.latestSeq(runId);
     const events = this.spine.store.list(runId, after, limit);
-    const publicOnly = view === 'public';
-    const updates: StreamUpdatePage['updates'] = [];
+    const updates: LiveUpdateEnvelope[] = [];
     for (const event of events) {
-      // §12.2: public mode never exposes delegate-private or omniscient events.
-      if (publicOnly && event.visibility !== 'public' && event.visibility !== 'system') continue;
-      const delta = this.projector.applyForSse(event);
-      const created = delta.created ? this.projector.moment(delta.created) : undefined;
-      const updated = delta.updated ? this.projector.moment(delta.updated) : undefined;
-      const visible = (moment: { visibility: string }): boolean => !publicOnly || moment.visibility === 'public' || moment.visibility === 'system';
-      const momentDelta = created !== undefined && visible(created)
-        ? { kind: 'added' as const, moment: created }
-        : updated !== undefined && visible(updated)
-          ? { kind: 'updated' as const, moment: updated }
-          : undefined;
-      updates.push({ streamSeq: event.streamSeq, ...(momentDelta === undefined ? {} : { momentDelta }), runtimeEvent: event });
+      const envelope = buildLiveUpdate(event, this.projector.applyForSse(event), (id) => this.projector.moment(id), view);
+      if (envelope !== null) updates.push(envelope);
     }
     // The cursor advances past EVERY event in the page (included or
     // visibility-filtered) so a private tail never stalls pagination.
@@ -507,11 +546,11 @@ export class HarnessApplication {
     if (!document) return undefined;
     // §audit PRIV-01: only public-scope documents are readable outside the
     // operator view; committee and private documents are not spectator data.
-    if (!operator && document.visibilityScope !== 'public') throw Object.assign(new Error('The document is not public.'), { code: 'visibility_forbidden' });
+    if (!operator && document.visibilityScope !== 'public') throw new ForbiddenError('The document is not public.', 'visibility_forbidden');
     return document;
   }
   listDocumentRevisions(runId: string, documentId: string, view: MUNView): CommitteeDocumentRevisionView[] {
-    this.getDocument(runId, documentId, view);
+    if (!this.getDocument(runId, documentId, view)) throw new NotFoundError(`Document ${documentId} not found`);
     return this.documents.listRevisions(runId, documentId);
   }
   getDocumentRevision(runId: string, documentId: string, revision: number, view: MUNView): CommitteeDocumentRevisionView | undefined {
@@ -567,7 +606,7 @@ export class HarnessApplication {
     failure: { message: string } | null;
   } {
     const activity = this.store.activityRow(runId, activityId);
-    if (!activity) throw new Error('Activity not found');
+    if (!activity) throw new NotFoundError('Activity not found');
     const attempt = activity.step_attempt_id ? this.store.attemptRow(runId, activity.step_attempt_id as string) : undefined;
     const committedStep = activity.committed_step_id ? this.store.stepRow(runId, activity.committed_step_id as string) : undefined;
     const effects = committedStep ? (JSON.parse((committedStep.effects_json as string) ?? '{}') as Record<string, unknown>) : {};
@@ -585,7 +624,7 @@ export class HarnessApplication {
   /** §20.4: persisted trace tree as a flat node list with self-contained refs. */
   activityTrace(runId: string, activityId: string): { runId: string; activityId: string; nodes: unknown[]; refs: Record<string, Record<string, unknown>> } {
     const nodes = new SqliteTraceRepository(this.store.db).tree(runId, activityId);
-    if (!nodes.length && !this.store.activityExists(runId, activityId)) throw new Error('Activity not found');
+    if (!nodes.length && !this.store.activityExists(runId, activityId)) throw new NotFoundError('Activity not found');
     const refs: Record<string, Record<string, unknown>> = {};
     for (const node of nodes) {
       const metadata = node.metadata;
@@ -615,7 +654,7 @@ export class HarnessApplication {
     randomDraws: ReturnType<typeof randomDrawView>[];
   } {
     const step = this.store.stepRow(runId, stepId);
-    if (!step) throw new Error('Step not found');
+    if (!step) throw new NotFoundError('Step not found');
     const row = step as Record<string, unknown>;
     const stepSeq = Number(row.step_seq);
     const attemptId = this.store.attemptIdForCommittedStep(runId, stepId);
@@ -639,12 +678,12 @@ export class HarnessApplication {
   rebuildProjection(runId: string): { appliedEvents: number; lastStreamSeq: number; projectionVersion: number; alreadyInProgress: boolean } { return this.projector.rebuild(runId); }
   traces(runId:string):InvocationTrace[]{return parseRunTraces({messages:this.store.traceMessages(runId) as never, toolCalls:this.store.traceToolCalls(runId) as never, invocations:this.store.traceInvocations(runId) as never, context:this.store.traceContext(runId) as never, sessions:this.store.traceSessions(runId) as never});}
   listProviderProbes():unknown[]{return this.store.listProviderProbes();}
-  async probeProvider(input: ProviderProbeInput = {}): Promise<Record<string,unknown>> { const mode=input.mode??'mock'; const profile=input.mockProfile??'happy_path'; const model=input.model??'deepseek-v4-flash'; const reasoningEffort=input.reasoningEffort??'high'; const resolved=mode==='mock'?{endpoint:this.validateEndpointSyntax(input.endpoint),apiKey:undefined as string|undefined,credentialSource:'none' as const}:this.providerProfile(input.endpoint,input.credentialSource,input.apiKey);const endpoint=resolved.endpoint;const adapter=mode==='mock'?new DeterministicMockAdapter(profile):new OpenCodeGoAdapter(resolved.apiKey,endpoint,model); const capability=await adapter.probe({reasoningEffort}); const configHash=this.providerConfigHash(adapter.id,mode,profile,endpoint,model,reasoningEffort,resolved.credentialSource); this.store.saveProviderProbe(`probe_${createHash('sha256').update(configHash).digest('hex').slice(0,20)}`,adapter.id,model,configHash,mode==='mock'?'local':new URL(endpoint).origin,JSON.stringify(capability),new Date().toISOString()); return capability; }
-  private providerConfigHash(providerId:string,mode:'mock'|'provider',mockProfile:MockProfile,endpoint:string,model:string,reasoningEffort:string,credentialSource?:string):string{return createHash('sha256').update(JSON.stringify({providerId,mode,mockProfile,endpoint,model,reasoningEffort,credentialSource:credentialSource??'opencode_go',timeoutSeconds:120})).digest('hex');}
-  private async ensureProviderProbe(config:RunConfig):Promise<void>{const providerId='opencode-go-v1';const hash=this.providerConfigHash(providerId,'provider',config.mockProfile,config.provider.endpoint,config.provider.model,config.provider.reasoningEffort,config.provider.credentialSource);try{const capability=this.store.providerProbe(providerId,config.provider.model,hash)??await this.probeProvider({mode:'provider',mockProfile:config.mockProfile,endpoint:config.provider.endpoint,credentialSource:config.provider.credentialSource,model:config.provider.model,reasoningEffort:config.provider.reasoningEffort});const efforts=capability.reasoningEfforts;if(!efforts||typeof efforts!=='object'||Array.isArray(efforts)||(efforts as Record<string,unknown>)[config.provider.reasoningEffort]!==true)throw new Error(`Provider probe does not support reasoning effort ${config.provider.reasoningEffort}.`);}catch(error){throw Object.assign(new Error(error instanceof Error?error.message:'Provider capability probe failed.'),{code:'provider_capability_error'});}}
+  async probeProvider(input: ProviderProbeInput = {}): Promise<Record<string,unknown>> { const mode=input.mode??'mock'; const profile=input.mockProfile??'happy_path'; const model=input.model??'deepseek-v4-flash'; const reasoningEffort=input.reasoningEffort??'high'; const resolved=mode==='mock'?{endpoint:this.validateEndpointSyntax(input.endpoint),apiKey:undefined as string|undefined,credentialSource:'none' as const}:this.providerProfile(input.endpoint,input.credentialSource,input.apiKey,input.credentialProfileId);const endpoint=resolved.endpoint;const adapter=mode==='mock'?new DeterministicMockAdapter(profile):new OpenCodeGoAdapter(resolved.apiKey,endpoint,model); const capability=await adapter.probe({reasoningEffort}); const configHash=this.providerConfigHash(adapter.id,mode,profile,endpoint,model,reasoningEffort,resolved.credentialSource); this.store.saveProviderProbe(`probe_${createHash('sha256').update(configHash).digest('hex').slice(0,20)}`,adapter.id,model,configHash,mode==='mock'?'local':new URL(endpoint).origin,JSON.stringify(capability),new Date().toISOString()); return capability; }
+  private providerConfigHash(providerId:string,mode:'mock'|'provider',mockProfile:MockProfile,endpoint:string,model:string,reasoningEffort:string,credentialSource?:string,credentialProfileId?:string):string{return createHash('sha256').update(JSON.stringify({providerId,mode,mockProfile,endpoint,model,reasoningEffort,credentialSource:credentialSource??'opencode_go',credentialProfileId:credentialProfileId??null,timeoutSeconds:120})).digest('hex');}
+  private async ensureProviderProbe(config:RunConfig):Promise<void>{const providerId='opencode-go-v1';const hash=this.providerConfigHash(providerId,'provider',config.mockProfile,config.provider.endpoint,config.provider.model,config.provider.reasoningEffort,config.provider.credentialSource,config.provider.credentialProfileId);try{const capability=this.store.providerProbe(providerId,config.provider.model,hash)??await this.probeProvider({mode:'provider',mockProfile:config.mockProfile,endpoint:config.provider.endpoint,credentialSource:config.provider.credentialSource,credentialProfileId:config.provider.credentialProfileId,model:config.provider.model,reasoningEffort:config.provider.reasoningEffort});const efforts=capability.reasoningEfforts;if(!efforts||typeof efforts!=='object'||Array.isArray(efforts)||(efforts as Record<string,unknown>)[config.provider.reasoningEffort]!==true)throw new Error(`Provider probe does not support reasoning effort ${config.provider.reasoningEffort}.`);}catch(error){throw Object.assign(new Error(error instanceof Error?error.message:'Provider capability probe failed.'),{code:'provider_capability_error'});}}
 }
 
 type ProviderOverride = Partial<RunConfig['provider']> & { /** §audit SEC-01: explicit credential for credentialSource 'explicit_dev' only. Never persisted. */ apiKey?: string };
 type LimitOverride = Partial<RunConfig['limits']>;
 type CreateRunInput = { scenarioId?: string; seed?: string; mode?: 'mock'|'provider'; mockProfile?: MockProfile; model?: string; reasoningEffort?: string; provider?:ProviderOverride; limits?:LimitOverride; /** §Phase-4: deterministic mock scripting for API/CLI runs. */ mockScripting?: RunConfig['mockScripting'] };
-type ProviderProbeInput = { mode?: 'mock'|'provider'; mockProfile?: MockProfile; endpoint?: string | undefined; credentialSource?: ProviderCredentialSource | undefined; apiKey?: string | undefined; model?: string | undefined; reasoningEffort?: string | undefined };
+type ProviderProbeInput = { mode?: 'mock'|'provider'; mockProfile?: MockProfile; endpoint?: string | undefined; credentialSource?: ProviderCredentialSource | undefined; apiKey?: string | undefined; credentialProfileId?: string | undefined; model?: string | undefined; reasoningEffort?: string | undefined };

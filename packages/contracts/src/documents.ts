@@ -13,6 +13,11 @@ const SetTitleOperationSchema = Type.Object({
   expected_document_revision: Type.Integer({ minimum: 0 }),
   title: Type.String({ minLength: 1, maxLength: 400 }),
 }, { additionalProperties: false });
+const SetTopicOperationSchema = Type.Object({
+  type: Type.Literal('set_topic'),
+  expected_document_revision: Type.Integer({ minimum: 0 }),
+  topic: Type.String({ minLength: 1, maxLength: 400 }),
+}, { additionalProperties: false });
 const AddClauseOperationSchema = Type.Object({
   type: Type.Literal('add_clause'),
   clause_id: ClauseId(),
@@ -65,6 +70,7 @@ const CommentOperationSchema = Type.Object({
  * false on the first member rejects every variant (verified in Phase 2). */
 export const DocumentOperationSchema = Type.Union([
   SetTitleOperationSchema,
+  SetTopicOperationSchema,
   AddClauseOperationSchema,
   EditClauseOperationSchema,
   DeleteClauseOperationSchema,

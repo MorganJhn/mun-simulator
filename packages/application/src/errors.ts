@@ -76,6 +76,7 @@ export function appError(message: string, code?: string): AppError {
   switch (code) {
     case undefined:
     case 'internal_invariant':
+    case 'duplicate_tool_call':
       return new InternalInvariantError(message, code ?? 'internal_invariant');
     case 'not_found':
     case 'run_not_found':
@@ -90,19 +91,23 @@ export function appError(message: string, code?: string): AppError {
     case 'content_hash_mismatch':
     case 'invalid_status_transition':
     case 'document_not_editable':
-    case 'document_not_approved':
+    case 'provider_credential_origin_forbidden':
       return new ValidationError(message, code);
     case 'room_state_conflict':
     case 'opportunity_conflict':
     case 'revision_conflict':
     case 'idempotency_conflict':
     case 'create_reservation_lost':
+    case 'create_reservation_fenced':
     case 'create_failed':
     case 'duplicate_resolved_proposal':
     case 'conflict_cycle_limit':
     case 'command_record_lost':
     case 'run_worker_alive':
     case 'run_busy':
+    case 'run_completed':
+    case 'recovery_conflict':
+    case 'document_not_approved':
     case 'stale_expectations':
     case 'stale_execution':
     case 'worker_fenced':
@@ -112,8 +117,44 @@ export function appError(message: string, code?: string): AppError {
     case 'provider_capability_error':
     case 'provider_transport':
     case 'provider_timeout':
+    case 'provider_error':
       return new ProviderError(message, code);
     default:
       return new InternalInvariantError(message, code ?? 'internal_invariant');
   }
+}
+
+export interface HttpErrorView {
+  status: number;
+  code: string;
+  message: string;
+  details: Record<string, unknown>;
+}
+
+/** §corrective S12: ONE error→HTTP mapping for the whole API — no
+ * route-local status ladders, no message sniffing. Typed application
+ * errors decide the status by class; legacy `{ code }` errors classify
+ * through the appError table; Fastify validation is 400; an explicit
+ * statusCode (Fastify route 404s) passes through; everything else is a
+ * redacted 500. */
+export function toHttpError(error: unknown): HttpErrorView {
+  const known = error as Error & { code?: string; validation?: unknown; statusCode?: unknown; details?: unknown };
+  const message = known.message ?? String(error);
+  if (known.validation !== undefined) return { status: 400, code: 'invalid_request', message, details: {} };
+  const typed = (status: number, code: string, redact = false): HttpErrorView => ({
+    status,
+    code: known.code ?? code,
+    message: redact ? 'The server could not complete the request.' : message,
+    details: redact ? {} : ((known.details as Record<string, unknown> | null | undefined) ?? {}),
+  });
+  if (error instanceof NotFoundError) return typed(404, 'not_found');
+  if (error instanceof ForbiddenError) return typed(403, 'forbidden');
+  if (error instanceof StaleExpectationError) return typed(409, 'stale_expectations');
+  if (error instanceof ConflictError) return typed(409, 'conflict');
+  if (error instanceof ValidationError) return typed(400, 'invalid_request');
+  if (error instanceof ProviderError) return typed(422, 'provider_error');
+  if (error instanceof InternalInvariantError) return typed(500, 'internal_invariant', true);
+  if (typeof known.statusCode === 'number' && known.statusCode >= 400 && known.statusCode < 600) return typed(known.statusCode, 'internal_error');
+  if (typeof known.code === 'string') return toHttpError(appError(message, known.code));
+  return typed(500, 'internal_error', true);
 }

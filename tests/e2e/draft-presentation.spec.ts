@@ -70,15 +70,17 @@ test.describe('phase 6 draft-resolution presentation', () => {
     expect(questions.length).toBeGreaterThanOrEqual(1);
 
     // The stream projection materialized the two new moment kinds (page
-    // through the whole snapshot — the first page is dominated by step
-    // boundaries).
+    // through the whole snapshot via the keyset `before` cursor — the first
+    // page is dominated by step boundaries).
     const allMoments: Array<{ kind: string; status: string }> = [];
-    for (let offset = 0; offset < 400; offset += 100) {
-      const pageResult = (await (await page.request.get(`/api/v2/runs/${run.id}/stream?after=${offset}&limit=100`, { headers: OPERATOR_HEADERS })).json()) as { moments: Array<{ kind: string; status: string }>; hasMore: boolean; total: number };
+    let pageResult = (await (await page.request.get(`/api/v2/runs/${run.id}/stream?limit=100`, { headers: OPERATOR_HEADERS })).json()) as { moments: Array<{ kind: string; status: string }>; hasEarlier: boolean; olderCursor: string | null; total: number };
+    allMoments.push(...pageResult.moments);
+    for (let guard = 0; pageResult.hasEarlier && pageResult.olderCursor !== null && guard < 100; guard += 1) {
+      pageResult = (await (await page.request.get(`/api/v2/runs/${run.id}/stream?before=${encodeURIComponent(pageResult.olderCursor)}&limit=100`, { headers: OPERATOR_HEADERS })).json()) as { moments: Array<{ kind: string; status: string }>; hasEarlier: boolean; olderCursor: string | null; total: number };
       allMoments.push(...pageResult.moments);
-      if (!pageResult.hasMore || pageResult.moments.length === 0) break;
     }
     const kinds = allMoments.map((moment) => moment.kind);
+    console.log('DRP-DEBUG total', pageResult.total, 'collected', allMoments.length, 'firstPageHasEarlier', pageResult.hasEarlier, 'kinds', JSON.stringify([...new Set(kinds)]));
     expect(kinds).toContain('document_presentation');
     expect(kinds).toContain('question_exchange');
     const exchanges = allMoments.filter((moment) => moment.kind === 'question_exchange');

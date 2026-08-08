@@ -58,7 +58,6 @@ test.describe('phase 4 substreams', () => {
       room: { id: string };
       session: { cycle: number; remainingSeconds: number; finalCycle: boolean } | null;
       members: Array<{ delegateId: string; role: string; status: string }>;
-      messages: Array<{ roomSeq: number; text: string }>;
       budgets: Array<{ cycle: number; turnBudget: number; turnsConsumed: number }>;
       document: { id: string; currentRevision: number } | null;
     }>(page, `/api/v2/runs/${run.id}/substreams/${workspaceRoom.id}`);
@@ -67,10 +66,13 @@ test.describe('phase 4 substreams', () => {
     // room (§47: one working paper edited through its canonical room).
     expect(detail.document).not.toBeNull();
     expect(detail.document!.currentRevision).toBeGreaterThanOrEqual(1);
-    // The room ran a bounded conversation with at least the two members.
-    expect(detail.messages.length).toBeGreaterThan(0);
-    const seqs = detail.messages.map((message) => message.roomSeq);
+    // §corrective S10: the detail NEVER embeds the thread — message history
+    // is read from the paged /messages transport (latest tail).
+    const thread = await substreamGet<{ messages: Array<{ roomSeq: number }>; latestRoomSeq: number; hasOlder: boolean }>(page, `/api/v2/runs/${run.id}/substreams/${workspaceRoom.id}/messages?limit=200`);
+    expect(thread.messages.length).toBeGreaterThan(0);
+    const seqs = thread.messages.map((message) => message.roomSeq);
     expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+    expect(thread.latestRoomSeq).toBe(seqs[seqs.length - 1]!);
     expect(detail.members.filter((member) => member.status === 'active').length).toBeGreaterThanOrEqual(2);
     // Cycle budgets were consumed within their caps.
     expect(detail.budgets.length).toBeGreaterThan(0);

@@ -103,11 +103,19 @@ export function isDevCredentialOrigin(endpoint: string): boolean {
  * Throws with `code: 'invalid_request'` for unparseable endpoints and
  * `code: 'provider_credential_origin_forbidden'` when a credential would
  * leave an approved origin.
+ *
+ * §corrective S6: a run may bind a NAMED CREDENTIAL PROFILE
+ * (`credentialProfileId`). Only the non-secret id is persisted in the run
+ * config; the secret itself lives in the environment
+ * (`MUN_CREDENTIAL_PROFILE_<ID>`) so a run survives an application restart
+ * and re-resolves its credential from the profile instead of from the
+ * create request.
  */
 export function resolveProviderProfile(input: {
   endpoint?: string | undefined;
   credentialSource?: ProviderCredentialSource | undefined;
   apiKey?: string | undefined;
+  credentialProfileId?: string | undefined;
 }): ResolvedProviderProfile {
   const rawEndpoint = input.endpoint ?? process.env.MUN_PROVIDER_ENDPOINT ?? DEFAULT_PROVIDER_ENDPOINT;
   const endpoint = rawEndpoint.replace(/\/+$/, '');
@@ -118,6 +126,9 @@ export function resolveProviderProfile(input: {
   } catch (error) {
     throw Object.assign(error instanceof Error ? error : new Error('Invalid provider endpoint.'), { code: 'invalid_request' });
   }
+  if (input.credentialProfileId !== undefined && !/^[A-Za-z0-9_-]{1,64}$/.test(input.credentialProfileId)) {
+    throw Object.assign(new Error('credentialProfileId must match [A-Za-z0-9_-]{1,64}.'), { code: 'invalid_request' });
+  }
   switch (credentialSource) {
     case 'opencode_go': {
       if (!isApprovedCredentialOrigin(endpoint)) {
@@ -126,7 +137,8 @@ export function resolveProviderProfile(input: {
           { code: 'provider_credential_origin_forbidden' },
         );
       }
-      return { endpoint, apiKey: process.env.OPENCODE_GO_API_KEY?.trim() || undefined, credentialSource };
+      const apiKey = input.credentialProfileId !== undefined ? profileSecret(input.credentialProfileId) : process.env.OPENCODE_GO_API_KEY?.trim() || undefined;
+      return { endpoint, apiKey, credentialSource };
     }
     case 'none':
       return { endpoint, apiKey: undefined, credentialSource };
@@ -137,10 +149,24 @@ export function resolveProviderProfile(input: {
           { code: 'provider_credential_origin_forbidden' },
         );
       }
-      if (input.apiKey === undefined || input.apiKey === '') {
-        throw Object.assign(new Error('credentialSource "explicit_dev" requires an explicit apiKey in the request.'), { code: 'invalid_request' });
+      const apiKey = input.credentialProfileId !== undefined ? profileSecret(input.credentialProfileId) : input.apiKey;
+      if (apiKey === undefined || apiKey === '') {
+        throw Object.assign(new Error('credentialSource "explicit_dev" requires an explicit apiKey in the request or a configured credentialProfileId.'), { code: 'invalid_request' });
       }
-      return { endpoint, apiKey: input.apiKey, credentialSource };
+      return { endpoint, apiKey, credentialSource };
     }
   }
+}
+
+/** The server-side secret for a named credential profile. The secret is
+ * configured out-of-band (environment); a run only ever persists the id. */
+function profileSecret(credentialProfileId: string): string {
+  const value = process.env[`MUN_CREDENTIAL_PROFILE_${credentialProfileId}`]?.trim();
+  if (value === undefined || value === '') {
+    throw Object.assign(
+      new Error(`No server-side credential is configured for profile "${credentialProfileId}" (set MUN_CREDENTIAL_PROFILE_${credentialProfileId}).`),
+      { code: 'provider_credential_profile_unconfigured' },
+    );
+  }
+  return value;
 }

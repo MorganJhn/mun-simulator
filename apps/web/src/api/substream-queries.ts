@@ -41,13 +41,36 @@ export function useSubstream(runId: string | undefined, roomId: string | undefin
   });
 }
 
-/** Room messages — incremental by room sequence (§24.4); the room surface
- * polls only the selected room. `after` is the poll cursor (newest roomSeq
- * seen); the query keys on it so a hasMore page immediately triggers the
- * next fetch until the thread is caught up (§audit SUB-01). */
-export function useSubstreamMessages(runId: string | undefined, roomId: string | undefined, representedDelegateId: string | undefined, after = 0, refetchInterval: number | false = 2000) {
+/** Room messages — §corrective S10 (§12.3/§12.6): three EXPLICIT modes,
+ * never an automatic chase of history:
+ *   - tail: one request on room open (latest page);
+ *   - older: one request per explicit "load earlier" click (before=oldest);
+ *   - newer: the live poll (after=latestSeen) — returns only new messages.
+ * The poll cursor is the newest roomSeq SEEN, so polling never refetches
+ * history. */
+export function useSubstreamMessagesTail(runId: string | undefined, roomId: string | undefined, representedDelegateId: string | undefined) {
   return useQuery({
-    queryKey: workspaceKeys.substreamMessages(runId ?? '', roomId ?? '', representedDelegateId, after),
+    queryKey: workspaceKeys.substreamMessages(runId ?? '', roomId ?? '', representedDelegateId, 'tail', null),
+    queryFn: () => apiRequest<SubstreamMessagesResponse>(`/api/v2/runs/${runId}/substreams/${roomId}/messages?limit=200`, {
+      headers: representedHeader(representedDelegateId),
+    }),
+    enabled: Boolean(runId && roomId),
+  });
+}
+
+export function useSubstreamMessagesOlder(runId: string | undefined, roomId: string | undefined, representedDelegateId: string | undefined, before: number | null, enabled: boolean) {
+  return useQuery({
+    queryKey: workspaceKeys.substreamMessages(runId ?? '', roomId ?? '', representedDelegateId, 'older', before),
+    queryFn: () => apiRequest<SubstreamMessagesResponse>(`/api/v2/runs/${runId}/substreams/${roomId}/messages?before=${before}&limit=200`, {
+      headers: representedHeader(representedDelegateId),
+    }),
+    enabled: Boolean(runId && roomId && enabled && before !== null),
+  });
+}
+
+export function useSubstreamMessagesNewer(runId: string | undefined, roomId: string | undefined, representedDelegateId: string | undefined, after: number, refetchInterval: number | false = 2000) {
+  return useQuery({
+    queryKey: workspaceKeys.substreamMessages(runId ?? '', roomId ?? '', representedDelegateId, 'newer', after),
     queryFn: () => apiRequest<SubstreamMessagesResponse>(`/api/v2/runs/${runId}/substreams/${roomId}/messages?after=${after}&limit=200`, {
       headers: representedHeader(representedDelegateId),
     }),

@@ -1,16 +1,28 @@
 /**
- * §remediation S1: cross-process create-run idempotency.
+ * §corrective F0: cross-process create-run idempotency with FENCED
+ * reservation ownership.
  *
  * The durable `create_run_requests` reservation row is the single source of
- * truth. A process that successfully reserves a command ID owns it and may
- * create the in-process waiter that duplicates on the SAME process await
- * (§5.3 ownership rule). A duplicate that finds no local owner must NEVER
+ * truth. Every reservation is owned by a random `holderToken` + monotonic
+ * `lease_generation`; every ownership mutation (complete, fail, renew,
+ * takeover) is a CAS keyed on that pair (§fixes.md F0). A stale holder can
+ * never terminalize or renew a reservation that a new holder has taken over.
+ *
+ * A process that successfully reserves a command ID owns it and may create
+ * the in-process waiter that duplicates on the SAME process await (§5.3
+ * ownership rule). A duplicate that finds no local owner must NEVER
  * manufacture a waiter — nobody in this process could resolve it — so it
  * polls the durable reservation with a bounded backoff and terminates
  * within a defined deadline. No busy-spin polling of SQLite.
+ *
+ * While the holder bootstraps, it renews the lease on a timer (fenced by
+ * token+generation) so a healthy but slow bootstrap is never taken over;
+ * the run creation transaction itself re-validates the lease and aborts the
+ * whole create (rolling back the run) if the holder was fenced mid-flight.
  */
+import { randomUUID } from 'node:crypto';
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
-import type { HarnessDatabase } from '../../persistence/src/index.js';
+import type { CreateRequestRecord, CreateReservationLease, HarnessDatabase } from '../../persistence/src/index.js';
 import type { RunView } from '../../contracts/src/index.js';
 import { ConflictError } from './errors.js';
 
@@ -21,19 +33,15 @@ export interface CreateIdempotencyOptions {
   pollMaxIntervalMs?: number;
   /** Hard deadline for waiting on a foreign reservation in ms (default 15000). */
   pollDeadlineMs?: number;
+  /** Reservation lease TTL in ms (default 60000). The holder renews every
+   * TTL/3 while bootstrapping, so a healthy bootstrap never loses the lease. */
+  leaseTtlMs?: number;
 }
 
 const DEFAULT_POLL_BASE_INTERVAL_MS = 100;
 const DEFAULT_POLL_MAX_INTERVAL_MS = 1_000;
 const DEFAULT_POLL_DEADLINE_MS = 15_000;
-
-interface CreateRequestRecord {
-  requestHash: string;
-  status: 'reserved' | 'completed' | 'failed';
-  result: unknown | null;
-  failure: unknown | null;
-  leaseExpiresAt: string | null;
-}
+const DEFAULT_LEASE_TTL_MS = 60_000;
 
 export class CreateRunIdempotency {
   /** In-process waiters for duplicates of a create owned by THIS process. */
@@ -41,49 +49,68 @@ export class CreateRunIdempotency {
   private readonly pollBaseIntervalMs: number;
   private readonly pollMaxIntervalMs: number;
   private readonly pollDeadlineMs: number;
+  private readonly leaseTtlMs: number;
 
   constructor(
     private readonly store: HarnessDatabase,
-    private readonly bootstrap: (input: unknown, commandId: string) => Promise<RunView>,
+    private readonly bootstrap: (input: unknown, lease: CreateReservationLease) => Promise<RunView>,
     options?: CreateIdempotencyOptions,
   ) {
     this.pollBaseIntervalMs = options?.pollBaseIntervalMs ?? DEFAULT_POLL_BASE_INTERVAL_MS;
     this.pollMaxIntervalMs = options?.pollMaxIntervalMs ?? DEFAULT_POLL_MAX_INTERVAL_MS;
     this.pollDeadlineMs = options?.pollDeadlineMs ?? DEFAULT_POLL_DEADLINE_MS;
+    this.leaseTtlMs = options?.leaseTtlMs ?? DEFAULT_LEASE_TTL_MS;
   }
 
   /** Reserve-or-replay a create command idempotently across processes. */
   async create(commandId: string, input: unknown): Promise<RunView> {
     const requestHash = sha256Canonical(input);
-    if (this.store.reserveCreateRequest(commandId, requestHash)) {
-      return this.bootstrapAsHolder(commandId, input);
-    }
+    const reservation = this.store.reserveCreateRequest(commandId, requestHash, randomUUID(), new Date().toISOString(), this.leaseTtlMs);
+    if (reservation.acquired) return this.bootstrapAsHolder(reservation.lease, input);
     return this.replayOrPoll(commandId, requestHash, input);
   }
 
-  /** §5.3: only the reserving code path creates the local waiter. The
-   * durable record is terminal (completed in the bootstrap transaction, or
-   * failed) BEFORE the waiter resolves, so duplicates replay it. */
-  private async bootstrapAsHolder(commandId: string, input: unknown): Promise<RunView> {
-    let resolveWaiter!: () => void;
-    const promise = new Promise<void>((resolve) => { resolveWaiter = resolve; });
-    this.waiters.set(commandId, { promise, resolveWaiter });
+  /** §5.3: only the reserving code path creates the local waiter. While the
+   * bootstrap runs, the lease is renewed on a timer (fenced CAS); the create
+   * transaction re-validates the lease, so a fenced holder cannot commit a
+   * second run. The durable record is terminal BEFORE the waiter resolves,
+   * so duplicates replay it. */
+  private async bootstrapAsHolder(lease: CreateReservationLease, input: unknown): Promise<RunView> {
+    const { promise, resolve: resolveWaiter } = Promise.withResolvers<void>();
+    this.waiters.delete(lease.commandId);
+    this.waiters.set(lease.commandId, { promise, resolveWaiter });
+    let currentLease = lease;
+    let fenced = false;
+    const renewal = setInterval(() => {
+      const renewed = this.store.renewCreateRequestLease(currentLease, new Date().toISOString(), this.leaseTtlMs);
+      if (renewed === null) fenced = true;
+      else currentLease = renewed;
+    }, Math.max(10, Math.floor(this.leaseTtlMs / 3)));
+    renewal.unref?.();
     try {
-      return await this.bootstrap(input, commandId);
+      const run = await this.bootstrap(input, currentLease);
+      if (fenced) {
+        // The renewal lost the CAS: a new holder owns the reservation. The
+        // create transaction should already have aborted; fail closed.
+        throw new ConflictError('The create reservation was taken over while bootstrapping.', 'create_reservation_fenced');
+      }
+      return run;
     } catch (error) {
-      // §5.4: record the structured failure so duplicates replay it instead
-      // of hanging or silently re-attempting a doomed create.
-      this.store.failCreateRequest(commandId, structuredFailure(error));
+      // §5.4: record the structured failure ONLY if we still own the
+      // reservation (the CAS returns false for a fenced holder, whose
+      // failure must not overwrite the new holder's outcome).
+      this.store.failCreateRequest(currentLease, structuredFailure(error));
       throw error;
     } finally {
+      clearInterval(renewal);
       resolveWaiter();
-      if (this.waiters.get(commandId)?.resolveWaiter === resolveWaiter) this.waiters.delete(commandId);
+      if (this.waiters.get(lease.commandId)?.resolveWaiter === resolveWaiter) this.waiters.delete(lease.commandId);
     }
   }
 
   /** Duplicate path. Re-read the durable reservation and either replay a
-   * terminal result, await a LOCAL owner, or — for a foreign holder —
-   * poll the durable row with bounded backoff. */
+   * terminal result, await a LOCAL owner (bounded), or — for a foreign
+   * holder — poll the durable row with bounded backoff. */
   private async replayOrPoll(commandId: string, requestHash: string, input: unknown): Promise<RunView> {
     const record = this.store.getCreateRequest(commandId);
     if (!record) throw new ConflictError('The create reservation disappeared.', 'create_reservation_lost');
@@ -91,21 +118,33 @@ export class CreateRunIdempotency {
     if (record.status === 'completed') return this.replayCompleted(record);
     if (record.status === 'failed') throw this.replayFailure(record);
     if (this.leaseExpired(record.leaseExpiresAt)) {
-      // §5.4: an expired lease means the previous holder is presumed dead;
-      // release and reacquire under the normal reservation rules.
-      this.store.releaseCreateRequest(commandId);
-      return this.create(commandId, input);
+      // §5.4/§fixes F0: an expired lease may be taken over by a CAS that
+      // bumps the generation. Only one contender wins; losers keep polling.
+      const takeover = this.store.takeOverExpiredCreateRequest(commandId, requestHash, record.holderToken, record.generation, randomUUID(), new Date().toISOString(), this.leaseTtlMs);
+      if (takeover !== null) return this.bootstrapAsHolder(takeover, input);
+      return this.poll(commandId, requestHash, input);
     }
     const waiter = this.waiters.get(commandId);
     if (waiter) {
       try {
-        await waiter.promise;
+        // Bounded await: even a local owner that died mid-bootstrap cannot
+        // hang duplicates forever; after the deadline we re-read durable
+        // state and fall into the bounded poll path.
+        const { promise: timeout, resolve: resolveTimeout } = Promise.withResolvers<void>();
+        setTimeout(resolveTimeout, this.pollDeadlineMs);
+        await Promise.race([waiter.promise, timeout]);
       } finally {
         if (this.waiters.get(commandId) === waiter) this.waiters.delete(commandId);
       }
-      // The local owner has finished; the durable record is now terminal.
-      // Re-read it as the source of truth (defensively, poll if it is not).
-      return this.replayOrPoll(commandId, requestHash, input);
+      // The local owner has finished (or the wait timed out); the durable
+      // record is now the source of truth. Re-read it; if it is still
+      // reserved (owner died), fall into the bounded poll.
+      const current = this.store.getCreateRequest(commandId);
+      if (!current) throw new ConflictError('The create reservation disappeared.', 'create_reservation_lost');
+      if (current.requestHash !== requestHash) throw new ConflictError('The Idempotency-Key belongs to a different create request.', 'idempotency_conflict');
+      if (current.status === 'completed') return this.replayCompleted(current);
+      if (current.status === 'failed') throw this.replayFailure(current);
+      return this.poll(commandId, requestHash, input);
     }
     // Case B: no local owner. Never manufacture a waiter; poll the durable
     // reservation and terminate within a defined deadline.
@@ -116,7 +155,9 @@ export class CreateRunIdempotency {
     let intervalMs = this.pollBaseIntervalMs;
     const deadline = Date.now() + this.pollDeadlineMs;
     while (Date.now() < deadline) {
-      await new Promise((resolveTick) => setTimeout(resolveTick, intervalMs));
+      const { promise: tick, resolve: resolveTick } = Promise.withResolvers<void>();
+      setTimeout(resolveTick, intervalMs);
+      await tick;
       intervalMs = Math.min(intervalMs * 2, this.pollMaxIntervalMs);
       const record = this.store.getCreateRequest(commandId);
       if (!record) throw new ConflictError('The create reservation disappeared.', 'create_reservation_lost');
@@ -124,8 +165,8 @@ export class CreateRunIdempotency {
       if (record.status === 'completed') return this.replayCompleted(record);
       if (record.status === 'failed') throw this.replayFailure(record);
       if (this.leaseExpired(record.leaseExpiresAt)) {
-        this.store.releaseCreateRequest(commandId);
-        return this.create(commandId, input);
+        const takeover = this.store.takeOverExpiredCreateRequest(commandId, requestHash, record.holderToken, record.generation, randomUUID(), new Date().toISOString(), this.leaseTtlMs);
+        if (takeover !== null) return this.bootstrapAsHolder(takeover, input);
       }
     }
     throw new ConflictError('The create request is still being bootstrapped.', 'idempotency_conflict');

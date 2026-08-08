@@ -255,6 +255,9 @@ export interface DocumentRepository {
 
   /** Open conflicts for the document at the current base revision. */
   listOpenConflicts(runId: string, documentId: string): DocumentConflict[];
+  /** §corrective S11 (§13.2): open conflicts for MANY documents in one
+   * query (the planning snapshot). */
+  listOpenConflicts(runId: string, documentIds: string[]): DocumentConflict[];
 
   /** §remediation Part IV: ids of documents that may be presented — type
    * draft_resolution, approved, frozen, with the submitted candidate

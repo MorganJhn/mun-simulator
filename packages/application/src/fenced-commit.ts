@@ -14,6 +14,7 @@
  *   - failure terminalization (the attempt is marked failed);
  *   - release in `finally` (a throw can never leak the lease).
  */
+import { NotFoundError } from './errors.js';
 import { createHash } from 'node:crypto';
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
 import type { HarnessDatabase, SqliteWorkerLeaseRepository } from '../../persistence/src/index.js';
@@ -35,7 +36,7 @@ export function fencedCommitId(runId: string, runHash: string, stepSeq: number, 
 export function executeFencedSystemCommit(store: HarnessDatabase, leases: SqliteWorkerLeaseRepository, input: FencedSystemCommitInput): void {
   const now = input.now ?? new Date().toISOString();
   const run = store.getRun(input.runId);
-  if (!run) throw Object.assign(new Error('Run not found'), { code: 'not_found' });
+  if (!run) throw new NotFoundError('Run not found', 'not_found');
   const runHash = createHash('sha256').update(input.runId).digest('hex').slice(0, 24);
   const owner = `worker-${runHash}`;
   const acquired = leases.acquire({ runId: input.runId, owner, ttlMs: 30_000, now });

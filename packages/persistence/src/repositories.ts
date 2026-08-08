@@ -43,6 +43,37 @@ import type { ActivityType, TraceNodeView as TraceNodeViewType } from '../../dom
 
 export type Sqlite = InstanceType<typeof Database>;
 
+/** §corrective F2: the stable keyset cursor of the moment order
+ * (first_stream_seq, last_stream_seq, id). Opaque-encoded at the HTTP
+ * boundary; the collection can grow while older pages stay anchored. */
+export interface MomentCursor {
+  firstStreamSeq: number;
+  lastStreamSeq: number;
+  id: string;
+}
+
+/** Encode a keyset cursor for the HTTP boundary (base64url JSON). */
+export function encodeMomentCursor(cursor: MomentCursor): string {
+  return Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url');
+}
+
+/** Decode an opaque keyset cursor; throws a 400-class error when malformed. */
+export function decodeMomentCursor(encoded: string): MomentCursor {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+  } catch {
+    throw Object.assign(new Error('The stream cursor is malformed.'), { code: 'invalid_request' });
+  }
+  const candidate = parsed as Partial<MomentCursor>;
+  if (typeof candidate.firstStreamSeq !== 'number' || !Number.isFinite(candidate.firstStreamSeq) || candidate.firstStreamSeq < 0
+    || typeof candidate.lastStreamSeq !== 'number' || !Number.isFinite(candidate.lastStreamSeq) || candidate.lastStreamSeq < 0
+    || typeof candidate.id !== 'string' || candidate.id === '') {
+    throw Object.assign(new Error('The stream cursor is malformed.'), { code: 'invalid_request' });
+  }
+  return { firstStreamSeq: candidate.firstStreamSeq, lastStreamSeq: candidate.lastStreamSeq, id: candidate.id };
+}
+
 export class DefaultClock implements Clock {
   now(): string { return new Date().toISOString(); }
 }
@@ -448,6 +479,40 @@ export class SqliteStreamMomentRepository implements StreamMomentRepository {
     const filter = publicOnly ? " AND visibility IN ('public','system')" : '';
     return (this.db.prepare(`SELECT * FROM stream_moments WHERE run_id=? AND projector_name=?${filter} ORDER BY first_stream_seq,last_stream_seq,id LIMIT ? OFFSET ?`).all(runId, projectorName, limit, offset) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
   }
+  /** §corrective F2: stable keyset cursor — (first_stream_seq, last_stream_seq,
+   * id) is the total moment order. A live tail can grow while older pages are
+   * loaded; keyset pagination never re-anchors existing pages the way OFFSET
+   * does. */
+  listTail(runId: string, limit: number, publicOnly = false, projectorName = 'committee-stream-v1'): StreamMoment[] {
+    const filter = publicOnly ? " AND visibility IN ('public','system')" : '';
+    const rows = this.db.prepare(`SELECT * FROM stream_moments WHERE run_id=? AND projector_name=?${filter} ORDER BY first_stream_seq DESC,last_stream_seq DESC,id DESC LIMIT ?`).all(runId, projectorName, limit) as Array<Record<string, unknown>>;
+    return rows.reverse().map((row) => this.mapRow(row));
+  }
+  /** The page strictly OLDER than `before`, ascending (the caller prepends it
+   * before the live page). */
+  listBefore(runId: string, before: MomentCursor, limit: number, publicOnly = false, projectorName = 'committee-stream-v1'): StreamMoment[] {
+    const filter = publicOnly ? " AND visibility IN ('public','system')" : '';
+    const rows = this.db.prepare(`SELECT * FROM stream_moments WHERE run_id=? AND projector_name=?${filter} AND (first_stream_seq<? OR (first_stream_seq=? AND last_stream_seq<?) OR (first_stream_seq=? AND last_stream_seq=? AND id<?)) ORDER BY first_stream_seq DESC,last_stream_seq DESC,id DESC LIMIT ?`).all(runId, projectorName, before.firstStreamSeq, before.firstStreamSeq, before.lastStreamSeq, before.firstStreamSeq, before.lastStreamSeq, before.id, limit) as Array<Record<string, unknown>>;
+    return rows.reverse().map((row) => this.mapRow(row));
+  }
+  /** The page strictly NEWER than `after`, ascending. */
+  listAfter(runId: string, after: MomentCursor, limit: number, publicOnly = false, projectorName = 'committee-stream-v1'): StreamMoment[] {
+    const filter = publicOnly ? " AND visibility IN ('public','system')" : '';
+    return (this.db.prepare(`SELECT * FROM stream_moments WHERE run_id=? AND projector_name=?${filter} AND (first_stream_seq>? OR (first_stream_seq=? AND last_stream_seq>?) OR (first_stream_seq=? AND last_stream_seq=? AND id>?)) ORDER BY first_stream_seq,last_stream_seq,id LIMIT ?`).all(runId, projectorName, after.firstStreamSeq, after.firstStreamSeq, after.lastStreamSeq, after.firstStreamSeq, after.lastStreamSeq, after.id, limit) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
+  }
+  /** Whether any moment exists strictly older than `before` (the keyset
+   * predicate mirrored — bounded by LIMIT 1, never a full scan). */
+  hasBefore(runId: string, before: MomentCursor, publicOnly = false, projectorName = 'committee-stream-v1'): boolean {
+    const filter = publicOnly ? " AND visibility IN ('public','system')" : '';
+    const row = this.db.prepare(`SELECT 1 FROM stream_moments WHERE run_id=? AND projector_name=?${filter} AND (first_stream_seq<? OR (first_stream_seq=? AND last_stream_seq<?) OR (first_stream_seq=? AND last_stream_seq=? AND id<?)) ORDER BY first_stream_seq DESC,last_stream_seq DESC,id DESC LIMIT 1`).get(runId, projectorName, before.firstStreamSeq, before.firstStreamSeq, before.lastStreamSeq, before.firstStreamSeq, before.lastStreamSeq, before.id) as unknown;
+    return row !== undefined;
+  }
+  /** Whether any moment exists strictly newer than `after`. */
+  hasAfter(runId: string, after: MomentCursor, publicOnly = false, projectorName = 'committee-stream-v1'): boolean {
+    const filter = publicOnly ? " AND visibility IN ('public','system')" : '';
+    const row = this.db.prepare(`SELECT 1 FROM stream_moments WHERE run_id=? AND projector_name=?${filter} AND (first_stream_seq>? OR (first_stream_seq=? AND last_stream_seq>?) OR (first_stream_seq=? AND last_stream_seq=? AND id>?)) ORDER BY first_stream_seq,last_stream_seq,id LIMIT 1`).get(runId, projectorName, after.firstStreamSeq, after.firstStreamSeq, after.lastStreamSeq, after.firstStreamSeq, after.lastStreamSeq, after.id) as unknown;
+    return row !== undefined;
+  }
   countForRun(runId: string, publicOnly = false, projectorName = 'committee-stream-v1'): number {
     const filter = publicOnly ? " AND visibility IN ('public','system')" : '';
     return (this.db.prepare(`SELECT COUNT(*) AS n FROM stream_moments WHERE run_id=? AND projector_name=?${filter}`).get(runId, projectorName) as { n: number }).n;
@@ -528,7 +593,7 @@ export class SqliteDocumentRepository implements DocumentRepository, DocumentOpe
   constructor(private readonly db: Sqlite) {}
 
   get(runId: string, documentId: string): CommitteeDocumentView | undefined {
-    const row = this.db.prepare('SELECT * FROM committee_documents WHERE run_id=? AND id=?').get(runId, documentId) as Record<string, unknown> | undefined;
+    const row = this.db.prepare('SELECT d.*, s.step_seq AS created_step_seq FROM committee_documents d LEFT JOIN resolution_steps s ON s.id = d.created_step_id WHERE d.run_id=? AND d.id=?').get(runId, documentId) as Record<string, unknown> | undefined;
     return row ? rowToDocumentView(row) : undefined;
   }
 
@@ -540,7 +605,7 @@ export class SqliteDocumentRepository implements DocumentRepository, DocumentOpe
   }
 
   listVisible(input: DocumentVisibilityQuery): CommitteeDocumentView[] {
-    const rows = this.db.prepare('SELECT * FROM committee_documents WHERE run_id=? ORDER BY created_at, id').all(input.runId) as Array<Record<string, unknown>>;
+    const rows = this.db.prepare('SELECT d.*, s.step_seq AS created_step_seq FROM committee_documents d LEFT JOIN resolution_steps s ON s.id = d.created_step_id WHERE d.run_id=? ORDER BY d.created_at, d.id').all(input.runId) as Array<Record<string, unknown>>;
     return rows.map(rowToDocumentView).filter((document) => {
       if (input.operator) return true;
       // §audit PRIV-01: committee scope = participants + operator, never a
@@ -553,7 +618,7 @@ export class SqliteDocumentRepository implements DocumentRepository, DocumentOpe
   }
 
   listAll(runId: string): CommitteeDocumentView[] {
-    const rows = this.db.prepare('SELECT * FROM committee_documents WHERE run_id=? ORDER BY created_at, id').all(runId) as Array<Record<string, unknown>>;
+    const rows = this.db.prepare('SELECT d.*, s.step_seq AS created_step_seq FROM committee_documents d LEFT JOIN resolution_steps s ON s.id = d.created_step_id WHERE d.run_id=? ORDER BY d.created_at, d.id').all(runId) as Array<Record<string, unknown>>;
     return rows.map(rowToDocumentView);
   }
 
@@ -593,8 +658,16 @@ export class SqliteDocumentRepository implements DocumentRepository, DocumentOpe
     return row ? rowToRevisionView(row) : undefined;
   }
 
-  listOpenConflicts(runId: string, documentId: string): DocumentConflict[] {
-    const rows = this.db.prepare("SELECT * FROM committee_document_conflicts WHERE run_id=? AND document_id=? AND status IN ('open','awaiting_sponsor_resolution') ORDER BY cycle").all(runId, documentId) as Array<Record<string, unknown>>;
+  listOpenConflicts(runId: string, documentId: string): DocumentConflict[];
+  listOpenConflicts(runId: string, documentIds: string[]): DocumentConflict[];
+  listOpenConflicts(runId: string, documentIdOrIds: string | string[]): DocumentConflict[] {
+    if (Array.isArray(documentIdOrIds)) {
+      if (documentIdOrIds.length === 0) return [];
+      const placeholders = documentIdOrIds.map(() => '?').join(',');
+      const rows = this.db.prepare(`SELECT * FROM committee_document_conflicts WHERE run_id=? AND document_id IN (${placeholders}) AND status IN ('open','awaiting_sponsor_resolution') ORDER BY cycle`).all(runId, ...documentIdOrIds) as Array<Record<string, unknown>>;
+      return rows.map(rowToConflict);
+    }
+    const rows = this.db.prepare("SELECT * FROM committee_document_conflicts WHERE run_id=? AND document_id=? AND status IN ('open','awaiting_sponsor_resolution') ORDER BY cycle").all(runId, documentIdOrIds) as Array<Record<string, unknown>>;
     return rows.map(rowToConflict);
   }
 

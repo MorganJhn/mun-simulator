@@ -272,4 +272,71 @@ describe('provider route authorization (SEC-01/PRIV-03)', () => {
       store.close();
     }
   });
+
+  describe('credential profiles (§corrective S6)', () => {
+    it('an explicit_dev run bound to a credential profile persists only the id and re-resolves the secret after restart', async () => {
+      let receivedAuth: string | undefined;
+      const { server, port } = await chatServer({ onRequest: (headers) => { receivedAuth = headers.authorization as string | undefined; } });
+      const root = mkdtempSync(join(tmpdir(), 'mun-s6-'));
+      const dbPath = join(root, 'db.sqlite');
+      setEnv('MUN_CREDENTIAL_PROFILE_dev-local', 'profile-secret-456');
+      const store = new HarnessDatabase(dbPath);
+      const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+      try {
+        const run = await app.createRun({
+          scenarioId: 'smoke-paros', mode: 'provider',
+          provider: { endpoint: `http://127.0.0.1:${port}`, credentialSource: 'explicit_dev', credentialProfileId: 'dev-local', model: 'test-model' },
+        });
+        // Only the NON-SECRET id is persisted — the secret never touches the config.
+        expect(run.config.provider.credentialProfileId).toBe('dev-local');
+        expect(JSON.stringify(run.config)).not.toContain('profile-secret-456');
+        // The create-time engine resolved the secret from the profile env.
+        store.close();
+        // §corrective S6: RESTART — a fresh application over the same
+        // database rebuilds the engine from the persisted profile id and
+        // re-resolves the secret from the environment; the first provider
+        // call must carry it. (Pre-fix this threw
+        // `explicit_dev requires an explicit apiKey` synchronously.)
+        const reopened = new HarnessDatabase(dbPath);
+        const app2 = new HarnessApplication(reopened, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+        try {
+          await app2.advanceOneStep(run.id).catch(() => undefined); // step outcome irrelevant — the credential IS the contract
+          expect(receivedAuth).toBe('Bearer profile-secret-456');
+        } finally {
+          app2.close();
+          reopened.close();
+        }
+      } finally {
+        await closeServer(server);
+        store.close();
+      }
+    });
+
+    it('a named profile without a configured secret fails with provider_credential_profile_unconfigured before any network I/O', async () => {
+      const root = mkdtempSync(join(tmpdir(), 'mun-s6-'));
+      const store = new HarnessDatabase(join(root, 'db.sqlite'));
+      const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+      try {
+        await expect(app.createRun({
+          scenarioId: 'smoke-paros', mode: 'provider',
+          provider: { endpoint: 'http://127.0.0.1:1/v1', credentialSource: 'explicit_dev', credentialProfileId: 'unconfigured' },
+        })).rejects.toMatchObject({ code: 'provider_credential_profile_unconfigured' });
+      } finally {
+        store.close();
+      }
+    });
+
+    it('rejects malformed profile ids', () => {
+      expect(() => resolveProviderProfile({ endpoint: 'http://127.0.0.1:1/v1', credentialSource: 'explicit_dev', credentialProfileId: 'bad id!' })).toThrowError(
+        expect.objectContaining({ code: 'invalid_request' }),
+      );
+    });
+
+    it('opencode_go can bind a named profile instead of the default server key', () => {
+      setEnv('OPENCODE_GO_API_KEY', 'default-key');
+      setEnv('MUN_CREDENTIAL_PROFILE_go-alt', 'profile-key');
+      const profile = resolveProviderProfile({ endpoint: 'https://opencode.ai/zen/go/v1', credentialSource: 'opencode_go', credentialProfileId: 'go-alt' });
+      expect(profile.apiKey).toBe('profile-key');
+    });
+  });
 });

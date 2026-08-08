@@ -12,7 +12,7 @@ import type {
   SubstreamSummary,
 } from '../types.js';
 import { formatClock, request, title } from '../lib.js';
-import { useSubstreamMessages } from '../api/substream-queries.js';
+import { useSubstreamMessagesNewer, useSubstreamMessagesOlder, useSubstreamMessagesTail } from '../api/substream-queries.js';
 import { InlineNotice, SectionHeader, StatusIndicator, Tip } from './primitives.js';
 import { Select, Textarea } from './ui/input.js';
 import { Button } from './ui/button.js';
@@ -50,10 +50,15 @@ export function SubstreamRoom({ runId, room, detail, detailLoading, delegates, g
   const statusTone: 'active' | 'warning' | 'neutral' =
     status === 'active' ? 'active' : status === 'forming' ? 'warning' : 'neutral';
 
-  // Incremental message thread: the poll cursor is the newest roomSeq we
-  // have seen; each poll returns only rows newer than it.
-  const [after, setAfter] = useState(0);
+  // §corrective S10 (§12.6): the thread loads ONE latest page on open, an
+  // explicit "load earlier" click prepends ONE older page at a time, and
+  // the live poll asks only for messages after the newest SEEN roomSeq —
+  // the UI never automatically chases history.
   const [thread, setThread] = useState<SubstreamMessage[]>([]);
+  const [olderCursor, setOlderCursor] = useState<number | null>(null);
+  const [olderRequested, setOlderRequested] = useState<number | null>(null);
+  const [pollCursor, setPollCursor] = useState(0);
+  const [tailReady, setTailReady] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [submitPending, setSubmitPending] = useState<string | undefined>();
   const [submitError, setSubmitError] = useState<Record<string, string>>({});
@@ -70,8 +75,11 @@ export function SubstreamRoom({ runId, room, detail, detailLoading, delegates, g
   const [showRaw, setShowRaw] = useState(false);
 
   useEffect(() => {
-    setAfter(0);
     setThread([]);
+    setOlderCursor(null);
+    setOlderRequested(null);
+    setPollCursor(0);
+    setTailReady(false);
     setDrafts({});
     setSubmitError({});
     setSubmitDone({});
@@ -85,36 +93,45 @@ export function SubstreamRoom({ runId, room, detail, detailLoading, delegates, g
     setShowRaw(false);
   }, [room.id]);
 
-  const messages = useSubstreamMessages(runId, room.id, representedDelegateId, after, status === 'active' ? 4000 : false);
+  const tail = useSubstreamMessagesTail(runId, room.id, representedDelegateId);
+  const older = useSubstreamMessagesOlder(runId, room.id, representedDelegateId, olderRequested, olderRequested !== null);
+  const newer = useSubstreamMessagesNewer(runId, room.id, representedDelegateId, pollCursor, status === 'active' && tailReady ? 4000 : false);
 
-  // §audit SUB-01: merge a fetched page into the thread (dedupe by roomSeq,
-  // ascending) and advance the poll cursor to the LAST RETURNED message
-  // (nextAfter) — never to the room tail, which would skip pages. The
-  // messages query keys on `after`, so a hasMore page immediately triggers
-  // the next fetch until the thread is caught up.
-  const mergeMessages = useCallback((incoming: SubstreamMessage[] | undefined, nextAfter: number) => {
-    if (incoming && incoming.length > 0) {
-      setThread((current) => {
-        const merged = current.slice();
-        for (const message of incoming) {
-          if (!merged.some((existing) => existing.roomSeq === message.roomSeq)) merged.push(message);
-        }
-        merged.sort((a, b) => a.roomSeq - b.roomSeq);
-        return merged;
-      });
-    }
-    setAfter((current) => (nextAfter > current ? nextAfter : current));
+  const mergeThread = useCallback((incoming: SubstreamMessage[] | undefined) => {
+    if (!incoming || incoming.length === 0) return;
+    setThread((current) => {
+      const merged = current.slice();
+      for (const message of incoming) {
+        if (!merged.some((existing) => existing.roomSeq === message.roomSeq)) merged.push(message);
+      }
+      merged.sort((a, b) => a.roomSeq - b.roomSeq);
+      return merged;
+    });
   }, []);
+  // Initial open: seed the latest tail once; the poll starts AT the tail.
   useEffect(() => {
-    const page = messages.data;
-    if (!page) return;
-    mergeMessages(page.messages, page.nextAfter);
-  }, [messages.data, mergeMessages]);
+    if (!tail.data) return;
+    mergeThread(tail.data.messages);
+    setPollCursor(tail.data.latestRoomSeq);
+    setOlderCursor(tail.data.hasOlder ? tail.data.nextBefore : null);
+    setTailReady(true);
+  }, [tail.data, mergeThread]);
+  // Load earlier: one explicit older page prepended per click.
   useEffect(() => {
-    if (!detail) return;
-    const seeded = detail.messages;
-    mergeMessages(seeded, seeded.length > 0 ? seeded[seeded.length - 1]!.roomSeq : 0);
-  }, [detail, mergeMessages]);
+    if (!older.data) return;
+    mergeThread(older.data.messages);
+    setOlderCursor(older.data.hasOlder ? older.data.nextBefore : null);
+  }, [older.data, mergeThread]);
+  const loadEarlier = () => {
+    if (olderCursor === null || olderRequested === olderCursor) return;
+    setOlderRequested(olderCursor);
+  };
+  // Live poll: only rows newer than the newest SEEN — never history.
+  useEffect(() => {
+    if (!newer.data || newer.data.messages.length === 0) return;
+    mergeThread(newer.data.messages);
+    setPollCursor((current) => (newer.data!.nextAfter > current ? newer.data!.nextAfter : current));
+  }, [newer.data, mergeThread]);
 
   const countryOf = (delegateId: string): string =>
     delegates.find((delegate) => delegate.id === delegateId)?.country ?? delegateId;
@@ -383,10 +400,17 @@ export function SubstreamRoom({ runId, room, detail, detailLoading, delegates, g
 
       <div className="substream-section">
         <SectionHeader title="Messages" {...(thread.length > 0 ? { detail: `${thread.length} message${thread.length === 1 ? '' : 's'}` } : {})} />
-        {thread.length === 0 ? (
+        {!tailReady && tail.isLoading ? (
+          <InlineNotice title="Loading messages">Fetching the latest room activity…</InlineNotice>
+        ) : thread.length === 0 ? (
           <InlineNotice title="No messages yet">Messages appear when delegates take turns in this room.</InlineNotice>
         ) : (
           <div className="substream-thread">
+            {olderCursor !== null ? (
+              <button type="button" className="substream-thread__older" onClick={loadEarlier} disabled={olderRequested === olderCursor && older.isFetching}>
+                {olderRequested === olderCursor && older.isFetching ? 'Loading earlier messages…' : 'Load earlier messages'}
+              </button>
+            ) : null}
             {thread.map((message) => (
               <div key={message.roomSeq} className="substream-message">
                 <div className="substream-message__head">

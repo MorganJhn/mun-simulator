@@ -17,7 +17,7 @@ export type ProceduralPhase = Static<typeof ProceduralPhase>;
 export type Visibility = 'public' | 'delegate_private' | 'system' | 'debug';
 export type MockProfile = 'happy_path' | 'no_action' | 'fault_injection';
 export type InvocationReason = 'preparation_research' | 'preparation_finalize' | 'motion_intent' | 'procedural_vote' | 'floor_intent' | 'recognized_speech' | 'listen_to_utterance' | 'formal_point' | 'answer_directed_point' | 'substream_room_turn' | 'substream_direct_response' | 'substream_document_conflict' | 'cotw_floor_intent' | 'cotw_speech' | 'cotw_listen' | 'draft_resolution_presentation' | 'draft_resolution_question' | 'draft_resolution_answer';
-export interface RunConfig { scenarioId: string; seed: string; mode: 'mock' | 'provider'; mockProfile: MockProfile; rosterSize: number; provider: { endpoint:string; model: string; reasoningEffort: string; timeoutSeconds: number; opportunityTimeoutSeconds:number; concurrency: number; /** §audit SEC-01: credential binding policy; 'opencode_go' default. */ credentialSource?: 'opencode_go' | 'none' | 'explicit_dev' }; limits: { preparationContinuations: number; sourceReads: number; bankCodePoints: number; notebookCodePoints: number; conferenceContinuations: number; speechRate: number }; /** §Phase-4: deterministic mock scripting (e.g. the unmoderated motion) for API/CLI runs. */ mockScripting?: { motionByRosterPosition?: Partial<Record<number, MotionInput>> }; }
+export interface RunConfig { scenarioId: string; seed: string; mode: 'mock' | 'provider'; mockProfile: MockProfile; rosterSize: number; provider: { endpoint:string; model: string; reasoningEffort: string; timeoutSeconds: number; opportunityTimeoutSeconds:number; concurrency: number; /** §audit SEC-01: credential binding policy; 'opencode_go' default. */ credentialSource?: 'opencode_go' | 'none' | 'explicit_dev'; /** §corrective S6: NON-SECRET id of a server-configured credential profile. The secret lives in the environment (MUN_CREDENTIAL_PROFILE_<ID>); only the id is persisted, so explicit_dev runs survive restarts. */ credentialProfileId?: string }; limits: { preparationContinuations: number; sourceReads: number; bankCodePoints: number; notebookCodePoints: number; conferenceContinuations: number; speechRate: number }; /** §Phase-4: deterministic mock scripting (e.g. the unmoderated motion) for API/CLI runs. */ mockScripting?: { motionByRosterPosition?: Partial<Record<number, MotionInput>> }; }
 export interface TraceEvent { id: string; stepId: string; eventSeq: number; publicSeq: number | null; visibility: Visibility; type: string; actorId: string | null; content: string; payload: Record<string, unknown>; createdAt: string; }
 export interface RunView { id: string; status: RunStatus; phase: ProceduralPhase; stepSeq: number; seed: string; mode: 'mock' | 'provider'; config: RunConfig; createdAt: string; updatedAt: string; }
 export interface DelegateView { id: string; country: string; rosterPosition: number; speakingCount: number; }
@@ -31,6 +31,11 @@ const ProviderOverridesSchema = Type.Object({
   /** §audit SEC-01: explicit credential for credentialSource 'explicit_dev'
    * only. Never persisted. */
   apiKey: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })),
+  /** §corrective S6: NON-SECRET id of a server-configured credential
+   * profile. The secret is resolved from MUN_CREDENTIAL_PROFILE_<ID> at
+   * engine-construction time — only the id is persisted, so a run survives
+   * an application restart without re-supplying the key. */
+  credentialProfileId: Type.Optional(Type.String({ minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9_-]+$' })),
   model: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
   reasoningEffort: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
   timeoutSeconds: Type.Optional(Type.Integer({ minimum: 1, maximum: 600 })),
@@ -58,12 +63,45 @@ export const CreateRunSchema = Type.Object({
   mockScripting: Type.Optional(Type.Object({ motionByRosterPosition: Type.Optional(Type.Record(Type.String(), MockScriptingMotionSchema)) }, { additionalProperties: false }))
 }, { additionalProperties: false });
 export const ProviderProbeSchema = Type.Object({
-  mode: Type.Optional(Type.Union([Type.Literal('mock'), Type.Literal('provider')])), mockProfile: Type.Optional(Type.Union([Type.Literal('happy_path'), Type.Literal('no_action'), Type.Literal('fault_injection')])), endpoint: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })), credentialSource: Type.Optional(Type.Union([Type.Literal('opencode_go'), Type.Literal('none'), Type.Literal('explicit_dev')])), apiKey: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })), model: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })), reasoningEffort: Type.Optional(Type.String({ minLength: 1, maxLength: 64 }))
+  mode: Type.Optional(Type.Union([Type.Literal('mock'), Type.Literal('provider')])), mockProfile: Type.Optional(Type.Union([Type.Literal('happy_path'), Type.Literal('no_action'), Type.Literal('fault_injection')])), endpoint: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })), credentialSource: Type.Optional(Type.Union([Type.Literal('opencode_go'), Type.Literal('none'), Type.Literal('explicit_dev')])), apiKey: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })), credentialProfileId: Type.Optional(Type.String({ minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9_-]+$' })), model: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })), reasoningEffort: Type.Optional(Type.String({ minLength: 1, maxLength: 64 }))
 }, { additionalProperties: false });
 export const CommandSchema = Type.Object({ commandId: Type.String({ minLength: 1, maxLength: 128 }), type: Type.Union([Type.Literal('advance_one_step'), Type.Literal('run_to_pause'), Type.Literal('pause'), Type.Literal('resume'), Type.Literal('export')]) }, { additionalProperties: false });
 export const RunConfigSchema = Type.Object({
   scenarioId: Type.String({ minLength: 1, maxLength: 128 }), seed: Type.String({ minLength: 1, maxLength: 128 }), mode: Type.Union([Type.Literal('mock'), Type.Literal('provider')]), mockProfile: Type.Union([Type.Literal('happy_path'), Type.Literal('no_action'), Type.Literal('fault_injection')]), rosterSize: Type.Integer({ minimum: 1 }),
-  provider: Type.Object({ endpoint: Type.String(), model: Type.String(), reasoningEffort: Type.String(), timeoutSeconds: Type.Integer(), opportunityTimeoutSeconds: Type.Integer(), concurrency: Type.Integer() }),
+  provider: Type.Object({ endpoint: Type.String(), model: Type.String(), reasoningEffort: Type.String(), timeoutSeconds: Type.Integer(), opportunityTimeoutSeconds: Type.Integer(), concurrency: Type.Integer(), credentialSource: Type.Optional(Type.Union([Type.Literal('opencode_go'), Type.Literal('none'), Type.Literal('explicit_dev')])), credentialProfileId: Type.Optional(Type.String({ minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9_-]+$' })) }),
   limits: Type.Object({ preparationContinuations: Type.Integer(), sourceReads: Type.Integer(), bankCodePoints: Type.Integer(), notebookCodePoints: Type.Integer(), conferenceContinuations: Type.Integer(), speechRate: Type.Integer() })
 }, { additionalProperties: false });
 export const RunViewSchema = Type.Object({ id: OpaqueId(), status: RunStatus, phase: ProceduralPhase, stepSeq: Type.Integer({ minimum: 0 }), seed: Type.String({ minLength: 1, maxLength: 128 }), mode: Type.Union([Type.Literal('mock'), Type.Literal('provider')]), config: RunConfigSchema, createdAt: Type.String(), updatedAt: Type.String() }, { additionalProperties: false });
+
+/** §corrective S13 (§15.1/15.2): the WIRE run-config shape. Internal
+ * `RunConfig` carries fields that must never silently reach the wire
+ * (mockScripting is deterministic script data persisted for replay, not a
+ * client contract) — every route crossing the API boundary converts through
+ * `toRunViewResponse`, never relying on implicit serializer stripping. */
+export interface RunConfigResponse {
+  scenarioId: string; seed: string; mode: 'mock' | 'provider'; mockProfile: MockProfile; rosterSize: number;
+  provider: { endpoint: string; model: string; reasoningEffort: string; timeoutSeconds: number; opportunityTimeoutSeconds: number; concurrency: number; credentialSource?: 'opencode_go' | 'none' | 'explicit_dev'; credentialProfileId?: string };
+  limits: { preparationContinuations: number; sourceReads: number; bankCodePoints: number; notebookCodePoints: number; conferenceContinuations: number; speechRate: number };
+}
+export type RunViewResponse = Omit<RunView, 'config'> & { config: RunConfigResponse };
+export const RunConfigResponseSchema = Type.Object({
+  scenarioId: Type.String({ minLength: 1, maxLength: 128 }), seed: Type.String({ minLength: 1, maxLength: 128 }), mode: Type.Union([Type.Literal('mock'), Type.Literal('provider')]), mockProfile: Type.Union([Type.Literal('happy_path'), Type.Literal('no_action'), Type.Literal('fault_injection')]), rosterSize: Type.Integer({ minimum: 1 }),
+  provider: Type.Object({ endpoint: Type.String(), model: Type.String(), reasoningEffort: Type.String(), timeoutSeconds: Type.Integer(), opportunityTimeoutSeconds: Type.Integer(), concurrency: Type.Integer(), credentialSource: Type.Optional(Type.Union([Type.Literal('opencode_go'), Type.Literal('none'), Type.Literal('explicit_dev')])), credentialProfileId: Type.Optional(Type.String({ minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9_-]+$' })) }),
+  limits: Type.Object({ preparationContinuations: Type.Integer(), sourceReads: Type.Integer(), bankCodePoints: Type.Integer(), notebookCodePoints: Type.Integer(), conferenceContinuations: Type.Integer(), speechRate: Type.Integer() })
+}, { additionalProperties: false });
+export const RunViewResponseSchema = Type.Object({ id: OpaqueId(), status: RunStatus, phase: ProceduralPhase, stepSeq: Type.Integer({ minimum: 0 }), seed: Type.String({ minLength: 1, maxLength: 128 }), mode: Type.Union([Type.Literal('mock'), Type.Literal('provider')]), config: RunConfigResponseSchema, createdAt: Type.String(), updatedAt: Type.String() }, { additionalProperties: false });
+export function toRunConfigResponse(config: RunConfig): RunConfigResponse {
+  return {
+    scenarioId: config.scenarioId, seed: config.seed, mode: config.mode, mockProfile: config.mockProfile, rosterSize: config.rosterSize,
+    provider: {
+      endpoint: config.provider.endpoint, model: config.provider.model, reasoningEffort: config.provider.reasoningEffort,
+      timeoutSeconds: config.provider.timeoutSeconds, opportunityTimeoutSeconds: config.provider.opportunityTimeoutSeconds, concurrency: config.provider.concurrency,
+      ...(config.provider.credentialSource === undefined ? {} : { credentialSource: config.provider.credentialSource }),
+      ...(config.provider.credentialProfileId === undefined ? {} : { credentialProfileId: config.provider.credentialProfileId }),
+    },
+    limits: { ...config.limits },
+  };
+}
+export function toRunViewResponse(view: RunView): RunViewResponse {
+  return { id: view.id, status: view.status, phase: view.phase, stepSeq: view.stepSeq, seed: view.seed, mode: view.mode, config: toRunConfigResponse(view.config), createdAt: view.createdAt, updatedAt: view.updatedAt };
+}

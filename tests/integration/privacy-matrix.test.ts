@@ -129,12 +129,12 @@ describe('privacy matrix (§10.1/#50): one fixture across every surface', () => 
 
   it('the stream projection is the public committee stream — no private content, operator sees system notices', async () => {
     const { store, app, runId } = await setup();
-    const publicSnapshot = app.streamSnapshot(runId, 0, 200, 'public');
+    const publicSnapshot = app.streamSnapshot(runId, { limit: 200 }, 'public');
     const publicJson = JSON.stringify(publicSnapshot.moments);
     expect(publicJson).not.toContain('A private position');
     expect(publicJson).not.toContain('room_b_invite');
     expect(publicJson).not.toContain('Sensitive direct message');
-    const omniscient = app.streamSnapshot(runId, 0, 200, 'omniscient');
+    const omniscient = app.streamSnapshot(runId, { limit: 200 }, 'omniscient');
     expect((omniscient.moments as unknown[]).length).toBeGreaterThanOrEqual((publicSnapshot.moments as unknown[]).length);
     store.close();
   });

@@ -33,10 +33,11 @@ export const workspaceKeys = {
    * cache holds the LATEST page; older pages are per-(offset, limit). */
   stream: (runId: string) => ['workspace', runId, 'stream'] as const,
 
-  /** One bounded page of the materialized stream snapshot (§audit PERF-15).
-   * The server orders pages by stable moment ordering with `after` as an
-   * OFFSET from the oldest moment (apps/api/src/server.ts §10.2). */
-  streamPage: (runId: string, offset: number, limit: number) => ['workspace', runId, 'stream-page', offset, limit] as const,
+  /** One bounded page of the materialized stream snapshot (§corrective F2).
+   * Pages are addressed by an OPAQUE KEYSET CURSOR (never a numeric offset):
+   * the live tail grows while older pages stay anchored, and offsets would
+   * shift underneath already-loaded pages. */
+  streamPage: (runId: string, cursor: string, limit: number) => ['workspace', runId, 'stream-page', cursor, limit] as const,
 
   /** Provider call records (Diagnostics · Calls tab only). */
   calls: (runId: string) => ['workspace', runId, 'calls'] as const,
@@ -67,7 +68,7 @@ export const workspaceKeys = {
 
   substreams: (runId: string) => ['workspace', runId, 'substreams'] as const,
   substream: (runId: string, roomId: string, delegateId?: string) => ['workspace', runId, 'substream', roomId, delegateId ?? ''] as const,
-  substreamMessages: (runId: string, roomId: string, delegateId: string | undefined, after: number) => ['workspace', runId, 'substream', roomId, delegateId ?? '', 'messages', after] as const,
+  substreamMessages: (runId: string, roomId: string, delegateId: string | undefined, mode: string, cursor: number | null) => ['workspace', runId, 'substream', roomId, delegateId ?? '', 'messages', mode, cursor ?? 0] as const,
   substreamMembers: (runId: string, roomId: string, delegateId?: string) => ['workspace', runId, 'substream', roomId, delegateId ?? '', 'members'] as const,
 
   participation: (runId: string) => ['workspace', runId, 'participation'] as const,

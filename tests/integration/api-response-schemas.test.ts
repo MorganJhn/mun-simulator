@@ -5,11 +5,12 @@
  * response schema — the same rigor the request bodies already get.
  */
 import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Value } from '@sinclair/typebox/value';
-import { HarnessDatabase } from '../../packages/persistence/src/index.js';
+import { HarnessDatabase, SqliteWorkerLeaseRepository } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { buildServer } from '../../apps/api/src/server.js';
 import {
@@ -17,12 +18,21 @@ import {
   StreamUpdatesResponseSchema,
   RunControlViewSchema,
   RunListResponseSchema,
+  RunViewResponseSchema,
   MotionsListResponseSchema,
   DocumentsListResponseSchema,
   ParticipationWindowsResponseSchema,
   SubstreamLobbyResponseSchema,
   SubstreamRoomResponseSchema,
   SubstreamMessagesResponseSchema,
+  ControllerAssignmentsResponseSchema,
+  ControllerTransitionResponseSchema,
+  SubmissionResultResponseSchema,
+  PositionPaperResponseSchema,
+  PositionPaperRevisionResultSchema,
+  HealthResponseSchema,
+  ExportsListResponseSchema,
+  ChairCapabilitiesResponseSchema,
   ErrorResponseSchema,
 } from '../../packages/contracts/src/index.js';
 
@@ -48,7 +58,7 @@ describe('API response schemas (§API-04)', () => {
 
   it('stream snapshot, stream-updates and control responses match their schemas', async () => {
     const { server, run, operator } = await boot();
-    const snapshot = await server.inject({ method: 'GET', url: `/api/v2/runs/${run}/stream?after=0&limit=50`, headers: operator });
+    const snapshot = await server.inject({ method: 'GET', url: `/api/v2/runs/${run}/stream?limit=50`, headers: operator });
     expect(snapshot.statusCode).toBe(200);
     expect(Value.Check(StreamSnapshotResponseSchema, snapshot.json())).toBe(true);
 
@@ -64,7 +74,7 @@ describe('API response schemas (§API-04)', () => {
   });
 
   it('run list, motions, documents and participation-window responses match their schemas', async () => {
-    const { server, app, run, operator } = await boot();
+    const { server, app, run, operator, store } = await boot();
     const runs = await server.inject({ method: 'GET', url: '/api/v1/runs', headers: operator });
     expect(runs.statusCode).toBe(200);
     expect(Value.Check(RunListResponseSchema, runs.json())).toBe(true);
@@ -76,6 +86,28 @@ describe('API response schemas (§API-04)', () => {
     const documents = await server.inject({ method: 'GET', url: `/api/v2/runs/${run}/documents`, headers: operator });
     expect(documents.statusCode).toBe(200);
     expect(Value.Check(DocumentsListResponseSchema, documents.json())).toBe(true);
+    // A REAL document row: the schema must carry every field the landing
+    // surface reads (workflowKind/rejection never silently dropped).
+    const delegate = store.delegates(run)[0]!;
+    const created = app.documents.createDocument({ runId: run, delegateId: delegate.id, documentType: 'working_paper', title: 'Schema check', topic: 'Schema check', context: 'preparation' });
+    const runState = store.getRun(run)!;
+    const runHash = createHash('sha256').update(run).digest('hex').slice(0, 24);
+    const attemptId = `sat_${runHash}_${String(runState.stepSeq + 1).padStart(10, '0')}_e1_r1`;
+    const worker = `worker-${runHash}`;
+    const leases = new SqliteWorkerLeaseRepository(store.db);
+    const acquired = leases.acquire({ runId: run, owner: worker, ttlMs: 30_000, now: new Date().toISOString() });
+    if (!acquired.ok) throw new Error('Test lease unavailable');
+    try {
+      store.insertAttempt(attemptId, run, null, runState.stepSeq + 1, runState.phase, 'document.created', 'running', worker, acquired.epoch, 0, null, new Date().toISOString(), null, null);
+      store.setActiveAttempt(run, attemptId, worker);
+      store.commitStep(run, 'document.created', 'document.created', { phase: runState.phase, state: store.state(run), events: created.events as never[], effects: created.effects as never, attempt: { id: attemptId } });
+    } finally {
+      leases.release(run, worker, acquired.epoch);
+    }
+    const withDocument = await server.inject({ method: 'GET', url: `/api/v2/runs/${run}/documents`, headers: operator });
+    expect(withDocument.statusCode).toBe(200);
+    expect((withDocument.json() as unknown[]).length).toBeGreaterThan(0);
+    expect(Value.Check(DocumentsListResponseSchema, withDocument.json())).toBe(true);
 
     // A real participation window (motion window in the mock scenario).
     const control = app.delegateControl(run);
@@ -121,6 +153,78 @@ describe('API response schemas (§API-04)', () => {
     const denied = await server.inject({ method: 'GET', url: `/api/v2/runs/${run}/control`, headers: {} });
     expect(denied.statusCode).toBe(403);
     expect(Value.Check(ErrorResponseSchema, denied.json())).toBe(true);
+
+    await server.close();
+  });
+
+  it('run views never leak the internal mockScripting config (§15.1/15.2)', async () => {
+    const { server, run, operator } = await boot();
+    const created = await server.inject({ method: 'GET', url: `/api/v1/runs/${run}`, headers: operator });
+    expect(created.statusCode).toBe(200);
+    const body = created.json() as { config: { mockScripting?: unknown } };
+    expect('mockScripting' in body.config).toBe(false);
+    expect(Value.Check(RunViewResponseSchema, body)).toBe(true);
+    // A config with mockScripting fails the wire schema (extra field).
+    expect(Value.Check(RunViewResponseSchema, { ...body, config: { ...body.config, mockScripting: { motionByRosterPosition: {} } } })).toBe(false);
+    await server.close();
+  });
+
+  it('controller, submission, position-paper, health, export and chair responses match their schemas', async () => {
+    const { server, app, run, operator } = await boot();
+    const delegateId = app.store.delegates(run)[0]!.id;
+
+    // Controllers: current list + the transition result.
+    const controllers = await server.inject({ method: 'GET', url: `/api/v2/runs/${run}/controllers`, headers: operator });
+    expect(controllers.statusCode).toBe(200);
+    expect(Value.Check(ControllerAssignmentsResponseSchema, controllers.json())).toBe(true);
+
+    const transition = await server.inject({
+      method: 'POST', url: `/api/v2/runs/${run}/delegates/${delegateId}/controller`,
+      headers: { ...operator, 'idempotency-key': 'schema-transition' },
+      payload: { controllerType: 'human', principalId: 'operator', expectedStepSeq: app.getRun(run).stepSeq },
+    });
+    expect(transition.statusCode).toBe(200);
+    expect(Value.Check(ControllerTransitionResponseSchema, transition.json())).toBe(true);
+
+    // Submission result (an open window exists for the motion window phase).
+    const window = (await server.inject({ method: 'GET', url: `/api/v2/runs/${run}/opportunities`, headers: operator })).json() as Array<{ id: string; status: string; delegateIds?: Array<{ delegateId: string }> }>;
+    const open = window.find((item) => item.status === 'open');
+    if (open) {
+      const submission = await server.inject({
+        method: 'POST', url: `/api/v2/runs/${run}/opportunities/${open.id}/submissions`,
+        headers: { ...operator, 'idempotency-key': 'schema-submission' },
+        payload: { delegateId, actionType: 'end_turn', payload: {}, expectedStepSeq: app.getRun(run).stepSeq, expectedPhase: app.getRun(run).phase, expectedOpportunityRevision: 1 },
+      });
+      expect(submission.statusCode).toBe(200);
+      expect(Value.Check(SubmissionResultResponseSchema, submission.json())).toBe(true);
+    }
+
+    // Position paper: create a revision (mock mode needs no paper first).
+    const paperRev = await server.inject({
+      method: 'POST', url: `/api/v2/runs/${run}/delegates/${delegateId}/position-paper/revisions`,
+      headers: { ...operator, 'idempotency-key': 'schema-paper' },
+      payload: { title: 'Schema paper', topic: 'Schema topic', clauses: [{ section: 'preambulatory', text: 'The committee notes...' }] },
+    });
+    expect(paperRev.statusCode).toBe(200);
+    expect(Value.Check(PositionPaperRevisionResultSchema, paperRev.json())).toBe(true);
+
+    const paper = await server.inject({ method: 'GET', url: `/api/v2/runs/${run}/delegates/${delegateId}/position-paper`, headers: operator });
+    expect(paper.statusCode).toBe(200);
+    expect(Value.Check(PositionPaperResponseSchema, paper.json())).toBe(true);
+
+    // Health + export metadata.
+    const health = await server.inject({ method: 'GET', url: `/api/v2/runs/${run}/health`, headers: operator });
+    expect(health.statusCode).toBe(200);
+    expect(Value.Check(HealthResponseSchema, health.json())).toBe(true);
+
+    const exports = await server.inject({ method: 'GET', url: `/api/v1/runs/${run}/exports`, headers: operator });
+    expect(exports.statusCode).toBe(200);
+    expect(Value.Check(ExportsListResponseSchema, exports.json())).toBe(true);
+
+    // Chair capabilities + a chair command response.
+    const capabilities = await server.inject({ method: 'GET', url: `/api/v2/runs/${run}/chair-capabilities`, headers: operator });
+    expect(capabilities.statusCode).toBe(200);
+    expect(Value.Check(ChairCapabilitiesResponseSchema, capabilities.json())).toBe(true);
 
     await server.close();
   });

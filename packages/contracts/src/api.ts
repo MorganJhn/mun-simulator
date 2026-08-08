@@ -12,6 +12,27 @@ export const SessionIdParamsSchema = Type.Object({ runId: OpaqueId(), sessionId:
 export const DocumentRevisionParamsSchema = Type.Object({ runId: OpaqueId(), documentId: OpaqueId(), revision: Type.Integer({ minimum: 0 }) }, { additionalProperties: false });
 export const ExportParamsSchema = Type.Object({ runId: OpaqueId(), '*': Type.String({ minLength: 1, maxLength: 1024 }) }, { additionalProperties: false });
 export const StateQuerySchema = Type.Object({ stepSeq: Type.Optional(Type.String({ pattern: '^[1-9][0-9]*$' })) }, { additionalProperties: false });
+/** §corrective S13 (§15.4): canonical query contracts — the stream and
+ * live routes validate before parsing, never ad-hoc string math. */
+export const StreamQuerySchema = Type.Object({
+  // §corrective F2: before/after are OPAGUE moment cursors (base64url JSON
+  // carrying a moment id) — they routinely exceed 128 chars, so the bound
+  // only guards abuse, never truncates a real cursor.
+  before: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
+  after: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
+  limit: Type.Optional(Type.String({ pattern: '^[0-9]+$' })),
+  view: Type.Optional(Type.Union([Type.Literal('omniscient'), Type.Literal('public')])),
+}, { additionalProperties: false });
+export const StreamUpdatesQuerySchema = Type.Object({
+  after: Type.Optional(Type.String({ pattern: '^[0-9]+$' })),
+  limit: Type.Optional(Type.String({ pattern: '^[0-9]+$' })),
+  view: Type.Optional(Type.Union([Type.Literal('omniscient'), Type.Literal('public')])),
+}, { additionalProperties: false });
+export const LiveQuerySchema = Type.Object({
+  after: Type.Optional(Type.String({ pattern: '^[0-9]+$' })),
+  ticket: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
+  view: Type.Optional(Type.Union([Type.Literal('omniscient'), Type.Literal('public')])),
+}, { additionalProperties: false });
 export const ProviderParamsSchema = Type.Object({ providerId: OpaqueId() }, { additionalProperties: false });
 export const RuntimeSettingsSchema = Type.Object({
   provider: Type.Object({

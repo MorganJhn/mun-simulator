@@ -1,5 +1,8 @@
-import { useEffect, useState } from 'react';
-import type { ParticipationItemVm } from '../view-models/participation.js';
+import { useEffect, useMemo, useState } from 'react';
+import { Value } from '@sinclair/typebox/value';
+import type { TSchema } from '@sinclair/typebox';
+import { DocumentOperationBatchSchema, ToolSchemas } from '../../../../packages/contracts/src/index.js';
+import type { ParticipationItemVm, ParticipationWindowView } from '../view-models/participation.js';
 import { CONTROLLER_TYPE_LABEL, FORM_LABEL, participationStatusLabel, submissionPayloadFor } from '../view-models/participation.js';
 import { DefinitionList, InlineNotice, SectionHeader, StatusIndicator } from './primitives.js';
 import { CloseButton } from './primitives.js';
@@ -15,14 +18,33 @@ export type ParticipationInspectorProps = {
   onClose: () => void;
 };
 
+/** §corrective S5 (§7.8): the terminal tool schema a window kind's payload
+ * must satisfy — the SAME canonical schemas the agent tool loop validates
+ * against. The frontend validates as a UX layer; the backend stays
+ * authoritative. */
+function terminalSchemaFor(windowKind: ParticipationWindowView['kind']): TSchema {
+  switch (windowKind) {
+    case 'motion_intent': return ToolSchemas.raise_motion;
+    case 'procedural_vote': return ToolSchemas.cast_vote;
+    case 'floor_request': return ToolSchemas.request_floor;
+    case 'recognized_speech': return ToolSchemas.give_speech;
+    case 'substream_room_turn': return ToolSchemas.submit_room_turn;
+    case 'presentation_question': return ToolSchemas.ask_draft_resolution_question;
+    case 'presentation_answer': return ToolSchemas.answer_draft_resolution_question;
+    case 'document_action': return DocumentOperationBatchSchema;
+  }
+}
+
 /** Participation inspector (ui-revamp §18.3-§18.5; corrective revision
- * §5.7; §audit CTRL-01/CTRL-03): the EXACT selected (window, delegate) item
- * — country, action, controller type, window status, per-delegate responded
- * state, revision, opened step, settlement policy. Never shows "Waiting for
- * human input" when this delegate has already responded. The inspector IS
- * an executable human-control surface: the operator can transition the
- * delegate's controller (agent/human/assisted) and submit the domain form
- * for the outstanding action. */
+ * §5.7; §audit CTRL-01/CTRL-03; §corrective S5 §7.9): the EXACT selected
+ * (window, delegate) item — country, action, controller type, window
+ * status, per-delegate responded state, revision, opened step, settlement
+ * policy. Never shows "Waiting for human input" when this delegate has
+ * already responded. The inspector IS an executable human-control surface:
+ * the operator transitions the delegate's controller through an EXPLICIT
+ * apply step (choose type → enter principal → "Apply controller"), and
+ * submits the domain form for the outstanding action. All non-user-authored
+ * payload values come from the window's authoritative context. */
 export function ParticipationInspector({ item, loading, runId, stepSeq, phase, activeSessionId, onClose }: ParticipationInspectorProps) {
   const changeController = useChangeController(runId);
   const submit = useSubmitParticipation(runId);
@@ -31,13 +53,20 @@ export function ParticipationInspector({ item, loading, runId, stepSeq, phase, a
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [submitted, setSubmitted] = useState(false);
   const itemId = item ? `${item.windowId}:${item.delegateId}` : 'none';
+  // §corrective S5 (§7.9): on (windowId, delegateId) change the form is
+  // rebuilt from AUTHORITATIVE defaults — a new window never inherits the
+  // previous window's topic/text/ids. Add-operation ids are generated ONCE
+  // per form instance (§7.7) and preserved through retry.
   useEffect(() => {
-    setValues((current) => {
-      const next: Record<string, unknown> = {};
-      for (const field of item?.form.fields ?? []) next[field.key] = current[field.key] ?? field.defaultValue ?? '';
-      return next;
-    });
+    const next: Record<string, unknown> = {};
+    for (const field of item?.form.fields ?? []) next[field.key] = field.defaultValue ?? '';
+    if (item?.form.kind === 'document_operation') {
+      next.clause_id = `web_${crypto.randomUUID().replaceAll('-', '')}`;
+      next.subclause_id = `web_${crypto.randomUUID().replaceAll('-', '')}`;
+    }
+    setValues(next);
     setSubmitted(false);
+    setPendingType(undefined);
   }, [itemId]); // eslint-disable-line react-hooks/exhaustive-deps
   const controllerType = item?.controllerType ?? 'agent';
   const busy = changeController.isPending || loading;
@@ -45,8 +74,28 @@ export function ParticipationInspector({ item, loading, runId, stepSeq, phase, a
     if (!field.dependsOn) return true;
     return values[field.dependsOn.key] === field.dependsOn.equals;
   });
-  const missingRequired = visibleFields.some((field) => !field.optional && (field.kind === 'text' || field.kind === 'textarea') && String(values[field.key] ?? '').trim() === '');
-  const canSubmit = Boolean(item) && !item?.responded && item?.windowStatus === 'open' && !missingRequired && !submit.isPending && !submitted;
+  // §corrective S5 (§7.8): validation is the CANONICAL tool schema — text
+  // presence, numeric bounds, select values, ids and revisions all at once.
+  // `missingRequired` (the old handcrafted text-only check) is gone.
+  const payload = useMemo(() => {
+    if (!item) return undefined;
+    return submissionPayloadFor(item.actionKind as Parameters<typeof submissionPayloadFor>[0], values, item.context);
+  }, [item, values]);
+  const validation = useMemo(() => {
+    if (!item || payload === undefined) return undefined;
+    const errors = [...Value.Errors(terminalSchemaFor(item.actionKind as ParticipationWindowView['kind']), payload)];
+    return errors[0]?.message;
+  }, [item, payload]);
+  const canSubmit = Boolean(item) && !item?.responded && item?.windowStatus === 'open' && validation === undefined && !submit.isPending && !submitted;
+  const applyController = () => {
+    if (!item || pendingType === undefined || pendingType === controllerType) return;
+    void changeController.mutateAsync({
+      delegateId: item.delegateId,
+      controllerType: pendingType,
+      expectedStepSeq: stepSeq,
+      principalId: principal.trim() || undefined,
+    }).then(() => setPendingType(undefined)).catch(() => { /* error surfaced below */ });
+  };
   return (
     <div className="inspector">
       <header className="inspector__header">
@@ -86,36 +135,42 @@ export function ParticipationInspector({ item, loading, runId, stepSeq, phase, a
             </div>
             <div className="participation-inspector__control">
               <span className="participation-inspector__control-label">Controller (operator)</span>
+              {/* §corrective S5 (§7.9): choosing a type only STAGES the
+                  transition; the principal is entered BEFORE the explicit
+                  "Apply controller" submit. */}
               <div className="segmented" role="group" aria-label="Delegate controller type">
                 {(['agent', 'human', 'assisted'] as const).map((type) => (
                   <button
                     key={type}
                     type="button"
-                    className={`segmented__option${controllerType === type ? ' is-active' : ''}`}
+                    className={`segmented__option${controllerType === type ? ' is-active' : ''}${pendingType === type ? ' is-pending' : ''}`}
                     disabled={busy || controllerType === type}
                     onClick={() => {
                       if (controllerType === type) return;
-                      setPendingType(type);
-                      void changeController.mutateAsync({
-                        delegateId: item.delegateId,
-                        controllerType: type,
-                        expectedStepSeq: stepSeq,
-                        principalId: principal.trim() || undefined,
-                      }).catch(() => { /* error surfaced below */ }).finally(() => setPendingType(undefined));
+                      setPendingType((current) => (current === type ? undefined : type));
                     }}
                   >
                     {CONTROLLER_TYPE_LABEL[type]}
                   </button>
                 ))}
               </div>
-              {(pendingType === 'human' || pendingType === 'assisted') ? (
-                <input
-                  className="participation-inspector__principal"
-                  aria-label="Principal id"
-                  placeholder="Principal id (optional)"
-                  value={principal}
-                  onChange={(event) => setPrincipal(event.target.value)}
-                />
+              {pendingType !== undefined && pendingType !== 'agent' ? (
+                <div className="participation-inspector__principal-row">
+                  <input
+                    className="participation-inspector__principal"
+                    aria-label="Principal id"
+                    placeholder="Principal id"
+                    value={principal}
+                    onChange={(event) => setPrincipal(event.target.value)}
+                  />
+                  <button type="button" className="btn btn--primary participation-inspector__apply" disabled={changeController.isPending} onClick={applyController}>
+                    {changeController.isPending ? 'Applying…' : 'Apply controller'}
+                  </button>
+                </div>
+              ) : pendingType === 'agent' ? (
+                <button type="button" className="btn btn--primary participation-inspector__apply" disabled={changeController.isPending} onClick={applyController}>
+                  {changeController.isPending ? 'Applying…' : 'Apply controller'}
+                </button>
               ) : null}
               {changeController.isError ? (
                 <InlineNotice title="Transition failed" tone="danger">
@@ -129,9 +184,9 @@ export function ParticipationInspector({ item, loading, runId, stepSeq, phase, a
                 aria-label={`${FORM_LABEL[item.form.kind]} form`}
                 onSubmit={(event) => {
                   event.preventDefault();
-                  if (!item) return;
-                  const payload = submissionPayloadFor(item.actionKind as Parameters<typeof submissionPayloadFor>[0], values);
-                  setSubmitted(true);
+                  if (!item || payload === undefined) return;
+                  // §corrective S5 (§7.9): "submitted" flips ONLY on success —
+                  // a failed submission stays retryable.
                   void submit.mutateAsync({
                     commandId: crypto.randomUUID(),
                     opportunityId: item.windowId,
@@ -142,7 +197,7 @@ export function ParticipationInspector({ item, loading, runId, stepSeq, phase, a
                     expectedPhase: phase,
                     expectedSessionId: activeSessionId,
                     expectedOpportunityRevision: item.revision,
-                  }).catch(() => { /* error surfaced below */ });
+                  }).then(() => setSubmitted(true)).catch(() => { /* error surfaced below */ });
                 }}
               >
                 {visibleFields.map((field) => {
@@ -181,7 +236,7 @@ export function ParticipationInspector({ item, loading, runId, stepSeq, phase, a
                 <button type="submit" className="btn btn--primary participation-inspector__submit" disabled={!canSubmit}>
                   {submit.isPending ? 'Submitting…' : submitted ? 'Submitted' : 'Submit action'}
                 </button>
-                {missingRequired ? <p className="participation-inspector__hint">Fill the highlighted fields to submit.</p> : null}
+                {validation !== undefined ? <p className="participation-inspector__hint">{validation}</p> : null}
                 {submit.isError ? (
                   <InlineNotice title="Submission failed" tone="danger">
                     {submit.error instanceof Error ? submit.error.message : 'The action was rejected.'}

@@ -45,6 +45,37 @@ const stable = (value: unknown): string => JSON.stringify(value, Object.keys(val
  * authoritative.
  */
 export type ExportTableKey = keyof typeof EXPORT_TABLES;
+/** §corrective S14: the document child keys whose public export plan is a
+ * parent EXISTS — the only keys `publicOnly` iteration may filter. */
+export const DOCUMENT_CHILD_TABLE_KEYS = new Set<ExportTableKey>([
+  'committeeDocumentRevisions',
+  'committeeDocumentOperations',
+  'committeeDocumentComments',
+  'committeeDocumentRoles',
+  'committeeDocumentLocks',
+  'committeeDocumentConflicts',
+  'documentWorkspaceLinks',
+]);
+/** §corrective F0: a fenced create-run reservation lease. `holderToken` is
+ * random per acquisition; `generation` increases on every takeover. All
+ * ownership mutations are CAS updates keyed on (holder_token, generation). */
+export interface CreateReservationLease {
+  commandId: string;
+  requestHash: string;
+  holderToken: string;
+  generation: number;
+  leaseExpiresAt: string;
+}
+/** Durable create-run reservation row (the idempotency source of truth). */
+export interface CreateRequestRecord {
+  requestHash: string;
+  status: 'reserved' | 'completed' | 'failed';
+  result: unknown | null;
+  failure: unknown | null;
+  leaseExpiresAt: string | null;
+  holderToken: string | null;
+  generation: number;
+}
 export interface ExportTableDescriptor {
   table: string;
   recordType: string;
@@ -52,6 +83,10 @@ export interface ExportTableDescriptor {
   scope:
     | { type: 'direct_run_id'; runIdColumn: string }
     | { type: 'parent_join'; parentTable: string; parentAlias: string; childAlias: string; joinSql: string; parentRunIdColumn: string };
+  /** §corrective S14: computed authoritative flag via a fixed registry-owned
+   * join — the export never materializes attempt/activity maps. */
+  authoritativeJoin?: string;
+  authoritativeExpression?: string;
 }
 export const EXPORT_TABLES = {
   resolutionSteps: { table: 'resolution_steps', recordType: 'step', orderBy: ['step_seq', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
@@ -78,8 +113,10 @@ export const EXPORT_TABLES = {
   ballots: { table: 'ballots', recordType: 'ballot', orderBy: ['created_step_seq', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
   randomDraws: { table: 'random_draws', recordType: 'random_draw', orderBy: ['step_seq', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
   stepAttempts: { table: 'step_attempts', recordType: 'step_attempt', orderBy: ['intended_step_seq', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
-  activities: { table: 'activities', recordType: 'activity', orderBy: ['started_stream_seq', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
-  activityTraceNodes: { table: 'activity_trace_nodes', recordType: 'activity_trace_node', orderBy: ['ordinal', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
+  // §corrective S14 (§16.3): activity authoritativeness is a computed
+  // iterator field — the export never materializes attempt/activity maps.
+  activities: { table: 'activities', recordType: 'activity', orderBy: ['started_stream_seq', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' }, authoritativeJoin: 'LEFT JOIN step_attempts att ON att.id = activities.step_attempt_id', authoritativeExpression: "CASE WHEN att.status = 'committed' THEN 1 ELSE 0 END" },
+  activityTraceNodes: { table: 'activity_trace_nodes', recordType: 'activity_trace_node', orderBy: ['ordinal', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' }, authoritativeJoin: 'LEFT JOIN activities act ON act.id = activity_trace_nodes.activity_id LEFT JOIN step_attempts att ON att.id = act.step_attempt_id', authoritativeExpression: "CASE WHEN att.status = 'committed' THEN 1 ELSE 0 END" },
   runtimeEvents: { table: 'runtime_events', recordType: 'runtime_event', orderBy: ['stream_seq', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
   streamMoments: { table: 'stream_moments', recordType: 'stream_moment', orderBy: ['last_stream_seq', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
   runControl: { table: 'run_control', recordType: 'run_control', orderBy: ['run_id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
@@ -123,7 +160,7 @@ function rowToMotionView(row: Record<string, unknown>): MotionView {
   };
 }
 function operationTargetColumn(operation: { type: string; clauseId?: string; subclauseId?: string }): string | null {
-  if (operation.type === 'set_title') return 'title';
+  if (operation.type === 'set_title' || operation.type === 'set_topic') return operation.type === 'set_title' ? 'title' : 'topic';
   if (operation.type === 'comment') return null;
   return operation.clauseId ?? operation.subclauseId ?? null;
 }
@@ -180,6 +217,12 @@ export class HarnessDatabase {
     30: '030_participation_window_responders.sql',
     31: '031_submission_opportunity_index.sql',
     32: '032_context_telemetry_count_method.sql',
+    33: '033_create_run_reservation_fencing.sql',
+    34: '034_participation_window_context.sql',
+    35: '035_controller_effective_unique.sql',
+    36: '036_blocking_query_indexes.sql',
+    37: '037_planning_snapshot_indexes.sql',
+    38: '038_control_assignment_created_at.sql',
   };
   private applyMigrations(): void {
     this.db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
@@ -238,7 +281,7 @@ export class HarnessDatabase {
    * when `commandId` is given — the create-run idempotency record. No run
    * record is visible before this transaction commits.
    */
-  createRun(input: { id: string; snapshotId: string; scenario: Scenario; mode: 'mock' | 'provider'; seed: string; config: RunConfig; countries: string[]; state: unknown; commandId?: string }): RunView {
+  createRun(input: { id: string; snapshotId: string; scenario: Scenario; mode: 'mock' | 'provider'; seed: string; config: RunConfig; countries: string[]; state: unknown; commandId?: string; lease?: CreateReservationLease }): RunView {
     const timestamp = now();
     return this.transaction(() => {
       const hash = sha256Canonical(input.scenario);
@@ -268,8 +311,17 @@ export class HarnessDatabase {
       // Initial procedural snapshot at step 0 (§15.1).
       this.db.prepare('INSERT INTO procedural_snapshots VALUES(?,?,?,?,?)').run(input.id, 0, JSON.stringify(input.state), sha256Canonical(input.state), timestamp);
       const run = this.getRun(input.id)!;
-      // §14.5/§15.1: the idempotency record completes in the SAME transaction.
-      if (input.commandId !== undefined) this.completeCreateRequest(input.commandId, run);
+      // §14.5/§15.1: the idempotency record completes in the SAME
+      // transaction. §corrective F0: the completion is a CAS on the
+      // holder's (token, generation) — a fenced holder must not commit a
+      // second run, so a lost CAS aborts the whole create transaction.
+      if (input.lease !== undefined) {
+        if (!this.completeCreateRequest(input.lease, run)) {
+          throw Object.assign(new Error('The create reservation was taken over while bootstrapping.'), { code: 'create_reservation_fenced' });
+        }
+      } else if (input.commandId !== undefined) {
+        this.saveCreateRequest(input.commandId, '', run);
+      }
       return run;
     });
   }
@@ -932,11 +984,52 @@ for (const change of effects.documentStatusChanges ?? []) {
   }
   /** §17: record the structured failure of a command so repeats replay it. */
   failCommand(commandId: string, failure: unknown): void { this.db.prepare("UPDATE application_commands SET status='failed',failure_json=?,completed_at=? WHERE id=?").run(JSON.stringify(failure), now(), commandId); }
-  getCreateRequest(commandId: string): { requestHash: string; status: 'reserved' | 'completed' | 'failed'; result: unknown | null; failure: unknown | null; leaseExpiresAt: string | null } | undefined { const row = this.db.prepare('SELECT request_hash,status,result_json,failure_json,lease_expires_at FROM create_run_requests WHERE id=?').get(commandId) as { request_hash: string; status: 'reserved' | 'completed' | 'failed'; result_json: string | null; failure_json: string | null; lease_expires_at: string | null } | undefined; if (!row) return undefined; return { requestHash: row.request_hash, status: row.status, result: row.result_json === null ? null : JSON.parse(row.result_json), failure: row.failure_json === null ? null : JSON.parse(row.failure_json), leaseExpiresAt: row.lease_expires_at }; }
-  reserveCreateRequest(commandId: string, requestHash: string): boolean { const expires = new Date(Date.now() + 30_000).toISOString(); return this.db.prepare("INSERT OR IGNORE INTO create_run_requests(id,request_hash,result_json,created_at,status,lease_expires_at) VALUES(?,?,NULL,?,?,?)").run(commandId, requestHash, now(), 'reserved', expires).changes > 0; }
-  completeCreateRequest(commandId: string, result: unknown): void { this.db.prepare("UPDATE create_run_requests SET status='completed',result_json=?,completed_at=?,lease_expires_at=NULL WHERE id=? AND status='reserved'").run(JSON.stringify(result), now(), commandId); }
-  failCreateRequest(commandId: string, failure: unknown): void { this.db.prepare("UPDATE create_run_requests SET status='failed',failure_json=?,completed_at=?,lease_expires_at=NULL WHERE id=? AND status='reserved'").run(JSON.stringify(failure), now(), commandId); }
-  releaseCreateRequest(commandId: string): void { this.db.prepare("DELETE FROM create_run_requests WHERE id=? AND status='reserved'").run(commandId); }
+  /** §corrective F0: a fenced create-run reservation lease. The holder
+   * token is random per acquisition; the generation increases on takeover.
+   * Every mutation is a CAS keyed on (holder_token, lease_generation). */
+  getCreateRequest(commandId: string): CreateRequestRecord | undefined {
+    const row = this.db.prepare('SELECT request_hash,status,result_json,failure_json,lease_expires_at,holder_token,lease_generation FROM create_run_requests WHERE id=?').get(commandId) as { request_hash: string; status: 'reserved' | 'completed' | 'failed'; result_json: string | null; failure_json: string | null; lease_expires_at: string | null; holder_token: string | null; lease_generation: number } | undefined;
+    if (!row) return undefined;
+    return { requestHash: row.request_hash, status: row.status, result: row.result_json === null ? null : JSON.parse(row.result_json), failure: row.failure_json === null ? null : JSON.parse(row.failure_json), leaseExpiresAt: row.lease_expires_at, holderToken: row.holder_token, generation: row.lease_generation };
+  }
+  /** §corrective F0: initial reservation. Returns the caller's lease when the
+   * INSERT wins (changes === 1); otherwise the existing durable record. */
+  reserveCreateRequest(commandId: string, requestHash: string, holderToken: string, nowIso: string, ttlMs: number): { acquired: true; lease: CreateReservationLease } | { acquired: false; record: CreateRequestRecord } {
+    const expires = new Date(Date.parse(nowIso) + ttlMs).toISOString();
+    const changes = this.db.prepare('INSERT OR IGNORE INTO create_run_requests(id,request_hash,result_json,created_at,status,lease_expires_at,holder_token,lease_generation) VALUES(?,?,NULL,?,?,?,?,0)').run(commandId, requestHash, nowIso, 'reserved', expires, holderToken).changes;
+    if (changes > 0) return { acquired: true, lease: { commandId, requestHash, holderToken, generation: 0, leaseExpiresAt: expires } };
+    return { acquired: false, record: this.getCreateRequest(commandId)! };
+  }
+  /** §corrective F0: CAS takeover of an expired reservation. The observed
+   * (holder_token, generation) must match the row AND the lease must already
+   * be expired; the generation bumps on success. Returns null when the
+   * takeover lost the race (someone else owns it now). */
+  takeOverExpiredCreateRequest(commandId: string, requestHash: string, observedHolderToken: string | null, observedGeneration: number, newHolderToken: string, nowIso: string, ttlMs: number): CreateReservationLease | null {
+    const expires = new Date(Date.parse(nowIso) + ttlMs).toISOString();
+    const changes = this.db.prepare("UPDATE create_run_requests SET holder_token=?,lease_generation=lease_generation+1,lease_expires_at=? WHERE id=? AND request_hash=? AND status='reserved' AND holder_token IS ? AND lease_generation=? AND lease_expires_at IS NOT NULL AND lease_expires_at<=?").run(newHolderToken, expires, commandId, requestHash, observedHolderToken, observedGeneration, nowIso).changes;
+    if (changes !== 1) return null;
+    const record = this.getCreateRequest(commandId)!;
+    return { commandId, requestHash, holderToken: record.holderToken!, generation: record.generation, leaseExpiresAt: record.leaseExpiresAt! };
+  }
+  /** §corrective F0: CAS completion. Only the current holder may terminalize
+   * the reservation; a stale holder gets false and must not publish a result. */
+  completeCreateRequest(lease: CreateReservationLease, result: unknown): boolean {
+    return this.db.prepare("UPDATE create_run_requests SET status='completed',result_json=?,completed_at=?,lease_expires_at=NULL WHERE id=? AND status='reserved' AND holder_token IS ? AND lease_generation=?").run(JSON.stringify(result), now(), lease.commandId, lease.holderToken, lease.generation).changes > 0;
+  }
+  /** §corrective F0: CAS failure recording. Only the current holder may mark
+   * the reservation failed; a stale holder gets false and its failure is
+   * discarded (the new holder owns the outcome). */
+  failCreateRequest(lease: CreateReservationLease, failure: unknown): boolean {
+    return this.db.prepare("UPDATE create_run_requests SET status='failed',failure_json=?,completed_at=?,lease_expires_at=NULL WHERE id=? AND status='reserved' AND holder_token IS ? AND lease_generation=?").run(JSON.stringify(failure), now(), lease.commandId, lease.holderToken, lease.generation).changes > 0;
+  }
+  /** §corrective F0: fenced lease renewal. Returns the renewed lease (same
+   * token/generation, later expiry) or null when the holder was fenced. */
+  renewCreateRequestLease(lease: CreateReservationLease, nowIso: string, ttlMs: number): CreateReservationLease | null {
+    const expires = new Date(Date.parse(nowIso) + ttlMs).toISOString();
+    const changes = this.db.prepare("UPDATE create_run_requests SET lease_expires_at=? WHERE id=? AND status='reserved' AND holder_token IS ? AND lease_generation=?").run(expires, lease.commandId, lease.holderToken, lease.generation).changes;
+    if (changes !== 1) return null;
+    return { ...lease, leaseExpiresAt: expires };
+  }
   saveCreateRequest(commandId:string,requestHash:string,result:unknown):void{this.db.prepare('INSERT INTO create_run_requests(id,request_hash,result_json,created_at) VALUES(?,?,?,?)').run(commandId,requestHash,JSON.stringify(result),now());}
   providerProbe(providerId:string,model:string,configHash:string):Record<string,unknown>|undefined{const row=this.db.prepare('SELECT capability_json FROM provider_capability_probes WHERE provider_id=? AND model=? AND config_hash=?').get(providerId,model,configHash) as {capability_json:string}|undefined;if(!row)return undefined;try{const capability=JSON.parse(row.capability_json);return capability&&typeof capability==='object'&&!Array.isArray(capability)?capability as Record<string,unknown>:undefined;}catch{return undefined;}}
   startCommand(commandId: string, runId: string, type: string, request: unknown): void { this.db.prepare('INSERT INTO application_commands(id,run_id,type,request_hash,status,result_json,created_at,completed_at) VALUES(?,?,?,?,?,?,?,NULL)').run(commandId,runId,type,sha256Canonical(request),'running',null,now()); }
@@ -1047,25 +1140,85 @@ for (const change of effects.documentStatusChanges ?? []) {
     }
   }
   votesForRun(runId: string): unknown[] { return this.db.prepare('SELECT votes.* FROM votes JOIN ballots ON ballots.id=votes.ballot_id WHERE ballots.run_id=? ORDER BY ballots.created_step_seq,ballots.id,votes.delegate_id,votes.id').all(runId) as unknown[]; }
+  /** §corrective S14 (§16.2): the audience-specific export plans that are
+   * expressible in SQL — public document filtering via EXISTS (never a
+   * materialized public-document-id set) and the computed authoritative
+   * flag for the activity family (§16.3). Everything stays registry-owned:
+   * no SQL identifiers ever cross the persistence boundary. */
+  private exportTableRowsSql(runId: string, key: ExportTableKey, options?: { publicOnly?: boolean; authoritative?: boolean }): { sql: string; bind: unknown[] } {
+    const descriptor = EXPORT_TABLES[key] as ExportTableDescriptor | undefined;
+    if (!descriptor) throw new Error('Unknown export table key');
+    const orderSql = descriptor.orderBy.map((column) => {
+      if (!/^[a-z_]+$/.test(column)) throw new Error('Ordering columns not allowlisted');
+      return `${descriptor.scope.type === 'parent_join' ? `${descriptor.scope.childAlias}.` : `${descriptor.table}.`}${column}`;
+    }).join(', ');
+    const where: string[] = [];
+    if (options?.publicOnly && key === 'committeeDocuments') {
+      where.push(`${descriptor.table}.visibility_scope = 'public'`);
+    }
+    // §16.3: parent-scoped public document children via EXISTS — the
+    // public document set is never materialized. The qualifier depends on
+    // the scope: direct tables are referenced by name, parent-joined
+    // children by their alias (their table name is not in the query).
+    if (options?.publicOnly && DOCUMENT_CHILD_TABLE_KEYS.has(key)) {
+      where.push(`EXISTS (SELECT 1 FROM committee_documents pub WHERE pub.id = ${descriptor.scope.type === 'parent_join' ? descriptor.scope.childAlias : descriptor.table}.document_id AND pub.visibility_scope = 'public')`);
+    }
+    if (descriptor.scope.type === 'direct_run_id') {
+      const select = options?.authoritative && descriptor.authoritativeJoin
+        ? `${descriptor.table}.*, ${descriptor.authoritativeExpression} AS authoritative`
+        : '*';
+      const join = options?.authoritative && descriptor.authoritativeJoin ? ` ${descriptor.authoritativeJoin}` : '';
+      return {
+        sql: `SELECT ${select} FROM ${descriptor.table}${join} WHERE ${descriptor.table}.${descriptor.scope.runIdColumn}=?${where.length > 0 ? ` AND ${where.join(' AND ')}` : ''} ORDER BY ${orderSql}`,
+        bind: [runId],
+      };
+    }
+    const { parentTable, parentAlias, childAlias, joinSql, parentRunIdColumn } = descriptor.scope;
+    if (options?.publicOnly && key !== 'committeeDocuments' && !DOCUMENT_CHILD_TABLE_KEYS.has(key)) throw new Error('publicOnly is only defined for the public document family');
+    if (options?.authoritative && descriptor.authoritativeJoin) throw new Error('authoritative is not defined for parent-scoped tables');
+    // §remediation Part VII / Step 4A §10: child rows without run_id are
+    // scoped through their owning parent — never a bare `WHERE run_id = ?`.
+    const scopedWhere = `${parentAlias}.${parentRunIdColumn}=?${where.length > 0 ? ` AND ${where.join(' AND ')}` : ''}`;
+    return {
+      sql: `SELECT ${childAlias}.* FROM ${descriptor.table} ${childAlias} JOIN ${parentTable} ${parentAlias} ON ${joinSql} WHERE ${scopedWhere} ORDER BY ${orderSql}`,
+      bind: [runId],
+    };
+  }
   /** Deterministic export rows: the caller selects a known EXPORT_TABLES
    * descriptor key — never ad hoc SQL identifiers. The descriptor owns the
    * table name, run-scoping strategy, and TOTAL ORDER (every ordering ends
    * in a unique id column or the complete declared composite key), so
    * repeated exports of the same database are byte-identical. */
   tableRows(runId: string, key: ExportTableKey): unknown[] {
-    const descriptor = EXPORT_TABLES[key];
-    if (!descriptor) throw new Error('Unknown export table key');
-    const orderSql = descriptor.orderBy.map((column) => {
-      if (!/^[a-z_]+$/.test(column)) throw new Error('Ordering columns not allowlisted');
-      return `${descriptor.scope.type === 'parent_join' ? `${descriptor.scope.childAlias}.` : ''}${column}`;
-    }).join(', ');
-    if (descriptor.scope.type === 'direct_run_id') {
-      return this.db.prepare(`SELECT * FROM ${descriptor.table} WHERE ${descriptor.scope.runIdColumn}=? ORDER BY ${orderSql}`).all(runId) as unknown[];
-    }
-    const { parentTable, parentAlias, childAlias, joinSql, parentRunIdColumn } = descriptor.scope;
-    // §remediation Part VII / Step 4A §10: child rows without run_id are
-    // scoped through their owning parent — never a bare `WHERE run_id = ?`.
-    return this.db.prepare(`SELECT ${childAlias}.* FROM ${descriptor.table} ${childAlias} JOIN ${parentTable} ${parentAlias} ON ${joinSql} WHERE ${parentAlias}.${parentRunIdColumn}=? ORDER BY ${orderSql}`).all(runId) as unknown[];
+    const { sql, bind } = this.exportTableRowsSql(runId, key);
+    return this.db.prepare(sql).all(...bind) as unknown[];
+  }
+  /** §corrective S14 (§16.2): the streaming sibling of `tableRows` —
+   * better-sqlite3 `.iterate()` yields one bounded row at a time, so
+   * exports never materialize a table's rows in memory. The descriptor
+   * still owns every table name, join, and ordering column. */
+  iterateTableRows(runId: string, key: ExportTableKey, options?: { publicOnly?: boolean; authoritative?: boolean }): IterableIterator<Record<string, unknown>> {
+    const { sql, bind } = this.exportTableRowsSql(runId, key, options);
+    return this.db.prepare(sql).iterate(...bind) as IterableIterator<Record<string, unknown>>;
+  }
+  /** §corrective S14: votes stream in the same deterministic order the
+   * materializing variant used (ballot step/id, then delegate/id). */
+  iterateVotesForRun(runId: string): IterableIterator<Record<string, unknown>> {
+    return this.db.prepare('SELECT votes.* FROM votes JOIN ballots ON ballots.id=votes.ballot_id WHERE ballots.run_id=? ORDER BY ballots.created_step_seq,ballots.id,votes.delegate_id,votes.id').iterate(runId) as IterableIterator<Record<string, unknown>>;
+  }
+  /** §corrective S14 (§16.6): transcript lines stream — the full public
+   * event history is never materialized as one array or string. */
+  iteratePublicEventLines(runId: string): IterableIterator<{ type: string; content: string }> {
+    return this.db.prepare("SELECT type,content FROM trace_events WHERE run_id=? AND visibility='public' ORDER BY event_seq").iterate(runId) as IterableIterator<{ type: string; content: string }>;
+  }
+  /** §corrective S14: scenario source documents stream in id order. */
+  iterateSourceDocuments(snapshotId: string): IterableIterator<{ id: string; title: string; text: string; hash: string }> {
+    return this.db.prepare('SELECT id,title,text,hash FROM source_documents WHERE scenario_snapshot_id=? ORDER BY id').iterate(snapshotId) as IterableIterator<{ id: string; title: string; text: string; hash: string }>;
+  }
+  /** §corrective S14 (§16.7): one delegate's provider messages, streamed —
+   * per-delegate session traces never build a full delegate→messages map. */
+  iterateDelegateMessages(runId: string, delegateId: string): IterableIterator<Record<string, unknown>> {
+    return this.db.prepare('SELECT provider_messages.* FROM provider_messages JOIN invocations ON invocations.id=provider_messages.invocation_id WHERE provider_messages.run_id=? AND invocations.delegate_id=? ORDER BY provider_messages.created_at,message_order,id').iterate(runId, delegateId) as IterableIterator<Record<string, unknown>>;
   }
   // -------------------------------------------------------------------------
   // §Phase-4: deliberation-room reads (all run-scoped, deterministic order)
@@ -1079,38 +1232,79 @@ for (const change of effects.documentStatusChanges ?? []) {
    * the largest reconstruction hotspot in the engine; this loads only the
    * rooms the current planning step can act on (forming/active/idle_for_cycle)
    * plus their memberships, runtime, budgets and messages — never the whole
-   * run's room history — and the document heads those rooms actually link.
-   * All queries are run-scoped via subselects on the room set.
+  /**
+   * §corrective S11 (§13.5/§13.6): the planning snapshot for ONE active
+   * unmoderated-caucus session cycle. Every array is bounded by the
+   * session/cycle scope:
+   *   - rooms: parent session + active statuses only;
+   *   - budgets: ONE cycle;
+   *   - latestMessages: ONE latest message per room (window function), never
+   *     the full thread;
+   *   - opportunities: current-cycle rows only (the roomless gate and the
+   *     planner consume cycle-scoped participation);
+   *   - schedulerDecisions: the current-cycle COUNT, not the rows;
+   *   - wakes: grouped counts by (room, delegate) for the current cycle;
+   *   - documents: the head rows plus the CURRENT revision rows in one
+   *     batch — no N+1 reads.
    */
-  loadUnmoderatedCycleSnapshot(runId: string): {
+  loadUnmoderatedCycleSnapshot(runId: string, parentSessionId: string, cycle: number): {
     rooms: Array<Record<string, unknown>>;
     memberships: Array<Record<string, unknown>>;
     presence: Array<Record<string, unknown>>;
     runtime: Array<Record<string, unknown>>;
     budgets: Array<Record<string, unknown>>;
-    messages: Array<Record<string, unknown>>;
+    latestMessages: Array<Record<string, unknown>>;
     opportunities: Array<Record<string, unknown>>;
-    schedulerDecisions: Array<Record<string, unknown>>;
-    wakes: Array<Record<string, unknown>>;
+    schedulerDecisionCount: number;
+    wakes: Array<{ room_id: string; delegate_id: string; count: number }>;
     workspaceLinks: Array<Record<string, unknown>>;
     documents: Array<Record<string, unknown>>;
+    documentRevisions: Array<Record<string, unknown>>;
     documentCount: number;
   } {
     const ACTIVE = "status IN ('forming','active','idle_for_cycle')";
-    const roomSubselect = `(SELECT id FROM deliberation_rooms WHERE run_id=? AND ${ACTIVE})`;
-    const rooms = this.db.prepare(`SELECT * FROM deliberation_rooms WHERE run_id=? AND ${ACTIVE} ORDER BY created_step_seq,id`).all(runId) as Array<Record<string, unknown>>;
-    const memberships = this.db.prepare(`SELECT * FROM deliberation_room_memberships WHERE room_id IN ${roomSubselect} ORDER BY room_id,delegate_id,id`).all(runId) as Array<Record<string, unknown>>;
-    const runtime = this.db.prepare(`SELECT * FROM room_participant_runtime WHERE room_id IN ${roomSubselect} ORDER BY room_id,delegate_id,id`).all(runId) as Array<Record<string, unknown>>;
-    const budgets = this.db.prepare(`SELECT * FROM deliberation_room_cycle_budgets WHERE room_id IN ${roomSubselect} ORDER BY room_id,cycle,id`).all(runId) as Array<Record<string, unknown>>;
-    const messages = this.db.prepare(`SELECT * FROM deliberation_room_messages WHERE room_id IN ${roomSubselect} ORDER BY room_id,room_seq,id`).all(runId) as Array<Record<string, unknown>>;
-    const workspaceLinks = this.db.prepare(`SELECT * FROM document_workspace_links WHERE room_id IN ${roomSubselect} ORDER BY document_id,room_id,id`).all(runId) as Array<Record<string, unknown>>;
+    const rooms = this.db.prepare(`SELECT * FROM deliberation_rooms WHERE run_id=? AND parent_session_id=? AND ${ACTIVE} ORDER BY created_step_seq,id`).all(runId, parentSessionId) as Array<Record<string, unknown>>;
+    const roomIds = rooms.map((row) => String(row.id));
+    if (roomIds.length === 0) {
+      // The roomless-turn gate reads COMMITTED opportunities even while no
+      // room exists yet (the first rounds of a session are roomless): an
+      // empty list here would re-dispatch delegates that already took a
+      // roomless turn and starve the rest.
+      const opportunities = this.db.prepare('SELECT * FROM delegate_action_opportunities WHERE run_id=? AND cycle=? ORDER BY window_id,delegate_id,id').all(runId, cycle) as Array<Record<string, unknown>>;
+      return {
+        rooms,
+        memberships: [], presence: this.db.prepare('SELECT * FROM delegate_room_presence WHERE run_id=? ORDER BY delegate_id').all(runId) as Array<Record<string, unknown>>,
+        runtime: [], budgets: [], latestMessages: [], opportunities, schedulerDecisionCount: 0, wakes: [],
+        workspaceLinks: [], documents: [], documentRevisions: [], documentCount: (this.db.prepare('SELECT COUNT(*) AS n FROM committee_documents WHERE run_id=?').get(runId) as { n: number }).n,
+      };
+    }
+    const placeholders = roomIds.map(() => '?').join(',');
+    const roomScope = `room_id IN (${placeholders})`;
+    const memberships = this.db.prepare(`SELECT * FROM deliberation_room_memberships WHERE ${roomScope} ORDER BY room_id,delegate_id,id`).all(...roomIds) as Array<Record<string, unknown>>;
+    const runtime = this.db.prepare(`SELECT * FROM room_participant_runtime WHERE ${roomScope} ORDER BY room_id,delegate_id,id`).all(...roomIds) as Array<Record<string, unknown>>;
+    const budgets = this.db.prepare(`SELECT * FROM deliberation_room_cycle_budgets WHERE ${roomScope} AND cycle=? ORDER BY room_id,id`).all(...roomIds, cycle) as Array<Record<string, unknown>>;
+    // One latest message per room — a windowed rank, never the full thread.
+    const latestMessages = this.db.prepare(`SELECT * FROM (
+      SELECT *, ROW_NUMBER() OVER (PARTITION BY room_id ORDER BY room_seq DESC, id DESC) AS rn
+      FROM deliberation_room_messages WHERE run_id=? AND ${roomScope}
+    ) WHERE rn = 1`).all(runId, ...roomIds) as Array<Record<string, unknown>>;
+    const workspaceLinks = this.db.prepare(`SELECT * FROM document_workspace_links WHERE ${roomScope} ORDER BY document_id,room_id,id`).all(...roomIds) as Array<Record<string, unknown>>;
+    const opportunities = this.db.prepare('SELECT * FROM delegate_action_opportunities WHERE run_id=? AND cycle=? ORDER BY window_id,delegate_id,id').all(runId, cycle) as Array<Record<string, unknown>>;
+    
+    const schedulerDecisionCount = (this.db.prepare('SELECT COUNT(*) AS n FROM room_scheduler_decisions WHERE run_id=? AND cycle=?').get(runId, cycle) as { n: number }).n;
+    const wakes = this.db.prepare('SELECT room_id, delegate_id, COUNT(*) AS count FROM room_wakes WHERE run_id=? AND cycle=? GROUP BY room_id, delegate_id ORDER BY room_id, delegate_id').all(runId, cycle) as Array<{ room_id: string; delegate_id: string; count: number }>;
     const documentIds = [...new Set([
       ...workspaceLinks.map((row) => String(row.document_id)).filter(Boolean),
       ...rooms.map((row) => String(row.primary_document_id ?? '')).filter(Boolean),
     ])];
     const documents = documentIds.length === 0
       ? []
-      : this.db.prepare(`SELECT * FROM committee_documents WHERE run_id=? AND id IN (${documentIds.map(() => '?').join(',')})`).all(runId, ...documentIds) as Array<Record<string, unknown>>;
+      : this.db.prepare(`SELECT d.*, s.step_seq AS created_step_seq FROM committee_documents d LEFT JOIN resolution_steps s ON s.id = d.created_step_id WHERE d.run_id=? AND d.id IN (${documentIds.map(() => '?').join(',')})`).all(runId, ...documentIds) as Array<Record<string, unknown>>;
+    // Head revisions in ONE batch (join on the documents.current_revision
+    // column) — the per-document N+1 reads are gone.
+    const documentRevisions = documentIds.length === 0
+      ? []
+      : this.db.prepare(`SELECT r.* FROM committee_document_revisions r JOIN committee_documents d ON d.id = r.document_id AND d.run_id = ? AND r.document_id IN (${documentIds.map(() => '?').join(',')}) AND r.revision = d.current_revision`).all(runId, ...documentIds) as Array<Record<string, unknown>>;
     const documentCount = (this.db.prepare('SELECT COUNT(*) AS n FROM committee_documents WHERE run_id=?').get(runId) as { n: number }).n;
     return {
       rooms,
@@ -1119,13 +1313,48 @@ for (const change of effects.documentStatusChanges ?? []) {
       workspaceLinks,
       runtime,
       budgets,
-      messages,
-      opportunities: this.db.prepare('SELECT * FROM delegate_action_opportunities WHERE run_id=? ORDER BY window_id,delegate_id,id').all(runId) as Array<Record<string, unknown>>,
-      schedulerDecisions: this.db.prepare('SELECT * FROM room_scheduler_decisions WHERE run_id=? ORDER BY cycle,decision_ordinal,id').all(runId) as Array<Record<string, unknown>>,
-      wakes: this.db.prepare('SELECT * FROM room_wakes WHERE run_id=? ORDER BY room_id,delegate_id,cycle,wake_ordinal,id').all(runId) as Array<Record<string, unknown>>,
+      latestMessages,
+      opportunities,
+      schedulerDecisionCount,
+      wakes,
       documents,
+      documentRevisions,
       documentCount,
     };
+  }
+  /** §corrective S11 (§13.8): ONE repository read for the fallback
+   * ROOM_CONTEXT prompt — room, membership/presence/runtime, the LATEST
+   * message, the primary document revision, and discoverable active rooms.
+   * Never the full message thread or the run-wide room history. */
+  loadRoomPromptContext(runId: string, roomId: string, delegateId: string): {
+    room: Record<string, unknown> | undefined;
+    membership: Record<string, unknown> | undefined;
+    presence: Record<string, unknown> | undefined;
+    runtime: Record<string, unknown> | undefined;
+    latestMessage: Record<string, unknown> | undefined;
+    primaryDocumentRevision: number | null;
+    discoverableRooms: Array<{ id: string; title: string; access: string }>;
+  } {
+    const room = this.db.prepare('SELECT * FROM deliberation_rooms WHERE run_id=? AND id=?').get(runId, roomId) as Record<string, unknown> | undefined;
+    const membership = this.db.prepare('SELECT * FROM deliberation_room_memberships WHERE room_id=? AND delegate_id=?').get(roomId, delegateId) as Record<string, unknown> | undefined;
+    const presence = this.db.prepare('SELECT * FROM delegate_room_presence WHERE run_id=? AND delegate_id=?').get(runId, delegateId) as Record<string, unknown> | undefined;
+    const runtime = this.db.prepare('SELECT * FROM room_participant_runtime WHERE room_id=? AND delegate_id=?').get(roomId, delegateId) as Record<string, unknown> | undefined;
+    const latestMessage = this.db.prepare('SELECT * FROM deliberation_room_messages WHERE run_id=? AND room_id=? ORDER BY room_seq DESC, id DESC LIMIT 1').get(runId, roomId) as Record<string, unknown> | undefined;
+    let primaryDocumentRevision: number | null = null;
+    if (room && room.primary_document_id !== null && room.primary_document_id !== undefined) {
+      const revision = this.db.prepare('SELECT revision FROM committee_document_revisions WHERE document_id=? ORDER BY revision DESC LIMIT 1').get(String(room.primary_document_id)) as { revision: number } | undefined;
+      primaryDocumentRevision = revision ? revision.revision : null;
+    }
+    const discoverableRooms = this.db.prepare(`
+      SELECT id, title, access FROM deliberation_rooms
+      WHERE run_id=? AND status='active' AND access != 'invite_only' AND id != ?
+        AND NOT EXISTS (
+          SELECT 1 FROM deliberation_room_memberships m
+          WHERE m.room_id = deliberation_rooms.id AND m.delegate_id = ?
+        )
+      ORDER BY created_step_seq, id LIMIT 50
+    `).all(runId, roomId, delegateId) as Array<{ id: string; title: string; access: string }>;
+    return { room, membership, presence, runtime, latestMessage, primaryDocumentRevision, discoverableRooms };
   }
   roomRows(runId: string): Array<Record<string, unknown>> {
     return this.db.prepare('SELECT * FROM deliberation_rooms WHERE run_id=? ORDER BY created_step_seq,id').all(runId) as Array<Record<string, unknown>>;
@@ -1199,6 +1428,15 @@ for (const change of effects.documentStatusChanges ?? []) {
       ? this.db.prepare('SELECT * FROM delegate_control_assignments WHERE run_id=? ORDER BY active_from_step_seq,id').all(runId) as Array<Record<string, unknown>>
       : this.db.prepare('SELECT * FROM delegate_control_assignments WHERE run_id=? AND delegate_id=? ORDER BY active_from_step_seq,id').all(runId, delegateId) as Array<Record<string, unknown>>;
   }
+  /** §corrective S7 (§9.5): only the CURRENT effective assignment per
+   * delegate (status active/scheduled) — the unique index
+   * uq_delegate_control_effective guarantees at most one row. History
+   * (ended rows) is queried via `controlAssignmentRows` for audit only. */
+  effectiveControlAssignmentRows(runId: string, delegateId?: string): Array<Record<string, unknown>> {
+    return delegateId === undefined
+      ? this.db.prepare("SELECT * FROM delegate_control_assignments WHERE run_id=? AND status IN ('active','scheduled') ORDER BY active_from_step_seq,id").all(runId) as Array<Record<string, unknown>>
+      : this.db.prepare("SELECT * FROM delegate_control_assignments WHERE run_id=? AND delegate_id=? AND status IN ('active','scheduled') ORDER BY active_from_step_seq,id").all(runId, delegateId) as Array<Record<string, unknown>>;
+  }
   setControlAssignmentEnded(assignmentId: string, activeThroughStepSeq: number): void {
     this.db.prepare("UPDATE delegate_control_assignments SET status='ended',active_through_step_seq=? WHERE id=? AND status!='ended'").run(activeThroughStepSeq, assignmentId);
   }
@@ -1213,11 +1451,11 @@ for (const change of effects.documentStatusChanges ?? []) {
   latestCommittedStepId(runId: string): string | null {
     return (this.db.prepare('SELECT id FROM resolution_steps WHERE run_id=? ORDER BY step_seq DESC LIMIT 1').get(runId) as { id: string } | undefined)?.id ?? null;
   }
-  insertParticipationWindow(record: { id: string; runId: string; kind: string; phase: string; sessionId: string | null; settlementPolicy: string; status: 'open' | 'ready_to_settle' | 'settling' | 'settled' | 'cancelled' | 'expired'; openedStepId: string | null; revision?: number; requiredDelegateIds?: string }): void {
+  insertParticipationWindow(record: { id: string; runId: string; kind: string; phase: string; sessionId: string | null; settlementPolicy: string; status: 'open' | 'ready_to_settle' | 'settling' | 'settled' | 'cancelled' | 'expired'; openedStepId: string | null; revision?: number; requiredDelegateIds?: string; toolOpportunityId?: string | null; contextVersion?: number; contextJson?: string }): void {
     const timestamp = now();
     const revision = record.revision ?? 1;
-    this.db.prepare('INSERT INTO participation_windows(id,run_id,kind,phase,session_id,settlement_policy,status,opened_step_id,revision,required_delegate_ids,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
-      .run(record.id, record.runId, record.kind, record.phase, record.sessionId, record.settlementPolicy, record.status, record.openedStepId, revision, record.requiredDelegateIds ?? '[]', timestamp, timestamp);
+    this.db.prepare('INSERT INTO participation_windows(id,run_id,kind,phase,session_id,settlement_policy,status,opened_step_id,revision,required_delegate_ids,tool_opportunity_id,context_version,context_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(record.id, record.runId, record.kind, record.phase, record.sessionId, record.settlementPolicy, record.status, record.openedStepId, revision, record.requiredDelegateIds ?? '[]', record.toolOpportunityId ?? null, record.contextVersion ?? 1, record.contextJson ?? '{}', timestamp, timestamp);
   }
   participationWindowRows(runId: string, status?: string): Array<Record<string, unknown>> {
     return status === undefined
@@ -1302,6 +1540,46 @@ for (const change of effects.documentStatusChanges ?? []) {
       ? this.db.prepare('SELECT * FROM delegate_action_submissions WHERE run_id=? ORDER BY created_at,id').all(runId) as Array<Record<string, unknown>>
       : this.db.prepare('SELECT * FROM delegate_action_submissions WHERE run_id=? AND delegate_id=? ORDER BY created_at,id').all(runId, delegateId) as Array<Record<string, unknown>>;
   }
+  /** §corrective S9 (§11.3): ONLY consumed responses for the GIVEN windows —
+   * the blocking predicate is consumed-specific, never a generic responder
+   * query whose status set would include validated/received rows. */
+  consumedResponderSets(runId: string, windowIds: string[]): Map<string, Set<string>> {
+    const result = new Map<string, Set<string>>();
+    if (windowIds.length === 0) return result;
+    const placeholders = windowIds.map(() => '?').join(',');
+    const rows = this.db.prepare(`SELECT opportunity_id, delegate_id FROM delegate_action_submissions WHERE run_id=? AND opportunity_id IN (${placeholders}) AND status='consumed'`).all(runId, ...windowIds) as Array<{ opportunity_id: string; delegate_id: string }>;
+    for (const row of rows) {
+      let set = result.get(row.opportunity_id);
+      if (!set) { set = new Set(); result.set(row.opportunity_id, set); }
+      set.add(row.delegate_id);
+    }
+    return result;
+  }
+  /** §corrective S9 (§11.2): open room opportunities (turn/question
+   * responders) scoped to the given windows only. */
+  openRoomOpportunityResponders(runId: string, windowIds: string[]): Map<string, Set<string>> {
+    const result = new Map<string, Set<string>>();
+    if (windowIds.length === 0) return result;
+    const placeholders = windowIds.map(() => '?').join(',');
+    const rows = this.db.prepare(`SELECT window_id, delegate_id FROM delegate_action_opportunities WHERE run_id=? AND window_id IN (${placeholders}) AND status='open'`).all(runId, ...windowIds) as Array<{ window_id: string; delegate_id: string }>;
+    for (const row of rows) {
+      let set = result.get(row.window_id);
+      if (!set) { set = new Set(); result.set(row.window_id, set); }
+      set.add(row.delegate_id);
+    }
+    return result;
+  }
+  /** §corrective S9 (§11.4): the controller type per delegate for the given
+   * ids in ONE query — active-only, matching `controllerTypeOf` semantics
+   * (a scheduled row is not yet effective). */
+  effectiveControllers(runId: string, delegateIds: string[]): Map<string, string> {
+    const result = new Map<string, string>();
+    if (delegateIds.length === 0) return result;
+    const placeholders = delegateIds.map(() => '?').join(',');
+    const rows = this.db.prepare(`SELECT delegate_id, controller_type FROM delegate_control_assignments WHERE run_id=? AND delegate_id IN (${placeholders}) AND status='active'`).all(runId, ...delegateIds) as Array<{ delegate_id: string; controller_type: string }>;
+    for (const row of rows) result.set(row.delegate_id, row.controller_type);
+    return result;
+  }
   insertDelegateSuggestion(record: { id: string; runId: string; delegateId: string; actionType: string; windowId: string; toolName: string; argumentsJson: string; createdAt: string }): void {
     this.db.prepare('INSERT OR IGNORE INTO delegate_suggestions(id,run_id,delegate_id,action_type,window_id,tool_name,arguments_json,created_at) VALUES(?,?,?,?,?,?,?,?)')
       .run(record.id, record.runId, record.delegateId, record.actionType, record.windowId, record.toolName, record.argumentsJson, record.createdAt);
@@ -1326,6 +1604,23 @@ for (const change of effects.documentStatusChanges ?? []) {
   roomMessagesAfter(runId: string, roomId: string, afterRoomSeq: number, limit: number): Array<Record<string, unknown>> {
     return this.db.prepare('SELECT * FROM deliberation_room_messages WHERE run_id=? AND room_id=? AND room_seq>? ORDER BY room_seq,id LIMIT ?').all(runId, roomId, afterRoomSeq, limit) as Array<Record<string, unknown>>;
   }
+  /** §corrective S10 (§12.4): the LATEST `limit` messages, ascending — a
+   * DESC LIMIT scan reversed in memory, so an old room never materializes
+   * its full thread. */
+  roomMessagesTail(runId: string, roomId: string, limit: number): Array<Record<string, unknown>> {
+    return (this.db.prepare('SELECT * FROM deliberation_room_messages WHERE run_id=? AND room_id=? ORDER BY room_seq DESC,id DESC LIMIT ?').all(runId, roomId, limit) as Array<Record<string, unknown>>).reverse();
+  }
+  /** §corrective S10 (§12.4): the latest `limit` messages strictly BELOW
+   * `beforeRoomSeq`, ascending. */
+  roomMessagesBefore(runId: string, roomId: string, beforeRoomSeq: number, limit: number): Array<Record<string, unknown>> {
+    return (this.db.prepare('SELECT * FROM deliberation_room_messages WHERE run_id=? AND room_id=? AND room_seq<? ORDER BY room_seq DESC,id DESC LIMIT ?').all(runId, roomId, beforeRoomSeq, limit) as Array<Record<string, unknown>>).reverse();
+  }
+  /** §corrective S5: the latest committed message sequence of a room —
+   * used to build the authoritative room-turn window context. */
+  roomLatestSeq(runId: string, roomId: string): number {
+    const row = this.db.prepare('SELECT MAX(room_seq) AS n FROM deliberation_room_messages WHERE run_id=? AND room_id=?').get(runId, roomId) as { n: number | null } | undefined;
+    return row?.n ?? 0;
+  }
   roomMemberships(runId: string, roomId?: string): Array<Record<string, unknown>> {
     return roomId === undefined
       ? this.db.prepare('SELECT * FROM deliberation_room_memberships WHERE room_id IN (SELECT id FROM deliberation_rooms WHERE run_id=?) ORDER BY room_id,delegate_id,id').all(runId) as Array<Record<string, unknown>>
@@ -1344,6 +1639,11 @@ for (const change of effects.documentStatusChanges ?? []) {
       ? this.db.prepare('SELECT * FROM deliberation_room_cycle_budgets WHERE run_id=? ORDER BY room_id,cycle,id').all(runId) as Array<Record<string, unknown>>
       : this.db.prepare('SELECT * FROM deliberation_room_cycle_budgets WHERE run_id=? AND room_id=? ORDER BY cycle,id').all(runId, roomId) as Array<Record<string, unknown>>;
   }
+  /** §corrective S10 (§12.7): one room's budgets for ONE cycle — the UI
+   * only needs the current cycle, never the run's full budget history. */
+  roomCycleBudgetsFor(runId: string, roomId: string, cycle: number): Array<Record<string, unknown>> {
+    return this.db.prepare('SELECT * FROM deliberation_room_cycle_budgets WHERE run_id=? AND room_id=? AND cycle=? ORDER BY id').all(runId, roomId, cycle) as Array<Record<string, unknown>>;
+  }
   roomSchedulerDecisions(runId: string): Array<Record<string, unknown>> {
     return this.db.prepare('SELECT * FROM room_scheduler_decisions WHERE run_id=? ORDER BY cycle,decision_ordinal,id').all(runId) as Array<Record<string, unknown>>;
   }
@@ -1359,6 +1659,14 @@ for (const change of effects.documentStatusChanges ?? []) {
     if (!statuses?.length) return this.db.prepare('SELECT * FROM delegate_action_opportunities WHERE run_id=? ORDER BY window_id,delegate_id,id').all(runId) as Array<Record<string, unknown>>;
     const placeholders = statuses.map(() => '?').join(',');
     return this.db.prepare(`SELECT * FROM delegate_action_opportunities WHERE run_id=? AND status IN (${placeholders}) ORDER BY window_id,delegate_id,id`).all(runId, ...statuses) as Array<Record<string, unknown>>;
+  }
+  /** §corrective S10 (§12.7): a SINGLE delegate's opportunities for a
+   * SINGLE room (plus the roomless gate) in the given statuses — scoped
+   * SQL instead of loading the run-wide history and filtering in JS. */
+  roomOpportunitiesForDelegate(runId: string, delegateId: string, roomId: string, statuses: string[]): Array<Record<string, unknown>> {
+    if (statuses.length === 0) return [];
+    const placeholders = statuses.map(() => '?').join(',');
+    return this.db.prepare(`SELECT * FROM delegate_action_opportunities WHERE run_id=? AND delegate_id=? AND (room_id=? OR room_id IS NULL) AND status IN (${placeholders}) ORDER BY created_at,id`).all(runId, delegateId, roomId, ...statuses) as Array<Record<string, unknown>>;
   }
   /** Active (not closed/dormant) rooms of the run — cap enforcement reads
    * this at creation time; the reducer enforces it again pre-commit. */
@@ -1422,3 +1730,5 @@ export {
   SqliteWorkerLeaseRepository,
 } from './repositories.js';
 export type { Sqlite as SqliteConnection } from './repositories.js';
+export { encodeMomentCursor, decodeMomentCursor } from './repositories.js';
+export type { MomentCursor } from './repositories.js';

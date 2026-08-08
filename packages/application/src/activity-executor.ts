@@ -6,6 +6,7 @@
  * preallocation. Provider/tool orchestration migrates into this module in
  * phase 7; for now the engine calls it around its existing loops.
  */
+import { InternalInvariantError } from './errors.js';
 import { createHash } from 'node:crypto';
 import { HarnessDatabase, SqliteActivityRepository } from '../../persistence/src/index.js';
 import { DeterministicIdGenerator, SqliteDocumentRepository } from '../../persistence/src/index.js';
@@ -13,7 +14,8 @@ import { roomContextPromptFor, roomContextPromptForSnapshot } from './deliberati
 import { buildDelegateProceduralView } from './delegate-procedural-view.js';
 import { parseRoomOpportunityId } from '../../domain/src/deliberation-room.js';
 import { ToolSchemas } from '../../contracts/src/index.js';
-import type { DelegateView, InvocationReason, RunView, ToolCallInput, ToolName, ToolResult } from '../../contracts/src/index.js';
+import { MOTION_TYPE_VALUES, ROOM_TURN_TERMINAL_VALUES } from '../../contracts/src/enums.js';
+import type { DelegateView, InvocationReason, ParticipationWindowContext, RunView, ToolCallInput, ToolName, ToolResult } from '../../contracts/src/index.js';
 import type { ActivityOutcomeType, TraceNodeStatus, TraceNodeType } from '../../domain/src/activity.js';
 import type { PlannedActivity, ResolutionPlan } from '../../domain/src/resolution-plan.js';
 import { contextLevel } from '../../domain/src/context.js';
@@ -375,17 +377,116 @@ export class ActivityExecutor {
     return { deferred: true, blockingReason: 'awaiting_delegate_input' };
   }
 
+  /** §corrective S5: derive the AUTHORITATIVE typed execution context at the
+   * exact procedural point the opportunity opens. All non-user-authored
+   * terminal-tool values (ballot id, room id, document head, clause ids,
+   * revisions) come from committed state — never from client free text. */
+  private buildWindowContext(run: RunView, windowKind: ParticipationWindowKind, opportunityId: string, sessionId: string | null): ParticipationWindowContext {
+    const state = this.store.state(run.id) as { selectedMotionId: string | null; activeSession: { id: string; cycle?: number; draftResolutionId?: string; approvedRevision?: number; activeQuestionId?: string | null } | null };
+    switch (windowKind) {
+      case 'motion_intent': {
+        // §corrective S5: approved/frozen drafts are the only presentable
+        // choices — the UI shows a selector, never free text.
+        const documents = new SqliteDocumentRepository(this.store.db).listAll(run.id);
+        const approvedDraftResolutions: Array<{ id: string; title: string; revision: number }> = [];
+        for (const document of documents) {
+          if (document.status !== 'approved') continue;
+          let title = document.id;
+          let revision = 0;
+          try {
+            const revisionRow = new SqliteDocumentRepository(this.store.db).currentRevision(run.id, document.id);
+            revision = revisionRow.revision;
+            title = revisionRow.content.title || document.id;
+          } catch { revision = 0; }
+          approvedDraftResolutions.push({ id: document.id, title, revision });
+        }
+        return { kind: 'motion_intent', toolOpportunityId: opportunityId, allowedMotionTypes: [...MOTION_TYPE_VALUES], approvedDraftResolutions };
+      }
+      case 'procedural_vote': {
+        // §corrective S5: the REAL ballot id (the reducer's canonical
+        // derivation for the ballot opening at the next step) replaces the
+        // 'ballot_current' placeholder everywhere.
+        const ballotId = state.selectedMotionId !== null && run.phase === 'motion_ballot'
+          ? `${run.id}_bal_${String(run.stepSeq + 1).padStart(6, '0')}`
+          : '';
+        return { kind: 'procedural_vote', toolOpportunityId: opportunityId, ballotId, motionId: state.selectedMotionId ?? '' };
+      }
+      case 'floor_request':
+        return { kind: 'floor_request', toolOpportunityId: opportunityId, sessionId: state.activeSession?.id ?? sessionId ?? '' };
+      case 'recognized_speech':
+        return { kind: 'recognized_speech', toolOpportunityId: opportunityId, sessionId: state.activeSession?.id ?? sessionId ?? '' };
+      case 'substream_room_turn': {
+        const parsed = parseRoomOpportunityId(opportunityId);
+        const roomId = parsed?.roomId ?? '';
+        const shared = this.roomContextOverride?.context;
+        const cycle = this.roomContextOverride?.session?.cycle ?? state.activeSession?.cycle ?? 0;
+        const latestRoomSeq = shared !== undefined && roomId !== ''
+          ? (shared.latestMessages.get(roomId)?.roomSeq ?? this.store.roomLatestSeq(run.id, roomId))
+          : this.store.roomLatestSeq(run.id, roomId);
+        let primaryDocument: { id: string; currentRevision: number } | null = null;
+        if (shared !== undefined && roomId !== '') {
+          const link = shared.workspaceLinks.find((item) => item.roomId === roomId && item.isPrimary);
+          if (link !== undefined) {
+            const document = shared.documents.get(link.documentId);
+            if (document !== undefined) primaryDocument = { id: document.id, currentRevision: shared.documentRevisions.get(document.id) ?? document.currentRevision ?? 0 };
+          }
+        }
+        return { kind: 'substream_room_turn', toolOpportunityId: opportunityId, roomId, parentSessionId: state.activeSession?.id ?? sessionId ?? '', cycle, latestRoomSeq, allowedTerminalActions: [...ROOM_TURN_TERMINAL_VALUES], primaryDocument };
+      }
+      case 'presentation_question':
+      case 'presentation_answer': {
+        const draftResolutionId = state.activeSession?.draftResolutionId ?? '';
+        let revision = state.activeSession?.approvedRevision ?? 0;
+        const clauseOptions: Array<{ id: string; label: string }> = [];
+        if (draftResolutionId !== '') {
+          const documents = new SqliteDocumentRepository(this.store.db);
+          try {
+            const content = documents.currentRevision(run.id, draftResolutionId).content;
+            revision = documents.currentRevision(run.id, draftResolutionId).revision;
+            for (const clause of [...content.preambulatoryClauses, ...content.operativeClauses]) {
+              clauseOptions.push({ id: clause.id, label: String(clause.text).slice(0, 80) || clause.id });
+            }
+          } catch { /* a missing revision degrades to empty clause options */ }
+        }
+        if (windowKind === 'presentation_question') {
+          return { kind: 'presentation_question', toolOpportunityId: opportunityId, draftResolutionId, revision, clauseOptions };
+        }
+        return { kind: 'presentation_answer', toolOpportunityId: opportunityId, draftResolutionId, revision, questionId: state.activeSession?.activeQuestionId ?? '', clauseOptions };
+      }
+      case 'document_action': {
+        // §corrective S5: document_action windows are not opened by the
+        // engine today; the shape is ready for the session path that will.
+        const documentId = state.activeSession?.draftResolutionId ?? '';
+        const documents = new SqliteDocumentRepository(this.store.db);
+        let currentRevision = 0;
+        let clauses: Array<{ id: string; section: 'preambulatory' | 'operative'; revision: number; subclauses: Array<{ id: string; revision: number }> }> = [];
+        if (documentId !== '') {
+          try {
+            const revision = documents.currentRevision(run.id, documentId);
+            currentRevision = revision.revision;
+            clauses = [...revision.content.preambulatoryClauses.map((clause) => ({ ...clause, section: 'preambulatory' as const })), ...revision.content.operativeClauses.map((clause) => ({ ...clause, section: 'operative' as const }))]
+              .map((clause) => ({ id: clause.id, section: clause.section, revision: clause.revision, subclauses: (clause.subclauses ?? []).map((subclause) => ({ id: subclause.id, revision: subclause.revision })) }));
+          } catch { /* degraded to empty clause list */ }
+        }
+        return { kind: 'document_action', toolOpportunityId: opportunityId, documentId, currentRevision, clauses };
+      }
+    }
+  }
+
   /** §Phase-7: open the durable participation window for a step-kind
    * opportunity (shared by parallel delegates; idempotent). Returns the
    * window id when this call created it (creator announces the public
    * opportunity event). §remediation 8.3: the window records the required
    * responder set (from the plan's activities for that kind, or the
-   * explicit delegate list on engine-side paths). */
+   * explicit delegate list on engine-side paths). §corrective S5: the
+   * window also persists the terminal-tool opportunity id and the
+   * authoritative execution context. */
   openParticipationWindow(ctx: AttemptContext, run: RunView, windowKind: ParticipationWindowKind, opportunityId: string, requiredDelegateIds?: string[]): string | undefined {
     if (!this.delegateControl) return undefined;
     const sessionId = (this.store.state(run.id) as { activeSession: { id: string } | null }).activeSession?.id ?? null;
     const required = requiredDelegateIds ?? this.requiredDelegatesForWindow(windowKind);
-    const { window, created } = this.delegateControl.openWindow(run.id, windowKind, windowKind === 'motion_intent' || windowKind === 'procedural_vote' ? 'all_required' : 'deadline', sessionId, ctx.intendedStepSeq, required);
+    const context = this.buildWindowContext(run, windowKind, opportunityId, sessionId);
+    const { window, created } = this.delegateControl.openWindow(run.id, windowKind, windowKind === 'motion_intent' || windowKind === 'procedural_vote' ? 'all_required' : 'deadline', sessionId, ctx.intendedStepSeq, required, opportunityId, context);
     if (created) {
       // §Phase-7: durable opportunities are announced on the public
       // stream — no private data (the window is not delegate-scoped).
@@ -579,7 +680,7 @@ export class ActivityExecutor {
       const remaining=remainingMs(deadline);if(remaining<=0)throw new OpportunityDeadlineExceededError();let available=reason==='preparation_research'&&sourceReads>=run.config.limits.sourceReads?baseTools.filter((tool)=>tool!=='search_sources'&&tool!=='read_source'):baseTools;if(phase==='conference'&&conferenceReads>=8)available=available.filter((tool)=>!conferenceReadTools.has(tool));let result:ProviderCallResult;try{result=await this.invoke(run,delegate,reason,continuation,opportunityId,messages,executed,available,Math.min(run.config.provider.timeoutSeconds*1000,remaining),links,ctx);}catch(error){const failure=error as Error&{code?:string;response?:ProviderCallResult;toolResult?:ToolResult};if(!failure.response||!failure.toolResult||failure.toolResult.ok)throw error;if(correctionUsed||failure.toolResult.error.retryable===false)return{...this.safeResolution(reason,opportunityId),modelContinuations:localContinuation+1,sourceReads:sourceReads-sourceReadsStart,memoryWrites:[]};correctionUsed=true;const content=JSON.stringify(failure.toolResult);const correctionPayload=(callId:string,role:'tool'|'user',text:string)=>JSON.stringify({role,content:text,...(role==='tool'?{toolCallId:callId}:{})});if(failure.response.toolCalls.length){messages.push(assistantMessage(failure.response));for(const call of failure.response.toolCalls)messages.push(toolMessage(call.id,content));}else{messages.push({role:'user',content:JSON.stringify(failure.toolResult)});}const sessionInfo=this.store.activeSessionInfo(run.id,delegate.id,phase);const invocationId=this.invocationId(run,links,continuation);if(failure.response.toolCalls.length){for(const [index,call] of failure.response.toolCalls.entries())this.store.saveProviderMessage(`pmsg_correction_${invocationId}_${index}`,run.id,sessionInfo?.id??null,invocationId,1,'tool',content,correctionPayload(call.id,'tool',content),null,null,links.attemptId,links.activityId,'staged',new Date().toISOString());}else this.store.saveProviderMessage(`pmsg_correction_${invocationId}_user`,run.id,sessionInfo?.id??null,invocationId,1,'user',JSON.stringify(failure.toolResult),correctionPayload('','user',JSON.stringify(failure.toolResult)),null,null,links.attemptId,links.activityId,'staged',new Date().toISOString());this.providerEvent(run,links,ctx,invocationId,'provider.retry_scheduled',{reason:'correction_required'});continue;}
       messages.push(assistantMessage(result));
       const replayed=result.toolCalls.filter((call)=>executed.has(call.id));
-      if(replayed.length){if(replayed.length!==result.toolCalls.length)throw Object.assign(new Error('A replayed tool call cannot be combined with a new call.'),{code:'duplicate_tool_call'});messages.push(assistantMessage(result));for(const call of replayed){const saved=this.store.toolCallResult(run.id,call.id);if(!saved)throw new Error('The original tool result is unavailable.');messages.push(toolMessage(call.id,saved));storeToolMessage(this.store,run.id,delegate.id,phase,call.id,saved,links);const replayedInvocation=this.store.toolCallInvocationId(run.id,call.id)??this.invocationId(run,links,continuation);this.toolEvent(run,links,replayedInvocation,call.id,call.name,call.arguments,'tool.call_replayed','replayed');const replayedNode=this.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${call.id}:${continuation}`);if(replayedNode&&ctx)this.completeNode(ctx,replayedNode,'completed',{replayed:true});}continue;}
+      if(replayed.length){if(replayed.length!==result.toolCalls.length)throw new InternalInvariantError('A replayed tool call cannot be combined with a new call.', 'duplicate_tool_call');messages.push(assistantMessage(result));for(const call of replayed){const saved=this.store.toolCallResult(run.id,call.id);if(!saved)throw new Error('The original tool result is unavailable.');messages.push(toolMessage(call.id,saved));storeToolMessage(this.store,run.id,delegate.id,phase,call.id,saved,links);const replayedInvocation=this.store.toolCallInvocationId(run.id,call.id)??this.invocationId(run,links,continuation);this.toolEvent(run,links,replayedInvocation,call.id,call.name,call.arguments,'tool.call_replayed','replayed');const replayedNode=this.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${call.id}:${continuation}`);if(replayedNode&&ctx)this.completeNode(ctx,replayedNode,'completed',{replayed:true});}continue;}
       const validation=validateToolBatch(result.toolCalls as ToolCallInput[],reason,continuation,executed,available);
       if(!validation.ok)throw Object.assign(new Error(validation.error.message),{code:validation.error.code});
       for(const call of result.toolCalls)executed.add(call.id);

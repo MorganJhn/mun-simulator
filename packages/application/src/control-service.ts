@@ -5,6 +5,7 @@
  * They never acquire the worker lease and never wait for simulation
  * completion — the coordinator reacts to the persisted intent.
  */
+import { NotFoundError, ValidationError, appError } from './errors.js';
 import { randomUUID } from 'node:crypto';
 import type { HarnessDatabase } from '../../persistence/src/index.js';
 import type { RunControlRepository } from '../../ports/src/index.js';
@@ -83,13 +84,13 @@ export class ControlService {
     const requestId = `ctl_${randomUUID()}`;
     // §3.3: executionMode is only meaningful for start_auto.
     if (executionMode !== undefined && action !== 'start_auto') {
-      throw Object.assign(new Error('executionMode is only valid with start_auto.'), { code: 'invalid_request' });
+      throw new ValidationError('executionMode is only valid with start_auto.', 'invalid_request');
     }
     // §2.6: a completed run is immutable — every mutating control is rejected.
     const run = this.store.getRun(runId);
-    if (!run) throw Object.assign(new Error(`Run ${runId} not found.`), { code: 'run_not_found' });
+    if (!run) throw new NotFoundError(`Run ${runId} not found.`, 'run_not_found');
     if (run.status === 'completed') {
-      throw Object.assign(new Error(`Run ${runId} is completed and cannot accept control actions.`), { code: RUN_COMPLETED });
+      throw appError(`Run ${runId} is completed and cannot accept control actions.`, RUN_COMPLETED);
     }
     switch (action) {
       case 'play_next': {

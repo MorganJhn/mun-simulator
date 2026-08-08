@@ -6,6 +6,7 @@
  * Chair review, roles, and visibility. Every write is repository-mediated
  * and lands as a commit effect applied atomically by commitStep.
  */
+import { NotFoundError, ConflictError, ValidationError } from './errors.js';
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
 import { editModeFor, validateRoleChange, canTransitionStatus, defaultStatusFor, defaultVisibilityFor, defaultWorkflowFor, type CommitteeDocumentType, type CommitteeDocumentView, type DocumentEditMode, type ResolutionDocumentContent } from '../../domain/src/documents.js';
 import { operationHash, operationTarget, type DocumentOperation, type DocumentOperationBatch } from '../../domain/src/document-operations.js';
@@ -87,6 +88,8 @@ export function documentOperationSummary(operation: DocumentOperation): string {
   switch (operation.type) {
     case 'set_title':
       return `setting the title to “${operation.title}”`;
+    case 'set_topic':
+      return `setting the topic to “${operation.topic}”`;
     case 'add_clause':
       return `adding a ${operation.section} clause`;
     case 'edit_clause':
@@ -123,7 +126,7 @@ export class DocumentService {
 
   private load(runId: string, documentId: string): { document: CommitteeDocumentView; content: ResolutionDocumentContent } {
     const document = this.documents.get(runId, documentId);
-    if (!document) throw new Error(`Document ${documentId} not found in run ${runId}`);
+    if (!document) throw new NotFoundError(`Document ${documentId} not found in run ${runId}`);
     const content = this.documents.currentRevision(runId, documentId).content;
     return { document, content };
   }
@@ -134,7 +137,7 @@ export class DocumentService {
 
   createDocument(input: CreateDocumentInput): ProposedDocumentCommit {
     const run = this.store.getRun(input.runId);
-    if (!run) throw new Error('Run not found');
+    if (!run) throw new NotFoundError('Run not found');
     const ordinal = this.documents.listAll(input.runId).length + 1;
     const id = `doc_${input.runId}_${String(ordinal).padStart(6, '0')}`;
     const createdByDelegateId = input.delegateId;
@@ -194,7 +197,7 @@ export class DocumentService {
    */
   settleAndStageDocumentOperations(input: ProposeOperationsInput): ProposedDocumentCommit {
     const run = this.store.getRun(input.runId);
-    if (!run) throw new Error('Run not found');
+    if (!run) throw new NotFoundError('Run not found');
     const { document, content } = this.load(input.runId, input.documentId);
     const batchCount = this.documents.countBatches(input.runId);
     const batchId = `dbat_${input.attemptId ?? 'direct'}_${input.runId}_${String(batchCount + 1).padStart(6, '0')}`;
@@ -341,14 +344,14 @@ export class DocumentService {
   submitDocument(input: SubmitDocumentInput): ProposedDocumentCommit {
     const { document } = this.load(input.runId, input.documentId);
     if (!canTransitionStatus(document.status, 'submitted')) {
-      throw Object.assign(new Error(`Document ${input.documentId} (${document.status}) cannot be submitted.`), { code: 'invalid_status_transition' });
+      throw new ValidationError(`Document ${input.documentId} (${document.status}) cannot be submitted.`, 'invalid_status_transition');
     }
     if (input.submittedRevision !== document.currentRevision) {
-      throw Object.assign(new Error(`The submitted revision ${input.submittedRevision} is not the current revision ${document.currentRevision}.`), { code: 'revision_conflict' });
+      throw new ConflictError(`The submitted revision ${input.submittedRevision} is not the current revision ${document.currentRevision}.`, 'revision_conflict');
     }
     const current = this.documents.currentRevision(input.runId, input.documentId);
     if (input.contentHash !== current.contentHash) {
-      throw Object.assign(new Error('The submitted content hash does not match the current revision.'), { code: 'content_hash_mismatch' });
+      throw new ValidationError('The submitted content hash does not match the current revision.', 'content_hash_mismatch');
     }
     const country = this.delegateCountry(input.runId, input.delegateId);
     const title = this.titleOf(input.runId, input.documentId);
@@ -384,10 +387,10 @@ export class DocumentService {
     const country = this.delegateCountry(input.runId, input.delegateId);
     if (input.action === 'approve_draft_resolution') {
       if (input.expectedRevision !== document.currentRevision) {
-        throw Object.assign(new Error(`The review targets revision ${input.expectedRevision} but the document is at ${document.currentRevision}.`), { code: 'revision_conflict' });
+        throw new ConflictError(`The review targets revision ${input.expectedRevision} but the document is at ${document.currentRevision}.`, 'revision_conflict');
       }
       if (!canTransitionStatus(document.status, 'approved')) {
-        throw Object.assign(new Error(`Document ${input.documentId} (${document.status}) cannot be approved.`), { code: 'invalid_status_transition' });
+        throw new ValidationError(`Document ${input.documentId} (${document.status}) cannot be approved.`, 'invalid_status_transition');
       }
       const current = this.documents.currentRevision(input.runId, input.documentId);
       const title = this.titleOf(input.runId, input.documentId);
@@ -417,11 +420,11 @@ export class DocumentService {
     }
     // reject_draft_resolution
     if (input.expectedRevision !== document.currentRevision) {
-      throw Object.assign(new Error(`The review targets revision ${input.expectedRevision} but the document is at ${document.currentRevision}.`), { code: 'revision_conflict' });
+      throw new ConflictError(`The review targets revision ${input.expectedRevision} but the document is at ${document.currentRevision}.`, 'revision_conflict');
     }
     const target = input.revisable ? 'active' : 'rejected';
     if (!canTransitionStatus(document.status, target)) {
-      throw Object.assign(new Error(`Document ${input.documentId} (${document.status}) cannot be rejected.`), { code: 'invalid_status_transition' });
+      throw new ValidationError(`Document ${input.documentId} (${document.status}) cannot be rejected.`, 'invalid_status_transition');
     }
     // § Phase 3: rejection preserves the prior submission — submitted_revision
     // and submitted_content_hash stay frozen on the row (COALESCE in commitStep).
@@ -460,7 +463,7 @@ export class DocumentService {
       throw Object.assign(new Error(roleValidation.message), { code: roleValidation.code });
     }
     if (document.status === 'submitted' || document.status === 'approved') {
-      throw Object.assign(new Error('A submitted or approved document cannot change sponsors.'), { code: 'document_not_editable' });
+      throw new ValidationError('A submitted or approved document cannot change sponsors.', 'document_not_editable');
     }
     const country = this.delegateCountry(input.runId, input.delegateId);
     const eventVisibility = documentEventVisibility(document, input.delegateId);

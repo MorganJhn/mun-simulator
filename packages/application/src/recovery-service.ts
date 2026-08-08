@@ -7,6 +7,7 @@
  * transitioned to paused with its failure fields cleared. Events are emitted
  * only after the recovery transaction commits.
  */
+import { NotFoundError, appError } from './errors.js';
 import type { HarnessDatabase } from '../../persistence/src/index.js';
 import type { RunControlRepository } from '../../ports/src/index.js';
 import type { RecoveryDecision } from '../../domain/src/recovery.js';
@@ -27,10 +28,10 @@ export class RecoveryService {
   decide(runId: string, now = new Date()): RecoveryDecision {
     return this.store.transaction(() => {
       const run = this.store.getRun(runId);
-      if (!run) throw Object.assign(new Error(`Run ${runId} not found.`), { code: 'run_not_found' });
-      if (run.status === 'completed') throw Object.assign(new Error('Completed runs are immutable.'), { code: RUN_COMPLETED });
+      if (!run) throw new NotFoundError(`Run ${runId} not found.`, 'run_not_found');
+      if (run.status === 'completed') throw appError('Completed runs are immutable.', RUN_COMPLETED);
       const control = this.repo.get(runId);
-      if (!control) throw Object.assign(new Error(`Run control ${runId} not found.`), { code: 'run_not_found' });
+      if (!control) throw new NotFoundError(`Run control ${runId} not found.`, 'run_not_found');
       const live = control.workerOwner !== null && control.leaseExpiresAt !== null && Date.parse(control.leaseExpiresAt) > now.getTime();
       if (live) return { kind: 'reject_live_worker', owner: control.workerOwner!, epoch: control.workerEpoch, leaseExpiresAt: control.leaseExpiresAt! };
       const active = control.activeAttemptId;
@@ -48,12 +49,12 @@ export class RecoveryService {
     let result: { decision: RecoveryDecision; statusChanged: boolean; priorStatus: string; abandonedActivities: string[] } | undefined;
     this.store.transaction(() => {
       const run = this.store.getRun(runId);
-      if (!run) throw Object.assign(new Error(`Run ${runId} not found.`), { code: 'run_not_found' });
-      if (run.status === 'completed') throw Object.assign(new Error(`Run ${runId} is completed and cannot be recovered.`), { code: RUN_COMPLETED });
+      if (!run) throw new NotFoundError(`Run ${runId} not found.`, 'run_not_found');
+      if (run.status === 'completed') throw appError(`Run ${runId} is completed and cannot be recovered.`, RUN_COMPLETED);
       const control = this.repo.get(runId);
-      if (!control) throw Object.assign(new Error(`Run control ${runId} not found.`), { code: 'run_not_found' });
+      if (!control) throw new NotFoundError(`Run control ${runId} not found.`, 'run_not_found');
       const leaseAlive = control.workerOwner !== null && control.leaseExpiresAt !== null && Date.parse(control.leaseExpiresAt) > now.getTime();
-      if (leaseAlive) throw Object.assign(new Error(`A live worker (${control.workerOwner}, epoch ${control.workerEpoch}) still holds the lease for run ${runId}.`), { code: RUN_WORKER_ALIVE });
+      if (leaseAlive) throw appError(`A live worker (${control.workerOwner}, epoch ${control.workerEpoch}) still holds the lease for run ${runId}.`, RUN_WORKER_ALIVE);
       const activeAttemptId = control.activeAttemptId;
       const attempt = activeAttemptId ? this.store.attemptRow(runId, activeAttemptId) : undefined;
       let decision: RecoveryDecision;

@@ -18,12 +18,14 @@ import type {
   ControlAction,
   DiagTab,
   DraftSettings,
+  LiveUpdateEnvelope,
   Page,
   Run,
   RuntimeSettings,
   ScenarioSummary,
   StreamMoment,
   StreamSnapshot,
+  LiveSignal,
 } from './types.js';
 
 const selectedRunKey = 'mun-harness:selected-run';
@@ -129,26 +131,21 @@ export function App() {
   useEffect(() => { if (selectedRun) sessionStorage.setItem(selectedRunKey, JSON.stringify(selectedRun)); }, [selectedRun]);
   useEffect(() => { if (settings.data && !hasSavedDraft) setDraft(draftFromRuntime(settings.data)); }, [hasSavedDraft, settings.data]);
 
-  // v2 live stream (§20.2, §21.1): server pushes moment deltas keyed by
-  // moment id + revision; the stream cache is patched in place and only the
-  // affected resources are invalidated. The first message of a connect is
-  // the tail of the replay batch (the server already applied everything
-  // past Last-Event-ID), so it only triggers one stream refetch. Invalidations
-  // are coalesced: a connect replays up to 2000 events, and a step commit
-  // alone fans out into hundreds of messages; per-message refetches would
-  // storm the API.
-  // §F2: the live stream never carries a ?view flag. EventSource cannot set
-  // Authorization headers, so the operator console exchanges its principal
-  // for a short-lived signed stream ticket (scoped to run + view + expiry).
-  // Errors close the socket and reconnect with a fresh ticket, so an expired
-  // ticket never silently downgrades the stream to public.
+  // §corrective F1: one durable runtime sequence → one `live.update`
+  // envelope carrying the moment delta, optional substream delta, and the
+  // semantic signals. Every envelope is processed IDENTICALLY (no
+  // first-message special case), the client advances a local
+  // lastSeenStreamSeq cursor on every envelope, and explicit reconnects open
+  // `?after=<lastSeen>` so a recreated EventSource never replays from zero.
+  // Invalid tickets fail with 403 on the server — the stream never silently
+  // downgrades to public.
   useEffect(() => {
     if (!runId) return;
     let disposed = false;
     let stream: EventSource | null = null;
     let retryTimer: number | undefined;
+    let lastSeenStreamSeq = 0;
     const attachStream = (source: EventSource) => {
-      let connected = false;
       const pendingKeys = new Set<string>();
       let flushTimer: number | undefined;
       // Moment deltas are merged in batches: a connect replays a large
@@ -165,11 +162,11 @@ export function App() {
           let next = current.moments.slice();
           let latest = current.latestStreamSeq;
           let changed = false;
-          // §audit PERF-13/15: the live-edge cache holds the LATEST PAGE
-          // only. A connect replay re-emits the whole history as
-          // moment_added; merging it here would silently re-expand the
-          // default screen to the full run. Moments older than the page
-          // window belong to stream-page caches and are fetched on demand.
+          // The live-edge cache holds the LATEST PAGE only. A connect replay
+          // re-emits older history as moment_added; merging it here would
+          // silently re-expand the default screen to the full run. Moments
+          // older than the page window belong to stream-page caches and are
+          // fetched on demand (§corrective F2 patches those pages).
           const oldestSeq = next[0]?.firstStreamSeq ?? 0;
           for (const moment of batch) {
             if (moment.firstStreamSeq < oldestSeq) continue;
@@ -184,6 +181,24 @@ export function App() {
           next.sort((a, b) => a.firstStreamSeq - b.firstStreamSeq || a.lastStreamSeq - b.lastStreamSeq);
           return { ...current, moments: next, latestStreamSeq: latest };
         });
+        // §corrective F2 seam: a moment that lives in an OLDER loaded page
+        // (created before the live-edge window, updated after it) must be
+        // patched where it is displayed, not only at the live edge. Every
+        // stream-page cache is patched by moment id with a revision guard.
+        const pageEntries = queryClient.getQueriesData<StreamSnapshot | undefined>({
+          queryKey: ['workspace', runId, 'stream-page'],
+        });
+        for (const [pageKey, pageData] of pageEntries) {
+          if (!pageData) continue;
+          let pageChanged = false;
+          const pageMoments = pageData.moments.map((moment) => {
+            const update = batch.find((item) => item.id === moment.id && item.revision > moment.revision);
+            if (!update) return moment;
+            pageChanged = true;
+            return update;
+          });
+          if (pageChanged) queryClient.setQueryData(pageKey, { ...pageData, moments: pageMoments });
+        }
       };
       const scheduleInvalidate = (key: readonly unknown[]) => {
         pendingKeys.add(JSON.stringify(key));
@@ -196,24 +211,18 @@ export function App() {
         }, 250);
       };
       const handle = (message: MessageEvent<string>) => {
-        let data: { moment?: StreamMoment; streamSeq?: number } | undefined;
+        let envelope: LiveUpdateEnvelope | undefined;
         try {
-          data = JSON.parse(message.data) as { moment?: StreamMoment; streamSeq?: number };
+          envelope = JSON.parse(message.data) as LiveUpdateEnvelope;
         } catch {
           return;
         }
-        if (!connected) {
-          connected = true;
-          // The live edge (workspaceKeys.stream) plus the offset probe and
-          // any loaded older pages (stream-page family) — the paged stream
-          // view re-anchors on the fresh total (§audit PERF-15).
-          scheduleInvalidate(workspaceKeys.stream(runId));
-          scheduleInvalidate(workspaceFamily(runId, 'stream-page'));
-          return;
-        }
-        const moment = data?.moment;
-        if (moment) {
-          momentBuffer.push(moment);
+        if (envelope === undefined || typeof envelope.streamSeq !== 'number') return;
+        // The client has now fully processed this durable sequence; a
+        // reconnect overlap (duplicate sequence) is applied idempotently.
+        if (envelope.streamSeq > lastSeenStreamSeq) lastSeenStreamSeq = envelope.streamSeq;
+        if (envelope.momentDelta !== undefined) {
+          momentBuffer.push(envelope.momentDelta.moment);
           if (patchTimer === undefined) {
             patchTimer = window.setTimeout(() => {
               patchTimer = undefined;
@@ -221,53 +230,16 @@ export function App() {
             }, 250);
           }
         }
-        if (message.type === 'step.committed') {
-          scheduleInvalidate(workspaceKeys.steps(runId));
-          scheduleInvalidate(workspaceFamily(runId, 'step-detail'));
-          scheduleInvalidate(workspaceKeys.events(runId));
-          // §Phase-7: procedural state, chair capabilities, and documents
-          // change with every committed step — the panel and session header
-          // must never serve stale facts.
-          scheduleInvalidate(workspaceKeys.state(runId));
-          scheduleInvalidate(workspaceKeys.chairCapabilities(runId));
-          scheduleInvalidate(workspaceKeys.documents(runId));
-          // Committed v1 records the stream card model reads (Phase 9: the
-          // dual-write period is over; these stay as the audit source).
-          scheduleInvalidate(workspaceKeys.invocations(runId));
-          scheduleInvalidate(workspaceKeys.toolCalls(runId));
-          scheduleInvalidate(workspaceKeys.context(runId));
-          scheduleInvalidate(workspaceKeys.traces(runId));
-          scheduleInvalidate(workspaceKeys.substreams(runId));
-          scheduleInvalidate(workspaceFamily(runId, 'substream'));
-          // The stream advances with every commit: refresh the live edge and
-          // re-anchor the paged view on the new total.
-          scheduleInvalidate(workspaceKeys.stream(runId));
-          scheduleInvalidate(workspaceFamily(runId, 'stream-page'));
-        } else if (message.type === 'run.status_changed' || message.type === 'run.control_updated') {
-          scheduleInvalidate(runKeys.run(runId));
-          scheduleInvalidate(workspaceKeys.events(runId));
-          scheduleInvalidate(workspaceKeys.invocations(runId));
-          scheduleInvalidate(workspaceKeys.substreams(runId));
-          scheduleInvalidate(workspaceFamily(runId, 'substream'));
-          scheduleInvalidate(workspaceKeys.stream(runId));
-          scheduleInvalidate(workspaceFamily(runId, 'stream-page'));
-        } else if (message.type === 'participation.updated') {
-          // §remediation S4: windows open/settle and submissions land
-          // outside step commits — refresh the participation inbox (and the
-          // controller assignments it projects against) the moment the
-          // underlying state changes.
-          scheduleInvalidate(workspaceKeys.opportunities(runId, '*'));
-          scheduleInvalidate(workspaceKeys.controllers(runId));
-        } else if (message.type === 'activity.updated') {
-          scheduleInvalidate(workspaceFamily(runId, 'activity'));
-        } else if (message.type.startsWith('trace.node')) {
-          scheduleInvalidate(workspaceFamily(runId, 'activity-trace'));
+        // §corrective F1: signals drive a centralized invalidation table;
+        // scheduleInvalidate coalesces the burst into one 250ms flush with
+        // deduplicated keys.
+        for (const signal of envelope.signals ?? []) {
+          for (const key of INVALIDATIONS[signal]?.(runId) ?? []) scheduleInvalidate(key);
         }
       };
-      const eventTypes = ['stream.moment_added', 'stream.moment_updated', 'activity.updated', 'trace.node_added', 'trace.node_updated', 'trace.node_completed', 'step.committed', 'run.control_updated', 'run.status_changed', 'participation.updated'];
-      for (const eventType of eventTypes) source.addEventListener(eventType, handle);
+      source.addEventListener('live.update', handle);
       return () => {
-        for (const eventType of eventTypes) source.removeEventListener(eventType, handle);
+        source.removeEventListener('live.update', handle);
         if (flushTimer !== undefined) window.clearTimeout(flushTimer);
         if (patchTimer !== undefined) window.clearTimeout(patchTimer);
       };
@@ -286,13 +258,17 @@ export function App() {
     const connect = () => {
       if (disposed) return;
       retryTimer = undefined;
+      // Initialize the resume cursor from the installed live-edge snapshot:
+      // the server replays only (lastSeen, tail], never the full run.
+      const snapshot = queryClient.getQueryData<StreamSnapshot | undefined>(workspaceKeys.stream(runId));
+      if (snapshot !== undefined && snapshot.latestStreamSeq > lastSeenStreamSeq) lastSeenStreamSeq = snapshot.latestStreamSeq;
       const token = operatorToken();
       if (!token) {
-        openWith(`/api/v2/runs/${runId}/live`);
+        openWith(`/api/v2/runs/${runId}/live?after=${lastSeenStreamSeq}`);
         return;
       }
       void request<{ ticket: string }>(`/api/v1/runs/${runId}/stream-ticket`, { method: 'POST', body: JSON.stringify({}) })
-        .then(({ ticket }) => openWith(`/api/v2/runs/${runId}/live?ticket=${encodeURIComponent(ticket)}`))
+        .then(({ ticket }) => openWith(`/api/v2/runs/${runId}/live?after=${lastSeenStreamSeq}&ticket=${encodeURIComponent(ticket)}`))
         .catch(() => {
           if (!disposed && retryTimer === undefined) retryTimer = window.setTimeout(connect, 2000);
         });
@@ -581,3 +557,55 @@ function draftIsDirty(draft: DraftSettings, saved: DraftSettings | undefined, ru
   if (!baseline) return false;
   return JSON.stringify(draft) !== JSON.stringify(baseline);
 }
+
+/** §corrective F1: one signal → the query families it invalidates. Central
+ * table (not an if/else chain) so live-signal coverage is testable and the
+ * handler stays a pure projection of the envelope. */
+const INVALIDATIONS: Record<LiveSignal, (runId: string) => readonly (readonly unknown[])[]> = {
+  'activity.updated': (runId) => [workspaceFamily(runId, 'activity')],
+  'trace.updated': (runId) => [workspaceFamily(runId, 'activity-trace')],
+  'step.committed': (runId) => [
+    workspaceKeys.steps(runId),
+    workspaceFamily(runId, 'step-detail'),
+    workspaceKeys.events(runId),
+    workspaceKeys.state(runId),
+    workspaceKeys.chairCapabilities(runId),
+    workspaceKeys.documents(runId),
+    workspaceKeys.invocations(runId),
+    workspaceKeys.toolCalls(runId),
+    workspaceKeys.context(runId),
+    workspaceKeys.traces(runId),
+    workspaceKeys.substreams(runId),
+    workspaceFamily(runId, 'substream'),
+    workspaceKeys.stream(runId),
+    workspaceFamily(runId, 'stream-page'),
+  ],
+  'run.status_changed': (runId) => [
+    runKeys.run(runId),
+    workspaceKeys.events(runId),
+    workspaceKeys.invocations(runId),
+    workspaceKeys.substreams(runId),
+    workspaceFamily(runId, 'substream'),
+    workspaceKeys.stream(runId),
+    workspaceFamily(runId, 'stream-page'),
+  ],
+  'run.control_updated': (runId) => [
+    runKeys.run(runId),
+    workspaceKeys.events(runId),
+    workspaceKeys.invocations(runId),
+    workspaceKeys.substreams(runId),
+    workspaceFamily(runId, 'substream'),
+    workspaceKeys.stream(runId),
+    workspaceFamily(runId, 'stream-page'),
+  ],
+  'participation.updated': (runId) => [workspaceKeys.opportunities(runId, '*'), workspaceKeys.controllers(runId)],
+  'document.updated': (runId) => [
+    workspaceKeys.documents(runId),
+    workspaceFamily(runId, 'document'),
+    workspaceFamily(runId, 'document-revisions'),
+    workspaceFamily(runId, 'document-presentations'),
+  ],
+  'chair.capabilities_changed': (runId) => [workspaceKeys.chairCapabilities(runId)],
+  'motion.updated': () => [],
+  'session.updated': (runId) => [workspaceFamily(runId, 'presentation-questions')],
+};

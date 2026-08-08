@@ -8,19 +8,32 @@
  * appears only after load-earlier.
  */
 import { expect, test, type Page } from '@playwright/test';
-import { advance, createRun } from './helpers.js';
+import { advance, createSubstreamRun } from './helpers.js';
 
 const OPERATOR_HEADERS = { 'X-MUN-View': 'omniscient', Authorization: 'Bearer e2e-operator-token' };
 
-/** Advance steps until the run's projected moment count exceeds one page. */
+/** Advance steps until the run's projected moment count exceeds one page.
+ * The scripted substream scenario is used because its completed run projects
+ * ~270 moments (comfortably two pages); the plain paros seed lands at the
+ * 200 boundary and flips below it under wall-clock variance. */
 async function exceedOnePage(page: Page, id: string, pageSize: number): Promise<void> {
-  for (let attempt = 0; attempt < 40; attempt += 1) {
-    const stream = (await (await page.request.get(`/api/v2/runs/${id}/stream?after=0&limit=1`, { headers: OPERATOR_HEADERS })).json()) as { total: number };
+  for (let attempt = 0; attempt < 90; attempt += 1) {
+    const stream = (await (await page.request.get(`/api/v2/runs/${id}/stream?limit=1`, { headers: OPERATOR_HEADERS })).json()) as { total: number };
     if (stream.total > pageSize) return;
     await advance(page, 'advance_one_step', id);
     await page.waitForTimeout(500);
   }
   throw new Error('run did not exceed one stream page');
+}
+
+/** The oldest moment's id: walk `before` cursors to the oldest page
+ * (§corrective F2 — pages are keyset-addressed, never offset-anchored). */
+async function oldestMomentId(page: Page, id: string): Promise<string> {
+  let pageResult = (await (await page.request.get(`/api/v2/runs/${id}/stream?limit=200`, { headers: OPERATOR_HEADERS })).json()) as { moments: Array<{ id: string }>; hasEarlier: boolean; olderCursor: string | null };
+  while (pageResult.hasEarlier && pageResult.olderCursor !== null) {
+    pageResult = (await (await page.request.get(`/api/v2/runs/${id}/stream?before=${encodeURIComponent(pageResult.olderCursor)}&limit=200`, { headers: OPERATOR_HEADERS })).json()) as { moments: Array<{ id: string }>; hasEarlier: boolean; olderCursor: string | null };
+  }
+  return pageResult.moments[0]!.id;
 }
 
 /** Each re-anchor/load re-renders the feed; wait for two consecutive stable
@@ -39,7 +52,7 @@ async function settled(page: Page): Promise<{ stepSections: string[]; rows: stri
 }
 
 test('paged stream: latest page only initially; load-earlier prepends without duplicates', async ({ page }) => {
-  const { id } = await createRun(page, 'paging-e2e');
+  const { id } = await createSubstreamRun(page, 'paging-e2e');
   await exceedOnePage(page, id, 200);
 
   // The workspace has already re-anchored on the new total via SSE; wait for
@@ -57,8 +70,7 @@ test('paged stream: latest page only initially; load-earlier prepends without du
   expect(initial.rows.length).toBeLessThanOrEqual(260);
 
   // The OLDEST moment is not rendered until its page is loaded on demand.
-  const oldest = (await (await page.request.get(`/api/v2/runs/${id}/stream?after=0&limit=1`, { headers: OPERATOR_HEADERS })).json()) as { moments: Array<{ id: string; kind: string }> };
-  const oldestKey = `notice-${oldest.moments[0]!.id}`;
+  const oldestKey = `notice-${await oldestMomentId(page, id)}`;
   expect(initial.rows).not.toContain(oldestKey);
 
   // Load earlier: the first page prepends — the oldest moment appears, the

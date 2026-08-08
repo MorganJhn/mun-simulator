@@ -22,53 +22,21 @@ import { queryClient } from '../query.js';
 import { apiRequest } from './client.js';
 import { workspaceKeys } from './query-keys.js';
 
-/** §audit PERF-15: the server clamps a snapshot page to 200 moments
- * (apps/api/src/server.ts §10.2); the default screen loads exactly one
- * page and older pages on demand. */
+/** §audit PERF-15/§corrective F2: the server clamps a snapshot page to 200
+ * moments; the default screen loads exactly one page (the latest tail) and
+ * older pages on demand via opaque keyset cursors. */
 export const STREAM_PAGE_SIZE = 200;
-
-/** One bounded page of the materialized stream snapshot. The server orders
- * by stable moment ordering with `after` as an OFFSET from the oldest
- * moment (oldest first), so the LATEST page of a run with `total` moments
- * starts at `max(0, total - STREAM_PAGE_SIZE)`. */
-export function useWorkspaceStreamPage(runId: string | undefined, offset: number, limit: number) {
-  return useQuery({
-    queryKey: workspaceKeys.streamPage(runId ?? '', offset, limit),
-    queryFn: () => apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?after=${offset}&limit=${limit}`),
-    enabled: Boolean(runId),
-  });
-}
 
 /** The LIVE EDGE of the stream: only the latest page of moments, cached
  * under workspaceKeys.stream so the App-level SSE patch/invalidation keeps
- * it fresh. A 1-moment offset probe tracks the total so the latest-page
- * offset follows the run as it grows. This replaces the eager
- * fetch-all-moments snapshot (§audit PERF-13/PERF-15).
- *
- * The offset is resolved AT FETCH TIME (the probe is ensured first): the
- * closure-captured total would go stale between an SSE invalidation and the
- * refetch, silently fetching the FIRST page again and growing the default
- * screen back to the whole history. */
+ * it fresh. The server returns the TAIL page directly — no offset probe —
+ * with `olderCursor`/`hasEarlier` telling the paged view whether history
+ * exists before it (§corrective F2). */
 export function useWorkspaceStream(runId: string | undefined) {
-  const probe = useWorkspaceStreamPage(runId, 0, 1);
-  const total = probe.data?.total ?? 0;
   return useQuery({
     queryKey: workspaceKeys.stream(runId ?? ''),
-    queryFn: async () => {
-      if (!runId) throw new Error('No run selected.');
-      // A FRESH probe every time, read DIRECTLY (never the query cache):
-      // the global staleTime (1.5 s) would make fetchQuery return the
-      // cached total, and a stale total anchors the page at the WRONG
-      // offset — growing the default screen back to the whole history.
-      // The probe is a 1-moment request; its cost is trivial.
-      const fresh = await apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?after=0&limit=1`);
-      const offset = Math.max(0, fresh.total - STREAM_PAGE_SIZE);
-      return apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?after=${offset}&limit=${STREAM_PAGE_SIZE}`);
-    },
-    enabled: Boolean(runId && probe.data !== undefined),
-    // A run that fits one page is fully covered by the probe response; show
-    // it while the canonical page fetch resolves.
-    ...(total <= STREAM_PAGE_SIZE ? { placeholderData: () => probe.data } : {}),
+    queryFn: () => apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?limit=${STREAM_PAGE_SIZE}`),
+    enabled: Boolean(runId),
   });
 }
 
@@ -82,23 +50,25 @@ export type PagedStreamView = {
   loadEarlier: () => void;
 };
 
-/** §audit PERF-15: paged stream composition for the workspace. The default
- * screen loads only the LATEST page (≤ 200 moments); "load earlier" fetches
- * the previous page (older offset) and prepends it. Every page is cached
- * under its own (offset, limit) key, so revisits are instant. SSE live
- * updates keep flowing into the newest page through workspaceKeys.stream.
+/** §audit PERF-15/§corrective F2: paged stream composition for the
+ * workspace. The default screen loads only the LATEST page (≤ 200 moments);
+ * "load earlier" fetches the page strictly before the oldest loaded cursor
+ * and prepends it — keyset anchors never shift when the live tail grows.
+ * Every page is cached under its own cursor key, so revisits are instant.
+ * SSE live updates keep flowing into the newest page through
+ * workspaceKeys.stream and patch matching moments across ALL loaded pages.
  *
  * NOTE ON THE VIEW MODEL: the proceedings timeline (buildProceedings) is
  * rendered from THESE stream moments (§remediation S2) — the v1 committed
  * record layer is fetched only on demand for detail surfaces. */
 export function usePagedWorkspaceStream(runId: string | undefined): PagedStreamView {
   const live = useWorkspaceStream(runId);
-  const [olderPages, setOlderPages] = useState<Array<{ offset: number; moments: StreamMoment[] }>>([]);
+  // Pages in LOAD ORDER (index 0 = nearest the live edge, last = oldest).
+  const [olderPages, setOlderPages] = useState<Array<{ beforeCursor: string; page: StreamSnapshot }>>([]);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [initializedRun, setInitializedRun] = useState<string | undefined>(undefined);
 
   const total = live.data?.total ?? 0;
-  const latestOffset = Math.max(0, total - STREAM_PAGE_SIZE);
   const liveMoments = live.data?.moments ?? [];
 
   // Reset accumulated older pages when the run changes or the live page
@@ -110,30 +80,29 @@ export function usePagedWorkspaceStream(runId: string | undefined): PagedStreamV
     setOlderPages([]);
   }, [runId, live.data, initializedRun]);
 
-  const oldestOffset = olderPages[0]?.offset ?? latestOffset;
-  const hasEarlier = oldestOffset > 0;
+  const oldestPage = olderPages[olderPages.length - 1]?.page;
+  const nextBefore = oldestPage?.olderCursor ?? live.data?.olderCursor ?? null;
+  const hasEarlier = nextBefore !== null;
 
   const loadEarlier = useCallback(() => {
-    if (!runId || loadingEarlier) return;
-    if (oldestOffset <= 0) return;
-    const nextOffset = Math.max(0, oldestOffset - STREAM_PAGE_SIZE);
+    if (!runId || loadingEarlier || nextBefore === null) return;
     setLoadingEarlier(true);
     void queryClient
       .fetchQuery({
-        queryKey: workspaceKeys.streamPage(runId, nextOffset, STREAM_PAGE_SIZE),
-        queryFn: () => apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?after=${nextOffset}&limit=${STREAM_PAGE_SIZE}`),
+        queryKey: workspaceKeys.streamPage(runId, nextBefore, STREAM_PAGE_SIZE),
+        queryFn: () => apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?before=${encodeURIComponent(nextBefore)}&limit=${STREAM_PAGE_SIZE}`),
       })
       .then((page) => {
-        setOlderPages((current) => [{ offset: nextOffset, moments: page.moments }, ...current]);
+        setOlderPages((current) => [...current, { beforeCursor: nextBefore, page }]);
       })
       .finally(() => setLoadingEarlier(false));
-  }, [runId, loadingEarlier, oldestOffset]);
+  }, [runId, loadingEarlier, nextBefore]);
 
   const moments = useMemo(() => {
     const seen = new Set<string>();
     const merged: StreamMoment[] = [];
-    for (const page of olderPages) {
-      for (const moment of page.moments) {
+    for (const entry of olderPages) {
+      for (const moment of entry.page.moments) {
         if (seen.has(moment.id)) continue;
         seen.add(moment.id);
         merged.push(moment);

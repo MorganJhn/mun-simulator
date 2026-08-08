@@ -6,6 +6,9 @@
  * settlement policy never decides human actionability.
  */
 import { describe, expect, it } from 'vitest';
+import { DocumentOperationBatchSchema, DocumentOperationSchema, ToolSchemas, type ParticipationWindowContext } from '../../packages/contracts/src/index.js';
+import { Value } from '@sinclair/typebox/value';
+import type { TSchema } from '@sinclair/typebox';
 import {
   buildParticipationItems,
   isParticipationOutstanding,
@@ -31,6 +34,9 @@ function window(overrides: Partial<ParticipationWindowView> = {}): Participation
     closedStepId: null,
     createdAt: '2026-08-07T02:00:00.000Z',
     updatedAt: '2026-08-07T02:00:00.000Z',
+    toolOpportunityId: 'opp_tool_1',
+    contextVersion: 1,
+    context: null,
     ...overrides,
   };
 }
@@ -152,8 +158,9 @@ describe('§13 domain participation forms (CTRL-03)', () => {
     for (const kind of kinds) {
       const items = project([window({ id: `win_${kind}`, kind })], [assignment('del_a', 'human')]);
       expect(items[0]!.form.kind).toBeTruthy();
-      expect(items[0]!.form.fields.length).toBeGreaterThan(0);
-      expect(items[0]!.form.fields.some((field) => field.key === 'opportunity_id' && field.defaultValue === `win_${kind}`)).toBe(true);
+      // §corrective S5: floor_request's payload is ONLY the opportunity id
+      // (injected from context), so its form legitimately has zero fields.
+      if (kind !== 'floor_request') expect(items[0]!.form.fields.length).toBeGreaterThan(0);
     }
   });
 
@@ -169,9 +176,32 @@ describe('§13 domain participation forms (CTRL-03)', () => {
       .toEqual({ opportunity_id: 'win_1', motion_type: 'present_draft_resolution', draft_resolution_id: 'doc_1' });
   });
 
-  it('vote form builds cast_vote arguments', () => {
-    expect(submissionPayloadFor('procedural_vote', { choice: 'no', opportunity_id: 'win_2' }))
-      .toEqual({ opportunity_id: 'win_2', ballot_id: 'ballot_current', choice: 'no' });
+  it('§corrective S5: COTW exposes topic + total_duration_seconds and its payload passes raise_motion', () => {
+    const item = project([window({ kind: 'motion_intent' })], [assignment('del_a', 'human')])[0]!;
+    const keys = new Set(item.form.fields.map((field) => field.key));
+    // The form shows the exact COTW field set (topic, total duration, turn duration).
+    expect(keys.has('topic')).toBe(true);
+    expect(keys.has('total_duration_seconds')).toBe(true);
+    expect(keys.has('turn_duration_seconds')).toBe(true);
+    const payload = submissionPayloadFor('motion_intent', { motion_type: 'consultation_of_whole', topic: 'Arms trade', total_duration_seconds: 300, turn_duration_seconds: 60, opportunity_id: 'win_1' });
+    expect(payload).toEqual({ opportunity_id: 'win_1', motion_type: 'consultation_of_whole', topic: 'Arms trade', total_duration_seconds: 300, turn_duration_seconds: 60 });
+  });
+
+  it('§corrective S5: the opportunity id is the CONTEXT tool opportunity id, not the window id', () => {
+    const context: ParticipationWindowContext = { kind: 'motion_intent', toolOpportunityId: 'opp_engine_9', allowedMotionTypes: ['moderated_caucus'], approvedDraftResolutions: [] };
+    const payload = submissionPayloadFor('motion_intent', { motion_type: 'moderated_caucus', topic: 'Space', total_duration_seconds: 180, speaker_time_seconds: 60 }, context);
+    expect(payload.opportunity_id).toBe('opp_engine_9');
+  });
+
+  it('vote form builds cast_vote arguments with the REAL ballot id from context', () => {
+    const context = { kind: 'procedural_vote', toolOpportunityId: 'opp_2', ballotId: 'run_test_bal_000002', motionId: 'm_1' } as const;
+    expect(submissionPayloadFor('procedural_vote', { choice: 'no' }, context))
+      .toEqual({ opportunity_id: 'opp_2', ballot_id: 'run_test_bal_000002', choice: 'no' });
+    // Legacy window without context: the operator supplies the ballot id.
+    expect(submissionPayloadFor('procedural_vote', { choice: 'yes', ballot_id: 'run_test_bal_000003', opportunity_id: 'win_2' }))
+      .toEqual({ opportunity_id: 'win_2', ballot_id: 'run_test_bal_000003', choice: 'yes' });
+    // 'ballot_current' is gone everywhere.
+    expect(JSON.stringify(submissionPayloadFor('procedural_vote', { choice: 'yes' }, context))).not.toContain('ballot_current');
   });
 
   it('floor request carries only the opportunity id', () => {
@@ -190,6 +220,14 @@ describe('§13 domain participation forms (CTRL-03)', () => {
       .toEqual({ opportunity_id: 'win_5', room_id: 'room_x', message: { text: 'I concur' }, room_actions: [], terminal_action: 'post_room_message' });
   });
 
+  it('§corrective S5: room identity is context — the room_turn form has no editable room_id', () => {
+    const context: ParticipationWindowContext = { kind: 'substream_room_turn', toolOpportunityId: 'opp_room_5', roomId: 'room_9', parentSessionId: 'sess_1', cycle: 2, latestRoomSeq: 12, allowedTerminalActions: ['post_room_message', 'yield_room_turn', 'leave_room'], primaryDocument: null };
+    const item = project([window({ kind: 'substream_room_turn', context })], [assignment('del_a', 'human')])[0]!;
+    expect(item.form.fields.some((field) => field.key === 'room_id')).toBe(false);
+    const payload = submissionPayloadFor('substream_room_turn', { message_text: 'I concur' }, context);
+    expect(payload).toEqual({ opportunity_id: 'opp_room_5', room_id: 'room_9', message: { text: 'I concur' }, room_actions: [], terminal_action: 'post_room_message' });
+  });
+
   it('question and answer forms build their tool arguments', () => {
     expect(submissionPayloadFor('presentation_question', { draft_resolution_id: 'doc_9', text: 'Does clause 2 apply?', opportunity_id: 'win_6' }))
       .toEqual({ opportunity_id: 'win_6', draft_resolution_id: 'doc_9', text: 'Does clause 2 apply?' });
@@ -197,9 +235,51 @@ describe('§13 domain participation forms (CTRL-03)', () => {
       .toEqual({ opportunity_id: 'win_7', draft_resolution_id: 'doc_9', question_id: 'q_1', text: 'Yes.', cited_clause_ids: ['cl_1', 'cl_2'] });
   });
 
-  it('document action builds an operation batch', () => {
-    expect(submissionPayloadFor('document_action', { document_id: 'doc_3', operation: 'add_clause', text: 'New operative clause', rationale: 'Strengthens verification', opportunity_id: 'win_8' }))
-      .toEqual({ opportunity_id: 'win_8', document_id: 'doc_3', expected_document_revision: 0, operations: [{ type: 'add_clause', text: 'New operative clause' }], rationale: 'Strengthens verification' });
+  it('§corrective S5: question/answer ids come from context, never free text', () => {
+    const questionContext: ParticipationWindowContext = { kind: 'presentation_question', toolOpportunityId: 'opp_q', draftResolutionId: 'doc_9', revision: 4, clauseOptions: [{ id: 'cl_1', label: 'Clause one' }] };
+    const answerContext: ParticipationWindowContext = { kind: 'presentation_answer', toolOpportunityId: 'opp_a', draftResolutionId: 'doc_9', revision: 4, questionId: 'q_42', clauseOptions: [] };
+    const questionItem = project([window({ kind: 'presentation_question', context: questionContext })], [assignment('del_a', 'human')])[0]!;
+    expect(questionItem.form.fields.some((field) => field.key === 'draft_resolution_id' && field.kind === 'text')).toBe(false);
+    expect(questionItem.form.fields.some((field) => field.key === 'clause_id' && field.kind === 'select')).toBe(true);
+    expect(submissionPayloadFor('presentation_question', { text: 'How does clause 1 read?', clause_id: 'cl_1' }, questionContext))
+      .toEqual({ opportunity_id: 'opp_q', draft_resolution_id: 'doc_9', clause_id: 'cl_1', text: 'How does clause 1 read?' });
+    const answerItem = project([window({ kind: 'presentation_answer', context: answerContext })], [assignment('del_a', 'human')])[0]!;
+    expect(answerItem.form.fields.some((field) => field.key === 'question_id')).toBe(false);
+    expect(submissionPayloadFor('presentation_answer', { text: 'No.', cited_clause_ids: '' }, answerContext))
+      .toEqual({ opportunity_id: 'opp_a', draft_resolution_id: 'doc_9', question_id: 'q_42', text: 'No.', cited_clause_ids: [] });
+  });
+
+  it('§corrective S5: document operations are discriminated per §7.6 with context revisions — never a hardcoded 0', () => {
+    const context: ParticipationWindowContext = {
+      kind: 'document_action',
+      toolOpportunityId: 'opp_doc',
+      documentId: 'doc_3',
+      currentRevision: 7,
+      clauses: [
+        { id: 'cl_a', section: 'operative', revision: 2, subclauses: [{ id: 'sub_1', revision: 1 }] },
+      ],
+    };
+    // add_clause carries the generated clause id + context revision.
+    const add = submissionPayloadFor('document_action', { operation: 'add_clause', section: 'operative', text: 'New operative clause', rationale: 'Strengthens verification', clause_id: 'web_abc123' }, context);
+    expect(add).toEqual({
+      opportunity_id: 'opp_doc',
+      document_id: 'doc_3',
+      expected_document_revision: 7,
+      operations: [{ type: 'add_clause', clause_id: 'web_abc123', section: 'operative', after_clause_id: null, text: 'New operative clause' }],
+      rationale: 'Strengthens verification',
+    });
+    // edit_clause injects the clause revision from context.
+    const edit = submissionPayloadFor('document_action', { operation: 'edit_clause', clause_id: 'cl_a', text: 'Reworded', rationale: 'Clarity' }, context);
+    expect(edit.operations).toEqual([{ type: 'edit_clause', clause_id: 'cl_a', expected_clause_revision: 2, text: 'Reworded' }]);
+    // delete_subclause injects the subclause revision.
+    const del = submissionPayloadFor('document_action', { operation: 'delete_subclause', subclause: 'cl_a::sub_1', rationale: 'Redundant' }, context);
+    expect(del.operations).toEqual([{ type: 'delete_subclause', clause_id: 'cl_a', subclause_id: 'sub_1', expected_subclause_revision: 1 }]);
+    // comment uses target_id, not clause_id.
+    const comment = submissionPayloadFor('document_action', { operation: 'comment', target_id: 'cl_a', text: 'See attached', rationale: 'Note' }, context);
+    expect(comment.operations).toEqual([{ type: 'comment', target_id: 'cl_a', text: 'See attached' }]);
+    // Legacy window: the revision is an explicit field, not a hardcoded 0.
+    const legacy = submissionPayloadFor('document_action', { document_id: 'doc_3', expected_document_revision: 4, operation: 'set_title', title: 'New title', rationale: 'Rename', opportunity_id: 'win_8' });
+    expect(legacy.expected_document_revision).toBe(4);
   });
 
   it('motion type dependsOn hides fields for the selected variant', () => {
@@ -212,20 +292,16 @@ describe('§13 domain participation forms (CTRL-03)', () => {
 });
 
 describe('§13 payloads conform to the terminal tool schemas (CTRL-03)', () => {
-  it('room turn payload validates against ToolSchemas.submit_room_turn', async () => {
-    const { ToolSchemas } = await import('../../packages/contracts/src/index.js');
-    const { Value } = await import('@sinclair/typebox/value');
+  it('room turn payload validates against ToolSchemas.submit_room_turn', () => {
     const payload = submissionPayloadFor('substream_room_turn', { room_id: 'room_x', message_text: 'I concur', based_on_room_seq: 7, terminal_action: 'yield_room_turn', opportunity_id: 'win_5' });
     expect(Value.Check(ToolSchemas.submit_room_turn, payload)).toBe(true);
   });
 
-  it('motion/vote/floor/speech/question/answer payloads validate against their schemas', async () => {
-    const { ToolSchemas } = await import('../../packages/contracts/src/index.js');
-    const { Value } = await import('@sinclair/typebox/value');
-    const cases: Array<[Parameters<typeof submissionPayloadFor>[0], Record<string, unknown>, import('@sinclair/typebox').TSchema]> = [
+  it('motion/vote/floor/speech/question/answer payloads validate against their schemas', () => {
+    const cases: Array<[Parameters<typeof submissionPayloadFor>[0], Record<string, unknown>, TSchema]> = [
       ['motion_intent', { motion_type: 'moderated_caucus', topic: 'Space', total_duration_seconds: 180, speaker_time_seconds: 60, opportunity_id: 'win_1' }, ToolSchemas.raise_motion],
       ['motion_intent', { motion_type: 'unmoderated_caucus', purpose: 'Talks', total_duration_seconds: 300, opportunity_id: 'win_1' }, ToolSchemas.raise_motion],
-      ['procedural_vote', { choice: 'abstain', opportunity_id: 'win_2' }, ToolSchemas.cast_vote],
+      ['procedural_vote', { choice: 'abstain', ballot_id: 'run_test_bal_000002', opportunity_id: 'win_2' }, ToolSchemas.cast_vote],
       ['floor_request', { opportunity_id: 'win_3' }, ToolSchemas.request_floor],
       ['recognized_speech', { text: 'Remarks', opportunity_id: 'win_4' }, ToolSchemas.give_speech],
       ['presentation_question', { draft_resolution_id: 'doc_1', text: 'Question?', opportunity_id: 'win_6' }, ToolSchemas.ask_draft_resolution_question],
@@ -233,6 +309,40 @@ describe('§13 payloads conform to the terminal tool schemas (CTRL-03)', () => {
     ];
     for (const [kind, values, schema] of cases) {
       expect(Value.Check(schema, submissionPayloadFor(kind, values))).toBe(true);
+    }
+  });
+
+  it('§corrective S5: the COTW payload passes raise_motion exactly', () => {
+    const payload = submissionPayloadFor('motion_intent', { motion_type: 'consultation_of_whole', topic: 'Arms trade', total_duration_seconds: 300, turn_duration_seconds: 60, opportunity_id: 'win_1' });
+    expect(Value.Check(ToolSchemas.raise_motion, payload)).toBe(true);
+  });
+
+  it('§corrective S5: every document operation variant passes DocumentOperationSchema', () => {
+    const context: ParticipationWindowContext = {
+      kind: 'document_action',
+      toolOpportunityId: 'opp_doc',
+      documentId: 'doc_3',
+      currentRevision: 7,
+      clauses: [
+        { id: 'cl_a', section: 'operative', revision: 2, subclauses: [{ id: 'sub_1', revision: 1 }] },
+      ],
+    };
+    const cases: Array<Record<string, unknown>> = [
+      { operation: 'set_title', title: 'Renamed', rationale: 'r' },
+      { operation: 'add_clause', section: 'preambulatory', text: 'Noting…', clause_id: 'web_1', rationale: 'r' },
+      { operation: 'edit_clause', clause_id: 'cl_a', text: 'Reworded', rationale: 'r' },
+      { operation: 'delete_clause', clause_id: 'cl_a', rationale: 'r' },
+      { operation: 'move_clause', clause_id: 'cl_a', rationale: 'r' },
+      { operation: 'add_subclause', clause_id: 'cl_a', text: 'New sub', subclause_id: 'web_2', rationale: 'r' },
+      { operation: 'edit_subclause', subclause: 'cl_a::sub_1', text: 'Reworded sub', rationale: 'r' },
+      { operation: 'delete_subclause', subclause: 'cl_a::sub_1', rationale: 'r' },
+      { operation: 'comment', target_id: 'cl_a', text: 'Note', rationale: 'r' },
+    ];
+    for (const values of cases) {
+      const batch = submissionPayloadFor('document_action', values, context) as { operations: unknown[] };
+      expect(batch.operations.length).toBe(1);
+      expect(Value.Check(DocumentOperationBatchSchema, submissionPayloadFor('document_action', values, context))).toBe(true);
+      expect(Value.Check(DocumentOperationSchema, batch.operations[0])).toBe(true);
     }
   });
 });

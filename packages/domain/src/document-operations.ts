@@ -11,6 +11,7 @@ import { DEFAULT_DOCUMENT_LOCK_POLICY, type CommitteeDocumentView, type Document
 
 export type DocumentOperation =
   | { type: 'set_title'; expectedDocumentRevision: number; title: string }
+  | { type: 'set_topic'; expectedDocumentRevision: number; topic: string }
   | { type: 'add_clause'; clauseId: string; section: 'preambulatory' | 'operative'; afterClauseId: string | null; text: string }
   | { type: 'edit_clause'; clauseId: string; expectedClauseRevision: number; text: string }
   | { type: 'delete_clause'; clauseId: string; expectedClauseRevision: number }
@@ -121,6 +122,10 @@ export function validateDocumentOperation(document: Pick<CommitteeDocumentView, 
       if (operation.expectedDocumentRevision !== document.currentRevision) return fail('revision_conflict', `The batch targets document revision ${operation.expectedDocumentRevision} but the document is at ${document.currentRevision}.`);
       if (operation.title.trim().length === 0) return fail('invalid_operation', 'The title must not be empty.');
       return { ok: true };
+    case 'set_topic':
+      if (operation.expectedDocumentRevision !== document.currentRevision) return fail('revision_conflict', `The batch targets document revision ${operation.expectedDocumentRevision} but the document is at ${document.currentRevision}.`);
+      if (operation.topic.trim().length === 0) return fail('invalid_operation', 'The topic must not be empty.');
+      return { ok: true };
     case 'add_clause': {
       if (operation.text.trim().length === 0) return fail('invalid_operation', 'The clause text must not be empty.');
       if (findClause(content, operation.clauseId)) return fail('clause_already_exists', `Clause ${operation.clauseId} already exists.`);
@@ -195,6 +200,8 @@ export function operationTarget(operation: DocumentOperation): string | null {
   switch (operation.type) {
     case 'set_title':
       return 'title';
+    case 'set_topic':
+      return 'topic';
     case 'add_clause':
     case 'edit_clause':
     case 'delete_clause':
@@ -229,6 +236,8 @@ export function normalizeDocumentOperation(operation: DocumentOperation): Docume
   switch (operation.type) {
     case 'set_title':
       return { type: 'set_title', expectedDocumentRevision: 0, title: operation.title };
+    case 'set_topic':
+      return { type: 'set_topic', expectedDocumentRevision: 0, topic: operation.topic };
     case 'add_clause':
       return { type: 'add_clause', clauseId: operation.clauseId, section: operation.section, afterClauseId: operation.afterClauseId, text: operation.text };
     case 'edit_clause':
@@ -336,6 +345,10 @@ export function applyOperations(content: ResolutionDocumentContent, accepted: Do
     switch (operation.type) {
       case 'set_title':
         next.title = operation.title;
+        applied.push({ operation, committedRevision: null });
+        break;
+      case 'set_topic':
+        next.topic = operation.topic;
         applied.push({ operation, committedRevision: null });
         break;
       case 'add_clause':
@@ -482,7 +495,8 @@ export function applyOperations(content: ResolutionDocumentContent, accepted: Do
  * draft. The diff expresses the replacement as document operations. */
 export interface PositionPaperDraft {
   title: string;
-  clauses?: Array<{ section: 'preambulatory' | 'operative'; text: string }>;
+  topic: string;
+  clauses: Array<{ section: 'preambulatory' | 'operative'; text: string }>;
 }
 
 /**
@@ -511,7 +525,12 @@ export function positionPaperReplaceOperations(
   documentId: string,
   expectedDocumentRevision: number,
 ): DocumentOperation[] {
-  const operations: DocumentOperation[] = [{ type: 'set_title', expectedDocumentRevision, title: draft.title }];
+  // §corrective S8 (§10.4): the diff OMITS unchanged title/topic — a
+  // replacement with identical content yields NO operations, so the
+  // caller can short-circuit without staging a fake revision.
+  const operations: DocumentOperation[] = [];
+  if (draft.title.trim() !== current.title) operations.push({ type: 'set_title', expectedDocumentRevision, title: draft.title });
+  if (draft.topic.trim() !== current.topic) operations.push({ type: 'set_topic', expectedDocumentRevision, topic: draft.topic });
   const existingIds = new Set<string>([
     ...current.preambulatoryClauses.map((clause) => clause.id),
     ...current.operativeClauses.map((clause) => clause.id),
@@ -528,7 +547,7 @@ export function positionPaperReplaceOperations(
   };
   for (const section of ['preambulatory', 'operative'] as const) {
     const currentClauses = current[section === 'preambulatory' ? 'preambulatoryClauses' : 'operativeClauses'];
-    const inputClauses = (draft.clauses ?? []).filter((clause) => clause.section === section);
+    const inputClauses = draft.clauses.filter((clause) => clause.section === section);
     const inputTexts = inputClauses.map((clause) => clause.text.trim());
     // Pass 1: exact-text matches retain the clause (position-independent).
     const consumedInput = new Set<number>();

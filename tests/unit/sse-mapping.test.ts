@@ -21,7 +21,10 @@ describe('SSE name mapping (§remediation S4)', () => {
     expect(sseName('proceeding.step_committed', {})).toBe('step.committed');
     expect(sseName('run.status_changed', {})).toBe('run.status_changed');
     expect(sseName('control.play_next_requested', {})).toBe('run.control_updated');
-    expect(sseName('trace.node_added', {})).toBe('trace.node_added');
+    // §corrective F1: trace lifecycle events share one canonical signal.
+    expect(sseName('trace.node_added', {})).toBe('trace.updated');
+    expect(sseName('trace.node_updated', {})).toBe('trace.updated');
+    expect(sseName('trace.node_completed', {})).toBe('trace.updated');
   });
 
   it('maps committed domain events through the payload type', () => {

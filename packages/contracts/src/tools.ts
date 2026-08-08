@@ -105,6 +105,7 @@ export const ToolSchemas = {
 // exceed the 128-char OpaqueId bound, so roomId is a plain string ≤ 240.
 export const SubstreamRoomParamsSchema = Type.Object({ runId: OpaqueId(), roomId: Type.String({ minLength: 1, maxLength: 240 }) }, { additionalProperties: false });
 export const SubstreamMessagesQuerySchema = Type.Object({
+  before: Type.Optional(Type.String({ pattern: '^[0-9]+$' })),
   after: Type.Optional(Type.String({ pattern: '^[0-9]+$' })),
   limit: Type.Optional(Type.String({ pattern: '^[0-9]+$' })),
 }, { additionalProperties: false });

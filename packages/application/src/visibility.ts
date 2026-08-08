@@ -47,8 +47,9 @@ export interface RequestPrincipal {
 /** Stable error codes for authorization failures (§5.6). */
 export type AuthorizationErrorCode = 'visibility_forbidden' | 'delegate_control_forbidden' | 'run_access_forbidden' | 'principal_required';
 
+import { ForbiddenError, appError } from './errors.js';
 const authError = (code: AuthorizationErrorCode, message: string): Error & { code: AuthorizationErrorCode } =>
-  Object.assign(new Error(message), { code });
+  appError(message, code) as Error & { code: AuthorizationErrorCode };
 
 /** Parse `MUN_PRINCIPAL_TOKENS` (JSON map principalId → secret). Malformed
  * config resolves to no principals — a hard failure is preferable to a
@@ -152,7 +153,7 @@ export function permissionsForControllerType(controllerType: 'human' | 'assisted
 }
 
 export function resolveView(principal: RequestPrincipal, requested: MUNView): MUNView {
-  if (requested === 'omniscient' && principal.kind !== 'operator') throw Object.assign(new Error('Operator access is required.'), { code: 'visibility_forbidden' });
+  if (requested === 'omniscient' && principal.kind !== 'operator') throw new ForbiddenError('Operator access is required.', 'visibility_forbidden');
   return requested;
 }
 

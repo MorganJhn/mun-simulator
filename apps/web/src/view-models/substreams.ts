@@ -128,7 +128,6 @@ export type RoomDetailVm = {
   document: SubstreamDetail['document'];
   myOpportunities: SubstreamDetail['myOpportunities'];
   members: SubstreamDetail['members'];
-  messages: SubstreamDetail['messages'];
 };
 
 export function toRoomDetail(detail: SubstreamDetail): RoomDetailVm {
@@ -146,6 +145,5 @@ export function toRoomDetail(detail: SubstreamDetail): RoomDetailVm {
     document: detail.document,
     myOpportunities: detail.myOpportunities,
     members: detail.members,
-    messages: detail.messages,
   };
 }

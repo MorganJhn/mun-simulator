@@ -1,4 +1,5 @@
 import { DOCUMENT_OPERATION_VALUES, MOTION_TYPE_VALUES, ROOM_TURN_TERMINAL_VALUES, VOTE_CHOICE_VALUES } from '../../../../packages/contracts/src/enums.js';
+import type { ParticipationWindowContext } from '../../../../packages/contracts/src/index.js';
 /** Participation view model (ui-revamp §18.3-§18.5; corrective revision §5).
  * Pure projection + form selection — unit tested. The frontend never derives
  * "human actionability" from the backend responder set alone: a window's
@@ -69,6 +70,7 @@ export const VOTE_CHOICE_OPTIONS = withLabels(VOTE_CHOICE_VALUES, {
 
 export const DOCUMENT_OPERATION_OPTIONS = withLabels(DOCUMENT_OPERATION_VALUES, {
   set_title: 'Set title',
+  set_topic: 'Set topic',
   add_clause: 'Add clause',
   edit_clause: 'Edit clause',
   delete_clause: 'Delete clause',
@@ -79,105 +81,172 @@ export const DOCUMENT_OPERATION_OPTIONS = withLabels(DOCUMENT_OPERATION_VALUES, 
   comment: 'Comment',
 });
 
-/** §audit CTRL-03 (§13): the domain form for a participation window kind.
- * Every field maps 1:1 to a snake_case tool-argument key of the terminal
- * tool the human submission resolves to (raise_motion, cast_vote,
- * request_floor, give_speech, submit_room_turn, ask/answer_draft_
- * resolution_question, document batch). The substream room turn reuses the
- * submit_room_turn schema's message shape — the same format the specialized
- * room composer submits. */
-export function buildFormForWindow(windowKind: ParticipationWindowView['kind'], opportunityId: string): HumanFormVm {
+/** §audit CTRL-03 (§13)/§corrective S5: the domain form for a participation
+ * window kind. Every field maps 1:1 to a snake_case tool-argument key of the
+ * terminal tool the human submission resolves to. All NON-USER-AUTHORED
+ * values (opportunity id, ballot id, room id, draft resolution id, question
+ * id, document head, clause ids, revisions) come from the window's
+ * authoritative context — never from editable free text. `dependsOn` hides
+ * a field unless the referenced select equals the given value; motion
+ * variants are DISCRIMINATED by their full field sets (a COTW submission
+ * exposes topic + total_duration_seconds + turn_duration_seconds exactly
+ * like the raise_motion schema demands). */
+export function buildFormForWindow(windowKind: ParticipationWindowView['kind'], opportunityId: string, context: ParticipationWindowContext | null): HumanFormVm {
   switch (windowKind) {
-    case 'motion_intent':
+    case 'motion_intent': {
+      const motion = context?.kind === 'motion_intent' ? context : null;
+      const drafts = (motion?.approvedDraftResolutions ?? []).map((draft) => ({ value: draft.id, label: draft.title || draft.id }));
       return {
         kind: 'motion',
         fields: [
           { key: 'motion_type', label: 'Motion type', kind: 'select', options: [...MOTION_TYPE_OPTIONS], defaultValue: 'moderated_caucus' },
           { key: 'topic', label: 'Topic', kind: 'text', placeholder: 'Short topic for the caucus', dependsOn: { key: 'motion_type', equals: 'moderated_caucus' } },
           { key: 'purpose', label: 'Purpose', kind: 'text', placeholder: 'Purpose of the caucus', dependsOn: { key: 'motion_type', equals: 'unmoderated_caucus' } },
+          { key: 'topic', label: 'Topic', kind: 'text', placeholder: 'Short topic of the consultation', dependsOn: { key: 'motion_type', equals: 'consultation_of_whole' } },
           { key: 'total_duration_seconds', label: 'Total duration (s)', kind: 'number', defaultValue: 300, dependsOn: { key: 'motion_type', equals: 'unmoderated_caucus' } },
           { key: 'total_duration_seconds', label: 'Total duration (s)', kind: 'number', defaultValue: 300, dependsOn: { key: 'motion_type', equals: 'moderated_caucus' } },
+          { key: 'total_duration_seconds', label: 'Total duration (s)', kind: 'number', defaultValue: 300, dependsOn: { key: 'motion_type', equals: 'consultation_of_whole' } },
           { key: 'speaker_time_seconds', label: 'Speaker time (s)', kind: 'number', defaultValue: 60, dependsOn: { key: 'motion_type', equals: 'moderated_caucus' } },
           { key: 'turn_duration_seconds', label: 'Turn duration (s)', kind: 'number', defaultValue: 60, dependsOn: { key: 'motion_type', equals: 'consultation_of_whole' } },
-          { key: 'draft_resolution_id', label: 'Draft resolution id', kind: 'text', dependsOn: { key: 'motion_type', equals: 'present_draft_resolution' } },
-          { key: 'opportunity_id', label: 'Opportunity', kind: 'text', defaultValue: opportunityId },
+          // §corrective S5: presentable drafts come from the context (the
+          // approved/frozen set) — a selector, never free text.
+          ...(drafts.length > 0
+            ? [{ key: 'draft_resolution_id', label: 'Draft resolution', kind: 'select' as const, options: drafts, dependsOn: { key: 'motion_type', equals: 'present_draft_resolution' } }]
+            : [{ key: 'draft_resolution_id', label: 'Draft resolution id', kind: 'text' as const, placeholder: 'Approved draft resolution id', dependsOn: { key: 'motion_type', equals: 'present_draft_resolution' } }]),
         ],
       };
-    case 'procedural_vote':
-      return {
-        kind: 'vote',
-        fields: [
-          { key: 'choice', label: 'Vote', kind: 'select', options: [...VOTE_CHOICE_OPTIONS], defaultValue: 'yes' },
-          { key: 'ballot_id', label: 'Ballot', kind: 'text', defaultValue: 'ballot_current' },
-          { key: 'opportunity_id', label: 'Opportunity', kind: 'text', defaultValue: opportunityId },
-        ],
-      };
+    }
+    case 'procedural_vote': {
+      const vote = context?.kind === 'procedural_vote' ? context : null;
+      const fields: ParticipationFormField[] = [{ key: 'choice', label: 'Vote', kind: 'select', options: [...VOTE_CHOICE_OPTIONS], defaultValue: 'yes' }];
+      // §corrective S5: the REAL ballot id comes from the context; the
+      // 'ballot_current' placeholder is gone. A legacy window without
+      // context keeps an explicit ballot id field.
+      if (vote === null) fields.push({ key: 'ballot_id', label: 'Ballot id', kind: 'text', placeholder: 'Ballot id' });
+      return { kind: 'vote', fields };
+    }
     case 'floor_request':
-      return { kind: 'floor_request', fields: [{ key: 'opportunity_id', label: 'Opportunity', kind: 'text', defaultValue: opportunityId }] };
+      return { kind: 'floor_request', fields: [] };
     case 'recognized_speech':
       return {
         kind: 'speech',
         fields: [
           { key: 'text', label: 'Speech text', kind: 'textarea', placeholder: 'The remarks you deliver to the committee' },
-          { key: 'opportunity_id', label: 'Opportunity', kind: 'text', defaultValue: opportunityId },
         ],
       };
-    case 'substream_room_turn':
-      return {
-        kind: 'room_turn',
-        fields: [
-          { key: 'room_id', label: 'Room', kind: 'text', placeholder: 'Deliberation room id' },
-          { key: 'message_text', label: 'Message', kind: 'textarea', placeholder: 'Your message to the room' },
-          { key: 'based_on_room_seq', label: 'Based on room seq (optional)', kind: 'number', optional: true },
-          { key: 'terminal_action', label: 'How the turn ends', kind: 'select', options: withLabels(
-            ROOM_TURN_TERMINAL_VALUES.filter((value) => value === 'post_room_message' || value === 'yield_room_turn' || value === 'leave_room'),
-            { post_room_message: 'Post message and hold', yield_room_turn: 'Yield the turn', leave_room: 'Leave the room' },
-          ), defaultValue: 'post_room_message' },
-          { key: 'opportunity_id', label: 'Opportunity', kind: 'text', defaultValue: opportunityId },
-        ],
-      };
-    case 'presentation_question':
-      return {
-        kind: 'question',
-        fields: [
-          { key: 'draft_resolution_id', label: 'Draft resolution id', kind: 'text' },
-          { key: 'clause_id', label: 'Clause id (optional)', kind: 'text', optional: true },
-          { key: 'text', label: 'Question', kind: 'textarea' },
-          { key: 'opportunity_id', label: 'Opportunity', kind: 'text', defaultValue: opportunityId },
-        ],
-      };
-    case 'presentation_answer':
-      return {
-        kind: 'answer',
-        fields: [
-          { key: 'draft_resolution_id', label: 'Draft resolution id', kind: 'text' },
-          { key: 'question_id', label: 'Question id', kind: 'text' },
-          { key: 'text', label: 'Answer', kind: 'textarea' },
-          { key: 'cited_clause_ids', label: 'Cited clause ids (comma-separated)', kind: 'text', optional: true },
-          { key: 'opportunity_id', label: 'Opportunity', kind: 'text', defaultValue: opportunityId },
-        ],
-      };
+    case 'substream_room_turn': {
+      const roomTurn = context?.kind === 'substream_room_turn' ? context : null;
+      const fields: ParticipationFormField[] = [];
+      // §corrective S5: room identity is authoritative context — never
+      // editable (a legacy window without context keeps the field).
+      if (roomTurn === null) fields.push({ key: 'room_id', label: 'Room', kind: 'text', placeholder: 'Deliberation room id' });
+      fields.push(
+        { key: 'message_text', label: 'Message', kind: 'textarea', placeholder: 'Your message to the room' },
+        { key: 'based_on_room_seq', label: 'Based on room seq (optional)', kind: 'number', optional: true },
+        { key: 'terminal_action', label: 'How the turn ends', kind: 'select', options: withLabels(
+          (roomTurn?.allowedTerminalActions ?? ROOM_TURN_TERMINAL_VALUES).filter((value) => value === 'post_room_message' || value === 'yield_room_turn' || value === 'leave_room'),
+          { post_room_message: 'Post message and hold', yield_room_turn: 'Yield the turn', leave_room: 'Leave the room' },
+        ), defaultValue: 'post_room_message' },
+      );
+      return { kind: 'room_turn', fields };
+    }
+    case 'presentation_question': {
+      const question = context?.kind === 'presentation_question' ? context : null;
+      const fields: ParticipationFormField[] = [];
+      if (question === null) fields.push({ key: 'draft_resolution_id', label: 'Draft resolution id', kind: 'text' });
+      fields.push(
+        ...(question !== null && question.clauseOptions.length > 0
+          ? [{ key: 'clause_id', label: 'Clause (optional)', kind: 'select' as const, options: [{ value: '', label: '— no specific clause —' }, ...question.clauseOptions.map((clause) => ({ value: clause.id, label: clause.label || clause.id }))], optional: true }]
+          : [{ key: 'clause_id', label: 'Clause id (optional)', kind: 'text' as const, optional: true }]),
+        { key: 'text', label: 'Question', kind: 'textarea' },
+      );
+      return { kind: 'question', fields };
+    }
+    case 'presentation_answer': {
+      const answer = context?.kind === 'presentation_answer' ? context : null;
+      const fields: ParticipationFormField[] = [];
+      if (answer === null) {
+        fields.push({ key: 'draft_resolution_id', label: 'Draft resolution id', kind: 'text' }, { key: 'question_id', label: 'Question id', kind: 'text' });
+      }
+      fields.push(
+        ...(answer !== null && answer.clauseOptions.length > 0
+          ? [{ key: 'cited_clause_ids', label: 'Cited clauses (comma-separated ids)', kind: 'select' as const, options: answer.clauseOptions.map((clause) => ({ value: clause.id, label: clause.label || clause.id })), optional: true }]
+          : [{ key: 'cited_clause_ids', label: 'Cited clause ids (comma-separated)', kind: 'text' as const, optional: true }]),
+        { key: 'text', label: 'Answer', kind: 'textarea' },
+      );
+      return { kind: 'answer', fields };
+    }
     case 'document_action':
-      return {
-        kind: 'document_operation',
-        fields: [
-          { key: 'document_id', label: 'Document id', kind: 'text' },
-          { key: 'operation', label: 'Operation', kind: 'select', options: [...DOCUMENT_OPERATION_OPTIONS], defaultValue: 'add_clause' },
-          { key: 'clause_id', label: 'Clause id (target)', kind: 'text', optional: true },
-          { key: 'text', label: 'Operation payload', kind: 'textarea' },
-          { key: 'rationale', label: 'Rationale', kind: 'text' },
-          { key: 'opportunity_id', label: 'Opportunity', kind: 'text', defaultValue: opportunityId },
-        ],
-      };
+      return buildDocumentOperationForm(context);
     default:
-      return { kind: 'document_operation', fields: [{ key: 'opportunity_id', label: 'Opportunity', kind: 'text', defaultValue: opportunityId }] };
+      return { kind: 'document_operation', fields: [] };
   }
 }
 
-/** §audit CTRL-03 (§13): assemble the terminal tool arguments from form
- * field values. Optional fields left blank are omitted; the opportunity id
- * is the window id (the durable opportunity). */
-export function submissionPayloadFor(windowKind: ParticipationWindowView['kind'], values: Record<string, unknown>): Record<string, unknown> {
+/** §corrective S5 (§7.6): ONE discriminated form per document operation —
+ * each branch produces exactly the fields `DocumentOperationSchema` needs.
+ * Document identity and the expected revision come from context (never a
+ * hardcoded 0); clause/subclause targets are selects over context clauses.
+ * §7.7: add_clause/add_subclause ids are generated ONCE per form instance
+ * (generatedIdsFor) under the client `web_` namespace, not per render. */
+function buildDocumentOperationForm(context: ParticipationWindowContext | null): HumanFormVm {
+  const doc = context?.kind === 'document_action' ? context : null;
+  const clauseOptions = (doc?.clauses ?? []).map((clause) => ({ value: clause.id, label: `${clause.section} ${clause.id}` }));
+  const clauseSelects = clauseOptions.length > 0
+    ? clauseOptions
+    : [];
+  const subclauseOptions = (doc?.clauses ?? []).flatMap((clause) =>
+    clause.subclauses.map((subclause) => ({ value: `${clause.id}::${subclause.id}`, label: `${clause.id} → ${subclause.id}` })),
+  );
+  const targetOptions = [...clauseOptions, ...subclauseOptions.map((option) => ({ value: option.value.split('::')[1]!, label: option.label }))];
+  const fields: ParticipationFormField[] = [
+    // §corrective S5: document identity is context — never editable (a
+    // legacy window without context keeps the text field).
+    ...(doc === null ? [{ key: 'document_id', label: 'Document id', kind: 'text' as const }] : []),
+    { key: 'operation', label: 'Operation', kind: 'select', options: [...DOCUMENT_OPERATION_OPTIONS], defaultValue: 'add_clause' },
+  ];
+  if (doc === null) {
+    // Legacy window: the operator supplies the revision explicitly (the
+    // hardcoded 0 is gone — an empty submission would fail schema).
+    fields.push({ key: 'expected_document_revision', label: 'Expected document revision', kind: 'number', defaultValue: 0, optional: true });
+  }
+  fields.push(
+    // set_title
+    { key: 'title', label: 'New title', kind: 'text', dependsOn: { key: 'operation', equals: 'set_title' } },
+    // add_clause
+    { key: 'section', label: 'Section', kind: 'select', options: [{ value: 'preambulatory', label: 'Preambulatory' }, { value: 'operative', label: 'Operative' }], defaultValue: 'operative', dependsOn: { key: 'operation', equals: 'add_clause' } },
+    { key: 'after_clause_id', label: 'After clause (optional)', kind: 'select', options: [{ value: '', label: '— end of section —' }, ...clauseSelects], optional: true, dependsOn: { key: 'operation', equals: 'add_clause' } },
+    { key: 'text', label: 'Clause text', kind: 'textarea', dependsOn: { key: 'operation', equals: 'add_clause' } },
+    // edit_clause / delete_clause / move_clause targets
+    { key: 'clause_id', label: 'Target clause', kind: 'select', options: clauseSelects, dependsOn: { key: 'operation', equals: 'edit_clause' } },
+    { key: 'clause_id', label: 'Target clause', kind: 'select', options: clauseSelects, dependsOn: { key: 'operation', equals: 'delete_clause' } },
+    { key: 'clause_id', label: 'Clause to move', kind: 'select', options: clauseSelects, dependsOn: { key: 'operation', equals: 'move_clause' } },
+    { key: 'after_clause_id', label: 'After clause (optional)', kind: 'select', options: [{ value: '', label: '— start —' }, ...clauseSelects], optional: true, dependsOn: { key: 'operation', equals: 'move_clause' } },
+    { key: 'text', label: 'New clause text', kind: 'textarea', dependsOn: { key: 'operation', equals: 'edit_clause' } },
+    // add_subclause
+    { key: 'clause_id', label: 'Parent clause', kind: 'select', options: clauseSelects, dependsOn: { key: 'operation', equals: 'add_subclause' } },
+    { key: 'after_subclause_id', label: 'After subclause (optional)', kind: 'select', options: [{ value: '', label: '— end of clause —' }, ...subclauseOptions], optional: true, dependsOn: { key: 'operation', equals: 'add_subclause' } },
+    { key: 'text', label: 'Subclause text', kind: 'textarea', dependsOn: { key: 'operation', equals: 'add_subclause' } },
+    // edit_subclause / delete_subclause
+    { key: 'subclause', label: 'Target subclause', kind: 'select', options: subclauseOptions, dependsOn: { key: 'operation', equals: 'edit_subclause' } },
+    { key: 'subclause', label: 'Target subclause', kind: 'select', options: subclauseOptions, dependsOn: { key: 'operation', equals: 'delete_subclause' } },
+    { key: 'text', label: 'New subclause text', kind: 'textarea', dependsOn: { key: 'operation', equals: 'edit_subclause' } },
+    // comment
+    { key: 'target_id', label: 'Target (clause or subclause)', kind: 'select', options: targetOptions, dependsOn: { key: 'operation', equals: 'comment' } },
+    { key: 'text', label: 'Comment', kind: 'textarea', dependsOn: { key: 'operation', equals: 'comment' } },
+    // rationale applies to every batch
+    { key: 'rationale', label: 'Rationale', kind: 'text' },
+  );
+  return { kind: 'document_operation', fields };
+}
+
+/** §audit CTRL-03 (§13)/§corrective S5: assemble the terminal tool
+ * arguments from form field values. ALL non-user-authored values come from
+ * the authoritative window context: the opportunity id is
+ * `context.toolOpportunityId` (distinct from the durable window id), the
+ * ballot id, room id, draft resolution id, question id, document head and
+ * revisions are context values — the payload never invents internal ids. */
+export function submissionPayloadFor(windowKind: ParticipationWindowView['kind'], values: Record<string, unknown>, context?: ParticipationWindowContext | null): Record<string, unknown> {
   const text = (key: string): string | undefined => {
     const value = values[key];
     if (value === undefined || value === null) return undefined;
@@ -190,7 +259,8 @@ export function submissionPayloadFor(windowKind: ParticipationWindowView['kind']
     const parsed = Number(value);
     return Number.isFinite(parsed) ? parsed : undefined;
   };
-  const withId = (payload: Record<string, unknown>) => ({ opportunity_id: text('opportunity_id') ?? '', ...payload });
+  const opportunityId = (context !== null && context !== undefined && 'toolOpportunityId' in context && context.toolOpportunityId !== '') ? context.toolOpportunityId : text('opportunity_id') ?? '';
+  const withId = (payload: Record<string, unknown>) => ({ opportunity_id: opportunityId, ...payload });
   switch (windowKind) {
     case 'motion_intent': {
       const motionType = text('motion_type') ?? 'moderated_caucus';
@@ -199,42 +269,139 @@ export function submissionPayloadFor(windowKind: ParticipationWindowView['kind']
       if (motionType === 'consultation_of_whole') return withId({ motion_type: motionType, topic: text('topic') ?? '', total_duration_seconds: number('total_duration_seconds') ?? 300, turn_duration_seconds: number('turn_duration_seconds') ?? 60 });
       return withId({ motion_type: motionType, draft_resolution_id: text('draft_resolution_id') ?? '' });
     }
-    case 'procedural_vote':
-      return withId({ ballot_id: text('ballot_id') ?? 'ballot_current', choice: text('choice') ?? 'abstain' });
+    case 'procedural_vote': {
+      // §corrective S5: the REAL ballot id from context; 'ballot_current'
+      // is gone. A legacy window without context requires the field.
+      const ballotId = context !== null && context !== undefined && context.kind === 'procedural_vote' && context.ballotId !== ''
+        ? context.ballotId
+        : text('ballot_id') ?? '';
+      return withId({ ballot_id: ballotId, choice: text('choice') ?? 'abstain' });
+    }
     case 'floor_request':
       return withId({});
     case 'recognized_speech':
       return withId({ text: text('text') ?? '' });
     case 'substream_room_turn': {
+      const roomId = context !== null && context !== undefined && context.kind === 'substream_room_turn' && context.roomId !== ''
+        ? context.roomId
+        : text('room_id') ?? '';
       const message: Record<string, unknown> = { text: text('message_text') ?? '' };
       const basedOn = number('based_on_room_seq');
       if (basedOn !== undefined) message.based_on_room_seq = basedOn;
-      return withId({ room_id: text('room_id') ?? '', message, room_actions: [], terminal_action: text('terminal_action') ?? 'post_room_message' });
+      return withId({ room_id: roomId, message, room_actions: [], terminal_action: text('terminal_action') ?? 'post_room_message' });
     }
     case 'presentation_question': {
+      const draftResolutionId = context !== null && context !== undefined && context.kind === 'presentation_question' && context.draftResolutionId !== ''
+        ? context.draftResolutionId
+        : text('draft_resolution_id') ?? '';
       const clauseId = text('clause_id');
-      return withId({ draft_resolution_id: text('draft_resolution_id') ?? '', ...(clauseId !== undefined ? { clause_id: clauseId } : {}), text: text('text') ?? '' });
+      return withId({ draft_resolution_id: draftResolutionId, ...(clauseId !== undefined && clauseId !== '' ? { clause_id: clauseId } : {}), text: text('text') ?? '' });
     }
     case 'presentation_answer': {
+      const draftResolutionId = context !== null && context !== undefined && context.kind === 'presentation_answer' && context.draftResolutionId !== ''
+        ? context.draftResolutionId
+        : text('draft_resolution_id') ?? '';
+      const questionId = context !== null && context !== undefined && context.kind === 'presentation_answer' && context.questionId !== ''
+        ? context.questionId
+        : text('question_id') ?? '';
       const cited = text('cited_clause_ids')?.split(',').map((item) => item.trim()).filter(Boolean) ?? [];
-      return withId({ draft_resolution_id: text('draft_resolution_id') ?? '', question_id: text('question_id') ?? '', text: text('text') ?? '', cited_clause_ids: cited });
+      return withId({ draft_resolution_id: draftResolutionId, question_id: questionId, text: text('text') ?? '', cited_clause_ids: cited });
     }
-    case 'document_action': {
-      const operation = text('operation') ?? 'add_clause';
-      const clauseId = text('clause_id');
-      const op: Record<string, unknown> = { type: operation };
-      if (operation.startsWith('edit_') || operation.startsWith('delete_') || operation === 'comment') op.clause_id = clauseId ?? '';
-      op.text = text('text') ?? '';
-      return withId({ document_id: text('document_id') ?? '', expected_document_revision: 0, operations: [op], rationale: text('rationale') ?? '' });
-    }
+    case 'document_action':
+      return documentOperationPayload(values, context);
     default:
       return withId({});
   }
 }
 
+/** §corrective S5 (§7.6/§7.7): build a canonical DocumentOperationBatch
+ * payload. The expected revision comes from the context head (a hardcoded
+ * 0 would fail the schema's stale check); generated ids come from the
+ * form instance state. */
+function documentOperationPayload(values: Record<string, unknown>, context?: ParticipationWindowContext | null): Record<string, unknown> {
+  const text = (key: string): string | undefined => {
+    const value = values[key];
+    if (value === undefined || value === null) return undefined;
+    const stringValue = String(value).trim();
+    return stringValue === '' ? undefined : stringValue;
+  };
+  const doc = context !== null && context !== undefined && context.kind === 'document_action' ? context : null;
+  const documentId = doc?.documentId ?? text('document_id') ?? '';
+  // §corrective S5: the revision is the context head — never a hardcoded 0.
+  const expectedDocumentRevision = doc !== null ? doc.currentRevision : (Number(values.expected_document_revision) || 0);
+  const clause = (id: string | undefined): { revision: number } | undefined => doc?.clauses.find((item) => item.id === id);
+  const subclause = (combined: string | undefined): { clauseId: string; subclauseId: string; revision: number } | undefined => {
+    if (combined === undefined) return undefined;
+    const [clauseId, subclauseId] = combined.split('::');
+    const parent = doc?.clauses.find((item) => item.id === clauseId);
+    const sub = parent?.subclauses.find((item) => item.id === subclauseId);
+    return parent !== undefined && sub !== undefined ? { clauseId: parent.id, subclauseId: sub.id, revision: sub.revision } : undefined;
+  };
+  const operation = text('operation') ?? 'add_clause';
+  const ops: Record<string, unknown>[] = [];
+  switch (operation) {
+    case 'set_title':
+      ops.push({ type: 'set_title', expected_document_revision: expectedDocumentRevision, title: text('title') ?? '' });
+      break;
+    case 'add_clause':
+      ops.push({
+        type: 'add_clause',
+        clause_id: text('clause_id') ?? '',
+        section: text('section') ?? 'operative',
+        after_clause_id: text('after_clause_id') ?? null,
+        text: text('text') ?? '',
+      });
+      break;
+    case 'edit_clause':
+      ops.push({ type: 'edit_clause', clause_id: text('clause_id') ?? '', expected_clause_revision: clause(text('clause_id'))?.revision ?? 0, text: text('text') ?? '' });
+      break;
+    case 'delete_clause':
+      ops.push({ type: 'delete_clause', clause_id: text('clause_id') ?? '', expected_clause_revision: clause(text('clause_id'))?.revision ?? 0 });
+      break;
+    case 'move_clause':
+      ops.push({ type: 'move_clause', clause_id: text('clause_id') ?? '', after_clause_id: text('after_clause_id') ?? null });
+      break;
+    case 'add_subclause':
+      ops.push({
+        type: 'add_subclause',
+        clause_id: text('clause_id') ?? '',
+        subclause_id: text('subclause_id') ?? '',
+        after_subclause_id: text('after_subclause_id') ?? null,
+        text: text('text') ?? '',
+      });
+      break;
+    case 'edit_subclause': {
+      const target = subclause(text('subclause'));
+      ops.push({ type: 'edit_subclause', clause_id: target?.clauseId ?? '', subclause_id: target?.subclauseId ?? '', expected_subclause_revision: target?.revision ?? 0, text: text('text') ?? '' });
+      break;
+    }
+    case 'delete_subclause': {
+      const target = subclause(text('subclause'));
+      ops.push({ type: 'delete_subclause', clause_id: target?.clauseId ?? '', subclause_id: target?.subclauseId ?? '', expected_subclause_revision: target?.revision ?? 0 });
+      break;
+    }
+    case 'comment':
+      // §corrective S5 (§7.6): comments address `target_id` (clause OR
+      // subclause), not the old generic `clause_id`.
+      ops.push({ type: 'comment', target_id: text('target_id') ?? '', text: text('text') ?? '' });
+      break;
+  }
+  const payload: Record<string, unknown> = {
+    document_id: documentId,
+    expected_document_revision: expectedDocumentRevision,
+    operations: ops,
+    rationale: text('rationale') ?? '',
+  };
+  // opportunity_id travels with the payload like every terminal tool call.
+  const contextOpp = context !== null && context !== undefined && 'toolOpportunityId' in context ? context.toolOpportunityId : text('opportunity_id');
+  return { opportunity_id: contextOpp ?? '', ...payload };
+}
+
 /** Durable participation window (remediation §8): the backend exposes windows
  * over `/opportunities` with authoritative per-window revision, required +
- * received delegates, and lifecycle status. */
+ * received delegates, and lifecycle status. §corrective S5: the window also
+ * carries the terminal-tool opportunity identity and the typed execution
+ * context. */
 export type ParticipationWindowView = {
   id: string;
   runId: string;
@@ -253,6 +420,13 @@ export type ParticipationWindowView = {
   closedStepId: string | null;
   createdAt: string;
   updatedAt: string;
+  /** §corrective S5: the terminal tool's opportunity_id — distinct from the
+   * durable window id; null on legacy windows. */
+  toolOpportunityId: string | null;
+  contextVersion: number;
+  /** §corrective S5: the authoritative typed execution context; null on
+   * legacy windows. */
+  context: ParticipationWindowContext | null;
 };
 
 /** Controller assignment (remediation §7): who actually drives a delegate.
@@ -292,6 +466,10 @@ export type ParticipationItemVm = {
   settlementPolicy: 'all_required' | 'deadline' | 'chair_closes';
   suggestion?: { summary: string; payload: unknown } | undefined;
   form: HumanFormVm;
+  /** §corrective S5: the window's authoritative execution context (builds
+   * the terminal tool call) and the terminal-tool opportunity id. */
+  context: ParticipationWindowContext | null;
+  toolOpportunityId: string | null;
 };
 
 export type ParticipationProjectionInput = {
@@ -328,7 +506,9 @@ export function buildParticipationItems({ windows, controllers, delegates }: Par
         openedStep: openedStep ?? 0,
         openedStepId: window.openedStepId,
         settlementPolicy: window.settlementPolicy,
-        form: buildFormForWindow(window.kind, window.id),
+        form: buildFormForWindow(window.kind, window.id, window.context),
+        context: window.context,
+        toolOpportunityId: window.toolOpportunityId,
       });
     }
   }

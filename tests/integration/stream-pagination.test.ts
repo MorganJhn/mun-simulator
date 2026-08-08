@@ -12,7 +12,7 @@ import { describe, expect, it } from 'vitest';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { HarnessDatabase, SqliteStreamMomentRepository } from '../../packages/persistence/src/index.js';
+import { HarnessDatabase, SqliteStreamMomentRepository, decodeMomentCursor } from '../../packages/persistence/src/index.js';
 import { HarnessApplication, type StreamUpdatePage } from '../../packages/application/src/index.js';
 import type { NewRuntimeEvent, RuntimeEvent } from '../../packages/domain/src/runtime-event.js';
 
@@ -96,22 +96,33 @@ describe('stream pagination + projector concurrency (§10)', () => {
     store.close();
   });
 
-  it('the initial snapshot loads more than 200 moments via paging', async () => {
+  it('the initial snapshot loads more than 200 moments via keyset paging', async () => {
     const { store, app, run } = await setup();
     const activityIds = Array.from({ length: 250 }, (_, index) => `act_bulk_${index}`);
     activityIds.forEach((activityId, index) => seedActivity(store, run.id, activityId, 2 + index));
     app.spine.emitMany(activityIds.map((activityId) => abandonedEvent(run.id, activityId)));
-    const page1 = app.streamSnapshot(run.id, 0, 200);
-    expect((page1.moments as unknown[]).length).toBe(200);
-    expect(page1.hasMore).toBe(true);
+    // §corrective F2: the default page is the LATEST TAIL, anchored by an
+    // opaque keyset cursor (never an offset, which shifts under a growing
+    // live tail).
+    const tail = app.streamSnapshot(run.id, { limit: 200 });
+    expect((tail.moments as unknown[]).length).toBe(200);
+    expect(tail.hasEarlier).toBe(true);
+    expect(tail.olderCursor).not.toBeNull();
+    expect(tail.newerCursor).toBeNull(); // the tail IS the newest page
     // Every event maps to exactly one moment (createRun's status notice + 250 activities).
-    expect(page1.total).toBe(app.spine.latestSeq(run.id));
-    const page2 = app.streamSnapshot(run.id, 200, 200);
-    expect((page2.moments as unknown[]).length).toBe(page1.total - 200);
-    expect(page2.hasMore).toBe(false);
-    // Stable ordering: paging by offset never reorders or duplicates.
-    const ids1 = (page1.moments as Array<{ id: string }>).map((item) => item.id);
-    const ids2 = (page2.moments as Array<{ id: string }>).map((item) => item.id);
+    expect(tail.total).toBe(app.spine.latestSeq(run.id));
+    // Older history: fetch strictly before the tail's oldest moment.
+    const older = app.streamSnapshot(run.id, { limit: 200, before: decodeMomentCursor(tail.olderCursor!) });
+    expect((older.moments as unknown[]).length).toBe(tail.total - 200);
+    expect(older.hasEarlier).toBe(false);
+    expect(older.olderCursor).toBeNull();
+    expect(older.newerCursor).not.toBeNull();
+    // Round trip: the older page's newerCursor re-anchors exactly the tail.
+    const roundTrip = app.streamSnapshot(run.id, { limit: 200, after: decodeMomentCursor(older.newerCursor!) });
+    expect((roundTrip.moments as Array<{ id: string }>).map((item) => item.id)).toEqual((tail.moments as Array<{ id: string }>).map((item) => item.id));
+    // Stable ordering: keyset paging never reorders or duplicates.
+    const ids1 = (older.moments as Array<{ id: string }>).map((item) => item.id);
+    const ids2 = (tail.moments as Array<{ id: string }>).map((item) => item.id);
     expect(new Set([...ids1, ...ids2]).size).toBe(ids1.length + ids2.length);
     store.close();
   });
@@ -160,7 +171,7 @@ describe('stream pagination + projector concurrency (§10)', () => {
     expect(app.projector.latestProjectedSeq(run.id)).toBe(app.spine.latestSeq(run.id));
     // Simulate a stored projection from an OLDER projector version.
     app.store.db.prepare('UPDATE stream_projection_state SET projection_version=1 WHERE run_id=?').run(run.id);
-    const snapshot = app.streamSnapshot(run.id, 0, 200);
+    const snapshot = app.streamSnapshot(run.id, { limit: 200 });
     expect(snapshot.latestStreamSeq).toBe(app.spine.latestSeq(run.id));
     const state = app.store.db.prepare('SELECT projection_version,projection_generation FROM stream_projection_state WHERE run_id=?').get(run.id) as { projection_version: number; projection_generation: number };
     expect(state.projection_version).toBe(4); // §remediation S2: projector v4 (omniscient activity + display payload)

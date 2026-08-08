@@ -149,6 +149,24 @@ describe('public export allowlist (§12)', () => {
     }
     // (e) No invite-only room id anywhere.
     expect(publicText).not.toContain(inviteOnlyId);
+    // §corrective S5 (§7.4): public participation_window records carry ONLY
+    // the safe lifecycle fields — never the execution context, the
+    // terminal-tool opportunity identity, the internal revision, or the
+    // principal-specific responder set.
+    const participationRecords = trace.split('\n').filter(Boolean)
+      .map((line) => JSON.parse(line) as { record_type: string; data: Record<string, unknown> })
+      .filter((record) => record.record_type === 'participation_window');
+    expect(participationRecords.length).toBeGreaterThan(0);
+    for (const record of participationRecords) {
+      expect(record.data).not.toHaveProperty('context_json');
+      expect(record.data).not.toHaveProperty('tool_opportunity_id');
+      expect(record.data).not.toHaveProperty('required_delegate_ids');
+      expect(record.data).not.toHaveProperty('revision');
+      expect(record.data).not.toHaveProperty('context_version');
+      for (const key of ['id', 'kind', 'phase', 'settlement_policy', 'status', 'opened_step_id', 'closed_step_id']) {
+        expect(record.data).toHaveProperty(key);
+      }
+    }
     // (f) Manifest hashes verify file-for-file.
     const manifest = JSON.parse(publicFiles.find((file) => file.path === 'manifest.json')!.content) as { files: Array<{ path: string; sha256: string }> };
     for (const entry of manifest.files) {
@@ -173,6 +191,13 @@ describe('public export allowlist (§12)', () => {
       expect(auditText).toContain(marker);
     }
     expect(auditFiles.some((file) => file.path.startsWith('delegates/'))).toBe(true);
+    // §corrective S5: the operator audit export KEEPS the window execution
+    // context (the public filter is what strips it).
+    const auditTrace = auditFiles.find((file) => file.path === 'trace.jsonl')!.content;
+    const auditParticipation = auditTrace.split('\n').filter(Boolean)
+      .map((line) => JSON.parse(line) as { record_type: string; data: Record<string, unknown> })
+      .filter((record) => record.record_type === 'participation_window');
+    expect(auditParticipation.some((record) => record.data.context_json !== undefined && String(record.data.context_json) !== '{}')).toBe(true);
 
     store.close();
   });

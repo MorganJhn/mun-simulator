@@ -200,7 +200,7 @@ function SpeechRecordCard({ event, delegates, run, live, selected, cotw, onSelec
 }) {
   const delegate = delegates.find((item) => item.id === event.actorId);
   const country = delegate?.country ?? 'Chair';
-  const isLive = live && run?.phase === 'speech';
+  const isLive = live && run?.phase === 'session_execution';
   return (
     <article
       className={`stream-speech${selected ? ' is-selected' : ''}${isLive ? ' stream-speech--live' : ''}`}

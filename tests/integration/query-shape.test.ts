@@ -47,12 +47,12 @@ function insertPublicEvent(store: HarnessDatabase, runId: string, stepId: string
     .run(`evt_${eventSeq}`, runId, stepId, eventSeq, publicSeq, 'public', 'proceeding', null, `Event ${eventSeq}`, '{}', now);
 }
 
-function insertRoom(store: HarnessDatabase, runId: string, stepId: string, id: string, status: string): void {
+function insertRoom(store: HarnessDatabase, runId: string, stepId: string, id: string, status: string, parentSessionId = 'sess_qshape'): void {
   const delegates = store.delegates(runId);
   const now = new Date().toISOString();
   store.db.prepare(
     "INSERT INTO deliberation_rooms(id,run_id,kind,title,purpose,access,persistence,status,created_by_delegate_id,host_delegate_id,parent_session_id,primary_document_id,max_members,latest_room_seq,turns_used,total_turn_limit,idle_cycles,created_step_seq,closed_step_seq,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,?,0,1,NULL,'committed',?)",
-  ).run(id, runId, 'negotiation', id, 'purpose', 'open', 'persistent', status, delegates[0]!.id, delegates[0]!.id, null, null, 4, 10, now);
+  ).run(id, runId, 'negotiation', id, 'purpose', 'open', 'persistent', status, delegates[0]!.id, delegates[0]!.id, parentSessionId, null, 4, 10, now);
   store.db.prepare(
     "INSERT INTO deliberation_room_messages(id,run_id,room_id,room_seq,sender_delegate_id,text,text_hash,based_on_room_seq,reply_to_message_id,addressed_delegate_ids_json,referenced_document_ids_json,referenced_clause_ids_json,response_requested,controller_type,committed_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,NULL,'[]','[]','[]',0,'agent',?,?)",
   ).run(`msg_${id}`, runId, id, 1, delegates[0]!.id, `message in ${id}`, `hash-${id}`, 0, stepId, now);
@@ -105,17 +105,27 @@ describe('query shape (§52): bounded repository reads', () => {
 
   it('loadUnmoderatedCycleSnapshot never loads closed or dormant rooms', async () => {
     const { store, runId, stepId } = await boot();
+    // The sessions exist so parent_session_id satisfies its FK.
+    store.db.prepare("INSERT INTO committee_sessions(id,run_id,session_kind,status,stage,topic,total_seconds,remaining_seconds,origin_type,suspended_phase,return_phase,config_json,created_at) VALUES('sess_qshape',?,?,?,?,?,?,?,?,'none','none','{}',?)").run(runId, 'unmoderated_caucus', 'closed', 'cycle_open', 'Fixture session', 600, 600, 'motion', new Date().toISOString());
+    store.db.prepare("INSERT INTO committee_sessions(id,run_id,session_kind,status,stage,topic,total_seconds,remaining_seconds,origin_type,suspended_phase,return_phase,config_json,created_at) VALUES('sess_other',?,?,?,?,?,?,?,?,'none','none','{}',?)").run(runId, 'unmoderated_caucus', 'closed', 'cycle_open', 'Other session', 600, 600, 'motion', new Date().toISOString());
     insertRoom(store, runId, stepId, 'room_active', 'active');
     insertRoom(store, runId, stepId, 'room_forming', 'forming');
     insertRoom(store, runId, stepId, 'room_idle', 'idle_for_cycle');
     insertRoom(store, runId, stepId, 'room_closed', 'closed');
     insertRoom(store, runId, stepId, 'room_dormant', 'dormant');
-    const { result, prepares } = counted(store, () => store.loadUnmoderatedCycleSnapshot(runId));
-    // Active-scope rooms only (PERF-03): closed/dormant room rows AND their
-    // message history never enter the snapshot.
+    // A room from ANOTHER session must also stay out of the snapshot.
+    insertRoom(store, runId, stepId, 'room_other_session', 'active', 'sess_other');
+    const { result, prepares } = counted(store, () => store.loadUnmoderatedCycleSnapshot(runId, 'sess_qshape', 1));
+    // Session + active-scope rooms only (PERF-03): closed/dormant rows and
+    // other sessions' rooms — and their message history — never enter the
+    // snapshot. One latest message per room only.
     expect(result.rooms.map((row) => row.id as string).sort()).toEqual(['room_active', 'room_forming', 'room_idle']);
-    const messageRooms = new Set(result.messages.map((row) => row.room_id as string));
+    const messageRooms = new Set(result.latestMessages.map((row) => row.room_id as string));
     expect(messageRooms).toEqual(new Set(['room_active', 'room_forming', 'room_idle']));
+    expect(result.latestMessages).toHaveLength(3);
+    expect(result.budgets).toHaveLength(0);
+    expect(result.schedulerDecisionCount).toBe(0);
+    expect(result.wakes).toHaveLength(0);
     // The run-wide document count is a single COUNT — no per-room scans.
     expect(result.documentCount).toBe(0);
     expect(prepares).toBeLessThanOrEqual(12);

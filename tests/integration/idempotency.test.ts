@@ -197,7 +197,7 @@ describe('command idempotency and transactional intent (§14)', () => {
     try {
       const input = { scenarioId: 'smoke-paros', mockProfile: 'happy_path' as const, seed: 'idem-expired' };
       // A stale holder left a reservation whose lease has already lapsed.
-      storeA.reserveCreateRequest('xproc-expired', sha256Canonical(input));
+      storeA.reserveCreateRequest('xproc-expired', sha256Canonical(input), 'stale-holder', new Date(Date.now() - 2_000).toISOString(), 1_000);
       storeA.db.prepare('UPDATE create_run_requests SET lease_expires_at=? WHERE id=?').run(new Date(Date.now() - 1_000).toISOString(), 'xproc-expired');
       const run = await appB.createRunIdempotent('xproc-expired', input);
       expect(run.config.seed).toBe('idem-expired');
@@ -211,8 +211,7 @@ describe('command idempotency and transactional intent (§14)', () => {
     }
   });
 
-  it('a foreign reservation that never settles terminates with a bounded conflict', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'mun-idem-xp-'));
+  it('a foreign reservation that never settles terminates with a bounded conflict', async () => {    const root = mkdtempSync(join(tmpdir(), 'mun-idem-xp-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const idem = new CreateRunIdempotency(
       store,
@@ -220,12 +219,96 @@ describe('command idempotency and transactional intent (§14)', () => {
       { pollBaseIntervalMs: 5, pollMaxIntervalMs: 5, pollDeadlineMs: 100 },
     );
     try {
-      store.reserveCreateRequest('held-key', sha256Canonical({ scenarioId: 'smoke-paros' }));
+      store.reserveCreateRequest('held-key', sha256Canonical({ scenarioId: 'smoke-paros' }), 'foreign-holder', new Date(Date.now() + 60_000).toISOString(), 60_000);
       const started = Date.now();
       await expect(idem.create('held-key', { scenarioId: 'smoke-paros' })).rejects.toMatchObject({ code: 'idempotency_conflict' });
       const elapsed = Date.now() - started;
       expect(elapsed).toBeGreaterThanOrEqual(90); // actually waited on the deadline
       expect(elapsed).toBeLessThan(5_000); // bounded — never hangs
+    } finally {
+      store.close();
+    }
+  });
+
+  it('F0: two contenders observing one expired lease — exactly one takeover and one run', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-idem-f0a-'));
+    const dbPath = join(root, 'db.sqlite');
+    const storeA = new HarnessDatabase(dbPath);
+    const appA = new HarnessApplication(storeA, resolve(process.cwd(), 'scenarios'), join(root, 'exports-a'), undefined, { pollIntervalMs: 0 });
+    const storeB = new HarnessDatabase(dbPath);
+    const appB = new HarnessApplication(storeB, resolve(process.cwd(), 'scenarios'), join(root, 'exports-b'), undefined, { pollIntervalMs: 0 });
+    try {
+      const input = { scenarioId: 'smoke-paros', mockProfile: 'happy_path' as const, seed: 'idem-f0a' };
+      // A dead holder left an EXPIRED reservation with generation 0.
+      storeA.reserveCreateRequest('f0a-key', sha256Canonical(input), 'dead-holder', new Date(Date.now() - 2_000).toISOString(), 1_000);
+      storeA.db.prepare('UPDATE create_run_requests SET lease_expires_at=? WHERE id=?').run(new Date(Date.now() - 1_000).toISOString(), 'f0a-key');
+      // Both processes observe the SAME expired record, then race the takeover.
+      const [a, b] = await Promise.all([appA.createRunIdempotent('f0a-key', input), appB.createRunIdempotent('f0a-key', input)]);
+      expect(a.id).toBe(b.id);
+      expect(storeA.listRuns().length).toBe(1);
+      // Exactly ONE takeover: the generation bumps exactly once (0 -> 1).
+      const row = storeA.db.prepare("SELECT lease_generation,status,holder_token FROM create_run_requests WHERE id='f0a-key'").get() as { lease_generation: number; status: string; holder_token: string | null };
+      expect(row.lease_generation).toBe(1);
+      expect(row.status).toBe('completed');
+      expect(row.holder_token).not.toBe('dead-holder');
+    } finally {
+      storeA.close();
+      storeB.close();
+    }
+  });
+
+  it('F0: a fenced holder cannot commit a second run while a new holder bootstraps', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-idem-f0b-'));
+    const dbPath = join(root, 'db.sqlite');
+    const store = new HarnessDatabase(dbPath);
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
+    try {
+      const input = { scenarioId: 'smoke-paros', mockProfile: 'happy_path' as const, seed: 'idem-f0b' };
+      const requestHash = sha256Canonical(input);
+      // The stale holder still believes it owns generation 0 (lease expired).
+      store.reserveCreateRequest('f0b-key', requestHash, 'stale-holder', new Date(Date.now() - 2_000).toISOString(), 1_000);
+      // A new holder (app) takes over with generation 1 and bootstraps.
+      const run = await app.createRunIdempotent('f0b-key', input);
+      expect(store.listRuns().length).toBe(1);
+      // The stale holder's completion attempt with its OLD lease fails and
+      // the new holder's completed result survives.
+      const stale = { commandId: 'f0b-key', requestHash, holderToken: 'stale-holder', generation: 0, leaseExpiresAt: new Date(Date.now() - 1_000).toISOString() };
+      expect(store.completeCreateRequest(stale, { id: 'ghost-run' })).toBe(false);
+      const row = store.db.prepare("SELECT status,result_json FROM create_run_requests WHERE id='f0b-key'").get() as { status: string; result_json: string };
+      expect(row.status).toBe('completed');
+      expect((JSON.parse(row.result_json) as { id: string }).id).toBe(run.id);
+      expect(store.listRuns().length).toBe(1);
+      // Same-key different-body still conflicts AFTER the takeover (hash preserved).
+      await expect(app.createRunIdempotent('f0b-key', { ...input, seed: 'idem-f0b-other' })).rejects.toMatchObject({ code: 'idempotency_conflict' });
+    } finally {
+      store.close();
+    }
+  });
+
+  it('F0: a healthy long bootstrap renews its lease and is never taken over', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-idem-f0e-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
+    try {
+      const input = { scenarioId: 'smoke-paros', mockProfile: 'happy_path' as const, seed: 'idem-f0e' };
+      // Bootstrap deliberately takes ~6x the lease TTL; the renewal loop
+      // (every TTL/3) must keep ownership the whole time.
+      const idem = new CreateRunIdempotency(
+        store,
+        async (bootstrapInput, lease) => {
+          const { promise: tick, resolve: resolveTick } = Promise.withResolvers<void>();
+          setTimeout(resolveTick, 240);
+          await tick;
+          return app.createRun(bootstrapInput as Parameters<typeof app.createRun>[0], lease.commandId, lease);
+        },
+        { leaseTtlMs: 40, pollBaseIntervalMs: 5, pollMaxIntervalMs: 5, pollDeadlineMs: 2_000 },
+      );
+      const run = await idem.create('f0e-key', input);
+      expect(run.config.seed).toBe('idem-f0e');
+      expect(store.listRuns().length).toBe(1);
+      const row = store.db.prepare("SELECT status,lease_generation FROM create_run_requests WHERE id='f0e-key'").get() as { status: string; lease_generation: number };
+      expect(row.status).toBe('completed');
+      expect(row.lease_generation).toBe(0); // never taken over
     } finally {
       store.close();
     }

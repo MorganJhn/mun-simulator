@@ -42,6 +42,7 @@ describe('§15 position-paper replace semantics (DOC-01)', () => {
     };
     const operations = positionPaperReplaceOperations(content, {
       title: 'New title',
+      topic: 't',
       clauses: [
         { section: 'operative', text: 'Beta' },
         { section: 'operative', text: 'Gamma' },
@@ -70,6 +71,7 @@ describe('§15 position-paper replace semantics (DOC-01)', () => {
     };
     const operations = positionPaperReplaceOperations(content, {
       title: 'T',
+      topic: 't',
       clauses: [{ section: 'operative', text: 'Alpha revised' }],
     }, 'doc_1', 2);
     expect(operations).toContainEqual({ type: 'edit_clause', clauseId: 'cl_doc_1', expectedClauseRevision: 1, text: 'Alpha revised' });
@@ -81,6 +83,7 @@ describe('§15 position-paper replace semantics (DOC-01)', () => {
     const { store, app, runId, delegateId } = await freshRun('pos-replace');
     const first = app.revisePositionPaper(runId, delegateId, {
       title: 'Position of the delegation',
+      topic: 'Security',
       clauses: [
         { section: 'preambulatory', text: 'Preamble one.' },
         { section: 'operative', text: 'Operative one.' },
@@ -89,6 +92,7 @@ describe('§15 position-paper replace semantics (DOC-01)', () => {
     });
     const second = app.revisePositionPaper(runId, delegateId, {
       title: 'Position of the delegation (revised)',
+      topic: 'Security',
       clauses: [
         { section: 'preambulatory', text: 'Preamble one.' },
         { section: 'operative', text: 'Operative one — amended.' },
@@ -120,6 +124,7 @@ describe('§15 position-paper replace semantics (DOC-01)', () => {
     const { store, app, runId, delegateId } = await freshRun('pos-reorder');
     app.revisePositionPaper(runId, delegateId, {
       title: 'T',
+      topic: 't',
       clauses: [
         { section: 'operative', text: 'First.' },
         { section: 'operative', text: 'Second.' },
@@ -127,6 +132,7 @@ describe('§15 position-paper replace semantics (DOC-01)', () => {
     });
     app.revisePositionPaper(runId, delegateId, {
       title: 'T',
+      topic: 't',
       clauses: [
         { section: 'operative', text: 'Second.' },
         { section: 'operative', text: 'First.' },
@@ -141,6 +147,62 @@ describe('§15 position-paper replace semantics (DOC-01)', () => {
     // revision ids; only move_clause ops were emitted.
     const firstRevision = paper.revisions.find((item) => item.revision === 1)!.content;
     expect(new Set(ids)).toEqual(new Set(firstRevision.operativeClauses.map((clause) => clause.id)));
+    store.close();
+  });
+
+  it('§corrective S8: topic is editable; identical replacements are true no-ops', async () => {
+    const { store, app, runId, delegateId } = await freshRun('pos-s8');
+    const first = app.revisePositionPaper(runId, delegateId, {
+      title: 'T', topic: 'First topic',
+      clauses: [{ section: 'operative', text: 'Only clause.' }],
+    });
+    expect(first.changed).toBe(true);
+    // Topic-only change persists via the canonical set_topic operation.
+    const topicChange = app.revisePositionPaper(runId, delegateId, {
+      title: 'T', topic: 'Second topic',
+      clauses: [{ section: 'operative', text: 'Only clause.' }],
+    });
+    expect(topicChange.revision).toBe(first.revision + 1);
+    expect(topicChange.changed).toBe(true);
+    let paper = app.positionPaper(runId, delegateId)!;
+    let latest = paper.revisions[paper.revisions.length - 1]!.content;
+    expect(latest.topic).toBe('Second topic');
+    expect(latest.title).toBe('T');
+    // Exact same replacement → changed=false, revision UNCHANGED, and no
+    // staged operation rows or revision rows are produced.
+    const beforeRows = store.db.prepare('SELECT COUNT(*) AS n FROM committee_document_operations').get() as { n: number };
+    const noOp = app.revisePositionPaper(runId, delegateId, {
+      title: 'T', topic: 'Second topic',
+      clauses: [{ section: 'operative', text: 'Only clause.' }],
+    });
+    expect(noOp.changed).toBe(false);
+    expect(noOp.revision).toBe(topicChange.revision);
+    paper = app.positionPaper(runId, delegateId)!;
+    expect(paper.revisions[paper.revisions.length - 1]!.revision).toBe(topicChange.revision); // no phantom revision
+    const afterRows = store.db.prepare('SELECT COUNT(*) AS n FROM committee_document_operations').get() as { n: number };
+    expect(afterRows.n).toBe(beforeRows.n); // no staged operation rows
+    // A response revision always equals the persisted head.
+    expect(topicChange.revision).toBe(paper.revisions[paper.revisions.length - 1]!.revision);
+    store.close();
+  });
+
+  it('§corrective S8: an explicit empty clause list clears the paper', async () => {
+    const { store, app, runId, delegateId } = await freshRun('pos-clear');
+    const first = app.revisePositionPaper(runId, delegateId, {
+      title: 'T', topic: 't',
+      clauses: [{ section: 'operative', text: 'Clause one.' }],
+    });
+    const cleared = app.revisePositionPaper(runId, delegateId, {
+      title: 'T', topic: 't', clauses: [],
+    });
+    expect(cleared.changed).toBe(true);
+    const paper = app.positionPaper(runId, delegateId)!;
+    const latest = paper.revisions[paper.revisions.length - 1]!.content;
+    expect(latest.operativeClauses).toHaveLength(0);
+    expect(latest.preambulatoryClauses).toHaveLength(0);
+    // The cleared revision is a real head, not the predicted one.
+    expect(cleared.revision).toBe(first.revision + 1);
+    expect(cleared.revision).toBe(paper.revisions[paper.revisions.length - 1]!.revision);
     store.close();
   });
 });

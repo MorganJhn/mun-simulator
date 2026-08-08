@@ -1,10 +1,13 @@
 /**
- * SUB-01 (§10): substream message pagination contract.
+ * §corrective S10 (SUB-01, §12.3/§12.8): substream message pagination —
+ * ONE paged transport with three explicit modes:
  *
- * Server contract: { messages, nextAfter, latestRoomSeq, hasMore } where
- * nextAfter is the sequence of the LAST RETURNED message (never the room
- * tail) and the query is bounded (LIMIT) — the full thread is never
- * materialized. The client advances `after = nextAfter` and chases hasMore.
+ *   - no args           → the LATEST tail (never the full thread);
+ *   - before=<roomSeq>  → the preceding older page;
+ *   - after=<roomSeq>   → only newer messages (live poll).
+ *
+ * The room detail never embeds the thread; every query is LIMIT-bounded and
+ * the client never auto-chases history.
  */
 import { describe, expect, it } from 'vitest';
 import { mkdtempSync } from 'node:fs';
@@ -60,102 +63,67 @@ function insertMessages(store: HarnessDatabase, runId: string, roomId: string, s
   store.db.prepare('UPDATE deliberation_rooms SET latest_room_seq=? WHERE id=?').run(startSeq + count - 1, roomId);
 }
 
-describe('SUB-01: substream message pagination contract', () => {
-  it('returns an empty page for zero messages', async () => {
+describe('§corrective S10: substream message paging (SUB-01)', () => {
+  it('room detail never embeds the thread; empty rooms return an empty tail', async () => {
     const { service, runId, roomId } = await boot();
-    const page = service.listMessages(runId, roomId, 'omniscient', undefined, 0, 200);
-    expect(page).toEqual({ messages: [], nextAfter: 0, latestRoomSeq: 0, hasMore: false });
+    const detail = service.getSubstream(runId, roomId, 'omniscient');
+    expect((detail as { messages?: unknown }).messages).toBeUndefined();
+    const tail = service.listMessagesPage(runId, roomId, 'omniscient', undefined, { limit: 200 });
+    expect(tail).toEqual({ messages: [], oldestRoomSeq: null, latestRoomSeq: 0, hasOlder: false, hasNewer: false, nextBefore: null, nextAfter: 0 });
   });
 
-  it('returns exactly one page when the thread fits', async () => {
+  it('the tail returns the LATEST messages, ascending, never the full history', async () => {
     const { store, service, runId, roomId, host } = await boot();
     insertMessages(store, runId, roomId, host.id, 1, 5);
-    const page = service.listMessages(runId, roomId, 'omniscient', undefined, 0, 200);
-    expect(page.messages.map((message) => message.roomSeq)).toEqual([1, 2, 3, 4, 5]);
-    expect(page.nextAfter).toBe(5); // last RETURNED message, not the room tail
-    expect(page.hasMore).toBe(false);
-    expect(page.latestRoomSeq).toBe(5);
+    const tail = service.listMessagesPage(runId, roomId, 'omniscient', undefined, { limit: 200 });
+    expect(tail.messages.map((message) => message.roomSeq)).toEqual([1, 2, 3, 4, 5]);
+    expect(tail.latestRoomSeq).toBe(5);
+    expect(tail.hasOlder).toBe(false);
+    expect(tail.nextBefore).toBeNull();
+    expect(tail.hasNewer).toBe(false);
   });
 
-  it('reports hasMore exactly at page size + 1', async () => {
-    const { store, service, runId, roomId, host } = await boot();
-    insertMessages(store, runId, roomId, host.id, 1, 201);
-    const page = service.listMessages(runId, roomId, 'omniscient', undefined, 0, 200);
-    expect(page.messages).toHaveLength(200);
-    expect(page.nextAfter).toBe(200);
-    expect(page.hasMore).toBe(true);
-    const tail = service.listMessages(runId, roomId, 'omniscient', undefined, page.nextAfter, 200);
-    expect(tail.messages.map((message) => message.roomSeq)).toEqual([201]);
-    expect(tail.hasMore).toBe(false);
-    expect(tail.nextAfter).toBe(201);
-  });
-
-  it('walks more than two pages with no duplicates and no skipped sequences', async () => {
-    const { store, service, runId, roomId, host } = await boot();
-    insertMessages(store, runId, roomId, host.id, 1, 500);
-    const seen: number[] = [];
-    let after = 0;
-    let pages = 0;
-    for (;;) {
-      const page = service.listMessages(runId, roomId, 'omniscient', undefined, after, 200);
-      seen.push(...page.messages.map((message) => message.roomSeq));
-      after = page.nextAfter;
-      pages += 1;
-      if (!page.hasMore) break;
-      expect(pages).toBeLessThan(10);
-    }
-    expect(pages).toBe(3);
-    expect(seen).toHaveLength(500);
-    expect(new Set(seen).size).toBe(500); // no duplicates
-    for (let index = 0; index < seen.length; index += 1) expect(seen[index]).toBe(index + 1); // no skipped sequences
-  });
-
-  it('does not skip messages appended between catch-up pages', async () => {
+  it('with more messages than the limit, the tail is the newest page and hasOlder is exact', async () => {
     const { store, service, runId, roomId, host } = await boot();
     insertMessages(store, runId, roomId, host.id, 1, 250);
-    // Page 1 of 2 (200 rows); the room gains 60 more messages mid-catch-up.
-    const first = service.listMessages(runId, roomId, 'omniscient', undefined, 0, 200);
-    expect(first.hasMore).toBe(true);
-    insertMessages(store, runId, roomId, host.id, 251, 60);
-    let after = first.nextAfter;
-    const seen = first.messages.map((message) => message.roomSeq);
-    for (;;) {
-      const page = service.listMessages(runId, roomId, 'omniscient', undefined, after, 200);
-      seen.push(...page.messages.map((message) => message.roomSeq));
-      after = page.nextAfter;
-      if (!page.hasMore) break;
-    }
-    expect(seen).toHaveLength(310);
-    for (let index = 0; index < seen.length; index += 1) expect(seen[index]).toBe(index + 1);
+    const tail = service.listMessagesPage(runId, roomId, 'omniscient', undefined, { limit: 200 });
+    expect(tail.messages.map((message) => message.roomSeq)).toEqual([51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250]);
+    expect(tail.hasOlder).toBe(true);
+    expect(tail.nextBefore).toBe(51);
+    // A single before-page walks the ENTIRE older history in bounded pages.
+    const older = service.listMessagesPage(runId, roomId, 'omniscient', undefined, { before: 51, limit: 200 });
+    expect(older.messages.map((message) => message.roomSeq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50]);
+    expect(older.hasOlder).toBe(false);
+    expect(older.nextBefore).toBeNull();
+    expect(older.hasNewer).toBe(true); // the tail page sits above
   });
 
-  it('serves 400+ messages in bounded pages (limit 200)', async () => {
+  it('the poll mode returns ONLY messages after the cursor and never refetches history', async () => {
     const { store, service, runId, roomId, host } = await boot();
-    insertMessages(store, runId, roomId, host.id, 1, 405);
-    const first = service.listMessages(runId, roomId, 'omniscient', undefined, 0, 200);
-    expect(first.messages).toHaveLength(200);
-    expect(first.hasMore).toBe(true);
-    const second = service.listMessages(runId, roomId, 'omniscient', undefined, first.nextAfter, 200);
-    expect(second.messages).toHaveLength(200);
-    expect(second.hasMore).toBe(true);
-    const third = service.listMessages(runId, roomId, 'omniscient', undefined, second.nextAfter, 200);
-    expect(third.messages.map((message) => message.roomSeq)).toEqual([401, 402, 403, 404, 405]);
-    expect(third.hasMore).toBe(false);
+    insertMessages(store, runId, roomId, host.id, 1, 100);
+    const tail = service.listMessagesPage(runId, roomId, 'omniscient', undefined, { limit: 200 });
+    // Poll at the newest seen: nothing new.
+    let poll = service.listMessagesPage(runId, roomId, 'omniscient', undefined, { after: tail.latestRoomSeq, limit: 200 });
+    expect(poll.messages).toHaveLength(0);
+    expect(poll.hasNewer).toBe(false);
+    // 60 messages arrive; the poll returns exactly those.
+    insertMessages(store, runId, roomId, host.id, 101, 60);
+    poll = service.listMessagesPage(runId, roomId, 'omniscient', undefined, { after: 100, limit: 200 });
+    expect(poll.messages.map((message) => message.roomSeq)).toEqual([101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160]);
+    expect(poll.hasNewer).toBe(false);
+    expect(poll.latestRoomSeq).toBe(160);
   });
 
-  it('the bounded query is used by listMessages (no full-thread materialization)', async () => {
+  it('older pages are bounded (no full-thread materialization)', async () => {
     const { store, service, runId, roomId, host } = await boot();
     insertMessages(store, runId, roomId, host.id, 1, 10);
-    const allBefore = store.roomMessages(runId, roomId).length;
-    expect(allBefore).toBe(10);
-    // Room rows exist beyond the page: 500 messages; the page call must not
-    // have loaded them — verify via the row count AFTER a single page call.
     insertMessages(store, runId, roomId, host.id, 11, 500);
-    const page = service.listMessages(runId, roomId, 'omniscient', undefined, 0, 200);
-    expect(page.messages).toHaveLength(200);
-    expect(page.hasMore).toBe(true);
-    // roomMessagesAfter caps at limit+1 rows; nothing else changed.
-    const capped = store.roomMessagesAfter(runId, roomId, 0, 201);
-    expect(capped).toHaveLength(201);
+    const tail = service.listMessagesPage(runId, roomId, 'omniscient', undefined, { limit: 200 });
+    expect(tail.messages).toHaveLength(200);
+    expect(tail.hasOlder).toBe(true);
+    // The page calls never materialize the full thread: the store's
+    // bounded queries cap at limit+1 rows.
+    expect(store.roomMessagesTail(runId, roomId, 201)).toHaveLength(201);
+    expect(store.roomMessagesBefore(runId, roomId, tail.nextBefore!, 201)).toHaveLength(201);
   });
 });

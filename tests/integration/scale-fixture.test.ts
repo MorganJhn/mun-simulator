@@ -10,7 +10,7 @@
  * these bounds.
  */
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -90,9 +90,11 @@ async function buildScaleRun(): Promise<{ store: HarnessDatabase; app: HarnessAp
 
   // 1,000 room messages in one open room.
   {
+    // §corrective S11: the room belongs to a session (parent_session_id FK).
+    store.db.prepare("INSERT INTO committee_sessions(id,run_id,session_kind,status,stage,topic,total_seconds,remaining_seconds,origin_type,suspended_phase,return_phase,config_json,created_at) VALUES('sess_scale',?,?,?,?,?,?,?,?,'none','none','{}',?)").run(run.id, 'unmoderated_caucus', 'closed', 'cycle_open', 'Scale session', 600, 600, 'motion', now());
     store.db.prepare(
       "INSERT INTO deliberation_rooms(id,run_id,kind,title,purpose,access,persistence,status,created_by_delegate_id,host_delegate_id,parent_session_id,primary_document_id,max_members,latest_room_seq,turns_used,total_turn_limit,idle_cycles,created_step_seq,closed_step_seq,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,?,0,1,NULL,'committed',?)",
-    ).run('room_scale', run.id, 'negotiation', 'Scale room', 'Purpose', 'open', 'persistent', 'active', delegates[0]!.id, delegates[0]!.id, null, null, 4, 10, now());
+    ).run('room_scale', run.id, 'negotiation', 'Scale room', 'Purpose', 'open', 'persistent', 'active', delegates[0]!.id, delegates[0]!.id, 'sess_scale', null, 4, 10, now());
     store.db.prepare('UPDATE deliberation_rooms SET latest_room_seq=? WHERE id=?').run(ROOM_MESSAGES, 'room_scale');
     const insert = store.db.prepare(
       "INSERT INTO deliberation_room_messages(id,run_id,room_id,room_seq,sender_delegate_id,text,text_hash,based_on_room_seq,reply_to_message_id,addressed_delegate_ids_json,referenced_document_ids_json,referenced_clause_ids_json,response_requested,controller_type,committed_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,NULL,'[]','[]','[]',0,'agent',?,?)",
@@ -166,7 +168,7 @@ describe('scale fixture (§10.2/#51): synthetic long run read paths', () => {
     const state = app.getState(runId);
     expect(state).toBeTruthy();
     expect(app.listSteps(runId).length).toBeGreaterThanOrEqual(1);
-    const window = app.streamSnapshot(runId, 0, 200, 'omniscient');
+    const window = app.streamSnapshot(runId, { limit: 200 }, 'omniscient');
     expect((window.moments as unknown[]).length).toBeGreaterThan(0);
     expect(performance.now() - payloadStart).toBeLessThan(2_000);
     // Stream catch-up from the start of history (not from the watermark).
@@ -181,24 +183,28 @@ describe('scale fixture (§10.2/#51): synthetic long run read paths', () => {
     }
     expect(total).toBeGreaterThan(0);
     expect(performance.now() - catchUpStart).toBeLessThan(5_000);
-    // Substream pagination over a 1,000-message room: each page is bounded.
+    // Substream paging over a 1,000-message room: each page is bounded.
     const substream = new SubstreamService(app.store);
     const pagingStart = performance.now();
     let roomAfter = 0;
     let messages = 0;
     for (let pages = 0; pages < 40; pages += 1) {
-      const page = substream.listMessages(runId, 'room_scale', 'omniscient', undefined, roomAfter, 100);
+      const page = substream.listMessagesPage(runId, 'room_scale', 'omniscient', undefined, { after: roomAfter, limit: 100 });
       messages += page.messages.length;
-      if (!page.hasMore) break;
+      if (!page.hasNewer) break;
       roomAfter = page.nextAfter;
     }
     expect(messages).toBe(ROOM_MESSAGES);
     expect(performance.now() - pagingStart).toBeLessThan(5_000);
-    // Room planning snapshot excludes nothing at scale and stays bounded.
+    // §corrective S11: the planning snapshot is session/cycle scoped and
+    // carries ONE latest message per room — the 1,000-message thread is
+    // never materialized into the plan.
     const planningStart = performance.now();
-    const plan = store.loadUnmoderatedCycleSnapshot(runId);
+    const plan = store.loadUnmoderatedCycleSnapshot(runId, 'sess_scale', 1);
     expect(plan.rooms.length).toBeGreaterThanOrEqual(1);
-    expect(plan.messages.length).toBeGreaterThanOrEqual(ROOM_MESSAGES);
+    expect(plan.latestMessages).toHaveLength(1);
+    expect(plan.latestMessages[0]!.room_seq).toBe(ROOM_MESSAGES);
+    expect(plan.budgets.length).toBeLessThanOrEqual(plan.rooms.length);
     expect(performance.now() - planningStart).toBeLessThan(2_000);
     store.close();
   });
@@ -229,7 +235,7 @@ describe('scale fixture (§10.2/#51): synthetic long run read paths', () => {
     const buildMs = exportStart - start;
     expect(exportMs).toBeLessThan(15_000);
     const snapshotStart = performance.now();
-    const snapshot = app.streamSnapshot(runId, 0, 200, 'omniscient');
+    const snapshot = app.streamSnapshot(runId, { limit: 200 }, 'omniscient');
     expect((snapshot.moments as unknown[]).length).toBeGreaterThan(0);
     expect(performance.now() - snapshotStart).toBeLessThan(2_000);
     // Integrity semantics are covered by the committed-record suite at
@@ -237,5 +243,62 @@ describe('scale fixture (§10.2/#51): synthetic long run read paths', () => {
     // so only the export/snapshot convergence bounds are asserted here.
     store.close();
     console.log(`[scale] fixture build ${buildMs.toFixed(0)}ms; operator export ${exportMs.toFixed(0)}ms; snapshot ${(performance.now() - snapshotStart).toFixed(0)}ms`);
+  });
+
+  it('the scale export is bounded-memory streaming with deterministic hashes and no privacy regressions (§16.10)', async () => {
+    const { store, app, runId, root } = await buildScaleRun();
+    const boom = (): never => { throw new Error('createExports must stream rows — the materializing array API was called'); };
+    const storeAsAny = store as unknown as { tableRows: unknown; publicEventLines: unknown; votesForRun: unknown; sourceDocuments: unknown };
+    const original = {
+      tableRows: storeAsAny.tableRows, publicEventLines: storeAsAny.publicEventLines,
+      votesForRun: storeAsAny.votesForRun, sourceDocuments: storeAsAny.sourceDocuments,
+    };
+    const exportContent = (): Map<string, string> => {
+      const output = app.createExports(runId, join(root, 'exports'), 'operator_audit');
+      const files = new Map<string, string>();
+      const walk = (dir: string): void => {
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+          const target = join(dir, entry.name);
+          if (entry.isDirectory()) walk(target);
+          else if (entry.name !== 'manifest.json') files.set(entry.name, readFileSync(target, 'utf8'));
+        }
+      };
+      walk(output.directory);
+      return files;
+    };
+    let first: Map<string, string>;
+    try {
+      storeAsAny.tableRows = boom;
+      storeAsAny.publicEventLines = boom;
+      storeAsAny.votesForRun = boom;
+      storeAsAny.sourceDocuments = boom;
+      // The whole ~19k-row export must succeed with the array APIs dead —
+      // bounded-memory streaming, not a records array.
+      first = exportContent();
+    } finally {
+      storeAsAny.tableRows = original.tableRows;
+      storeAsAny.publicEventLines = original.publicEventLines;
+      storeAsAny.votesForRun = original.votesForRun;
+      storeAsAny.sourceDocuments = original.sourceDocuments;
+    }
+    // Deterministic hashes: a second export is byte-identical per file.
+    const second = exportContent();
+    expect([...first.keys()].sort()).toEqual([...second.keys()].sort());
+    for (const key of first.keys()) expect(second.get(key)).toBe(first.get(key));
+    // Same record ordering: the audit trace is identical line for line.
+    expect(first.get('trace.jsonl')).toBe(second.get('trace.jsonl'));
+    const traceLines = first.get('trace.jsonl')!.split('\n').filter(Boolean).map((line) => JSON.parse(line) as { record_type: string; ordinal: number });
+    expect(traceLines.length).toBeGreaterThan(10_000);
+    const ordinals = traceLines.map((line) => line.ordinal);
+    expect(ordinals).toEqual([...ordinals].sort((a, b) => a - b));
+    // No privacy regressions: the public export never carries provider,
+    // attempt, activity, submission, assignment, or private document rows.
+    const publicOutput = app.createExports(runId, join(root, 'exports'), 'public');
+    const publicTrace = readFileSync(join(publicOutput.directory, 'trace.jsonl'), 'utf8');
+    for (const forbidden of ['provider_message', 'invocation', 'tool_call', 'step_attempt', '"activity"', 'delegate_action_submission', 'delegate_control_assignment', 'deliberation_room', 'research_revision', 'notebook_revision', 'source_access', 'run_control', 'agent_session', 'private coordination']) {
+      expect(publicTrace, `public export must not contain ${forbidden}`).not.toContain(forbidden);
+    }
+    expect(publicTrace).toContain('"record_type":"event"');
+    store.close();
   });
 });

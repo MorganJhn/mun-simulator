@@ -12,7 +12,7 @@ import { ConflictError, StaleExpectationError } from './errors.js';
 import { createHash } from 'node:crypto';
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
 import type { HarnessDatabase } from '../../persistence/src/index.js';
-import type { DelegateControllerType, DelegateActionSubmission, DelegateControlAssignment, ParticipationWindowKind, ParticipationWindowSettlementPolicy, ParticipationWindowStatus } from '../../contracts/src/index.js';
+import type { DelegateControllerType, DelegateActionSubmission, DelegateControlAssignment, ParticipationWindowContext, ParticipationWindowKind, ParticipationWindowSettlementPolicy, ParticipationWindowStatus } from '../../contracts/src/index.js';
 import { permissionsForControllerType, type DelegateGrant } from './visibility.js';
 
 export interface ParticipationWindowView {
@@ -40,6 +40,15 @@ export interface ParticipationWindowView {
   closedStepId: string | null;
   createdAt: string;
   updatedAt: string;
+  /** §corrective S5: the TERMINAL TOOL's opportunity_id — distinct from the
+   * durable window id. Null on legacy windows. */
+  toolOpportunityId: string | null;
+  /** §corrective S5: context version; a stale client submission carrying an
+   * older version is rejected. */
+  contextVersion: number;
+  /** §corrective S5: the authoritative typed execution context (operator
+   * surfaces only; never exported publicly). Null on legacy windows. */
+  context: ParticipationWindowContext | null;
 }
 
 /** §remediation 6.2: the trusted authorization context for a human/assisted
@@ -81,22 +90,13 @@ export class DelegateControlService {
   // Controller assignments
   // ---------------------------------------------------------------------------
 
-  /** Assign a controller to a delegate. A scheduled assignment for a delegate
-   * that has no active controller becomes active immediately; otherwise it
-   * takes effect at the next opportunity. One active controller per delegate. */
+  /** §corrective S7 (§9.1): ALL controller writes flow through
+   * changeDelegateController — this compatibility convenience resolves the
+   * current step and performs the transition. */
   assignController(runId: string, delegateId: string, controllerType: DelegateControllerType, principalId: string | null = null, agentProfileId: string | null = null): DelegateControlAssignment {
     const run = this.store.getRun(runId);
     if (!run) throw Object.assign(new Error('Run not found'), { code: 'not_found' });
-    const delegate = this.store.delegates(runId).find((item) => item.id === delegateId);
-    if (!delegate) throw Object.assign(new Error('The delegate is not on the roster.'), { code: 'invalid_request' });
-    const existing = this.controlAssignmentRows(runId, delegateId).find((row) => (row.status as string) === 'active' || (row.status as string) === 'scheduled');
-    if (existing) {
-      throw Object.assign(new Error(`Delegate ${delegateId} already has a ${existing.status as string} controller assignment.`), { code: 'invalid_request' });
-    }
-    const id = `asg_${runId}_${delegateId}_${run.stepSeq}`;
-    const status: 'scheduled' | 'active' = controllerType === 'agent' ? 'scheduled' : 'active';
-    this.store.insertDelegateControlAssignment({ id, runId, delegateId, controllerType, principalId, agentProfileId, activeFromStepSeq: run.stepSeq, activeThroughStepSeq: null, status });
-    return this.controlAssignmentRows(runId, delegateId).find((row) => row.id === id) as unknown as DelegateControlAssignment;
+    return this.changeDelegateController({ runId, delegateId, controllerType, principalId, agentProfileId, expectedStepSeq: run.stepSeq }) as DelegateControlAssignment;
   }
 
   /**
@@ -115,9 +115,11 @@ export class DelegateControlService {
       const delegate = this.store.delegates(input.runId).find((item) => item.id === input.delegateId);
       if (!delegate) throw Object.assign(new Error('The delegate is not on the roster.'), { code: 'invalid_request' });
       if (input.expectedStepSeq !== run.stepSeq) {
-        throw Object.assign(new Error(`Stale controller transition: run is at step ${run.stepSeq}, expected ${input.expectedStepSeq}.`), { code: 'invalid_request' });
+        // §corrective S7 (§9.3): the typed stale error, never `invalid_request`
+        // reinterpreted as 409 in a single route.
+        throw new StaleExpectationError(`Stale controller transition: run is at step ${run.stepSeq}, expected ${input.expectedStepSeq}.`);
       }
-      const existing = this.controlAssignmentRows(input.runId, input.delegateId).find((row) => (row.status as string) === 'active' || (row.status as string) === 'scheduled');
+      const existing = this.store.effectiveControlAssignmentRows(input.runId, input.delegateId).find((row) => (row.status as string) === 'active' || (row.status as string) === 'scheduled');
       if (!existing && input.controllerType === 'agent') {
         // Already agent-controlled; nothing to persist (agent is the default).
         return null;
@@ -126,7 +128,16 @@ export class DelegateControlService {
       const prior = this.controlAssignmentRows(input.runId, input.delegateId).length;
       const id = `asg_${input.runId}_${input.delegateId}_${run.stepSeq}_t${prior + 1}`;
       const status: 'scheduled' | 'active' = input.controllerType === 'agent' ? 'scheduled' : 'active';
-      this.store.insertDelegateControlAssignment({ id, runId: input.runId, delegateId: input.delegateId, controllerType: input.controllerType, principalId: input.principalId ?? null, agentProfileId: input.agentProfileId ?? null, activeFromStepSeq: run.stepSeq, activeThroughStepSeq: null, status });
+      try {
+        this.store.insertDelegateControlAssignment({ id, runId: input.runId, delegateId: input.delegateId, controllerType: input.controllerType, principalId: input.principalId ?? null, agentProfileId: input.agentProfileId ?? null, activeFromStepSeq: run.stepSeq, activeThroughStepSeq: null, status });
+      } catch (error) {
+        // §corrective S7 (§9.6): a racing transition (other process) violated
+        // uq_delegate_control_effective — surface the typed conflict.
+        if (error instanceof Error && (error as { code?: string }).code === 'SQLITE_CONSTRAINT_UNIQUE') {
+          throw new ConflictError(`Concurrent controller transition for delegate ${input.delegateId} (another process won).`);
+        }
+        throw error;
+      }
       return this.controlAssignmentRows(input.runId, input.delegateId).find((row) => row.id === id) as unknown as DelegateControlAssignment;
     });
   }
@@ -152,8 +163,8 @@ export class DelegateControlService {
 
   /** The controller type currently governing a delegate (agent default). */
   controllerTypeOf(runId: string, delegateId: string): DelegateControllerType {
-    const row = this.controlAssignmentRows(runId, delegateId).find((item) => item.status === 'active');
-    return (row?.controllerType as DelegateControllerType) ?? 'agent';
+    const row = this.store.effectiveControlAssignmentRows(runId, delegateId).find((item) => item.status === 'active');
+    return (row?.controller_type as DelegateControllerType) ?? 'agent';
   }
 
   /** §remediation 7.4: the controller governing a delegate AT a specific
@@ -161,14 +172,14 @@ export class DelegateControlService {
    * takes effect only at the boundary. `activeThroughStepSeq` is inclusive;
    * an ended assignment returns control to the agent. */
   controllerAtStep(runId: string, delegateId: string, stepSeq: number): DelegateControllerType {
-    const covering = this.controlAssignmentRows(runId, delegateId).find((row) => {
+    const covering = this.store.effectiveControlAssignmentRows(runId, delegateId).find((row) => {
       if (row.status !== 'active' && row.status !== 'scheduled') return false;
-      const from = Number(row.activeFromStepSeq);
+      const from = Number(row.active_from_step_seq);
       if (stepSeq < from) return false;
-      const through = row.activeThroughStepSeq === null || row.activeThroughStepSeq === undefined ? Number.POSITIVE_INFINITY : Number(row.activeThroughStepSeq);
+      const through = row.active_through_step_seq === null || row.active_through_step_seq === undefined ? Number.POSITIVE_INFINITY : Number(row.active_through_step_seq);
       return stepSeq <= through;
     });
-    return (covering?.controllerType as DelegateControllerType) ?? 'agent';
+    return (covering?.controller_type as DelegateControllerType) ?? 'agent';
   }
 
   /**
@@ -194,8 +205,12 @@ export class DelegateControlService {
   /** Open a durable opportunity. Never blocks; the agent loop continues.
    * `stepKey` scopes the window to one opportunity (the intended step seq);
    * without it the window is keyed by its creation ordinal. Returns whether
-   * this call created the window (only the creator settles it). */
-  openWindow(runId: string, kind: ParticipationWindowKind, settlementPolicy: ParticipationWindowSettlementPolicy, sessionId: string | null = null, stepKey?: string | number, requiredDelegateIds: string[] = []): { window: ParticipationWindowView; created: boolean } {
+   * this call created the window (only the creator settles it).
+   * §corrective S5: `toolOpportunityId` is the TERMINAL TOOL's
+   * `opportunity_id` — the durable window id and the tool opportunity id
+   * are distinct identities; `context` is the authoritative typed
+   * execution context the client needs to build the terminal tool call. */
+  openWindow(runId: string, kind: ParticipationWindowKind, settlementPolicy: ParticipationWindowSettlementPolicy, sessionId: string | null = null, stepKey?: string | number, requiredDelegateIds: string[] = [], toolOpportunityId?: string, context?: ParticipationWindowContext): { window: ParticipationWindowView; created: boolean } {
     const run = this.store.getRun(runId);
     if (!run) throw Object.assign(new Error('Run not found'), { code: 'not_found' });
     const rows = this.store.participationWindowRows(runId);
@@ -203,7 +218,7 @@ export class DelegateControlService {
     const id = windowId(runId, kind, key);
     const existing = rows.find((row) => row.id === id);
     if (existing) return { window: this.windowView(existing, this.store.submissionResponderSets(runId)), created: false };
-    this.store.insertParticipationWindow({ id, runId, kind, phase: run.phase, sessionId, settlementPolicy, status: 'open', openedStepId: this.ctx.currentStepId(runId), requiredDelegateIds: JSON.stringify([...new Set(requiredDelegateIds)]) });
+    this.store.insertParticipationWindow({ id, runId, kind, phase: run.phase, sessionId, settlementPolicy, status: 'open', openedStepId: this.ctx.currentStepId(runId), requiredDelegateIds: JSON.stringify([...new Set(requiredDelegateIds)]), toolOpportunityId: toolOpportunityId ?? null, contextVersion: 1, contextJson: context === undefined ? '{}' : JSON.stringify(context) });
     const row = this.store.participationWindowRows(runId).find((item) => item.id === id);
     if (!row) throw new Error(`Participation window ${id} not found`);
     return { window: this.windowView(row, this.store.submissionResponderSets(runId)), created: true };
@@ -232,6 +247,16 @@ export class DelegateControlService {
     // every window of the projection — never O(W × S) submission loads.
     const receivedDelegateIds = responderSets?.get(String(row.id)) ?? [];
     const openedStepId = String(row.opened_step_id);
+    // §corrective S5: the typed execution context travels with the window.
+    // A malformed legacy blob degrades to null, never to a fabricated shape.
+    let context: ParticipationWindowContext | null = null;
+    const rawContext = String(row.context_json ?? '{}');
+    if (rawContext !== '' && rawContext !== '{}') {
+      try {
+        const parsed = JSON.parse(rawContext) as Partial<ParticipationWindowContext>;
+        if (typeof parsed === 'object' && parsed !== null && typeof parsed.kind === 'string' && typeof parsed.toolOpportunityId === 'string') context = parsed as ParticipationWindowContext;
+      } catch { context = null; }
+    }
     return {
       id: String(row.id),
       runId: String(row.run_id),
@@ -251,6 +276,9 @@ export class DelegateControlService {
       closedStepId: row.closed_step_id as string | null,
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
+      toolOpportunityId: row.tool_opportunity_id === null || row.tool_opportunity_id === undefined ? null : String(row.tool_opportunity_id),
+      contextVersion: Number(row.context_version ?? 1),
+      context,
     };
   }
 

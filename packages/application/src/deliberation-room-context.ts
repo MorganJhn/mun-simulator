@@ -85,7 +85,10 @@ export interface RoomPlanContext {
   runtime: Map<string, RoomParticipantRuntime>;
   /** Keyed `${roomId}\u0001${cycle}`. */
   budgets: Map<string, RoomCycleBudgetRow>;
-  messages: Map<string, DeliberationRoomMessage[]>;
+  /** §corrective S11 (§13.7): the LATEST committed message per room — the
+   * planner only ever reads the most recent message; a full per-room
+   * thread type would invite accidental full-history dependencies. */
+  latestMessages: Map<string, DeliberationRoomMessage>;
   workspaceLinks: WorkspaceLinkRow[];
   documents: Map<string, CommitteeDocumentView>;
   documentContents: Map<string, ResolutionDocumentContent>;
@@ -240,7 +243,9 @@ export function mapOpportunityRow(row: Record<string, unknown>): OpportunityRow 
 
 
 /** Build the ROOM_CONTEXT prompt line for one delegate's room turn, from
- * committed state only (the deterministic mock scripts off this JSON). */
+ * committed state only (the deterministic mock scripts off this JSON).
+ * §corrective S11 (§13.8): ONE repository read — the full message thread is
+ * never loaded merely for the latest message. */
 export function roomContextPromptFor(
   store: HarnessDatabase,
   documents: SqliteDocumentRepository,
@@ -250,31 +255,16 @@ export function roomContextPromptFor(
 ): string {
   const state = store.state(run.id) as { activeSession?: UnmoderatedCaucusSession | null };
   const session = state.activeSession;
-  const roomRow = store.roomRow(run.id, roomId);
-  const memberships = store.roomMemberships(run.id, roomId);
-  const membership = memberships.find((row) => String(row.delegate_id) === delegateId);
-  const presence = store.roomPresence(run.id).find((row) => String(row.delegate_id) === delegateId);
-  const runtime = store.roomRuntimeRows(run.id, roomId).find((row) => String(row.delegate_id) === delegateId);
-  const messages = store.roomMessages(run.id, roomId);
-  const memberIds = memberships.filter((row) => String(row.status) === 'active').map((row) => String(row.delegate_id));
-  const primaryDocumentId = roomRow && roomRow.primary_document_id !== null ? String(roomRow.primary_document_id) : null;
-  let currentDocumentRevision: number | null = null;
-  if (primaryDocumentId) {
-    try {
-      currentDocumentRevision = documents.currentRevision(run.id, primaryDocumentId).revision;
-    } catch {
-      currentDocumentRevision = null;
-    }
-  }
-  const discoverableRooms = store.roomRows(run.id)
-    .filter((row) => {
-      const status = String(row.status);
-      const access = String(row.access);
-      const id = String(row.id);
-      if (status !== 'active' || id === roomId || access === 'invite_only') return false;
-      return !memberships.some((item) => String(item.delegate_id) === delegateId);
-    })
-    .map((row) => ({ id: String(row.id), title: String(row.title), access: String(row.access) as DeliberationRoomAccess }));
+  const ctx = store.loadRoomPromptContext(run.id, roomId, delegateId);
+  const roomRow = ctx.room;
+  const membership = ctx.membership;
+  const presence = ctx.presence;
+  const runtime = ctx.runtime;
+  const latestMessage = ctx.latestMessage;
+  const memberIds = store.roomMemberships(run.id, roomId)
+    .filter((row) => String(row.status) === 'active')
+    .map((row) => String(row.delegate_id));
+  const primaryDocumentId = roomRow && roomRow.primary_document_id !== null && roomRow.primary_document_id !== undefined ? String(roomRow.primary_document_id) : null;
   return roomContextPrompt({
     delegateId,
     roomId,
@@ -285,15 +275,15 @@ export function roomContextPromptFor(
     turnsUsed: runtime ? Number(runtime.turns_used) : 0,
     consecutiveTurns: runtime ? Number(runtime.consecutive_turns) : 0,
     latestRoomSeq: roomRow ? Number(roomRow.latest_room_seq) : 0,
-    latestMessageId: messages.at(-1) ? String(messages.at(-1)!.id) : null,
+    latestMessageId: latestMessage ? String(latestMessage.id) : null,
     activeMember: membership !== undefined && String(membership.status) === 'active',
-    presenceRoomId: presence && presence.active_room_id !== null ? String(presence.active_room_id) : null,
+    presenceRoomId: presence && presence.active_room_id !== null && presence.active_room_id !== undefined ? String(presence.active_room_id) : null,
     membershipStatus: membership ? String(membership.status) : 'none',
     totalTurnLimit: roomRow ? Number(roomRow.total_turn_limit) : 0,
     primaryDocumentId,
-    currentDocumentRevision,
+    currentDocumentRevision: ctx.primaryDocumentRevision,
     memberIds,
-    discoverableRooms,
+    discoverableRooms: ctx.discoverableRooms.map((row) => ({ id: row.id, title: row.title, access: row.access as DeliberationRoomAccess })),
   });
 }
 
@@ -309,7 +299,11 @@ export function buildRoomPlanContext(
   run: RunView,
   session: UnmoderatedCaucusSession,
 ): RoomPlanContext {
-  const snapshot = store.loadUnmoderatedCycleSnapshot(run.id);
+  // §corrective S11 (§13.5): the snapshot is scoped to THIS session's cycle
+  // — active rooms only, current-cycle budgets/opportunities, one latest
+  // message per room, aggregated decision/wake counts.
+  const snapshot = store.loadUnmoderatedCycleSnapshot(run.id, session.id, session.cycle);
+
   const rooms = new Map<string, DeliberationRoom>();
   for (const row of snapshot.rooms) {
     const room = mapRoomRow(row);
@@ -337,38 +331,47 @@ export function buildRoomPlanContext(
     const item = mapBudgetRow(row);
     budgets.set(budgetKey(item.roomId, item.cycle), item);
   }
-  const messages = new Map<string, DeliberationRoomMessage[]>();
-  for (const row of snapshot.messages) {
+  const latestMessages = new Map<string, DeliberationRoomMessage>();
+  for (const row of snapshot.latestMessages) {
     const item = mapMessageRow(row);
-    const list = messages.get(item.roomId) ?? [];
-    list.push(item);
-    messages.set(item.roomId, list);
+    latestMessages.set(item.roomId, item);
   }
   const workspaceLinks = snapshot.workspaceLinks.map(mapWorkspaceLinkRow);
-  // All statuses: the planner gates roomless re-draws on committed
-  // opportunities; the reducer filters by status itself.
+  // The planner gates roomless re-draws on committed opportunities; the
+  // reducer filters by status itself. Current-cycle participation only.
   const opportunities = snapshot.opportunities.map(mapOpportunityRow);
   const documentMap = new Map<string, CommitteeDocumentView>();
   const documentContents = new Map<string, ResolutionDocumentContent>();
   const documentRevisions = new Map<string, number>();
+  // §corrective S11 (§13.2): the head rows and their CURRENT revision rows
+  // come from the snapshot batch — no per-document get/currentRevision
+  // round trips.
+  const revisionRows = new Map<string, Record<string, unknown>>();
+  for (const row of snapshot.documentRevisions) revisionRows.set(String(row.document_id), row);
   for (const row of snapshot.documents) {
     const document = documents.get(run.id, String(row.id));
     if (!document) continue;
     documentMap.set(document.id, document);
-    documentContents.set(document.id, documents.currentRevision(run.id, document.id).content);
-    documentRevisions.set(document.id, documents.currentRevision(run.id, document.id).revision);
+    const revisionRow = revisionRows.get(document.id);
+    if (revisionRow) {
+      documentContents.set(document.id, JSON.parse(String(revisionRow.content_json)) as ResolutionDocumentContent);
+      documentRevisions.set(document.id, Number(revisionRow.revision));
+    }
   }
   const openConflicts = new Map<string, DocumentConflict[]>();
-  for (const documentId of documentMap.keys()) {
-    const conflicts = documents.listOpenConflicts(run.id, documentId);
-    if (conflicts.length) openConflicts.set(documentId, conflicts);
+  if (documentMap.size > 0) {
+    const conflictRows = documents.listOpenConflicts(run.id, [...documentMap.keys()]);
+    for (const conflict of conflictRows) {
+      const list = openConflicts.get(conflict.documentId) ?? [];
+      list.push(conflict);
+      openConflicts.set(conflict.documentId, list);
+    }
   }
-  const decisionsThisCycle = snapshot.schedulerDecisions.filter((row) => Number(row.cycle) === session.cycle).length;
+  const decisionsThisCycle = snapshot.schedulerDecisionCount;
   const wakesThisCycle = new Map<string, number>();
   for (const row of snapshot.wakes) {
-    if (Number(row.cycle) !== session.cycle) continue;
     const key = runtimeKey(String(row.room_id), String(row.delegate_id));
-    wakesThisCycle.set(key, (wakesThisCycle.get(key) ?? 0) + 1);
+    wakesThisCycle.set(key, Number(row.count));
   }
   return {
     runId: run.id,
@@ -385,7 +388,7 @@ export function buildRoomPlanContext(
     presence,
     runtime,
     budgets,
-    messages,
+    latestMessages,
     workspaceLinks,
     documents: documentMap,
     documentContents,
@@ -413,7 +416,7 @@ export function roomContextPromptForSnapshot(
   const membership = memberships.find((item) => item.delegateId === delegateId);
   const presence = context.presence.get(delegateId);
   const runtime = context.runtime.get(runtimeKey(roomId, delegateId));
-  const messages = context.messages.get(roomId) ?? [];
+  const latestMessage = context.latestMessages.get(roomId);
   const memberIds = memberships.filter((item) => item.status === 'active').map((item) => item.delegateId);
   const primaryDocumentId = room?.primaryDocumentId ?? null;
   let currentDocumentRevision: number | null = null;
@@ -435,7 +438,7 @@ export function roomContextPromptForSnapshot(
     turnsUsed: runtime ? runtime.turnsUsed : 0,
     consecutiveTurns: runtime ? runtime.consecutiveTurns : 0,
     latestRoomSeq: room ? room.latestRoomSeq : 0,
-    latestMessageId: messages.at(-1) ? messages.at(-1)!.id : null,
+    latestMessageId: latestMessage ? latestMessage.id : null,
     activeMember: membership !== undefined && membership.status === 'active',
     presenceRoomId: presence && presence.activeRoomId !== null ? presence.activeRoomId : null,
     membershipStatus: membership ? membership.status : 'none',

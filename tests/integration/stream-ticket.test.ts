@@ -80,14 +80,15 @@ test('stream tickets: operator-only mint, elevates the live stream, expiry/tampe
     const ticketIds = await readStream(`${base}/api/v2/runs/${run.id}/live?ticket=${encodeURIComponent(ticket)}`, expected);
     expect(ticketIds).toContain(expected); // delivered to the operator stream.
 
-    // 3. A tampered or expired ticket degrades to public (never elevates).
+    // 3. §corrective F1: a tampered or expired ticket is a hard 403 — the
+    // stream never silently downgrades to public.
     const tampered = `${ticket.slice(0, -1)}x`;
-    const tamperedIds = await readStream(`${base}/api/v2/runs/${run.id}/live?ticket=${encodeURIComponent(tampered)}`, expected - 1);
-    expect(tamperedIds).not.toContain(expected);
+    const tamperedResponse = await fetch(`${base}/api/v2/runs/${run.id}/live?ticket=${encodeURIComponent(tampered)}`, { signal: AbortSignal.timeout(5_000) });
+    expect(tamperedResponse.status).toBe(403);
     const expiredBody = Buffer.from(`${run.id}.omniscient.${Date.now() - 1000}`, 'utf8').toString('base64url');
     const expired = `${expiredBody}.dummy`;
-    const expiredIds = await readStream(`${base}/api/v2/runs/${run.id}/live?ticket=${encodeURIComponent(expired)}`, expected - 1);
-    expect(expiredIds).not.toContain(expected);
+    const expiredResponse = await fetch(`${base}/api/v2/runs/${run.id}/live?ticket=${encodeURIComponent(expired)}`, { signal: AbortSignal.timeout(5_000) });
+    expect(expiredResponse.status).toBe(403);
   } finally {
     await server.close();
   }

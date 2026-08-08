@@ -12,9 +12,12 @@ test('a deferred participation window opens and settles with live rail updates (
   const run = await createRun(page, 'participation-e2e');
   const delegates = (await (await page.request.get(`/api/v1/runs/${run.id}/delegates`)).json()) as Array<{ id: string }>;
   const delegateId = delegates[0]!.id;
-  const assign = await page.request.post(`/api/v2/runs/${run.id}/controllers`, {
+  // §corrective S7 (§9.6): the transition route (with expectedStepSeq) is
+  // the only controller write path — the legacy POST /controllers is gone.
+  const initialState = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as { stepSeq: number };
+  const assign = await page.request.post(`/api/v2/runs/${run.id}/delegates/${delegateId}/controller`, {
     headers: OPERATOR_HEADERS,
-    data: { delegateId, controllerType: 'human' },
+    data: { controllerType: 'human', expectedStepSeq: initialState.stepSeq },
   });
   expect(assign.ok()).toBe(true);
 

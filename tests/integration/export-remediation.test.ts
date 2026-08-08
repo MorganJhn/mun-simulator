@@ -104,7 +104,7 @@ describe('export convergence (§remediation Part VII)', () => {
 
     // The real export.
     const { directory, records, manifest } = parseExport(app, run.id);
-    expect(manifest.database_schema_version).toBe(32);
+    expect(manifest.database_schema_version).toBe(38);
     // Manifest verification: every listed file hashes to its entry.
     for (const entry of manifest.files) {
       const content = readFileSync(join(directory, entry.path), 'utf8');
@@ -244,6 +244,51 @@ describe('export convergence (§remediation Part VII)', () => {
     for (const file of first.files) firstFiles.set(file, readFileSync(join(first.directory, file), 'utf8'));
     for (const file of second.files) {
       expect(readFileSync(join(second.directory, file), 'utf8')).toBe(firstFiles.get(file));
+    }
+    store.close();
+  });
+
+  it('streams every row through iterator APIs — the materializing array methods are never called (§16.9)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-export-stream-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'export-stream' });
+    // Committed substrate so every iterator has rows to yield.
+    await createCommittedDocument(app, run.id);
+    const delegate = store.delegates(run.id)[0]!;
+    commitDirect(store, run.id, 'proceeding', 'proceeding', [], {});
+    const boom = (): never => { throw new Error('createExports must stream rows — the materializing array API was called'); };
+    const storeAsAny = store as unknown as { tableRows: unknown; publicEventLines: unknown; votesForRun: unknown; sourceDocuments: unknown };
+    const original = {
+      tableRows: storeAsAny.tableRows, publicEventLines: storeAsAny.publicEventLines,
+      votesForRun: storeAsAny.votesForRun, sourceDocuments: storeAsAny.sourceDocuments,
+    };
+    storeAsAny.tableRows = boom;
+    storeAsAny.publicEventLines = boom;
+    storeAsAny.votesForRun = boom;
+    storeAsAny.sourceDocuments = boom;
+    try {
+      const output = app.createExports(run.id, join(root, 'exports'), 'operator_audit');
+      const trace = readFileSync(join(output.directory, 'trace.jsonl'), 'utf8');
+      expect(trace).toContain('"record_type":"run"');
+      expect(trace).toContain('"record_type":"delegates"');
+      // A committed step row proves the resolution_steps iterator yielded.
+      expect(trace).toContain('"record_type":"step"');
+      // Session traces streamed per delegate.
+      const sessionTrace = readFileSync(join(output.directory, 'delegates', delegate.id, 'session-trace.jsonl'), 'utf8');
+      expect(sessionTrace.length).toBeGreaterThanOrEqual(0);
+      // The public export also streams through the iterator API.
+      storeAsAny.tableRows = boom;
+      storeAsAny.publicEventLines = boom;
+      storeAsAny.votesForRun = boom;
+      storeAsAny.sourceDocuments = boom;
+      const publicOutput = app.createExports(run.id, join(root, 'exports'), 'public');
+      expect(publicOutput.files).toContain('trace.jsonl');
+    } finally {
+      storeAsAny.tableRows = original.tableRows;
+      storeAsAny.publicEventLines = original.publicEventLines;
+      storeAsAny.votesForRun = original.votesForRun;
+      storeAsAny.sourceDocuments = original.sourceDocuments;
     }
     store.close();
   });

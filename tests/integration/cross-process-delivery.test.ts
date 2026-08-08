@@ -95,8 +95,10 @@ describe('cross-process live delivery (§11)', () => {
       expect(events.length).toBe(3);
       const received = await readSse(base, run.id, tail, 3);
       expect(received.map((item) => item.id)).toEqual([tail + 1, tail + 2, tail + 3]);
-      // The named envelope for control events is run.control_updated (§20.2).
-      expect(received.map((item) => item.event).filter((name) => name === 'run.control_updated')).toHaveLength(3);
+      // §corrective F1: ONE live.update frame per sequence; the control
+      // signal rides inside the envelope.
+      const signals = received.flatMap((item) => (JSON.parse(item.data) as { signals: string[] }).signals);
+      expect(signals.filter((name) => name === 'run.control_updated')).toHaveLength(3);
       // §11.4: no duplicates — the ids are the exact stream seqs, once each.
       expect(new Set(received.map((item) => item.id)).size).toBe(3);
     } finally {

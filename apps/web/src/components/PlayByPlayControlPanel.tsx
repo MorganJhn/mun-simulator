@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, PauseCircle, Play, RotateCcw, Square, Zap } from 'lucide-react';
-import type { ControlAction, Delegate, Invocation, ProceduralState, ResolutionStep, Run, RunControlView } from '../types.js';
+import type { ControlAction, Delegate, ProceduralState, Run, RunControlView } from '../types.js';
 import { formatClock } from '../lib.js';
 import { useNow } from '../lib/useNow.js';
 import { deriveRunSnapshot, selectControlEnablement } from '../committeeWorkspace.selectors.js';
-import { invocationStep } from '../committeeWorkspace.model.js';
 import { blockingLabel } from '../view-models/workspace.js';
 import { StatusIndicator, Tip } from './primitives.js';
 import '../styles/workspace.css';
@@ -19,8 +18,12 @@ export type PlayByPlayControlPanelProps = {
   control?: RunControlView | undefined;
   state?: ProceduralState | undefined;
   delegates: Delegate[];
-  steps: ResolutionStep[];
-  invocations: Invocation[];
+  /** §remediation S2: committed step numbers (from stream step boundaries),
+   * for the terminal rewind picker — never a full step-record fetch. */
+  stepNumbers: number[];
+  /** §remediation S2: live activities of the in-flight step, from stream
+   * moments — the panel needs no invocation records. */
+  liveActivities: Array<{ id: string; reason: string; startedAt: string }>;
   pending?: string | undefined;
   onCommand: (type: ControlAction | 'export') => void;
   onOpenRunDetails?: (() => void) | undefined;
@@ -32,20 +35,15 @@ export type PlayByPlayControlPanelProps = {
   blockingItemsCount?: number | undefined;
 };
 
-/** Elapsed time of the step currently executing, from the first recorded
- * invocation in that step (real backend data; no fabricated timers). The
- * tick comes from the ONE shared module-level clock (§audit PERF-16). */
-function StepElapsed({ run, invocations }: { run: Run; invocations: Invocation[] }) {
+/** Elapsed time of the step currently executing, from the earliest live
+ * activity moment of the in-flight step (real backend data; no fabricated
+ * timers). The tick comes from the ONE shared module-level clock
+ * (§audit PERF-16). */
+function StepElapsed({ startedAt }: { startedAt: string | undefined }) {
   const now = useNow();
-  const start = useMemo(() => {
-    const step = (run.stepSeq ?? 0) + 1;
-    const candidates = invocations
-      .filter((item) => invocationStep(item) === step && item.status === 'running')
-      .map((item) => Date.parse(item.created_at))
-      .filter(Number.isFinite);
-    return candidates.length > 0 ? Math.min(...candidates) : undefined;
-  }, [run.stepSeq, invocations]);
-  if (start === undefined) return null;
+  if (startedAt === undefined) return null;
+  const start = Date.parse(startedAt);
+  if (!Number.isFinite(start)) return null;
   const seconds = Math.max(0, Math.floor((now - start) / 1000));
   const label = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
   return <span className="pbp__elapsed mono" aria-label={`${label} elapsed`}>{label}</span>;
@@ -60,17 +58,21 @@ function StepElapsed({ run, invocations }: { run: Run; invocations: Invocation[]
  * matrix follows §3.6. Boundary execution (start_auto + boundary) is a
  * distinct action, never labeled "Pause after current step".
  */
-export function PlayByPlayControlPanel({ run, control, state, delegates, steps, invocations, pending, historical, onCommand, onOpenRunDetails, onRewind, blockingItemsCount }: PlayByPlayControlPanelProps) {
+export function PlayByPlayControlPanel({ run, control, state, delegates, stepNumbers, liveActivities, pending, historical, onCommand, onOpenRunDetails, onRewind, blockingItemsCount }: PlayByPlayControlPanelProps) {
   // §19.4/§19.6.6: while the inspector is on a historical step, every control
   // is disabled — history is read-only and never mutates the run.
   const blocked = historical;
-  const snapshot = deriveRunSnapshot(run, control, state, delegates, steps, invocations, pending);
+  const snapshot = deriveRunSnapshot(run, control, state, delegates, pending, liveActivities.length);
   const lifecycle = snapshot.lifecycleState;
   const enablement = selectControlEnablement(lifecycle, snapshot.nextStep !== null);
   const modeLabel = run ? (run.mode === 'provider' ? 'Provider' : 'Mock') : '—';
   const modeDetail = run ? (run.seed ? `· ${run.seed}` : '') : '';
   const speaker = snapshot.currentSpeakerId ?? 'None';
 
+  const stepStartedAt = useMemo(() => {
+    const candidates = liveActivities.map((item) => Date.parse(item.startedAt)).filter(Number.isFinite);
+    return candidates.length > 0 ? new Date(Math.min(...candidates)).toISOString() : undefined;
+  }, [liveActivities]);
   const blocking = blockingLabel(control?.blockingReason ?? undefined);
   const currentStatus = (() => {
     if (blocking !== undefined && (lifecycle === 'running' || lifecycle === 'starting')) {
@@ -117,7 +119,7 @@ export function PlayByPlayControlPanel({ run, control, state, delegates, steps, 
           <span className="pbp__value">{snapshot.currentStepLabel}</span>
           <span className="pbp__status">
             <StatusIndicator tone={statusToneFor(lifecycle)} label={currentStatus} />
-            {lifecycle === 'running' && run ? <StepElapsed run={run} invocations={invocations} /> : null}
+            {lifecycle === 'running' && run ? <StepElapsed startedAt={stepStartedAt} /> : null}
           </span>
         </div>
         <span className="pbp__connector" aria-hidden="true">↓</span>
@@ -203,7 +205,7 @@ export function PlayByPlayControlPanel({ run, control, state, delegates, steps, 
             Run {lifecycle === 'completed' ? 'completed' : 'failed'} · {snapshot.currentStep ?? 0} steps · {runElapsed(run)}
           </p>
           <div className="pbp__terminal-actions">
-            {onRewind ? <TerminalRewind steps={steps} onRewind={onRewind} /> : null}
+            {onRewind ? <TerminalRewind stepNumbers={stepNumbers} onRewind={onRewind} /> : null}
             <Tip label="Export the run record (events, snapshots, messages, tool calls)">
               <button type="button" className="btn btn--ghost btn--sm" onClick={() => onCommand('export')}>
                 <Download size={13} />Export record
@@ -231,7 +233,7 @@ function runElapsed(run: Run | undefined): string {
 }
 
 /** Compact step picker for rewinding the stream view (§16.2). */
-function TerminalRewind({ steps, onRewind }: { steps: ResolutionStep[]; onRewind: (step: number) => void }) {
+function TerminalRewind({ stepNumbers, onRewind }: { stepNumbers: number[]; onRewind: (step: number) => void }) {
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -242,7 +244,7 @@ function TerminalRewind({ steps, onRewind }: { steps: ResolutionStep[]; onRewind
     document.addEventListener('mousedown', onDown);
     return () => document.removeEventListener('mousedown', onDown);
   }, [open]);
-  const stepNumbers = [...steps.map((step) => step.stepSeq)].sort((a, b) => a - b);
+  const ordered = [...stepNumbers].sort((a, b) => a - b);
   return (
     <div className="pbp__rewind" ref={anchorRef}>
       <button
@@ -256,7 +258,7 @@ function TerminalRewind({ steps, onRewind }: { steps: ResolutionStep[]; onRewind
       </button>
       {open ? (
         <div className="pbp__rewind-panel" role="listbox" aria-label="Rewind to step">
-          {stepNumbers.map((step) => (
+          {ordered.map((step) => (
             <button
               key={step}
               type="button"

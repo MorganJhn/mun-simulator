@@ -21,6 +21,7 @@ import { RuntimeEventService } from './runtime-event-service.js';
 import { CommitteeStreamProjector } from './stream-projector.js';
 import { SqlitePollingPublisher } from './polling-publisher.js';
 import { ConflictError, ValidationError } from './errors.js';
+import { CreateRunIdempotency } from './create-run-idempotency.js';
 import type { MUNView } from './visibility.js';
 import type { CommitteeDocumentRevisionView, CommitteeDocumentView } from '../../domain/src/documents.js';
 import { ControlService } from './control-service.js';
@@ -30,6 +31,7 @@ import { toExecutionError } from './execution.js';
 import { RunCoordinator, type AdvanceOptions } from './coordinator.js';
 import { SubstreamService } from './substream-service.js';
 export { SubstreamService };
+export { CreateRunIdempotency };
 export type {
   SubstreamAction,
   SubstreamActionBody,
@@ -109,6 +111,7 @@ export class HarnessApplication {
     this.control = new ControlService(store, this.spine, new SqliteRunControlRepository(store.db), this.recovery);
     this.engineFactory = options?.engineFactory;
     this.documents = new DocumentService(store, new SqliteDocumentRepository(store.db));
+    this.createIdempotency = new CreateRunIdempotency(store, (input, commandId) => this.createRun(input as CreateRunInput, commandId));
     this.coordinator = new RunCoordinator(store, this.control, this.leases, (runId, opts) => this.advanceOneStep(runId, opts));
   }
   /** §16.3/§16.4: apply a control action (short transaction) and wake the coordinator. */
@@ -224,61 +227,13 @@ export class HarnessApplication {
     this.engines.delete(runId);
     return this.store.getRun(runId)!;
   }
-  /** §audit PERF-06: in-process waiters for concurrent duplicate creates. */
-  private readonly createWaiters = new Map<string, { promise: Promise<void>; resolveWaiter: () => void }>();
+  /** §remediation S1: cross-process create-run idempotency — durable
+   * reservations are the source of truth; local waiters exist only for
+   * duplicates owned by THIS process; foreign duplicates poll with bounded
+   * backoff instead of manufacturing an unresolvable waiter. */
+  private readonly createIdempotency: CreateRunIdempotency;
   async createRunIdempotent(commandId: string, input: CreateRunInput): Promise<RunView> {
-    const requestHash = sha256Canonical(input);
-    if (!this.store.reserveCreateRequest(commandId, requestHash)) {
-      const cached = this.store.getCreateRequest(commandId);
-      if (!cached) throw new ConflictError('The create reservation disappeared.', 'create_reservation_lost');
-      if (cached.requestHash !== requestHash) throw new ConflictError('The Idempotency-Key belongs to a different create request.', 'idempotency_conflict');
-      if (cached.status === 'completed' && cached.result && typeof cached.result === 'object' && 'id' in cached.result) return this.getRun(String((cached.result as { id: string }).id));
-      if (cached.status === 'failed') throw Object.assign(new ConflictError('The original create request failed.', 'create_failed'), { failure: cached.failure });
-      if (cached.leaseExpiresAt && Date.parse(cached.leaseExpiresAt) <= Date.now()) { this.store.releaseCreateRequest(commandId); return this.createRunIdempotent(commandId, input); }
-      // §audit PERF-06: concurrent duplicate creates await an in-process
-      // promise instead of busy-polling SQLite every 10ms. The holder
-      // resolves the waiter on completion/failure/release; the durable
-      // record is then re-read as the source of truth (cross-process
-      // holders fall back to the bounded poll below).
-      let waiter = this.createWaiters.get(commandId);
-      if (!waiter) {
-        let resolveWaiter!: () => void;
-        const promise = new Promise<void>((resolve) => { resolveWaiter = resolve; });
-        waiter = { promise, resolveWaiter };
-        this.createWaiters.set(commandId, waiter);
-      }
-      try {
-        await waiter.promise;
-      } finally {
-        if (this.createWaiters.get(commandId) === waiter) this.createWaiters.delete(commandId);
-      }
-      const record = this.store.getCreateRequest(commandId);
-      if (!record) throw new ConflictError('The create reservation disappeared.', 'create_reservation_lost');
-      if (record.requestHash !== requestHash) throw new ConflictError('The Idempotency-Key belongs to a different create request.', 'idempotency_conflict');
-      if (record.status === 'completed' && record.result && typeof record.result === 'object' && 'id' in record.result) return this.getRun(String((record.result as { id: string }).id));
-      if (record.status === 'failed') throw Object.assign(new ConflictError('The original create request failed.', 'create_failed'), { failure: record.failure });
-      if (record.leaseExpiresAt && Date.parse(record.leaseExpiresAt) <= Date.now()) { this.store.releaseCreateRequest(commandId); return this.createRunIdempotent(commandId, input); }
-      const deadline = Date.now() + 10_000;
-      while (Date.now() < deadline) {
-        await new Promise((resolveTick) => setTimeout(resolveTick, 10));
-        const next = this.store.getCreateRequest(commandId);
-        if (!next) throw new ConflictError('The create reservation disappeared.', 'create_reservation_lost');
-        if (next.requestHash !== requestHash) throw new ConflictError('The Idempotency-Key belongs to a different create request.', 'idempotency_conflict');
-        if (next.status === 'completed' && next.result && typeof next.result === 'object' && 'id' in next.result) return this.getRun(String((next.result as { id: string }).id));
-        if (next.status === 'failed') throw Object.assign(new ConflictError('The original create request failed.', 'create_failed'), { failure: next.failure });
-        if (next.leaseExpiresAt && Date.parse(next.leaseExpiresAt) <= Date.now()) { this.store.releaseCreateRequest(commandId); return this.createRunIdempotent(commandId, input); }
-      }
-      throw new ConflictError('The create request is still being bootstrapped.', 'idempotency_conflict');
-    }
-    try {
-      const run = await this.createRun(input, commandId);
-      this.createWaiters.get(commandId)?.resolveWaiter();
-      return run;
-    } catch (error) {
-      this.store.releaseCreateRequest(commandId);
-      this.createWaiters.get(commandId)?.resolveWaiter();
-      throw error;
-    }
+    return this.createIdempotency.create(commandId, input);
   }
   /** §audit SEC-01: protocol/parseability check for display and mock-mode
    * endpoints (mock mode never sends a credential). Provider-mode
@@ -299,7 +254,7 @@ export class HarnessApplication {
     return resolveProviderProfile({ endpoint, credentialSource, apiKey });
   }
   runtimeSettings(): {provider:{id:'opencode-go-v1';apiKeyConfigured:boolean;endpoint:string;model:string;reasoningEffort:string;timeoutSeconds:number;opportunityTimeoutSeconds:number;concurrency:number};runtime:{host:string;port:number}} { const configuredConcurrency=Number(process.env.MUN_PROVIDER_CONCURRENCY??5);const concurrency=Number.isInteger(configuredConcurrency)&&configuredConcurrency>=1&&configuredConcurrency<=50?configuredConcurrency:5;const configuredPort=Number(process.env.MUN_PORT??4310);const port=Number.isInteger(configuredPort)&&configuredPort>=1&&configuredPort<=65535?configuredPort:4310;const endpoint=this.validateEndpointSyntax();return {provider:{id:'opencode-go-v1',apiKeyConfigured:Boolean(process.env.OPENCODE_GO_API_KEY?.trim())&&isApprovedCredentialOrigin(endpoint),endpoint,model:'deepseek-v4-flash',reasoningEffort:'high',timeoutSeconds:120,opportunityTimeoutSeconds:480,concurrency},runtime:{host:process.env.MUN_HOST??'127.0.0.1',port}};}
-  private engineFor(config:RunConfig, explicitApiKey?: string):SimulationEngine { if (this.engineFactory) return this.engineFactory(config); const provider=config.mode==='mock'?new DeterministicMockAdapter(config.mockProfile, config.mockScripting ?? {}):new OpenCodeGoAdapter(this.providerProfile(config.provider.endpoint, config.provider.credentialSource, explicitApiKey).apiKey??explicitApiKey,config.provider.endpoint,config.provider.model);return new SimulationEngine(this.store,provider,this.spine); }
+  private engineFor(config:RunConfig, explicitApiKey?: string):SimulationEngine { if (this.engineFactory) return this.engineFactory(config); const provider=config.mode==='mock'?new DeterministicMockAdapter(config.mockProfile, { ...(config.mockScripting ?? {}), ...(process.env.MUN_E2E_HOLD_SEED ? { holdSeed: process.env.MUN_E2E_HOLD_SEED, holdMs: Number(process.env.MUN_E2E_HOLD_MS ?? 3000) } : {}) }):new OpenCodeGoAdapter(this.providerProfile(config.provider.endpoint, config.provider.credentialSource, explicitApiKey).apiKey??explicitApiKey,config.provider.endpoint,config.provider.model);return new SimulationEngine(this.store,provider,this.spine); }
   private engine(run:RunView):SimulationEngine { const cached=this.engines.get(run.id);if(cached)return cached;const engine=this.engineFor(run.config);this.engines.set(run.id,engine);return engine; }
   /** Legacy CLI path: run until the next natural boundary (deprecated: use v2 control). */
   async runToPause(runId: string): Promise<RunView> { this.applyControl(runId, 'start_auto', 'boundary'); await this.coordinator.waitForIdle(runId); return this.getRun(runId); }
@@ -390,7 +345,15 @@ export class HarnessApplication {
   listControllerAssignments(runId: string): Array<Record<string, unknown>> { return this.delegateControl(runId).controlAssignmentRows(runId); }
   listParticipationWindows(runId: string, status?: string): ParticipationWindowView[] { return this.delegateControl(runId).windows(runId, status as ParticipationWindowView['status']); }
   submitDelegateAction(runId: string, actor: Parameters<DelegateControlService['submit']>[1], submission: Parameters<DelegateControlService['submit']>[2]): DelegateActionSubmission {
-    return this.delegateControl(runId).submit(runId, actor, submission);
+    const result = this.delegateControl(runId).submit(runId, actor, submission);
+    // §remediation S4: live participation state — a validated/rejected
+    // submission must reach open participation surfaces immediately, not on
+    // the next commit. The payload carries no private data.
+    if (result.status === 'validated' || result.status === 'rejected') {
+      const raw = result as unknown as { delegate_id?: unknown };
+      this.spine.emit({ runId, eventType: 'delegate.submission_updated', authority: 'observational', visibility: 'public', channel: 'proceeding', scope: 'committee', status: result.status, summary: `Submission ${result.status}.`, payload: { submissionId: result.id, delegateId: typeof raw.delegate_id === 'string' ? raw.delegate_id : null, windowId: submission.opportunityId, status: result.status } });
+    }
+    return result;
   }
   /** §remediation 6.2: resolve the trusted actor for a principal (server
    * derives identity; the active controller assignment is the authority). */

@@ -96,14 +96,16 @@ export class SqlitePollingPublisher implements LivePublisher {
         while (Date.now() < deadline && count < 10_000) {
           const events = this.options.store.list(runId, cursor, 1000);
           if (!events.length) break;
+          console.error('POLL_PAGE', runId.slice(-8), 'from', cursor, 'n', events.length, 'first', events[0]!.streamSeq, 'last', events[events.length - 1]!.streamSeq, 'stepCommits', events.filter((e) => e.eventType === 'proceeding.step_committed').map((e) => e.streamSeq).join(','));
           for (const event of events) { this.projector?.applyForSse(event); this.fanout.publish(event); cursor = event.streamSeq; count += 1; }
           if (events.length < 1000) break;
         }
         if (cursor > from) this.cursors.set(runId, cursor);
       }
-    } catch {
+    } catch (error) {
       // A failing poll (e.g. the store closed under a test) must not crash
       // the process; the durable store remains authoritative.
+      console.error('POLL_CRASH', (error as Error).stack);
       this.stop();
     }
   }

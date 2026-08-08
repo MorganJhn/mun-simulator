@@ -14,7 +14,8 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { HarnessDatabase } from '../../packages/persistence/src/index.js';
-import { HarnessApplication } from '../../packages/application/src/index.js';
+import { CreateRunIdempotency, HarnessApplication } from '../../packages/application/src/index.js';
+import { sha256Canonical } from '../../packages/domain/src/canonical-json.js';
 import { buildServer } from '../../apps/api/src/server.js';
 
 const OPERATOR_TOKEN = 'idempotency-operator-token';
@@ -108,14 +109,126 @@ describe('command idempotency and transactional intent (§14)', () => {
     expect(store.listRuns().length).toBe(2); // the setup run + exactly one raced run
   });
 
-  it('a failed bootstrap releases the reservation so the key can retry', async () => {
+  it('a failed bootstrap records the structured failure and duplicates replay it', async () => {
     const { store, app } = await setup();
     const input = { scenarioId: 'does-not-exist' };
     await expect(app.createRunIdempotent('create-fail', input)).rejects.toThrow();
-    expect(store.db.prepare('SELECT COUNT(*) AS n FROM create_run_requests WHERE id=?').get('create-fail') as { n: number }).toHaveProperty('n', 0);
-    // The same key succeeds with a valid request afterwards.
-    const run = await app.createRunIdempotent('create-fail', { scenarioId: 'smoke-paros', mockProfile: 'happy_path', seed: 'idem-retry' });
-    expect(run.config.scenarioId).toBe('smoke-paros');
+    const row = store.db.prepare('SELECT status, failure_json FROM create_run_requests WHERE id=?').get('create-fail') as { status: string; failure_json: string };
+    expect(row.status).toBe('failed');
+    expect(JSON.parse(row.failure_json)).toMatchObject({ message: expect.stringContaining('does-not-exist') });
+    // A same-key duplicate replays the structured failure; it never hangs
+    // and never re-attempts a doomed create.
+    await expect(app.createRunIdempotent('create-fail', input)).rejects.toMatchObject({ code: 'create_failed' });
+    // A same-key different-body request is a conflict, not a silent retry.
+    await expect(app.createRunIdempotent('create-fail', { scenarioId: 'smoke-paros', mockProfile: 'happy_path', seed: 'idem-retry' })).rejects.toMatchObject({ code: 'idempotency_conflict' });
+    // No run was created by any of the attempts.
+    expect(store.listRuns().length).toBe(1); // the setup run only
+  });
+
+  it('two application instances racing one create key produce exactly one run', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-idem-xp-'));
+    const dbPath = join(root, 'db.sqlite');
+    const storeA = new HarnessDatabase(dbPath);
+    const appA = new HarnessApplication(storeA, resolve(process.cwd(), 'scenarios'), join(root, 'exports-a'), undefined, { pollIntervalMs: 0 });
+    const storeB = new HarnessDatabase(dbPath);
+    const appB = new HarnessApplication(storeB, resolve(process.cwd(), 'scenarios'), join(root, 'exports-b'), undefined, { pollIntervalMs: 0 });
+    try {
+      const input = { scenarioId: 'smoke-paros', mockProfile: 'happy_path' as const, seed: 'idem-xproc' };
+      // A reserves first (its reservation runs synchronously at call time);
+      // B has no local waiter and must replay the durable reservation.
+      const aPromise = appA.createRunIdempotent('xproc-key', input);
+      const bPromise = appB.createRunIdempotent('xproc-key', input);
+      const [a, b] = await Promise.all([aPromise, bPromise]);
+      expect(a.id).toBe(b.id);
+      expect(storeA.listRuns().length).toBe(1);
+      expect(storeB.listRuns().length).toBe(1);
+      const reservation = storeA.db.prepare("SELECT status FROM create_run_requests WHERE id='xproc-key'").get() as { status: string };
+      expect(reservation.status).toBe('completed');
+    } finally {
+      storeA.close();
+      storeB.close();
+    }
+  });
+
+  it('rejects a same-key different-body create across processes', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-idem-xp-'));
+    const dbPath = join(root, 'db.sqlite');
+    const storeA = new HarnessDatabase(dbPath);
+    const appA = new HarnessApplication(storeA, resolve(process.cwd(), 'scenarios'), join(root, 'exports-a'), undefined, { pollIntervalMs: 0 });
+    const storeB = new HarnessDatabase(dbPath);
+    const appB = new HarnessApplication(storeB, resolve(process.cwd(), 'scenarios'), join(root, 'exports-b'), undefined, { pollIntervalMs: 0 });
+    try {
+      const input = { scenarioId: 'smoke-paros', seed: 'idem-body-a' };
+      const run = await appA.createRunIdempotent('xproc-body', input);
+      await expect(appB.createRunIdempotent('xproc-body', { scenarioId: 'smoke-paros', seed: 'idem-body-b' })).rejects.toMatchObject({ code: 'idempotency_conflict' });
+      expect(storeA.listRuns().length).toBe(1);
+      expect(appB.getRun(run.id).id).toBe(run.id);
+    } finally {
+      storeA.close();
+      storeB.close();
+    }
+  });
+
+  it('replays a failed create as a structured failure across processes', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-idem-xp-'));
+    const dbPath = join(root, 'db.sqlite');
+    const storeA = new HarnessDatabase(dbPath);
+    const appA = new HarnessApplication(storeA, resolve(process.cwd(), 'scenarios'), join(root, 'exports-a'), undefined, { pollIntervalMs: 0 });
+    const storeB = new HarnessDatabase(dbPath);
+    const appB = new HarnessApplication(storeB, resolve(process.cwd(), 'scenarios'), join(root, 'exports-b'), undefined, { pollIntervalMs: 0 });
+    try {
+      const input = { scenarioId: 'does-not-exist' };
+      await expect(appA.createRunIdempotent('xproc-fail', input)).rejects.toThrow();
+      await expect(appB.createRunIdempotent('xproc-fail', input)).rejects.toMatchObject({ code: 'create_failed' });
+      expect(storeB.db.prepare('SELECT COUNT(*) AS n FROM runs').get() as { n: number }).toHaveProperty('n', 0);
+    } finally {
+      storeA.close();
+      storeB.close();
+    }
+  });
+
+  it('recovers safely when the foreign reservation lease has expired', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-idem-xp-'));
+    const dbPath = join(root, 'db.sqlite');
+    const storeA = new HarnessDatabase(dbPath);
+    const appA = new HarnessApplication(storeA, resolve(process.cwd(), 'scenarios'), join(root, 'exports-a'), undefined, { pollIntervalMs: 0 });
+    const storeB = new HarnessDatabase(dbPath);
+    const appB = new HarnessApplication(storeB, resolve(process.cwd(), 'scenarios'), join(root, 'exports-b'), undefined, { pollIntervalMs: 0 });
+    try {
+      const input = { scenarioId: 'smoke-paros', mockProfile: 'happy_path' as const, seed: 'idem-expired' };
+      // A stale holder left a reservation whose lease has already lapsed.
+      storeA.reserveCreateRequest('xproc-expired', sha256Canonical(input));
+      storeA.db.prepare('UPDATE create_run_requests SET lease_expires_at=? WHERE id=?').run(new Date(Date.now() - 1_000).toISOString(), 'xproc-expired');
+      const run = await appB.createRunIdempotent('xproc-expired', input);
+      expect(run.config.seed).toBe('idem-expired');
+      expect(storeA.listRuns().length).toBe(1);
+      // The original caller replays the recovered run.
+      const replay = await appA.createRunIdempotent('xproc-expired', input);
+      expect(replay.id).toBe(run.id);
+    } finally {
+      storeA.close();
+      storeB.close();
+    }
+  });
+
+  it('a foreign reservation that never settles terminates with a bounded conflict', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-idem-xp-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const idem = new CreateRunIdempotency(
+      store,
+      async () => { throw new Error('bootstrap must not run for a foreign reservation'); },
+      { pollBaseIntervalMs: 5, pollMaxIntervalMs: 5, pollDeadlineMs: 100 },
+    );
+    try {
+      store.reserveCreateRequest('held-key', sha256Canonical({ scenarioId: 'smoke-paros' }));
+      const started = Date.now();
+      await expect(idem.create('held-key', { scenarioId: 'smoke-paros' })).rejects.toMatchObject({ code: 'idempotency_conflict' });
+      const elapsed = Date.now() - started;
+      expect(elapsed).toBeGreaterThanOrEqual(90); // actually waited on the deadline
+      expect(elapsed).toBeLessThan(5_000); // bounded — never hangs
+    } finally {
+      store.close();
+    }
   });
 
   it('repeated provider probes are idempotent via the config-hash cache', async () => {

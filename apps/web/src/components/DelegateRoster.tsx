@@ -1,5 +1,5 @@
 import { Mic } from 'lucide-react';
-import type { Delegate, DelegateRosterItem, Invocation, ProceduralState, Run } from '../types.js';
+import type { Delegate, DelegateRosterItem, ProceduralState, Run } from '../types.js';
 import { statusTone, title } from '../present.js';
 import { useNow } from '../lib/useNow.js';
 import { StatusIndicator } from './primitives.js';
@@ -7,11 +7,16 @@ import { FlagAvatar } from './workspace/ProceedingsStream.js';
 import { selectActivityIsHistorical } from '../committeeWorkspace.selectors.js';
 import '../styles/workspace.css';
 
+/** One live activity (derived from a stream activity moment). */
+export type LiveActivity = { id: string; reason: string; startedAt: string };
+
 export type DelegateRosterProps = {
   delegates: Delegate[];
   run?: Run | undefined;
   state?: ProceduralState | undefined;
-  invocations: Invocation[];
+  /** §remediation S2: the delegate's latest LIVE activity, derived from
+   * stream moments — the roster needs no invocation records. */
+  liveActivity: (delegateId: string) => LiveActivity | undefined;
   selectedId: string | undefined;
   onSelect: (delegateId: string) => void;
 };
@@ -41,12 +46,9 @@ export function rosterItemFor(
   delegate: Delegate,
   run: Run | undefined,
   state: ProceduralState | undefined,
-  invocations: Invocation[],
+  live: LiveActivity | undefined,
 ): DelegateRosterItem {
   const terminal = run?.status === 'completed' || run?.status === 'failed';
-  const mine = invocations.filter((item) => item.delegate_id === delegate.id);
-  const latest = mine.at(-1);
-  const running = latest?.status === 'running' ? latest : undefined;
 
   const base: DelegateRosterItem = {
     id: delegate.id,
@@ -58,25 +60,25 @@ export function rosterItemFor(
   };
 
   if (terminal) {
-    base.lifecycle = latest?.status === 'failed' ? 'failed' : 'completed';
-    base.activityLabel = latest?.status === 'failed' ? 'Failed' : `Completed · ${delegate.speakingCount} ${delegate.speakingCount === 1 ? 'speech' : 'speeches'}`;
+    base.lifecycle = 'completed';
+    base.activityLabel = `Completed · ${delegate.speakingCount} ${delegate.speakingCount === 1 ? 'speech' : 'speeches'}`;
     return base;
   }
   if (state?.activeSession?.currentSpeakerId === delegate.id) {
     base.lifecycle = 'active';
     base.activityLabel = state.activeSession.stage === 'speech' ? 'Speaking' : 'Recognized';
-    if (running) {
-      base.activityId = running.id;
-      base.activityStartedAt = running.created_at;
+    if (live) {
+      base.activityId = live.id;
+      base.activityStartedAt = live.startedAt;
     }
     base.isCurrentSpeaker = true;
     return base;
   }
-  if (running) {
+  if (live) {
     base.lifecycle = 'active';
-    base.activityLabel = ACTIVITY_VERBS[running.reason] ?? title(running.reason);
-    base.activityId = running.id;
-    base.activityStartedAt = running.created_at;
+    base.activityLabel = ACTIVITY_VERBS[live.reason] ?? title(live.reason);
+    base.activityId = live.id;
+    base.activityStartedAt = live.startedAt;
     return base;
   }
   base.activityLabel = state?.prepared?.includes(delegate.id) ? 'Waiting for recognition' : 'Preparing';
@@ -84,7 +86,7 @@ export function rosterItemFor(
 }
 
 /** Simple roster: 24px avatar, country, one concise state line (spec §26). */
-export function DelegateRoster({ delegates, run, state, invocations, selectedId, onSelect }: DelegateRosterProps) {
+export function DelegateRoster({ delegates, run, state, liveActivity, selectedId, onSelect }: DelegateRosterProps) {
   return (
     <section className="roster" aria-label="Delegate roster">
       <header className="roster__header">
@@ -95,7 +97,7 @@ export function DelegateRoster({ delegates, run, state, invocations, selectedId,
         {delegates.length === 0 ? (
           <p className="roster__empty">No delegations loaded.</p>
         ) : (
-          delegates.map((delegate) => <RosterRow key={delegate.id} delegate={delegate} run={run} state={state} invocations={invocations} selectedId={selectedId} onSelect={onSelect} />)
+          delegates.map((delegate) => <RosterRow key={delegate.id} delegate={delegate} run={run} state={state} liveActivity={liveActivity(delegate.id)} selectedId={selectedId} onSelect={onSelect} />)
         )}
       </div>
     </section>
@@ -105,15 +107,15 @@ export function DelegateRoster({ delegates, run, state, invocations, selectedId,
 /** One delegate row with a live elapsed ticker while an operation runs.
  * Only the ticking row subscribes to the shared 1 s clock (§audit PERF-16);
  * idle rows render statically. */
-function RosterRow({ delegate, run, state, invocations, selectedId, onSelect }: {
+function RosterRow({ delegate, run, state, liveActivity, selectedId, onSelect }: {
   delegate: Delegate;
   run?: Run | undefined;
   state?: ProceduralState | undefined;
-  invocations: Invocation[];
+  liveActivity: LiveActivity | undefined;
   selectedId: string | undefined;
   onSelect: (delegateId: string) => void;
 }) {
-  const item = rosterItemFor(delegate, run, state, invocations);
+  const item = rosterItemFor(delegate, run, state, liveActivity);
   const ticking = item.activityStartedAt !== undefined && item.lifecycle === 'active';
 
   return (

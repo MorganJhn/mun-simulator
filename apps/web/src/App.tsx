@@ -165,7 +165,14 @@ export function App() {
           let next = current.moments.slice();
           let latest = current.latestStreamSeq;
           let changed = false;
+          // §audit PERF-13/15: the live-edge cache holds the LATEST PAGE
+          // only. A connect replay re-emits the whole history as
+          // moment_added; merging it here would silently re-expand the
+          // default screen to the full run. Moments older than the page
+          // window belong to stream-page caches and are fetched on demand.
+          const oldestSeq = next[0]?.firstStreamSeq ?? 0;
           for (const moment of batch) {
+            if (moment.firstStreamSeq < oldestSeq) continue;
             const index = next.findIndex((item) => item.id === moment.id);
             if (index >= 0 && next[index]!.revision >= moment.revision) continue;
             if (index >= 0) next[index] = moment;
@@ -244,13 +251,20 @@ export function App() {
           scheduleInvalidate(workspaceFamily(runId, 'substream'));
           scheduleInvalidate(workspaceKeys.stream(runId));
           scheduleInvalidate(workspaceFamily(runId, 'stream-page'));
+        } else if (message.type === 'participation.updated') {
+          // §remediation S4: windows open/settle and submissions land
+          // outside step commits — refresh the participation inbox (and the
+          // controller assignments it projects against) the moment the
+          // underlying state changes.
+          scheduleInvalidate(workspaceKeys.opportunities(runId, '*'));
+          scheduleInvalidate(workspaceKeys.controllers(runId));
         } else if (message.type === 'activity.updated') {
           scheduleInvalidate(workspaceFamily(runId, 'activity'));
         } else if (message.type.startsWith('trace.node')) {
           scheduleInvalidate(workspaceFamily(runId, 'activity-trace'));
         }
       };
-      const eventTypes = ['stream.moment_added', 'stream.moment_updated', 'activity.updated', 'trace.node_added', 'trace.node_updated', 'trace.node_completed', 'step.committed', 'run.control_updated', 'run.status_changed'];
+      const eventTypes = ['stream.moment_added', 'stream.moment_updated', 'activity.updated', 'trace.node_added', 'trace.node_updated', 'trace.node_completed', 'step.committed', 'run.control_updated', 'run.status_changed', 'participation.updated'];
       for (const eventType of eventTypes) source.addEventListener(eventType, handle);
       return () => {
         for (const eventType of eventTypes) source.removeEventListener(eventType, handle);

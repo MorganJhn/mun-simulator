@@ -13,7 +13,7 @@ import {
   TriangleAlert,
   Wrench,
 } from 'lucide-react';
-import type { ActiveSession, Delegate, Invocation, MotionInput, Run, TraceEvent } from '../../types.js';
+import type { ActiveSession, Delegate, Invocation, MotionInput, Run, StreamMoment, TraceEvent } from '../../types.js';
 import { compactId, copyText, formatClock, motionLabel } from '../../lib.js';
 import { useNow } from '../../lib/useNow.js';
 import { useMotion } from '../../api/motions-queries.js';
@@ -23,7 +23,7 @@ import type {
   ProceedingsPublicItemVm,
   ProceedingsStepVm,
 } from '../../view-models/proceedings.js';
-import { floorRequestersForStep } from '../../view-models/proceedings.js';
+import { momentEvents, momentStepSeq } from '../../view-models/proceedings.js';
 import { motionWindowState, type MotionWindowState } from '../../view-models/motions.js';
 import {
   clauseLabel,
@@ -45,8 +45,10 @@ export type StreamDisplayMode = 'story' | 'story-plus-activity' | 'full-detail';
 export type ProceedingsStreamProps = {
   run?: Run | undefined;
   stepsVm: ProceedingsStepVm[];
-  events: TraceEvent[];
-  invocations: Invocation[];
+  /** §remediation S2: the loaded stream moments — the stream's live edge.
+   * The few event-shaped derivations (motion-window strip, presentation
+   * sponsor/closing summaries) reconstruct bounded event views from these. */
+  moments: StreamMoment[];
   delegates: Delegate[];
   live: boolean;
   followLatest: boolean;
@@ -602,7 +604,7 @@ function QuestionQueueModule({ run, session, delegates }: {
  * (ui-revamp §10): public record + private activity groups under a sticky
  * step header — no universal moment-card nesting. */
 export function ProceedingsStream(props: ProceedingsStreamProps) {
-  const { run, stepsVm, events, invocations, delegates, live, followLatest, density, onDensityChange, expandedSteps, onToggleStep, selectedActivityId, selectedEventId, session, historicalBanner, onFollowLatest, onSelectActivity, onSelectPublicEvent, onSelectDelegate, onSelectStep, jumpRequest } = props;
+  const { run, stepsVm, moments, delegates, live, followLatest, density, onDensityChange, expandedSteps, onToggleStep, selectedActivityId, selectedEventId, session, historicalBanner, onFollowLatest, onSelectActivity, onSelectPublicEvent, onSelectDelegate, onSelectStep, jumpRequest } = props;
 
   const regionRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<{ focusInput: () => void }>(null);
@@ -618,20 +620,30 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
     [stepsVm],
   );
 
-  // §13.2: motion-window live status — pure derivation over committed events;
-  // the strip renders only when a motion-window step exists in the corpus.
-  // §16.2: live floor-request cluster for the run's current step — the
-  // requesters recorded by floor-request invocations before their
-  // recognition commits. Invocations are always fetched in the operator
-  // console, so the cluster renders from committed provenance.
+  // §remediation S2: event-shaped derivations (motion-window strip,
+  // presentation sponsors/closing) read the reconstructed bounded event
+  // view of the LOADED moments — never a full-history events fetch.
+  const streamEvents = useMemo(() => momentEvents(moments), [moments]);
+
+  // §13.2: motion-window live status — pure derivation over the loaded
+  // moments; the strip renders only when a motion-window step exists.
+  // §16.2: live floor-request cluster for the run's in-flight step — the
+  // delegates with live request_floor activities in that step (from stream
+  // activity moments, before their recognition commits).
   const liveFloorRequesters = useMemo(() => {
     if (!run) return undefined;
-    const step = run.stepSeq;
-    const requesters = floorRequestersForStep(events, invocations, step, step);
-    return requesters.length > 0 ? requesters : undefined;
-  }, [run, events, invocations]);
+    const step = run.stepSeq + 1;
+    const requesters = new Set<string>();
+    for (const moment of moments) {
+      if (moment.kind !== 'activity' || moment.status === 'completed' || moment.status === 'failed' || moment.status === 'cancelled') continue;
+      if (momentStepSeq(moment) !== step) continue;
+      if (moment.title !== 'request_floor' && moment.title !== 'request_cotw_floor') continue;
+      if (moment.actorId) requesters.add(moment.actorId);
+    }
+    return requesters.size > 0 ? [...requesters] : undefined;
+  }, [run, moments]);
 
-  const motionWindow = useMemo(() => motionWindowState(events), [events]);
+  const motionWindow = useMemo(() => motionWindowState(streamEvents), [streamEvents]);
   const motionWindowModule = useMemo<MotionWindowModuleState | undefined>(() => {
     if (motionWindow === undefined) return undefined;
     const phase = run?.phase;
@@ -642,7 +654,7 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
 
   // §17.1: document id → presenting sponsor delegate ids from the committed
   // `session.draft_resolution_presentation_opened` payloads.
-  const sponsorsByDocument = useMemo(() => presentationSponsorsIndex(events), [events]);
+  const sponsorsByDocument = useMemo(() => presentationSponsorsIndex(streamEvents), [streamEvents]);
 
   const flat = useMemo(() => flattenProceedings(stepsVm, density), [stepsVm, density]);
   const focusable = flat.filter(
@@ -687,7 +699,9 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
     target.scrollIntoView({ block: 'start' });
     target.classList.add('is-flash');
     window.setTimeout(() => target.classList.remove('is-flash'), 900);
-  }, [jumpRequest]);
+    // stepsVm: a rewind to an unloaded step first loads earlier pages; the
+    // flash fires when the target section finally renders.
+  }, [jumpRequest, stepsVm]);
 
   const handleRegionScroll = (event: React.UIEvent<HTMLDivElement>) => {
     // Only user-originated scrolls (wheel, touch, keyboard) may turn follow
@@ -803,9 +817,10 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
   const renderPublicItem = (item: ProceedingsPublicItemVm): ReactNode => {
     if (item.kind === 'procedure_row') {
       // §17.4: the presentation close row carries the committed closing
-      // summary (answered/unanswered + return note) derived from events.
+      // summary (answered/unanswered + return note) derived from the loaded
+      // moments' bounded event view.
       const closing = item.event.type === 'session.draft_resolution_presentation_closed'
-        ? presentationClosingSummary(events, item.event)
+        ? presentationClosingSummary(streamEvents, item.event)
         : undefined;
       return (
         <div key={item.id} data-row-key={`evt-${item.event.id}`} className="stream-slot stream-slot--event" tabIndex={-1}>
@@ -995,6 +1010,20 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
     if (item.kind === 'listener_batch') {
       return <ListenerBatchCluster key={item.id} listeners={item.listeners} failed={item.failed} delegates={delegates} />;
     }
+    if (item.kind === 'notice') {
+      // §remediation S2: ambient control/status notice — visually
+      // subordinate (info tone), never a public record.
+      return (
+        <article key={item.id} className="stream-system stream-system--info" data-row-key={item.id}>
+          <EventTime value={item.time} />
+          <span className="stream-system__icon" aria-hidden="true"><Landmark size={13} /></span>
+          <div className="stream-system__body">
+            <span className="stream-system__label">SYSTEM</span>
+            <span className="stream-system__title">{item.label}</span>
+          </div>
+        </article>
+      );
+    }
     if (item.kind === 'concurrent_cluster') {
       const speakerCountry = item.speakerId ? delegates.find((delegate) => delegate.id === item.speakerId)?.country : undefined;
       return (
@@ -1074,11 +1103,11 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
             {stepVm.publicItems.length > 0 ? (
               <div className="stream-public-group">{stepVm.publicItems.map(renderPublicItem)}</div>
             ) : null}
-            {density !== 'story' && (stepVm.privateItems.length > 0 || (liveFloorRequesters && step === run?.stepSeq)) ? (
+            {density !== 'story' && (stepVm.privateItems.length > 0 || (liveFloorRequesters && step === (run?.stepSeq ?? 0) + 1)) ? (
               <div className="stream-private-group">
                 <div className="stream-private-group__label">Private activity</div>
                 {stepVm.privateItems.map(renderPrivateItem)}
-                {liveFloorRequesters && step === run?.stepSeq && !stepVm.privateItems.some((item) => item.kind === 'floor_requests') ? (
+                {liveFloorRequesters && step === (run?.stepSeq ?? 0) + 1 && !stepVm.privateItems.some((item) => item.kind === 'floor_requests') ? (
                   <FloorRequestCluster requesters={liveFloorRequesters} delegates={delegates} />
                 ) : null}
               </div>
@@ -1150,7 +1179,7 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
       <div
         className="committee-stream__scroll"
         role="feed"
-        aria-busy={stepsVm.length === 0 && events.length > 0}
+        aria-busy={stepsVm.length === 0 && moments.length > 0}
         ref={regionRef}
         onScroll={handleRegionScroll}
         onKeyDown={handleListKeyDown}

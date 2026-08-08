@@ -27,6 +27,10 @@ export default defineConfig({
       // invocations and flood the API (see apps/api/src/e2e.ts).
       reuseExistingServer: false,
       timeout: 30_000,
+      // §remediation S3 (§20.2): the live-activity spec holds mock provider
+      // calls for runs seeded 'hold-e2e' so the in-flight state is
+      // observable; every other run is unaffected.
+      env: { MUN_E2E_HOLD_SEED: 'hold-e2e', MUN_E2E_HOLD_MS: '4000' },
     },
     {
       command: 'node node_modules/vite/bin/vite.js preview --config apps/web/vite.prod.config.ts',

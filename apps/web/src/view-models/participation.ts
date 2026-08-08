@@ -247,6 +247,9 @@ export type ParticipationWindowView = {
   requiredDelegateIds: string[];
   receivedDelegateIds: string[];
   openedStepId: string;
+  /** §remediation S2: the step sequence the window opened in — resolved
+   * server-side so the participation inbox needs no run-wide steps fetch. */
+  openedStepSeq: number | null;
   closedStepId: string | null;
   createdAt: string;
   updatedAt: string;
@@ -292,9 +295,8 @@ export type ParticipationItemVm = {
 };
 
 export type ParticipationProjectionInput = {
-  windows: ParticipationWindowView[];
+  windows: ParticipationWindowView[] | undefined;
   controllers: ControllerAssignmentView[] | undefined;
-  steps: Array<{ id: string; stepSeq: number }>;
   delegates: Array<{ id: string; country: string }>;
 };
 
@@ -304,11 +306,11 @@ export type ParticipationProjectionInput = {
  * window that merely names the whole roster in its settlement contract does
  * not create a row per roster member. Responded state comes from the
  * window's received set, per delegate. */
-export function buildParticipationItems({ windows, controllers, steps, delegates }: ParticipationProjectionInput): ParticipationItemVm[] {
+export function buildParticipationItems({ windows, controllers, delegates }: ParticipationProjectionInput): ParticipationItemVm[] {
   const items: ParticipationItemVm[] = [];
-  for (const window of windows) {
+  for (const window of windows ?? []) {
     const received = new Set(window.receivedDelegateIds);
-    const openedStep = steps.find((step) => step.id === window.openedStepId)?.stepSeq;
+    const openedStep = window.openedStepSeq ?? 0;
     for (const delegateId of window.requiredDelegateIds) {
       const assignment = controllers?.find((item) => item.delegateId === delegateId && item.status === 'active');
       if (assignment?.controllerType !== 'human' && assignment?.controllerType !== 'assisted') continue;

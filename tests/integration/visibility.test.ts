@@ -144,18 +144,24 @@ describe('visibility enforcement and run isolation (§12)', () => {
     await server.close();
   });
 
-  it('omniscient stream projection contains no private data; private events flow on the event stream (§22.15)', async () => {
+  it('omniscient stream projection contains no private data; private events flow on the event stream (§22.15, §remediation S2)', async () => {
     const { app, runA, server, base } = await setup();
     const omni = await get(base, `/api/v2/runs/${runA.id}/stream?after=0&limit=500`, 'omniscient', true);
     const publicStream = await get(base, `/api/v2/runs/${runA.id}/stream?after=0&limit=500`, 'public');
     const omniMoments = (omni.body as { moments: Array<{ visibility: string }> }).moments;
     const publicMoments = (publicStream.body as { moments: Array<{ visibility: string }> }).moments;
-    // §22.15: the projection itself is the public committee stream — private
-    // events never materialize as moments, so both views see the same set.
-    expect(omniMoments.every((moment) => moment.visibility === 'public' || moment.visibility === 'system')).toBe(true);
+    // §remediation S2: the projection is the OPERATOR proceedings stream.
+    // Omniscient activity moments materialize for the operator; delegate-
+    // private content never materializes. Public viewers get the same
+    // projection filtered at read time to public/system only.
+    expect(omniMoments.every((moment) => moment.visibility === 'public' || moment.visibility === 'system' || moment.visibility === 'omniscient')).toBe(true);
     expect(publicMoments.every((moment) => moment.visibility === 'public' || moment.visibility === 'system')).toBe(true);
-    // The projection equals the public slice (no hidden private moments).
-    expect(omniMoments.length).toBe(publicMoments.length);
+    // The run executes activities, so the operator slice is strictly larger
+    // than the public slice — and the public slice is exactly the public
+    // subset of the operator slice (read-time filtering, no second timeline).
+    expect(omniMoments.length).toBeGreaterThan(publicMoments.length);
+    const omniIds = new Set(omniMoments.map((moment) => (moment as { id?: string }).id ?? ''));
+    expect(publicMoments.every((moment) => omniIds.has((moment as { id?: string }).id ?? ''))).toBe(true);
     // Private content still reaches omniscient viewers through the runtime
     // event stream (delegate_private events are stored, not projected).
     const privateEvents = (app.spine.store.list(runA.id, 0, 10000) as Array<{ visibility: string }>).filter((row) => row.visibility === 'delegate_private' || row.visibility === 'omniscient');

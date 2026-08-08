@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { Delegate, ResolutionStep } from '../types.js';
+import type { Delegate } from '../types.js';
 import { apiRequest } from './client.js';
 import { workspaceKeys } from './query-keys.js';
 import {
@@ -80,17 +80,17 @@ export function useSubmitParticipation(runId: string | undefined) {
 /** Participation inbox (ui-revamp §18.3; corrective revision §5). Binds the
  * corrected backend's participation windows (`GET /opportunities`) through
  * the pure `buildParticipationItems` projection: one item per required
- * delegate with an active human/assisted controller. `steps` resolves the
- * window's opening step id to a displayable step sequence; `delegates`
- * supplies country labels. */
-export function useParticipation(runId: string | undefined, steps: ResolutionStep[], delegates: Delegate[]): { items: ParticipationItemVm[]; loading: boolean } {
+ * delegate with an active human/assisted controller. The window's opening
+ * step sequence is resolved server-side (`openedStepSeq`) — the inbox needs
+ * no run-wide steps fetch; `delegates` supplies country labels. */
+export function useParticipation(runId: string | undefined, delegates: Delegate[]): { items: ParticipationItemVm[]; loading: boolean } {
   const controllers = useControllerAssignments(runId);
   const windows = useQuery({
     queryKey: workspaceKeys.opportunities(runId ?? '', '*'),
     queryFn: () => apiRequest<ParticipationWindowView[]>(`/api/v2/runs/${runId}/opportunities`),
     enabled: Boolean(runId),
   });
-  const items = windows.data ? buildParticipationItems({ windows: windows.data, controllers: controllers.data, steps, delegates }) : [];
+  const items = windows.data ? buildParticipationItems({ windows: windows.data, controllers: controllers.data, delegates }) : [];
   return { items, loading: windows.isLoading || controllers.isLoading };
 }
 

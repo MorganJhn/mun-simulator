@@ -43,14 +43,28 @@ export function useWorkspaceStreamPage(runId: string | undefined, offset: number
  * under workspaceKeys.stream so the App-level SSE patch/invalidation keeps
  * it fresh. A 1-moment offset probe tracks the total so the latest-page
  * offset follows the run as it grows. This replaces the eager
- * fetch-all-moments snapshot (§audit PERF-13/PERF-15). */
+ * fetch-all-moments snapshot (§audit PERF-13/PERF-15).
+ *
+ * The offset is resolved AT FETCH TIME (the probe is ensured first): the
+ * closure-captured total would go stale between an SSE invalidation and the
+ * refetch, silently fetching the FIRST page again and growing the default
+ * screen back to the whole history. */
 export function useWorkspaceStream(runId: string | undefined) {
   const probe = useWorkspaceStreamPage(runId, 0, 1);
   const total = probe.data?.total ?? 0;
-  const latestOffset = Math.max(0, total - STREAM_PAGE_SIZE);
   return useQuery({
     queryKey: workspaceKeys.stream(runId ?? ''),
-    queryFn: () => apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?after=${latestOffset}&limit=${STREAM_PAGE_SIZE}`),
+    queryFn: async () => {
+      if (!runId) throw new Error('No run selected.');
+      // A FRESH probe every time, read DIRECTLY (never the query cache):
+      // the global staleTime (1.5 s) would make fetchQuery return the
+      // cached total, and a stale total anchors the page at the WRONG
+      // offset — growing the default screen back to the whole history.
+      // The probe is a 1-moment request; its cost is trivial.
+      const fresh = await apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?after=0&limit=1`);
+      const offset = Math.max(0, fresh.total - STREAM_PAGE_SIZE);
+      return apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?after=${offset}&limit=${STREAM_PAGE_SIZE}`);
+    },
     enabled: Boolean(runId && probe.data !== undefined),
     // A run that fits one page is fully covered by the probe response; show
     // it while the canonical page fetch resolves.
@@ -75,10 +89,8 @@ export type PagedStreamView = {
  * updates keep flowing into the newest page through workspaceKeys.stream.
  *
  * NOTE ON THE VIEW MODEL: the proceedings timeline (buildProceedings) is
- * rendered from the v1 committed record layer (events/invocations/steps),
- * not from stream moments — the audit's paging contract is applied to the
- * stream snapshot payload, which feeds activity-id/step resolution and any
- * future moments-driven rendering. */
+ * rendered from THESE stream moments (§remediation S2) — the v1 committed
+ * record layer is fetched only on demand for detail surfaces. */
 export function usePagedWorkspaceStream(runId: string | undefined): PagedStreamView {
   const live = useWorkspaceStream(runId);
   const [olderPages, setOlderPages] = useState<Array<{ offset: number; moments: StreamMoment[] }>>([]);

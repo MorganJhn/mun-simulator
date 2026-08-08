@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ActiveSession, Delegate, Invocation, ResolutionStep, Run, ToolCallRecord, TraceEvent, ViewCursor } from '../../types.js';
+import type { ActiveSession, Delegate, Run, StreamMoment, ViewCursor } from '../../types.js';
 import type { ProceedingsStepVm } from '../../view-models/proceedings.js';
 import { SessionBar } from './SessionBar.js';
 import { ProceedingsStream, type StreamDisplayMode } from './ProceedingsStream.js';
@@ -7,8 +7,8 @@ import { ProceedingsStream, type StreamDisplayMode } from './ProceedingsStream.j
 export type ProceedingsSurfaceProps = {
   run: Run | undefined;
   stepsVm: ProceedingsStepVm[];
-  events: TraceEvent[];
-  invocations: Invocation[];
+  /** §remediation S2: the loaded stream moments (the live edge). */
+  moments: StreamMoment[];
   delegates: Delegate[];
   live: boolean;
   density: StreamDisplayMode;
@@ -36,7 +36,7 @@ export type ProceedingsSurfaceProps = {
 /** The Proceedings center surface (ui-revamp §9.2): session bar + toolbar +
  * step-grouped stream. The stream remains the official narrative center. */
 export function ProceedingsSurface(props: ProceedingsSurfaceProps) {
-  const { run, stepsVm, events, invocations, delegates, live, density, onDensityChange, expandedSteps, onToggleStep, selectedActivityId, selectedEventId, cursor, session, sessionCount, onReturnLive, onSelectActivity, onSelectPublicEvent, onSelectDelegate, onSelectStep, jumpRequest, hasEarlier, loadingEarlier, onLoadEarlier } = props;
+  const { run, stepsVm, moments, delegates, live, density, onDensityChange, expandedSteps, onToggleStep, selectedActivityId, selectedEventId, cursor, session, sessionCount, onReturnLive, onSelectActivity, onSelectPublicEvent, onSelectDelegate, onSelectStep, jumpRequest, hasEarlier, loadingEarlier, onLoadEarlier } = props;
 
   // Local follow-latest (per run); the caller is notified on change.
   const [followLatest, setFollowLatest] = useState(true);
@@ -77,8 +77,7 @@ export function ProceedingsSurface(props: ProceedingsSurfaceProps) {
       <ProceedingsStream
         run={run}
         stepsVm={stepsVm}
-        events={events}
-        invocations={invocations}
+        moments={moments}
         delegates={delegates}
         live={live}
         followLatest={followLatest}

@@ -104,6 +104,12 @@ export class StepCommitter {
       ...(input.effects === undefined ? {} : { effects: input.effects }),
       ...(input.attempt ? { attempt: { id: input.attempt.attemptId } } : {}),
     });
+    // §remediation S4: windows settled atomically with this step are
+    // announced AFTER the durable commit — the live edge must see the
+    // settlement at the commit, never on a later event.
+    if (input.effects?.participationWindowSettlements?.length) {
+      this.executor.announceCommittedWindowSettlements(input.run.id, input.effects.participationWindowSettlements);
+    }
     return { outcome: 'committed', stepId: result.stepId, stepSeq: result.stepSeq, phase: input.phase };
   }
 }

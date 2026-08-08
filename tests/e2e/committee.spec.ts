@@ -168,6 +168,13 @@ test.describe('moment content and density (instructions-v5.md §7-10)', () => {
     await completeRun(page, run.id);
     await page.reload();
     await expect(page.locator('.stream-step').first()).toBeVisible({ timeout: 20000 });
+    // §audit PERF-15: the stream loads the latest page first — load the
+    // remaining pages so the whole committed range is inspectable.
+    const loadEarlier = page.getByRole('button', { name: 'Load earlier events' });
+    for (let round = 0; round < 10 && (await loadEarlier.isVisible().catch(() => false)); round += 1) {
+      await loadEarlier.click();
+      await page.waitForTimeout(600);
+    }
     const openToggles = page.locator('.stream-step__toggle[aria-expanded="true"]');
     expect(await openToggles.count()).toBe(1);
     const openStep = await openToggles.first().evaluate((el) => Number(el.closest('.stream-step-section')?.getAttribute('data-step')));

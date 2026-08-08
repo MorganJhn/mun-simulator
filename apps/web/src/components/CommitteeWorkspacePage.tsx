@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Gavel as GavelIcon, History, SearchX, ShieldCheck } from 'lucide-react';
 import type {
   ActivityDetail,
@@ -22,7 +22,6 @@ import {
   useWorkspaceDelegates,
   useWorkspaceEvents,
   useWorkspaceState,
-  useWorkspaceSteps,
 } from '../api/workspace-queries.js';
 import { useRunHealth } from '../api/runs-queries.js';
 import { workspaceFamily, workspaceKeys } from '../api/query-keys.js';
@@ -33,7 +32,7 @@ import { useSubstream, useSubstreams } from '../api/substream-queries.js';
 import type { TraceNodeVm, ActivityTraceVm } from '../committeeWorkspace.model.js';
 import { defaultExpanded } from './ActivityTraceInspector.js';
 import { activityTraceSummary, buildV2TraceTree } from '../traceTree.v2.js';
-import { invocationStep, traceStatus } from '../committeeWorkspace.model.js';
+import { traceStatus } from '../committeeWorkspace.model.js';
 import { queryClient } from '../query.js';
 import {
   workspaceSurfaceReducer,
@@ -155,28 +154,34 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const pendingFocusRef = useRef<string | undefined>(undefined);
 
   // -- Workspace data (all through the api/ adapter boundary) ----------------
-  // §audit PERF-13: the default screen loads the paged stream (latest page
-  // only), state/control, roster, and the committed records the proceedings
-  // view model renders from. Provider traces are never fetched here (they
-  // are Diagnostics-only); context records load only while the delegate
-  // inspector is open; everything shares one cache per family, so reopening
-  // a tab/inspector is instant.
-  const eventsQ = useWorkspaceEvents(runId);
+  // §audit PERF-13 + §remediation S2: the default screen loads ONLY the
+  // paged stream (latest page first), state/control, health, and the small
+  // roster. The v1 committed record layer (events/invocations/tool calls/
+  // steps) is fetched on demand for the surfaces that actually need it:
+  // the delegate inspector, the public-event inspector, and the session
+  // history panel. Provider traces are Diagnostics-only; context records
+  // load only while the delegate inspector is open; everything shares one
+  // cache per family, so reopening a tab/inspector is instant.
+  const sessionsOpen = selection.kind === 'sessions';
+  const delegateOpen = selection.kind === 'delegate';
+  const publicEventOpen = selection.kind === 'public_event';
+  const eventsQ = useWorkspaceEvents(sessionsOpen || delegateOpen || publicEventOpen ? runId : undefined);
   const stateQ = useWorkspaceState(runId, cursor.mode === 'historical' ? cursor.stepSeq : undefined);
-  const stepsQ = useWorkspaceSteps(runId);
   const delegatesQ = useWorkspaceDelegates(runId);
   const controlQ = useWorkspaceControl(runId);
   const integrityQ = useRunHealth(runId);
   const pagedStream = usePagedWorkspaceStream(runId);
-  const invocationsQ = usePrivateInvocations(runId);
-  const toolCallsQ = usePrivateToolCalls(runId);
+  // §remediation S2: invocations/tool calls are fetched only while the
+  // delegate inspector is open OR full-detail density is active (the tool
+  // rows under each bundle are a full-detail opt-in, never the default).
+  const invocationsQ = usePrivateInvocations(delegateOpen || density === 'full-detail' ? runId : undefined);
+  const toolCallsQ = usePrivateToolCalls(delegateOpen || density === 'full-detail' ? runId : undefined);
   const contextQ = usePrivateContext(selection.kind === 'delegate' ? runId : undefined);
   const chairCapabilitiesQ = useChairCapabilities(runId);
   const documentsQ = useDocuments(runId);
   const substreamsQ = useSubstreams(runId);
 
   const events = eventsQ.data ?? [];
-  const steps = stepsQ.data ?? [];
   const delegates = delegatesQ.data ?? [];
   const invocations = invocationsQ.data ?? [];
   const toolCalls = toolCallsQ.data ?? [];
@@ -194,19 +199,69 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const substreamQ = useSubstream(runId, selectedRoomId, representedDelegateId);
   const selectedDocumentId = surface.kind === 'document' ? surface.documentId : undefined;
 
-  const participation = useParticipation(runId, steps, delegates);
+  const participation = useParticipation(runId, delegates);
 
   // -- Proceedings view model -------------------------------------------------
   const moments = pagedStream.moments;
   const stepsVm = useMemo(
-    () => buildProceedings({ moments, events, invocations, toolCalls, steps, delegates }),
-    [moments, events, invocations, toolCalls, steps, delegates],
+    () => buildProceedings({ moments, delegates, ...(density === 'full-detail' ? { invocations, toolCalls } : {}) }),
+    [moments, delegates, density, invocations, toolCalls],
   );
   const publicEvents = useMemo(() => events.filter((item) => item.visibility === 'public'), [events]);
 
-  // Session history (§12.2): pure derivation from the committed events the
-  // stream query already fetched — no extra endpoint.
-  const sessionHistory = useMemo(() => buildSessionHistory(events), [events]);
+  // Session history (§12.2): fetched only while the session-history panel is
+  // open; the derivation is pure over those events.
+  const sessionHistory = useMemo(() => (sessionsOpen ? buildSessionHistory(events) : []), [events, sessionsOpen]);
+
+  // §remediation S2: live activity facts come from stream moments (activity
+  // status is the moment's live/terminal state) — the control panel and the
+  // roster need no invocation records.
+  const liveActivities = useMemo(
+    () =>
+      moments
+        .filter((moment) => moment.kind === 'activity' && (moment.status === 'scheduled' || moment.status === 'running' || moment.status === 'waiting'))
+        .map((moment) => ({ id: moment.activityId ?? moment.id, reason: moment.title, startedAt: moment.startedAt, delegateId: moment.actorId ?? null })),
+    [moments],
+  );
+  // §remediation S2: the Rewind picker offers the full committed step range
+  // for terminal runs (committed steps are contiguous 1..stepSeq by
+  // integrity) — no run-wide steps fetch; the loaded-page numbers cover the
+  // live edge.
+  const stepNumbers = useMemo(() => {
+    const numbers = new Set(stepsVm.map((stepVm) => stepVm.step));
+    if (run?.status === 'completed' || run?.status === 'failed') {
+      for (let step = 1; step <= (run.stepSeq ?? 0); step += 1) numbers.add(step);
+    }
+    return [...numbers].sort((a, b) => a - b);
+  }, [stepsVm, run?.status, run?.stepSeq]);
+  const liveActivityFor = useCallback(
+    (delegateId: string) => liveActivities.find((item) => item.delegateId === delegateId) ?? undefined,
+    [liveActivities],
+  );
+
+  // §remediation S2: a rewind to a step outside the loaded pages keeps
+  // loading earlier pages until the target section exists (or the stream is
+  // fully loaded). The surface flashes the section once it renders.
+  useEffect(() => {
+    if (!jumpRequest) return;
+    if (stepsVm.some((stepVm) => stepVm.step === jumpRequest.step)) return;
+    // Nothing further to load (stream still resolving or fully loaded): the
+    // effect re-runs when the page set grows, so this is not a dead end.
+    if (!pagedStream.hasEarlier) return;
+    let attempts = 0;
+    const interval = window.setInterval(() => {
+      attempts += 1;
+      if (stepsVm.some((stepVm) => stepVm.step === jumpRequest.step) || attempts > 20) {
+        window.clearInterval(interval);
+        return;
+      }
+      pagedStream.loadEarlier();
+    }, 350);
+    return () => window.clearInterval(interval);
+    // The effect re-arms on every page growth (stepsVm) and on the live-edge
+    // total (hasEarlier), so the closure always sees current data.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jumpRequest, stepsVm, pagedStream.hasEarlier]);
 
   const terminal = run?.status === 'completed' || run?.status === 'failed';
   const live = run?.status === 'running' || run?.status === 'paused';
@@ -218,9 +273,9 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const selectedStep = useMemo(() => {
     if (selection.kind !== 'activity') return undefined;
     const moment = moments.find((item) => item.activityId === selection.activityId);
-    if (moment) return proceedingsMomentStep(moment, invocations);
+    if (moment) return proceedingsMomentStep(moment);
     return undefined;
-  }, [selection, moments, invocations]);
+  }, [selection, moments]);
   const effectiveExpandedSteps = useMemo(() => {
     if (!terminal) {
       const expanded = new Set(stepsVm.map((stepVm) => stepVm.step));
@@ -271,27 +326,19 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   }, [selection]);
 
   // -- Selection routing (ui-revamp §7.3) -------------------------------------
-  const resolveActivityId = (activityId: string): string =>
-    invocations.find((item) => item.id === activityId)?.activity_id ?? activityId;
-
   const selectActivity = (activityId: string, focusToolCallIdArg?: string) => {
-    const resolved = resolveActivityId(activityId);
-    const moment = moments.find((item) => item.activityId === resolved);
-    let step = moment ? proceedingsMomentStep(moment, invocations) : 0;
-    if (step === 0) {
-      // The v2 stream moment may not carry the activity id yet (projection
-      // gap); the committed invocation record always knows its step.
-      const invocation = invocations.find((item) => item.activity_id === resolved || item.id === resolved);
-      if (invocation) step = invocationStep(invocation);
-    }
+    // §remediation S2: stream moments carry the server activity id directly;
+    // no invocation-record resolution is needed on the selection path.
+    const moment = moments.find((item) => item.activityId === activityId);
+    const step = moment ? proceedingsMomentStep(moment) : 0;
     const currentStep = run?.stepSeq ?? 0;
     if (terminal || step < currentStep) {
-      onCursorChange({ mode: 'historical', stepSeq: step, activityId: resolved });
+      onCursorChange({ mode: 'historical', stepSeq: step, activityId });
     } else {
       onCursorChange({ mode: 'live' });
     }
     pendingFocusRef.current = focusToolCallIdArg;
-    onSelectionChange({ kind: 'activity', activityId: resolved });
+    onSelectionChange({ kind: 'activity', activityId });
     setFocusToolCallId(focusToolCallIdArg);
     setControlsOpen(false);
   };
@@ -482,8 +529,8 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
         control={controlQ.data}
         state={stateQ.data}
         delegates={delegates}
-        steps={steps}
-        invocations={invocations}
+        stepNumbers={stepNumbers}
+        liveActivities={liveActivities}
         pending={pending}
         historical={cursor.mode === 'historical'}
         blockingItemsCount={participation.items.filter((item) => isParticipationOutstanding(item)).length}
@@ -518,7 +565,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
           delegates={delegates}
           run={run}
           state={stateQ.data}
-          invocations={invocations}
+          liveActivity={liveActivityFor}
           selectedId={selection.kind === 'delegate' ? selection.delegateId : undefined}
           onSelect={selectDelegate}
         />
@@ -557,8 +604,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
           <ProceedingsSurface
             run={run}
             stepsVm={stepsVm}
-            events={events}
-            invocations={invocations}
+            moments={moments}
             delegates={delegates}
             live={live}
             density={density}

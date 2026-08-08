@@ -347,7 +347,7 @@ export class HarnessDatabase {
       // inserted above (MAX(event_seq) includes this step's events).
       const firstEventSeq = (this.stmt('SELECT COALESCE(MAX(event_seq),0) n FROM trace_events WHERE run_id=?').get(runId) as {n:number}).n - next.events.length;
       const inputs: NewRuntimeEvent[] = [];
-      next.events.forEach((item, index) => { if (item.visibility !== 'public' && item.visibility !== 'delegate_private') return; const domainEventId = `${runId}_evt_${String(firstEventSeq + index + 1).padStart(6, '0')}`; inputs.push({ runId, eventType: item.visibility === 'public' ? 'proceeding.public_event_committed' : 'proceeding.private_event_committed', authority: 'authoritative', visibility: item.visibility, channel: 'proceeding', committedStepId: stepId, ...(item.actorId ? { actorId: item.actorId } : {}), status: 'committed', summary: item.content, payload: { domainEventId, type: item.type, content: item.content, actorId: item.actorId, committedStepId: stepId } }); });
+      next.events.forEach((item, index) => { if (item.visibility !== 'public' && item.visibility !== 'delegate_private') return; const domainEventId = `${runId}_evt_${String(firstEventSeq + index + 1).padStart(6, '0')}`; inputs.push({ runId, eventType: item.visibility === 'public' ? 'proceeding.public_event_committed' : 'proceeding.private_event_committed', authority: 'authoritative', visibility: item.visibility, channel: 'proceeding', committedStepId: stepId, ...(item.actorId ? { actorId: item.actorId } : {}), status: 'committed', summary: item.content, payload: { ...(item.visibility === 'public' ? item.payload : {}), domainEventId, type: item.type, content: item.content, actorId: item.actorId, committedStepId: stepId } }); });
       inputs.push({ runId, eventType: 'proceeding.phase_changed', authority: 'authoritative', visibility: 'system', channel: 'proceeding', committedStepId: stepId, payload: { phaseBefore: run.phase, phaseAfter: next.phase, committedStepId: stepId, stepSeq } });
       if (attemptRow) inputs.push({ runId, eventType: 'step_attempt.committed', authority: 'authoritative', visibility: 'system', channel: 'technical', stepAttemptId: next.attempt!.id, committedStepId: stepId, status: 'committed', summary: `Step attempt ${attemptRow.intended_step_seq} committed.`, payload: { attemptId: next.attempt!.id, intendedStepSeq: attemptRow.intended_step_seq, phaseBefore: attemptRow.phase_before, resolutionType: attemptRow.resolution_type, workerEpoch: attemptRow.worker_epoch, committedStepId: stepId, stepSeq, phaseAfter: next.phase, stateAfterHash: hash, firstStreamSeq: 0, lastStreamSeq: 0 } });
       inputs.push({ runId, eventType: 'proceeding.step_committed', authority: 'authoritative', visibility: 'system', channel: 'proceeding', committedStepId: stepId, status: 'committed', summary, payload: { committedStepId: stepId, stepSeq, type, phaseBefore: run.phase, phaseAfter: next.phase, stateAfterHash: hash, firstStreamSeq: 0, lastStreamSeq: 0 } });
@@ -890,9 +890,12 @@ for (const change of effects.documentStatusChanges ?? []) {
     const crossRunTools = this.db.prepare('SELECT COUNT(*) AS n FROM tool_calls t LEFT JOIN invocations i ON i.id=t.invocation_id WHERE t.run_id=? AND t.invocation_id IS NOT NULL AND i.run_id!=t.run_id').get(runId) as { n: number };
     const crossRunNodes = this.db.prepare('SELECT COUNT(*) AS n FROM activity_trace_nodes n LEFT JOIN activities a ON a.id=n.activity_id WHERE n.run_id=? AND a.run_id!=n.run_id').get(runId) as { n: number };
     const entityQueriesAreRunScoped = crossRunInvocations.n === 0 && crossRunTools.n === 0 && crossRunNodes.n === 0;
-    // publicProjectionContainsNoPrivateData: the public stream projection
-    // materializes only public/system moments.
-    const privateMoments = this.db.prepare("SELECT COUNT(*) AS n FROM stream_moments WHERE run_id=? AND visibility NOT IN ('public','system')").get(runId) as { n: number };
+    // publicProjectionContainsNoPrivateData: the projection materializes
+    // public/system narrative moments plus omniscient operator activity
+    // (§remediation S2: live activity is operator-proceedings content and is
+    // filtered at READ time for public viewers); delegate-private content
+    // never materializes.
+    const privateMoments = this.db.prepare("SELECT COUNT(*) AS n FROM stream_moments WHERE run_id=? AND visibility NOT IN ('public','system','omniscient')").get(runId) as { n: number };
     const publicProjectionContainsNoPrivateData = privateMoments.n === 0;
     // scenarioSnapshotHashValid: the scenario snapshot's canonical hash
     // matches its content (tamper/partial-write detection).
@@ -957,6 +960,14 @@ for (const change of effects.documentStatusChanges ?? []) {
   listSteps(runId: string): unknown[] { return this.db.prepare('SELECT id,step_seq AS stepSeq,type,status,summary,created_at AS createdAt,completed_at AS completedAt FROM resolution_steps WHERE run_id=? ORDER BY step_seq').all(runId) as unknown[]; }
   stepRow(runId: string, stepId: string): Record<string, unknown> | undefined { return this.db.prepare('SELECT * FROM resolution_steps WHERE run_id=? AND id=?').get(runId, stepId) as Record<string, unknown> | undefined; }
   stepSeqById(runId: string, stepId: string): number | undefined { return (this.db.prepare('SELECT step_seq FROM resolution_steps WHERE id=? AND run_id=?').get(stepId, runId) as { step_seq: number } | undefined)?.step_seq; }
+  /** §remediation S2: the committed step's contiguous stream-event range —
+   * the step-boundary moment sorts at the step's first event, not the
+   * step_committed event's own late seq. */
+  stepStreamRange(runId: string, stepId: string): { first: number; last: number } | undefined {
+    const row = this.db.prepare('SELECT first_stream_seq AS first,last_stream_seq AS last FROM resolution_steps WHERE id=? AND run_id=?').get(stepId, runId) as { first: number; last: number } | undefined;
+    if (row === undefined || row.first === 0 && row.last === 0) return undefined;
+    return row;
+  }
   previousStateHash(runId: string, stepSeq: number): string | undefined { return (this.db.prepare('SELECT state_after_hash FROM resolution_steps WHERE run_id=? AND step_seq=?').get(runId, stepSeq) as { state_after_hash: string } | undefined)?.state_after_hash; }
   randomDraws(runId: string, stepSeq: number): unknown[] { return this.db.prepare('SELECT id,purpose,algorithm,seed,candidates_json AS candidatesJson,result_json AS resultJson FROM random_draws WHERE run_id=? AND step_seq=? ORDER BY id').all(runId, stepSeq) as unknown[]; }
   upsertInvocation(id: string, runId: string, delegateId: string, reason: string, status: string, stepAttemptId: string | null, activityId: string | null, payloadJson: string, createdAt: string): void { this.db.prepare('INSERT INTO invocations(id,run_id,delegate_id,reason,status,step_attempt_id,activity_id,payload_json,created_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING').run(id,runId,delegateId,reason,status,stepAttemptId,activityId,payloadJson,createdAt); }

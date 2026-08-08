@@ -127,6 +127,12 @@ export interface DeterministicMockOptions {
    * is retained for unscripted positions. Independent of provider
    * completion timing. */
   motionByRosterPosition?: Partial<Record<number, MotionInput>>;
+  /** §remediation S3 (§20.2): e2e-only hold — when the run's seed matches
+   * `holdSeed`, every provider call waits up to `holdMs` before answering,
+   * so the live activity state (running row, spinner) is observable BEFORE
+   * the step commits. Unset in production: no hold ever applies. */
+  holdSeed?: string;
+  holdMs?: number;
 }
 const freeText = (input: ProviderCallInput): ProviderCallResult => ({content:'Synthetic free text without a tool call.',toolCalls:[],rawRequest:{adapter:'deterministic-mock',reason:input.reason},rawResponse:{fault:'free_text'},usage:{inputTokens:100,outputTokens:40,cachedTokens:0},finishReason:'stop',providerRequestId:`mock_fault_${input.delegateId}`});
 export class DeterministicMockAdapter implements ProviderAdapter {
@@ -135,6 +141,18 @@ export class DeterministicMockAdapter implements ProviderAdapter {
   async probe(input: { reasoningEffort?: string } = {}): Promise<Record<string, unknown>> { const reasoningEffort=input.reasoningEffort??'high';return { adapterVersion:this.id,basicResponse:true,toolCall:true,sequentialTools:true,multipleReadOnlyTools:true,strictSchema:true,reasoningEfforts:{[reasoningEffort]:true},exposedReasoning:false,usageFields:{promptTokens:true,completionTokens:true,cachedTokens:true},providerRequestIds:true,timeoutBehavior:'deterministic mock has no transport timeout',invalidRequest:true,streaming:false,contextLimit:300000 }; }
   async countTokens(input: { text: string }): Promise<{ tokens: number; method: TokenCountMethod }> { return { tokens: Math.ceil(Buffer.byteLength(input.text,'utf8') / 2), method: 'byte_estimated' }; }
   async complete(input: ProviderCallInput): Promise<ProviderCallResult> {
+    // §remediation S3 (§20.2): deterministic e2e hold — the activity record
+    // and its running moment are already written when complete() runs, so
+    // the wait makes the in-flight state observable before the commit.
+    // Only the FIRST call of each activity holds, bounding the step's
+    // added latency to one wave.
+    const holdMs = this.options.holdSeed !== undefined && input.runSeed === this.options.holdSeed && input.continuation === 0 ? (this.options.holdMs ?? 0) : 0;
+    if (holdMs > 0) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, holdMs);
+        input.signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+      });
+    }
     const suffix = `${input.country} synthetic note ${input.continuation}.`;
     // Roster-position detection is id-format agnostic: legacy (`del_1`) and
     // run-scoped (`del_<hash>_0001`) delegate ids both end in the position.

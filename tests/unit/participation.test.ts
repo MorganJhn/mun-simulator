@@ -27,6 +27,7 @@ function window(overrides: Partial<ParticipationWindowView> = {}): Participation
     requiredDelegateIds: ['del_a'],
     receivedDelegateIds: [],
     openedStepId: 'run_test_step_000013',
+    openedStepSeq: 13,
     closedStepId: null,
     createdAt: '2026-08-07T02:00:00.000Z',
     updatedAt: '2026-08-07T02:00:00.000Z',
@@ -54,10 +55,8 @@ const DELEGATES = [
   { id: 'del_c', country: 'Brazil' },
 ];
 
-const STEPS = [{ id: 'run_test_step_000013', stepSeq: 13 }];
-
 function project(windows: ParticipationWindowView[], controllers: ControllerAssignmentView[] | undefined = []) {
-  return buildParticipationItems({ windows, controllers, steps: STEPS, delegates: DELEGATES });
+  return buildParticipationItems({ windows, controllers, delegates: DELEGATES });
 }
 
 describe('buildParticipationItems (§5.1)', () => {
@@ -113,7 +112,6 @@ describe('buildParticipationItems (§5.1)', () => {
     const afterA = buildParticipationItems({
       windows: [window({ requiredDelegateIds: ['del_a', 'del_b'], receivedDelegateIds: ['del_a'] })],
       controllers: [assignment('del_a', 'human'), assignment('del_b', 'assisted')],
-      steps: STEPS,
       delegates: DELEGATES,
     });
     expect(afterA.filter((item) => isParticipationOutstanding(item))).toHaveLength(1);

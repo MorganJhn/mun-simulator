@@ -255,7 +255,13 @@ export class ActivityExecutor {
 
   private consumeSubmissionForAttempt(ctx: AttemptContext, submissionId: string): void {
     const existing = this.consumedSubmissions.get(ctx.attemptId) ?? [];
-    if (!existing.includes(submissionId)) this.consumedSubmissions.set(ctx.attemptId, [...existing, submissionId]);
+    if (!existing.includes(submissionId)) {
+      this.consumedSubmissions.set(ctx.attemptId, [...existing, submissionId]);
+      // §remediation S4: live participation state — the consuming attempt
+      // announces the consumption so open participation surfaces refresh.
+      const row = this.store.submissionRows(ctx.runId).find((item) => item.id === submissionId) as { delegate_id?: string; opportunity_id?: string } | undefined;
+      this.spine.emit({ runId: ctx.runId, eventType: 'delegate.submission_updated', authority: 'observational', visibility: 'public', channel: 'proceeding', scope: 'committee', status: 'consumed', summary: 'Submission consumed.', payload: { submissionId, delegateId: row?.delegate_id ?? null, windowId: row?.opportunity_id ?? null, status: 'consumed' } });
+    }
   }
 
   async executePlan(ctx: AttemptContext, plan: ResolutionPlan, run: RunView): Promise<{ outcomes: ActivityOutcome[]; cancelled: boolean; deferred: boolean; windowSettlements: NonNullable<CommitEffects['participationWindowSettlements']> }> {
@@ -445,6 +451,22 @@ export class ActivityExecutor {
    * no commit follows). */
   settleWindowDirect(runId: string, windowId: string, status: 'settled' | 'cancelled'): void {
     this.delegateControl?.settleWindow(runId, windowId, status);
+    // §remediation S4: live participation state — the UI must see the
+    // settlement the moment it happens, not on the next step commit.
+    this.announceWindowSettlements(runId, [{ id: windowId, status }]);
+  }
+
+  /** §remediation S4: announce windows settled ATOMICALLY with a committing
+   * step (the commit-path settlements are applied inside the store
+   * transaction, so they never flow through settleWindowDirect). */
+  announceCommittedWindowSettlements(runId: string, settlements: NonNullable<CommitEffects['participationWindowSettlements']>): void {
+    this.announceWindowSettlements(runId, settlements);
+  }
+
+  private announceWindowSettlements(runId: string, settlements: Array<{ id: string; status: string }>): void {
+    for (const settlement of settlements) {
+      this.spine.emit({ runId, eventType: 'delegate.window_closed', authority: 'observational', visibility: 'public', channel: 'proceeding', scope: 'committee', status: settlement.status, summary: `Participation window ${settlement.status}.`, payload: { windowId: settlement.id, status: settlement.status } });
+    }
   }
 
   /** §remediation 7.2: the engine-side (non-plan) delegate answer — a

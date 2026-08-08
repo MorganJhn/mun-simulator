@@ -1,16 +1,13 @@
 import type {
   Delegate,
-  Invocation,
   ProceduralState,
-  ResolutionStep,
   Run,
   RunControlView,
   RunLifecycleState,
   RunSnapshot,
   ViewCursor,
 } from './types.js';
-import { displayPhase, eventLabel, nextStepLabel } from './present.js';
-import { invocationStep } from './committeeWorkspace.model.js';
+import { displayPhase, nextStepLabel } from './present.js';
 
 // ---------------------------------------------------------------------------
 // §3.4-§3.6: explicit selectors for temporal semantics. Lifecycle derives
@@ -51,13 +48,6 @@ export function selectDisplayCurrentSpeaker(
   const speaker = state?.activeSession?.currentSpeakerId;
   if (!speaker) return null;
   return delegates.find((delegate) => delegate.id === speaker)?.country ?? speaker;
-}
-
-/** Active delegates = distinct participants in the latest committed opportunity. */
-export function selectDisplayActiveDelegates(run: Run | undefined, invocations: Invocation[], latestStep: number): number {
-  if (!run || run.status === 'completed' || run.status === 'failed') return 0;
-  if (latestStep === 0) return 0;
-  return new Set(invocations.filter((item) => invocationStep(item) === latestStep).map((item) => item.delegate_id)).size;
 }
 
 export type ControlEnablement = {
@@ -110,20 +100,20 @@ export function selectShouldCollapseLeftRail(compact: boolean, inspectorOpen: bo
   return compact && inspectorOpen;
 }
 
-/** Spec §51: one snapshot for the play-by-play control panel. */
+/** Spec §51: one snapshot for the play-by-play control panel. §remediation
+ * S2: derives from run/control/state plus moment-derived facts (live
+ * activity delegate count) — never from full v1 record fetches. */
 export function deriveRunSnapshot(  run: Run | undefined,
   control: RunControlView | undefined,
   state: ProceduralState | undefined,
   delegates: Delegate[],
-  steps: ResolutionStep[],
-  invocations: Invocation[],
   pending: string | undefined,
+  activeDelegateCount: number,
 ): RunSnapshot {
-  const committedSteps = steps.length;
-  const lifecycleState = deriveLifecycleState(run, control, pending, committedSteps);
   const stepSeq = run?.stepSeq ?? 0;
-  const lastStep = steps.at(-1);
-  const finalStep = lastStep ? lastStep.stepSeq : null;
+  const committedSteps = stepSeq;
+  const lifecycleState = deriveLifecycleState(run, control, pending, committedSteps);
+  const finalStep = committedSteps > 0 ? committedSteps : null;
   const terminal = lifecycleState === 'completed' || lifecycleState === 'failed';
   const runComplete = run?.phase === 'run_complete';
 
@@ -131,11 +121,11 @@ export function deriveRunSnapshot(  run: Run | undefined,
   if (lifecycleState === 'completed') {
     currentStepLabel = 'Run completed';
   } else if (lifecycleState === 'failed') {
-    currentStepLabel = lastStep ? `Step ${stepSeq} · ${eventLabel(lastStep.type)}` : 'Run failed';
+    currentStepLabel = `Step ${stepSeq} · ${displayPhase(run, state)}`;
   } else if (lifecycleState === 'running' || lifecycleState === 'pause_queued' || lifecycleState === 'stopping') {
     currentStepLabel = run ? `Step ${stepSeq + 1} · ${displayPhase(run, state)}` : 'No step committed yet';
-  } else if (lastStep) {
-    currentStepLabel = `Step ${stepSeq} · ${eventLabel(lastStep.type)}`;
+  } else if (committedSteps > 0) {
+    currentStepLabel = `Step ${stepSeq} · ${displayPhase(run, state)}`;
   } else {
     currentStepLabel = 'No step committed yet';
   }
@@ -154,7 +144,7 @@ export function deriveRunSnapshot(  run: Run | undefined,
     nextStep: hasNext ? stepSeq + 1 : null,
     nextStepLabel: nextStepLabelValue,
     currentSpeakerId: selectDisplayCurrentSpeaker(run, state, delegates),
-    activeDelegateCount: selectDisplayActiveDelegates(run, invocations, stepSeq),
+    activeDelegateCount,
     totalDelegateCount: delegates.length,
     lifecycleState,
     playMode: 'manual',

@@ -16,7 +16,10 @@ const PROJECTOR_NAME = 'committee-stream-v1';
 // version mismatch is detected in syncTo and rebuilt before serving).
 // §audit STREAM-02: v3 — listener clusters derive counts from per-activity
 // statuses, never additive counters.
-const PROJECTION_VERSION = 3;
+// §remediation S2/S3: v4 — the projection carries omniscient activity
+// moments (live operator work before commit) and proceeding display
+// payloads; existing v3 projections rebuild automatically.
+const PROJECTION_VERSION = 4;
 
 export interface MomentDelta {
   /** Moment created by this event. */
@@ -90,6 +93,7 @@ export class CommitteeStreamProjector {
     // §10.7: while a rebuild holds the lease, drop live application — the
     // rebuild folds every event up to its snapshot, and any event past it is
     // picked up by the next syncTo/applyForSse from the advanced offset.
+    if (event.eventType === 'proceeding.step_committed') console.error('SSE_APPLY', event.streamSeq);
     if (this.moments.isRebuilding(event.runId, PROJECTOR_NAME)) return {};
     let delta: MomentDelta = {};
     // §10.5: moment write and projection offset advance in the same
@@ -108,7 +112,12 @@ export class CommitteeStreamProjector {
    * never skip an event that touched a moment).
    */
   deltaFor(event: RuntimeEvent): MomentDelta {
-    return this.apply(event);
+    try {
+      return this.apply(event);
+    } catch (error) {
+      console.error('APPLY_CRASH', event.eventType, event.streamSeq, (error as Error).stack);
+      throw error;
+    }
   }
 
   /** §11.3/§10.7: wipe the projection for one run and replay the whole stream. */
@@ -150,19 +159,25 @@ export class CommitteeStreamProjector {
   }
 
   private apply(event: RuntimeEvent): MomentDelta {
-    // §22.15: the projection is the public committee stream — delegate-private
-    // and omniscient events never materialize as moments (private content is
-    // served to omniscient viewers from the runtime-event stream, not the
-    // projection). This also keeps the live SSE patching path free of private
-    // moment payloads.
-    if (event.visibility !== 'public' && event.visibility !== 'system') return {};
+    // §remediation S2/S3: the projection is the OPERATOR proceedings stream.
+    // Public/system events carry the public narrative; activity lifecycle
+    // events (omniscient) materialize as operator-only ambient moments so
+    // the operator sees live work before any step commits. The view filter
+    // (listPage publicOnly) and the SSE emit filter keep omniscient moments
+    // away from public viewers. Delegate-private content never materializes.
+    if (event.visibility === 'delegate_private') return {};
     switch (event.eventType) {
-      // §audit STREAM-01: activity lifecycle (scheduled/started/completed/
-      // failed/cancelled) is emitted with omniscient visibility and can
-      // never pass the filter above — those branches were unreachable.
-      // Only activity.abandoned (system, recovery-service) reaches the
-      // activity moment path; operator activity status lives in the
-      // activity/trace API layer, not the public projection.
+      // §audit STREAM-01 (superseded by §remediation S3): activity lifecycle
+      // (scheduled/started/completed/failed/cancelled) is emitted with
+      // omniscient visibility and projects as operator ambient activity;
+      // public viewers never receive these moments.
+      case 'activity.scheduled': return this.activityMoment(event, 'scheduled');
+      case 'activity.started': return this.activityMoment(event, 'running');
+      case 'activity.waiting': return this.activityMoment(event, 'waiting');
+      case 'activity.completed': return this.activityMoment(event, 'completed');
+      case 'activity.failed': return this.activityMoment(event, 'failed');
+      case 'activity.cancelled':
+      case 'activity.skipped':
       case 'activity.abandoned': return this.activityMoment(event, 'cancelled');
       case 'proceeding.public_event_committed': return this.publicProceeding(event);
       case 'proceeding.step_committed': return this.stepBoundary(event);
@@ -177,7 +192,9 @@ export class CommitteeStreamProjector {
       case 'step_attempt.failed': return this.attemptNotice(event, 'failed');
       case 'step_attempt.cancelled':
       case 'step_attempt.abandoned': return this.attemptNotice(event, 'cancelled');
-      default: return {};
+      default:
+        if (event.eventType.startsWith('proceeding')) console.error('APPLY_DEFAULT', event.eventType, event.streamSeq, JSON.stringify(event.payload).slice(0, 200));
+        return {};
     }
   }
 
@@ -340,9 +357,15 @@ export class CommitteeStreamProjector {
       return existing.firstStreamSeq === event.streamSeq && existing.lastStreamSeq === event.streamSeq ? { created: momentId } : { updated: momentId };
     }
     const stepSeq = this.stepSeqOfStep(event.runId, event.committedStepId);
+    // §remediation S2: the projection carries the committed public event's
+    // display payload so the operator proceedings view renders from moments
+    // (no full-history event fetch on the default screen). The payload is
+    // nested under `payload` (plus the flat meta fields) — the view-model
+    // reconstruction reads metadata.payload for the event's domain fields.
+    const displayMetadata = { ...event.payload, payload: event.payload, domainEventId, stepSeq, eventId: event.id, occurredAt: event.occurredAt, actorId: event.actorId ?? null };
     if (existing) {
       const updated = this.withRevision(existing, { lastStreamSeq: event.streamSeq });
-      updated.metadata = { ...updated.metadata, stepSeq };
+      updated.metadata = { ...updated.metadata, ...displayMetadata };
       this.write(updated);
       return { updated: momentId };
     }
@@ -361,7 +384,7 @@ export class CommitteeStreamProjector {
       ...(event.actorId ? { actorId: event.actorId } : {}),
       status: 'completed',
       title: event.summary ?? payload.type ?? 'Proceeding',
-      metadata: { type: payload.type ?? null, domainEventId, stepSeq },
+      metadata: displayMetadata as unknown as Record<string, unknown>,
       startedAt: event.occurredAt,
       completedAt: event.occurredAt,
     };
@@ -373,7 +396,8 @@ export class CommitteeStreamProjector {
   private stepBoundary(event: RuntimeEvent): MomentDelta {
     const payload = event.payload as { committedStepId?: string; stepSeq?: number; type?: string; phaseBefore?: string; phaseAfter?: string; firstStreamSeq?: number; lastStreamSeq?: number; stateAfterHash?: string };
     const stepId = payload.committedStepId ?? '';
-    if (!stepId) return {};
+    if (!stepId) { console.error('BOUNDARY_NOID', event.streamSeq, JSON.stringify(payload)); return {}; }
+    console.error('BOUNDARY_APPLY', event.streamSeq, payload.stepSeq, stepId);
     const momentId = this.id(event.runId, 'step', stepId);
     const existing = this.moments.get(momentId);
     if (existing && existing.lastStreamSeq >= event.streamSeq) {
@@ -383,15 +407,23 @@ export class CommitteeStreamProjector {
     }
     const attemptId = this.store.attemptIdForCommittedStep(event.runId, stepId);
     const activityCount = this.store.countActivitiesForStep(event.runId, stepId);
+    // §remediation S2: the boundary sorts at the step's FIRST event, not at
+    // the step_committed event's own late seq. The commitStep payload used
+    // to hardcode 0/0; the authoritative range lives on resolution_steps.
+    const range = this.store.stepStreamRange(event.runId, stepId);
+    const stepFirstSeq = range?.first ?? (typeof payload.firstStreamSeq === 'number' && payload.firstStreamSeq > 0 ? payload.firstStreamSeq : event.streamSeq);
     const metadata = {
       stepId,
       stepSeq: payload.stepSeq ?? 0,
+      type: payload.type ?? '',
       attemptId,
       phaseBefore: payload.phaseBefore ?? '',
       phaseAfter: payload.phaseAfter ?? '',
-      firstStreamSeq: payload.firstStreamSeq ?? event.streamSeq,
-      lastStreamSeq: payload.lastStreamSeq ?? event.streamSeq,
+      firstStreamSeq: stepFirstSeq,
+      lastStreamSeq: range?.last ?? event.streamSeq,
       activityCount,
+      eventId: event.id,
+      occurredAt: event.occurredAt,
     };
     if (existing) {
       const updated = this.withRevision(existing, { lastStreamSeq: event.streamSeq });
@@ -402,8 +434,8 @@ export class CommitteeStreamProjector {
     const moment: StreamMoment = {
       id: momentId,
       runId: event.runId,
-      firstStreamSeq: payload.firstStreamSeq ?? event.streamSeq,
-      lastStreamSeq: payload.lastStreamSeq ?? event.streamSeq,
+      firstStreamSeq: stepFirstSeq,
+      lastStreamSeq: event.streamSeq,
       revision: 1,
       projectionVersion: PROJECTION_VERSION,
       kind: 'step_boundary',
@@ -533,7 +565,7 @@ export class CommitteeStreamProjector {
       ...(event.actorId ? { actorId: event.actorId } : {}),
       status: 'completed',
       title: event.summary ?? 'Presentation of the draft resolution',
-      metadata: { documentId: payload.documentId ?? null, revision: payload.revision ?? null, highlightedClauseIds: payload.highlightedClauseIds ?? [], stepSeq },
+      metadata: { ...event.payload, payload: event.payload, documentId: payload.documentId ?? null, revision: payload.revision ?? null, highlightedClauseIds: payload.highlightedClauseIds ?? [], stepSeq, eventId: event.id, occurredAt: event.occurredAt, actorId: event.actorId ?? null },
       startedAt: event.occurredAt,
       completedAt: event.occurredAt,
     };
@@ -543,7 +575,10 @@ export class CommitteeStreamProjector {
 
   /** §Phase-6: one selected question and its linked answer are ONE moment
    * bundle. The moment is created on selection (waiting), completed on the
-   * answer, and failed when the answering sponsor delivers nothing. */
+   * answer, and failed when the answering sponsor delivers nothing. The
+   * selection identity (type/content/asker/event) stays the moment's BASE
+   * metadata; the answer facts live in dedicated resolution* keys so the
+   * view model can reconstruct BOTH committed events (§17.3). */
   private questionExchangeMoment(event: RuntimeEvent): MomentDelta {
     const payload = event.payload as { questionId?: string; documentId?: string; clauseId?: string | null; seed?: string; citedClauseIds?: string[]; type?: string };
     const questionId = payload.questionId ?? event.id;
@@ -555,25 +590,42 @@ export class CommitteeStreamProjector {
     const stepSeq = this.stepSeqOfStep(event.runId, event.committedStepId);
     const answered = payload.type === 'document.question_answered';
     const unanswered = payload.type === 'document.question_unanswered';
+    if (existing) {
+      const updated = this.withRevision(existing, {
+        status: answered ? 'completed' : unanswered ? 'failed' : 'waiting',
+        lastStreamSeq: event.streamSeq,
+        ...(answered || unanswered ? { completedAt: event.occurredAt } : {}),
+      });
+      updated.metadata = {
+        ...updated.metadata,
+        resolutionType: payload.type ?? '',
+        resolutionContent: event.summary ?? '',
+        resolutionEventId: event.id,
+        resolutionActorId: event.actorId ?? null,
+        resolutionOccurredAt: event.occurredAt,
+        resolutionPayload: event.payload,
+      };
+      this.write(updated);
+      return { updated: momentId };
+    }
     const moment: StreamMoment = {
       id: momentId,
       runId: event.runId,
-      firstStreamSeq: existing?.firstStreamSeq ?? event.streamSeq,
+      firstStreamSeq: event.streamSeq,
       lastStreamSeq: event.streamSeq,
-      revision: existing ? existing.revision + 1 : 1,
+      revision: 1,
       projectionVersion: PROJECTION_VERSION,
       kind: 'question_exchange',
       hierarchyLevel: 'secondary',
       visibility: 'public',
       ...(event.committedStepId ? { committedStepId: event.committedStepId } : {}),
       ...(event.actorId ? { actorId: event.actorId } : {}),
-      status: answered ? 'completed' : unanswered ? 'failed' : 'waiting',
+      status: 'waiting',
       title: event.summary ?? 'Question on the draft resolution',
-      metadata: { questionId, documentId: payload.documentId ?? null, clauseId: payload.clauseId ?? null, seed: payload.seed ?? null, citedClauseIds: payload.citedClauseIds ?? [], stepSeq },
-      startedAt: existing?.startedAt ?? event.occurredAt,
-      ...(answered || unanswered ? { completedAt: event.occurredAt } : {}),
+      metadata: { ...event.payload, payload: event.payload, questionId, documentId: payload.documentId ?? null, clauseId: payload.clauseId ?? null, seed: payload.seed ?? null, citedClauseIds: payload.citedClauseIds ?? [], stepSeq, eventId: event.id, occurredAt: event.occurredAt, actorId: event.actorId ?? null },
+      startedAt: event.occurredAt,
     };
     this.write(moment);
-    return existing ? { updated: momentId } : { created: momentId };
+    return { created: momentId };
   }
 }

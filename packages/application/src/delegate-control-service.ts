@@ -33,6 +33,10 @@ export interface ParticipationWindowView {
    * this window — derived from the authoritative submission rows. */
   receivedDelegateIds: string[];
   openedStepId: string;
+  /** §remediation S4: opening step sequence resolved server-side (the
+   * participation UI must not fetch run-wide step records to label a
+   * window). */
+  openedStepSeq: number | null;
   closedStepId: string | null;
   createdAt: string;
   updatedAt: string;
@@ -227,6 +231,7 @@ export class DelegateControlService {
     // §audit PERF-02: responder sets come from ONE grouped query shared by
     // every window of the projection — never O(W × S) submission loads.
     const receivedDelegateIds = responderSets?.get(String(row.id)) ?? [];
+    const openedStepId = String(row.opened_step_id);
     return {
       id: String(row.id),
       runId: String(row.run_id),
@@ -238,7 +243,11 @@ export class DelegateControlService {
       revision: Number(row.revision ?? 1),
       requiredDelegateIds,
       receivedDelegateIds,
-      openedStepId: String(row.opened_step_id),
+      openedStepId,
+      // §remediation S4: the displayable opening step sequence travels with
+      // the window so the participation UI never fetches run-wide step
+      // records just to label an open action.
+      openedStepSeq: this.store.openedStepSeq(openedStepId) ?? null,
       closedStepId: row.closed_step_id as string | null,
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),

@@ -120,7 +120,7 @@ describe('stream projection (v2)', () => {
       for (let guard = 0; guard < 40 && !seen.some((item) => item.event === 'step.committed'); guard += 1) await drain();
       controller.abort();
       expect(seen.some((item) => item.event === 'step.committed')).toBe(true);
-      const allowed = new Set(['stream.moment_added', 'stream.moment_updated', 'activity.updated', 'trace.node_added', 'trace.node_updated', 'trace.node_completed', 'step.committed', 'run.control_updated', 'run.status_changed']);
+      const allowed = new Set(['stream.moment_added', 'stream.moment_updated', 'activity.updated', 'trace.node_added', 'trace.node_updated', 'trace.node_completed', 'step.committed', 'run.control_updated', 'run.status_changed', 'participation.updated']);
       for (const item of seen) expect(allowed.has(item.event)).toBe(true);
       const ids = seen.map((item) => item.id);
       // Several messages may share one stream_seq (moment delta + mapped

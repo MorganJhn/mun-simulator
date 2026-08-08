@@ -215,6 +215,9 @@ export const ParticipationWindowViewSchema = Type.Object({
   requiredDelegateIds: Type.Array(OpaqueId()),
   receivedDelegateIds: Type.Array(OpaqueId()),
   openedStepId: OpaqueId(),
+  /** §remediation S2: the step sequence the window opened in, resolved
+   * server-side so participation UIs need no run-wide steps fetch. */
+  openedStepSeq: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
   closedStepId: Type.Union([OpaqueId(), Type.Null()]),
   createdAt: Type.String(),
   updatedAt: Type.String(),

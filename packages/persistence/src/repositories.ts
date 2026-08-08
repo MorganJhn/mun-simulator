@@ -455,10 +455,12 @@ export class SqliteStreamMomentRepository implements StreamMomentRepository {
     // The generation is an explicit write-time contract: every moment (live
     // or rebuilt) carries the projection generation it was written under, so
     // the integrity check can prove no stale-generation rows survive.
+    // §9.3: generation-keyed rows — a shadow rebuild's chunk upserts land on
+    // the NEXT generation's rows, never the active ones.
     this.db.prepare(`
       INSERT INTO stream_moments(id,run_id,first_stream_seq,last_stream_seq,revision,projection_version,kind,hierarchy_level,visibility,activity_id,step_attempt_id,committed_step_id,actor_id,status,title,summary,metadata_json,started_at,completed_at,projector_name,projection_generation)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-      ON CONFLICT(id) DO UPDATE SET
+      ON CONFLICT(id,projection_generation) DO UPDATE SET
         last_stream_seq=excluded.last_stream_seq, revision=excluded.revision, projection_version=excluded.projection_version,
         hierarchy_level=excluded.hierarchy_level, visibility=excluded.visibility, activity_id=excluded.activity_id,
         step_attempt_id=excluded.step_attempt_id, committed_step_id=excluded.committed_step_id, actor_id=excluded.actor_id,
@@ -471,15 +473,24 @@ export class SqliteStreamMomentRepository implements StreamMomentRepository {
       JSON.stringify(moment.metadata), moment.startedAt, moment.completedAt ?? null, 'committee-stream-v1', generation);
   }
   get(momentId: string): StreamMoment | undefined {
-    const row = this.db.prepare("SELECT * FROM stream_moments WHERE id=? AND projector_name='committee-stream-v1'").get(momentId) as Record<string, unknown> | undefined;
+    // §9.3: reads filter on the ACTIVE generation — during a shadow rebuild
+    // the old generation stays the readable projection until the flip.
+    const row = this.db.prepare("SELECT * FROM stream_moments WHERE id=? AND projector_name='committee-stream-v1' AND projection_generation=COALESCE((SELECT active_generation FROM stream_projection_state WHERE run_id=stream_moments.run_id AND projector_name='committee-stream-v1'),0)").get(momentId) as Record<string, unknown> | undefined;
+    return row ? this.mapRow(row) : undefined;
+  }
+  /** §9.3: internal projector lookup under the WRITE generation — the shadow
+   * rebuild reads the moments it is building, not the active (old) ones, so
+   * updates chain onto the rebuilt rows instead of re-creating moments. */
+  getInGeneration(momentId: string, runId: string, generation: number): StreamMoment | undefined {
+    const row = this.db.prepare("SELECT * FROM stream_moments WHERE id=? AND run_id=? AND projector_name='committee-stream-v1' AND projection_generation=?").get(momentId, runId, generation) as Record<string, unknown> | undefined;
     return row ? this.mapRow(row) : undefined;
   }
   listForRun(runId: string, projectorName = 'committee-stream-v1'): StreamMoment[] {
-    return (this.db.prepare('SELECT * FROM stream_moments WHERE run_id=? AND projector_name=? ORDER BY first_stream_seq,last_stream_seq,id').all(runId, projectorName) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
+    return (this.db.prepare('SELECT * FROM stream_moments WHERE run_id=? AND projector_name=? AND projection_generation=COALESCE((SELECT active_generation FROM stream_projection_state WHERE run_id=stream_moments.run_id AND projector_name=stream_moments.projector_name),0) ORDER BY first_stream_seq,last_stream_seq,id').all(runId, projectorName) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
   }
   listPage(runId: string, offset: number, limit: number, publicOnly = false, projectorName = 'committee-stream-v1'): StreamMoment[] {
     const filter = publicOnly ? " AND visibility IN ('public','system')" : '';
-    return (this.db.prepare(`SELECT * FROM stream_moments WHERE run_id=? AND projector_name=?${filter} ORDER BY first_stream_seq,id LIMIT ? OFFSET ?`).all(runId, projectorName, limit, offset) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
+    return (this.db.prepare(`SELECT * FROM stream_moments WHERE run_id=? AND projector_name=? AND projection_generation=COALESCE((SELECT active_generation FROM stream_projection_state WHERE run_id=stream_moments.run_id AND projector_name=stream_moments.projector_name),0)${filter} ORDER BY first_stream_seq,id LIMIT ? OFFSET ?`).all(runId, projectorName, limit, offset) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
   }
   /** §corrective S3: the tail page of the IMMUTABLE order
    * (first_stream_seq, id) — `last_stream_seq` is deliberately not part of
@@ -487,7 +498,7 @@ export class SqliteStreamMomentRepository implements StreamMomentRepository {
    * re-anchor loaded pages). */
   listTail(runId: string, limit: number, publicOnly = false, projectorName = 'committee-stream-v1'): StreamMoment[] {
     const filter = publicOnly ? " AND visibility IN ('public','system')" : '';
-    const rows = this.db.prepare(`SELECT * FROM stream_moments WHERE run_id=? AND projector_name=?${filter} ORDER BY first_stream_seq DESC,id DESC LIMIT ?`).all(runId, projectorName, limit) as Array<Record<string, unknown>>;
+    const rows = this.db.prepare(`SELECT * FROM stream_moments WHERE run_id=? AND projector_name=? AND projection_generation=COALESCE((SELECT active_generation FROM stream_projection_state WHERE run_id=stream_moments.run_id AND projector_name=stream_moments.projector_name),0)${filter} ORDER BY first_stream_seq DESC,id DESC LIMIT ?`).all(runId, projectorName, limit) as Array<Record<string, unknown>>;
     return rows.reverse().map((row) => this.mapRow(row));
   }
   /** The page strictly OLDER than `before`, ascending (the caller prepends it
@@ -495,37 +506,37 @@ export class SqliteStreamMomentRepository implements StreamMomentRepository {
    * id) only. */
   listBefore(runId: string, before: MomentCursor, limit: number, publicOnly = false, projectorName = 'committee-stream-v1'): StreamMoment[] {
     const filter = publicOnly ? " AND visibility IN ('public','system')" : '';
-    const rows = this.db.prepare(`SELECT * FROM stream_moments WHERE run_id=? AND projector_name=?${filter} AND (first_stream_seq<? OR (first_stream_seq=? AND id<?)) ORDER BY first_stream_seq DESC,id DESC LIMIT ?`).all(runId, projectorName, before.firstStreamSeq, before.firstStreamSeq, before.id, limit) as Array<Record<string, unknown>>;
+    const rows = this.db.prepare(`SELECT * FROM stream_moments WHERE run_id=? AND projector_name=? AND projection_generation=COALESCE((SELECT active_generation FROM stream_projection_state WHERE run_id=stream_moments.run_id AND projector_name=stream_moments.projector_name),0)${filter} AND (first_stream_seq<? OR (first_stream_seq=? AND id<?)) ORDER BY first_stream_seq DESC,id DESC LIMIT ?`).all(runId, projectorName, before.firstStreamSeq, before.firstStreamSeq, before.id, limit) as Array<Record<string, unknown>>;
     return rows.reverse().map((row) => this.mapRow(row));
   }
   /** The page strictly NEWER than `after`, ascending. */
   listAfter(runId: string, after: MomentCursor, limit: number, publicOnly = false, projectorName = 'committee-stream-v1'): StreamMoment[] {
     const filter = publicOnly ? " AND visibility IN ('public','system')" : '';
-    return (this.db.prepare(`SELECT * FROM stream_moments WHERE run_id=? AND projector_name=?${filter} AND (first_stream_seq>? OR (first_stream_seq=? AND id>?)) ORDER BY first_stream_seq,id LIMIT ?`).all(runId, projectorName, after.firstStreamSeq, after.firstStreamSeq, after.id, limit) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
+    return (this.db.prepare(`SELECT * FROM stream_moments WHERE run_id=? AND projector_name=? AND projection_generation=COALESCE((SELECT active_generation FROM stream_projection_state WHERE run_id=stream_moments.run_id AND projector_name=stream_moments.projector_name),0)${filter} AND (first_stream_seq>? OR (first_stream_seq=? AND id>?)) ORDER BY first_stream_seq,id LIMIT ?`).all(runId, projectorName, after.firstStreamSeq, after.firstStreamSeq, after.id, limit) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
   }
   /** Whether any moment exists strictly older than `before` (the keyset
    * predicate mirrored — bounded by LIMIT 1, never a full scan). */
   hasBefore(runId: string, before: MomentCursor, publicOnly = false, projectorName = 'committee-stream-v1'): boolean {
     const filter = publicOnly ? " AND visibility IN ('public','system')" : '';
-    const row = this.db.prepare(`SELECT 1 FROM stream_moments WHERE run_id=? AND projector_name=?${filter} AND (first_stream_seq<? OR (first_stream_seq=? AND id<?)) ORDER BY first_stream_seq DESC,id DESC LIMIT 1`).get(runId, projectorName, before.firstStreamSeq, before.firstStreamSeq, before.id);
+    const row = this.db.prepare(`SELECT 1 FROM stream_moments WHERE run_id=? AND projector_name=? AND projection_generation=COALESCE((SELECT active_generation FROM stream_projection_state WHERE run_id=stream_moments.run_id AND projector_name=stream_moments.projector_name),0)${filter} AND (first_stream_seq<? OR (first_stream_seq=? AND id<?)) ORDER BY first_stream_seq DESC,id DESC LIMIT 1`).get(runId, projectorName, before.firstStreamSeq, before.firstStreamSeq, before.id);
     return row !== undefined;
   }
   /** Whether any moment exists strictly newer than `after`. */
   hasAfter(runId: string, after: MomentCursor, publicOnly = false, projectorName = 'committee-stream-v1'): boolean {
     const filter = publicOnly ? " AND visibility IN ('public','system')" : '';
-    const row = this.db.prepare(`SELECT 1 FROM stream_moments WHERE run_id=? AND projector_name=?${filter} AND (first_stream_seq>? OR (first_stream_seq=? AND id>?)) ORDER BY first_stream_seq,id LIMIT 1`).get(runId, projectorName, after.firstStreamSeq, after.firstStreamSeq, after.id);
+    const row = this.db.prepare(`SELECT 1 FROM stream_moments WHERE run_id=? AND projector_name=? AND projection_generation=COALESCE((SELECT active_generation FROM stream_projection_state WHERE run_id=stream_moments.run_id AND projector_name=stream_moments.projector_name),0)${filter} AND (first_stream_seq>? OR (first_stream_seq=? AND id>?)) ORDER BY first_stream_seq,id LIMIT 1`).get(runId, projectorName, after.firstStreamSeq, after.firstStreamSeq, after.id);
     return row !== undefined;
   }
   countForRun(runId: string, publicOnly = false, projectorName = 'committee-stream-v1'): number {
     const filter = publicOnly ? " AND visibility IN ('public','system')" : '';
-    return (this.db.prepare(`SELECT COUNT(*) AS n FROM stream_moments WHERE run_id=? AND projector_name=?${filter}`).get(runId, projectorName) as { n: number }).n;
+    return (this.db.prepare(`SELECT COUNT(*) AS n FROM stream_moments WHERE run_id=? AND projector_name=? AND projection_generation=COALESCE((SELECT active_generation FROM stream_projection_state WHERE run_id=stream_moments.run_id AND projector_name=stream_moments.projector_name),0)${filter}`).get(runId, projectorName) as { n: number }).n;
   }
   deleteForRun(runId: string, projectorName = 'committee-stream-v1'): void {
     this.db.prepare('DELETE FROM stream_moments WHERE run_id=? AND projector_name=?').run(runId, projectorName);
   }
-  getProjectionState(runId: string, projectorName: string): { projectionVersion: number; lastStreamSeq: number; projectionGeneration: number; rebuildInProgress: boolean } | undefined {
-    const row = this.db.prepare('SELECT projection_version,last_stream_seq,projection_generation,rebuild_in_progress FROM stream_projection_state WHERE run_id=? AND projector_name=?').get(runId, projectorName) as { projection_version: number; last_stream_seq: number; projection_generation: number; rebuild_in_progress: number } | undefined;
-    return row ? { projectionVersion: row.projection_version, lastStreamSeq: row.last_stream_seq, projectionGeneration: row.projection_generation, rebuildInProgress: row.rebuild_in_progress === 1 } : undefined;
+  getProjectionState(runId: string, projectorName: string): { projectionVersion: number; lastStreamSeq: number; projectionGeneration: number; activeGeneration: number; rebuildInProgress: boolean } | undefined {
+    const row = this.db.prepare('SELECT projection_version,last_stream_seq,projection_generation,active_generation,rebuild_in_progress FROM stream_projection_state WHERE run_id=? AND projector_name=?').get(runId, projectorName) as { projection_version: number; last_stream_seq: number; projection_generation: number; active_generation: number; rebuild_in_progress: number } | undefined;
+    return row ? { projectionVersion: row.projection_version, lastStreamSeq: row.last_stream_seq, projectionGeneration: row.projection_generation, activeGeneration: row.active_generation, rebuildInProgress: row.rebuild_in_progress === 1 } : undefined;
   }
   /** §10.7: transactionally claim the per-run rebuild lease AND allocate the
    * next projection generation in one statement; false if another rebuild
@@ -557,6 +568,21 @@ export class SqliteStreamMomentRepository implements StreamMomentRepository {
   resetProjectionState(runId: string, projectorName: string, projectionVersion: number, lastStreamSeq: number): void {
     this.db.prepare('INSERT INTO stream_projection_state(run_id,projector_name,projection_version,last_stream_seq,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(run_id,projector_name) DO UPDATE SET projection_version=excluded.projection_version,last_stream_seq=excluded.last_stream_seq,updated_at=excluded.updated_at')
       .run(runId, projectorName, projectionVersion, lastStreamSeq, new Date().toISOString());
+  }
+  /** §9.3: the shadow-rebuild FLIP — one atomic statement makes the next
+   * generation the readable one: active_generation := projection_generation
+   * (already bumped by the claim), version/tail anchored, lease released.
+   * Refused (false) if the lease is not held. */
+  flipProjection(runId: string, projectorName: string, projectionVersion: number, lastStreamSeq: number): boolean {
+    const flipped = this.db.prepare('UPDATE stream_projection_state SET active_generation=projection_generation,projection_version=?,last_stream_seq=?,rebuild_in_progress=0,updated_at=? WHERE run_id=? AND projector_name=? AND rebuild_in_progress=1')
+      .run(projectionVersion, lastStreamSeq, new Date().toISOString(), runId, projectorName);
+    return flipped.changes > 0;
+  }
+  /** §9.3: bounded cleanup of superseded generations (called after the flip,
+   * outside the critical transaction). Returns rows deleted. */
+  deleteGenerationBefore(runId: string, projectorName: string, activeGeneration: number, limit: number): number {
+    const deleted = this.db.prepare('DELETE FROM stream_moments WHERE run_id=? AND projector_name=? AND projection_generation<? LIMIT ?').run(runId, projectorName, activeGeneration, limit);
+    return deleted.changes;
   }
   private mapRow(row: Record<string, unknown>): StreamMoment {
     const optionalFields = (name: string, key: string): { [k: string]: string } => {
@@ -766,6 +792,31 @@ function rowToConflict(row: Record<string, unknown>): DocumentConflict {
     status: String(row.status) as DocumentConflict['status'],
     resolution: row.resolution_json === null ? null : (JSON.parse(String(row.resolution_json)) as DocumentConflict['resolution']),
   };
+}
+
+/** §9.4: deterministic event -> affected-moment mapping, written in the
+ * same projection transaction as the moment update. Lets SSE historical
+ * replay and live delivery replay resolve the exact moment an event touched
+ * without re-running projector mutation logic. */
+export class SqliteProjectionEffectRepository {
+  constructor(private readonly db: Sqlite) {}
+
+  upsert(runId: string, projectorName: string, projectionVersion: number, streamSeq: number, effectKind: 'none' | 'created' | 'updated', momentId: string | null): void {
+    // Idempotent under re-application: the same (run, projector, version,
+    // seq) deterministically produces the same effect.
+    this.db.prepare('INSERT INTO stream_projection_effects(run_id,projector_name,projection_version,stream_seq,effect_kind,moment_id) VALUES(?,?,?,?,?,?) ON CONFLICT(run_id,projector_name,projection_version,stream_seq) DO UPDATE SET effect_kind=excluded.effect_kind,moment_id=excluded.moment_id')
+      .run(runId, projectorName, projectionVersion, streamSeq, effectKind, momentId);
+  }
+
+  get(runId: string, projectorName: string, projectionVersion: number, streamSeq: number): { effectKind: 'none' | 'created' | 'updated'; momentId: string | null } | undefined {
+    const row = this.db.prepare('SELECT effect_kind AS k,moment_id AS m FROM stream_projection_effects WHERE run_id=? AND projector_name=? AND projection_version=? AND stream_seq=?').get(runId, projectorName, projectionVersion, streamSeq) as { k: string; m: string | null } | undefined;
+    return row ? { effectKind: row.k as 'none' | 'created' | 'updated', momentId: row.m } : undefined;
+  }
+
+  listAfter(runId: string, projectorName: string, projectionVersion: number, afterStreamSeq: number, limit: number): Array<{ streamSeq: number; effectKind: 'none' | 'created' | 'updated'; momentId: string | null }> {
+    return (this.db.prepare('SELECT stream_seq AS s,effect_kind AS k,moment_id AS m FROM stream_projection_effects WHERE run_id=? AND projector_name=? AND projection_version=? AND stream_seq>? ORDER BY stream_seq LIMIT ?').all(runId, projectorName, projectionVersion, afterStreamSeq, limit) as Array<{ s: number; k: string; m: string | null }>)
+      .map((row) => ({ streamSeq: row.s, effectKind: row.k as 'none' | 'created' | 'updated', momentId: row.m }));
+  }
 }
 
 /** Type re-export used by legacy code until it migrates (see index.ts). */

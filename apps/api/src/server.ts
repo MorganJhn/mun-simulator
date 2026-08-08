@@ -160,11 +160,17 @@ const buffered:unknown[]=[];const replayTail=app.spine.latestSeq(runId);const li
     // the backlog in bounded pages, then flush buffered appends; anything
     // arriving after the flush is delivered directly through the reorder
     // buffer, so out-of-order callbacks still emit in ascending order.
-    // §8: the live edge subscribes to BROKER DELIVERIES — the broker has
-    // already applied the projector for delivery, so no second applyForSse
-    // happens here. Replayed history is the exception: it is applied
-    // (idempotently) on this path only.
-    const buffered:RuntimeDelivery[]=[];const replayTail=app.spine.latestSeq(runId);let replayFinished=false;
+    // §8/§9: the live edge subscribes to BROKER DELIVERIES — the broker has
+    // already applied the projector for delivery, so no second application
+    // happens here. Replayed history is resolved from the deterministic
+    // projection-effects table (§9.4) via StreamQueryService (§9.5) — the
+    // read path is never an accidental projection writer.
+    const buffered:RuntimeDelivery[]=[];let replayFinished=false;
+    // Ensure the projection covers the tail BEFORE capturing it: deliveries
+    // during the ensure are ≤ the captured tail and are replayed from the
+    // store (the listener drops them while replay is unfinished).
+    app.streamQuery.ensureProjectedToCapturedTail(runId);
+    const replayTail=app.spine.latestSeq(runId);
     const off=app.liveDeliveries.subscribe((delivery)=>{if(delivery.event.runId!==runId)return;if(!replayFinished){if(delivery.event.streamSeq>replayTail)buffered.push(delivery);return;}enqueue(delivery);});
     detach=off;
     app.subscribeLive(runId);
@@ -175,7 +181,11 @@ const buffered:unknown[]=[];const replayTail=app.spine.latestSeq(runId);const li
       if(page.length===0)break;
       for(const event of page){
         if(event.streamSeq>replayTail)break;
-        enqueue({event,delta:app.projector.applyForSse(event)});
+        const delta=app.streamQuery.updateFor(event);
+        // Defensive fallback for an event the projection never applied (the
+        // ensure covered the tail, so this is unreachable in practice):
+        // applying is idempotent and records the effect row.
+        enqueue({event,delta:delta??app.projector.applyForSse(event)});
         // Backpressure: wait for the socket to drain between pages of
         // replay; enqueue() emits synchronously through the buffer.
         await writeChunk('');

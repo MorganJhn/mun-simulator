@@ -1,17 +1,26 @@
 /**
- * Committee stream projector (revision directive §11).
+ * Committee stream projector (revision directive §11; Phase 4 §9).
  *
  * Consumes runtime events in order and materializes them into stable
  * `stream_moments`. Every moment update bumps revision by exactly one;
  * applying an event is idempotent per stream sequence, so replaying an
  * event already folded into a moment is a no-op.
+ *
+ * §9.4: every application writes a deterministic stream_projection_effects
+ * row in the SAME transaction as the moment update, so replay consumers
+ * resolve the event -> affected-moment mapping without re-running mutation
+ * logic. §9.3: rebuilds build the next projection GENERATION in bounded
+ * chunks behind the active generation and flip atomically.
  */
-import { HarnessDatabase, SqliteStreamMomentRepository, DeterministicIdGenerator } from '../../persistence/src/index.js';
+import { HarnessDatabase, SqliteProjectionEffectRepository, SqliteStreamMomentRepository, DeterministicIdGenerator } from '../../persistence/src/index.js';
 import type { RuntimeEvent } from '../../domain/src/runtime-event.js';
 import type { StreamMoment, StreamMomentHierarchyLevel, StreamMomentStatus } from '../../domain/src/stream-moment.js';
 import type { RuntimeEventService } from './runtime-event-service.js';
 
-const PROJECTOR_NAME = 'committee-stream-v1';
+export const PROJECTOR_NAME = 'committee-stream-v1';
+// §9.1: one projection transaction per bounded page — long runs never hold
+// one giant SQLite write lock.
+const PROJECTION_BATCH_SIZE = 500;
 // §10.6: bumping this forces a rebuild of existing projections (stored
 // version mismatch is detected in syncTo and rebuilt before serving).
 // §audit STREAM-02: v3 — listener clusters derive counts from per-activity
@@ -19,7 +28,7 @@ const PROJECTOR_NAME = 'committee-stream-v1';
 // §remediation S2/S3: v4 — the projection carries omniscient activity
 // moments (live operator work before commit) and proceeding display
 // payloads; existing v3 projections rebuild automatically.
-const PROJECTION_VERSION = 4;
+export const PROJECTION_VERSION = 4;
 
 export interface MomentDelta {
   /** Moment created by this event. */
@@ -42,10 +51,15 @@ interface ClusterMetadata {
 
 export class CommitteeStreamProjector {
   private readonly moments: SqliteStreamMomentRepository;
+  private readonly effects: SqliteProjectionEffectRepository;
   private readonly ids = new DeterministicIdGenerator();
+  /** Effects recorded by apply() since the last flush; flushed inside the
+   * same projection transaction as the moment writes. */
+  private readonly pendingEffects: Array<{ runId: string; streamSeq: number; kind: 'none' | 'created' | 'updated'; momentId: string | null }> = [];
 
   constructor(private readonly store: HarnessDatabase, private readonly spine: RuntimeEventService) {
     this.moments = new SqliteStreamMomentRepository(store.db);
+    this.effects = new SqliteProjectionEffectRepository(store.db);
   }
 
   latestProjectedSeq(runId: string): number {
@@ -66,26 +80,46 @@ export class CommitteeStreamProjector {
   /** Read one materialized moment (for SSE payloads). */
   moment(momentId: string): StreamMoment | undefined { return this.moments.get(momentId); }
 
-  /** Apply every stored event up to `upto` (inclusive) that is not projected yet. */
-  syncTo(runId: string, upto: number): number {
+  /** §9.1: apply stored events up to `upto` (inclusive) that are not
+   * projected yet, in bounded pages — ONE transaction per page. Honors a
+   * caller work budget (`maxEvents` / `maxMs`); the result reports how
+   * far it got and whether the target is covered. */
+  syncTo(
+    runId: string,
+    upto: number,
+    options?: { maxEvents?: number; maxMs?: number },
+  ): { applied: number; lastStreamSeq: number; complete: boolean } {
     // §10.6: a stored projection version that differs from the runtime version
     // must not continue from its old offset — rebuild before serving.
     const state = this.moments.getProjectionState(runId, PROJECTOR_NAME);
     if (state && state.projectionVersion !== PROJECTION_VERSION) {
       this.rebuild(runId);
     }
-    const from = this.latestProjectedSeq(runId) + 1;
-    if (from > upto) return 0;
-    const events = this.spine.store.list(runId, from - 1, upto - from + 1);
+    // §9.3: a shadow rebuild owns the projection until its flip — normal
+    // catch-up must not interleave with the next generation's chunks.
+    if (this.moments.isRebuilding(runId, PROJECTOR_NAME)) {
+      return { applied: 0, lastStreamSeq: this.latestProjectedSeq(runId), complete: false };
+    }
+    const deadlineMs = options?.maxMs !== undefined ? Date.now() + options.maxMs : undefined;
     let applied = 0;
-    this.store.transaction(() => {
-      for (const event of events) {
-        this.apply(event);
-        this.moments.setProjectionState(runId, PROJECTOR_NAME, PROJECTION_VERSION, event.streamSeq);
-        applied += 1;
-      }
-    });
-    return applied;
+    let cursor = this.latestProjectedSeq(runId);
+    while (cursor < upto) {
+      if (options?.maxEvents !== undefined && applied >= options.maxEvents) break;
+      if (deadlineMs !== undefined && Date.now() >= deadlineMs) break;
+      const events = this.spine.store.list(runId, cursor, Math.min(PROJECTION_BATCH_SIZE, upto - cursor));
+      if (events.length === 0) break;
+      this.store.transaction(() => {
+        for (const event of events) {
+          if (options?.maxEvents !== undefined && applied >= options.maxEvents) break;
+          this.apply(event);
+          this.moments.setProjectionState(runId, PROJECTOR_NAME, PROJECTION_VERSION, event.streamSeq);
+          applied += 1;
+        }
+        this.flushEffects();
+      });
+      cursor = events.at(-1)!.streamSeq;
+    }
+    return { applied, lastStreamSeq: cursor, complete: cursor >= upto };
   }
 
   /** Apply one event (used by the live SSE handler) and report what it changed.
@@ -100,9 +134,14 @@ export class CommitteeStreamProjector {
 
     const projected = this.latestProjectedSeq(event.runId);
 
-    // Already-projected replay: apply() is idempotent and returns the delta.
+    // Already-projected replay: apply() is idempotent and returns the delta,
+    // but the effect was recorded when the event was FIRST applied — report
+    // only, never re-record (there is no transaction to flush into).
     if (event.streamSeq <= projected) {
-      return this.apply(event);
+      const before = this.pendingEffects.length;
+      const delta = this.apply(event);
+      this.pendingEffects.length = before;
+      return delta;
     }
 
     // Do not materialize N ahead of missing durable history.
@@ -128,6 +167,7 @@ export class CommitteeStreamProjector {
         PROJECTION_VERSION,
         event.streamSeq,
       );
+      this.flushEffects();
     });
 
     return delta;
@@ -139,36 +179,61 @@ export class CommitteeStreamProjector {
    * never skip an event that touched a moment).
    */
   deltaFor(event: RuntimeEvent): MomentDelta {
-    return this.apply(event);
+    // Read-only report for an already-projected event: the effect row was
+    // written on first application, so nothing is recorded here.
+    const before = this.pendingEffects.length;
+    const delta = this.apply(event);
+    this.pendingEffects.length = before;
+    return delta;
   }
 
-  /** §11.3/§10.7: wipe the projection for one run and replay the whole stream. */
+  /** §11.3/§9.3: rebuild the projection for one run BEHIND the active
+   * generation. The claim allocates the next generation; chunks build it in
+   * bounded transactions while readers keep seeing the old generation; the
+   * flip atomically makes the new generation active; the old generation is
+   * then deleted in bounded cleanup. */
   rebuild(runId: string): { appliedEvents: number; lastStreamSeq: number; projectionVersion: number; alreadyInProgress: boolean } {
-    // §10.7: the claim (lease + next generation), wipe, replay, offset
-    // advance, and release are ONE transaction — no observable interval with
-    // rebuild_in_progress set while old moments still exist.
+    // §10.7: the claim (lease + next generation) is one statement — a
+    // competing claim neither advances the generation nor touches anything.
     let alreadyInProgress = false;
-    let applied = 0;
-    let latest = 0;
     this.store.transaction(() => {
       alreadyInProgress = !this.moments.claimRebuild(runId, PROJECTOR_NAME);
-      if (alreadyInProgress) return; // a competing rebuild owns the lease.
-      this.moments.deleteForRun(runId);
-      // §corrective S1: explicit reset path — the CAS state advancement must
-      // not block a rebuild from re-anchoring the offset at 0.
-      this.moments.resetProjectionState(runId, PROJECTOR_NAME, PROJECTION_VERSION, 0);
-      latest = this.spine.latestSeq(runId);
-      const events = this.spine.store.list(runId, 0, latest);
-      for (const event of events) {
-        this.apply(event);
-        this.moments.setProjectionState(runId, PROJECTOR_NAME, PROJECTION_VERSION, event.streamSeq);
-        applied += 1;
-      }
-      this.moments.releaseRebuild(runId, PROJECTOR_NAME);
     });
     if (alreadyInProgress) {
       return { appliedEvents: 0, lastStreamSeq: this.spine.latestSeq(runId), projectionVersion: PROJECTION_VERSION, alreadyInProgress: true };
     }
+    // The write generation is now G+1 (live apply() during the rebuild is
+    // dropped by applyForSse; the rebuild itself folds everything).
+    const tail = this.spine.latestSeq(runId);
+    let applied = 0;
+    let cursor = 0;
+    let lastAppliedSeq = 0;
+    while (cursor < tail) {
+      const events = this.spine.store.list(runId, cursor, Math.min(PROJECTION_BATCH_SIZE, tail - cursor));
+      if (events.length === 0) break;
+      this.store.transaction(() => {
+        for (const event of events) {
+          this.apply(event);
+          applied += 1;
+        }
+        this.flushEffects();
+      });
+      lastAppliedSeq = events.at(-1)!.streamSeq;
+      cursor = lastAppliedSeq;
+    }
+    // §9.3: the atomic flip — the next generation becomes the readable one,
+    // the rebuilt tail anchors the offset, the lease releases. One UPDATE.
+    const flipped = this.store.transaction(() => this.moments.flipProjection(runId, PROJECTOR_NAME, PROJECTION_VERSION, lastAppliedSeq));
+    if (!flipped) {
+      // The lease vanished mid-build (competing release) — nothing to do.
+      return { appliedEvents: 0, lastStreamSeq: this.spine.latestSeq(runId), projectionVersion: PROJECTION_VERSION, alreadyInProgress: true };
+    }
+    // Bounded cleanup of the superseded generation, outside the flip.
+    const active = this.moments.getProjectionState(runId, PROJECTOR_NAME)?.activeGeneration ?? 0;
+    let deleted = 0;
+    do {
+      deleted = this.moments.deleteGenerationBefore(runId, PROJECTOR_NAME, active, PROJECTION_BATCH_SIZE);
+    } while (deleted > 0);
     this.spine.emit({
       runId,
       eventType: 'technical.projection_rebuilt',
@@ -177,13 +242,39 @@ export class CommitteeStreamProjector {
       channel: 'technical',
       status: 'completed',
       summary: `Stream projection rebuilt for ${runId}.`,
-      payload: { moments: applied, latestStreamSeq: latest, projectionVersion: PROJECTION_VERSION },
+      payload: { moments: applied, latestStreamSeq: lastAppliedSeq, projectionVersion: PROJECTION_VERSION },
     });
-    return { appliedEvents: applied, lastStreamSeq: latest, projectionVersion: PROJECTION_VERSION, alreadyInProgress: false };
+    return { appliedEvents: applied, lastStreamSeq: lastAppliedSeq, projectionVersion: PROJECTION_VERSION, alreadyInProgress: false };
+  }
+
+  /** §9.4: record + flush the deterministic effect rows for the events this
+   * transaction applied. Flushing in a LATER transaction is always safe —
+   * effects are deterministic per event. */
+  private flushEffects(): void {
+    for (const effect of this.pendingEffects) {
+      this.effects.upsert(effect.runId, PROJECTOR_NAME, PROJECTION_VERSION, effect.streamSeq, effect.kind, effect.momentId);
+    }
+    this.pendingEffects.length = 0;
   }
 
   private apply(event: RuntimeEvent): MomentDelta {
-    return this.applyInner(event);
+    const delta = this.applyInner(event);
+    // §9.4: the event -> affected-moment mapping is deterministic; record it
+    // (flushed in the enclosing projection transaction).
+    this.pendingEffects.push({
+      runId: event.runId,
+      streamSeq: event.streamSeq,
+      kind: delta.created !== undefined ? 'created' : delta.updated !== undefined ? 'updated' : 'none',
+      momentId: delta.created ?? delta.updated ?? null,
+    });
+    return delta;
+  }
+
+  /** §9.3: internal reads under the WRITE generation — during a shadow
+   * rebuild, updates must chain onto the next generation's rows, not the
+   * active (old) ones. */
+  private existing(momentId: string, runId: string): StreamMoment | undefined {
+    return this.moments.getInGeneration(momentId, runId, this.generation(runId));
   }
 
   private applyInner(event: RuntimeEvent): MomentDelta {
@@ -246,7 +337,7 @@ export class CommitteeStreamProjector {
     const activityType = payload.activityType ?? 'activity';
     if (activityType === 'listen_to_speech') return this.listenerCluster(event, status);
     const momentId = this.id(event.runId, 'activity', event.activityId);
-    const existing = this.moments.get(momentId);
+    const existing = this.existing(momentId, event.runId);
     if (existing && existing.lastStreamSeq >= event.streamSeq) {
       // §10.8.1: idempotent replay writes nothing but still reports the delta
       // it originally produced, so incremental pages never skip an event.
@@ -300,7 +391,7 @@ export class CommitteeStreamProjector {
     const triggerRef = payload.triggerRef ?? '';
     const attemptId = event.stepAttemptId ?? '';
     const momentId = this.id(event.runId, 'listener_cluster', `${attemptId}:${triggerRef}`);
-    const existing = this.moments.get(momentId);
+    const existing = this.existing(momentId, event.runId);
     if (existing && existing.lastStreamSeq >= event.streamSeq) {
       // §10.8.1: idempotent replay writes nothing but still reports the delta
       // it originally produced, so incremental pages never skip an event.
@@ -377,7 +468,7 @@ export class CommitteeStreamProjector {
     if (payload.type === 'document.question_selected' || payload.type === 'document.question_answered' || payload.type === 'document.question_unanswered') return this.questionExchangeMoment(event);
     const domainEventId = payload.domainEventId ?? '';
     const momentId = this.id(event.runId, 'proceeding', domainEventId || event.id);
-    const existing = this.moments.get(momentId);
+    const existing = this.existing(momentId, event.runId);
     if (existing && existing.lastStreamSeq >= event.streamSeq) {
       // §10.8.1: idempotent replay writes nothing but still reports the delta
       // it originally produced, so incremental pages never skip an event.
@@ -425,7 +516,7 @@ export class CommitteeStreamProjector {
     const stepId = payload.committedStepId ?? '';
     if (!stepId) return {};
     const momentId = this.id(event.runId, 'step', stepId);
-    const existing = this.moments.get(momentId);
+    const existing = this.existing(momentId, event.runId);
     if (existing && existing.lastStreamSeq >= event.streamSeq) {
       // §10.8.1: idempotent replay writes nothing but still reports the delta
       // it originally produced, so incremental pages never skip an event.
@@ -483,7 +574,7 @@ export class CommitteeStreamProjector {
   /** §9.8 control events and status changes: ambient notices. */
   private controlNotice(event: RuntimeEvent): MomentDelta {
     const momentId = this.id(event.runId, 'control', event.id);
-    const existing = this.moments.get(momentId);
+    const existing = this.existing(momentId, event.runId);
     if (existing && existing.lastStreamSeq >= event.streamSeq) {
       // §10.8.1: idempotent replay writes nothing but still reports the delta
       // it originally produced, so incremental pages never skip an event.
@@ -517,7 +608,7 @@ export class CommitteeStreamProjector {
     const attemptId = event.stepAttemptId ?? '';
     if (!attemptId) return {};
     const momentId = this.id(event.runId, 'attempt', attemptId);
-    const existing = this.moments.get(momentId);
+    const existing = this.existing(momentId, event.runId);
     if (existing && existing.lastStreamSeq >= event.streamSeq) {
       // §10.8.1: idempotent replay writes nothing but still reports the delta
       // it originally produced, so incremental pages never skip an event.
@@ -572,7 +663,7 @@ export class CommitteeStreamProjector {
   private presentationMoment(event: RuntimeEvent): MomentDelta {
     const payload = event.payload as { documentId?: string; revision?: number; highlightedClauseIds?: string[]; type?: string };
     const momentId = this.id(event.runId, 'document_presentation', payload.documentId ?? event.id);
-    const existing = this.moments.get(momentId);
+    const existing = this.existing(momentId, event.runId);
     if (existing && existing.lastStreamSeq >= event.streamSeq) {
       return existing.firstStreamSeq === event.streamSeq && existing.lastStreamSeq === event.streamSeq ? { created: momentId } : { updated: momentId };
     }
@@ -609,7 +700,7 @@ export class CommitteeStreamProjector {
     const payload = event.payload as { questionId?: string; documentId?: string; clauseId?: string | null; seed?: string; citedClauseIds?: string[]; type?: string };
     const questionId = payload.questionId ?? event.id;
     const momentId = this.id(event.runId, 'question_exchange', questionId);
-    const existing = this.moments.get(momentId);
+    const existing = this.existing(momentId, event.runId);
     if (existing && existing.lastStreamSeq >= event.streamSeq) {
       return existing.firstStreamSeq === event.streamSeq && existing.lastStreamSeq === event.streamSeq ? { created: momentId } : { updated: momentId };
     }

@@ -107,7 +107,7 @@ describe('migrations', () => {
   it('applies all migration versions on a fresh database', () => {
     const store = openStore();
     const versions = (store.db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>).map((row) => row.version);
-    expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]);
+    expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41]);
     for (const table of ['runtime_events', 'run_stream_sequences', 'step_attempts', 'activities', 'activity_trace_nodes', 'run_control', 'stream_moments', 'stream_projection_state']) {
       expect(store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)).toBeDefined();
     }
@@ -150,7 +150,7 @@ describe('migrations', () => {
     // Reopen: migrations 5-12 must reapply over the legacy data.
     const upgraded = new HarnessDatabase(path);
     const versions = (upgraded.db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>).map((row) => row.version);
-    expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]);
+    expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41]);
     expect(upgraded.db.prepare('SELECT step_seq FROM resolution_steps WHERE id=?').get(`${runId}_step_000001`)).toMatchObject({ step_seq: 1 });
     upgraded.close();
   });
@@ -337,7 +337,7 @@ describe('SqliteStreamMomentRepository', () => {
     const repo = new SqliteStreamMomentRepository(store.db);
     expect(repo.getProjectionState(runId, 'committee')).toBeUndefined();
     repo.setProjectionState(runId, 'committee', 1, 120);
-    expect(repo.getProjectionState(runId, 'committee')).toEqual({ projectionVersion: 1, lastStreamSeq: 120, projectionGeneration: 0, rebuildInProgress: false });
+    expect(repo.getProjectionState(runId, 'committee')).toEqual({ projectionVersion: 1, lastStreamSeq: 120, projectionGeneration: 0, activeGeneration: 0, rebuildInProgress: false });
   });
 });
 

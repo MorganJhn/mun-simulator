@@ -85,6 +85,9 @@ export interface ExportTableDescriptor {
    * join — the export never materializes attempt/activity maps. */
   authoritativeJoin?: string;
   authoritativeExpression?: string;
+  /** §9.3: extra row predicate (direct-scope tables only) — e.g. exports of
+   * stream_moments must never leak a superseded projection generation. */
+  whereSql?: string;
 }
 export const EXPORT_TABLES = {
   resolutionSteps: { table: 'resolution_steps', recordType: 'step', orderBy: ['step_seq', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
@@ -116,7 +119,7 @@ export const EXPORT_TABLES = {
   activities: { table: 'activities', recordType: 'activity', orderBy: ['started_stream_seq', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' }, authoritativeJoin: 'LEFT JOIN step_attempts att ON att.id = activities.step_attempt_id', authoritativeExpression: "CASE WHEN att.status = 'committed' THEN 1 ELSE 0 END" },
   activityTraceNodes: { table: 'activity_trace_nodes', recordType: 'activity_trace_node', orderBy: ['ordinal', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' }, authoritativeJoin: 'LEFT JOIN activities act ON act.id = activity_trace_nodes.activity_id LEFT JOIN step_attempts att ON att.id = act.step_attempt_id', authoritativeExpression: "CASE WHEN att.status = 'committed' THEN 1 ELSE 0 END" },
   runtimeEvents: { table: 'runtime_events', recordType: 'runtime_event', orderBy: ['stream_seq', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
-  streamMoments: { table: 'stream_moments', recordType: 'stream_moment', orderBy: ['last_stream_seq', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
+  streamMoments: { table: 'stream_moments', recordType: 'stream_moment', orderBy: ['last_stream_seq', 'id', 'projection_generation'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' }, whereSql: "stream_moments.projection_generation=COALESCE((SELECT active_generation FROM stream_projection_state WHERE run_id=stream_moments.run_id AND projector_name=stream_moments.projector_name),0)" },
   runControl: { table: 'run_control', recordType: 'run_control', orderBy: ['run_id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
   // §Step 4A §9-§11: Phase-4 deliberation-room tables. Orders follow the
   // recommended total orders, verified against the migration 025 PKs.
@@ -222,6 +225,8 @@ export class HarnessDatabase {
     37: '037_planning_snapshot_indexes.sql',
     38: '038_control_assignment_created_at.sql',
     39: '039_submission_context_version.sql',
+    40: '040_projection_effects_and_active_generation.sql',
+    41: '041_generation_keyed_moments.sql',
   };
   private applyMigrations(): void {
     this.db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
@@ -931,8 +936,12 @@ for (const change of effects.documentStatusChanges ?? []) {
     const seqRow = this.db.prepare('SELECT next_stream_seq AS n FROM run_stream_sequences WHERE run_id=?').get(runId) as { n: number } | undefined;
     const maxEvent = this.db.prepare('SELECT COALESCE(MAX(stream_seq),0) AS n FROM runtime_events WHERE run_id=?').get(runId) as { n: number };
     const streamCursorIsMonotonic = seqRow === undefined || seqRow.n === maxEvent.n;
-    const projectionStates = this.db.prepare('SELECT projector_name,projection_version,projection_generation,last_stream_seq FROM stream_projection_state WHERE run_id=?').all(runId) as Array<{ projector_name: string; projection_version: number; projection_generation: number; last_stream_seq: number }>;
-    const projectionVersionMatches = projectionStates.every((state) => { const moments = this.db.prepare('SELECT DISTINCT projection_version AS v,projection_generation AS g FROM stream_moments WHERE run_id=? AND projector_name=?').all(runId, state.projector_name) as Array<{ v: number; g: number }>; return moments.every((row) => row.v === state.projection_version && row.g === state.projection_generation); });
+    const projectionStates = this.db.prepare('SELECT projector_name,projection_version,projection_generation,active_generation,rebuild_in_progress,last_stream_seq FROM stream_projection_state WHERE run_id=?').all(runId) as Array<{ projector_name: string; projection_version: number; projection_generation: number; active_generation: number; rebuild_in_progress: number; last_stream_seq: number }>;
+    // §9.3: moments must match the ACTIVE generation (the generation readers
+    // filter on). A shadow rebuild legitimately holds mixed generations until
+    // its flip, so the lease exempts the generation half of the check; the
+    // version half must always hold.
+    const projectionVersionMatches = projectionStates.every((state) => { const moments = this.db.prepare('SELECT DISTINCT projection_version AS v,projection_generation AS g FROM stream_moments WHERE run_id=? AND projector_name=?').all(runId, state.projector_name) as Array<{ v: number; g: number }>; return moments.every((row) => row.v === state.projection_version && (state.rebuild_in_progress === 1 || row.g === state.active_generation)); });
     const regressedMoments = this.db.prepare('SELECT COUNT(*) AS n FROM stream_moments WHERE run_id=? AND last_stream_seq<first_stream_seq').get(runId) as { n: number };
     const projectionRowsNeverRegress = regressedMoments.n === 0;
     // entityQueriesAreRunScoped: attempt-scoped rows never point at entities
@@ -1167,6 +1176,7 @@ for (const change of effects.documentStatusChanges ?? []) {
         ? `${descriptor.table}.*, ${descriptor.authoritativeExpression} AS authoritative`
         : '*';
       const join = options?.authoritative && descriptor.authoritativeJoin ? ` ${descriptor.authoritativeJoin}` : '';
+      if (descriptor.whereSql !== undefined) where.push(descriptor.whereSql);
       return {
         sql: `SELECT ${select} FROM ${descriptor.table}${join} WHERE ${descriptor.table}.${descriptor.scope.runIdColumn}=?${where.length > 0 ? ` AND ${where.join(' AND ')}` : ''} ORDER BY ${orderSql}`,
         bind: [runId],
@@ -1724,6 +1734,7 @@ export {
   SqliteRuntimeEventStore,
   SqliteStepAttemptRepository,
   SqliteStreamMomentRepository,
+  SqliteProjectionEffectRepository,
   SqliteTraceRepository,
   SqliteWorkerLeaseRepository,
 } from './repositories.js';

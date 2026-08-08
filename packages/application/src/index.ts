@@ -21,6 +21,7 @@ import { CommitteeStreamProjector } from './stream-projector.js';
 import { buildLiveUpdate, type LiveUpdateEnvelope } from './live-update.js';
 import { SqlitePollingPublisher } from './polling-publisher.js';
 import { SqliteRuntimeDeliveryBroker, type RuntimeDeliveryBroker } from './runtime-delivery-broker.js';
+import { StreamQueryService } from './stream-query-service.js';
 import {ConflictError, ForbiddenError, NotFoundError, ValidationError} from './errors.js';
 import { CreateRunIdempotency } from './create-run-idempotency.js';
 import type { MUNView } from './visibility.js';
@@ -91,6 +92,9 @@ export class HarnessApplication {
   /** §8: the ONE process-local ordered delivery owner (cursor + fanout).
    * SSE subscribes to deliveries here; it never re-projects the live edge. */
   readonly liveDeliveries: RuntimeDeliveryBroker;
+  /** §9.5: the ONLY read-path entry to stream projection — routes never
+   * decide projection mutation behavior themselves. */
+  readonly streamQuery: StreamQueryService;
   /** §audit PERF-05: explicit live-subscription (SSE clients keep their run
    * polled even after it completes). */
   subscribeLive(runId: string): void { this.pollingPublisher.subscribe(runId); }
@@ -114,6 +118,7 @@ export class HarnessApplication {
     this.spine = new RuntimeEventService(eventStore, this.liveDeliveries);
     this.projector = new CommitteeStreamProjector(store, this.spine);
     this.liveDeliveries.attachProjector?.(this.projector);
+    this.streamQuery = new StreamQueryService(store, this.spine, this.projector);
     this.pollingPublisher = new SqlitePollingPublisher({
       broker: this.liveDeliveries,
       // §audit PERF-05: only executing runs are polled by default; completed

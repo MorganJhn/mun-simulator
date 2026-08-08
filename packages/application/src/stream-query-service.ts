@@ -1,0 +1,114 @@
+/**
+ * StreamQueryService (§9.5) — the ONLY read-path entry to stream projection.
+ *
+ * Routes must never decide projection mutation behavior themselves. This
+ * service owns the decision: reads first ensure the projection covers the
+ * captured durable tail (paged, one transaction per page), then serve from
+ * the deterministic projection-effects table (event -> affected moment)
+ * written in the same transaction as the moments.
+ */
+import { HarnessDatabase, SqliteProjectionEffectRepository, SqliteStreamMomentRepository } from '../../persistence/src/index.js';
+import type { RuntimeEvent } from '../../domain/src/runtime-event.js';
+import type { StreamMoment } from '../../domain/src/stream-moment.js';
+import type { RuntimeEventService } from './runtime-event-service.js';
+import { PROJECTOR_NAME, PROJECTION_VERSION, type CommitteeStreamProjector, type MomentDelta } from './stream-projector.js';
+export interface MomentSnapshotPage {
+  moments: StreamMoment[];
+  hasBefore: boolean;
+  hasAfter: boolean;
+}
+
+export interface MomentUpdate {
+  streamSeq: number;
+  effectKind: 'none' | 'created' | 'updated';
+  /** Current revision of the affected moment (active generation), or
+   * undefined for a 'none' effect. */
+  moment: StreamMoment | undefined;
+  delta: MomentDelta;
+}
+
+export class StreamQueryService {
+  private readonly moments: SqliteStreamMomentRepository;
+  private readonly effects: SqliteProjectionEffectRepository;
+
+  constructor(
+    store: HarnessDatabase,
+    private readonly spine: RuntimeEventService,
+    private readonly projector: CommitteeStreamProjector,
+  ) {
+    this.moments = new SqliteStreamMomentRepository(store.db);
+    this.effects = new SqliteProjectionEffectRepository(store.db);
+  }
+
+  /** §9.5: make sure the projection covers the captured durable tail before
+   * serving reads. Bounded per page; may run until the tail is covered. */
+  ensureProjectedToCapturedTail(runId: string): number {
+    const tail = this.spine.latestSeq(runId);
+    return this.projector.syncTo(runId, tail).lastStreamSeq;
+  }
+
+  /** §9.5: keyset-paginated moment snapshot (immutable order
+   * (first_stream_seq, id), newest last). Exactly one of `before`/`after`
+   * selects direction; with neither, the newest `limit` moments are served. */
+  snapshot(
+    runId: string,
+    options: { before?: { firstStreamSeq: number; id: string }; after?: { firstStreamSeq: number; id: string }; limit: number; publicOnly?: boolean },
+  ): MomentSnapshotPage {
+    const limit = Math.min(Math.max(1, Math.floor(options.limit)), 500);
+    if (options.before !== undefined) {
+      const moments = this.moments.listBefore(runId, options.before, limit, options.publicOnly);
+      const last = moments.at(-1);
+      return {
+        moments,
+        hasBefore: this.moments.hasBefore(runId, options.before, options.publicOnly),
+        hasAfter: last === undefined ? false : this.moments.hasAfter(runId, { firstStreamSeq: last.firstStreamSeq, id: last.id }, options.publicOnly),
+      };
+    }
+    if (options.after !== undefined) {
+      const moments = this.moments.listAfter(runId, options.after, limit, options.publicOnly);
+      return {
+        moments,
+        hasBefore: this.moments.hasBefore(runId, { firstStreamSeq: moments[0]?.firstStreamSeq ?? options.after.firstStreamSeq, id: moments[0]?.id ?? options.after.id }, options.publicOnly),
+        hasAfter: this.moments.hasAfter(runId, options.after, options.publicOnly),
+      };
+    }
+    const moments = this.moments.listTail(runId, limit, options.publicOnly);
+    const last = moments.at(-1);
+    return {
+      moments,
+      hasBefore: moments.length > 0 && this.moments.hasBefore(runId, { firstStreamSeq: moments[0]!.firstStreamSeq, id: moments[0]!.id }, options.publicOnly),
+      hasAfter: last === undefined ? false : this.moments.hasAfter(runId, { firstStreamSeq: last.firstStreamSeq, id: last.id }, options.publicOnly),
+    };
+  }
+
+  /** §9.4: deterministic event -> affected-moment mapping for an event the
+   * projection has already applied. `undefined` when no effect row exists
+   * (the event was never applied — the caller falls back to applying it). */
+  updateFor(event: RuntimeEvent): MomentDelta | undefined {
+    const row = this.effects.get(event.runId, PROJECTOR_NAME, PROJECTION_VERSION, event.streamSeq);
+    if (row === undefined || row.momentId === null) return {};
+    const delta: MomentDelta = {};
+    if (row.effectKind === 'created') delta.created = row.momentId;
+    if (row.effectKind === 'updated') delta.updated = row.momentId;
+    return delta;
+  }
+
+  /** §9.4: the deterministic update list after a stream sequence, with the
+   * current revision of each affected moment attached. */
+  updates(runId: string, afterStreamSeq: number, limit = 500): MomentUpdate[] {
+    const rows = this.effects.listAfter(runId, PROJECTOR_NAME, PROJECTION_VERSION, Math.max(0, Math.floor(afterStreamSeq)), Math.min(Math.max(1, Math.floor(limit)), 1000));
+    return rows.map((row) => {
+      const delta: MomentDelta = {};
+      if (row.momentId !== null) {
+        if (row.effectKind === 'created') delta.created = row.momentId;
+        if (row.effectKind === 'updated') delta.updated = row.momentId;
+      }
+      return {
+        streamSeq: row.streamSeq,
+        effectKind: row.effectKind,
+        moment: row.momentId === null ? undefined : this.projector.moment(row.momentId),
+        delta,
+      };
+    });
+  }
+}

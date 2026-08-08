@@ -175,12 +175,21 @@ export interface StreamMomentRepository {
   /** Write a moment under an explicit projection generation (§10.5). */
   upsert(moment: StreamMoment, generation: number): void;
   get(momentId: string): StreamMoment | undefined;
+  /** §9.3: internal lookup under an explicit (write) generation — the shadow
+   * rebuild chains updates onto the generation it is building. */
+  getInGeneration(momentId: string, runId: string, generation: number): StreamMoment | undefined;
   /** Chronological moments for a run, newest last. */
   listForRun(runId: string, projectorName?: string): StreamMoment[];
   listPage(runId: string, offset: number, limit: number, publicOnly?: boolean, projectorName?: string): StreamMoment[];
   countForRun(runId: string, publicOnly?: boolean, projectorName?: string): number;
   deleteForRun(runId: string, projectorName?: string): void;
-  getProjectionState(runId: string, projectorName: string): { projectionVersion: number; lastStreamSeq: number; projectionGeneration?: number; rebuildInProgress?: boolean } | undefined;
+  /** §9.3: the atomic shadow-rebuild flip — next generation becomes the
+   * readable one, tail anchors, lease releases. False if the lease is not
+   * held. */
+  flipProjection(runId: string, projectorName: string, projectionVersion: number, lastStreamSeq: number): boolean;
+  /** §9.3: bounded cleanup of superseded generations (post-flip). */
+  deleteGenerationBefore(runId: string, projectorName: string, activeGeneration: number, limit: number): number;
+  getProjectionState(runId: string, projectorName: string): { projectionVersion: number; lastStreamSeq: number; projectionGeneration?: number; activeGeneration?: number; rebuildInProgress?: boolean } | undefined;
   setProjectionState(runId: string, projectorName: string, projectionVersion: number, lastStreamSeq: number): void;
 }
 

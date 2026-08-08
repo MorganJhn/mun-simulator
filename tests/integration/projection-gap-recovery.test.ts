@@ -93,7 +93,7 @@ describe('projection gap recovery (§corrective S1, post-9afd2cc §17)', () => {
 
     // A subsequent syncTo is a no-op (already converged).
     const applied = app.projector.syncTo(run.id, after.streamSeq);
-    expect(applied).toBe(0);
+    expect(applied).toMatchObject({ applied: 0, lastStreamSeq: after.streamSeq, complete: true });
     expect(app.projector.latestProjectedSeq(run.id)).toBe(after.streamSeq);
     const repo = new SqliteStreamMomentRepository(store.db);
     const moments = repo.listForRun(run.id);

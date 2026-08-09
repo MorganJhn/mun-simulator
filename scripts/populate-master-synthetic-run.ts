@@ -539,40 +539,67 @@ async function populateConferenceRun() {
       );
     }
 
-    // 7. Enrich LLM Reasoning & Prompts in provider_messages
+    // 7. Enrich LLM Reasoning & Prompts in provider_messages and activity_trace_nodes
     const pmsgs = store.db.prepare(`
-      SELECT pm.id, s.delegate_id, pm.normalized_content
+      SELECT pm.id, s.delegate_id, pm.normalized_content, pm.activity_id, pm.invocation_id
       FROM provider_messages pm
       LEFT JOIN agent_sessions s ON s.id=pm.session_id
       WHERE pm.run_id=? AND pm.role='assistant'
-    `).all(runId) as Array<{ id: string; delegate_id: string | null; normalized_content: string }>;
+    `).all(runId) as Array<{ id: string; delegate_id: string | null; normalized_content: string; activity_id: string | null; invocation_id: string | null }>;
 
     for (const pm of pmsgs) {
       const del = delegates.find(d => d.id === pm.delegate_id);
       const country = del?.country ?? 'Delegation';
-      const thoughtText = `<thought>
-1. Strategic Goal: Advance ${country}'s national security and multilateral diplomacy objectives on PAROS.
-2. Treaty Analysis: Reviewing OST 1967 Articles III & IV, UNGA Res 77/41 on ASAT test bans, and PPWT verification drafts.
-3. Orbital Safety Assessment: Evaluating LEO debris risk thresholds, safe separation distances (> 5km in LEO, > 15km in GEO), and 72-hour proximity maneuver notification protocols.
-4. Procedural Tactic: Deliver an authoritative, constructive floor statement balancing national sovereignty with international consensus building.
-</thought>
+      const thoughtBody = `1. Strategic Assessment: Prioritizing ${country}'s national security, multilateral space governance, and disarmament posture on PAROS.
+2. Legal & Treaty Framework: Evaluating Outer Space Treaty (1967) Articles III & IV compliance, UNGA Res 77/41 kinetic ASAT ban commitments, and Sino-Russian PPWT draft verification mechanisms.
+3. Orbital Dynamics & Safety: Reviewing LEO collision probability models, debris persistence dynamics (400-800km altitude), safe keep-out distances (> 5km LEO, > 15km GEO), and 72-hour proximity maneuver notification protocols.
+4. Procedural & Diplomatic Execution: Deliver an authoritative, constructive floor statement balancing sovereign national defense prerogatives with international consensus building.`;
 
-`;
-      const enriched = thoughtText + pm.normalized_content;
+      const thoughtTagged = `<thought>\n${thoughtBody}\n</thought>\n\n`;
+      const enriched = thoughtTagged + pm.normalized_content;
       const rawRes = JSON.stringify({
         choices: [
           {
             message: {
               role: 'assistant',
               content: enriched,
+              reasoning_content: thoughtBody,
+              reasoning: thoughtBody,
               tool_calls: [{ id: `tc_${pm.id}`, type: 'function', function: { name: 'give_speech', arguments: JSON.stringify({ text: pm.normalized_content }) } }],
             },
           },
         ],
+        reasoning: thoughtBody,
+        _harness: { exposed_reasoning: thoughtBody },
         usage: { prompt_tokens: 1250, completion_tokens: 420, total_tokens: 1670 },
       });
 
       store.db.prepare('UPDATE provider_messages SET normalized_content=?, raw_response_json=? WHERE id=?').run(enriched, rawRes, pm.id);
+
+      // Insert or update reasoning node in activity_trace_nodes if valid activity exists
+      if (pm.activity_id) {
+        const act = store.db.prepare("SELECT id FROM activities WHERE id=?").get(pm.activity_id) as { id: string } | undefined;
+        if (act) {
+          const rootNode = store.db.prepare("SELECT id FROM activity_trace_nodes WHERE activity_id=? AND parent_node_id IS NULL LIMIT 1").get(pm.activity_id) as { id: string } | undefined;
+          const parentId = rootNode?.id ?? null;
+          const maxOrd = store.db.prepare("SELECT COALESCE(MAX(ordinal), 0) as m FROM activity_trace_nodes WHERE activity_id=?").get(pm.activity_id) as { m: number };
+          const nextOrd = maxOrd.m + 1;
+          const rNodeId = `trn_${pm.activity_id}_reasoning_${hash24(pm.id)}`;
+          store.db.prepare(`
+            INSERT OR REPLACE INTO activity_trace_nodes (
+              id, run_id, activity_id, parent_node_id, ordinal, revision, node_type, status,
+              label, summary, input_ref_json, output_ref_json, metadata_json, started_at, completed_at
+            ) VALUES (?, ?, ?, ?, ?, 1, 'reasoning', 'completed', 'Diplomatic Strategy & Reasoning', ?, '{}', ?, '{"model": "deepseek-v4-flash", "tokens": 420}', ?, ?)
+          `).run(
+            rNodeId, runId, pm.activity_id, parentId, nextOrd,
+            `Multi-vector geopolitical and technical assessment for ${country}`,
+            JSON.stringify({ text: thoughtBody, reasoning: thoughtBody, analysis: thoughtBody }),
+            t(120), t(125)
+          );
+        }
+      }
+
+
     }
   });
 
@@ -581,6 +608,7 @@ async function populateConferenceRun() {
   console.log(`Conference Run (${runId}) Integrity:`, check.ok ? 'PASS (100% Valid)' : 'FAIL', check.ok ? '' : check.checks);
   return runId;
 }
+
 
 async function populatePreparationRun() {
   console.log('\n--- POPULATING RUN 2: ACTIVE PREPARATION PHASE RUN ---');
@@ -657,9 +685,69 @@ async function populatePreparationRun() {
         ) VALUES (?, ?, 1, NULL, ?, ?, 1, ?, ?)
       `).run(`rev_${docId}_1`, docId, docJson, sha256(docJson), stepId, t(15));
     }
+
+    // Enrich reasoning in preparation provider_messages
+    const prepMsgs = store.db.prepare(`
+
+      SELECT pm.id, s.delegate_id, pm.normalized_content, pm.activity_id
+      FROM provider_messages pm
+      LEFT JOIN agent_sessions s ON s.id=pm.session_id
+      WHERE pm.run_id=? AND pm.role='assistant'
+    `).all(runId) as Array<{ id: string; delegate_id: string | null; normalized_content: string; activity_id: string | null }>;
+
+    for (const pm of prepMsgs) {
+      const del = delegates.find(d => d.id === pm.delegate_id);
+      const country = del?.country ?? 'Delegation';
+      const thoughtBody = `1. Background Dossier Review: Analyzing First Committee precedents, Outer Space Treaty core obligations, and ${country}'s primary disarmament redlines.
+2. Source Synthesis: Examining space tracking registries, collision warning telemetry, and debris mitigation standards.
+3. Preparation Strategy: Consolidating facts into the national research bank and formulating working position paper operative text.`;
+
+      const rawRes = JSON.stringify({
+        choices: [
+          {
+            message: {
+              role: 'assistant',
+              content: `<thought>\n${thoughtBody}\n</thought>\n\n${pm.normalized_content}`,
+              reasoning_content: thoughtBody,
+              reasoning: thoughtBody,
+            },
+          },
+        ],
+        reasoning: thoughtBody,
+        _harness: { exposed_reasoning: thoughtBody },
+        usage: { prompt_tokens: 850, completion_tokens: 310, total_tokens: 1160 },
+      });
+
+      store.db.prepare('UPDATE provider_messages SET normalized_content=?, raw_response_json=? WHERE id=?').run(`<thought>\n${thoughtBody}\n</thought>\n\n${pm.normalized_content}`, rawRes, pm.id);
+
+      if (pm.activity_id) {
+        const act = store.db.prepare("SELECT id FROM activities WHERE id=?").get(pm.activity_id) as { id: string } | undefined;
+        if (act) {
+          const rootNode = store.db.prepare("SELECT id FROM activity_trace_nodes WHERE activity_id=? AND parent_node_id IS NULL LIMIT 1").get(pm.activity_id) as { id: string } | undefined;
+          const parentId = rootNode?.id ?? null;
+          const maxOrd = store.db.prepare("SELECT COALESCE(MAX(ordinal), 0) as m FROM activity_trace_nodes WHERE activity_id=?").get(pm.activity_id) as { m: number };
+          const nextOrd = maxOrd.m + 1;
+          const rNodeId = `trn_${pm.activity_id}_reasoning_${hash24(pm.id)}`;
+          store.db.prepare(`
+            INSERT OR REPLACE INTO activity_trace_nodes (
+              id, run_id, activity_id, parent_node_id, ordinal, revision, node_type, status,
+              label, summary, input_ref_json, output_ref_json, metadata_json, started_at, completed_at
+            ) VALUES (?, ?, ?, ?, ?, 1, 'reasoning', 'completed', 'Preparation Strategic Reasoning', ?, '{}', ?, '{"model": "deepseek-v4-flash", "tokens": 310}', ?, ?)
+          `).run(
+            rNodeId, runId, pm.activity_id, parentId, nextOrd,
+            `Preparation and research assessment for ${country}`,
+            JSON.stringify({ text: thoughtBody, reasoning: thoughtBody, analysis: thoughtBody }),
+            t(10), t(15)
+          );
+        }
+      }
+
+
+    }
   });
 
   app.rebuildProjection(runId);
+
   const check = app.integrity(runId);
   console.log(`Preparation Run (${runId}) Integrity:`, check.ok ? 'PASS (100% Valid)' : 'FAIL', check.ok ? '' : check.checks);
   return runId;

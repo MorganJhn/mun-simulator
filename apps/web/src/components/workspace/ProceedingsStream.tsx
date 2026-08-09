@@ -390,18 +390,20 @@ function OperationBundleRow({ bundle, run, selected, onSelectDelegate }: {
   return (
     <article className={`stream-bundle${selected ? ' is-selected' : ''}`}>
       <EventTime value={bundle.timing.startedAt ?? ''} />
-      <FlagAvatar country={bundle.country} size={18} />
       <div className="stream-bundle__body">
-        <DelegateIdentityLink delegateId={bundle.delegateId} country={bundle.country} onSelect={onSelectDelegate} />
-        <span className="stream-bundle__verb">
-          <span className={`stream-bundle__text${running ? ' is-running' : ''}`}>{action}</span>
-          {running ? <span className="stream-bundle__dots" aria-hidden="true" /> : null}
-        </span>
+        <div className="stream-bundle__header">
+          <DelegateIdentityLink delegateId={bundle.delegateId} country={bundle.country} onSelect={onSelectDelegate} />
+          <span className="stream-bundle__verb">
+            <span className={`stream-bundle__text${running ? ' is-running' : ''}`}>{action}</span>
+            {running ? <span className="stream-bundle__dots" aria-hidden="true" /> : null}
+          </span>
+        </div>
         {bundle.summaryFacts.length > 0 ? <span className="stream-bundle__facts">{bundle.summaryFacts.join(' · ')}</span> : null}
         <span className="stream-bundle__meta">
           {timingLabel ? <span className="stream-bundle__timing mono">{timingLabel}</span> : null}
         </span>
       </div>
+
       {running ? <ElapsedTicker startedAt={bundle.timing.startedAt ?? ''} /> : (
         <span className={`stream-bundle__status stream-bundle__status--${bundle.status}`} aria-label={bundle.status}>
           {bundle.status === 'completed' ? <Check size={13} /> : <TriangleAlert size={13} />}

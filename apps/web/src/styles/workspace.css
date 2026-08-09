@@ -1197,12 +1197,20 @@
   flex: 1;
 }
 
-.stream-bundle__verb {
-  display: inline-flex;
-  align-items: baseline;
+.stream-bundle__header {
+  display: flex;
+  align-items: center;
   gap: 6px;
   min-width: 0;
 }
+
+.stream-bundle__verb {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 
 .stream-bundle__text {
   font-weight: 500;
@@ -3296,9 +3304,19 @@
   gap: 1px;
 }
 
+.stream-timeline .stream-bundle__header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .stream-timeline .stream-bundle__verb {
+  display: inline-flex;
+  align-items: center;
   gap: 4px;
 }
+
 
 .stream-timeline .stream-bundle__text {
   font-size: var(--text-sm);

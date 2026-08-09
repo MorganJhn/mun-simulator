@@ -611,9 +611,14 @@ export function buildProceedings(input: {
       acc.timelineItems.push({ kind: 'private', id: item.id, item });
     }
     const boundary = boundaryByStep.get(step);
-    const stepId = typeof boundary?.metadata.committedStepId === 'string'
-      ? boundary.metadata.committedStepId
-      : moments.map((moment) => moment.metadata.committedStepId).find((value): value is string => typeof value === 'string');
+    // §remediation S2: the boundary moment carries the step id at the top
+    // level (`committedStepId`); older projections stored it in metadata as
+    // `stepId`.
+    const stepId = typeof boundary?.committedStepId === 'string'
+      ? boundary.committedStepId
+      : typeof boundary?.metadata.stepId === 'string'
+        ? boundary.metadata.stepId
+        : moments.map((moment) => moment.committedStepId).find((value): value is string => typeof value === 'string');
     const phaseAfter = typeof boundary?.metadata.phaseAfter === 'string' ? boundary.metadata.phaseAfter : undefined;
     const phaseBefore = typeof boundary?.metadata.phaseBefore === 'string' ? boundary.metadata.phaseBefore : undefined;
     const stepType = typeof boundary?.metadata.type === 'string' ? boundary.metadata.type : undefined;

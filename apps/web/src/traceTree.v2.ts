@@ -167,7 +167,7 @@ export function buildV2TraceTree(
               kind: 'reasoning',
               label: reasoningCopy(row.id),
               summary: parsed.summary,
-              status: 'completed',
+              status: 'success',
               raw: row.content,
               children: [],
             });
@@ -179,7 +179,7 @@ export function buildV2TraceTree(
               rNode.raw = options.reasoningRows[0].content;
               const parsed = parseReasoningTrace(rNode.raw);
               rNode.summary = parsed.summary;
-              rNode.status = 'completed';
+              rNode.status = 'success';
             }
           }
         }
@@ -229,7 +229,7 @@ export function buildV2TraceTree(
       if (raw) {
         vm.raw = raw;
         vm.summary = parseReasoningTrace(raw).summary;
-        vm.status = 'completed';
+        vm.status = 'success';
       }
     }
     return vm;

@@ -1,6 +1,7 @@
 import { expect, type Page } from '@playwright/test';
 
-/** Create a mock run via the sheet; returns after landing on the workspace. */
+/** Create a mock run via the sheet; returns after landing on the
+ *  preparation surface (the new-run landing page). */
 export async function createRun(page: Page, seed = 'e2e-seed', mockProfile: 'happy_path' | 'no_action' | 'fault_injection' = 'happy_path'): Promise<{ id: string; seed: string }> {
   await page.goto('/#runs');
   await page.getByRole('button', { name: 'Create run' }).first().click();
@@ -14,8 +15,27 @@ export async function createRun(page: Page, seed = 'e2e-seed', mockProfile: 'hap
   await sheet.getByRole('button', { name: 'Create run' }).click();
   const response = await created;
   expect(response.ok()).toBe(true);
-  await expect(page).toHaveURL(/#workspace$/);
+  await expect(page).toHaveURL(/#preparation$/);
   return response.json() as Promise<{ id: string; seed: string }>;
+}
+
+/** Advance the run out of preparation and open the Conference surface.
+ *  Creation lands on the preparation desk; the proceedings stream only
+ *  renders once the run leaves preparation/conference_reset. Drives the
+ *  run with run_to_pause until the phase boundary, then clicks the rail. */
+export async function openConference(page: Page, id: string): Promise<void> {
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const run = (await (await page.request.get(`/api/v1/runs/${id}`)).json()) as { phase: string; status: string };
+    if (run.status === 'completed' || run.status === 'failed') break;
+    if (run.phase !== 'preparation' && run.phase !== 'conference_reset') break;
+    await advance(page, 'run_to_pause', id);
+    await page.waitForTimeout(800);
+  }
+  await page.getByRole('button', { name: 'Conference', exact: true }).click();
+  await expect(page).toHaveURL(/#conference$/);
+  // The proceedings surface is the default tab; its step sections render
+  // once the stream materializes.
+  await expect(page.locator('.stream-step-section').first()).toBeVisible({ timeout: 15_000 });
 }
 
 /** Send an observer command over the API (§17: body command ID must match the header key). */
@@ -42,9 +62,9 @@ export async function completeRun(page: Page, id: string): Promise<void> {
 }
 
 /** Advance single steps until the public transcript has entries (the mock
- *  scenario's preparation phase spans ~12 steps; the first public event is
- *  the motion window at step 13). */
-export async function commitUntilPublicEvents(page: Page, id: string, max = 22): Promise<void> {
+ *  scenario's preparation phase now spans 16 continuation steps; the first
+ *  public event is the motion window at step ~27). */
+export async function commitUntilPublicEvents(page: Page, id: string, max = 32): Promise<void> {
   for (let attempt = 0; attempt < max; attempt += 1) {
     const transcript = (await (await page.request.get(`/api/v1/runs/${id}/transcript`)).json()) as unknown[];
     if (transcript.length > 0) return;
@@ -92,7 +112,20 @@ export async function createSubstreamRun(page: Page, seed = 'substream-e2e'): Pr
   });
   expect(response.ok()).toBe(true);
   const run = (await response.json()) as { id: string; seed: string };
-  await page.goto(`/#workspace?run=${run.id}`);
+  // The old `/#workspace?run=` goto is dead: hash routing ignores the query
+  // and lands on Runs. The app restores the selected run from sessionStorage
+  // (mun-harness:selected-run), so stash the API run view — the same shape
+  // the app persists — and boot onto the preparation desk. Rooms only open
+  // once the run leaves preparation, so drive it out and open the Conference
+  // surface (openConference stops at the first non-preparation boundary; the
+  // unmoderated motion and its rooms follow in the motion window).
+  const runView = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as Record<string, unknown>;
+  // Set the selected-run before the app boots (the page starts opaque until
+  // the first navigation, so sessionStorage must be written via an init
+  // script that runs before the app's own code).
+  await page.addInitScript((value) => { sessionStorage.setItem('mun-harness:selected-run', JSON.stringify(value)); }, runView);
+  await page.goto('/#preparation');
+  await openConference(page, run.id);
   return run;
 }
 

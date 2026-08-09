@@ -378,7 +378,6 @@ export function PreparationSurface({
   }, [documents]);
   const liveDelegateIds = useMemo(() => new Set(liveActivities.flatMap((item) => item.delegateId ? [item.delegateId] : [])), [liveActivities]);
   const activeController = (delegateId: string) => controllerByDelegate.get(delegateId)?.type ?? 'agent';
-  const traceFor = (delegateId: string) => preparationStats.get(delegateId)?.traces ?? [];
   const failuresFor = (delegateId: string) => preparationStats.get(delegateId)?.failures ?? 0;
   const callsFor = (delegateId: string) => {
     const stats = preparationStats.get(delegateId);

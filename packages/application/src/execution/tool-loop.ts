@@ -136,6 +136,8 @@ export class ToolLoopService {
       preparation_research: { name: 'end_preparation', arguments: { outcome: 'complete' } },
       preparation_finalize: { name: 'end_preparation', arguments: { outcome: 'complete' } },
       note_passing: { name: 'end_turn', arguments: { opportunity_id: opportunityId, outcome: 'no_action' } },
+      backroom_diplomacy: { name: 'end_turn', arguments: { opportunity_id: opportunityId, outcome: 'no_action' } },
+      crisis_response: { name: 'end_turn', arguments: { opportunity_id: opportunityId, outcome: 'no_action' } },
       motion_intent: { name: 'end_turn', arguments: { opportunity_id: opportunityId, outcome: 'no_action' } },
       procedural_vote: { name: 'cast_vote', arguments: { opportunity_id: opportunityId, ballot_id: 'ballot_current', choice: 'no' } },
       floor_intent: { name: 'end_turn', arguments: { opportunity_id: opportunityId, outcome: 'no_action' } },

@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
 import {
   ChevronDown, ChevronLeft, ChevronRight, Copy, Download,
   Info, OctagonAlert, Search, TriangleAlert, WrapText, X,
@@ -277,7 +277,7 @@ export function Menu({ label, items, align = 'right', icon }: {
             <DropdownMenuPrimitive.Item
               key={`${item.label}-${index}`}
               className={`menu__item${item.danger ? ' menu__item--danger' : ''}`}
-              disabled={item.disabled}
+              {...(item.disabled === undefined ? {} : { disabled: item.disabled })}
               onSelect={() => item.onClick()}
             >
               {item.icon ?? null}{item.label}
@@ -297,7 +297,7 @@ export function Tip({ label, down = false, align = 'center', children }: { label
       <TooltipPrimitive.Root>
         <TooltipPrimitive.Trigger asChild>{children}</TooltipPrimitive.Trigger>
         <TooltipPrimitive.Portal>
-          <TooltipPrimitive.Content className="tip__bubble" side={down ? 'bottom' : 'top'} align={align} sideOffset={7}>
+          <TooltipPrimitive.Content className="tip__bubble" side={down ? 'bottom' : 'top'} align={align === 'right' ? 'end' : 'center'} sideOffset={7}>
             {label}
             <TooltipPrimitive.Arrow className="tip__arrow" width={10} height={5} />
           </TooltipPrimitive.Content>

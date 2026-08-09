@@ -30,7 +30,6 @@ import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { HarnessDatabase } from '../packages/persistence/src/index.js';
 import { HarnessApplication } from '../packages/application/src/index.js';
-import { sha256Canonical } from '../packages/domain/src/canonical-json.js';
 
 const root = process.cwd();
 const dbPath = process.env.MUN_DB_PATH ?? resolve(root, 'var/mun-harness.sqlite');

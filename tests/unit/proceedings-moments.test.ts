@@ -82,9 +82,9 @@ describe('step association (§remediation S2)', () => {
     const stepsVm = buildProceedings({ moments, delegates: DELEGATES });
     expect(stepsVm.map((step) => step.step)).toEqual([1, 2]);
     const step1 = stepsVm[0]!;
-    expect(step1.stepLabel).toBe('COLLECTING MOTIONS');
+    expect(step1.stepLabel).toBe('Motion window closed');
     expect(stepsVm[1]!.stepLabel).toBe('speaker flow'); // phase fallback without a step type
-    expect(step1.summary).toBe('');
+    expect(step1.summary).toBe('Collecting motions');
     expect(step1.publicItems.map((item) => item.id)).toEqual([expect.stringMatching(/^moment-/), expect.stringMatching(/^moment-/)]);
   });
 
@@ -99,7 +99,7 @@ describe('step association (§remediation S2)', () => {
     expect(stepsVm[0]!.privateItems).toContainEqual({
       kind: 'notice',
       id: expect.stringMatching(/^notice-/),
-      label: 'Play next requested',
+      label: 'Advances one step',
       time: '2026-01-01T00:00:00.000Z',
     });
   });

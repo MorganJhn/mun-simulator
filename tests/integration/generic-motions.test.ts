@@ -85,7 +85,7 @@ async function setup(seed = 'generic-motions') {
   const root = mkdtempSync(join(tmpdir(), 'mun-generic-motions-'));
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
   const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
-  const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed });
+  const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed, messaging: { enabled: false, mode: 'round_robin', intervalTurns: 6 } });
   return { store, app, run, root };
 }
 
@@ -109,7 +109,7 @@ describe('generic motions (§Phase-2)', () => {
     legacy.prepare('INSERT INTO motions(id,run_id,delegate_id,topic,total_seconds,speaker_seconds,valid,ruling,created_step_seq) VALUES(?,?,?,?,?,?,?,?,?)').run('mot_invalid', 'run_legacy', 'del_legacy', 'Bad topic', 60, 15, 0, 'The Chair requires a caucus duration from 180 through 480 seconds.', 3);
     legacy.close();
     const store = new HarnessDatabase(dbPath);
-    expect(store.schemaVersion()).toBe(44);
+    expect(store.schemaVersion()).toBe(45);
     const rows = store.db.prepare('SELECT id,motion_type,payload_json,payload_hash,validity,ruling_code,ruling_summary,proposer_delegate_id,created_step_seq FROM motions_v2 WHERE run_id=?').all('run_legacy') as Array<Record<string, unknown>>;
     expect(rows).toHaveLength(2);
     const valid = rows.find((row) => row.id === 'mot_legacy')!;
@@ -190,7 +190,7 @@ describe('generic motions (§Phase-2)', () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-motion-matrix-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
-    const run = await app.createRun({ scenarioId: 'motion-matrix', mode: 'mock', mockProfile: 'happy_path', seed: 'matrix' });
+    const run = await app.createRun({ scenarioId: 'motion-matrix', mode: 'mock', mockProfile: 'happy_path', seed: 'matrix', messaging: { enabled: false, mode: 'round_robin', intervalTurns: 6 } });
     const delegates = store.delegates(run.id);
     expect(delegates).toHaveLength(4);
     const provider = new DeterministicMockAdapter('happy_path', {

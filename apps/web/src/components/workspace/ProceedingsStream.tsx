@@ -53,7 +53,7 @@ import {
   type PresentationClosingVm,
 } from '../../view-models/presentation.js';
 import type { MomentAmbientRow, MomentOperationBundle, MomentPublicCard, MomentReasoningRow, MomentToolRow } from '../../committeeMoments.model.js';
-import { Menu, Tip } from '../primitives.js';
+import { Tip } from '../primitives.js';
 import { CountryFlag } from '../ui/country-flag.js';
 import { StreamSearchJump } from '../StreamSearchJump.js';
 import { DocumentPresentationCard } from '../DocumentPresentationCard.js';
@@ -531,9 +531,8 @@ function ToolSummaryRow({ row, onOpenTrace }: {
 
 
 /** Provider-exposed reasoning. Interactive card with in-place expand/collapse and deep drawer drilldown. */
-function ReasoningTraceRow({ row, onOpenTrace }: {
+function ReasoningTraceRow({ row }: {
   row: MomentReasoningRow;
-  onOpenTrace: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -542,7 +541,7 @@ function ReasoningTraceRow({ row, onOpenTrace }: {
 
   const handleCopy = (e: React.MouseEvent) => {
     e.stopPropagation();
-    copyText(row.content);
+    void copyText(row.content);
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
   };
@@ -1159,7 +1158,6 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
                     ) : (
                       <ReasoningTraceRow
                         row={traceRow.row}
-                        onOpenTrace={() => onSelectActivity(traceRow.row.activityId, undefined, traceRow.row.id)}
                       />
                     )}
                   </div>

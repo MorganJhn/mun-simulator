@@ -168,7 +168,7 @@ export function usePagedWorkspaceStream(runId: string | undefined): PagedStreamV
   ) {
     stablePageDataRef.current = pageDataNow;
   }
-  const stablePageData = stablePageDataRef.current ?? [];
+  const stablePageData = stablePageDataRef.current;
   const moments = useMemo(
     () => mergeStreamPages(stablePageData, live.data),
     [stablePageData, live.data],

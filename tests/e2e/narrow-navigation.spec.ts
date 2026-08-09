@@ -1,60 +1,59 @@
 /**
  * Narrow workspace navigation e2e (corrective revision §6, §11.3): below the
- * rail breakpoint every center surface keeps the shared Workspace controls
- * trigger in the workspace header; navigating between Proceedings /
- * Documents / Substreams never strands the user, and no modal sheets stack.
+ * rail breakpoint the conference surface keeps the shared Workspace controls
+ * trigger; opening the sheet never stacks another modal, and the trigger
+ * disappears at and above the rail breakpoint (960 px / max-width: 959px).
+ * The preparation desk has its own command bar and no controls sheet.
  */
 import { expect, test } from '@playwright/test';
-import { createRun } from './helpers.js';
+import { createRun, openConference } from './helpers.js';
 
 test.describe('narrow workspace navigation (§6)', () => {
-  test('shared header trigger opens Workspace controls on every surface; no stacked sheets', async ({ page }) => {
-    await page.setViewportSize({ width: 900, height: 700 });
-    await createRun(page);
+  test('workspace controls open on the conference surface; no stacked sheets', async ({ page }) => {
+    const run = await createRun(page);
 
+    // Preparation desk (new-run landing): its own command bar, no modal
+    // sheets — nothing can stack here, and there is no controls trigger.
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Open workspace controls' })).toHaveCount(0);
+
+    // Conference surface: below the rail breakpoint the shared trigger opens
+    // the Workspace controls sheet with the play-by-play and the roster.
+    await openConference(page, run.id);
+    await page.reload();
+    await page.setViewportSize({ width: 900, height: 700 });
     const trigger = page.getByRole('button', { name: 'Open workspace controls' });
     await expect(trigger).toBeVisible();
-    const surfaceTitle = (name: string) => page.getByRole('heading', { name, exact: true });
-
-    // Proceedings → Documents through the sheet.
     await trigger.click();
     const controlsSheet = page.getByRole('dialog', { name: 'Workspace controls' });
     await expect(controlsSheet).toBeVisible();
-    await controlsSheet.getByRole('tab', { name: 'Documents' }).click();
-    await expect(surfaceTitle('Committee documents')).toBeVisible();
-    // Selecting a destination closed the sheet — never a stacked drawer.
-    await expect(controlsSheet).toHaveCount(0);
-    await expect(page.getByRole('dialog')).toHaveCount(0);
-    // The shared trigger remains available on the new surface.
-    await expect(trigger).toBeVisible();
-
-    // Documents → Proceedings.
-    await trigger.click();
-    await expect(controlsSheet).toBeVisible();
-    await controlsSheet.getByRole('tab', { name: 'Proceedings' }).click();
-    await expect(surfaceTitle('Committee proceedings')).toBeVisible();
-    await expect(page.getByRole('dialog')).toHaveCount(0);
-    await expect(trigger).toBeVisible();
-
-    // Proceedings → Substreams.
-    await trigger.click();
-    await expect(controlsSheet).toBeVisible();
-    await controlsSheet.getByRole('tab', { name: 'Substreams' }).click();
-    await expect(surfaceTitle('Deliberation substreams')).toBeVisible();
-    await expect(page.getByRole('dialog')).toHaveCount(0);
-    await expect(trigger).toBeVisible();
-
-    // The sheet can be reopened after being closed without a selection.
-    await trigger.click();
-    await expect(controlsSheet).toBeVisible();
+    await expect(controlsSheet.locator('.pbp')).toBeVisible();
+    await expect(controlsSheet.locator('.roster')).toBeVisible();
+    // Closing the sheet leaves no other dialog behind — never stacked.
     await controlsSheet.getByRole('button', { name: 'Close' }).click();
-    await expect(controlsSheet).toHaveCount(0);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(trigger).toBeVisible();
+    // The sheet can be reopened and dismissed with Escape as well.
+    await trigger.click();
+    await expect(controlsSheet).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(trigger).toBeVisible();
   });
 
-  test('narrow trigger is hidden above the rail breakpoint', async ({ page }) => {
+  test('the left rail returns as the controls entry at the 960 px breakpoint', async ({ page }) => {
+    const run = await createRun(page);
+    await openConference(page, run.id);
+    await page.reload();
+    // Below the breakpoint the rail hides and a controls trigger is shown.
+    await page.setViewportSize({ width: 900, height: 700 });
+    await expect(page.locator('.workspace-col--left')).toBeHidden();
+    await expect(page.getByRole('button', { name: 'Open workspace controls' }).first()).toBeVisible();
+    // At and above 960 px (the CSS max-width: 959px rail breakpoint) the
+    // left rail is the entry point again.
+    await page.setViewportSize({ width: 960, height: 800 });
+    await expect(page.locator('.workspace-col--left')).toBeVisible();
     await page.setViewportSize({ width: 1280, height: 800 });
-    await createRun(page);
-    await expect(page.locator('.ws-header__controls-trigger')).toBeHidden();
+    await expect(page.locator('.workspace-col--left')).toBeVisible();
   });
 });

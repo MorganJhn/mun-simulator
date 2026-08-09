@@ -25,7 +25,9 @@ test.describe('diagnostics (spec §20.2, §20.3)', () => {
     expect(ddWidth).toBeGreaterThanOrEqual(420);
     await page.setViewportSize({ width: 1100, height: 900 });
     await expect(page.locator('.diag-panel').first()).toBeVisible();
-    const stacked = await page.locator('.diag-panel').evaluateAll((els) => els.every((el) => el.getBoundingClientRect().width > 1000));
+    // At 1100 the State grid is single-column (max-width: 1279px rule); the
+    // app rail and page padding leave ~985 px per panel.
+    const stacked = await page.locator('.diag-panel').evaluateAll((els) => els.every((el) => el.getBoundingClientRect().width > 900));
     expect(stacked).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });

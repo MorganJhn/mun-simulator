@@ -3,7 +3,7 @@ import FR from 'country-flag-icons/react/3x2/FR';
 import IN from 'country-flag-icons/react/3x2/IN';
 import RU from 'country-flag-icons/react/3x2/RU';
 import US from 'country-flag-icons/react/3x2/US';
-import type { ComponentType, SVGProps } from 'react';
+import type { ComponentType, HTMLAttributes, SVGProps } from 'react';
 
 const COUNTRY_CODES: Record<string, string> = {
   China: 'CN',
@@ -13,7 +13,11 @@ const COUNTRY_CODES: Record<string, string> = {
   'United States': 'US',
 };
 
-const FLAGS: Record<string, ComponentType<SVGProps<SVGSVGElement>>> = { CN, FR, IN, RU, US };
+/** country-flag-icons' FlagComponent props are HTML+SVG attributes of a
+ * hybrid `HTMLElement & SVGElement`; replicate the package's Props shape so
+ * the SVG assets assign cleanly. */
+type FlagProps = HTMLAttributes<HTMLElement & SVGElement> & SVGProps<HTMLElement & SVGElement>;
+const FLAGS: Record<string, ComponentType<FlagProps>> = { CN, FR, IN, RU, US };
 
 function countryCodeLetters(country: string): string {
   return country.replace(/[^a-zA-Z]/g, '').slice(0, 2).toUpperCase() || '—';

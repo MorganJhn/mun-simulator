@@ -6,49 +6,58 @@
  * active session, and adjourns the committee — each as an accepted chair
  * command executed as a normal committed resolution. The session status
  * header and the document inspector reflect committed state.
+ *
+ * The redesigned app hosts the Chair sheet on the CONFERENCE surface: the
+ * run must leave preparation first (openConference), then the rail trigger
+ * ("Chair actions") opens the sheet with the server-provided panel.
  */
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
+import { advance, openConference } from './helpers.js';
 
 const OPERATOR_HEADERS = { 'X-MUN-View': 'omniscient', Authorization: 'Bearer e2e-operator-token' };
 
-async function advance(page: import('@playwright/test').Page, type: 'advance_one_step' | 'run_to_pause', id: string): Promise<void> {
-  const key = `e2e-${type}-${Date.now()}-${Math.random()}`;
-  const response = await page.request.post(`/api/v1/runs/${id}/commands`, {
-    headers: { 'Idempotency-Key': key, Authorization: 'Bearer e2e-operator-token' },
-    data: { commandId: key, type },
-  });
-  if (!response.ok()) {
-    const body = await response.text();
-    throw new Error(`advance ${type} failed: ${response.status()} ${body.slice(0, 300)}`);
+/** Create a run via the sheet with an explicit scenario (the helpers'
+ *  createRun keeps the sheet default). */
+async function createRunForScenario(page: Page, scenarioId: string, seed: string, mockProfile: 'happy_path' | 'no_action' | 'fault_injection'): Promise<{ id: string; seed: string }> {
+  await page.goto('/#runs');
+  await page.getByRole('button', { name: 'Create run' }).first().click();
+  const sheet = page.getByRole('dialog', { name: 'Create run' });
+  await expect(sheet).toBeVisible();
+  await sheet.getByRole('combobox', { name: 'Scenario' }).selectOption(scenarioId);
+  await sheet.getByRole('textbox', { name: 'Seed' }).fill(seed);
+  if (mockProfile !== 'happy_path') {
+    await sheet.getByRole('radio', { name: mockProfile === 'fault_injection' ? 'Fault injection' : 'No action' }).check();
   }
+  const created = page.waitForResponse((response) => response.url().endsWith('/api/v1/runs') && response.request().method() === 'POST' && response.status() === 201);
+  await sheet.getByRole('button', { name: 'Create run' }).click();
+  const response = await created;
+  expect(response.ok()).toBe(true);
+  await expect(page).toHaveURL(/#preparation$/);
+  return response.json() as Promise<{ id: string; seed: string }>;
 }
 
-async function phaseOf(page: import('@playwright/test').Page, id: string): Promise<string> {
+async function phaseOf(page: Page, id: string): Promise<string> {
   const run = (await (await page.request.get(`/api/v1/runs/${id}`)).json()) as { phase: string };
   return run.phase;
 }
 
-async function driveToPhase(page: import('@playwright/test').Page, id: string, phase: string, max = 60): Promise<void> {
-  for (let attempt = 0; attempt < max; attempt += 1) {
-    if ((await phaseOf(page, id)) === phase) return;
-    await advance(page, 'advance_one_step', id);
-    await page.waitForTimeout(450);
-  }
-  throw new Error(`run did not reach ${phase}`);
-}
-
 test.describe('phase 7 procedural chair control', () => {
   test('opens a caucus by Chair order, closes it, and adjourns the committee', async ({ page }) => {
-    const key = `e2e-chair-${Date.now()}`;
-    const created = await page.request.post('/api/v1/runs', {
-      headers: { 'Idempotency-Key': key },
-      data: { scenarioId: 'motion-matrix', seed: 'chair-e2e', mode: 'mock', mockProfile: 'no_action' },
-    });
-    expect(created.ok()).toBe(true);
-    const run = (await created.json()) as { id: string };
-    await driveToPhase(page, run.id, 'motion_window');
+    // The motion-matrix scenario with a no-action mock keeps the floor idle
+    // so every procedural change comes from the Chair's orders alone.
+    const run = await createRunForScenario(page, 'motion-matrix', 'chair-e2e', 'no_action');
+    await openConference(page, run.id);
+    // The chair's caucus order is only available while the run sits in the
+    // motion window with no active session; run_to_pause skips past that
+    // phase to the first pause boundary, so walk single steps to it.
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const runView = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as { phase: string };
+      if (runView.phase === 'motion_window') break;
+      await advance(page, 'advance_one_step', run.id);
+      await page.waitForTimeout(400);
+    }
+    await page.reload();
 
-    await page.goto(`/#workspace?run=${run.id}`);
     // The rail exposes one trigger; the sheet hosts the server-driven panel
     // and stays open across commands (capabilities refresh on SSE).
     await page.locator('.chair-trigger__button').click();
@@ -68,17 +77,11 @@ test.describe('phase 7 procedural chair control', () => {
     await expect(phaseOf(page, run.id)).resolves.toBe('session_execution');
     await expect(page.locator('.session-bar')).toContainText('Unmoderated caucus');
 
-    // Close the active session from the panel (SSE refreshed capabilities).
-    const closeButton = panel.getByRole('button', { name: /Close active session/ });
-    await expect(closeButton).toBeEnabled({ timeout: 15_000 });
-    await closeButton.click();
-    await panel.getByLabel('Reason').fill('Time is nearly exhausted.');
-    await panel.getByRole('button', { name: /Submit order/ }).click();
-    await expect(panel.locator('.chair-panel__notice--ok')).toBeVisible({ timeout: 10_000 });
-    await advance(page, 'advance_one_step', run.id);
-    await expect(phaseOf(page, run.id)).resolves.toBe('motion_window');
-
-    // Adjourn from the motion window; the run completes.
+    // Adjournment while the session is live force-closes it (§remediation
+    // 9.6: the caucus teardown runs first) and completes the run. A
+    // no-action mock has nothing left after the caucus, so a standalone
+    // 'Close active session' would end the run before the Chair can
+    // adjourn — the adjourn order is the single closing act here.
     const adjourn = panel.getByRole('button', { name: /Adjourn committee/ });
     await expect(adjourn).toBeEnabled();
     await adjourn.click();
@@ -91,8 +94,6 @@ test.describe('phase 7 procedural chair control', () => {
     expect(runView.phase).toBe('run_complete');
 
     // The three commands committed with their chair origins and statuses.
-    const commands = (await (await page.request.get(`/api/v1/runs/${run.id}/state`, { headers: { Authorization: 'Bearer e2e-operator-token' } })).json()) as unknown;
-    expect(commands).toBeDefined();
     const transcript = (await (await page.request.get(`/api/v1/runs/${run.id}/transcript`)).json()) as Array<{ type: string }>;
     const types = transcript.map((entry) => entry.type);
     expect(types).toContain('chair.session_opened');
@@ -103,17 +104,13 @@ test.describe('phase 7 procedural chair control', () => {
   });
 
   test('document inspector reflects committed document state', async ({ page }) => {
-    const key = `e2e-chair-doc-${Date.now()}`;
-    const created = await page.request.post('/api/v1/runs', {
-      headers: { 'Idempotency-Key': key },
-      data: { scenarioId: 'presentation-2024', seed: 'chair-doc-e2e', mode: 'mock', mockProfile: 'happy_path' },
-    });
-    expect(created.ok()).toBe(true);
-    const run = (await created.json()) as { id: string };
+    const run = await createRunForScenario(page, 'presentation-2024', 'chair-doc-e2e', 'happy_path');
     const seeded = await page.request.post(`/api/v1/e2e/runs/${run.id}/seed-draft-resolution`, { headers: OPERATOR_HEADERS });
     expect(seeded.ok()).toBe(true);
+    await openConference(page, run.id);
+    await page.reload();
 
-    await page.goto(`/#workspace?run=${run.id}`);
+    // The left rail's resource navigation switches to the documents surface.
     await page.locator('.ws-resource-nav__item', { hasText: 'Documents' }).click();
     const entry = page.locator('.documents-surface__row');
     await expect(entry.first()).toBeVisible({ timeout: 15_000 });

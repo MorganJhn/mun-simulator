@@ -2,7 +2,11 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboa
 import {
   ArrowRightCircle,
   Brain,
+  Check,
+  Code,
+  Copy,
   Database,
+  Eye,
   FileText,
   Loader2,
   OctagonAlert,
@@ -13,8 +17,8 @@ import {
   Zap,
 } from 'lucide-react';
 import type { Delegate, Invocation } from '../types.js';
-import { formatClock, formatTime } from '../lib.js';
-import { activityCopy, durationLabel, reasoningCopy, statusTone, title } from '../present.js';
+import { copyText, formatClock, formatTime } from '../lib.js';
+import { activityCopy, durationLabel, reasoningCopy, renderMarkdown, statusTone, title } from '../present.js';
 import type { ActivityTraceVm, TraceNodeVm, TracePreviewVm } from '../committeeWorkspace.model.js';
 import type { MomentReasoningRow } from '../committeeMoments.model.js';
 import { parseReasoningTrace } from '../view-models/reasoningTrace.js';
@@ -184,7 +188,7 @@ function RawReasoningRecords({ rows, focusReasoningId }: { rows: MomentReasoning
 
   const handleCopy = (id: string, text: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    copyText(text);
+    void copyText(text);
     setCopiedId(id);
     setTimeout(() => setCopiedId(null), 1800);
   };
@@ -317,7 +321,7 @@ function TraceReasoningNodeContent({
 
   const handleCopy = (e: React.MouseEvent) => {
     e.stopPropagation();
-    copyText(raw);
+    void copyText(raw);
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
   };

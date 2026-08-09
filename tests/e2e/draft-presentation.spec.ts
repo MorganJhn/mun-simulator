@@ -10,7 +10,7 @@
  * return to the motion window.
  */
 import { expect, test } from '@playwright/test';
-import { completeRun } from './helpers.js';
+import { completeRun, openConference } from './helpers.js';
 
 const OPERATOR_HEADERS = { 'X-MUN-View': 'omniscient', Authorization: 'Bearer e2e-operator-token' };
 
@@ -31,7 +31,14 @@ async function createPresentationRun(page: import('@playwright/test').Page, seed
   }
   const scripted = await page.request.post(`/api/v1/e2e/runs/${run.id}/script-motions`, { headers: OPERATOR_HEADERS, data: { motions } });
   expect(scripted.ok()).toBe(true);
-  await page.goto(`/#workspace?run=${run.id}`);
+  // The old `/#workspace?run=` goto is dead: hash routing ignores the query
+  // and lands on Runs. The app restores the selected run from sessionStorage
+  // (mun-harness:selected-run), so stash the API run view — the same shape
+  // the app persists — and boot onto the preparation desk. The tests then
+  // drive the run out of preparation with openConference().
+  const runView = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as Record<string, unknown>;
+  await page.addInitScript((value) => { sessionStorage.setItem('mun-harness:selected-run', JSON.stringify(value)); }, runView);
+  await page.goto('/#preparation');
   return { run, documentId };
 }
 
@@ -86,26 +93,33 @@ test.describe('phase 6 draft-resolution presentation', () => {
     expect(exchanges.length).toBeGreaterThanOrEqual(1);
     expect(exchanges.some((moment) => moment.status === 'completed')).toBe(true);
 
-    // UI: the workspace stream renders the presentation and question cards.
-    // Steps are collapsed by default (only the last is expanded), so expand
-    // the step that committed the presentation first.
-    await page.goto(`/#workspace?run=${run.id}`);
-    const steps = (await (await page.request.get(`/api/v1/runs/${run.id}/steps`)).json()) as Array<{ id: string; stepSeq: number }>;
-    const events = (await (await page.request.get(`/api/v1/runs/${run.id}/events`)).json()) as Array<{ stepId: string; type: string }>;
-    const committedStepId = events.find((entry) => entry.type === 'document.presentation_committed')?.stepId;
-    expect(committedStepId).toBeDefined();
-    const committedStep = steps.find((entry) => entry.id === committedStepId);
-    expect(committedStep).toBeDefined();
-    // The presentation commits in one step; the question exchange commits in
-    // later steps. Expand every collapsed step so the whole timeline shows.
-    const expandNames = (await page.getByRole('button', { name: /^Expand step \d+$/ }).evaluateAll((els) => els.map((el) => el.getAttribute('aria-label') ?? ''))).filter((name) => name !== '');
-    for (const name of expandNames) {
-      await page.getByRole('button', { name, exact: true }).click();
-    }
-    await expect(page.getByText('Draft resolution presented').first()).toBeVisible();
-    await expect(page.getByText('Question selected').first()).toBeVisible();
-    await expect(page.getByText('Answer delivered').first()).toBeVisible();
-    await expect(page.getByText('Presentation closed').first()).toBeVisible();
+    // UI: the conference stream renders the presentation and question cards.
+    // Creation landed on the preparation desk; the proceedings stream only
+    // renders on the Conference surface, so drive the run out and switch.
+    await openConference(page, run.id);
+    await page.reload();
+    await expect(page.locator('.stream-step-section').first()).toBeVisible({ timeout: 20_000 });
+    // The presentation commits as a public card (§17.1): a .stream-public
+    // row with the PRESENTATION eyebrow and the committed title. The stream
+    // auto-pages older moments until the complete record renders, so the
+    // mid-run card appears once the history pages have loaded.
+    const presentation = page.locator('.stream-public').filter({ hasText: 'Draft resolution presented' }).first();
+    await expect(presentation).toBeVisible({ timeout: 30_000 });
+    await expect(presentation.locator('.stream-public__label')).toHaveText('PRESENTATION');
+    await expect(presentation.locator('.stream-public__facts')).toContainText(/Frozen revision \d+/);
+    await expect(presentation.locator('.stream-public__facts')).toContainText(/highlighted clause/);
+    // The question exchange renders as public cards: a linked
+    // QUESTION — ANSWERED card when selection and resolution commit in the
+    // same step, lone QUESTION SELECTED/ANSWERED rows otherwise. Either way
+    // the committed question and its answer render in the stream.
+    const exchange = page.locator('.stream-public').filter({ hasText: /QUESTION/ }).first();
+    await expect(exchange).toBeVisible({ timeout: 30_000 });
+    const answer = page.locator('.stream-public').filter({ hasText: /jointly administered inspection fund/ }).first();
+    await expect(answer).toBeVisible({ timeout: 30_000 });
+    // The session close renders as a procedure row carrying the tally.
+    const closed = page.locator('.stream-procedure').filter({ hasText: 'Presentation closed' }).first();
+    await expect(closed).toBeVisible({ timeout: 30_000 });
+    await expect(closed.locator('.stream-procedure__closing')).toContainText(/questions answered/);
   });
 
   test('fault profile: duplicate questions collapse and a failed answer is recorded', async ({ page }) => {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, X } from 'lucide-react';
 import { queryClient } from './query.js';
 import { AppHeader } from './components/AppHeader.js';
@@ -114,6 +114,23 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState('');
   const [createSheetOpen, setCreateSheetOpen] = useState(false);
+  // §remediation: the Radix dialog restores focus to a portal-internal
+  // element on close (or loses it entirely once unmounted); keep the real
+  // trigger and hand focus back to it on user-initiated closes.
+  const createSheetTriggerRef = useRef<HTMLElement | null>(null);
+  const openCreateSheet = () => {
+    createSheetTriggerRef.current = document.activeElement as HTMLElement | null;
+    setCreateSheetOpen(true);
+  };
+  const closeCreateSheet = (restoreFocus: boolean) => {
+    setCreateSheetOpen(false);
+    if (restoreFocus) {
+      // Radix's unmount cleanup restores focus to the element it captured at
+      // open (a portal-internal control, now detached, so focus falls to the
+      // body); run after that so the real trigger wins.
+      setTimeout(() => createSheetTriggerRef.current?.focus(), 0);
+    }
+  };
   const [detailsRun, setDetailsRun] = useState<Run | undefined>();
   const [scenarioDraft, setScenarioDraft] = useState<ScenarioEditorDraft | undefined>(() => window.location.hash === '#scenarios' ? newScenarioDraft() : undefined);
   const [scenarioBaseline, setScenarioBaseline] = useState<ScenarioEditorDraft | undefined>();
@@ -344,7 +361,7 @@ export function App() {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); setPaletteOpen(true); return; }
       if (event.key === 'Escape') {
         setPaletteOpen(false);
-        if (createSheetOpen) { setCreateSheetOpen(false); return; }
+        if (createSheetOpen) { closeCreateSheet(true); return; }
         setCommandError(undefined);
         return;
       }
@@ -362,7 +379,7 @@ export function App() {
   const createForm = (
     <CreateRunSheet
       open={createSheetOpen}
-      onClose={() => setCreateSheetOpen(false)}
+      onClose={() => closeCreateSheet(true)}
       scenarios={scenarios.data ?? []}
       scenarioId={scenarioId}
       seed={seed}
@@ -418,7 +435,7 @@ export function App() {
               runs={runs.data ?? []}
               runsLoading={runs.isLoading}
               scenarios={scenarios.data ?? []}
-              onCreate={() => setCreateSheetOpen(true)}
+              onCreate={openCreateSheet}
               onOpen={selectRun}
               onResume={(item) => void runCommand(item.id, 'resume')}
               onExport={(item) => void runCommand(item.id, 'export')}
@@ -426,7 +443,7 @@ export function App() {
               onImportScenario={(imported) => createScenario(imported)}
               onCreateScenario={() => createScenario()}
               onEditScenario={(targetScenarioId) => void editScenario(targetScenarioId)}
-              onCreateFromScenario={(targetScenarioId) => { setScenarioId(targetScenarioId); setCreateSheetOpen(true); }}
+              onCreateFromScenario={(targetScenarioId) => { setScenarioId(targetScenarioId); openCreateSheet(); }}
             />
             {createForm}
           </div>

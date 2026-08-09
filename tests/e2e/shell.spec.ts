@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { advance, completeRun, createRun, openMore, pbpButtons } from './helpers.js';
+import { advance, completeRun, createRun, openConference, openMore, pbpButtons } from './helpers.js';
 
 // e2e.ts sets this token for the API server; export listings are
 // operator_audit and therefore invisible to unauthenticated callers.
@@ -18,21 +18,27 @@ async function waitForExports(page: import('@playwright/test').Page, runId: stri
 test.describe('shell (corrective §4, §12-15)', () => {
   test('pins the three-column grid at 1600 and keeps shell heights', async ({ page }) => {
     await page.setViewportSize({ width: 1600, height: 1000 });
-    await createRun(page);
-    await expect(page.locator('.nav-link', { hasText: 'Workspace' })).toHaveClass(/is-active/);
+    const run = await createRun(page);
+    await openConference(page, run.id);
+    await page.reload();
+    // The command-centre rail shows the active surface; the conference rail
+    // button is the active link once the stream renders.
+    await expect(page.locator('.app-rail__link', { hasText: 'Conference' })).toHaveClass(/is-active/);
     const grid = await page.locator('.workspace-grid').evaluate((el) => getComputedStyle(el).gridTemplateColumns);
     expect(grid.split(' ')[0]).toBe('336px');
     expect(grid.split(' ')[2]).toBe('432px');
     const center = await page.locator('.workspace-col--center').evaluate((el) => Math.round(el.getBoundingClientRect().width));
     expect(center).toBeGreaterThanOrEqual(680);
+    // The command-centre header is 56 px at every width (the 38 px current-run
+    // context bar sits below it).
     const headerH = await page.locator('.app-header').evaluate((el) => Math.round(el.getBoundingClientRect().height));
-    expect(headerH).toBe(76);
+    expect(headerH).toBe(56);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
 
   test('keeps 300/400 columns at 1440 and 300 + 440 px overlay inspector at 1100', async ({ page }) => {
     const run = await createRun(page);
-    await advance(page, 'run_to_pause', run.id);
+    await openConference(page, run.id);
     await page.reload();
     await page.setViewportSize({ width: 1440, height: 900 });
     let grid = await page.locator('.workspace-grid').evaluate((el) => getComputedStyle(el).gridTemplateColumns);
@@ -43,9 +49,10 @@ test.describe('shell (corrective §4, §12-15)', () => {
     expect(grid.split(' ')[0]).toBe('300px');
     expect(await page.locator('.workspace-col--right').count()).toBe(0);
     const headerH = await page.locator('.app-header').evaluate((el) => Math.round(el.getBoundingClientRect().height));
-    expect(headerH).toBe(68);
+    expect(headerH).toBe(56);
     // Activity selection renders as a 440 px overlay sheet below 1322, and the
     // left rail collapses below 1180 while the inspector is open (§14).
+    await expect(page.locator('.stream-bundle').first()).toBeVisible({ timeout: 20000 });
     await page.locator('.stream-bundle').first().click();
     const sheet = page.locator('.side-sheet');
     await expect(sheet).toBeVisible();
@@ -76,11 +83,11 @@ test.describe('shell (corrective §4, §12-15)', () => {
     await openMore(page, 'Diagnostics');
     await expect(page).toHaveURL(/#diagnostics$/);
     await expect(page.getByLabel('Diagnostics sections').getByRole('button', { name: 'State', exact: true })).toBeVisible();
-    await page.goto('/#workspace');
+    await page.goto('/#preparation');
     await openMore(page, 'Settings');
     await expect(page).toHaveURL(/#settings$/);
     await expect(page.getByRole('button', { name: 'Provider', exact: true })).toBeVisible();
-    await page.goto('/#workspace');
+    await page.goto('/#preparation');
     await openMore(page, 'Export run');
     // The UI issues the export command asynchronously; wait for the artifact
     // listing instead of racing the command.
@@ -91,7 +98,9 @@ test.describe('shell (corrective §4, §12-15)', () => {
 
 test.describe('play-by-play (corrective §22-25)', () => {
   test('shows the paused-state matrix with honest disabled states', async ({ page }) => {
-    await createRun(page);
+    const run = await createRun(page);
+    await openConference(page, run.id);
+    await page.reload();
     const buttons = pbpButtons(page);
     await expect(buttons).toHaveCount(4);
     await expect(buttons.nth(0)).toHaveText('Pause after current step');
@@ -109,26 +118,30 @@ test.describe('play-by-play (corrective §22-25)', () => {
 
   test('Run next step advances exactly one step and stays paused', async ({ page }) => {
     const run = await createRun(page);
-    await expect(page.locator('.pbp__value').first()).toHaveText('No step committed yet');
+    await openConference(page, run.id);
+    await page.reload();
+    const before = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as { stepSeq: number };
     await page.getByRole('button', { name: 'Run next step' }).click();
-    await expect(page.locator('.pbp__value').first()).not.toHaveText('No step committed yet', { timeout: 20000 });
-    await expect(page.locator('.header-status')).toHaveText('PAUSED');
+    await expect(page.locator('.header-status')).toHaveText('PAUSED', { timeout: 20000 });
     const step = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as { stepSeq: number };
-    expect(step.stepSeq).toBe(1);
+    expect(step.stepSeq).toBe(before.stepSeq + 1);
   });
 
   test('run_to_pause queues and stops at a pause boundary', async ({ page }) => {
     const run = await createRun(page);
+    await openConference(page, run.id);
+    await page.reload();
+    const before = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as { stepSeq: number };
     await advance(page, 'run_to_pause', run.id);
-    await expect(page.locator('.pbp__value').first()).not.toHaveText('No step committed yet', { timeout: 20000 });
-    await expect(page.locator('.header-status')).toHaveText('PAUSED');
+    await expect(page.locator('.header-status')).toHaveText('PAUSED', { timeout: 20000 });
     const step = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as { stepSeq: number };
-    expect(step.stepSeq).toBeGreaterThan(0);
+    expect(step.stepSeq).toBeGreaterThan(before.stepSeq);
   });
 
   test('a completed run disables every button and shows No further step', async ({ page }) => {
     const run = await createRun(page);
     await completeRun(page, run.id);
+    await openConference(page, run.id);
     await page.reload();
     const buttons = pbpButtons(page);
     for (let i = 0; i < 4; i += 1) await expect(buttons.nth(i)).toBeDisabled();
@@ -139,6 +152,7 @@ test.describe('play-by-play (corrective §22-25)', () => {
   test('a completed run shows a compact terminal summary with Rewind and Export', async ({ page }) => {
     const run = await createRun(page);
     await completeRun(page, run.id);
+    await openConference(page, run.id);
     await page.reload();
     await expect(page.locator('.pbp__terminal-summary')).toContainText(/Run completed · \d+ steps · \d+:\d+/);
     const rewind = page.getByRole('button', { name: 'Rewind to step' });
@@ -147,9 +161,9 @@ test.describe('play-by-play (corrective §22-25)', () => {
     await expect(page.getByRole('listbox', { name: 'Rewind to step' })).toBeVisible();
     await expect(page.getByRole('option', { name: 'Step 1', exact: true })).toBeVisible();
     await page.getByRole('option', { name: 'Step 1', exact: true }).click();
-    await expect(page.locator('.stream-step-section[data-step="1"] .is-flash')).toHaveCount(1);
+    await expect(page.locator('.stream-step-section[data-step="1"] .is-flash')).toHaveCount(1, { timeout: 15000 });
     // Export record issues the export command; an artifact lands on disk.
-    await page.getByRole('button', { name: 'Export record' }).click();
+    await page.getByRole('button', { name: 'Export run record' }).click();
     const exports = await waitForExports(page, run.id);
     expect(exports.length).toBeGreaterThan(0);
   });

@@ -414,7 +414,7 @@ export function SubstreamRoom({ runId, room, detail, detailLoading, delegates, g
             ) : null}
             {thread.map((message) => (
               <div key={message.roomSeq} className="substream-message">
-                <span className="substream-message__avatar"><CountryFlag country={countryOf(message.senderDelegateId)} size="md" /></span>
+                <span className="substream-message__avatar"><CountryFlag country={countryOf(message.senderDelegateId)} size={18} /></span>
                 <div className="substream-message__body">
                   <div className="substream-message__head">
                     <span className="substream-message__sender">{countryOf(message.senderDelegateId)}</span>

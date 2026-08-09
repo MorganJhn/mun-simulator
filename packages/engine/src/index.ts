@@ -355,7 +355,7 @@ export class SimulationEngine {
         state.notePassingTurnsSincePhase=(state.notePassingTurnsSincePhase??0)+delegateTurns;
         const messaging=run.config.messaging;
         if(messaging?.enabled===true&&state.notePassingTurnsSincePhase>=messaging.intervalTurns){
-          state.notePassingReturnPhase=decision.phase as State['notePassingReturnPhase'];
+          state.notePassingReturnPhase = decision.phase as Exclude<ProceduralPhase, 'preparation' | 'conference_reset' | 'note_passing'>;
           decision={...decision,phase:'note_passing',events:[...decision.events,event('system','note_passing.opened','The Chair opens a private note interval.',null,{mode:messaging.mode,intervalTurns:messaging.intervalTurns})]};
         }
       }

@@ -4,7 +4,7 @@
     "seed": "baseline",
     "finalStatus": "completed",
     "finalPhase": "run_complete",
-    "finalStepSeq": 60,
+    "finalStepSeq": 72,
     "steps": [
       {
         "stepSeq": 1,
@@ -63,87 +63,87 @@
       },
       {
         "stepSeq": 12,
-        "type": "caucus.opened",
+        "type": "note_passing.completed",
         "status": "committed"
       },
       {
         "stepSeq": 13,
-        "type": "speaker.recognized",
+        "type": "caucus.opened",
         "status": "committed"
       },
       {
         "stepSeq": 14,
-        "type": "speaker.recognition_ready",
+        "type": "speaker.recognized",
         "status": "committed"
       },
       {
         "stepSeq": 15,
-        "type": "speech.delivered",
+        "type": "speaker.recognition_ready",
         "status": "committed"
       },
       {
         "stepSeq": 16,
-        "type": "listener_batch.completed",
+        "type": "speech.delivered",
         "status": "committed"
       },
       {
         "stepSeq": 17,
-        "type": "speaker.recognized",
+        "type": "listener_batch.completed",
         "status": "committed"
       },
       {
         "stepSeq": 18,
-        "type": "speaker.recognition_ready",
+        "type": "note_passing.completed",
         "status": "committed"
       },
       {
         "stepSeq": 19,
-        "type": "speech.delivered",
+        "type": "speaker.recognized",
         "status": "committed"
       },
       {
         "stepSeq": 20,
-        "type": "listener_batch.completed",
+        "type": "speaker.recognition_ready",
         "status": "committed"
       },
       {
         "stepSeq": 21,
-        "type": "speaker.recognized",
+        "type": "speech.delivered",
         "status": "committed"
       },
       {
         "stepSeq": 22,
-        "type": "speaker.recognition_ready",
+        "type": "listener_batch.completed",
         "status": "committed"
       },
       {
         "stepSeq": 23,
-        "type": "speech.delivered",
+        "type": "note_passing.completed",
         "status": "committed"
       },
       {
         "stepSeq": 24,
-        "type": "listener_batch.completed",
-        "status": "committed"
-      },
-      {
-        "stepSeq": 25,
         "type": "speaker.recognized",
         "status": "committed"
       },
       {
-        "stepSeq": 26,
+        "stepSeq": 25,
         "type": "speaker.recognition_ready",
         "status": "committed"
       },
       {
-        "stepSeq": 27,
+        "stepSeq": 26,
         "type": "speech.delivered",
         "status": "committed"
       },
       {
-        "stepSeq": 28,
+        "stepSeq": 27,
         "type": "listener_batch.completed",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 28,
+        "type": "note_passing.completed",
         "status": "committed"
       },
       {
@@ -168,92 +168,92 @@
       },
       {
         "stepSeq": 33,
-        "type": "caucus.time_expired",
+        "type": "note_passing.completed",
         "status": "committed"
       },
       {
         "stepSeq": 34,
-        "type": "session.closed",
+        "type": "speaker.recognized",
         "status": "committed"
       },
       {
         "stepSeq": 35,
-        "type": "motion.window_closed",
+        "type": "speaker.recognition_ready",
         "status": "committed"
       },
       {
         "stepSeq": 36,
-        "type": "motion.ordered",
+        "type": "speech.delivered",
         "status": "committed"
       },
       {
         "stepSeq": 37,
-        "type": "motion.ballot_closed",
+        "type": "listener_batch.completed",
         "status": "committed"
       },
       {
         "stepSeq": 38,
-        "type": "caucus.opened",
+        "type": "note_passing.completed",
         "status": "committed"
       },
       {
         "stepSeq": 39,
-        "type": "speaker.recognized",
+        "type": "caucus.time_expired",
         "status": "committed"
       },
       {
         "stepSeq": 40,
-        "type": "speaker.recognition_ready",
+        "type": "session.closed",
         "status": "committed"
       },
       {
         "stepSeq": 41,
-        "type": "speech.delivered",
+        "type": "motion.window_closed",
         "status": "committed"
       },
       {
         "stepSeq": 42,
-        "type": "listener_batch.completed",
+        "type": "motion.ordered",
         "status": "committed"
       },
       {
         "stepSeq": 43,
-        "type": "speaker.recognized",
+        "type": "motion.ballot_closed",
         "status": "committed"
       },
       {
         "stepSeq": 44,
-        "type": "speaker.recognition_ready",
+        "type": "note_passing.completed",
         "status": "committed"
       },
       {
         "stepSeq": 45,
-        "type": "speech.delivered",
+        "type": "caucus.opened",
         "status": "committed"
       },
       {
         "stepSeq": 46,
-        "type": "listener_batch.completed",
-        "status": "committed"
-      },
-      {
-        "stepSeq": 47,
         "type": "speaker.recognized",
         "status": "committed"
       },
       {
-        "stepSeq": 48,
+        "stepSeq": 47,
         "type": "speaker.recognition_ready",
         "status": "committed"
       },
       {
-        "stepSeq": 49,
+        "stepSeq": 48,
         "type": "speech.delivered",
         "status": "committed"
       },
       {
-        "stepSeq": 50,
+        "stepSeq": 49,
         "type": "listener_batch.completed",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 50,
+        "type": "note_passing.completed",
         "status": "committed"
       },
       {
@@ -278,31 +278,91 @@
       },
       {
         "stepSeq": 55,
-        "type": "speaker.recognized",
+        "type": "note_passing.completed",
         "status": "committed"
       },
       {
         "stepSeq": 56,
-        "type": "speaker.recognition_ready",
+        "type": "speaker.recognized",
         "status": "committed"
       },
       {
         "stepSeq": 57,
-        "type": "speech.delivered",
+        "type": "speaker.recognition_ready",
         "status": "committed"
       },
       {
         "stepSeq": 58,
-        "type": "listener_batch.completed",
+        "type": "speech.delivered",
         "status": "committed"
       },
       {
         "stepSeq": 59,
-        "type": "caucus.time_expired",
+        "type": "listener_batch.completed",
         "status": "committed"
       },
       {
         "stepSeq": 60,
+        "type": "note_passing.completed",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 61,
+        "type": "speaker.recognized",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 62,
+        "type": "speaker.recognition_ready",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 63,
+        "type": "speech.delivered",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 64,
+        "type": "listener_batch.completed",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 65,
+        "type": "note_passing.completed",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 66,
+        "type": "speaker.recognized",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 67,
+        "type": "speaker.recognition_ready",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 68,
+        "type": "speech.delivered",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 69,
+        "type": "listener_batch.completed",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 70,
+        "type": "note_passing.completed",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 71,
+        "type": "caucus.time_expired",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 72,
         "type": "run.completed",
         "status": "committed"
       }
@@ -446,6 +506,30 @@
       },
       {
         "eventSeq": 18,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.opened",
+        "actorId": null,
+        "content": "The Chair opens a private note interval."
+      },
+      {
+        "eventSeq": 19,
+        "publicSeq": null,
+        "visibility": "delegate_private",
+        "type": "delegate.note_sent",
+        "actorId": "del_RUN_HASH_0001",
+        "content": "China sends a private note to France."
+      },
+      {
+        "eventSeq": 20,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.completed",
+        "actorId": null,
+        "content": "The private note interval closed."
+      },
+      {
+        "eventSeq": 21,
         "publicSeq": 10,
         "visibility": "public",
         "type": "chair.caucus_opened",
@@ -453,44 +537,20 @@
         "content": "The Chair opens the moderated caucus."
       },
       {
-        "eventSeq": 19,
+        "eventSeq": 22,
         "publicSeq": 11,
         "visibility": "public",
         "type": "chair.speaker_recognized",
-        "actorId": "del_RUN_HASH_0001",
-        "content": "The Chair recognizes China."
-      },
-      {
-        "eventSeq": 20,
-        "publicSeq": 12,
-        "visibility": "public",
-        "type": "speech.delivered",
-        "actorId": "del_RUN_HASH_0001",
-        "content": "The delegate of China supports synthetic transparency measures for peaceful outer space use."
-      },
-      {
-        "eventSeq": 21,
-        "publicSeq": null,
-        "visibility": "system",
-        "type": "listener_batch.completed",
-        "actorId": null,
-        "content": "All non-speakers completed the listener barrier."
-      },
-      {
-        "eventSeq": 22,
-        "publicSeq": 13,
-        "visibility": "public",
-        "type": "chair.speaker_recognized",
-        "actorId": "del_RUN_HASH_0003",
-        "content": "The Chair recognizes United States."
+        "actorId": "del_RUN_HASH_0002",
+        "content": "The Chair recognizes France."
       },
       {
         "eventSeq": 23,
-        "publicSeq": 14,
+        "publicSeq": 12,
         "visibility": "public",
         "type": "speech.delivered",
-        "actorId": "del_RUN_HASH_0003",
-        "content": "The delegate of United States supports synthetic transparency measures for peaceful outer space use."
+        "actorId": "del_RUN_HASH_0002",
+        "content": "The delegate of France supports synthetic transparency measures for peaceful outer space use."
       },
       {
         "eventSeq": 24,
@@ -502,43 +562,43 @@
       },
       {
         "eventSeq": 25,
-        "publicSeq": 15,
-        "visibility": "public",
-        "type": "chair.speaker_recognized",
-        "actorId": "del_RUN_HASH_0002",
-        "content": "The Chair recognizes France."
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.opened",
+        "actorId": null,
+        "content": "The Chair opens a private note interval."
       },
       {
         "eventSeq": 26,
-        "publicSeq": 16,
-        "visibility": "public",
-        "type": "speech.delivered",
+        "publicSeq": null,
+        "visibility": "delegate_private",
+        "type": "delegate.note_sent",
         "actorId": "del_RUN_HASH_0002",
-        "content": "The delegate of France supports synthetic transparency measures for peaceful outer space use."
+        "content": "France sends a private note to China."
       },
       {
         "eventSeq": 27,
         "publicSeq": null,
         "visibility": "system",
-        "type": "listener_batch.completed",
+        "type": "note_passing.completed",
         "actorId": null,
-        "content": "All non-speakers completed the listener barrier."
+        "content": "The private note interval closed."
       },
       {
         "eventSeq": 28,
-        "publicSeq": 17,
+        "publicSeq": 13,
         "visibility": "public",
         "type": "chair.speaker_recognized",
-        "actorId": "del_RUN_HASH_0001",
-        "content": "The Chair recognizes China."
+        "actorId": "del_RUN_HASH_0003",
+        "content": "The Chair recognizes United States."
       },
       {
         "eventSeq": 29,
-        "publicSeq": 18,
+        "publicSeq": 14,
         "visibility": "public",
         "type": "speech.delivered",
-        "actorId": "del_RUN_HASH_0001",
-        "content": "The delegate of China supports synthetic transparency measures for peaceful outer space use."
+        "actorId": "del_RUN_HASH_0003",
+        "content": "The delegate of United States supports synthetic transparency measures for peaceful outer space use."
       },
       {
         "eventSeq": 30,
@@ -550,22 +610,46 @@
       },
       {
         "eventSeq": 31,
-        "publicSeq": 19,
-        "visibility": "public",
-        "type": "chair.speaker_recognized",
-        "actorId": "del_RUN_HASH_0003",
-        "content": "The Chair recognizes United States."
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.opened",
+        "actorId": null,
+        "content": "The Chair opens a private note interval."
       },
       {
         "eventSeq": 32,
-        "publicSeq": 20,
-        "visibility": "public",
-        "type": "speech.delivered",
+        "publicSeq": null,
+        "visibility": "delegate_private",
+        "type": "delegate.note_sent",
         "actorId": "del_RUN_HASH_0003",
-        "content": "The delegate of United States supports synthetic transparency measures for peaceful outer space use."
+        "content": "United States sends a private note to China."
       },
       {
         "eventSeq": 33,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.completed",
+        "actorId": null,
+        "content": "The private note interval closed."
+      },
+      {
+        "eventSeq": 34,
+        "publicSeq": 15,
+        "visibility": "public",
+        "type": "chair.speaker_recognized",
+        "actorId": "del_RUN_HASH_0001",
+        "content": "The Chair recognizes China."
+      },
+      {
+        "eventSeq": 35,
+        "publicSeq": 16,
+        "visibility": "public",
+        "type": "speech.delivered",
+        "actorId": "del_RUN_HASH_0001",
+        "content": "The delegate of China supports synthetic transparency measures for peaceful outer space use."
+      },
+      {
+        "eventSeq": 36,
         "publicSeq": null,
         "visibility": "system",
         "type": "listener_batch.completed",
@@ -573,116 +657,92 @@
         "content": "All non-speakers completed the listener barrier."
       },
       {
-        "eventSeq": 34,
-        "publicSeq": 21,
-        "visibility": "public",
-        "type": "chair.caucus_closed",
-        "actorId": null,
-        "content": "The Chair closes the caucus."
-      },
-      {
-        "eventSeq": 35,
+        "eventSeq": 37,
         "publicSeq": null,
         "visibility": "system",
-        "type": "session.closed",
+        "type": "note_passing.opened",
         "actorId": null,
-        "content": "The moderated caucus closed; the committee returns to the motion window."
-      },
-      {
-        "eventSeq": 36,
-        "publicSeq": 22,
-        "visibility": "public",
-        "type": "motion.submitted",
-        "actorId": "del_RUN_HASH_0001",
-        "content": "China moves for a moderated caucus on Transparency and verification measures in outer space."
-      },
-      {
-        "eventSeq": 37,
-        "publicSeq": 23,
-        "visibility": "public",
-        "type": "motion.submitted",
-        "actorId": "del_RUN_HASH_0002",
-        "content": "France moves for a moderated caucus on Transparency and verification measures in outer space."
+        "content": "The Chair opens a private note interval."
       },
       {
         "eventSeq": 38,
-        "publicSeq": 24,
-        "visibility": "public",
-        "type": "motion.submitted",
-        "actorId": "del_RUN_HASH_0003",
-        "content": "United States moves for a moderated caucus on Transparency and verification measures in outer space."
+        "publicSeq": null,
+        "visibility": "delegate_private",
+        "type": "delegate.note_sent",
+        "actorId": "del_RUN_HASH_0001",
+        "content": "China sends a private note to France."
       },
       {
         "eventSeq": 39,
-        "publicSeq": 25,
-        "visibility": "public",
-        "type": "chair.motion_order",
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.completed",
         "actorId": null,
-        "content": "The Chair will vote on the valid motions in procedural order."
+        "content": "The private note interval closed."
       },
       {
         "eventSeq": 40,
-        "publicSeq": 26,
+        "publicSeq": 17,
         "visibility": "public",
-        "type": "chair.ballot_opened",
-        "actorId": null,
-        "content": "The Chair opens the procedural vote."
+        "type": "chair.speaker_recognized",
+        "actorId": "del_RUN_HASH_0003",
+        "content": "The Chair recognizes United States."
       },
       {
         "eventSeq": 41,
-        "publicSeq": 27,
+        "publicSeq": 18,
         "visibility": "public",
-        "type": "vote.cast",
-        "actorId": "del_RUN_HASH_0001",
-        "content": "China votes yes."
+        "type": "speech.delivered",
+        "actorId": "del_RUN_HASH_0003",
+        "content": "The delegate of United States supports synthetic transparency measures for peaceful outer space use."
       },
       {
         "eventSeq": 42,
-        "publicSeq": 28,
-        "visibility": "public",
-        "type": "vote.cast",
-        "actorId": "del_RUN_HASH_0002",
-        "content": "France votes yes."
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "listener_batch.completed",
+        "actorId": null,
+        "content": "All non-speakers completed the listener barrier."
       },
       {
         "eventSeq": 43,
-        "publicSeq": 29,
-        "visibility": "public",
-        "type": "vote.cast",
-        "actorId": "del_RUN_HASH_0003",
-        "content": "United States votes yes."
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.opened",
+        "actorId": null,
+        "content": "The Chair opens a private note interval."
       },
       {
         "eventSeq": 44,
-        "publicSeq": 30,
-        "visibility": "public",
-        "type": "chair.ballot_result",
-        "actorId": null,
-        "content": "The motion passes."
+        "publicSeq": null,
+        "visibility": "delegate_private",
+        "type": "delegate.note_sent",
+        "actorId": "del_RUN_HASH_0002",
+        "content": "France sends a private note to China."
       },
       {
         "eventSeq": 45,
-        "publicSeq": 31,
-        "visibility": "public",
-        "type": "chair.caucus_opened",
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.completed",
         "actorId": null,
-        "content": "The Chair opens the moderated caucus."
+        "content": "The private note interval closed."
       },
       {
         "eventSeq": 46,
-        "publicSeq": 32,
+        "publicSeq": 19,
         "visibility": "public",
         "type": "chair.speaker_recognized",
-        "actorId": "del_RUN_HASH_0002",
-        "content": "The Chair recognizes France."
+        "actorId": "del_RUN_HASH_0001",
+        "content": "The Chair recognizes China."
       },
       {
         "eventSeq": 47,
-        "publicSeq": 33,
+        "publicSeq": 20,
         "visibility": "public",
         "type": "speech.delivered",
-        "actorId": "del_RUN_HASH_0002",
-        "content": "The delegate of France supports synthetic transparency measures for peaceful outer space use."
+        "actorId": "del_RUN_HASH_0001",
+        "content": "The delegate of China supports synthetic transparency measures for peaceful outer space use."
       },
       {
         "eventSeq": 48,
@@ -694,22 +754,166 @@
       },
       {
         "eventSeq": 49,
-        "publicSeq": 34,
-        "visibility": "public",
-        "type": "chair.speaker_recognized",
-        "actorId": "del_RUN_HASH_0001",
-        "content": "The Chair recognizes China."
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.opened",
+        "actorId": null,
+        "content": "The Chair opens a private note interval."
       },
       {
         "eventSeq": 50,
-        "publicSeq": 35,
-        "visibility": "public",
-        "type": "speech.delivered",
-        "actorId": "del_RUN_HASH_0001",
-        "content": "The delegate of China supports synthetic transparency measures for peaceful outer space use."
+        "publicSeq": null,
+        "visibility": "delegate_private",
+        "type": "delegate.note_sent",
+        "actorId": "del_RUN_HASH_0003",
+        "content": "United States sends a private note to China."
       },
       {
         "eventSeq": 51,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.completed",
+        "actorId": null,
+        "content": "The private note interval closed."
+      },
+      {
+        "eventSeq": 52,
+        "publicSeq": 21,
+        "visibility": "public",
+        "type": "chair.caucus_closed",
+        "actorId": null,
+        "content": "The Chair closes the caucus."
+      },
+      {
+        "eventSeq": 53,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "session.closed",
+        "actorId": null,
+        "content": "The moderated caucus closed; the committee returns to the motion window."
+      },
+      {
+        "eventSeq": 54,
+        "publicSeq": 22,
+        "visibility": "public",
+        "type": "motion.submitted",
+        "actorId": "del_RUN_HASH_0001",
+        "content": "China moves for a moderated caucus on Transparency and verification measures in outer space."
+      },
+      {
+        "eventSeq": 55,
+        "publicSeq": 23,
+        "visibility": "public",
+        "type": "motion.submitted",
+        "actorId": "del_RUN_HASH_0002",
+        "content": "France moves for a moderated caucus on Transparency and verification measures in outer space."
+      },
+      {
+        "eventSeq": 56,
+        "publicSeq": 24,
+        "visibility": "public",
+        "type": "motion.submitted",
+        "actorId": "del_RUN_HASH_0003",
+        "content": "United States moves for a moderated caucus on Transparency and verification measures in outer space."
+      },
+      {
+        "eventSeq": 57,
+        "publicSeq": 25,
+        "visibility": "public",
+        "type": "chair.motion_order",
+        "actorId": null,
+        "content": "The Chair will vote on the valid motions in procedural order."
+      },
+      {
+        "eventSeq": 58,
+        "publicSeq": 26,
+        "visibility": "public",
+        "type": "chair.ballot_opened",
+        "actorId": null,
+        "content": "The Chair opens the procedural vote."
+      },
+      {
+        "eventSeq": 59,
+        "publicSeq": 27,
+        "visibility": "public",
+        "type": "vote.cast",
+        "actorId": "del_RUN_HASH_0001",
+        "content": "China votes yes."
+      },
+      {
+        "eventSeq": 60,
+        "publicSeq": 28,
+        "visibility": "public",
+        "type": "vote.cast",
+        "actorId": "del_RUN_HASH_0002",
+        "content": "France votes yes."
+      },
+      {
+        "eventSeq": 61,
+        "publicSeq": 29,
+        "visibility": "public",
+        "type": "vote.cast",
+        "actorId": "del_RUN_HASH_0003",
+        "content": "United States votes yes."
+      },
+      {
+        "eventSeq": 62,
+        "publicSeq": 30,
+        "visibility": "public",
+        "type": "chair.ballot_result",
+        "actorId": null,
+        "content": "The motion passes."
+      },
+      {
+        "eventSeq": 63,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.opened",
+        "actorId": null,
+        "content": "The Chair opens a private note interval."
+      },
+      {
+        "eventSeq": 64,
+        "publicSeq": null,
+        "visibility": "delegate_private",
+        "type": "delegate.note_sent",
+        "actorId": "del_RUN_HASH_0001",
+        "content": "China sends a private note to France."
+      },
+      {
+        "eventSeq": 65,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.completed",
+        "actorId": null,
+        "content": "The private note interval closed."
+      },
+      {
+        "eventSeq": 66,
+        "publicSeq": 31,
+        "visibility": "public",
+        "type": "chair.caucus_opened",
+        "actorId": null,
+        "content": "The Chair opens the moderated caucus."
+      },
+      {
+        "eventSeq": 67,
+        "publicSeq": 32,
+        "visibility": "public",
+        "type": "chair.speaker_recognized",
+        "actorId": "del_RUN_HASH_0002",
+        "content": "The Chair recognizes France."
+      },
+      {
+        "eventSeq": 68,
+        "publicSeq": 33,
+        "visibility": "public",
+        "type": "speech.delivered",
+        "actorId": "del_RUN_HASH_0002",
+        "content": "The delegate of France supports synthetic transparency measures for peaceful outer space use."
+      },
+      {
+        "eventSeq": 69,
         "publicSeq": null,
         "visibility": "system",
         "type": "listener_batch.completed",
@@ -717,7 +921,79 @@
         "content": "All non-speakers completed the listener barrier."
       },
       {
-        "eventSeq": 52,
+        "eventSeq": 70,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.opened",
+        "actorId": null,
+        "content": "The Chair opens a private note interval."
+      },
+      {
+        "eventSeq": 71,
+        "publicSeq": null,
+        "visibility": "delegate_private",
+        "type": "delegate.note_sent",
+        "actorId": "del_RUN_HASH_0002",
+        "content": "France sends a private note to China."
+      },
+      {
+        "eventSeq": 72,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.completed",
+        "actorId": null,
+        "content": "The private note interval closed."
+      },
+      {
+        "eventSeq": 73,
+        "publicSeq": 34,
+        "visibility": "public",
+        "type": "chair.speaker_recognized",
+        "actorId": "del_RUN_HASH_0003",
+        "content": "The Chair recognizes United States."
+      },
+      {
+        "eventSeq": 74,
+        "publicSeq": 35,
+        "visibility": "public",
+        "type": "speech.delivered",
+        "actorId": "del_RUN_HASH_0003",
+        "content": "The delegate of United States supports synthetic transparency measures for peaceful outer space use."
+      },
+      {
+        "eventSeq": 75,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "listener_batch.completed",
+        "actorId": null,
+        "content": "All non-speakers completed the listener barrier."
+      },
+      {
+        "eventSeq": 76,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.opened",
+        "actorId": null,
+        "content": "The Chair opens a private note interval."
+      },
+      {
+        "eventSeq": 77,
+        "publicSeq": null,
+        "visibility": "delegate_private",
+        "type": "delegate.note_sent",
+        "actorId": "del_RUN_HASH_0003",
+        "content": "United States sends a private note to China."
+      },
+      {
+        "eventSeq": 78,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.completed",
+        "actorId": null,
+        "content": "The private note interval closed."
+      },
+      {
+        "eventSeq": 79,
         "publicSeq": 36,
         "visibility": "public",
         "type": "chair.speaker_recognized",
@@ -725,7 +1001,7 @@
         "content": "The Chair recognizes France."
       },
       {
-        "eventSeq": 53,
+        "eventSeq": 80,
         "publicSeq": 37,
         "visibility": "public",
         "type": "speech.delivered",
@@ -733,7 +1009,7 @@
         "content": "The delegate of France supports synthetic transparency measures for peaceful outer space use."
       },
       {
-        "eventSeq": 54,
+        "eventSeq": 81,
         "publicSeq": null,
         "visibility": "system",
         "type": "listener_batch.completed",
@@ -741,47 +1017,47 @@
         "content": "All non-speakers completed the listener barrier."
       },
       {
-        "eventSeq": 55,
+        "eventSeq": 82,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.opened",
+        "actorId": null,
+        "content": "The Chair opens a private note interval."
+      },
+      {
+        "eventSeq": 83,
+        "publicSeq": null,
+        "visibility": "delegate_private",
+        "type": "delegate.note_sent",
+        "actorId": "del_RUN_HASH_0001",
+        "content": "China sends a private note to France."
+      },
+      {
+        "eventSeq": 84,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.completed",
+        "actorId": null,
+        "content": "The private note interval closed."
+      },
+      {
+        "eventSeq": 85,
         "publicSeq": 38,
-        "visibility": "public",
-        "type": "chair.speaker_recognized",
-        "actorId": "del_RUN_HASH_0003",
-        "content": "The Chair recognizes United States."
-      },
-      {
-        "eventSeq": 56,
-        "publicSeq": 39,
-        "visibility": "public",
-        "type": "speech.delivered",
-        "actorId": "del_RUN_HASH_0003",
-        "content": "The delegate of United States supports synthetic transparency measures for peaceful outer space use."
-      },
-      {
-        "eventSeq": 57,
-        "publicSeq": null,
-        "visibility": "system",
-        "type": "listener_batch.completed",
-        "actorId": null,
-        "content": "All non-speakers completed the listener barrier."
-      },
-      {
-        "eventSeq": 58,
-        "publicSeq": 40,
         "visibility": "public",
         "type": "chair.speaker_recognized",
         "actorId": "del_RUN_HASH_0001",
         "content": "The Chair recognizes China."
       },
       {
-        "eventSeq": 59,
-        "publicSeq": 41,
+        "eventSeq": 86,
+        "publicSeq": 39,
         "visibility": "public",
         "type": "speech.delivered",
         "actorId": "del_RUN_HASH_0001",
         "content": "The delegate of China supports synthetic transparency measures for peaceful outer space use."
       },
       {
-        "eventSeq": 60,
+        "eventSeq": 87,
         "publicSeq": null,
         "visibility": "system",
         "type": "listener_batch.completed",
@@ -789,7 +1065,79 @@
         "content": "All non-speakers completed the listener barrier."
       },
       {
-        "eventSeq": 61,
+        "eventSeq": 88,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.opened",
+        "actorId": null,
+        "content": "The Chair opens a private note interval."
+      },
+      {
+        "eventSeq": 89,
+        "publicSeq": null,
+        "visibility": "delegate_private",
+        "type": "delegate.note_sent",
+        "actorId": "del_RUN_HASH_0002",
+        "content": "France sends a private note to China."
+      },
+      {
+        "eventSeq": 90,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.completed",
+        "actorId": null,
+        "content": "The private note interval closed."
+      },
+      {
+        "eventSeq": 91,
+        "publicSeq": 40,
+        "visibility": "public",
+        "type": "chair.speaker_recognized",
+        "actorId": "del_RUN_HASH_0002",
+        "content": "The Chair recognizes France."
+      },
+      {
+        "eventSeq": 92,
+        "publicSeq": 41,
+        "visibility": "public",
+        "type": "speech.delivered",
+        "actorId": "del_RUN_HASH_0002",
+        "content": "The delegate of France supports synthetic transparency measures for peaceful outer space use."
+      },
+      {
+        "eventSeq": 93,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "listener_batch.completed",
+        "actorId": null,
+        "content": "All non-speakers completed the listener barrier."
+      },
+      {
+        "eventSeq": 94,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.opened",
+        "actorId": null,
+        "content": "The Chair opens a private note interval."
+      },
+      {
+        "eventSeq": 95,
+        "publicSeq": null,
+        "visibility": "delegate_private",
+        "type": "delegate.note_sent",
+        "actorId": "del_RUN_HASH_0003",
+        "content": "United States sends a private note to China."
+      },
+      {
+        "eventSeq": 96,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.completed",
+        "actorId": null,
+        "content": "The private note interval closed."
+      },
+      {
+        "eventSeq": 97,
         "publicSeq": 42,
         "visibility": "public",
         "type": "chair.caucus_closed",
@@ -797,7 +1145,7 @@
         "content": "The Chair closes the caucus."
       },
       {
-        "eventSeq": 62,
+        "eventSeq": 98,
         "publicSeq": null,
         "visibility": "system",
         "type": "run.completed",
@@ -869,14 +1217,14 @@
       {
         "publicSeq": 11,
         "type": "chair.speaker_recognized",
-        "actorId": "del_RUN_HASH_0001",
-        "content": "The Chair recognizes China."
+        "actorId": "del_RUN_HASH_0002",
+        "content": "The Chair recognizes France."
       },
       {
         "publicSeq": 12,
         "type": "speech.delivered",
-        "actorId": "del_RUN_HASH_0001",
-        "content": "The delegate of China supports synthetic transparency measures for peaceful outer space use."
+        "actorId": "del_RUN_HASH_0002",
+        "content": "The delegate of France supports synthetic transparency measures for peaceful outer space use."
       },
       {
         "publicSeq": 13,
@@ -893,38 +1241,38 @@
       {
         "publicSeq": 15,
         "type": "chair.speaker_recognized",
-        "actorId": "del_RUN_HASH_0002",
-        "content": "The Chair recognizes France."
-      },
-      {
-        "publicSeq": 16,
-        "type": "speech.delivered",
-        "actorId": "del_RUN_HASH_0002",
-        "content": "The delegate of France supports synthetic transparency measures for peaceful outer space use."
-      },
-      {
-        "publicSeq": 17,
-        "type": "chair.speaker_recognized",
         "actorId": "del_RUN_HASH_0001",
         "content": "The Chair recognizes China."
       },
       {
-        "publicSeq": 18,
+        "publicSeq": 16,
         "type": "speech.delivered",
         "actorId": "del_RUN_HASH_0001",
         "content": "The delegate of China supports synthetic transparency measures for peaceful outer space use."
       },
       {
-        "publicSeq": 19,
+        "publicSeq": 17,
         "type": "chair.speaker_recognized",
         "actorId": "del_RUN_HASH_0003",
         "content": "The Chair recognizes United States."
       },
       {
-        "publicSeq": 20,
+        "publicSeq": 18,
         "type": "speech.delivered",
         "actorId": "del_RUN_HASH_0003",
         "content": "The delegate of United States supports synthetic transparency measures for peaceful outer space use."
+      },
+      {
+        "publicSeq": 19,
+        "type": "chair.speaker_recognized",
+        "actorId": "del_RUN_HASH_0001",
+        "content": "The Chair recognizes China."
+      },
+      {
+        "publicSeq": 20,
+        "type": "speech.delivered",
+        "actorId": "del_RUN_HASH_0001",
+        "content": "The delegate of China supports synthetic transparency measures for peaceful outer space use."
       },
       {
         "publicSeq": 21,
@@ -1007,14 +1355,14 @@
       {
         "publicSeq": 34,
         "type": "chair.speaker_recognized",
-        "actorId": "del_RUN_HASH_0001",
-        "content": "The Chair recognizes China."
+        "actorId": "del_RUN_HASH_0003",
+        "content": "The Chair recognizes United States."
       },
       {
         "publicSeq": 35,
         "type": "speech.delivered",
-        "actorId": "del_RUN_HASH_0001",
-        "content": "The delegate of China supports synthetic transparency measures for peaceful outer space use."
+        "actorId": "del_RUN_HASH_0003",
+        "content": "The delegate of United States supports synthetic transparency measures for peaceful outer space use."
       },
       {
         "publicSeq": 36,
@@ -1031,26 +1379,26 @@
       {
         "publicSeq": 38,
         "type": "chair.speaker_recognized",
-        "actorId": "del_RUN_HASH_0003",
-        "content": "The Chair recognizes United States."
-      },
-      {
-        "publicSeq": 39,
-        "type": "speech.delivered",
-        "actorId": "del_RUN_HASH_0003",
-        "content": "The delegate of United States supports synthetic transparency measures for peaceful outer space use."
-      },
-      {
-        "publicSeq": 40,
-        "type": "chair.speaker_recognized",
         "actorId": "del_RUN_HASH_0001",
         "content": "The Chair recognizes China."
       },
       {
-        "publicSeq": 41,
+        "publicSeq": 39,
         "type": "speech.delivered",
         "actorId": "del_RUN_HASH_0001",
         "content": "The delegate of China supports synthetic transparency measures for peaceful outer space use."
+      },
+      {
+        "publicSeq": 40,
+        "type": "chair.speaker_recognized",
+        "actorId": "del_RUN_HASH_0002",
+        "content": "The Chair recognizes France."
+      },
+      {
+        "publicSeq": 41,
+        "type": "speech.delivered",
+        "actorId": "del_RUN_HASH_0002",
+        "content": "The delegate of France supports synthetic transparency measures for peaceful outer space use."
       },
       {
         "publicSeq": 42,
@@ -1059,14 +1407,14 @@
         "content": "The Chair closes the caucus."
       }
     ],
-    "stateHash": "277a245584826aa437fcf07c6253c7add035951d8730192e094af37e8f0e360d"
+    "stateHash": "c46541b11563202b156b83346f87a0afc6d9c0ad3e753a5bafe545be54573f5c"
   },
   "no_action": {
     "scenarioId": "smoke-paros",
     "seed": "baseline",
     "finalStatus": "completed",
     "finalPhase": "run_complete",
-    "finalStepSeq": 18,
+    "finalStepSeq": 20,
     "steps": [
       {
         "stepSeq": 1,
@@ -1130,31 +1478,41 @@
       },
       {
         "stepSeq": 13,
-        "type": "session.closed",
+        "type": "note_passing.completed",
         "status": "committed"
       },
       {
         "stepSeq": 14,
-        "type": "motion.window_closed",
+        "type": "session.closed",
         "status": "committed"
       },
       {
         "stepSeq": 15,
-        "type": "caucus.fallback",
+        "type": "motion.window_closed",
         "status": "committed"
       },
       {
         "stepSeq": 16,
-        "type": "caucus.opened",
+        "type": "caucus.fallback",
         "status": "committed"
       },
       {
         "stepSeq": 17,
-        "type": "caucus.no_speakers",
+        "type": "caucus.opened",
         "status": "committed"
       },
       {
         "stepSeq": 18,
+        "type": "caucus.no_speakers",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 19,
+        "type": "note_passing.completed",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 20,
         "type": "run.completed",
         "status": "committed"
       }
@@ -1276,12 +1634,28 @@
         "eventSeq": 15,
         "publicSeq": null,
         "visibility": "system",
+        "type": "note_passing.opened",
+        "actorId": null,
+        "content": "The Chair opens a private note interval."
+      },
+      {
+        "eventSeq": 16,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.completed",
+        "actorId": null,
+        "content": "The private note interval closed."
+      },
+      {
+        "eventSeq": 17,
+        "publicSeq": null,
+        "visibility": "system",
         "type": "session.closed",
         "actorId": null,
         "content": "The moderated caucus closed; the committee returns to the motion window."
       },
       {
-        "eventSeq": 16,
+        "eventSeq": 18,
         "publicSeq": 7,
         "visibility": "public",
         "type": "motion.no_action",
@@ -1289,7 +1663,7 @@
         "content": "China does not raise a motion."
       },
       {
-        "eventSeq": 17,
+        "eventSeq": 19,
         "publicSeq": 8,
         "visibility": "public",
         "type": "motion.no_action",
@@ -1297,7 +1671,7 @@
         "content": "France does not raise a motion."
       },
       {
-        "eventSeq": 18,
+        "eventSeq": 20,
         "publicSeq": 9,
         "visibility": "public",
         "type": "motion.no_action",
@@ -1305,7 +1679,7 @@
         "content": "United States does not raise a motion."
       },
       {
-        "eventSeq": 19,
+        "eventSeq": 21,
         "publicSeq": 10,
         "visibility": "public",
         "type": "chair.fallback_caucus",
@@ -1313,7 +1687,7 @@
         "content": "The Chair opens a 300-second moderated caucus with 60-second speaking time on “Transparency and verification measures for reducing threats in outer space”."
       },
       {
-        "eventSeq": 20,
+        "eventSeq": 22,
         "publicSeq": 11,
         "visibility": "public",
         "type": "chair.caucus_opened",
@@ -1321,7 +1695,7 @@
         "content": "The Chair opens the moderated caucus."
       },
       {
-        "eventSeq": 21,
+        "eventSeq": 23,
         "publicSeq": 12,
         "visibility": "public",
         "type": "chair.no_speakers",
@@ -1329,7 +1703,23 @@
         "content": "The Chair received no requests for the floor and closes the caucus."
       },
       {
-        "eventSeq": 22,
+        "eventSeq": 24,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.opened",
+        "actorId": null,
+        "content": "The Chair opens a private note interval."
+      },
+      {
+        "eventSeq": 25,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.completed",
+        "actorId": null,
+        "content": "The private note interval closed."
+      },
+      {
+        "eventSeq": 26,
         "publicSeq": null,
         "visibility": "system",
         "type": "run.completed",
@@ -1411,14 +1801,14 @@
         "content": "The Chair received no requests for the floor and closes the caucus."
       }
     ],
-    "stateHash": "7f9ffa33fcc45d18da700c805799f1b6e81619a0f3ecd782ee294075ed14fb75"
+    "stateHash": "209ca7a259537611e2b89de02108dfd2be4a52be3c654b5b35d595b0c2fb50a4"
   },
   "fault_injection": {
     "scenarioId": "smoke-paros",
     "seed": "baseline",
     "finalStatus": "completed",
     "finalPhase": "run_complete",
-    "finalStepSeq": 56,
+    "finalStepSeq": 66,
     "steps": [
       {
         "stepSeq": 1,
@@ -1462,27 +1852,27 @@
       },
       {
         "stepSeq": 9,
-        "type": "caucus.opened",
+        "type": "note_passing.completed",
         "status": "committed"
       },
       {
         "stepSeq": 10,
-        "type": "speaker.recognized",
+        "type": "caucus.opened",
         "status": "committed"
       },
       {
         "stepSeq": 11,
-        "type": "speaker.recognition_ready",
+        "type": "speaker.recognized",
         "status": "committed"
       },
       {
         "stepSeq": 12,
-        "type": "speech.delivered",
+        "type": "speaker.recognition_ready",
         "status": "committed"
       },
       {
         "stepSeq": 13,
-        "type": "listener_batch.completed",
+        "type": "speech.absent",
         "status": "committed"
       },
       {
@@ -1492,57 +1882,57 @@
       },
       {
         "stepSeq": 15,
-        "type": "speaker.recognition_ready",
+        "type": "note_passing.completed",
         "status": "committed"
       },
       {
         "stepSeq": 16,
-        "type": "speech.delivered",
+        "type": "speaker.recognition_ready",
         "status": "committed"
       },
       {
         "stepSeq": 17,
-        "type": "listener_batch.completed",
-        "status": "committed"
-      },
-      {
-        "stepSeq": 18,
-        "type": "speaker.recognized",
-        "status": "committed"
-      },
-      {
-        "stepSeq": 19,
-        "type": "speaker.recognition_ready",
-        "status": "committed"
-      },
-      {
-        "stepSeq": 20,
-        "type": "speech.absent",
-        "status": "committed"
-      },
-      {
-        "stepSeq": 21,
-        "type": "speaker.recognized",
-        "status": "committed"
-      },
-      {
-        "stepSeq": 22,
-        "type": "speaker.recognition_ready",
-        "status": "committed"
-      },
-      {
-        "stepSeq": 23,
         "type": "speech.delivered",
         "status": "committed"
       },
       {
-        "stepSeq": 24,
+        "stepSeq": 18,
         "type": "listener_batch.completed",
         "status": "committed"
       },
       {
-        "stepSeq": 25,
+        "stepSeq": 19,
         "type": "speaker.recognized",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 20,
+        "type": "note_passing.completed",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 21,
+        "type": "speaker.recognition_ready",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 22,
+        "type": "speech.delivered",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 23,
+        "type": "listener_batch.completed",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 24,
+        "type": "speaker.recognized",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 25,
+        "type": "note_passing.completed",
         "status": "committed"
       },
       {
@@ -1552,122 +1942,122 @@
       },
       {
         "stepSeq": 27,
-        "type": "session.compacted",
+        "type": "speech.delivered",
         "status": "committed"
       },
       {
         "stepSeq": 28,
-        "type": "speech.absent",
+        "type": "listener_batch.completed",
         "status": "committed"
       },
       {
         "stepSeq": 29,
-        "type": "caucus.time_expired",
+        "type": "speaker.recognized",
         "status": "committed"
       },
       {
         "stepSeq": 30,
-        "type": "session.closed",
+        "type": "note_passing.completed",
         "status": "committed"
       },
       {
         "stepSeq": 31,
-        "type": "motion.window_closed",
+        "type": "speaker.recognition_ready",
         "status": "committed"
       },
       {
         "stepSeq": 32,
-        "type": "motion.ordered",
+        "type": "speech.delivered",
         "status": "committed"
       },
       {
         "stepSeq": 33,
-        "type": "motion.ballot_closed",
+        "type": "listener_batch.completed",
         "status": "committed"
       },
       {
         "stepSeq": 34,
-        "type": "caucus.opened",
+        "type": "caucus.time_expired",
         "status": "committed"
       },
       {
         "stepSeq": 35,
-        "type": "speaker.recognized",
+        "type": "session.closed",
         "status": "committed"
       },
       {
         "stepSeq": 36,
-        "type": "speaker.recognition_ready",
+        "type": "motion.window_closed",
         "status": "committed"
       },
       {
         "stepSeq": 37,
-        "type": "speech.delivered",
+        "type": "note_passing.completed",
         "status": "committed"
       },
       {
         "stepSeq": 38,
-        "type": "listener_batch.completed",
+        "type": "motion.ordered",
         "status": "committed"
       },
       {
         "stepSeq": 39,
-        "type": "speaker.recognized",
+        "type": "motion.ballot_closed",
         "status": "committed"
       },
       {
         "stepSeq": 40,
-        "type": "speaker.recognition_ready",
+        "type": "caucus.opened",
         "status": "committed"
       },
       {
         "stepSeq": 41,
-        "type": "speech.delivered",
+        "type": "speaker.recognized",
         "status": "committed"
       },
       {
         "stepSeq": 42,
-        "type": "listener_batch.completed",
+        "type": "note_passing.completed",
         "status": "committed"
       },
       {
         "stepSeq": 43,
-        "type": "speaker.recognized",
+        "type": "speaker.recognition_ready",
         "status": "committed"
       },
       {
         "stepSeq": 44,
-        "type": "speaker.recognition_ready",
-        "status": "committed"
-      },
-      {
-        "stepSeq": 45,
         "type": "session.compacted",
         "status": "committed"
       },
       {
-        "stepSeq": 46,
+        "stepSeq": 45,
         "type": "speech.absent",
         "status": "committed"
       },
       {
-        "stepSeq": 47,
+        "stepSeq": 46,
         "type": "speaker.recognized",
         "status": "committed"
       },
       {
-        "stepSeq": 48,
+        "stepSeq": 47,
         "type": "speaker.recognition_ready",
         "status": "committed"
       },
       {
-        "stepSeq": 49,
+        "stepSeq": 48,
         "type": "speech.delivered",
         "status": "committed"
       },
       {
-        "stepSeq": 50,
+        "stepSeq": 49,
         "type": "listener_batch.completed",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 50,
+        "type": "note_passing.completed",
         "status": "committed"
       },
       {
@@ -1692,11 +2082,61 @@
       },
       {
         "stepSeq": 55,
-        "type": "caucus.time_expired",
+        "type": "note_passing.completed",
         "status": "committed"
       },
       {
         "stepSeq": 56,
+        "type": "speaker.recognized",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 57,
+        "type": "speaker.recognition_ready",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 58,
+        "type": "session.compacted",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 59,
+        "type": "speech.absent",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 60,
+        "type": "speaker.recognized",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 61,
+        "type": "note_passing.completed",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 62,
+        "type": "speaker.recognition_ready",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 63,
+        "type": "speech.delivered",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 64,
+        "type": "listener_batch.completed",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 65,
+        "type": "caucus.time_expired",
+        "status": "committed"
+      },
+      {
+        "stepSeq": 66,
         "type": "run.completed",
         "status": "committed"
       }
@@ -1816,6 +2256,30 @@
       },
       {
         "eventSeq": 15,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.opened",
+        "actorId": null,
+        "content": "The Chair opens a private note interval."
+      },
+      {
+        "eventSeq": 16,
+        "publicSeq": null,
+        "visibility": "delegate_private",
+        "type": "delegate.note_sent",
+        "actorId": "del_RUN_HASH_0001",
+        "content": "China sends a private note to France."
+      },
+      {
+        "eventSeq": 17,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.completed",
+        "actorId": null,
+        "content": "The private note interval closed."
+      },
+      {
+        "eventSeq": 18,
         "publicSeq": 10,
         "visibility": "public",
         "type": "chair.caucus_opened",
@@ -1823,31 +2287,23 @@
         "content": "The Chair opens the moderated caucus."
       },
       {
-        "eventSeq": 16,
+        "eventSeq": 19,
         "publicSeq": 11,
         "visibility": "public",
         "type": "chair.speaker_recognized",
-        "actorId": "del_RUN_HASH_0003",
-        "content": "The Chair recognizes United States."
+        "actorId": "del_RUN_HASH_0001",
+        "content": "The Chair recognizes China."
       },
       {
-        "eventSeq": 17,
+        "eventSeq": 20,
         "publicSeq": 12,
         "visibility": "public",
-        "type": "speech.delivered",
-        "actorId": "del_RUN_HASH_0003",
-        "content": "The delegate of United States supports synthetic transparency measures for peaceful outer space use."
+        "type": "chair.procedural_absence",
+        "actorId": "del_RUN_HASH_0001",
+        "content": "China did not submit a valid speech."
       },
       {
-        "eventSeq": 18,
-        "publicSeq": null,
-        "visibility": "system",
-        "type": "listener_batch.completed",
-        "actorId": null,
-        "content": "All non-speakers completed the listener barrier."
-      },
-      {
-        "eventSeq": 19,
+        "eventSeq": 21,
         "publicSeq": 13,
         "visibility": "public",
         "type": "chair.speaker_recognized",
@@ -1855,48 +2311,32 @@
         "content": "The Chair recognizes France."
       },
       {
-        "eventSeq": 20,
-        "publicSeq": 14,
-        "visibility": "public",
-        "type": "speech.delivered",
-        "actorId": "del_RUN_HASH_0002",
-        "content": "The delegate of France supports synthetic transparency measures for peaceful outer space use."
-      },
-      {
-        "eventSeq": 21,
+        "eventSeq": 22,
         "publicSeq": null,
         "visibility": "system",
-        "type": "listener_batch.completed",
+        "type": "note_passing.opened",
         "actorId": null,
-        "content": "All non-speakers completed the listener barrier."
-      },
-      {
-        "eventSeq": 22,
-        "publicSeq": 15,
-        "visibility": "public",
-        "type": "chair.speaker_recognized",
-        "actorId": "del_RUN_HASH_0001",
-        "content": "The Chair recognizes China."
+        "content": "The Chair opens a private note interval."
       },
       {
         "eventSeq": 23,
-        "publicSeq": 16,
-        "visibility": "public",
-        "type": "chair.procedural_absence",
-        "actorId": "del_RUN_HASH_0001",
-        "content": "China did not submit a valid speech."
+        "publicSeq": null,
+        "visibility": "delegate_private",
+        "type": "delegate.note_sent",
+        "actorId": "del_RUN_HASH_0002",
+        "content": "France sends a private note to China."
       },
       {
         "eventSeq": 24,
-        "publicSeq": 17,
-        "visibility": "public",
-        "type": "chair.speaker_recognized",
-        "actorId": "del_RUN_HASH_0002",
-        "content": "The Chair recognizes France."
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.completed",
+        "actorId": null,
+        "content": "The private note interval closed."
       },
       {
         "eventSeq": 25,
-        "publicSeq": 18,
+        "publicSeq": 14,
         "visibility": "public",
         "type": "speech.delivered",
         "actorId": "del_RUN_HASH_0002",
@@ -1912,135 +2352,135 @@
       },
       {
         "eventSeq": 27,
-        "publicSeq": 19,
-        "visibility": "public",
-        "type": "chair.speaker_recognized",
-        "actorId": "del_RUN_HASH_0001",
-        "content": "The Chair recognizes China."
-      },
-      {
-        "eventSeq": 28,
-        "publicSeq": null,
-        "visibility": "system",
-        "type": "session.compacted",
-        "actorId": "del_RUN_HASH_0001",
-        "content": "China received a compacted conference session."
-      },
-      {
-        "eventSeq": 29,
-        "publicSeq": 20,
-        "visibility": "public",
-        "type": "chair.procedural_absence",
-        "actorId": "del_RUN_HASH_0001",
-        "content": "China did not submit a valid speech."
-      },
-      {
-        "eventSeq": 30,
-        "publicSeq": 21,
-        "visibility": "public",
-        "type": "chair.caucus_closed",
-        "actorId": null,
-        "content": "The Chair closes the caucus."
-      },
-      {
-        "eventSeq": 31,
-        "publicSeq": null,
-        "visibility": "system",
-        "type": "session.closed",
-        "actorId": null,
-        "content": "The moderated caucus closed; the committee returns to the motion window."
-      },
-      {
-        "eventSeq": 32,
-        "publicSeq": 22,
-        "visibility": "public",
-        "type": "chair.motion_rejected",
-        "actorId": "del_RUN_HASH_0001",
-        "content": "The Chair rules China's motion out of order."
-      },
-      {
-        "eventSeq": 33,
-        "publicSeq": 23,
-        "visibility": "public",
-        "type": "motion.submitted",
-        "actorId": "del_RUN_HASH_0002",
-        "content": "France moves for a moderated caucus on Transparency and verification measures in outer space."
-      },
-      {
-        "eventSeq": 34,
-        "publicSeq": 24,
-        "visibility": "public",
-        "type": "motion.submitted",
-        "actorId": "del_RUN_HASH_0003",
-        "content": "United States moves for a moderated caucus on Transparency and verification measures in outer space."
-      },
-      {
-        "eventSeq": 35,
-        "publicSeq": 25,
-        "visibility": "public",
-        "type": "chair.motion_order",
-        "actorId": null,
-        "content": "The Chair will vote on the valid motions in procedural order."
-      },
-      {
-        "eventSeq": 36,
-        "publicSeq": 26,
-        "visibility": "public",
-        "type": "chair.ballot_opened",
-        "actorId": null,
-        "content": "The Chair opens the procedural vote."
-      },
-      {
-        "eventSeq": 37,
-        "publicSeq": 27,
-        "visibility": "public",
-        "type": "vote.cast",
-        "actorId": "del_RUN_HASH_0001",
-        "content": "China votes abstain."
-      },
-      {
-        "eventSeq": 38,
-        "publicSeq": 28,
-        "visibility": "public",
-        "type": "vote.cast",
-        "actorId": "del_RUN_HASH_0002",
-        "content": "France votes yes."
-      },
-      {
-        "eventSeq": 39,
-        "publicSeq": 29,
-        "visibility": "public",
-        "type": "vote.cast",
-        "actorId": "del_RUN_HASH_0003",
-        "content": "United States votes yes."
-      },
-      {
-        "eventSeq": 40,
-        "publicSeq": 30,
-        "visibility": "public",
-        "type": "chair.ballot_result",
-        "actorId": null,
-        "content": "The motion passes."
-      },
-      {
-        "eventSeq": 41,
-        "publicSeq": 31,
-        "visibility": "public",
-        "type": "chair.caucus_opened",
-        "actorId": null,
-        "content": "The Chair opens the moderated caucus."
-      },
-      {
-        "eventSeq": 42,
-        "publicSeq": 32,
+        "publicSeq": 15,
         "visibility": "public",
         "type": "chair.speaker_recognized",
         "actorId": "del_RUN_HASH_0003",
         "content": "The Chair recognizes United States."
       },
       {
+        "eventSeq": 28,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.opened",
+        "actorId": null,
+        "content": "The Chair opens a private note interval."
+      },
+      {
+        "eventSeq": 29,
+        "publicSeq": null,
+        "visibility": "delegate_private",
+        "type": "delegate.note_sent",
+        "actorId": "del_RUN_HASH_0003",
+        "content": "United States sends a private note to China."
+      },
+      {
+        "eventSeq": 30,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.completed",
+        "actorId": null,
+        "content": "The private note interval closed."
+      },
+      {
+        "eventSeq": 31,
+        "publicSeq": 16,
+        "visibility": "public",
+        "type": "speech.delivered",
+        "actorId": "del_RUN_HASH_0003",
+        "content": "The delegate of United States supports synthetic transparency measures for peaceful outer space use."
+      },
+      {
+        "eventSeq": 32,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "listener_batch.completed",
+        "actorId": null,
+        "content": "All non-speakers completed the listener barrier."
+      },
+      {
+        "eventSeq": 33,
+        "publicSeq": 17,
+        "visibility": "public",
+        "type": "chair.speaker_recognized",
+        "actorId": "del_RUN_HASH_0002",
+        "content": "The Chair recognizes France."
+      },
+      {
+        "eventSeq": 34,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.opened",
+        "actorId": null,
+        "content": "The Chair opens a private note interval."
+      },
+      {
+        "eventSeq": 35,
+        "publicSeq": null,
+        "visibility": "delegate_private",
+        "type": "delegate.note_sent",
+        "actorId": "del_RUN_HASH_0001",
+        "content": "China sends a private note to France."
+      },
+      {
+        "eventSeq": 36,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.completed",
+        "actorId": null,
+        "content": "The private note interval closed."
+      },
+      {
+        "eventSeq": 37,
+        "publicSeq": 18,
+        "visibility": "public",
+        "type": "speech.delivered",
+        "actorId": "del_RUN_HASH_0002",
+        "content": "The delegate of France supports synthetic transparency measures for peaceful outer space use."
+      },
+      {
+        "eventSeq": 38,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "listener_batch.completed",
+        "actorId": null,
+        "content": "All non-speakers completed the listener barrier."
+      },
+      {
+        "eventSeq": 39,
+        "publicSeq": 19,
+        "visibility": "public",
+        "type": "chair.speaker_recognized",
+        "actorId": "del_RUN_HASH_0003",
+        "content": "The Chair recognizes United States."
+      },
+      {
+        "eventSeq": 40,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.opened",
+        "actorId": null,
+        "content": "The Chair opens a private note interval."
+      },
+      {
+        "eventSeq": 41,
+        "publicSeq": null,
+        "visibility": "delegate_private",
+        "type": "delegate.note_sent",
+        "actorId": "del_RUN_HASH_0002",
+        "content": "France sends a private note to China."
+      },
+      {
+        "eventSeq": 42,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.completed",
+        "actorId": null,
+        "content": "The private note interval closed."
+      },
+      {
         "eventSeq": 43,
-        "publicSeq": 33,
+        "publicSeq": 20,
         "visibility": "public",
         "type": "speech.delivered",
         "actorId": "del_RUN_HASH_0003",
@@ -2056,38 +2496,158 @@
       },
       {
         "eventSeq": 45,
-        "publicSeq": 34,
+        "publicSeq": 21,
         "visibility": "public",
-        "type": "chair.speaker_recognized",
-        "actorId": "del_RUN_HASH_0002",
-        "content": "The Chair recognizes France."
+        "type": "chair.caucus_closed",
+        "actorId": null,
+        "content": "The Chair closes the caucus."
       },
       {
         "eventSeq": 46,
-        "publicSeq": 35,
-        "visibility": "public",
-        "type": "speech.delivered",
-        "actorId": "del_RUN_HASH_0002",
-        "content": "The delegate of France supports synthetic transparency measures for peaceful outer space use."
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "session.closed",
+        "actorId": null,
+        "content": "The moderated caucus closed; the committee returns to the motion window."
       },
       {
         "eventSeq": 47,
-        "publicSeq": null,
-        "visibility": "system",
-        "type": "listener_batch.completed",
-        "actorId": null,
-        "content": "All non-speakers completed the listener barrier."
+        "publicSeq": 22,
+        "visibility": "public",
+        "type": "chair.motion_rejected",
+        "actorId": "del_RUN_HASH_0001",
+        "content": "The Chair rules China's motion out of order."
       },
       {
         "eventSeq": 48,
-        "publicSeq": 36,
+        "publicSeq": 23,
+        "visibility": "public",
+        "type": "motion.submitted",
+        "actorId": "del_RUN_HASH_0002",
+        "content": "France moves for a moderated caucus on Transparency and verification measures in outer space."
+      },
+      {
+        "eventSeq": 49,
+        "publicSeq": 24,
+        "visibility": "public",
+        "type": "motion.submitted",
+        "actorId": "del_RUN_HASH_0003",
+        "content": "United States moves for a moderated caucus on Transparency and verification measures in outer space."
+      },
+      {
+        "eventSeq": 50,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.opened",
+        "actorId": null,
+        "content": "The Chair opens a private note interval."
+      },
+      {
+        "eventSeq": 51,
+        "publicSeq": null,
+        "visibility": "delegate_private",
+        "type": "delegate.note_sent",
+        "actorId": "del_RUN_HASH_0003",
+        "content": "United States sends a private note to China."
+      },
+      {
+        "eventSeq": 52,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.completed",
+        "actorId": null,
+        "content": "The private note interval closed."
+      },
+      {
+        "eventSeq": 53,
+        "publicSeq": 25,
+        "visibility": "public",
+        "type": "chair.motion_order",
+        "actorId": null,
+        "content": "The Chair will vote on the valid motions in procedural order."
+      },
+      {
+        "eventSeq": 54,
+        "publicSeq": 26,
+        "visibility": "public",
+        "type": "chair.ballot_opened",
+        "actorId": null,
+        "content": "The Chair opens the procedural vote."
+      },
+      {
+        "eventSeq": 55,
+        "publicSeq": 27,
+        "visibility": "public",
+        "type": "vote.cast",
+        "actorId": "del_RUN_HASH_0001",
+        "content": "China votes abstain."
+      },
+      {
+        "eventSeq": 56,
+        "publicSeq": 28,
+        "visibility": "public",
+        "type": "vote.cast",
+        "actorId": "del_RUN_HASH_0002",
+        "content": "France votes yes."
+      },
+      {
+        "eventSeq": 57,
+        "publicSeq": 29,
+        "visibility": "public",
+        "type": "vote.cast",
+        "actorId": "del_RUN_HASH_0003",
+        "content": "United States votes yes."
+      },
+      {
+        "eventSeq": 58,
+        "publicSeq": 30,
+        "visibility": "public",
+        "type": "chair.ballot_result",
+        "actorId": null,
+        "content": "The motion passes."
+      },
+      {
+        "eventSeq": 59,
+        "publicSeq": 31,
+        "visibility": "public",
+        "type": "chair.caucus_opened",
+        "actorId": null,
+        "content": "The Chair opens the moderated caucus."
+      },
+      {
+        "eventSeq": 60,
+        "publicSeq": 32,
         "visibility": "public",
         "type": "chair.speaker_recognized",
         "actorId": "del_RUN_HASH_0001",
         "content": "The Chair recognizes China."
       },
       {
-        "eventSeq": 49,
+        "eventSeq": 61,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.opened",
+        "actorId": null,
+        "content": "The Chair opens a private note interval."
+      },
+      {
+        "eventSeq": 62,
+        "publicSeq": null,
+        "visibility": "delegate_private",
+        "type": "delegate.note_sent",
+        "actorId": "del_RUN_HASH_0001",
+        "content": "China sends a private note to France."
+      },
+      {
+        "eventSeq": 63,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.completed",
+        "actorId": null,
+        "content": "The private note interval closed."
+      },
+      {
+        "eventSeq": 64,
         "publicSeq": null,
         "visibility": "system",
         "type": "session.compacted",
@@ -2095,55 +2655,31 @@
         "content": "China received a compacted conference session."
       },
       {
-        "eventSeq": 50,
-        "publicSeq": 37,
+        "eventSeq": 65,
+        "publicSeq": 33,
         "visibility": "public",
         "type": "chair.procedural_absence",
         "actorId": "del_RUN_HASH_0001",
         "content": "China did not submit a valid speech."
       },
       {
-        "eventSeq": 51,
-        "publicSeq": 38,
-        "visibility": "public",
-        "type": "chair.speaker_recognized",
-        "actorId": "del_RUN_HASH_0003",
-        "content": "The Chair recognizes United States."
-      },
-      {
-        "eventSeq": 52,
-        "publicSeq": 39,
-        "visibility": "public",
-        "type": "speech.delivered",
-        "actorId": "del_RUN_HASH_0003",
-        "content": "The delegate of United States supports synthetic transparency measures for peaceful outer space use."
-      },
-      {
-        "eventSeq": 53,
-        "publicSeq": null,
-        "visibility": "system",
-        "type": "listener_batch.completed",
-        "actorId": null,
-        "content": "All non-speakers completed the listener barrier."
-      },
-      {
-        "eventSeq": 54,
-        "publicSeq": 40,
+        "eventSeq": 66,
+        "publicSeq": 34,
         "visibility": "public",
         "type": "chair.speaker_recognized",
         "actorId": "del_RUN_HASH_0002",
         "content": "The Chair recognizes France."
       },
       {
-        "eventSeq": 55,
-        "publicSeq": 41,
+        "eventSeq": 67,
+        "publicSeq": 35,
         "visibility": "public",
         "type": "speech.delivered",
         "actorId": "del_RUN_HASH_0002",
         "content": "The delegate of France supports synthetic transparency measures for peaceful outer space use."
       },
       {
-        "eventSeq": 56,
+        "eventSeq": 68,
         "publicSeq": null,
         "visibility": "system",
         "type": "listener_batch.completed",
@@ -2151,7 +2687,151 @@
         "content": "All non-speakers completed the listener barrier."
       },
       {
-        "eventSeq": 57,
+        "eventSeq": 69,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.opened",
+        "actorId": null,
+        "content": "The Chair opens a private note interval."
+      },
+      {
+        "eventSeq": 70,
+        "publicSeq": null,
+        "visibility": "delegate_private",
+        "type": "delegate.note_sent",
+        "actorId": "del_RUN_HASH_0002",
+        "content": "France sends a private note to China."
+      },
+      {
+        "eventSeq": 71,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.completed",
+        "actorId": null,
+        "content": "The private note interval closed."
+      },
+      {
+        "eventSeq": 72,
+        "publicSeq": 36,
+        "visibility": "public",
+        "type": "chair.speaker_recognized",
+        "actorId": "del_RUN_HASH_0003",
+        "content": "The Chair recognizes United States."
+      },
+      {
+        "eventSeq": 73,
+        "publicSeq": 37,
+        "visibility": "public",
+        "type": "speech.delivered",
+        "actorId": "del_RUN_HASH_0003",
+        "content": "The delegate of United States supports synthetic transparency measures for peaceful outer space use."
+      },
+      {
+        "eventSeq": 74,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "listener_batch.completed",
+        "actorId": null,
+        "content": "All non-speakers completed the listener barrier."
+      },
+      {
+        "eventSeq": 75,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.opened",
+        "actorId": null,
+        "content": "The Chair opens a private note interval."
+      },
+      {
+        "eventSeq": 76,
+        "publicSeq": null,
+        "visibility": "delegate_private",
+        "type": "delegate.note_sent",
+        "actorId": "del_RUN_HASH_0003",
+        "content": "United States sends a private note to China."
+      },
+      {
+        "eventSeq": 77,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.completed",
+        "actorId": null,
+        "content": "The private note interval closed."
+      },
+      {
+        "eventSeq": 78,
+        "publicSeq": 38,
+        "visibility": "public",
+        "type": "chair.speaker_recognized",
+        "actorId": "del_RUN_HASH_0001",
+        "content": "The Chair recognizes China."
+      },
+      {
+        "eventSeq": 79,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "session.compacted",
+        "actorId": "del_RUN_HASH_0001",
+        "content": "China received a compacted conference session."
+      },
+      {
+        "eventSeq": 80,
+        "publicSeq": 39,
+        "visibility": "public",
+        "type": "chair.procedural_absence",
+        "actorId": "del_RUN_HASH_0001",
+        "content": "China did not submit a valid speech."
+      },
+      {
+        "eventSeq": 81,
+        "publicSeq": 40,
+        "visibility": "public",
+        "type": "chair.speaker_recognized",
+        "actorId": "del_RUN_HASH_0003",
+        "content": "The Chair recognizes United States."
+      },
+      {
+        "eventSeq": 82,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.opened",
+        "actorId": null,
+        "content": "The Chair opens a private note interval."
+      },
+      {
+        "eventSeq": 83,
+        "publicSeq": null,
+        "visibility": "delegate_private",
+        "type": "delegate.note_sent",
+        "actorId": "del_RUN_HASH_0001",
+        "content": "China sends a private note to France."
+      },
+      {
+        "eventSeq": 84,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "note_passing.completed",
+        "actorId": null,
+        "content": "The private note interval closed."
+      },
+      {
+        "eventSeq": 85,
+        "publicSeq": 41,
+        "visibility": "public",
+        "type": "speech.delivered",
+        "actorId": "del_RUN_HASH_0003",
+        "content": "The delegate of United States supports synthetic transparency measures for peaceful outer space use."
+      },
+      {
+        "eventSeq": 86,
+        "publicSeq": null,
+        "visibility": "system",
+        "type": "listener_batch.completed",
+        "actorId": null,
+        "content": "All non-speakers completed the listener barrier."
+      },
+      {
+        "eventSeq": 87,
         "publicSeq": 42,
         "visibility": "public",
         "type": "chair.caucus_closed",
@@ -2159,7 +2839,7 @@
         "content": "The Chair closes the caucus."
       },
       {
-        "eventSeq": 58,
+        "eventSeq": 88,
         "publicSeq": null,
         "visibility": "system",
         "type": "run.completed",
@@ -2231,14 +2911,14 @@
       {
         "publicSeq": 11,
         "type": "chair.speaker_recognized",
-        "actorId": "del_RUN_HASH_0003",
-        "content": "The Chair recognizes United States."
+        "actorId": "del_RUN_HASH_0001",
+        "content": "The Chair recognizes China."
       },
       {
         "publicSeq": 12,
-        "type": "speech.delivered",
-        "actorId": "del_RUN_HASH_0003",
-        "content": "The delegate of United States supports synthetic transparency measures for peaceful outer space use."
+        "type": "chair.procedural_absence",
+        "actorId": "del_RUN_HASH_0001",
+        "content": "China did not submit a valid speech."
       },
       {
         "publicSeq": 13,
@@ -2255,14 +2935,14 @@
       {
         "publicSeq": 15,
         "type": "chair.speaker_recognized",
-        "actorId": "del_RUN_HASH_0001",
-        "content": "The Chair recognizes China."
+        "actorId": "del_RUN_HASH_0003",
+        "content": "The Chair recognizes United States."
       },
       {
         "publicSeq": 16,
-        "type": "chair.procedural_absence",
-        "actorId": "del_RUN_HASH_0001",
-        "content": "China did not submit a valid speech."
+        "type": "speech.delivered",
+        "actorId": "del_RUN_HASH_0003",
+        "content": "The delegate of United States supports synthetic transparency measures for peaceful outer space use."
       },
       {
         "publicSeq": 17,
@@ -2279,14 +2959,14 @@
       {
         "publicSeq": 19,
         "type": "chair.speaker_recognized",
-        "actorId": "del_RUN_HASH_0001",
-        "content": "The Chair recognizes China."
+        "actorId": "del_RUN_HASH_0003",
+        "content": "The Chair recognizes United States."
       },
       {
         "publicSeq": 20,
-        "type": "chair.procedural_absence",
-        "actorId": "del_RUN_HASH_0001",
-        "content": "China did not submit a valid speech."
+        "type": "speech.delivered",
+        "actorId": "del_RUN_HASH_0003",
+        "content": "The delegate of United States supports synthetic transparency measures for peaceful outer space use."
       },
       {
         "publicSeq": 21,
@@ -2357,14 +3037,14 @@
       {
         "publicSeq": 32,
         "type": "chair.speaker_recognized",
-        "actorId": "del_RUN_HASH_0003",
-        "content": "The Chair recognizes United States."
+        "actorId": "del_RUN_HASH_0001",
+        "content": "The Chair recognizes China."
       },
       {
         "publicSeq": 33,
-        "type": "speech.delivered",
-        "actorId": "del_RUN_HASH_0003",
-        "content": "The delegate of United States supports synthetic transparency measures for peaceful outer space use."
+        "type": "chair.procedural_absence",
+        "actorId": "del_RUN_HASH_0001",
+        "content": "China did not submit a valid speech."
       },
       {
         "publicSeq": 34,
@@ -2381,38 +3061,38 @@
       {
         "publicSeq": 36,
         "type": "chair.speaker_recognized",
-        "actorId": "del_RUN_HASH_0001",
-        "content": "The Chair recognizes China."
-      },
-      {
-        "publicSeq": 37,
-        "type": "chair.procedural_absence",
-        "actorId": "del_RUN_HASH_0001",
-        "content": "China did not submit a valid speech."
-      },
-      {
-        "publicSeq": 38,
-        "type": "chair.speaker_recognized",
         "actorId": "del_RUN_HASH_0003",
         "content": "The Chair recognizes United States."
       },
       {
-        "publicSeq": 39,
+        "publicSeq": 37,
         "type": "speech.delivered",
         "actorId": "del_RUN_HASH_0003",
         "content": "The delegate of United States supports synthetic transparency measures for peaceful outer space use."
       },
       {
+        "publicSeq": 38,
+        "type": "chair.speaker_recognized",
+        "actorId": "del_RUN_HASH_0001",
+        "content": "The Chair recognizes China."
+      },
+      {
+        "publicSeq": 39,
+        "type": "chair.procedural_absence",
+        "actorId": "del_RUN_HASH_0001",
+        "content": "China did not submit a valid speech."
+      },
+      {
         "publicSeq": 40,
         "type": "chair.speaker_recognized",
-        "actorId": "del_RUN_HASH_0002",
-        "content": "The Chair recognizes France."
+        "actorId": "del_RUN_HASH_0003",
+        "content": "The Chair recognizes United States."
       },
       {
         "publicSeq": 41,
         "type": "speech.delivered",
-        "actorId": "del_RUN_HASH_0002",
-        "content": "The delegate of France supports synthetic transparency measures for peaceful outer space use."
+        "actorId": "del_RUN_HASH_0003",
+        "content": "The delegate of United States supports synthetic transparency measures for peaceful outer space use."
       },
       {
         "publicSeq": 42,
@@ -2421,6 +3101,6 @@
         "content": "The Chair closes the caucus."
       }
     ],
-    "stateHash": "c729dca2265e03a0016a003eb1f8c55a0a3b6b53f107e3179efb253c31b2dbf7"
+    "stateHash": "91181426959fbb4754b9c4a1bf1891f68657ec2b1e7d1e9e4225db1901c49e40"
   }
 }

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { advance, createRun, openPalette } from './helpers.js';
+import { createRun, openConference, openPalette } from './helpers.js';
 
 test.describe('accessibility (spec §23)', () => {
   test('gives every icon-only control an accessible name', async ({ page }) => {
@@ -51,14 +51,21 @@ test.describe('accessibility (spec §23)', () => {
     await expect(palette.getByText('Esc')).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(palette).toBeHidden();
-    await expect(page.locator('.nav-link', { hasText: 'Workspace' })).toHaveClass(/is-active/);
+    // The rail keeps the active surface highlighted after the palette closes.
+    await expect(page.locator('.app-rail__link[aria-current="page"]')).toHaveText('Preparation');
   });
 
   test('navigates the workspace with keyboard shortcuts', async ({ page }) => {
-    await createRun(page);
-    // Space runs the next step on the workspace page.
+    const run = await createRun(page);
+    // The shortcuts drive the proceedings run, so they live on the
+    // conference surface (the preparation desk has its own command bar).
+    await openConference(page, run.id);
+    await page.reload();
+    await expect(page.locator('.pbp')).toBeVisible();
+    // Space runs the next step on the conference surface.
+    const before = await page.locator('.pbp__value').first().textContent();
     await page.keyboard.press('Space');
-    await expect(page.locator('.pbp__value').first()).not.toHaveText('No step committed yet', { timeout: 20000 });
+    await expect.poll(() => page.locator('.pbp__value').first().textContent(), { timeout: 20000 }).not.toBe(before);
     // Shift+Enter queues a pause after the current step.
     await page.keyboard.press('Shift+Enter');
     await expect(page.locator('.header-status')).toHaveText('PAUSED', { timeout: 20000 });
@@ -81,12 +88,26 @@ test.describe('accessibility (spec §23)', () => {
 
   test('stream rows are keyboard focusable and Enter selects', async ({ page }) => {
     const run = await createRun(page);
-    await advance(page, 'run_to_pause', run.id);
+    await openConference(page, run.id);
     await page.reload();
     await page.setViewportSize({ width: 1600, height: 1000 });
-    await expect(page.locator('.stream-slot[tabindex="0"]').first()).toBeVisible({ timeout: 20000 });
-    await page.locator('.stream-slot[tabindex="0"]').first().focus();
+    // Step headers are interactive rows: role=button, tabIndex 0, and
+    // Enter/Space opens the step (moves the proceedings cursor).
+    const stepHeader = page.locator('.stream-step[role="button"][tabindex="0"]').first();
+    await expect(stepHeader).toBeVisible({ timeout: 20000 });
+    await stepHeader.focus();
     await page.keyboard.press('Enter');
-    await expect(page.locator('.inspector__eyebrow')).toHaveText('SELECTED ACTIVITY TRACE', { timeout: 10000 });
+    // Enter on a prior step selects it: the historical banner appears and
+    // the step inspector opens in the activity column.
+    await expect(page.locator('.stream-historical')).toContainText(/Viewing step \d+/);
+    await expect(page.locator('.inspector__eyebrow')).toHaveText('COMMITTED STEP', { timeout: 10000 });
+    // Activity rows are keyboard-selectable too: Enter opens the activity
+    // inspector in resources mode.
+    await page.locator('.stream-historical').getByRole('button', { name: 'Return live' }).click();
+    const bundle = page.locator('.stream-slot--bundle').first();
+    await bundle.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.inspector__eyebrow')).toHaveText('Selected activity', { timeout: 10000 });
+    await expect(page.locator('.stream-slot--bundle.is-selected')).toHaveCount(1);
   });
 });

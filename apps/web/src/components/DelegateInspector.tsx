@@ -98,7 +98,7 @@ export function DelegateInspector({ delegate, delegates, run, state, invocations
   const contacts = useMemo(() => delegates.filter((item) => item.id !== delegate.id), [delegates, delegate.id]);
   const [selectedPeerId, setSelectedPeerId] = useState<string | undefined>();
   const [messageDraft, setMessageDraft] = useState('');
-  const notes = notesQuery.data ?? [];
+  const notes = useMemo(() => notesQuery.data ?? [], [notesQuery.data]);
   const recentPeerId = useMemo(() => {
     const last = [...notes].sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
     if (!last) return undefined;

@@ -43,7 +43,7 @@ import { isParticipationOutstanding } from '../view-models/participation.js';
 import { inspectorSheetMeta, workspaceStatusLabel } from '../view-models/workspace.js';
 import { SessionHistoryPanel } from './workspace/SessionHistoryPanel.js';
 import { selectActivityIsHistorical, selectShouldCollapseLeftRail } from '../committeeWorkspace.selectors.js';
-import { flattenProceedings, type StreamDisplayMode } from './workspace/ProceedingsStream.js';
+import { flattenProceedings, type ProceedingsFlatRow, type StreamDisplayMode } from './workspace/ProceedingsStream.js';
 import { PlayByPlayControlPanel } from './PlayByPlayControlPanel.js';
 import { DelegateRoster } from './DelegateRoster.js';
 
@@ -207,14 +207,15 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const controlQ = useWorkspaceControl(runId, { refetchInterval: antiEntropyPollInterval(run?.status) });
   const integrityQ = useRunHealth(runId);
   const pagedStream = usePagedWorkspaceStream(runId);
+  const { hasEarlier: streamHasEarlier, loadingEarlier: streamLoadingEarlier, loadEarlier: loadStreamEarlier } = pagedStream;
 
   // The proceedings view is a full activity history. Page through older
   // committed moments until the stream has the complete record. The request
   // remains keyset-paged, so each response stays bounded.
   useEffect(() => {
-    if (!pagedStream.hasEarlier || pagedStream.loadingEarlier) return;
-    pagedStream.loadEarlier();
-  }, [pagedStream.hasEarlier, pagedStream.loadingEarlier, pagedStream.loadEarlier]);
+    if (!streamHasEarlier || streamLoadingEarlier) return;
+    loadStreamEarlier();
+  }, [streamHasEarlier, streamLoadingEarlier, loadStreamEarlier]);
   // Tool rows load while full detail is active. Full detail is the default
   // proceedings mode.
   const invocationsQ = usePrivateInvocations(delegateOpen || density === 'full-detail' ? runId : undefined);
@@ -441,8 +442,8 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
 
   const selectedDelegate = selection.kind === 'delegate' ? delegates.find((item) => item.id === selection.delegateId) : undefined;
   const selectedPublicEvent = selection.kind === 'public_event'
-    ? proceedingsRows.find((row) => row.kind === 'public-card' && row.card.event.id === selection.eventId)?.card.event
-      ?? publicEvents.find((item) => item.id === selection.eventId)
+    ? (proceedingsRows.find((row): row is Extract<ProceedingsFlatRow, { kind: 'public-card' }> => row.kind === 'public-card' && row.card.event.id === selection.eventId)?.card.event
+      ?? publicEvents.find((item) => item.id === selection.eventId))
     : undefined;
 
   const selectedActivityId = selection.kind === 'activity' ? selection.activityId : undefined;
@@ -496,7 +497,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
       ...(summary.committedAt !== undefined ? { committedAt: summary.committedAt } : {}),
     };
     return { activity, vm };
-  }, [activityDetail.data, activityTrace.data, selectedActivityReasoning.length]);
+  }, [activityDetail.data, activityTrace.data, selectedActivityReasoning]);
 
   const activityShell = useMemo<InvocationShim | undefined>(() => {
     if (activityVm) return activityVm.activity;

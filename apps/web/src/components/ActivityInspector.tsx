@@ -19,7 +19,6 @@ import type {
   CommitteeDocumentView,
   Delegate,
   DelegateDebug,
-  Invocation,
   MotionView,
   ProceduralState,
   SubstreamSummary,
@@ -32,8 +31,7 @@ import { useDelegateDebug, useWorkspaceState } from '../api/workspace-queries.js
 import { activityCopy, statusTone, title, toolCopy } from '../present.js';
 import { formatClock, stepFromId } from '../lib.js';
 import { motionFields, motionStatus, motionTypeLabel } from '../view-models/motions.js';
-import type { ActivityTraceInspectorProps } from './ActivityTraceInspector.js';
-import { ActivityTraceInspector } from './ActivityTraceInspector.js';
+import { ActivityTraceInspector, type ActivityTraceInspectorProps } from './ActivityTraceInspector.js';
 import { StatusIndicator } from './primitives.js';
 import { FlagAvatar } from './workspace/ProceedingsStream.js';
 
@@ -585,7 +583,7 @@ function DocumentResource({ documents, toolCalls, delegates, events, step }: { d
   const refs = new Set<string>();
   for (const call of toolCalls) {
     const input = parseObject(call.argumentsJson);
-    for (const key of ['document_id', 'draft_resolution_id']) if (typeof input[key] === 'string') refs.add(input[key] as string);
+    for (const key of ['document_id', 'draft_resolution_id']) if (typeof input[key] === 'string') refs.add(input[key]);
   }
   const visible = documents.filter((document) => refs.has(document.id) || document.createdStepSeq <= step || step === 0).sort((a, b) => Number(refs.has(b.id)) - Number(refs.has(a.id)));
   return (

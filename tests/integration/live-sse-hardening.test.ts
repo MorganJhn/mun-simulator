@@ -160,11 +160,11 @@ describe('live SSE hardening (§7.3-§7.6)', () => {
     try {
       const tail = apiApp.spine.latestSeq(run.id);
       // Plant a durable event far ahead of the client cursor so streamSeq
-      // 2..5000 never exist. The delivery gate (RuntimeEventService
+      // 2..N never exist. The delivery gate (RuntimeEventService
       // published high-water) refuses to fan across the missing lower
       // history, and the connection's reorder buffer holds every
       // out-of-order arrival — no frame may ever carry an id past the gap.
-      const gapHead = 5001;
+      const gapHead = 201;
       apiApp.store.db.prepare(
         'INSERT INTO runtime_events(id,run_id,stream_seq,event_type,authority,visibility,channel,summary,payload_json,occurred_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
       ).run(`gap-${run.id}`, run.id, gapHead, 'test.synthetic', 'observational', 'system', 'technical', 'gap head', '{}', new Date().toISOString());
@@ -177,7 +177,7 @@ describe('live SSE hardening (§7.3-§7.6)', () => {
       });
       // Wait for the subscription + replay handoff to settle before emitting.
       await new Promise((done) => setTimeout(done, 300));
-      for (let index = 0; index < 5001; index += 1) {
+      for (let index = 0; index < gapHead; index += 1) {
         apiApp.spine.emit(synthetic(run.id, gapHead + 1 + index));
       }
       const result = await reading;

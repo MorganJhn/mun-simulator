@@ -6,7 +6,7 @@
  * spectator/public workspace.
  */
 import { expect, test } from '@playwright/test';
-import { createRun } from './helpers.js';
+import { createRun, openConference } from './helpers.js';
 
 test.describe('operator console (C14; corrective revision §1-§3)', () => {
   test('the app header exposes no View mode control and no Operator/Public toggle', async ({ page }) => {
@@ -39,7 +39,11 @@ test.describe('operator console (C14; corrective revision §1-§3)', () => {
   });
 
   test('private operator capabilities render: chair actions, participation, integrity', async ({ page }) => {
-    await createRun(page);
+    // The operator-only panels (chair procedure, participation, integrity)
+    // live in the workspace controls rail, which renders only once the run
+    // leaves the preparation desk — drive the conference surface.
+    const run = await createRun(page);
+    await openConference(page, run.id);
     await page.reload();
     await expect(page.locator('.workspace-grid')).toBeVisible();
 
@@ -65,7 +69,8 @@ test.describe('operator console (C14; corrective revision §1-§3)', () => {
     test.skip(!up, 'tokenless preview server (port 4414) is not running');
 
     await page.goto('http://127.0.0.1:4414/#runs');
-    await expect(page.getByRole('heading', { name: 'Operator authentication is not configured' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Operator access required' })).toBeVisible();
+    await expect(page.getByText('Operator token is not configured')).toBeVisible();
     // No app shell, no workspace, no run queries.
     await expect(page.locator('.app-header')).toHaveCount(0);
     await expect(page.locator('.workspace-grid')).toHaveCount(0);

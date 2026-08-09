@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { advance, createRun, OPERATOR_HEADERS } from './helpers.js';
+import { advance, createRun, openConference, OPERATOR_HEADERS } from './helpers.js';
 
 /**
  * §20.3/§20.4: participation without commit + human submission resume —
@@ -7,6 +7,12 @@ import { advance, createRun, OPERATOR_HEADERS } from './helpers.js';
  * defers (no step commit) while the participation rail updates via SSE,
  * then a validated submission resumes the run, is consumed, and the window
  * settles — the rail updates again at the moment the state changes.
+ *
+ * Post-redesign the participation rail (`.ws-participation`) lives on the
+ * conference surface; openConference() drives the run out of preparation
+ * and lands on the conference stream. The deferred motion-window step now
+ * IS the first step past the boundary: one advance defers at the
+ * human-controlled delegate with no commit.
  */
 test('a deferred participation window opens and settles with live rail updates (§20.3/§20.4)', async ({ page }) => {
   const run = await createRun(page, 'participation-e2e');
@@ -21,14 +27,17 @@ test('a deferred participation window opens and settles with live rail updates (
   });
   expect(assign.ok()).toBe(true);
 
-  // run_to_pause stops at the natural preparation boundary (step 11); the
-  // motion window opens as step 12 (planning only), and the DELEGATE step
-  // defers at 13: no commit, the window stays open, and the rail shows the
-  // outstanding response WITHOUT reload.
-  await advance(page, 'run_to_pause', run.id);
-  const boundary = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as { stepSeq: number; status: string };
+  // Drive out of preparation onto the conference surface; the run pauses at
+  // the natural boundary (motion window) with the delegate step ahead.
+  await openConference(page, run.id);
+  const boundary = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as { stepSeq: number; phase: string; status: string };
   expect(boundary.status).toBe('paused');
-  await advance(page, 'advance_one_step', run.id);
+  expect(boundary.phase).toBe('motion_window');
+  await expect(page.locator('.delegate-row').first()).toBeVisible({ timeout: 20000 });
+
+  // The motion-window step defers at the human-controlled delegate: no
+  // commit, the window stays open, and the rail shows the outstanding
+  // response WITHOUT reload.
   await advance(page, 'advance_one_step', run.id);
   await expect(page.locator('.ws-participation__waiting')).toContainText('Waiting for delegate input', { timeout: 30000 });
   await expect(page.locator('.ws-participation__count')).toHaveText('1 outstanding response');
@@ -38,7 +47,7 @@ test('a deferred participation window opens and settles with live rail updates (
   expect(window).toBeDefined();
   const runState = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as { stepSeq: number; phase: string; status: string };
   expect(runState.status).toBe('paused');
-  expect(runState.stepSeq).toBe(boundary.stepSeq + 1);
+  expect(runState.stepSeq).toBe(boundary.stepSeq);
 
   // A validated human submission resumes the run; the consuming attempt
   // settles the window. The rail must reflect it live.

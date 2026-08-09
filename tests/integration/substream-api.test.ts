@@ -168,7 +168,7 @@ describe('substream v2 API (§C)', () => {
       expect(String(row!.status)).toBe('pending');
       // The shared machinery also appended the authoritative runtime event.
       const spineEvents = store.runtimeEventsRange(runId, 0, Number.MAX_SAFE_INTEGER);
-      expect(spineEvents.some((event) => String((event as { eventType: string }).eventType) === 'substream.membership_changed')).toBe(true);
+      expect(spineEvents.some((event) => String((event as { event_type: string }).event_type) === 'substream.membership_changed')).toBe(true);
 
       // A duplicate request is a state conflict, not a silent no-op.
       expect(() =>

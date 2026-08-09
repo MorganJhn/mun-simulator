@@ -207,7 +207,7 @@ describe('stream pagination + projector concurrency (§10)', () => {
     expect(app.projector.applyForSse(fakeEvent(run.id, 999, 'act_dropped'))).toEqual({});
     app.store.db.prepare('UPDATE stream_projection_state SET rebuild_in_progress=0 WHERE run_id=?').run(run.id);
     // A concurrent rebuild while one is in progress is a no-op, not a wipe.
-    app.store.db.prepare('UPDATE stream_projection_state SET rebuild_in_progress=1 WHERE run_id=?').run(run.id);
+    app.store.db.prepare("UPDATE stream_projection_state SET rebuild_in_progress=1,rebuild_owner=?,rebuild_lease_expires_at=? WHERE run_id=?").run('competing-rebuild-owner', new Date(Date.now() + 60_000).toISOString(), run.id);
     const second = app.projector.rebuild(run.id);
     expect(second.alreadyInProgress).toBe(true);
     const count = app.store.db.prepare('SELECT COUNT(*) AS n FROM stream_moments WHERE run_id=?').get(run.id) as { n: number };

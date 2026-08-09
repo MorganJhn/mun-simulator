@@ -103,7 +103,7 @@ describe('projection generation lifecycle (§10.5)', () => {
     expect(stateGeneration(store, run.id)).toBe(1);
     const momentsBefore = store.db.prepare('SELECT COUNT(*) AS n FROM stream_moments WHERE run_id=?').get(run.id) as { n: number };
     // Another rebuild holds the lease; a new claim must be refused.
-    store.db.prepare("UPDATE stream_projection_state SET rebuild_in_progress=1 WHERE run_id=? AND projector_name=?").run(run.id, PROJECTOR);
+    store.db.prepare("UPDATE stream_projection_state SET rebuild_in_progress=1,rebuild_owner=?,rebuild_lease_expires_at=? WHERE run_id=? AND projector_name=?").run('competing-rebuild-owner', new Date(Date.now() + 60_000).toISOString(), run.id, PROJECTOR);
     const competing = app.rebuildProjection(run.id);
     expect(competing.alreadyInProgress).toBe(true);
     expect(stateGeneration(store, run.id)).toBe(1); // no allocation.

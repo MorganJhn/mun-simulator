@@ -26,6 +26,7 @@ import { ProviderConfigurationService, type ProviderProbeInput } from './provide
 import { ExportService } from './export-service.js';
 import { DiagnosticsQueryService } from './diagnostics-query.js';
 import { ParticipationFacade } from './participation-facade.js';
+import type { ScenarioEditorDraft } from '../../scenario/src/index.js';
 export { SubstreamService };
 export { CreateRunIdempotency } from './create-run-idempotency.js';
 export { RunLifecycleService } from './run-lifecycle.js';
@@ -134,7 +135,7 @@ export class HarnessApplication {
     this.exportRoot = exportRoot;
     const eventStore = new SqliteRuntimeEventStore(store.db);
     this.liveDeliveries = delivery ?? new SqliteRuntimeDeliveryBroker(eventStore);
-    this.spine = new RuntimeEventService(eventStore, this.liveDeliveries);
+    this.spine = new RuntimeEventService(eventStore, this.liveDeliveries, store);
     this.projector = new CommitteeStreamProjector(store, this.spine);
     this.liveDeliveries.attachProjector?.(this.projector);
     this.streamQuery = new StreamQueryService(store, this.spine, this.projector);
@@ -167,7 +168,7 @@ export class HarnessApplication {
   }
   /** §audit PERF-05: explicit live-subscription (SSE clients keep their run
    * polled even after it completes). */
-  subscribeLive(runId: string): void { this.pollingPublisher.subscribe(runId); }
+  subscribeLive(runId: string, replayTail?: number): void { this.pollingPublisher.subscribe(runId, replayTail); }
   unsubscribeLive(runId: string): void { this.pollingPublisher.unsubscribe(runId); }
   /** §16.3/§16.4: apply a control action (short transaction) and wake the coordinator. */
   applyControl(runId: string, action: ControlAction, executionMode?: RunExecutionMode): void {
@@ -224,6 +225,8 @@ export class HarnessApplication {
   }
   getRun(runId:string):RunView{return this.runs.getRun(runId);}
   listScenarios():Array<{id:string;name:string;committee:string;agenda:string;delegates:number}>{return this.diagnostics.listScenarios();}
+  getScenarioDraft(scenarioId:string):ScenarioEditorDraft{return this.diagnostics.getScenarioDraft(scenarioId);}
+  saveScenarioDraft(input:ScenarioEditorDraft,mode:'create'|'update'):ScenarioEditorDraft{return this.diagnostics.saveScenarioDraft(input,mode);}
   integrity(runId:string):ReturnType<HarnessDatabase['integrity']>{return this.diagnostics.integrity(runId);}
   /** §audit PERF-09: cheap per-run health for interactive surfaces. */
   fastHealth(runId:string):ReturnType<HarnessDatabase['fastHealth']>{return this.diagnostics.fastHealth(runId);}
@@ -264,6 +267,10 @@ export class HarnessApplication {
   listDelegateSubmissions(runId: string): Array<Record<string, unknown>> { return this.participation.listDelegateSubmissions(runId); }
   sendDirectNote(runId: string, input: Omit<DelegateMessageInput, 'runId'>): Record<string, unknown> { return this.participation.sendDirectNote(runId, input); }
   listDirectNotes(runId: string): Array<Record<string, unknown>> { return this.participation.listDirectNotes(runId); }
+  sendOperatorGuidance(runId: string, delegateId: string, text: string, commandId: string) {
+    return this.participation.sendOperatorGuidance(runId, delegateId, text, commandId);
+  }
+  listOperatorGuidance(runId: string) { return this.participation.listOperatorGuidance(runId); }
 
   // §Phase-7 position-paper workflow (Phase 3 document substrate). Each
   // proposal is committed as a fenced attempt — one bounded commit per

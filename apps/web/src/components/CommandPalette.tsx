@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  ChevronRight, Database, FileSearch, Gauge, LayoutDashboard,
+  ChevronRight, Database, FileSearch, Gauge, LayoutDashboard, Library,
   PauseCircle, Play, RotateCcw, Search, Settings2, Square, Zap,
 } from 'lucide-react';
 import { Dialog } from './primitives.js';
@@ -52,8 +52,16 @@ export function CommandPalette({
         run: () => onNavigate('runs'),
       },
       {
-        label: 'Open workspace', keywords: 'workspace committee stream floor', icon: <LayoutDashboard size={16} />, group: 'Navigation', enabled: true,
-        run: () => onNavigate('workspace'),
+        label: 'Open scenario studio', keywords: 'scenario editor committee roster rules prompts tools', icon: <Library size={16} />, group: 'Navigation', enabled: true,
+        run: () => onNavigate('scenarios'),
+      },
+      {
+        label: 'Open conference', keywords: 'conference committee stream floor workspace', icon: <LayoutDashboard size={16} />, group: 'Navigation', enabled: true,
+        run: () => onNavigate('conference'),
+      },
+      {
+        label: 'Open preparation', keywords: 'preparation research memory position paper delegates', icon: <LayoutDashboard size={16} />, group: 'Navigation', enabled: hasRun,
+        run: () => onNavigate('preparation'),
       },
       {
         label: 'Open diagnostics', keywords: 'diagnostics state context calls integrity telemetry', icon: <FileSearch size={16} />, group: 'Navigation', enabled: true,

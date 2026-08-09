@@ -68,7 +68,16 @@ export class InternalInvariantError extends Error {
   }
 }
 
-export type AppError = NotFoundError | ForbiddenError | ConflictError | ValidationError | ProviderError | InternalInvariantError;
+/** A read cannot safely continue until the durable projection recovers. */
+export class ProjectionUnavailableError extends Error {
+  readonly code = 'projection_unavailable';
+  constructor(message: string) {
+    super(message);
+    this.name = 'ProjectionUnavailableError';
+  }
+}
+
+export type AppError = NotFoundError | ForbiddenError | ConflictError | ValidationError | ProviderError | InternalInvariantError | ProjectionUnavailableError;
 
 /** Build a typed error from a legacy `{ code }` convention (or classify a
  * plain Error), so existing throw sites land in the taxonomy. */
@@ -160,6 +169,7 @@ export function toHttpError(error: unknown): HttpErrorView {
     if (error.code === 'provider_timeout') return typed(504, 'provider_timeout');
     return typed(422, error.code ?? 'provider_error');
   }
+  if (error instanceof ProjectionUnavailableError) return typed(503, 'projection_unavailable');
   if (error instanceof InternalInvariantError) return typed(500, 'internal_invariant', true);
   if (typeof known.statusCode === 'number' && known.statusCode >= 400 && known.statusCode < 600) return typed(known.statusCode, 'internal_error');
   if (typeof known.code === 'string') return toHttpError(appError(message, known.code));

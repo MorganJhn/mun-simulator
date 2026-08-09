@@ -85,7 +85,7 @@ describe('shadow-generation rebuild (§9.3)', () => {
     // Claim the lease manually (as the rebuild would), then simulate the
     // mid-build window: a partial next-generation chunk exists alongside the
     // active generation. Reads must still serve the ACTIVE (old) generation.
-    store.db.prepare("UPDATE stream_projection_state SET rebuild_in_progress=1,projection_generation=projection_generation+1 WHERE run_id=? AND projector_name=?").run(run.id, PROJECTOR);
+    store.db.prepare("UPDATE stream_projection_state SET rebuild_in_progress=1,rebuild_owner='other-process',rebuild_lease_expires_at='2099-01-01T00:00:00.000Z',projection_generation=projection_generation+1 WHERE run_id=? AND projector_name=?").run(run.id, PROJECTOR);
     const partial = before.slice(0, 5).map((moment) => ({ ...moment, projection_generation: 1, revision: moment.revision + 1 }));
     for (const moment of partial) repo.upsert(moment, 1);
 
@@ -130,12 +130,32 @@ describe('shadow-generation rebuild (§9.3)', () => {
     store.close();
   });
 
+  it('aborts a failed rebuild and leaves the active generation readable', async () => {
+    const { store, app, run } = await setup();
+    app.projector.syncTo(run.id, app.spine.latestSeq(run.id));
+    const before = app.projector.latestProjectedSeq(run.id);
+    const projector = app.projector as unknown as { apply: (event: unknown) => unknown };
+    const originalApply = projector.apply.bind(app.projector);
+    projector.apply = () => { throw new Error('rebuild failure'); };
+
+    try {
+      expect(() => app.projector.rebuild(run.id)).toThrow('rebuild failure');
+    } finally {
+      projector.apply = originalApply;
+    }
+
+    expect(state(store, run.id)).toMatchObject({ a: 0, l: before, r: 0 });
+    expect(generations(store, run.id)).toEqual([0]);
+    expect(app.projector.latestProjectedSeq(run.id)).toBe(before);
+    store.close();
+  });
+
   it('syncTo during a rebuild returns incomplete without advancing', async () => {
     const { store, app, run } = await setup();
     app.projector.syncTo(run.id, app.spine.latestSeq(run.id));
     const projected = app.projector.latestProjectedSeq(run.id);
 
-    store.db.prepare("UPDATE stream_projection_state SET rebuild_in_progress=1,projection_generation=projection_generation+1 WHERE run_id=? AND projector_name=?").run(run.id, PROJECTOR);
+    store.db.prepare("UPDATE stream_projection_state SET rebuild_in_progress=1,rebuild_owner='other-process',rebuild_lease_expires_at='2099-01-01T00:00:00.000Z',projection_generation=projection_generation+1 WHERE run_id=? AND projector_name=?").run(run.id, PROJECTOR);
     const result = app.projector.syncTo(run.id, app.spine.latestSeq(run.id));
     expect(result).toEqual({ applied: 0, lastStreamSeq: projected, complete: false });
     expect(app.projector.latestProjectedSeq(run.id)).toBe(projected);

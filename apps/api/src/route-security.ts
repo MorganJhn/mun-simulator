@@ -28,6 +28,9 @@ export const ROUTE_SECURITY: Record<string, RouteSecurity> = {
   'GET /health': 'public',
   'GET /api/v1/settings': 'public',
   'GET /api/v1/scenarios': 'public',
+  'GET /api/v1/scenarios/:scenarioId': 'operator',
+  'POST /api/v1/scenarios': 'operator',
+  'PUT /api/v1/scenarios/:scenarioId': 'operator',
 
   // ---- provider probes (operator) ----
   'POST /api/v1/provider-probe': 'operator',
@@ -61,6 +64,10 @@ export const ROUTE_SECURITY: Record<string, RouteSecurity> = {
   // ---- direct notes (operator) ----
   'GET /api/v2/runs/:runId/notes': 'operator',
   'POST /api/v2/runs/:runId/notes': 'operator',
+
+  // ---- operator guidance (private preparation session input) ----
+  'GET /api/v2/runs/:runId/guidance': 'operator',
+  'POST /api/v2/runs/:runId/delegates/:delegateId/guidance': 'operator',
 
   // ---- position papers (private; operator) ----
   'GET /api/v2/runs/:runId/delegates/:delegateId/position-paper': 'operator',

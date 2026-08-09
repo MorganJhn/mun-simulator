@@ -337,7 +337,7 @@ describe('SqliteStreamMomentRepository', () => {
     const repo = new SqliteStreamMomentRepository(store.db);
     expect(repo.getProjectionState(runId, 'committee')).toBeUndefined();
     repo.setProjectionState(runId, 'committee', 1, 120);
-    expect(repo.getProjectionState(runId, 'committee')).toEqual({ projectionVersion: 1, lastStreamSeq: 120, projectionGeneration: 0, activeGeneration: 0, rebuildInProgress: false });
+    expect(repo.getProjectionState(runId, 'committee')).toEqual({ projectionVersion: 1, lastStreamSeq: 120, projectionGeneration: 0, activeGeneration: 0, rebuildInProgress: false, rebuildOwner: null, rebuildLeaseExpiresAt: null });
   });
 });
 

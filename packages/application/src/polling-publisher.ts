@@ -39,7 +39,8 @@ export class SqlitePollingPublisher {
   /** §audit PERF-05: keep polling this run while a live client watches it.
    * Reference-counted: N subscriptions require N unsubscribes before the
    * run stops being polled. */
-  subscribe(runId: string): void {
+  subscribe(runId: string, replayTail?: number): void {
+    if (replayTail !== undefined) this.options.broker.initializeCursorIfAbsent(runId, replayTail);
     this.options.broker.catchUpRun(runId);
     this.subscriptions.set(runId, (this.subscriptions.get(runId) ?? 0) + 1);
   }

@@ -186,10 +186,10 @@ export interface StreamMomentRepository {
   /** §9.3: the atomic shadow-rebuild flip — next generation becomes the
    * readable one, tail anchors, lease releases. False if the lease is not
    * held. */
-  flipProjection(runId: string, projectorName: string, projectionVersion: number, lastStreamSeq: number): boolean;
+  flipProjection(runId: string, projectorName: string, projectionVersion: number, lastStreamSeq: number, owner: string): boolean;
   /** §9.3: bounded cleanup of superseded generations (post-flip). */
   deleteGenerationBefore(runId: string, projectorName: string, activeGeneration: number, limit: number): number;
-  getProjectionState(runId: string, projectorName: string): { projectionVersion: number; lastStreamSeq: number; projectionGeneration?: number; activeGeneration?: number; rebuildInProgress?: boolean } | undefined;
+  getProjectionState(runId: string, projectorName: string): { projectionVersion: number; lastStreamSeq: number; projectionGeneration?: number; activeGeneration?: number; rebuildInProgress?: boolean; rebuildOwner?: string | null; rebuildLeaseExpiresAt?: string | null } | undefined;
   setProjectionState(runId: string, projectorName: string, projectionVersion: number, lastStreamSeq: number): void;
 }
 

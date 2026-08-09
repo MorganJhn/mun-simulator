@@ -29,6 +29,8 @@ function rowText(row: ProceedingsFlatRow): string {
       return `${row.bundle.country} ${row.bundle.presentLabel} ${row.bundle.pastLabel} ${row.bundle.summaryFacts.join(' ')}`;
     case 'tool':
       return `${row.row.toolName} ${row.row.summary ?? ''}`;
+    case 'reasoning':
+      return `${row.row.content} ${row.row.model ?? ''}`;
     case 'ambient':
       return `${row.row.country} ${row.row.label} ${row.row.pastLabel}`;
     default:
@@ -232,7 +234,9 @@ function searchTitle(row: ProceedingsFlatRow): string {
     case 'ambient':
       return `${row.row.country} — ${row.row.label}`;
     case 'tool':
-      return `${row.row.toolName}`;
+      return 'Agent action';
+    case 'reasoning':
+      return 'Reasoning record';
     case 'public-card':
       return `${row.card.label}`;
     case 'bundle':

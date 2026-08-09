@@ -115,13 +115,11 @@ describe('projection batching (§18.6)', () => {
     const third = app.projector.syncTo(run.id, startSeq + total);
     expect(third).toMatchObject({ applied: 0, lastStreamSeq: startSeq + total, complete: true });
 
-    // The maxEvents budget can stop mid-run (across a page boundary) and
-    // the committed state still lands exactly on the last applied event
-    // (the return value's lastStreamSeq reflects the last FETCHED page end,
-    // so the authoritative cursor is the committed projection state).
+    // The maxEvents budget can stop mid-run (across a page boundary). Both
+    // the committed state and returned cursor name the last applied event.
     writeEvents(store, run.id, startSeq + total + 1, 2000);
     const budgeted = app.projector.syncTo(run.id, startSeq + total + 2000, { maxEvents: 600 });
-    expect(budgeted).toMatchObject({ applied: 600, complete: false });
+    expect(budgeted).toMatchObject({ applied: 600, lastStreamSeq: startSeq + total + 600, complete: false });
     expect(projectedSeq(app, run.id)).toBe(startSeq + total + 600);
     // The remaining catch-up finishes the backlog from the same cursor.
     const finished = app.projector.syncTo(run.id, startSeq + total + 2000);

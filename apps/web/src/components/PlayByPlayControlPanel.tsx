@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, PauseCircle, Play, RotateCcw, Square, Zap } from 'lucide-react';
+import { CirclePause, Download, FastForward, Info, RotateCcw, Square, StepForward } from 'lucide-react';
 import type { ControlAction, Delegate, ProceduralState, Run, RunControlView } from '../types.js';
 import { useNow } from '../lib/useNow.js';
 import { deriveRunSnapshot, selectControlEnablement } from '../committeeWorkspace.selectors.js';
@@ -107,7 +107,11 @@ export function PlayByPlayControlPanel({ run, control, state, delegates, stepNum
         <h2>Play-by-Play Control</h2>
         <div className="pbp__header-actions">
           {onOpenRunDetails ? (
-            <button type="button" className="btn btn--ghost btn--sm" onClick={onOpenRunDetails}>Run details</button>
+            <Tip label="Run details">
+              <button type="button" className="btn btn--ghost btn--sm pbp__header-icon" aria-label="Run details" onClick={onOpenRunDetails}>
+                <Info size={15} />
+              </button>
+            </Tip>
           ) : null}
         </div>
       </header>
@@ -159,8 +163,8 @@ export function PlayByPlayControlPanel({ run, control, state, delegates, stepNum
             aria-pressed={snapshot.pauseQueued}
             onClick={() => onCommand('pause_after_step')}
           >
-            <PauseCircle size={15} />
-            {snapshot.pauseQueued ? 'Pause queued' : 'Pause after current step'}
+            <CirclePause size={18} aria-hidden="true" />
+            <span className="sr-only">{snapshot.pauseQueued ? 'Pause queued' : 'Pause after current step'}</span>
           </button>
         </Tip>
         <Tip label="Execute exactly one next step, then stay paused (Space)">
@@ -170,8 +174,8 @@ export function PlayByPlayControlPanel({ run, control, state, delegates, stepNum
             disabled={blocked || !enablement.runNextStep}
             onClick={() => onCommand('play_next')}
           >
-            <Play size={15} />
-            Run next step
+            <StepForward size={18} aria-hidden="true" />
+            <span className="sr-only">Run next step</span>
           </button>
         </Tip>
         <Tip label="Abort the active attempt now; nothing uncommitted is kept (P)">
@@ -181,8 +185,8 @@ export function PlayByPlayControlPanel({ run, control, state, delegates, stepNum
             disabled={blocked || !enablement.stopNow}
             onClick={() => onCommand('stop_now')}
           >
-            <Square size={14} />
-            {lifecycle === 'stopping' ? 'Stopping…' : 'Stop now'}
+            <Square size={16} aria-hidden="true" />
+            <span className="sr-only">{lifecycle === 'stopping' ? 'Stopping' : 'Stop now'}</span>
           </button>
         </Tip>
         <Tip label="Run continuously until paused or the run completes (start_auto)">
@@ -192,8 +196,8 @@ export function PlayByPlayControlPanel({ run, control, state, delegates, stepNum
             disabled={blocked || !enablement.autoRun}
             onClick={() => onCommand('start_auto')}
           >
-            <Zap size={15} />
-            Auto-run
+            <FastForward size={18} aria-hidden="true" />
+            <span className="sr-only">Auto-run</span>
           </button>
         </Tip>
       </div>
@@ -206,8 +210,8 @@ export function PlayByPlayControlPanel({ run, control, state, delegates, stepNum
           <div className="pbp__terminal-actions">
             {onRewind ? <TerminalRewind stepNumbers={stepNumbers} onRewind={onRewind} /> : null}
             <Tip label="Export the run record (events, snapshots, messages, tool calls)">
-              <button type="button" className="btn btn--ghost btn--sm" onClick={() => onCommand('export')}>
-                <Download size={13} />Export record
+              <button type="button" className="btn btn--ghost btn--sm pbp__terminal-icon" aria-label="Export run record" onClick={() => onCommand('export')}>
+                <Download size={14} />
               </button>
             </Tip>
           </div>
@@ -253,7 +257,8 @@ function TerminalRewind({ stepNumbers, onRewind }: { stepNumbers: number[]; onRe
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
       >
-        <RotateCcw size={13} />Rewind to step
+        <RotateCcw size={14} />
+        <span className="sr-only">Rewind to step</span>
       </button>
       {open ? (
         <div className="pbp__rewind-panel" role="listbox" aria-label="Rewind to step">

@@ -73,6 +73,16 @@ describe('projection effects (§9.4) + StreamQueryService (§9.5)', () => {
     app.store.close();
   });
 
+  it('updateFor reports a missing effect row as unavailable', async () => {
+    const { app, run } = await setup();
+    app.projector.syncTo(run.id, app.spine.latestSeq(run.id));
+    const event = app.spine.store.list(run.id, 0, 1)[0]!;
+    app.store.db.prepare('DELETE FROM stream_projection_effects WHERE run_id=? AND projector_name=? AND projection_version=? AND stream_seq=?').run(run.id, 'committee-stream-v1', 4, event.streamSeq);
+
+    expect(app.streamQuery.updateFor(event)).toBeUndefined();
+    app.store.close();
+  });
+
   it('updates() pages the deterministic event -> moment mapping after a sequence', async () => {
     const { app, run } = await setup();
     app.projector.syncTo(run.id, app.spine.latestSeq(run.id));

@@ -16,6 +16,7 @@ import { useSubstreamMessagesNewer, useSubstreamMessagesOlder, useSubstreamMessa
 import { InlineNotice, SectionHeader, StatusIndicator, Tip } from './primitives.js';
 import { Select, Textarea } from './ui/input.js';
 import { Button } from './ui/button.js';
+import { CountryFlag } from './ui/country-flag.js';
 import type { DelegateGrantOption } from '../api/participation-queries.js';
 import { SubstreamMembers } from './SubstreamMembers.js';
 import { DocumentWorkspace } from './DocumentWorkspace.js';
@@ -413,16 +414,19 @@ export function SubstreamRoom({ runId, room, detail, detailLoading, delegates, g
             ) : null}
             {thread.map((message) => (
               <div key={message.roomSeq} className="substream-message">
-                <div className="substream-message__head">
-                  <span className="substream-message__sender">{countryOf(message.senderDelegateId)}</span>
-                  <span className="substream-message__time">{formatClock(message.createdAt)} · #{message.roomSeq}</span>
+                <span className="substream-message__avatar"><CountryFlag country={countryOf(message.senderDelegateId)} size="md" /></span>
+                <div className="substream-message__body">
+                  <div className="substream-message__head">
+                    <span className="substream-message__sender">{countryOf(message.senderDelegateId)}</span>
+                    <span className="substream-message__time">{formatClock(message.createdAt)} · #{message.roomSeq}</span>
+                  </div>
+                  <p className="substream-message__text">{message.text}</p>
+                  {message.addressedDelegateIds.length > 0 ? (
+                    <span className="substream-message__addressed">
+                      <strong>To:</strong> {message.addressedDelegateIds.map(countryOf).join(', ')}{message.responseRequested ? ' · response requested' : ''}
+                    </span>
+                  ) : null}
                 </div>
-                <p className="substream-message__text">{message.text}</p>
-                {message.addressedDelegateIds.length > 0 ? (
-                  <span className="substream-message__addressed">
-                    <strong>To:</strong> {message.addressedDelegateIds.map(countryOf).join(', ')}{message.responseRequested ? ' · response requested' : ''}
-                  </span>
-                ) : null}
               </div>
             ))}
           </div>

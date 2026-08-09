@@ -1,8 +1,10 @@
 import { useMemo } from 'react';
-import { ChevronRight, FileText } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
+import { FilesIcon } from '@phosphor-icons/react/dist/csr/Files';
 import type { CommitteeDocumentView, Delegate } from '../../types.js';
 import { documentStatusTone, toDocumentSummary } from '../../view-models/documents.js';
-import { EmptyState, StatusIndicator } from '../primitives.js';
+import { StatusIndicator } from '../primitives.js';
+import { WorkspaceQuietState } from './WorkspaceQuietState.js';
 
 export type DocumentsSurfaceProps = {
   documents: CommitteeDocumentView[];
@@ -36,10 +38,11 @@ export function DocumentsSurface({ documents, delegates, onSelectDocument }: Doc
   if (documents.length === 0) {
     return (
       <div className="ws-surface ws-surface--documents">
-        <EmptyState
-          icon={<FileText size={20} />}
+        <WorkspaceQuietState
+          icon={<FilesIcon size={22} weight="duotone" />}
           title="No committee documents yet"
-          text="Working papers will appear when delegates create them."
+          description="Drafts, submitted papers, and approved documents will enter this ledger automatically."
+          trigger="A delegate creates a working paper"
         />
       </div>
     );
@@ -58,7 +61,7 @@ export function DocumentsSurface({ documents, delegates, onSelectDocument }: Doc
                 <button key={document.id} type="button" className="documents-surface__row" onClick={() => onSelectDocument(document.id)}>
                   <div className="documents-surface__identity">
                     <span className="documents-surface__title">{vm.typeLabel}</span>
-                    <span className="documents-surface__type">{vm.typeLabel}{vm.workflowLabel ? ` · ${vm.workflowLabel}` : ''}</span>
+                    <span className="documents-surface__type">{vm.workflowLabel} · created step {document.createdStepSeq}</span>
                   </div>
                   <div className="documents-surface__meta">
                     <StatusIndicator
@@ -67,7 +70,7 @@ export function DocumentsSurface({ documents, delegates, onSelectDocument }: Doc
                     />
                     <span className="documents-surface__revision">Rev {vm.revision}{vm.submittedRevision !== null ? ` · submitted ${vm.submittedRevision}` : ''}</span>
                     {vm.approvedFrozen ? <span className="documents-surface__frozen">Frozen</span> : null}
-                    <span className="documents-surface__owner">{countryOf(document.ownerDelegateId)}{document.ownerDelegateId ? ' · ' : ''}{vm.visibilityLabel}</span>
+                    <span className="documents-surface__owner">{countryOf(document.ownerDelegateId)}</span>
                   </div>
                   <ChevronRight size={15} className="documents-surface__chevron" aria-hidden="true" />
                 </button>

@@ -8,7 +8,10 @@
  */
 import { useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Gavel, Loader2, RefreshCw, Send } from 'lucide-react';
+import {
+  CheckCircle2, CircleX, DoorClosed, FileCheck2, Gavel, Loader2,
+  MessagesSquare, Mic2, PanelTopClose, RefreshCw, Send, Users,
+} from 'lucide-react';
 import type { ChairActionName, ChairCapabilities, ChairCommandView, Delegate } from '../types.js';
 import { request } from '../lib.js';
 import { workspaceKeys } from '../api/query-keys.js';
@@ -29,6 +32,17 @@ const ACTION_LABELS: Record<ChairActionName, string> = {
   approve_draft_resolution: 'Approve draft resolution',
   reject_draft_resolution: 'Reject draft resolution',
   adjourn_committee: 'Adjourn committee',
+};
+
+const ACTION_ICONS: Record<ChairActionName, typeof Gavel> = {
+  open_unmoderated_caucus: Users,
+  open_consultation_of_whole: MessagesSquare,
+  open_draft_resolution_presentation: FileCheck2,
+  recognize_cotw_speaker: Mic2,
+  close_active_session: PanelTopClose,
+  approve_draft_resolution: CheckCircle2,
+  reject_draft_resolution: CircleX,
+  adjourn_committee: DoorClosed,
 };
 
 export function ChairControlPanel({ runId, capabilities, delegates, onRefetch }: ChairControlPanelProps) {
@@ -187,6 +201,7 @@ export function ChairControlPanel({ runId, capabilities, delegates, onRefetch }:
         <div className="chair-panel__actions">
           {capabilities.actions.map((entry) => {
             const disabled = !entry.enabled || busy !== undefined;
+            const ActionIcon = ACTION_ICONS[entry.action];
             return (
               <div key={entry.action} className="chair-panel__action">
                 <button
@@ -196,8 +211,8 @@ export function ChairControlPanel({ runId, capabilities, delegates, onRefetch }:
                   onClick={() => setOpenForm(openForm === entry.action ? undefined : entry.action)}
                   title={entry.enabled ? undefined : entry.reason}
                 >
-                  <span>{ACTION_LABELS[entry.action]}</span>
-                  <span className={`chair-panel__badge ${entry.enabled ? 'chair-panel__badge--on' : ''}`}>{entry.enabled ? 'ready' : 'off'}</span>
+                  <span className="chair-panel__action-label"><ActionIcon size={15} aria-hidden="true" />{ACTION_LABELS[entry.action]}</span>
+                  <span className={`chair-panel__badge ${entry.enabled ? 'chair-panel__badge--on' : ''}`}>{entry.enabled ? 'Available' : 'Unavailable'}</span>
                 </button>
                 {!entry.enabled && entry.reason ? <p className="chair-panel__reason">{entry.reason}</p> : null}
                 {renderForm(entry.action)}

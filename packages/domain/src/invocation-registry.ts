@@ -40,7 +40,7 @@ export interface InvocationSpec {
   pointGated?: boolean;
 }
 
-const conferenceReadTools = ['read_research_bank', 'read_conference_notes', 'read_transcript', 'inspect_current_state'] as const;
+const conferenceReadTools = ['read_research_bank', 'read_conference_notes', 'read_direct_notes', 'read_transcript', 'inspect_current_state'] as const;
 
 export const INVOCATIONS: Record<InvocationReason, InvocationSpec> = {
   preparation_research: {
@@ -63,6 +63,17 @@ export const INVOCATIONS: Record<InvocationReason, InvocationSpec> = {
     primaryTerminalTool: 'end_preparation',
     participationKind: null,
     allowNoAction: false,
+    mandatory: false,
+  },
+  note_passing: {
+    reason: 'note_passing',
+    activityType: 'pass_diplomatic_note',
+    phase: 'conference',
+    tools: ['read_direct_notes', 'read_conference_notes', 'send_direct_note', 'end_turn'],
+    terminalTools: ['send_direct_note', 'end_turn'],
+    primaryTerminalTool: 'send_direct_note',
+    participationKind: null,
+    allowNoAction: true,
     mandatory: false,
   },
   motion_intent: {

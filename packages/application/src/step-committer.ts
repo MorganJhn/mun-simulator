@@ -29,6 +29,15 @@ export type ProceduralState = {
   activeSession: ActiveSession | null;
   sessionCount: number;
   pendingPoint?: { eventId: string; delegateId: string; target: string; pointType: string; content: string };
+  notePassingTurnsSincePhase?: number;
+  notePassingCursor?: number;
+  notePassingReturnPhase?: Exclude<ProceduralPhase, 'preparation' | 'conference_reset' | 'note_passing'> | null;
+  diplomacyTurnsSincePhase?: number;
+  diplomacyCursor?: number;
+  diplomacyReturnPhase?: Exclude<ProceduralPhase, 'preparation' | 'conference_reset' | 'backroom_diplomacy'> | null;
+  activeCrisisId?: string | null;
+  activeCrisisDelegateIds?: string[];
+  crisisReturnPhase?: Exclude<ProceduralPhase, 'preparation' | 'conference_reset' | 'crisis_response'> | null;
 };
 
 /** Domain trace event input as produced by phase handlers/reducers. */

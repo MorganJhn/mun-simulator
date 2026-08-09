@@ -4,6 +4,7 @@ export const runKeys = {
   all: ['runs'] as const,
   run: (runId: string) => ['runs', runId] as const,
   scenarios: ['scenarios'] as const,
+  scenario: (scenarioId: string) => ['scenarios', scenarioId] as const,
   settings: ['settings'] as const,
   export: (runId: string) => ['exports', runId] as const,
   /** Fast per-run health (§audit PERF-09): shared by the Runs registry and
@@ -74,6 +75,8 @@ export const workspaceKeys = {
   participation: (runId: string) => ['workspace', runId, 'participation'] as const,
   controllers: (runId: string) => ['workspace', runId, 'controllers'] as const,
   opportunities: (runId: string, delegateId: string) => ['workspace', runId, 'opportunities', delegateId] as const,
+  guidance: (runId: string) => ['workspace', runId, 'guidance'] as const,
+  notes: (runId: string, delegateId?: string) => ['workspace', runId, 'notes', delegateId ?? 'all'] as const,
 
   /** §Phase-6 question queue (§17.2): raw draft-resolution questions for one
    * presentation session — public-record data. */

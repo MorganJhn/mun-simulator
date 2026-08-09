@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueries, type UseQueryResult } from '@tanstack/react-query';
 import type {
   ActivityDetail,
@@ -156,9 +156,22 @@ export function usePagedWorkspaceStream(runId: string | undefined): PagedStreamV
       .finally(() => setLoadingEarlier(false));
   }, [runId, loadingEarlier, nextBefore]);
 
+  // `useQueries` returns a new result array on every caller render. Preserve
+  // the page-data array when its members did not change, or an inspector-only
+  // state update would rebuild every stream moment and all proceedings rows.
+  const pageDataNow = pageQueries.map((query) => query.data).filter((data): data is StreamSnapshot => data !== undefined);
+  const stablePageDataRef = useRef<StreamSnapshot[]>([]);
+  const previousPageData = stablePageDataRef.current ?? [];
+  if (
+    previousPageData.length !== pageDataNow.length
+    || pageDataNow.some((page, index) => previousPageData[index] !== page)
+  ) {
+    stablePageDataRef.current = pageDataNow;
+  }
+  const stablePageData = stablePageDataRef.current ?? [];
   const moments = useMemo(
-    () => mergeStreamPages(pageQueries.map((query) => query.data).filter((data): data is StreamSnapshot => data !== undefined), live.data),
-    [pageQueries, live.data],
+    () => mergeStreamPages(stablePageData, live.data),
+    [stablePageData, live.data],
   );
 
   return {
@@ -264,6 +277,7 @@ export function usePrivateTraces(runId: string | undefined) {
     queryKey: workspaceKeys.traces(runId ?? ''),
     queryFn: () => apiRequest<InvocationTrace[]>(`/api/v1/runs/${runId}/traces`),
     enabled: Boolean(runId),
+    refetchInterval: 2_000,
   });
 }
 
@@ -272,6 +286,7 @@ export function useActivityDetail(runId: string | undefined, activityId: string 
     queryKey: workspaceKeys.activity(runId ?? '', activityId ?? ''),
     queryFn: () => apiRequest<ActivityDetail>(`/api/v2/runs/${runId}/activities/${activityId}`),
     enabled: Boolean(runId && activityId),
+    staleTime: 30_000,
   });
 }
 
@@ -280,7 +295,24 @@ export function useActivityTrace(runId: string | undefined, activityId: string |
     queryKey: workspaceKeys.activityTrace(runId ?? '', activityId ?? ''),
     queryFn: () => apiRequest<ActivityTraceResponse>(`/api/v2/runs/${runId}/activities/${activityId}/trace`),
     enabled: Boolean(runId && activityId),
+    staleTime: 30_000,
   });
+}
+
+/** Warm both independent inspector records before selection. */
+export function prefetchActivityInspector(runId: string, activityId: string): void {
+  void Promise.all([
+    queryClient.prefetchQuery({
+      queryKey: workspaceKeys.activity(runId, activityId),
+      queryFn: () => apiRequest<ActivityDetail>(`/api/v2/runs/${runId}/activities/${activityId}`),
+      staleTime: 30_000,
+    }),
+    queryClient.prefetchQuery({
+      queryKey: workspaceKeys.activityTrace(runId, activityId),
+      queryFn: () => apiRequest<ActivityTraceResponse>(`/api/v2/runs/${runId}/activities/${activityId}/trace`),
+      staleTime: 30_000,
+    }),
+  ]);
 }
 
 export function useDelegateDebug(runId: string | undefined, delegateId: string | undefined, stepSeq: number | undefined, enabledExtra: boolean) {
@@ -288,6 +320,9 @@ export function useDelegateDebug(runId: string | undefined, delegateId: string |
     queryKey: workspaceKeys.delegateDebug(runId ?? '', delegateId ?? '', stepSeq),
     queryFn: () => apiRequest<DelegateDebug>(`/api/v1/runs/${runId}/delegates/${delegateId}/debug${stepSeq === undefined ? '' : `?stepSeq=${stepSeq}`}`),
     enabled: Boolean(runId && delegateId && enabledExtra),
+    // Preparation documents are an operator live surface. The same query
+    // serves the inspector, so it refreshes only while a consumer enables it.
+    refetchInterval: enabledExtra ? 2_000 : false,
   });
 }
 

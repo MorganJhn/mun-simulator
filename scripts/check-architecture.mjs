@@ -128,7 +128,17 @@ function targetOf(spec) {
 
 function resolveSpecifier(file, spec) {
   if (!spec.startsWith('.')) return spec;
-  return normalize(join(dirname(file), spec)).split(sep).join('/');
+  return relative(ROOT, normalize(join(dirname(file), spec))).split(sep).join('/');
+}
+
+// Keep normal relative imports inside the same classification path as package
+// imports. This synthetic forbidden edge must resolve to packages/application.
+const relativeSelfTest = targetOf(resolveSpecifier(
+  join(ROOT, 'packages', 'domain', 'src', 'self-test.ts'),
+  '../../application/src/index.js',
+));
+if (relativeSelfTest !== 'packages/application') {
+  throw new Error(`check-architecture self-test failed: got ${relativeSelfTest ?? 'no target'} for a forbidden relative edge`);
 }
 
 function extractSpecifiers(file) {

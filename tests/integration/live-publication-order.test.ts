@@ -35,6 +35,27 @@ async function setup(seed: string) {
 }
 
 describe('contiguous live publication', () => {
+  it('does not publish a runtime event from a rolled-back outer transaction', async () => {
+    const { store, app, run } = await setup('live-order-rollback');
+    const baseline = app.spine.latestSeq(run.id);
+    app.spine.seedPublicationCursorAtTail(run.id);
+    const seen: number[] = [];
+    const off = app.spine.subscribe((event) => {
+      if (event.runId === run.id) seen.push(event.streamSeq);
+    });
+
+    expect(() => store.transaction(() => {
+      app.spine.emit({ runId: run.id, eventType: 'run.status_changed', authority: 'observational', visibility: 'system', channel: 'control', status: 'running', summary: 'must roll back', payload: { from: 'paused', to: 'running' } });
+      throw new Error('abort outer transaction');
+    })).toThrow('abort outer transaction');
+
+    expect(app.spine.latestSeq(run.id)).toBe(baseline);
+    expect(seen).toEqual([]);
+    off();
+    app.close();
+    store.close();
+  });
+
   it('publishes direct durable gaps before a later emitted event', async () => {
     const { store, app, run } = await setup('live-order-gap');
     const baseline = app.spine.latestSeq(run.id);

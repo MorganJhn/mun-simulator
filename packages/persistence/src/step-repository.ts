@@ -66,7 +66,7 @@ export class StepRepository {
 
   commitStep(runId: string, type: string, summary: string, next: { status?: RunStatus; phase: ProceduralPhase; state: unknown; events: Array<Omit<TraceEvent, 'id' | 'stepId' | 'eventSeq' | 'publicSeq' | 'createdAt'>>; effects?: CommitEffects; attempt?: { id: string } }): { stepId: string; stepSeq: number } {
     return this.transaction(() => { const run = this.runs.getRun(runId); if (!run) throw new Error('Run not found'); const stepSeq = run.stepSeq + 1; const stepId = `${runId}_step_${String(stepSeq).padStart(6, '0')}`; const timestamp = now(); const effects=next.effects??{}; const roomRuntimeInputs: NewRuntimeEvent[] = []; this.stmt('INSERT INTO resolution_steps(id,run_id,step_seq,type,status,summary,created_at,completed_at) VALUES(?,?,?,?,?,?,?,?)').run(stepId,runId,stepSeq,type,'committed',summary,timestamp,timestamp); let eventSeq = (this.stmt('SELECT COALESCE(MAX(event_seq),0) n FROM trace_events WHERE run_id=?').get(runId) as {n:number}).n; let publicSeq = (this.stmt('SELECT COALESCE(MAX(public_seq),0) n FROM trace_events WHERE run_id=?').get(runId) as {n:number}).n; const insert = this.stmt('INSERT INTO trace_events VALUES(?,?,?,?,?,?,?,?,?,?,?)'); for (const event of next.events) { eventSeq += 1; const publicValue = event.visibility === 'public' ? ++publicSeq : null; insert.run(`${runId}_evt_${String(eventSeq).padStart(6,'0')}`,runId,stepId,eventSeq,publicValue,event.visibility,event.type,event.actorId,event.content,JSON.stringify(event.payload),timestamp); }
-      this.writeDelegateSessionEffects(effects, runId, stepId, stepSeq);
+      this.writeDelegateSessionEffects(effects, runId, stepId, stepSeq, timestamp);
       if(effects.motions?.length)this.motions.insertMany(runId,stepSeq,effects.motions);
       this.writeBallotAndDrawEffects(effects, runId, stepId, stepSeq, timestamp);
       this.writeCommitteeSessionEffects(effects, runId, stepId, timestamp);
@@ -155,8 +155,12 @@ export class StepRepository {
 
   /** §audit PERF-07: writeDelegateSessionEffects — effect-family writer, extracted from the
    * commitStep transaction body; statements are precompiled via stmt(). */
-  private writeDelegateSessionEffects(effects: CommitEffects, runId: string, stepId: string, stepSeq: number): void {
+  private writeDelegateSessionEffects(effects: CommitEffects, runId: string, stepId: string, stepSeq: number, timestamp: string): void {
 for(const memory of effects.memoryWrites??[]){const table=memory.kind==='research'?'research_revisions':'notebook_revisions';const row=this.stmt(`SELECT COALESCE(MAX(revision),-1) revision FROM ${table} WHERE run_id=? AND delegate_id=?`).get(runId,memory.delegateId) as {revision:number};const revision=row.revision+1;this.stmt(`INSERT INTO ${table}(run_id,delegate_id,revision,content,code_points,hash,parent_revision,committed_step_seq) VALUES(?,?,?,?,?,?,?,?)`).run(runId,memory.delegateId,revision,memory.content,memory.codePoints,createHash('sha256').update(memory.content).digest('hex'),revision-1,stepSeq);new SqliteRuntimeEventStore(this.db).append({runId,eventType:'artifact.write_committed',authority:'authoritative',visibility:'system',channel:'technical',committedStepId:stepId,status:'committed',summary:`${memory.kind} write committed for ${memory.delegateId}.`,payload:{kind:memory.kind,delegateId:memory.delegateId,revision,codePoints:memory.codePoints,committedStepId:stepId}});}
+for(const message of effects.delegateMessages??[]){
+  this.stmt('INSERT INTO delegate_messages(id,run_id,context_kind,context_id,sender_delegate_id,recipient_kind,recipient_json,subject,text,text_hash,author_controller_type,author_principal_id,author_invocation_id,author_command_id,committed_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(message.id,runId,'direct_note',message.authorActivityId,message.senderDelegateId,'delegate',JSON.stringify({delegateId:message.recipientDelegateId}),message.subject,message.text,message.textHash,message.authorControllerType,message.authorPrincipalId,message.authorInvocationId,message.authorCommandId,stepId,timestamp);
+  this.stmt('INSERT INTO delegate_message_deliveries(id,run_id,message_id,recipient_delegate_id,recipient_kind,delivered_step_id,created_at) VALUES(?,?,?,?,?,?,?)').run(`dly_${message.id}`,runId,message.id,message.recipientDelegateId,'delegate',stepId,timestamp);
+}
   }
 
 

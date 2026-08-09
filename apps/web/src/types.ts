@@ -30,6 +30,12 @@ export type Limits = {
   speechRate: number;
 };
 
+export type MessagingSettings = {
+  enabled: boolean;
+  mode: 'all_at_interval' | 'round_robin';
+  intervalTurns: number;
+};
+
 // §corrective S13 (§15.6): the web consumes the WIRE run config — imported
 // from contracts so the client type can never silently drift from the API.
 // (ProviderConfig/Limits below remain local: they are the SETTINGS form's
@@ -55,6 +61,47 @@ export type ScenarioSummary = {
   committee: string;
   agenda: string;
   delegates: number;
+};
+
+export type ScenarioToolName =
+  | 'search_sources' | 'read_source' | 'read_research_bank' | 'write_research_bank' | 'end_preparation'
+  | 'read_conference_notes' | 'write_conference_notes' | 'read_transcript' | 'inspect_current_state'
+  | 'read_direct_notes' | 'send_direct_note'
+  | 'raise_motion' | 'request_floor' | 'give_speech' | 'raise_point' | 'answer_point' | 'cast_vote' | 'end_turn'
+  | 'submit_room_turn' | 'request_cotw_floor' | 'give_cotw_speech' | 'present_draft_resolution'
+  | 'ask_draft_resolution_question' | 'answer_draft_resolution_question';
+
+export type ScenarioResourceDraft = {
+  id: string; title: string; publisher: string; publishedDate: string; sourceUrl: string;
+  origin: 'external' | 'harness'; retrievedDate: string; knowledgeDate: string; documentType: string; text: string;
+};
+
+export type ScenarioEditorDraft = {
+  schemaVersion: 1;
+  id: string;
+  title: string;
+  committeeName: string;
+  committeeShortName: string;
+  agenda: string;
+  knowledgeCutoff: string;
+  defaultSeed: string;
+  delegations: string[];
+  delegateProfiles: Array<{ id: string; country: string; communicationStyle: string }>;
+  prompts: { protocol: string; assignment: string; preparation: string; conference: string };
+  allowedTools: ScenarioToolName[];
+  procedure: {
+    allowedMotions: Array<'moderated_caucus' | 'unmoderated_caucus' | 'consultation_of_whole' | 'present_draft_resolution'>;
+    precedence: Array<{ motionType: 'moderated_caucus' | 'unmoderated_caucus' | 'consultation_of_whole' | 'present_draft_resolution'; priority: number; tieBreak: 'longer_duration' | 'shorter_duration' | 'submission_order' | 'deterministic_draw' }>;
+    allowPointsOfInformation: boolean;
+    maxSessions: number | null;
+    cotwEmptyFloor: 'allow_one_retry' | 'close_immediately' | 'chair_decides';
+    fallbackCaucus: { topic: string; totalDurationSeconds: number; speakerTimeSeconds: number };
+    moderatedCaucus: { minTotalSeconds: number; maxTotalSeconds: number; minSpeakerSeconds: number; maxSpeakerSeconds: number; minimumCompleteSlots: number };
+    unmoderatedCaucus: { minTotalSeconds: number; maxTotalSeconds: number };
+    consultationOfWhole: { minTotalSeconds: number; maxTotalSeconds: number; minTurnSeconds: number; maxTurnSeconds: number };
+    presentation: { presentationSeconds: number; questionSeconds: number; maxQuestions: number; answerMode: 'lead_sponsor' | 'any_sponsor' | 'round_robin' };
+  };
+  resources: ScenarioResourceDraft[];
 };
 
 export type ContextReading = {
@@ -177,7 +224,7 @@ export type RuntimeSettings = {
   runtime: { host: string; port: number };
 };
 
-export type DraftSettings = { provider: ProviderConfig; limits: Limits };
+export type DraftSettings = { provider: ProviderConfig; limits: Limits; messaging: MessagingSettings };
 
 export type ResolutionStep = {
   id: string;
@@ -413,6 +460,9 @@ export type ProceduralState = {
   selectedMotionId?: string | null;
   activeSession?: ActiveSession | null;
   sessionCount?: number;
+  notePassingTurnsSincePhase?: number;
+  notePassingCursor?: number;
+  notePassingReturnPhase?: string | null;
   pendingPoint?: {
     eventId: string;
     delegateId: string;
@@ -494,7 +544,7 @@ export interface DelegateRosterItem {
 
 export type InspectorTab = 'overview' | 'state' | 'delegates' | 'context' | 'calls' | 'transcript';
 export type EventFilter = 'all' | 'public' | 'procedure' | 'agent' | 'errors';
-export type Page = 'runs' | 'workspace' | 'settings' | 'diagnostics';
+export type Page = 'runs' | 'scenarios' | 'preparation' | 'conference' | 'settings' | 'diagnostics';
 
 /** The four workspace destinations (Sol directive §2.2). */
 export type WorkspaceDest = 'committee' | 'delegates' | 'transcript' | 'diagnostics';

@@ -10,6 +10,7 @@
  */
 import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { ReactFlow, Background, Controls, useNodesState, useEdgesState, type Edge, type Node, type NodeProps, type NodeTypes } from '@xyflow/react';
+import { X } from 'lucide-react';
 import '@xyflow/react/dist/style.css';
 import '../../styles/trace-graph.css';
 import type { TraceNodeKind, TraceNodeStatus, TraceNodeVm } from '../../committeeWorkspace.model.js';
@@ -201,14 +202,14 @@ export function TraceGraphLazy({ root }: { root: TraceNodeVm }) {
         elementsSelectable
         proOptions={{ hideAttribution: false }}
       >
-        <Background gap={24} color="#262b33" />
+        <Background gap={22} color="#dfe2e5" />
         <Controls showInteractive={false} />
       </ReactFlow>
       {selected ? (
         <div className="trace-graph-detail" role="region" aria-label="Trace node detail">
           <div className="trace-graph-detail__head">
             <span className="trace-graph-detail__title">{KIND_LABEL[selected.kind]} — {selected.label}</span>
-            <button type="button" className="btn btn--icon btn--sm" aria-label="Close node detail" onClick={() => setSelected(undefined)}>✕</button>
+            <button type="button" className="btn btn--icon btn--sm" aria-label="Close node detail" onClick={() => setSelected(undefined)}><X size={14} /></button>
           </div>
           <div className="trace-graph-detail__body">
             <div className="trace-graph-detail__row"><span className="trace-graph-detail__row-label">Status</span><span className="trace-graph-detail__row-value">{selected.status}</span></div>

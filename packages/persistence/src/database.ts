@@ -19,6 +19,8 @@ export class SqliteDatabaseKernel {
   readonly db: Sqlite;
   /** The connection's file path (better-sqlite3 `Database.name`). */
   readonly name: string;
+  private transactionDepth = 0;
+  private afterCommitCallbacks: Array<() => void> = [];
 
   constructor(path: string) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
@@ -72,6 +74,8 @@ export class SqliteDatabaseKernel {
     41: '041_generation_keyed_moments.sql',
     42: '042_submission_responder_index.sql',
     43: '043_runs_status_index.sql',
+    44: '044_projection_rebuild_lease.sql',
+    45: '045_conference_operations.sql',
   };
 
   private applyMigrations(): void {
@@ -123,7 +127,33 @@ export class SqliteDatabaseKernel {
       insert.run(row.id, row.run_id, null, null, row.delegate_id, 'moderated_caucus', canonicalJson(payload), sha256Canonical(payload), row.valid ? 'valid' : 'invalid', row.valid ? null : 'procedure_invalid', row.ruling, row.created_step_seq, row.run_created_at ?? now());
     }
   }
-  transaction<T>(work: () => T): T { return this.db.transaction(work)(); }
+  /** Run work atomically and publish deferred side effects only after the
+   * outer SQLite transaction commits. Nested calls share the outer queue. */
+  transaction<T>(work: () => T): T {
+    const outermost = this.transactionDepth === 0;
+    if (outermost) this.afterCommitCallbacks = [];
+    this.transactionDepth += 1;
+    try {
+      const result = this.db.transaction(work)();
+      this.transactionDepth -= 1;
+      if (outermost) {
+        const callbacks = this.afterCommitCallbacks;
+        this.afterCommitCallbacks = [];
+        for (const callback of callbacks) callback();
+      }
+      return result;
+    } catch (error) {
+      this.transactionDepth -= 1;
+      if (outermost) this.afterCommitCallbacks = [];
+      throw error;
+    }
+  }
+
+  /** Schedule an external side effect after the enclosing outer commit. */
+  afterCommit(callback: () => void): void {
+    if (this.transactionDepth === 0) callback();
+    else this.afterCommitCallbacks.push(callback);
+  }
   close(): void { this.db.close(); }
 
   /** Audit-export helpers (Phase 9/§26): whitelisted table dumps plus envelope queries. */

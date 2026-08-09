@@ -6,6 +6,7 @@ export * from './documents.js';
 export * from './tools.js';
 export * from './api.js';
 export * from './responses.js';
+export * from './conference-operations.js';
 
 // Revision domain contracts (revision directive §8): re-exported from domain.
 export type {

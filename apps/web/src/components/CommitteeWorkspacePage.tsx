@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Gavel as GavelIcon, History, SearchX, ShieldCheck } from 'lucide-react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { Gavel as GavelIcon, History, Landmark, SearchX, ShieldCheck } from 'lucide-react';
 import type {
   IntegrityReport,
   Run,
@@ -11,9 +11,11 @@ import {
   useActivityTrace,
   useDelegateDebug,
   usePagedWorkspaceStream,
+  prefetchActivityInspector,
   usePrivateContext,
   usePrivateInvocations,
   usePrivateToolCalls,
+  usePrivateTraces,
   useWorkspaceControl,
   useWorkspaceDelegates,
   useWorkspaceEvents,
@@ -27,20 +29,21 @@ import { useGrantOptions, useParticipation } from '../api/participation-queries.
 import { useSubstream, useSubstreams } from '../api/substream-queries.js';
 import { traceStatus, type TraceNodeVm, type ActivityTraceVm } from '../committeeWorkspace.model.js';
 import { activityTraceSummary, buildV2TraceTree } from '../traceTree.v2.js';
-import { ActivityTraceInspector, defaultExpanded } from './ActivityTraceInspector.js';
+import { defaultExpanded } from './ActivityTraceInspector.js';
+import { ActivityInspector } from './ActivityInspector.js';
 import { queryClient } from '../query.js';
 import {
   workspaceSurfaceReducer,
   type InspectorSelection,
   type WorkspaceSurface,
 } from '../workspace-model.js';
-import { buildProceedings, proceedingsDefaultOpenStep, proceedingsMomentStep } from '../view-models/proceedings.js';
+import { buildProceedings, proceedingsDefaultOpenStep, proceedingsMomentStep, reasoningRowsForActivity } from '../view-models/proceedings.js';
 import { buildSessionHistory } from '../view-models/sessionHistory.js';
 import { isParticipationOutstanding } from '../view-models/participation.js';
 import { inspectorSheetMeta, workspaceStatusLabel } from '../view-models/workspace.js';
 import { SessionHistoryPanel } from './workspace/SessionHistoryPanel.js';
 import { selectActivityIsHistorical, selectShouldCollapseLeftRail } from '../committeeWorkspace.selectors.js';
-import type { StreamDisplayMode } from './workspace/ProceedingsStream.js';
+import { flattenProceedings, type StreamDisplayMode } from './workspace/ProceedingsStream.js';
 import { PlayByPlayControlPanel } from './PlayByPlayControlPanel.js';
 import { DelegateRoster } from './DelegateRoster.js';
 
@@ -60,12 +63,14 @@ import { SubstreamLobbySurface } from './workspace/SubstreamLobbySurface.js';
 import { SubstreamRoomSurface } from './workspace/SubstreamRoomSurface.js';
 import { DocumentsSurface } from './workspace/DocumentsSurface.js';
 import { DocumentWorkspaceSurface } from './workspace/DocumentWorkspaceSurface.js';
+import { PreparationSurface } from './workspace/PreparationSurface.js';
 import { WorkspaceHeader } from './workspace/WorkspaceHeader.js';
 import '../styles/workspace.css';
 import '../styles/app-workspace.css';
 
 export type CommitteeWorkspacePageProps = {
   run?: Run | undefined;
+  phaseView: 'preparation' | 'conference';
   pending?: string | undefined;
   selection: InspectorSelection;
   cursor: ViewCursor;
@@ -115,6 +120,32 @@ function EmptyInspectorState() {
   );
 }
 
+function ConferenceGate({ phase, preparedCount, delegateCount }: { phase: Run['phase'] | undefined; preparedCount: number; delegateCount: number }) {
+  const ready = phase === 'conference_reset';
+  const completion = delegateCount > 0 ? Math.round((preparedCount / delegateCount) * 100) : 0;
+  return (
+    <section className="conference-gate" aria-label="Conference availability">
+      <div className="conference-gate__panel">
+        <header>
+          <span className="conference-gate__mark"><Landmark size={20} /></span>
+          <div>
+            <span className="conference-gate__eyebrow">Conference access</span>
+            <h2>{ready ? 'Conference setup is ready' : 'Preparation is still active'}</h2>
+          </div>
+          <strong>{completion}%</strong>
+        </header>
+        <progress className="conference-gate__progress" value={completion} max={100} aria-label={`${completion} percent ready`} />
+        <p>{ready ? 'Return to Preparation and open the conference.' : `${preparedCount} of ${delegateCount} delegates have completed preparation.`}</p>
+        <ol className="conference-gate__checks">
+          <li className={preparedCount > 0 ? 'is-current' : ''}><span>01</span><div><strong>Delegate research</strong><small>Monitor sources, tools, and reasoning.</small></div></li>
+          <li className={preparedCount === delegateCount && delegateCount > 0 ? 'is-current' : ''}><span>02</span><div><strong>Preparation review</strong><small>Confirm all position papers and controls.</small></div></li>
+          <li className={ready ? 'is-current' : ''}><span>03</span><div><strong>Operator release</strong><small>Open the floor from the Preparation workspace.</small></div></li>
+        </ol>
+      </div>
+    </section>
+  );
+}
+
 /**
  * The Committee workspace shell (ui-revamp §7-§9): rail | active surface |
  * context inspector. Owns the workspace surface state, the surface-driven
@@ -122,45 +153,50 @@ function EmptyInspectorState() {
  * responsive rail/sheet rules. The console is always omniscient (C14).
  */
 export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
-  const { run, pending, selection, cursor, onCursorChange, onSelectionChange, onCommand, onOpenRunDetails } = props;
+  const { run, phaseView, pending, selection, cursor, onCursorChange, onSelectionChange, onCommand, onOpenRunDetails } = props;
+  const deferredSelection = useDeferredValue(selection);
 
   const desktop = useMediaQuery(DESKTOP_QUERY);
   const compact = useMediaQuery(COMPACT_QUERY);
   const narrow = useMediaQuery(NARROW_QUERY);
 
   const runId = run?.id;
+  const previewActivity = useCallback((activityId: string) => {
+    if (runId) prefetchActivityInspector(runId, activityId);
+  }, [runId]);
 
   // -- Workspace surface state (ui-revamp §7.2) -----------------------------
   const [surface, setSurface] = useState<WorkspaceSurface>({ kind: 'proceedings' });
   const navigateSurface = (next: WorkspaceSurface) => {
     setSurface((current) => workspaceSurfaceReducer(current, surfaceActionFor(next)));
+    onSelectionChange({ kind: 'none' });
   };
 
   const [chairSheetOpen, setChairSheetOpen] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(new Set());
   const [focusToolCallId, setFocusToolCallId] = useState<string | undefined>(undefined);
+  const [focusReasoningId, setFocusReasoningId] = useState<string | undefined>(undefined);
   const [controlsOpen, setControlsOpen] = useState(false);
-  const [density, setDensity] = useState<StreamDisplayMode>('story-plus-activity');
+  const [density, setDensity] = useState<StreamDisplayMode>('full-detail');
   const [expandedSteps, setExpandedSteps] = useState<Set<number>>(new Set());
   const [collapsedSteps, setCollapsedSteps] = useState<Set<number>>(new Set());
   const [jumpRequest, setJumpRequest] = useState<{ step: number; nonce: number } | undefined>(undefined);
   const previousActivityRef = useRef<string | undefined>(undefined);
   const pendingFocusRef = useRef<string | undefined>(undefined);
+  const pendingReasoningFocusRef = useRef<string | undefined>(undefined);
 
   // -- Workspace data (all through the api/ adapter boundary) ----------------
-  // §audit PERF-13 + §remediation S2: the default screen loads ONLY the
-  // paged stream (latest page first), state/control, health, and the small
-  // roster. The v1 committed record layer (events/invocations/tool calls/
-  // steps) is fetched on demand for the surfaces that actually need it:
-  // the delegate inspector, the public-event inspector, and the session
-  // history panel. Provider traces are Diagnostics-only; context records
-  // load only while the delegate inspector is open; everything shares one
-  // cache per family, so reopening a tab/inspector is instant.
+  // §audit PERF-13 + §remediation S2: each stream response stays paged, then
+  // proceedings loads the complete history into one vertical record. The v1
+  // committed record layer supplies tool rows and detail inspectors only.
+  // Provider traces remain Diagnostics-only. Context records load only while
+  // the delegate inspector is open.
   const sessionsOpen = selection.kind === 'sessions';
   const delegateOpen = selection.kind === 'delegate';
   const publicEventOpen = selection.kind === 'public_event';
-  const eventsQ = useWorkspaceEvents(sessionsOpen || delegateOpen || publicEventOpen ? runId : undefined);
+  const activityOpen = selection.kind === 'activity';
+  const eventsQ = useWorkspaceEvents(sessionsOpen || delegateOpen || publicEventOpen || activityOpen ? runId : undefined);
   // §15.5: SSE signals invalidate live state/control on every change; the
   // poll is anti-entropy only — 10s running / 30s paused, disabled for
   // terminal runs and immutable historical snapshots.
@@ -171,11 +207,19 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const controlQ = useWorkspaceControl(runId, { refetchInterval: antiEntropyPollInterval(run?.status) });
   const integrityQ = useRunHealth(runId);
   const pagedStream = usePagedWorkspaceStream(runId);
-  // §remediation S2: invocations/tool calls are fetched only while the
-  // delegate inspector is open OR full-detail density is active (the tool
-  // rows under each bundle are a full-detail opt-in, never the default).
+
+  // The proceedings view is a full activity history. Page through older
+  // committed moments until the stream has the complete record. The request
+  // remains keyset-paged, so each response stays bounded.
+  useEffect(() => {
+    if (!pagedStream.hasEarlier || pagedStream.loadingEarlier) return;
+    pagedStream.loadEarlier();
+  }, [pagedStream.hasEarlier, pagedStream.loadingEarlier, pagedStream.loadEarlier]);
+  // Tool rows load while full detail is active. Full detail is the default
+  // proceedings mode.
   const invocationsQ = usePrivateInvocations(delegateOpen || density === 'full-detail' ? runId : undefined);
   const toolCallsQ = usePrivateToolCalls(delegateOpen || density === 'full-detail' ? runId : undefined);
+  const tracesQ = usePrivateTraces(phaseView === 'preparation' || density === 'full-detail' ? runId : undefined);
   const contextQ = usePrivateContext(selection.kind === 'delegate' ? runId : undefined);
   const chairCapabilitiesQ = useChairCapabilities(runId);
   const documentsQ = useDocuments(runId);
@@ -185,6 +229,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const delegates = useMemo(() => delegatesQ.data ?? [], [delegatesQ.data]);
   const invocations = useMemo(() => invocationsQ.data ?? [], [invocationsQ.data]);
   const toolCalls = useMemo(() => toolCallsQ.data ?? [], [toolCallsQ.data]);
+  const traces = useMemo(() => tracesQ.data ?? [], [tracesQ.data]);
   const rooms = substreamsQ.data?.rooms ?? [];
   const documents = documentsQ.data ?? [];
 
@@ -203,10 +248,11 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   // -- Proceedings view model -------------------------------------------------
   const moments = pagedStream.moments;
   const stepsVm = useMemo(
-    () => buildProceedings({ moments, delegates, ...(density === 'full-detail' ? { invocations, toolCalls } : {}) }),
-    [moments, delegates, density, invocations, toolCalls],
+    () => buildProceedings({ moments, delegates, ...(density === 'full-detail' ? { invocations, toolCalls, traces } : {}) }),
+    [moments, delegates, density, invocations, toolCalls, traces],
   );
   const publicEvents = useMemo(() => events.filter((item) => item.visibility === 'public'), [events]);
+  const proceedingsRows = useMemo(() => flattenProceedings(stepsVm, density), [density, stepsVm]);
 
   // Session history (§12.2): fetched only while the session-history panel is
   // open; the derivation is pure over those events.
@@ -264,17 +310,13 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
 
   const terminal = run?.status === 'completed' || run?.status === 'failed';
   const live = run?.status === 'running' || run?.status === 'paused';
+  const preparing = phaseView === 'preparation';
+  const conferenceOperational = run !== undefined && run.phase !== 'preparation' && run.phase !== 'conference_reset';
 
   const defaultStep = useMemo(
     () => proceedingsDefaultOpenStep(stepsVm, run?.stepSeq ?? 0, terminal),
     [stepsVm, run?.stepSeq, terminal],
   );
-  const selectedStep = useMemo(() => {
-    if (selection.kind !== 'activity') return undefined;
-    const moment = moments.find((item) => item.activityId === selection.activityId);
-    if (moment) return proceedingsMomentStep(moment);
-    return undefined;
-  }, [selection, moments]);
   const effectiveExpandedSteps = useMemo(() => {
     if (!terminal) {
       const expanded = new Set(stepsVm.map((stepVm) => stepVm.step));
@@ -284,9 +326,8 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
     }
     const expanded = new Set(expandedSteps);
     if (expanded.size === 0 && !collapsedSteps.has(defaultStep)) expanded.add(defaultStep);
-    if (selectedStep !== undefined && !collapsedSteps.has(selectedStep)) expanded.add(selectedStep);
     return expanded;
-  }, [stepsVm, terminal, expandedSteps, collapsedSteps, defaultStep, selectedStep]);
+  }, [stepsVm, terminal, expandedSteps, collapsedSteps, defaultStep]);
 
   const toggleStep = (step: number) => {
     const currentlyExpanded = effectiveExpandedSteps.has(step);
@@ -310,7 +351,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   useEffect(() => {
     setExpandedSteps(new Set());
     setCollapsedSteps(new Set());
-    setDensity('story-plus-activity');
+    setDensity('full-detail');
     setSurface({ kind: 'proceedings' });
   }, [runId]);
 
@@ -321,29 +362,32 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
     setExpandedIds(new Set());
     setCollapsedIds(new Set());
     setFocusToolCallId(pendingFocusRef.current);
+    setFocusReasoningId(pendingReasoningFocusRef.current);
     pendingFocusRef.current = undefined;
+    pendingReasoningFocusRef.current = undefined;
   }, [selection]);
 
   // -- Selection routing (ui-revamp §7.3) -------------------------------------
-  const selectActivity = (activityId: string, focusToolCallIdArg?: string) => {
+  const selectActivity = (activityId: string, focusToolCallIdArg?: string, focusReasoningIdArg?: string) => {
     // §remediation S2: stream moments carry the server activity id directly;
     // no invocation-record resolution is needed on the selection path.
-    const moment = moments.find((item) => item.activityId === activityId);
-    const step = moment ? proceedingsMomentStep(moment) : 0;
-    const currentStep = run?.stepSeq ?? 0;
-    if (terminal || step < currentStep) {
-      onCursorChange({ mode: 'historical', stepSeq: step, activityId });
-    } else {
-      onCursorChange({ mode: 'live' });
-    }
+    // Inspector selection does not move the proceedings cursor. Cursor
+    // changes rebuild the full historical stream and delay the inspector.
     pendingFocusRef.current = focusToolCallIdArg;
+    pendingReasoningFocusRef.current = focusReasoningIdArg;
     onSelectionChange({ kind: 'activity', activityId });
     setFocusToolCallId(focusToolCallIdArg);
+    setFocusReasoningId(focusReasoningIdArg);
     setControlsOpen(false);
   };
 
   const selectPublicEvent = (eventId: string) => {
     onSelectionChange({ kind: 'public_event', eventId });
+    setControlsOpen(false);
+  };
+
+  const selectMotion = (motionId: string) => {
+    onSelectionChange({ kind: 'motion', motionId });
     setControlsOpen(false);
   };
 
@@ -355,6 +399,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const closeInspector = () => {
     onSelectionChange({ kind: 'none' });
     setFocusToolCallId(undefined);
+    setFocusReasoningId(undefined);
   };
 
   const returnToLive = () => onCursorChange({ mode: 'live' });
@@ -395,11 +440,26 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   };
 
   const selectedDelegate = selection.kind === 'delegate' ? delegates.find((item) => item.id === selection.delegateId) : undefined;
-  const selectedPublicEvent = selection.kind === 'public_event' ? publicEvents.find((item) => item.id === selection.eventId) : undefined;
+  const selectedPublicEvent = selection.kind === 'public_event'
+    ? proceedingsRows.find((row) => row.kind === 'public-card' && row.card.event.id === selection.eventId)?.card.event
+      ?? publicEvents.find((item) => item.id === selection.eventId)
+    : undefined;
 
   const selectedActivityId = selection.kind === 'activity' ? selection.activityId : undefined;
   const activityDetail = useActivityDetail(runId, selectedActivityId);
   const activityTrace = useActivityTrace(runId, selectedActivityId);
+  const selectedActivityToolCalls = useMemo(() => {
+    const ids = new Set(activityDetail.data?.invocations.map((item) => item.id) ?? []);
+    return toolCalls.filter((call) => ids.has(call.invocationId));
+  }, [activityDetail.data?.invocations, toolCalls]);
+  const focusedToolName = useMemo(
+    () => focusToolCallId ? toolCalls.find((call) => call.id === focusToolCallId)?.name : undefined,
+    [focusToolCallId, toolCalls],
+  );
+  const selectedActivityReasoning = useMemo(
+    () => selectedActivityId ? reasoningRowsForActivity(selectedActivityId, invocations, traces) : [],
+    [selectedActivityId, invocations, traces],
+  );
   const delegateDebug = useDelegateDebug(
     runId,
     selection.kind === 'delegate' ? selection.delegateId : undefined,
@@ -411,7 +471,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
     const detail = activityDetail.data;
     const trace = activityTrace.data;
     if (!detail || !trace) return undefined;
-    const tree = buildV2TraceTree(trace);
+    const tree = buildV2TraceTree(trace, { reasoningAvailable: selectedActivityReasoning.length > 0 });
     if (!tree) return undefined;
     const summary = activityTraceSummary(detail.activity, detail.attempt);
     const activity: InvocationShim = {
@@ -435,7 +495,27 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
       ...(summary.committedAt !== undefined ? { committedAt: summary.committedAt } : {}),
     };
     return { activity, vm };
-  }, [activityDetail.data, activityTrace.data]);
+  }, [activityDetail.data, activityTrace.data, selectedActivityReasoning.length]);
+
+  const activityShell = useMemo<InvocationShim | undefined>(() => {
+    if (activityVm) return activityVm.activity;
+    if (!selectedActivityId) return undefined;
+    const moment = moments.find((item) => item.activityId === selectedActivityId);
+    const invocation = invocations.find((item) => item.activity_id === selectedActivityId);
+    if (!moment && !invocation) return undefined;
+    const startedAt = moment?.startedAt ?? invocation?.created_at ?? new Date(0).toISOString();
+    const shell: InvocationShim = {
+      id: selectedActivityId,
+      delegate_id: moment?.actorId ?? invocation?.delegate_id ?? '',
+      reason: moment?.title ?? invocation?.reason ?? 'activity',
+      status: moment?.status ?? invocation?.status ?? 'running',
+      stage: 'committed',
+      created_at: startedAt,
+    };
+    const step = moment ? proceedingsMomentStep(moment) : invocation?.step_seq;
+    if (step !== undefined && step !== null) shell.step_seq = step;
+    return shell;
+  }, [activityVm, invocations, moments, selectedActivityId]);
 
   const retryTrace = () => {
     if (!run || !selectedActivityId) return;
@@ -448,19 +528,30 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const leftCollapsed = selectShouldCollapseLeftRail(compact, inspectorOpen);
 
   const inspectorBody = (() => {
-    if (selection.kind === 'activity' && activityVm) {
+    if (selection.kind === 'activity' && activityShell) {
+      const activityStep = activityVm?.vm.step ?? activityShell.step_seq ?? 0;
       return (
-        <ActivityTraceInspector
-          activity={activityVm.activity}
-          trace={activityVm.vm}
+        <ActivityInspector
+          runId={runId}
+          detail={activityDetail.data}
+          events={events}
+          documents={documents}
+          rooms={rooms}
+          currentState={stateQ.data}
+          activityToolCalls={selectedActivityToolCalls}
+          focusedToolName={focusedToolName}
+          activity={activityShell}
+          trace={activityVm?.vm}
           delegates={delegates}
-          historical={selectActivityIsHistorical(activityVm.vm.step, run, cursor)}
+          historical={selectActivityIsHistorical(activityStep, run, cursor)}
           terminal={terminal}
-          loading={activityDetail.isLoading || activityTrace.isLoading}
+          loading={!activityVm && (activityDetail.isLoading || activityTrace.isLoading || activityDetail.isFetching || activityTrace.isFetching)}
           traceError={activityDetail.isError || activityTrace.isError}
           expandedIds={expandedIds}
           collapsedIds={collapsedIds}
           focusToolCallId={focusToolCallId}
+          reasoningRows={selectedActivityReasoning}
+          focusReasoningId={focusReasoningId}
           onToggle={toggleNode}
           onClose={closeInspector}
           onSelectDelegate={selectDelegate}
@@ -484,6 +575,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
       return (
         <DelegateInspector
           delegate={selectedDelegate}
+          delegates={delegates}
           run={run}
           state={stateQ.data}
           invocations={invocations}
@@ -523,71 +615,77 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const chairUnavailable = chairCapabilitiesQ.isError;
   const controls = (
     <div className="workspace-controls-stack">
-      <PlayByPlayControlPanel
-        run={run}
-        control={controlQ.data}
-        state={stateQ.data}
-        delegates={delegates}
-        stepNumbers={stepNumbers}
-        liveActivities={liveActivities}
-        pending={pending}
-        historical={cursor.mode === 'historical'}
-        blockingItemsCount={participation.items.filter((item) => isParticipationOutstanding(item)).length}
-        onCommand={onCommand}
-        onOpenRunDetails={() => {
-          setControlsOpen(false);
-          onOpenRunDetails?.();
-        }}
-        onRewind={(step) => { setJumpRequest({ step, nonce: Date.now() }); }}
-      />
-      <section className="chair-trigger">
-        <div className="ws-section__label">Chair procedure</div>
-        <Button
-          variant="outline"
-          size="md"
-          className="chair-trigger__button"
-          onClick={() => {
-            // §6.4: opening the Chair sheet from the narrow controls sheet
-            // closes the controls sheet first — never stack modal sheets.
-            setControlsOpen(false);
-            setChairSheetOpen(true);
-          }}
-        >
-          <GavelIcon />
-          Chair actions
-          {chairCapabilitiesQ.data?.actions.some((entry) => entry.enabled) ? <span className="chair-trigger__ready">Ready</span> : null}
-        </Button>
-      </section>
-      <section className="delegates-section">
-        <div className="ws-section__label">Delegates</div>
-        <DelegateRoster
-          delegates={delegates}
+      {!preparing && conferenceOperational ? (
+        <PlayByPlayControlPanel
           run={run}
+          control={controlQ.data}
           state={stateQ.data}
-          liveActivity={liveActivityFor}
-          selectedId={selection.kind === 'delegate' ? selection.delegateId : undefined}
-          onSelect={selectDelegate}
+          delegates={delegates}
+          stepNumbers={stepNumbers}
+          liveActivities={liveActivities}
+          pending={pending}
+          historical={cursor.mode === 'historical'}
+          blockingItemsCount={participation.items.filter((item) => isParticipationOutstanding(item)).length}
+          onCommand={onCommand}
+          onOpenRunDetails={() => {
+            setControlsOpen(false);
+            onOpenRunDetails?.();
+          }}
+          onRewind={(step) => { setJumpRequest({ step, nonce: Date.now() }); }}
         />
-      </section>
-      <WorkspaceResourceNav
-        surface={surface}
-        onNavigate={(next) => {
-          // §6.4: resource navigation from the narrow controls sheet closes
-          // the sheet when a destination is chosen.
-          navigateSurface(next);
-          setControlsOpen(false);
-        }}
-        substreams={rooms}
-        documents={documents}
-      />
-      <ParticipationSummary
-        items={participation.items}
-        loading={participation.loading}
-        onOpenItem={(windowId, delegateId) => {
-          onSelectionChange({ kind: 'participation', windowId, delegateId });
-          setControlsOpen(false);
-        }}
-      />
+      ) : null}
+      {!preparing && conferenceOperational ? (
+        <>
+          <section className="chair-trigger">
+            <div className="ws-section__label">Chair procedure</div>
+            <Button
+              variant="outline"
+              size="md"
+              className="chair-trigger__button"
+              onClick={() => {
+                // §6.4: opening the Chair sheet from the narrow controls sheet
+                // closes the controls sheet first — never stack modal sheets.
+                setControlsOpen(false);
+                setChairSheetOpen(true);
+              }}
+            >
+              <GavelIcon />
+              Chair actions
+              {chairCapabilitiesQ.data?.actions.some((entry) => entry.enabled) ? <span className="chair-trigger__ready">Ready</span> : null}
+            </Button>
+          </section>
+          <section className="delegates-section">
+            <div className="ws-section__label">Delegates</div>
+            <DelegateRoster
+              delegates={delegates}
+              run={run}
+              state={stateQ.data}
+              liveActivity={liveActivityFor}
+              selectedId={selection.kind === 'delegate' ? selection.delegateId : undefined}
+              onSelect={selectDelegate}
+            />
+          </section>
+          <WorkspaceResourceNav
+            surface={surface}
+            onNavigate={(next) => {
+              // §6.4: resource navigation from the narrow controls sheet closes
+              // the sheet when a destination is chosen.
+              navigateSurface(next);
+              setControlsOpen(false);
+            }}
+            substreams={rooms}
+            documents={documents}
+          />
+          <ParticipationSummary
+            items={participation.items}
+            loading={participation.loading}
+            onOpenItem={(windowId, delegateId) => {
+              onSelectionChange({ kind: 'participation', windowId, delegateId });
+              setControlsOpen(false);
+            }}
+          />
+        </>
+      ) : null}
     </div>
   );
 
@@ -597,6 +695,27 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const surfaceStatus = workspaceStatusLabel(run, stateQ.data);
 
   const center = (() => {
+    if (preparing) {
+      return (
+        <PreparationSurface
+          run={run}
+          state={stateQ.data}
+          delegates={delegates}
+          invocations={invocations}
+          liveActivities={liveActivities}
+          documents={documents}
+          toolCalls={toolCalls}
+          traces={traces}
+          pending={pending}
+          onRunPreparation={() => onCommand('run_to_pause')}
+          onPausePreparation={() => onCommand('pause_after_step')}
+          onStartConference={() => onCommand('play_next')}
+        />
+      );
+    }
+    if (!conferenceOperational) {
+      return <ConferenceGate phase={run?.phase} preparedCount={stateQ.data?.prepared?.length ?? 0} delegateCount={delegates.length} />;
+    }
     switch (surface.kind) {
       case 'proceedings':
         return (
@@ -607,17 +726,17 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
             delegates={delegates}
             live={live}
             density={density}
-            onDensityChange={setDensity}
             expandedSteps={effectiveExpandedSteps}
             onToggleStep={toggleStep}
-            selectedActivityId={selection.kind === 'activity' ? selection.activityId : undefined}
-            selectedEventId={selection.kind === 'public_event' ? selection.eventId : undefined}
+            selectedActivityId={deferredSelection.kind === 'activity' ? deferredSelection.activityId : undefined}
+            selectedEventId={deferredSelection.kind === 'public_event' ? deferredSelection.eventId : undefined}
             cursor={cursor}
             session={stateQ.data?.activeSession}
             sessionCount={stateQ.data?.sessionCount ?? 0}
             onReturnLive={returnToLive}
             onSelectActivity={selectActivity}
             onSelectPublicEvent={selectPublicEvent}
+            onSelectMotion={selectMotion}
             onSelectDelegate={selectDelegate}
             onSelectStep={(stepId, step) => {
               const currentStep = run?.stepSeq ?? 0;
@@ -633,6 +752,16 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
             hasEarlier={pagedStream.hasEarlier}
             loadingEarlier={pagedStream.loadingEarlier}
             onLoadEarlier={pagedStream.loadEarlier}
+            onPreviewActivity={previewActivity}
+            sessionsActive={selection.kind === 'sessions'}
+            onOpenSessions={() => {
+              onSelectionChange({ kind: 'sessions' });
+              setControlsOpen(false);
+            }}
+            onOpenWorkspaceControls={narrow ? () => {
+              setControlsOpen(true);
+              closeInspector();
+            } : undefined}
           />
         );
       case 'substream_lobby':
@@ -675,6 +804,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const gridClass = [
     'workspace-grid',
     leftCollapsed ? 'workspace-grid--left-collapsed' : '',
+    preparing ? 'workspace-grid--preparation' : '',
   ].filter(Boolean).join(' ');
 
   const sheetMeta = inspectorSheetMeta(selection, {
@@ -685,48 +815,52 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
 
   return (
     <div className={gridClass}>
-      <div className="workspace-col workspace-col--left">
-        {controls}
-        <a className="workspace-integrity" href="#diagnostics" data-state={integrityState(integrityQ.data, integrityQ.isError)}>
-          <ShieldCheck size={12} aria-hidden="true" />
-          <span>{integrityLabel(integrityQ.data, integrityQ.isError, integrityQ.isLoading)}</span>
-          <span className="workspace-integrity__link">Diagnostics</span>
-        </a>
-      </div>
+      {!preparing ? (
+        <div className="workspace-col workspace-col--left">
+          {controls}
+          <a className="workspace-integrity" href="#diagnostics" data-state={integrityState(integrityQ.data, integrityQ.isError)}>
+            <ShieldCheck size={12} aria-hidden="true" />
+            <span>{integrityLabel(integrityQ.data, integrityQ.isError, integrityQ.isLoading)}</span>
+            <span className="workspace-integrity__link">Diagnostics</span>
+          </a>
+        </div>
+      ) : null}
       <div className="workspace-col workspace-col--center">
-        <WorkspaceHeader
-          surface={surface}
-          status={surfaceStatus}
-          onOpenWorkspaceControls={() => {
-            setControlsOpen(true);
-            closeInspector();
-          }}
-          primaryActions={
-            <Button
-              variant="outline"
-              size="sm"
-              icon={<History size={13} />}
-              className={selection.kind === 'sessions' ? 'session-entry-button is-active' : 'session-entry-button'}
-              aria-pressed={selection.kind === 'sessions'}
-              title="Inspect previous sessions"
-              onClick={() => {
-                onSelectionChange({ kind: 'sessions' });
-                setControlsOpen(false);
-              }}
-            >
-              Sessions
-            </Button>
-          }
-        />
+        {!preparing && surface.kind !== 'proceedings' ? (
+          <WorkspaceHeader
+            surface={surface}
+            status={surfaceStatus}
+            onOpenWorkspaceControls={() => {
+              setControlsOpen(true);
+              closeInspector();
+            }}
+            primaryActions={
+              <Button
+                variant="outline"
+                size="sm"
+                icon={<History size={13} />}
+                className={selection.kind === 'sessions' ? 'session-entry-button is-active' : 'session-entry-button'}
+                aria-pressed={selection.kind === 'sessions'}
+                title="Inspect previous sessions"
+                onClick={() => {
+                  onSelectionChange({ kind: 'sessions' });
+                  setControlsOpen(false);
+                }}
+              >
+                Sessions
+              </Button>
+            }
+          />
+        ) : null}
         {center}
       </div>
-      {desktop ? (
+      {desktop && !preparing ? (
         <div className="workspace-col workspace-col--right">
           {inspectorBody}
         </div>
       ) : null}
 
-      {!desktop ? (
+      {!desktop && !preparing ? (
         <SideSheet
           open={inspectorOpen}
           onClose={closeInspector}
@@ -740,7 +874,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
         </SideSheet>
       ) : null}
 
-      {narrow ? (
+      {narrow && !preparing ? (
         <SideSheet
           open={controlsOpen}
           onClose={() => setControlsOpen(false)}
@@ -753,15 +887,17 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
         </SideSheet>
       ) : null}
 
-      <ChairCommandSheet
-        open={chairSheetOpen}
-        onOpenChange={setChairSheetOpen}
-        runId={runId}
-        capabilities={chairCapabilitiesQ.data}
-        delegates={delegates}
-        onRefetch={() => void chairCapabilitiesQ.refetch()}
-        unavailable={chairUnavailable}
-      />
+      {!preparing ? (
+        <ChairCommandSheet
+          open={chairSheetOpen}
+          onOpenChange={setChairSheetOpen}
+          runId={runId}
+          capabilities={chairCapabilitiesQ.data}
+          delegates={delegates}
+          onRefetch={() => void chairCapabilitiesQ.refetch()}
+          unavailable={chairUnavailable}
+        />
+      ) : null}
     </div>
   );
 }

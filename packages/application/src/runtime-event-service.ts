@@ -19,6 +19,7 @@ export class RuntimeEventService {
   constructor(
     readonly store: RuntimeEventStore,
     private readonly delivery: RuntimeDeliveryBroker,
+    private readonly transactionHost?: { afterCommit(callback: () => void): void },
   ) {}
 
   latestSeq(runId: string): number {
@@ -31,7 +32,7 @@ export class RuntimeEventService {
 
   emit(input: NewRuntimeEvent): RuntimeEvent {
     const event = this.store.append(input);
-    this.delivery.publishThrough(event.runId, event.streamSeq);
+    this.publishStaged(event);
     return event;
   }
 
@@ -42,13 +43,13 @@ export class RuntimeEventService {
 
   /** Publish an event previously appended via append(). */
   publishStaged(event: RuntimeEvent): void {
-    this.delivery.publishThrough(event.runId, event.streamSeq);
+    this.afterCommit(() => this.delivery.publishThrough(event.runId, event.streamSeq));
   }
 
   emitMany(inputs: NewRuntimeEvent[]): RuntimeEvent[] {
     const events = this.store.appendMany(inputs);
     const last = events.at(-1);
-    if (last !== undefined) this.delivery.publishThrough(last.runId, last.streamSeq);
+    if (last !== undefined) this.afterCommit(() => this.delivery.publishThrough(last.runId, last.streamSeq));
     return events;
   }
 
@@ -80,6 +81,11 @@ export class RuntimeEventService {
    */
   seedPublicationCursorAtTail(runId: string): number {
     return this.delivery.seedAtTail(runId);
+  }
+
+  private afterCommit(callback: () => void): void {
+    if (this.transactionHost === undefined) callback();
+    else this.transactionHost.afterCommit(callback);
   }
 
   runStatusChanged(runId: string, from: string, to: string): RuntimeEvent {

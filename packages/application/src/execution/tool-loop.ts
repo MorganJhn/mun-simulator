@@ -11,7 +11,7 @@
  */
 import { InternalInvariantError } from '../errors.js';
 import { HarnessDatabase } from '../../../persistence/src/index.js';
-import type { DelegateView, InvocationReason, ParticipationWindowKind, RunView, ToolCallInput, ToolResult } from '../../../contracts/src/index.js';
+import { TOOL_NAMES, type DelegateView, type InvocationReason, type ParticipationWindowKind, type RunView, type ToolCallInput, type ToolResult } from '../../../contracts/src/index.js';
 import { toolsFor, validateToolBatch, toolError } from '../../../domain/src/tools.js';
 import type { ProviderCallResult } from '../../../providers/src/index.js';
 import { assertActive, toExecutionError } from '../execution.js';
@@ -27,7 +27,7 @@ import type { PromptContextBuilder } from './prompt-context.js';
 
 export type ToolLoopResult = ProviderCallResult & { modelContinuations: number; sourceReads: number; memoryWrites: PendingMemoryWrite[]; budgetExhausted?: boolean };
 
-const conferenceReadTools = new Set(['read_research_bank', 'read_conference_notes', 'read_transcript', 'inspect_current_state']);
+const conferenceReadTools = new Set(['read_research_bank', 'read_conference_notes', 'read_direct_notes', 'read_transcript', 'inspect_current_state']);
 
 const storeToolMessage = (store: HarnessDatabase, runId: string, delegateId: string, phase: 'preparation' | 'conference', providerCallId: string, content: string, links?: ActivityLinks): void => {
   const sessionInfo = store.activeSessionInfo(runId, delegateId, phase);
@@ -66,7 +66,9 @@ export class ToolLoopService {
   async runToolLoopInner(run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, continuationStart = 0, sourceReadsStart = 0, finalizationStart = 0, pointsEnabled = false, links: ActivityLinks, ctx?: AttemptContext): Promise<ToolLoopResult> {
     const phase = reason.startsWith('preparation') ? 'preparation' : 'conference';
     const session = this.store.activeSessionInfo(run.id, delegate.id, phase);
-    const baseTools = toolsFor(reason, pointsEnabled);
+    const scenarioAllowedTools = new Set(this.store.scenario(run.id).allowedTools ?? TOOL_NAMES);
+    const baseTools = toolsFor(reason, pointsEnabled).filter((tool) => scenarioAllowedTools.has(tool));
+    if (!baseTools.length) throw new InternalInvariantError(`Scenario ${run.config.scenarioId} disables every tool for ${reason}.`, 'tool_unavailable');
     const allowedTools = reason === 'preparation_research' && sourceReadsStart >= run.config.limits.sourceReads ? baseTools.filter((tool) => tool !== 'search_sources' && tool !== 'read_source') : baseTools;
     const messages = this.prompts.buildPrompt(run, delegate, reason, opportunityId, session, allowedTools);
     const executed = new Set<string>(session ? this.store.executedProviderCallIds(run.id, session.id) : []); const deadline = ctx?.deadlineAt ?? Date.now() + run.config.provider.opportunityTimeoutSeconds * 1000; let correctionUsed = false; let sourceReads = sourceReadsStart; let conferenceReads = 0; const memoryWrites: PendingMemoryWrite[] = [];
@@ -115,7 +117,7 @@ export class ToolLoopService {
         this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, 'tool.call_started', 'running');
         const toolResult = this.provider.executeReadOnlyTool(run, delegate, call as ToolCallInput, links);
         this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, toolResult.ok ? 'tool.call_completed' : 'tool.call_failed', toolResult.ok ? 'completed' : String(toolResult.error?.code));
-        const readKind = call.name === 'search_sources' || call.name === 'read_source' ? 'source' : call.name === 'read_research_bank' ? 'research' : call.name === 'read_conference_notes' ? 'notebook' : call.name === 'read_transcript' ? 'transcript' : 'procedural_state';
+        const readKind = call.name === 'search_sources' || call.name === 'read_source' ? 'source' : call.name === 'read_research_bank' ? 'research' : call.name === 'read_conference_notes' ? 'notebook' : call.name === 'read_direct_notes' ? 'direct_notes' : call.name === 'read_transcript' ? 'transcript' : 'procedural_state';
         this.memory.artifactEvent(run, links, invocationId, 'artifact.read', readKind, delegate.id, { toolName: call.name, ok: toolResult.ok });
         const readNode = this.trace.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${call.id}:${continuation}`);
         if (readNode && ctx) { this.trace.node(ctx, links.activityId, readNode, this.trace.takeOrdinal(ctx, links.activityId, readNode), 'artifact_read', toolResult.ok ? 'completed' : 'failed', readKind, { toolName: call.name, ok: toolResult.ok }); }
@@ -133,6 +135,7 @@ export class ToolLoopService {
     const callFor: Record<InvocationReason, { name: string; arguments: Record<string, unknown> }> = {
       preparation_research: { name: 'end_preparation', arguments: { outcome: 'complete' } },
       preparation_finalize: { name: 'end_preparation', arguments: { outcome: 'complete' } },
+      note_passing: { name: 'end_turn', arguments: { opportunity_id: opportunityId, outcome: 'no_action' } },
       motion_intent: { name: 'end_turn', arguments: { opportunity_id: opportunityId, outcome: 'no_action' } },
       procedural_vote: { name: 'cast_vote', arguments: { opportunity_id: opportunityId, ballot_id: 'ballot_current', choice: 'no' } },
       floor_intent: { name: 'end_turn', arguments: { opportunity_id: opportunityId, outcome: 'no_action' } },

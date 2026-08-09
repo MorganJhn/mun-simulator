@@ -22,6 +22,15 @@ test.describe('operator console (C14; corrective revision §1-§3)', () => {
     await expect(page.locator('.app-header').getByRole('button', { name: 'Public' })).toHaveCount(0);
   });
 
+  test('the operator console uses an application shell with run context', async ({ page }) => {
+    await createRun(page);
+    await page.reload();
+
+    await expect(page.locator('.app-shell--command-centre')).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Application' })).toBeVisible();
+    await expect(page.locator('.app-context-bar')).toBeVisible();
+  });
+
   test('the operator workspace never applies the public grid class', async ({ page }) => {
     await createRun(page);
     await page.reload();

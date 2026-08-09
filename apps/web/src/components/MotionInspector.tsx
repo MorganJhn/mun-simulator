@@ -24,12 +24,9 @@ export function MotionInspector({ runId, motionId, delegates, onClose }: MotionI
     <div className="inspector">
       <header className="inspector__header">
         <div className="inspector__eyebrow">SELECTED MOTION</div>
-        <div className="inspector__title-row">
-          <h2 className="inspector__title">Motion detail</h2>
-          <CloseButton onClick={onClose} label="Close motion inspector" />
-        </div>
+        <CloseButton onClick={onClose} label="Close motion inspector" />
       </header>
-      <div className="inspector__scroll">
+      <div className="inspector__body">
         {motion.isLoading ? <SkeletonRows rows={6} narrow /> : null}
         {motion.isError ? (
           <InlineNotice title="Motion unavailable" tone="warning">The motion could not be loaded.</InlineNotice>

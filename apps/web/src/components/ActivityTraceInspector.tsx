@@ -14,8 +14,10 @@ import {
 } from 'lucide-react';
 import type { Delegate, Invocation } from '../types.js';
 import { formatClock, formatTime } from '../lib.js';
-import { durationLabel, statusTone, title } from '../present.js';
+import { activityCopy, durationLabel, reasoningCopy, statusTone, title } from '../present.js';
 import type { ActivityTraceVm, TraceNodeVm, TracePreviewVm } from '../committeeWorkspace.model.js';
+import type { MomentReasoningRow } from '../committeeMoments.model.js';
+import { parseReasoningTrace } from '../view-models/reasoningTrace.js';
 import { CodeViewer, StatusIndicator } from './primitives.js';
 import { OpenTraceGraphButton } from './trace-graph/TraceGraphExplorer.js';
 import { FlagAvatar } from './workspace/ProceedingsStream.js';
@@ -34,11 +36,15 @@ export type ActivityTraceInspectorProps = {
   expandedIds: Set<string>;
   collapsedIds: Set<string>;
   focusToolCallId: string | undefined;
+  reasoningRows: MomentReasoningRow[];
+  focusReasoningId: string | undefined;
   onToggle: (node: TraceNodeVm) => void;
   onClose: () => void;
   onSelectDelegate: (delegateId: string) => void;
   onRetry: () => void;
   overlay?: boolean;
+  /** The parent activity inspector owns identity, tabs, and close actions. */
+  embedded?: boolean;
 };
 
 /** Default expansion (spec §41): root, running, error, focused ancestry. */
@@ -50,7 +56,7 @@ export function defaultExpanded(node: TraceNodeVm, focusToolCallId?: string | un
 }
 
 /** Right-column inspector: sticky title + summary + recursive tree (spec §35-41). */
-export function ActivityTraceInspector({ activity, trace, delegates, historical, terminal, loading, traceError, expandedIds, collapsedIds, focusToolCallId, onToggle, onClose, onRetry, overlay = false }: ActivityTraceInspectorProps) {
+export function ActivityTraceInspector({ activity, trace, delegates, historical, terminal, loading, traceError, expandedIds, collapsedIds, focusToolCallId, reasoningRows, focusReasoningId, onToggle, onClose, onRetry, overlay = false, embedded = false }: ActivityTraceInspectorProps) {
   const delegate = delegates.find((item) => item.id === activity.delegate_id);
   const country = delegate?.country ?? activity.delegate_id;
   const [viewer, setViewer] = useState<{ title: string; value: string; kind?: string } | undefined>(undefined);
@@ -91,8 +97,8 @@ export function ActivityTraceInspector({ activity, trace, delegates, historical,
   }, [trace]);
 
   return (
-    <section className="inspector" aria-label="Activity trace inspector">
-      {!overlay ? (
+    <section className={`inspector${embedded ? ' inspector--embedded-trace' : ''}`} aria-label="Activity trace inspector">
+      {!overlay && !embedded ? (
         <header className="inspector__header">
           <span className="inspector__eyebrow">SELECTED ACTIVITY TRACE</span>
           <span className="inspector__header-actions">
@@ -102,18 +108,24 @@ export function ActivityTraceInspector({ activity, trace, delegates, historical,
         </header>
       ) : null}
 
-      <div className="inspector__summary">
-        <FlagAvatar country={country} size={28} />
-        <div className="inspector__summary-main">
-          <span className="inspector__country">{country}</span>
-          <span className="inspector__title">{trace?.title ?? activity.reason}</span>
-        </div>
-        <div className="inspector__summary-status">
-          {historicLabel ? <span className="inspector__historic">{historicLabel}</span> : null}
-          <StatusIndicator tone={statusTone(activity.status)} label={statusLabel} />
-        </div>
-      </div>
-      {timingLine ? <p className="inspector__meta mono">{timingLine}</p> : null}
+      {!embedded ? (
+        <>
+          <div className="inspector__summary">
+            <FlagAvatar country={country} size={28} />
+            <div className="inspector__summary-main">
+              <span className="inspector__country">{country}</span>
+              <span className="inspector__title">{activityCopy(trace?.title ?? activity.reason, activity.id)}</span>
+            </div>
+            <div className="inspector__summary-status">
+              {historicLabel ? <span className="inspector__historic">{historicLabel}</span> : null}
+              <StatusIndicator tone={statusTone(activity.status)} label={statusLabel} />
+            </div>
+          </div>
+          {timingLine ? <p className="inspector__meta mono">{timingLine}</p> : null}
+        </>
+      ) : null}
+
+      {reasoningRows.length > 0 ? <RawReasoningRecords rows={reasoningRows} focusReasoningId={focusReasoningId} /> : null}
 
       {trace ? (
         <TraceTree
@@ -152,6 +164,58 @@ export function ActivityTraceInspector({ activity, trace, delegates, historical,
         kind={viewer?.kind ?? 'json'}
         value={viewer?.value ?? ''}
       />
+    </section>
+  );
+}
+
+function RawReasoningRecords({ rows, focusReasoningId }: { rows: MomentReasoningRow[]; focusReasoningId: string | undefined }) {
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set(focusReasoningId ? [focusReasoningId] : []));
+
+  useEffect(() => {
+    if (!focusReasoningId) return;
+    setExpandedIds((current) => new Set(current).add(focusReasoningId));
+    window.requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>(`[data-reasoning-record="${CSS.escape(focusReasoningId)}"]`)?.scrollIntoView({ block: 'center' });
+    });
+  }, [focusReasoningId]);
+
+  return (
+    <section className="inspector-reasoning" aria-label="Provider reasoning traces">
+      <header className="inspector-reasoning__header">
+        <span><Brain size={13} />Reasoning</span>
+        <span>{rows.length}</span>
+      </header>
+      {rows.map((row) => {
+        const expanded = expandedIds.has(row.id);
+        const readable = parseReasoningTrace(row.content);
+        const tokenTotal = (row.usage?.inputTokens ?? 0) + (row.usage?.outputTokens ?? 0);
+        return (
+          <article key={row.id} data-reasoning-record={row.id} className={`inspector-reasoning__record${focusReasoningId === row.id ? ' is-focused' : ''}`}>
+            <button
+              type="button"
+              className="inspector-reasoning__trigger"
+              aria-expanded={expanded}
+              onClick={() => setExpandedIds((current) => {
+                const next = new Set(current);
+                if (next.has(row.id)) next.delete(row.id);
+                else next.add(row.id);
+                return next;
+              })}
+            >
+              <Brain size={12} />
+              <span>
+                <strong>{reasoningCopy(row.id)}</strong>
+                <small>{readable.summary}</small>
+              </span>
+              <span className="inspector-reasoning__meta mono">
+                {row.model ?? readable.format}{tokenTotal > 0 ? ` · ${tokenTotal.toLocaleString()} tokens` : ''}
+              </span>
+              <span className={`trace-node__chevron${expanded ? ' is-open' : ''}`} aria-hidden="true" />
+            </button>
+            {expanded ? <pre className="inspector-reasoning__raw">{row.content}</pre> : null}
+          </article>
+        );
+      })}
     </section>
   );
 }

@@ -1351,6 +1351,11 @@ const CHECK_DETAILS: Record<string, string> = {
 
 type CheckRow = { key: string; label: string; ok: boolean; detail: string };
 
+function humanCheckLabel(key: string): string {
+  const words = key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replaceAll('_', ' ').toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
 function IntegrityTab(props: { run?: Run | undefined }) {
   const runId = props.run?.id;
   // §audit PERF-13: the deep integrity report is intentionally on-demand —
@@ -1382,7 +1387,7 @@ function IntegrityTab(props: { run?: Run | undefined }) {
   const checkRows: CheckRow[] = result
     ? Object.entries(result.checks).map(([key, ok]) => ({
         key,
-        label: CHECK_LABELS[key] ?? title(key),
+        label: CHECK_LABELS[key] ?? humanCheckLabel(key),
         ok,
         detail: CHECK_DETAILS[key] ?? '',
       }))

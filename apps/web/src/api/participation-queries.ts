@@ -11,6 +11,54 @@ import {
 
 export type { ControllerAssignmentView, ParticipationWindowView };
 
+export type OperatorGuidanceView = {
+  id: string;
+  delegateId: string;
+  text: string;
+  createdAt: string;
+};
+
+export type DirectNoteView = {
+  id: string;
+  run_id: string;
+  context_kind: string;
+  context_id: string | null;
+  sender_delegate_id: string;
+  recipient_kind: string;
+  recipient_json: string;
+  subject: string | null;
+  text: string;
+  author_controller_type: 'agent' | 'human' | 'assisted' | string;
+  author_invocation_id: string | null;
+  committed_step_id: string;
+  created_at: string;
+};
+
+export function useDirectNotes(runId: string | undefined, delegateId?: string) {
+  return useQuery({
+    queryKey: workspaceKeys.notes(runId ?? '', delegateId),
+    queryFn: () => apiRequest<DirectNoteView[]>(`/api/v2/runs/${runId}/notes${delegateId ? `?delegateId=${encodeURIComponent(delegateId)}` : ''}`),
+    enabled: Boolean(runId),
+    refetchInterval: 2_000,
+  });
+}
+
+export function useSendDirectNote(runId: string | undefined) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ senderDelegateId, recipientDelegateId, subject, text }: { senderDelegateId: string; recipientDelegateId: string; subject?: string; text: string }) => {
+      if (!runId) throw new Error('No run selected.');
+      return apiRequest<DirectNoteView>(`/api/v2/runs/${runId}/notes`, {
+        method: 'POST',
+        body: JSON.stringify({ senderDelegateId, recipientKind: 'delegate', recipientJson: JSON.stringify({ delegateId: recipientDelegateId }), ...(subject?.trim() ? { subject: subject.trim() } : {}), text }),
+      });
+    },
+    onSuccess: () => {
+      if (runId) void queryClient.invalidateQueries({ queryKey: workspaceKeys.notes(runId) });
+    },
+  });
+}
+
 /** Controller assignments — operator console data (C14); the server
  * authorizes the request principal. */
 export function useControllerAssignments(runId: string | undefined) {
@@ -39,6 +87,33 @@ export function useChangeController(runId: string | undefined) {
       if (!runId) return;
       void queryClient.invalidateQueries({ queryKey: workspaceKeys.controllers(runId) });
       void queryClient.invalidateQueries({ queryKey: ['workspace', runId] });
+    },
+  });
+}
+
+export function useOperatorGuidance(runId: string | undefined) {
+  return useQuery({
+    queryKey: workspaceKeys.guidance(runId ?? ''),
+    queryFn: () => apiRequest<OperatorGuidanceView[]>(`/api/v2/runs/${runId}/guidance`),
+    enabled: Boolean(runId),
+    refetchInterval: 2_000,
+  });
+}
+
+export function useSendOperatorGuidance(runId: string | undefined) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ delegateId, text }: { delegateId: string; text: string }) => {
+      if (!runId) throw new Error('No run selected.');
+      const commandId = `guidance_${crypto.randomUUID()}`;
+      return apiRequest<OperatorGuidanceView>(`/api/v2/runs/${runId}/delegates/${delegateId}/guidance`, {
+        method: 'POST',
+        headers: { 'Idempotency-Key': commandId },
+        body: JSON.stringify({ text }),
+      });
+    },
+    onSuccess: () => {
+      if (runId) void queryClient.invalidateQueries({ queryKey: workspaceKeys.guidance(runId) });
     },
   });
 }

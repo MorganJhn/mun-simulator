@@ -3,6 +3,7 @@ import {
   ChevronDown, ChevronLeft, ChevronRight, Copy, Download,
   Info, OctagonAlert, Search, TriangleAlert, WrapText, X,
 } from 'lucide-react';
+import { Dialog as DialogPrimitive, DropdownMenu as DropdownMenuPrimitive, Tooltip as TooltipPrimitive } from 'radix-ui';
 import { copyText } from '../lib.js';
 
 // ---------------------------------------------------------------------------
@@ -254,7 +255,7 @@ export type MenuItem = {
   onClick: () => void;
 };
 
-/** Popover menu with Escape/outside-click close and focus restore. */
+/** Shadcn-compatible Radix menu. It keeps the page-level menu API stable. */
 export function Menu({ label, items, align = 'right', icon }: {
   label: string;
   items: MenuItem[];
@@ -262,68 +263,47 @@ export function Menu({ label, items, align = 'right', icon }: {
   icon?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
-  const anchorRef = useRef<HTMLDivElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const first = menuRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)');
-    first?.focus();
-    // Capture the trigger node now: the cleanup must restore focus to the
-    // element that was mounted when the menu opened, not whatever the ref
-    // points at after the menu unmounts.
-    const trigger = triggerRef.current;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { event.stopPropagation(); setOpen(false); }
-    };
-    const onDown = (event: MouseEvent) => {
-      if (anchorRef.current && !anchorRef.current.contains(event.target as Node)) setOpen(false);
-    };
-    document.addEventListener('keydown', onKey, true);
-    document.addEventListener('mousedown', onDown);
-    return () => {
-      document.removeEventListener('keydown', onKey, true);
-      document.removeEventListener('mousedown', onDown);
-      trigger?.focus();
-    };
-  }, [open]);
 
   return (
-    <div className="menu-anchor" ref={anchorRef}>
-      <button type="button" className="btn btn--ghost" ref={triggerRef} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
-        {icon}{label}<ChevronDown size={14} />
-      </button>
-      {open ? (
-        <div className={`menu${align === 'left' ? ' menu--down-left' : ''}`} role="menu" ref={menuRef}>
+    <DropdownMenuPrimitive.Root open={open} onOpenChange={setOpen} modal={false}>
+      <DropdownMenuPrimitive.Trigger asChild>
+        <button type="button" className="btn btn--ghost" aria-label={label}>
+          {icon}{label}<ChevronDown size={14} />
+        </button>
+      </DropdownMenuPrimitive.Trigger>
+      <DropdownMenuPrimitive.Portal>
+        <DropdownMenuPrimitive.Content className="menu" align={align === 'left' ? 'start' : 'end'} sideOffset={6}>
           {items.map((item, index) => (
-            <button
-              type="button"
-              role="menuitem"
+            <DropdownMenuPrimitive.Item
               key={`${item.label}-${index}`}
               className={`menu__item${item.danger ? ' menu__item--danger' : ''}`}
               disabled={item.disabled}
-              onClick={() => { setOpen(false); item.onClick(); }}
+              onSelect={() => item.onClick()}
             >
               {item.icon ?? null}{item.label}
               {item.hint ? <kbd style={{ marginLeft: 'auto', fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-muted)' }}>{item.hint}</kbd> : null}
-            </button>
+            </DropdownMenuPrimitive.Item>
           ))}
-        </div>
-      ) : null}
-    </div>
+        </DropdownMenuPrimitive.Content>
+      </DropdownMenuPrimitive.Portal>
+    </DropdownMenuPrimitive.Root>
   );
 }
 
-/** Accessible hover/focus tooltip (400-600 ms delay, directive §17.3). */
+/** Shadcn-compatible Radix tooltip. */
 export function Tip({ label, down = false, align = 'center', children }: { label: string; down?: boolean; align?: 'center' | 'right'; children: ReactNode }) {
-  const id = useId();
-  const alignClass = align === 'right' ? ' tip--right' : '';
   return (
-    <span className={`tip${down ? ' tip--down' : ''}${alignClass}`}>
-      <span aria-describedby={id}>{children}</span>
-      <span className="tip__bubble" id={id} role="tooltip">{label}</span>
-    </span>
+    <TooltipPrimitive.Provider delayDuration={450}>
+      <TooltipPrimitive.Root>
+        <TooltipPrimitive.Trigger asChild>{children}</TooltipPrimitive.Trigger>
+        <TooltipPrimitive.Portal>
+          <TooltipPrimitive.Content className="tip__bubble" side={down ? 'bottom' : 'top'} align={align} sideOffset={7}>
+            {label}
+            <TooltipPrimitive.Arrow className="tip__arrow" width={10} height={5} />
+          </TooltipPrimitive.Content>
+        </TooltipPrimitive.Portal>
+      </TooltipPrimitive.Root>
+    </TooltipPrimitive.Provider>
   );
 }
 
@@ -465,7 +445,7 @@ function useModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   return { panelRef };
 }
 
-/** Shared right-side sheet (directive §6.10). Header 52 px; body scrolls; footer only when it has actions. */
+/** Shadcn-compatible Radix sheet. */
 export function SideSheet({ open, onClose, title, subtitle, width = 520, maxWidth = 640, footer, children, level = 1 }: {
   open: boolean;
   onClose: () => void;
@@ -477,37 +457,28 @@ export function SideSheet({ open, onClose, title, subtitle, width = 520, maxWidt
   children: ReactNode;
   level?: 1 | 2;
 }) {
-  const { panelRef } = useModal({ open, onClose });
-  const titleId = useId();
-  if (!open) return null;
   const style: CSSProperties = { width: `min(${maxWidth}px, ${width}px, 94vw)` };
   return (
-    <>
-      <div className="sheet-scrim" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }} />
-      <section
-        ref={panelRef}
-        className={`side-sheet side-sheet--lvl${level}`}
-        role="dialog"
-        aria-modal="true"
-        aria-label={typeof title === 'string' ? title : undefined}
-        aria-labelledby={typeof title === 'string' ? undefined : titleId}
-        style={style}
-      >
-        <header className="side-sheet__header">
-          <div className="side-sheet__titles">
-            <h2 id={titleId}>{title}</h2>
-            {subtitle ? <div className="side-sheet__subtitle">{subtitle}</div> : null}
-          </div>
-          <CloseButton onClick={onClose} label="Close" />
-        </header>
-        <div className="side-sheet__body">{children}</div>
-        {footer ? <footer className="side-sheet__footer">{footer}</footer> : null}
-      </section>
-    </>
+    <DialogPrimitive.Root open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
+      <DialogPrimitive.Portal>
+        <DialogPrimitive.Overlay className="sheet-scrim" />
+        <DialogPrimitive.Content className={`side-sheet side-sheet--lvl${level}`} style={style}>
+          <header className="side-sheet__header">
+            <div className="side-sheet__titles">
+              <DialogPrimitive.Title asChild><h2>{title}</h2></DialogPrimitive.Title>
+              {subtitle ? <DialogPrimitive.Description asChild><div className="side-sheet__subtitle">{subtitle}</div></DialogPrimitive.Description> : null}
+            </div>
+            <CloseButton onClick={onClose} label="Close" />
+          </header>
+          <div className="side-sheet__body">{children}</div>
+          {footer ? <footer className="side-sheet__footer">{footer}</footer> : null}
+        </DialogPrimitive.Content>
+      </DialogPrimitive.Portal>
+    </DialogPrimitive.Root>
   );
 }
 
-/** Centered dialog (command palette, confirmations, small decisions). */
+/** Shadcn-compatible Radix dialog. */
 export function Dialog({ open, onClose, label, width = 600, className, children }: {
   open: boolean;
   onClose: () => void;
@@ -516,15 +487,16 @@ export function Dialog({ open, onClose, label, width = 600, className, children 
   className?: string;
   children: ReactNode;
 }) {
-  const { panelRef } = useModal({ open, onClose });
-  if (!open) return null;
   return (
-    <>
-      <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }} />
-      <section ref={panelRef} className={`dialog${className ? ` ${className}` : ''}`} role="dialog" aria-modal="true" aria-label={label} style={{ width: `min(${width}px, 92vw)` }}>
-        {children}
-      </section>
-    </>
+    <DialogPrimitive.Root open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
+      <DialogPrimitive.Portal>
+        <DialogPrimitive.Overlay className="modal-backdrop" />
+        <DialogPrimitive.Content className={`dialog${className ? ` ${className}` : ''}`} aria-label={label} style={{ width: `min(${width}px, 92vw)` }}>
+          <DialogPrimitive.Title className="sr-only">{label}</DialogPrimitive.Title>
+          {children}
+        </DialogPrimitive.Content>
+      </DialogPrimitive.Portal>
+    </DialogPrimitive.Root>
   );
 }
 

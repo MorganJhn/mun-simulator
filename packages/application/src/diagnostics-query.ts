@@ -5,10 +5,10 @@
  */
 import { readdirSync } from 'node:fs';
 import { HarnessDatabase, SqliteTraceRepository } from '../../persistence/src/index.js';
-import { loadScenario } from '../../scenario/src/index.js';
+import { invalidateScenarioCache, loadScenario, saveScenarioDraft, scenarioToEditorDraft, type ScenarioEditorDraft } from '../../scenario/src/index.js';
 import { parseRunTraces, type InvocationTrace } from '../../traces/src/index.js';
 import { activityView, attemptView, contextView, invocationView, randomDrawView, runtimeEventView, stepView } from './view-models.js';
-import { NotFoundError } from './errors.js';
+import { ConflictError, NotFoundError, ValidationError } from './errors.js';
 
 export class DiagnosticsQueryService {
   constructor(private readonly store: HarnessDatabase, private readonly scenarioRoot: string, private readonly exportRoot: string) {}
@@ -16,7 +16,9 @@ export class DiagnosticsQueryService {
   integrity(runId:string):ReturnType<HarnessDatabase['integrity']>{return this.store.integrity(runId,this.exportRoot);}
   /** §audit PERF-09: cheap per-run health for interactive surfaces. */
   fastHealth(runId:string):ReturnType<HarnessDatabase['fastHealth']>{return this.store.fastHealth(runId);}
-  listScenarios():Array<{id:string;name:string;committee:string;agenda:string;delegates:number}>{return readdirSync(this.scenarioRoot,{withFileTypes:true}).filter((entry)=>entry.isDirectory()).map((entry)=>loadScenario(this.scenarioRoot,entry.name)).sort((left,right)=>left.id.localeCompare(right.id)).map((scenario)=>({id:scenario.id,name:scenario.name,committee:scenario.committee,agenda:scenario.agenda,delegates:scenario.delegations.length}));}
+  listScenarios():Array<{id:string;name:string;committee:string;agenda:string;delegates:number}>{return readdirSync(this.scenarioRoot,{withFileTypes:true}).filter((entry)=>entry.isDirectory()&&/^[a-z0-9][a-z0-9-]{0,127}$/.test(entry.name)).map((entry)=>loadScenario(this.scenarioRoot,entry.name)).sort((left,right)=>left.id.localeCompare(right.id)).map((scenario)=>({id:scenario.id,name:scenario.name,committee:scenario.committee,agenda:scenario.agenda,delegates:scenario.delegations.length}));}
+  getScenarioDraft(scenarioId:string):ScenarioEditorDraft { try{return scenarioToEditorDraft(loadScenario(this.scenarioRoot,scenarioId));}catch(error){if(error instanceof Error&&/ENOENT|not found|Missing scenario/i.test(error.message))throw new NotFoundError('Scenario not found');throw error;} }
+  saveScenarioDraft(input:ScenarioEditorDraft,mode:'create'|'update'):ScenarioEditorDraft { try{const saved=saveScenarioDraft(this.scenarioRoot,input,mode);invalidateScenarioCache(this.scenarioRoot);return scenarioToEditorDraft(loadScenario(this.scenarioRoot,saved.id));}catch(error){const known=error as Error&{code?:string};if(known.code==='scenario_conflict')throw new ConflictError(known.message,'scenario_conflict');if(known.code==='scenario_not_found')throw new NotFoundError(known.message,'scenario_not_found');throw new ValidationError(known.message,'invalid_scenario');} }
   getState(runId:string,stepSeq?:number):Record<string,unknown>{if(!this.store.getRun(runId))throw new NotFoundError('Run not found');if(stepSeq===undefined)return this.store.state(runId);return this.store.stateAtStep(runId,stepSeq);}
   listSteps(runId:string):unknown[]{return this.store.listSteps(runId);}
   listInvocations(runId:string):unknown[]{return this.store.listInvocations(runId);}

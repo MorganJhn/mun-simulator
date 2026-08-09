@@ -5,10 +5,11 @@
  * presentations are cached queries (§audit PERF-12): fetched only while a
  * document is selected, never raw useEffect fetches.
  */
-import { FileText, X } from 'lucide-react';
+import { FileText } from 'lucide-react';
 import type { CommitteeDocumentView, Delegate } from '../types.js';
 import { title } from '../lib.js';
 import { useDocumentPresentations, useDocumentRevisions } from '../api/document-queries.js';
+import { CloseButton, StatusIndicator } from './primitives.js';
 
 export type DocumentInspectorProps = {
   runId: string;
@@ -37,16 +38,20 @@ export function DocumentInspector({ runId, document, delegates, onClose }: Docum
 
   return (
     <div className="inspector document-inspector">
-      <div className="inspector__header">
-        <div className="inspector__title-row">
-          <FileText size={16} />
-          <span>Document {document.id.slice(-8)}</span>
-          <button type="button" className="inspector__close" onClick={onClose} aria-label="Close document inspector"><X size={15} /></button>
+      <header className="inspector__header">
+        <span className="inspector__eyebrow">SELECTED DOCUMENT</span>
+        <CloseButton onClick={onClose} label="Close document inspector" />
+      </header>
+      <div className="inspector__summary">
+        <FileText size={18} aria-hidden="true" />
+        <div className="inspector__summary-main">
+          <span className="inspector__country">Document {document.id.slice(-8)}</span>
+          <span className="inspector__title">{title(document.documentType)}</span>
         </div>
-        <div className="inspector__meta">
-          <span className={`document-inspector__status document-inspector__status--${document.status}`}>{STATUS_LABELS[document.status] ?? document.status}</span>
-          <span className="inspector__muted">{title(document.documentType)}{document.editMode === 'frozen' ? ' · frozen' : ''}</span>
-        </div>
+        <StatusIndicator
+          tone={document.status === 'approved' ? 'success' : document.status === 'rejected' ? 'danger' : document.status === 'submitted' ? 'warning' : 'neutral'}
+          label={STATUS_LABELS[document.status] ?? document.status}
+        />
       </div>
       <div className="inspector__body">
         <dl className="document-inspector__facts">

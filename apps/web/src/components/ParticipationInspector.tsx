@@ -110,12 +110,9 @@ export function ParticipationInspector({ item, loading, runId, stepSeq, phase, a
     <div className="inspector">
       <header className="inspector__header">
         <div className="inspector__eyebrow">PARTICIPATION</div>
-        <div className="inspector__title-row">
-          <h2 className="inspector__title">Required input</h2>
-          <CloseButton onClick={onClose} label="Close participation inspector" />
-        </div>
+        <CloseButton onClick={onClose} label="Close participation inspector" />
       </header>
-      <div className="inspector__scroll">
+      <div className="inspector__body">
         {loading ? <p className="inspector__muted">Reading participation…</p> : null}
         {!item ? (
           <InlineNotice title="No delegate input required">

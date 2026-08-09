@@ -5,7 +5,7 @@ import { TOOL_NAMES, ToolSchemas, type InvocationReason, type ToolCallInput, typ
 // canonical InvocationRegistry — no hand-maintained mirror tables.
 import { INVOCATIONS, toolsFor } from './invocation-registry.js';
 export { toolsFor };
-const reads = new Set<ToolName>(['search_sources','read_source','read_research_bank','read_conference_notes','read_transcript','inspect_current_state']);
+const reads = new Set<ToolName>(['search_sources','read_source','read_research_bank','read_conference_notes','read_direct_notes','read_transcript','inspect_current_state']);
 const mutations = new Set<ToolName>(['write_research_bank','write_conference_notes']);
 const terminal = new Set<ToolName>(Object.values(INVOCATIONS).flatMap((spec) => [...spec.terminalTools]));
 

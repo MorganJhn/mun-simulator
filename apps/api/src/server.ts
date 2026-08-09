@@ -81,18 +81,14 @@ export function buildServer(app: HarnessApplication) {
     reply.hijack();reply.raw.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive'});
 
     // §7.6: backpressure-aware frame writer. `write()` returning false means
-    // the socket buffer is full; large replays must wait for 'drain' instead
-    // of buffering unboundedly in the kernel.
+    // the socket buffer is full; the one writer waits for 'drain' before it
+    // writes another frame.
     const writeChunk=(chunk:string):Promise<void>=>{
       if(reply.raw.write(chunk))return Promise.resolve();
       return new Promise((resolve)=>reply.raw.once('drain',resolve));
     };
 
-    // §7.5: keepalive comment frame every 15s so proxies and the client do
-    // not time the connection out during quiet periods. No event id is
-    // assigned to comment frames.
-    const keepalive=setInterval(()=>{if(!closed)reply.raw.write(': keepalive\n\n');},15_000);
-    keepalive.unref?.();
+    let keepalive:ReturnType<typeof setInterval>|undefined;
 
     // §corrective post-9afd2cc §5: the SSE route is protocol hardening for
     // callback ordering. The server enforces contiguous durable ordering
@@ -107,22 +103,43 @@ export function buildServer(app: HarnessApplication) {
     // client reconnects from its last emitted id; durable replay heals it.
     // Arbitrary lower events are never discarded.
     const MAX_PENDING_LIVE_EVENTS=5_000;
+    const MAX_QUEUED_FRAMES=5_000;
     let closed=false;
     let detach:()=>void=()=>{};
+    let queuedFrames=0;
+    let writer=Promise.resolve();
 
     // ONE durable frame per runtime sequence. The envelope carries every
     // client-visible consequence (moment delta, substream delta, signals),
     // so a reconnect can never skip one consequence of a sequence while
     // replaying another.
-    const writeEnvelope=(envelope:LiveUpdateEnvelope)=>{void writeChunk(`id: ${envelope.streamSeq}\nevent: live.update\ndata: ${JSON.stringify(envelope)}\n\n`);};
     const closeOverflow=()=>{
       if(closed)return;
       closed=true;
-      clearInterval(keepalive);
+      if(keepalive!==undefined)clearInterval(keepalive);
       detach();
       app.unsubscribeLive(runId);
       reply.raw.end();
     };
+    const enqueueChunk=(chunk:string):Promise<void>=>{
+      if(closed)return Promise.resolve();
+      if(queuedFrames>=MAX_QUEUED_FRAMES){
+        request.log.warn({runId,limit:MAX_QUEUED_FRAMES},'live writer queue overflow; closing SSE connection for durable replay');
+        closeOverflow();
+        return Promise.resolve();
+      }
+      queuedFrames+=1;
+      writer=writer.then(async()=>{
+        queuedFrames-=1;
+        if(!closed)await writeChunk(chunk);
+      }).catch(()=>closeOverflow());
+      return writer;
+    };
+    const writeEnvelope=(envelope:LiveUpdateEnvelope)=>{void enqueueChunk(`id: ${envelope.streamSeq}\nevent: live.update\ndata: ${JSON.stringify(envelope)}\n\n`);};
+    // §7.5: keepalive comments use the same serialized writer as event
+    // frames, so a slow socket has at most one drain listener.
+    keepalive=setInterval(()=>{void enqueueChunk(': keepalive\n\n');},15_000);
+    keepalive.unref?.();
     const applyOne=(event:RuntimeEvent, delta:MomentDelta)=>{
       const envelope=buildLiveUpdate(event,delta,(id)=>app.projector.moment(id),view);
       // Hidden events advance nextExpected but emit no frame.
@@ -162,15 +179,14 @@ export function buildServer(app: HarnessApplication) {
     // projection-effects table (§9.4) via StreamQueryService (§9.5) — the
     // read path is never an accidental projection writer.
     const buffered:RuntimeDelivery[]=[];let replayFinished=false;
-    // Ensure the projection covers the tail BEFORE capturing it: deliveries
-    // during the ensure are ≤ the captured tail and are replayed from the
-    // store (the listener drops them while replay is unfinished).
-    app.streamQuery.ensureProjectedToCapturedTail(runId);
-    const replayTail=app.spine.latestSeq(runId);
+    // Capture and project one durable tail in the same query-service
+    // operation. Later deliveries buffer below and replay cannot reference
+    // an unavailable projection effect.
+    const replayTail=app.streamQuery.ensureProjectedToCapturedTail(runId);
     const off=app.liveDeliveries.subscribe((delivery)=>{if(delivery.event.runId!==runId)return;if(!replayFinished){if(delivery.event.streamSeq>replayTail)buffered.push(delivery);return;}enqueue(delivery);});
     detach=off;
-    app.subscribeLive(runId);
-    request.raw.on('close',()=>{if(closed)return;closed=true;clearInterval(keepalive);off();app.unsubscribeLive(runId);});
+    app.subscribeLive(runId,replayTail);
+    request.raw.on('close',()=>{if(closed)return;closed=true;if(keepalive!==undefined)clearInterval(keepalive);off();app.unsubscribeLive(runId);});
     let pageCursor=cursor;
     while(pageCursor<replayTail){
       const page=app.spine.store.list(runId,pageCursor,500);
@@ -184,7 +200,7 @@ export function buildServer(app: HarnessApplication) {
         enqueue({event,delta:delta??app.projector.applyForSse(event)});
         // Backpressure: wait for the socket to drain between pages of
         // replay; enqueue() emits synchronously through the buffer.
-        await writeChunk('');
+        await enqueueChunk('');
       }
       pageCursor=page[page.length-1]!.streamSeq;
     }

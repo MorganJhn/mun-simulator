@@ -2,6 +2,7 @@ import { Fragment, useEffect, useRef, useState } from 'react';
 import { Check, Radio, RotateCcw, Save, X } from 'lucide-react';
 import { DefinitionList, InlineNotice, PageHeader, SectionHeader, StatusIndicator, Tip } from './primitives.js';
 import type { DraftSettings, Limits, ProviderConfig, RuntimeSettings } from '../types.js';
+import { Switch } from './ui/checkbox.js';
 import '../styles/settings.css';
 
 export type SettingsPageProps = {
@@ -13,6 +14,7 @@ export type SettingsPageProps = {
   pending?: string | undefined;
   onProvider: (name: keyof ProviderConfig, value: string | number) => void;
   onLimit: (name: keyof Limits, value: number) => void;
+  onMessaging: (patch: Partial<DraftSettings['messaging']>) => void;
   onSave: () => void;
   onReset: () => void;
   onProbe: () => void;
@@ -149,7 +151,7 @@ function ProbeRow({ ok, label }: { ok: boolean; label: string }) {
   );
 }
 
-export function SettingsPage({ settings, draft, dirty, notice, probeResult, pending, onProvider, onLimit, onSave, onReset, onProbe }: SettingsPageProps) {
+export function SettingsPage({ settings, draft, dirty, notice, probeResult, pending, onProvider, onLimit, onMessaging, onSave, onReset, onProbe }: SettingsPageProps) {
   const configured = settings?.provider.apiKeyConfigured;
 
   const [activeSection, setActiveSection] = useState<string>(DEFAULT_SECTION_ID);
@@ -270,6 +272,11 @@ export function SettingsPage({ settings, draft, dirty, notice, probeResult, pend
                   ))}
                 </Fragment>
               ))}
+            </div>
+            <div className="settings-messaging">
+              <div><strong>Private note intervals</strong><span>Pause procedure for private delegate coordination.</span></div>
+              <Switch checked={draft.messaging.enabled} aria-label="Enable private note intervals by default" onChange={(event) => onMessaging({ enabled: event.target.checked })} />
+              {draft.messaging.enabled ? <><select value={draft.messaging.mode} aria-label="Default note schedule" onChange={(event) => onMessaging({ mode: event.target.value as DraftSettings['messaging']['mode'] })}><option value="round_robin">Rotate delegates</option><option value="all_at_interval">All delegates</option></select><label><input type="number" min={1} max={100} value={draft.messaging.intervalTurns} onChange={(event) => onMessaging({ intervalTurns: Math.max(1, Math.min(100, Number(event.target.value) || 1)) })} /><span>turn interval</span></label></> : null}
             </div>
           </section>
 

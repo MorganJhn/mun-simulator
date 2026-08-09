@@ -24,6 +24,7 @@ export type DelegateRosterProps = {
 const ACTIVITY_VERBS: Record<string, string> = {
   preparation_research: 'Reviewing research',
   preparation_finalize: 'Finalizing preparation',
+  note_passing: 'Writing a private note',
   motion_intent: 'Drafting motion',
   procedural_vote: 'Casting vote',
   floor_intent: 'Requesting the floor',

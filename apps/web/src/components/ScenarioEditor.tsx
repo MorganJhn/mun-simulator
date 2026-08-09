@@ -1,0 +1,362 @@
+import { useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  ArrowLeft, BookOpen, Bot, Check, ChevronRight, Download, FilePlus2, FileText, FileUp, Gavel,
+  Globe2, Library, Plus, Save, Settings2, Trash2, Users, Wrench,
+} from 'lucide-react';
+import type { ScenarioEditorDraft, ScenarioResourceDraft, ScenarioToolName } from '../types.js';
+import { Button, Checkbox, Field, Input, Select, Textarea } from './ui/index.js';
+import { CountryFlag } from './ui/country-flag.js';
+import '../styles/scenario-editor.css';
+
+type SectionId = 'brief' | 'delegates' | 'instructions' | 'resources' | 'procedure' | 'tools';
+
+const ALL_TOOLS: ScenarioToolName[] = [
+  'search_sources', 'read_source', 'read_research_bank', 'write_research_bank', 'end_preparation',
+  'read_conference_notes', 'write_conference_notes', 'read_transcript', 'inspect_current_state',
+  'read_direct_notes', 'send_direct_note',
+  'raise_motion', 'request_floor', 'give_speech', 'raise_point', 'answer_point', 'cast_vote', 'end_turn',
+  'submit_room_turn', 'request_cotw_floor', 'give_cotw_speech', 'present_draft_resolution',
+  'ask_draft_resolution_question', 'answer_draft_resolution_question',
+];
+
+const TOOL_GROUPS: Array<{ title: string; tools: ScenarioToolName[] }> = [
+  { title: 'Preparation research', tools: ['search_sources', 'read_source', 'read_research_bank', 'write_research_bank', 'end_preparation'] },
+  { title: 'Committee record', tools: ['read_conference_notes', 'write_conference_notes', 'read_transcript', 'inspect_current_state'] },
+  { title: 'Private messaging', tools: ['read_direct_notes', 'send_direct_note'] },
+  { title: 'Formal floor', tools: ['raise_motion', 'request_floor', 'give_speech', 'raise_point', 'answer_point', 'cast_vote', 'end_turn'] },
+  { title: 'Working sessions', tools: ['submit_room_turn', 'request_cotw_floor', 'give_cotw_speech'] },
+  { title: 'Draft resolutions', tools: ['present_draft_resolution', 'ask_draft_resolution_question', 'answer_draft_resolution_question'] },
+];
+
+const SECTIONS: Array<{ id: SectionId; label: string; detail: string; icon: typeof Globe2 }> = [
+  { id: 'brief', label: 'Committee brief', detail: 'Identity and research boundary', icon: Globe2 },
+  { id: 'delegates', label: 'Delegations', detail: 'Roster and behavior notes', icon: Users },
+  { id: 'instructions', label: 'Agent instructions', detail: 'Prompt additions by phase', icon: Bot },
+  { id: 'resources', label: 'Resource library', detail: 'Guides, rules, and evidence', icon: Library },
+  { id: 'procedure', label: 'Rules of procedure', detail: 'Motions, timing, and limits', icon: Gavel },
+  { id: 'tools', label: 'Tool policy', detail: 'Delegate capabilities', icon: Wrench },
+];
+
+function slug(value: string): string {
+  return value.toLocaleLowerCase().replaceAll(/[^a-z0-9]+/g, '-').replaceAll(/^-|-$/g, '');
+}
+
+function today(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function newScenarioDraft(): ScenarioEditorDraft {
+  const date = today();
+  return {
+    schemaVersion: 1,
+    id: 'new-committee',
+    title: 'New committee scenario',
+    committeeName: 'United Nations Committee',
+    committeeShortName: 'UN Committee',
+    agenda: '',
+    knowledgeCutoff: date,
+    defaultSeed: 'committee-v1',
+    delegations: ['China', 'France', 'United States'],
+    delegateProfiles: [
+      { id: 'china', country: 'China', communicationStyle: '' },
+      { id: 'france', country: 'France', communicationStyle: '' },
+      { id: 'united-states', country: 'United States', communicationStyle: '' },
+    ],
+    prompts: { protocol: '', assignment: '', preparation: '', conference: '' },
+    allowedTools: [...ALL_TOOLS],
+    procedure: {
+      allowedMotions: ['moderated_caucus', 'unmoderated_caucus', 'consultation_of_whole', 'present_draft_resolution'],
+      precedence: [
+        { motionType: 'present_draft_resolution', priority: 400, tieBreak: 'submission_order' },
+        { motionType: 'consultation_of_whole', priority: 300, tieBreak: 'longer_duration' },
+        { motionType: 'moderated_caucus', priority: 200, tieBreak: 'longer_duration' },
+        { motionType: 'unmoderated_caucus', priority: 100, tieBreak: 'longer_duration' },
+      ],
+      allowPointsOfInformation: false,
+      maxSessions: null,
+      cotwEmptyFloor: 'allow_one_retry',
+      fallbackCaucus: { topic: '', totalDurationSeconds: 300, speakerTimeSeconds: 60 },
+      moderatedCaucus: { minTotalSeconds: 60, maxTotalSeconds: 1200, minSpeakerSeconds: 15, maxSpeakerSeconds: 180, minimumCompleteSlots: 1 },
+      unmoderatedCaucus: { minTotalSeconds: 60, maxTotalSeconds: 1800 },
+      consultationOfWhole: { minTotalSeconds: 60, maxTotalSeconds: 1800, minTurnSeconds: 15, maxTurnSeconds: 180 },
+      presentation: { presentationSeconds: 180, questionSeconds: 30, maxQuestions: 3, answerMode: 'lead_sponsor' },
+    },
+    resources: [
+      { id: 'background-guide', title: 'Background guide', publisher: 'Scenario author', publishedDate: date, sourceUrl: 'local:harness/background-guide', origin: 'harness', retrievedDate: date, knowledgeDate: date, documentType: 'guide', text: '# Background guide\n\nDefine the issue, key terms, history, and questions that delegates must research.' },
+      { id: 'rules-excerpt', title: 'Rules of procedure', publisher: 'Scenario author', publishedDate: date, sourceUrl: 'local:harness/rules', origin: 'harness', retrievedDate: date, knowledgeDate: date, documentType: 'rules', text: '# Rules of procedure\n\nDefine the committee procedure available to delegates.' },
+    ],
+  };
+}
+
+/** Keep older imported drafts and hot-reloaded editor state safe as the editor schema grows. */
+export function normalizeScenarioDraft(value: ScenarioEditorDraft): ScenarioEditorDraft {
+  const blank = newScenarioDraft();
+  const procedure = value.procedure ?? blank.procedure;
+  return {
+    ...blank,
+    ...value,
+    delegations: Array.isArray(value.delegations) ? value.delegations : blank.delegations,
+    delegateProfiles: Array.isArray(value.delegateProfiles) ? value.delegateProfiles : blank.delegateProfiles,
+    prompts: { ...blank.prompts, ...(value.prompts ?? {}) },
+    allowedTools: Array.isArray(value.allowedTools) ? value.allowedTools : blank.allowedTools,
+    resources: Array.isArray(value.resources) ? value.resources : blank.resources,
+    procedure: {
+      ...blank.procedure,
+      ...procedure,
+      allowedMotions: Array.isArray(procedure.allowedMotions) ? procedure.allowedMotions : blank.procedure.allowedMotions,
+      precedence: Array.isArray(procedure.precedence) ? procedure.precedence : blank.procedure.precedence,
+      fallbackCaucus: { ...blank.procedure.fallbackCaucus, ...(procedure.fallbackCaucus ?? {}) },
+      moderatedCaucus: { ...blank.procedure.moderatedCaucus, ...(procedure.moderatedCaucus ?? {}) },
+      unmoderatedCaucus: { ...blank.procedure.unmoderatedCaucus, ...(procedure.unmoderatedCaucus ?? {}) },
+      consultationOfWhole: { ...blank.procedure.consultationOfWhole, ...(procedure.consultationOfWhole ?? {}) },
+      presentation: { ...blank.procedure.presentation, ...(procedure.presentation ?? {}) },
+    },
+  };
+}
+
+function requiredToolsFor(draft: ScenarioEditorDraft): Set<ScenarioToolName> {
+  const requiredTools = new Set<ScenarioToolName>(['end_preparation', 'raise_motion', 'cast_vote', 'request_floor', 'give_speech', 'end_turn']);
+  if (draft.procedure.allowedMotions.includes('unmoderated_caucus')) requiredTools.add('submit_room_turn');
+  if (draft.procedure.allowedMotions.includes('consultation_of_whole')) { requiredTools.add('request_cotw_floor'); requiredTools.add('give_cotw_speech'); }
+  if (draft.procedure.allowedMotions.includes('present_draft_resolution')) { requiredTools.add('present_draft_resolution'); requiredTools.add('ask_draft_resolution_question'); requiredTools.add('answer_draft_resolution_question'); }
+  return requiredTools;
+}
+
+function issuesFor(draft: ScenarioEditorDraft): string[] {
+  const issues: string[] = [];
+  if (!/^[a-z0-9][a-z0-9-]{0,127}$/.test(draft.id)) issues.push('Scenario ID has an invalid format.');
+  if (!draft.title.trim() || !draft.committeeName.trim() || !draft.agenda.trim()) issues.push('Complete the committee brief.');
+  if (draft.delegations.length < 3 || draft.delegations.some((country) => !country.trim())) issues.push('Add at least three named delegations.');
+  if (!draft.resources.some((resource) => resource.id === 'background-guide') || !draft.resources.some((resource) => resource.id === 'rules-excerpt')) issues.push('Keep the background guide and rules excerpt.');
+  const requiredTools = requiredToolsFor(draft);
+  const missingTools = [...requiredTools].filter((tool) => !draft.allowedTools.includes(tool));
+  if (missingTools.length) issues.push(`Enable ${missingTools.length} tool${missingTools.length === 1 ? '' : 's'} required by the procedure.`);
+  return issues;
+}
+
+function NumberField({ label, value, onChange, min = 1, max }: { label: string; value: number; onChange: (value: number) => void; min?: number; max?: number }) {
+  const id = `scenario-${slug(label)}`;
+  return <Field label={label} htmlFor={id}><Input id={id} type="number" min={min} max={max} value={value} onChange={(event) => onChange(Number(event.target.value))} /></Field>;
+}
+
+export function ScenarioEditor({ draft, mode, dirty, pending, error, onChange, onBack, onSave }: {
+  draft: ScenarioEditorDraft;
+  mode: 'create' | 'update';
+  dirty: boolean;
+  pending: boolean;
+  error?: string | undefined;
+  onChange: (draft: ScenarioEditorDraft) => void;
+  onBack: () => void;
+  onSave: () => void;
+}) {
+  const [section, setSection] = useState<SectionId>('brief');
+  const [resourceId, setResourceId] = useState('background-guide');
+  const issues = useMemo(() => issuesFor(draft), [draft]);
+  const requiredTools = useMemo(() => requiredToolsFor(draft), [draft]);
+  const activeResource = draft.resources.find((resource) => resource.id === resourceId) ?? draft.resources[0];
+  const updateResource = (next: ScenarioResourceDraft) => {
+    if (activeResource && next.id !== activeResource.id) setResourceId(next.id);
+    onChange({ ...draft, resources: draft.resources.map((resource) => resource.id === activeResource?.id ? next : resource) });
+  };
+  const setProcedure = <K extends keyof ScenarioEditorDraft['procedure']>(key: K, value: ScenarioEditorDraft['procedure'][K]) => onChange({ ...draft, procedure: { ...draft.procedure, [key]: value } });
+  const exportDraft = () => {
+    const blob = new Blob([JSON.stringify(draft, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `${draft.id || 'scenario'}.mun-scenario.json`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <section className="scenario-studio" aria-label="Scenario editor">
+      <header className="scenario-studio__header">
+        <Button variant="ghost" size="icon" aria-label="Back to start" onClick={onBack}><ArrowLeft size={18} /></Button>
+        <div className="scenario-studio__title">
+          <span>Scenario studio</span>
+          <strong>{draft.title || 'Untitled scenario'}</strong>
+        </div>
+        <span className={`scenario-studio__save-state${dirty ? ' is-dirty' : ''}`}>{dirty ? 'Unsaved changes' : 'Saved'}</span>
+        <Button variant="ghost" icon={<Download size={15} />} onClick={exportDraft}>Export</Button>
+        <Button icon={<Save size={15} />} loading={pending} disabled={issues.length > 0} onClick={onSave}>{mode === 'create' ? 'Create scenario' : 'Save scenario'}</Button>
+      </header>
+
+      <div className="scenario-studio__body">
+        <nav className="scenario-studio__rail" aria-label="Scenario sections">
+          <div className="scenario-studio__rail-label">Configuration</div>
+          {SECTIONS.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button key={item.id} type="button" className={`scenario-studio__nav${section === item.id ? ' is-active' : ''}`} onClick={() => setSection(item.id)}>
+                <Icon size={17} />
+                <span><strong>{item.label}</strong><small>{item.detail}</small></span>
+                <ChevronRight size={14} />
+              </button>
+            );
+          })}
+          <div className="scenario-studio__rail-status">
+            <span>{issues.length ? `${issues.length} item${issues.length === 1 ? '' : 's'} to fix` : 'Ready to save'}</span>
+            <div className="scenario-studio__progress"><i style={{ width: `${Math.round(((SECTIONS.findIndex((item) => item.id === section) + 1) / SECTIONS.length) * 100)}%` }} /></div>
+          </div>
+        </nav>
+
+        <main className="scenario-studio__canvas">
+          {section === 'brief' ? (
+            <EditorSection icon={<Globe2 size={18} />} title="Committee brief" description="Set the committee identity and the research time boundary.">
+              <div className="scenario-form-grid scenario-form-grid--two">
+                <Field label="Scenario title" htmlFor="scenario-title"><Input id="scenario-title" value={draft.title} onChange={(event) => onChange({ ...draft, title: event.target.value })} /></Field>
+                <Field label="Scenario ID" htmlFor="scenario-id" hint={mode === 'update' ? 'The ID cannot change after creation.' : 'Use lowercase letters, numbers, and hyphens.'}><Input id="scenario-id" value={draft.id} disabled={mode === 'update'} onChange={(event) => onChange({ ...draft, id: slug(event.target.value) })} /></Field>
+                <Field label="Committee name" htmlFor="scenario-committee"><Input id="scenario-committee" value={draft.committeeName} onChange={(event) => onChange({ ...draft, committeeName: event.target.value })} /></Field>
+                <Field label="Short name" htmlFor="scenario-short"><Input id="scenario-short" value={draft.committeeShortName} onChange={(event) => onChange({ ...draft, committeeShortName: event.target.value })} /></Field>
+                <div className="scenario-form-grid__wide"><Field label="Agenda" htmlFor="scenario-agenda"><Textarea id="scenario-agenda" rows={3} value={draft.agenda} onChange={(event) => onChange({ ...draft, agenda: event.target.value })} /></Field></div>
+                <Field label="Knowledge cutoff" htmlFor="scenario-cutoff" hint="Delegates cannot use material after this date."><Input id="scenario-cutoff" type="date" value={draft.knowledgeCutoff} onChange={(event) => onChange({ ...draft, knowledgeCutoff: event.target.value })} /></Field>
+                <Field label="Default seed" htmlFor="scenario-seed"><Input id="scenario-seed" value={draft.defaultSeed} onChange={(event) => onChange({ ...draft, defaultSeed: event.target.value })} /></Field>
+              </div>
+            </EditorSection>
+          ) : null}
+
+          {section === 'delegates' ? (
+            <EditorSection icon={<Users size={18} />} title="Delegations" description="Set the roster. Add optional style notes without defining fixed policy positions." action={<Button variant="secondary" size="sm" icon={<Plus size={14} />} onClick={() => { const country=`Delegation ${draft.delegations.length + 1}`;onChange({ ...draft, delegations: [...draft.delegations, country], delegateProfiles: [...draft.delegateProfiles, { id: slug(country), country, communicationStyle: '' }] }); }}>Add delegation</Button>}>
+              <div className="delegate-editor-list">
+                {draft.delegations.map((country, index) => {
+                  const profile = draft.delegateProfiles.find((item) => item.country === country) ?? { id: slug(country), country, communicationStyle: '' };
+                  return (
+                    <div className="delegate-editor-row" key={`${profile.id}-${index}`}>
+                      <CountryFlag country={country} size={30} />
+                      <div className="delegate-editor-row__fields">
+                        <Input aria-label={`Delegation ${index + 1}`} value={country} onChange={(event) => { const nextCountry=event.target.value;const delegations=[...draft.delegations];delegations[index]=nextCountry;const delegateProfiles=draft.delegateProfiles.filter((item)=>item.country!==country);delegateProfiles.splice(index,0,{...profile,id:slug(nextCountry),country:nextCountry});onChange({...draft,delegations,delegateProfiles}); }} />
+                        <Input aria-label={`Communication style for ${country}`} placeholder="Optional communication style" value={profile.communicationStyle} onChange={(event) => onChange({ ...draft, delegateProfiles: draft.delegateProfiles.map((item) => item.country === country ? { ...item, communicationStyle: event.target.value } : item) })} />
+                      </div>
+                      <Button variant="ghost" size="icon-sm" aria-label={`Remove ${country}`} disabled={draft.delegations.length <= 3} onClick={() => onChange({ ...draft, delegations: draft.delegations.filter((_, itemIndex) => itemIndex !== index), delegateProfiles: draft.delegateProfiles.filter((item) => item.country !== country) })}><Trash2 size={15} /></Button>
+                    </div>
+                  );
+                })}
+              </div>
+            </EditorSection>
+          ) : null}
+
+          {section === 'instructions' ? (
+            <EditorSection icon={<Bot size={18} />} title="Agent instructions" description="Add scenario-specific instructions. The harness keeps its fixed safety and protocol instructions.">
+              <div className="prompt-editor-list">
+                <PromptField label="Protocol addition" detail="Applies to every delegate and every phase." value={draft.prompts.protocol} onChange={(protocol) => onChange({ ...draft, prompts: { ...draft.prompts, protocol } })} />
+                <PromptField label="Assignment addition" detail="Follows the country, committee, agenda, and cutoff assignment." value={draft.prompts.assignment} onChange={(assignment) => onChange({ ...draft, prompts: { ...draft.prompts, assignment } })} />
+                <PromptField label="Preparation instructions" detail="Controls research priorities, position-paper goals, and evidence use." value={draft.prompts.preparation} onChange={(preparation) => onChange({ ...draft, prompts: { ...draft.prompts, preparation } })} />
+                <PromptField label="Conference instructions" detail="Controls debate behavior, negotiation goals, and drafting constraints." value={draft.prompts.conference} onChange={(conference) => onChange({ ...draft, prompts: { ...draft.prompts, conference } })} />
+              </div>
+            </EditorSection>
+          ) : null}
+
+          {section === 'resources' ? (
+            <EditorSection icon={<Library size={18} />} title="Resource library" description="Give delegates a bounded local corpus for preparation." action={<Button variant="secondary" size="sm" icon={<FilePlus2 size={14} />} onClick={() => { let suffix=draft.resources.length+1;while(draft.resources.some((item)=>item.id===`source-${suffix}`))suffix+=1;const resource={id:`source-${suffix}`,title:'New source',publisher:'Scenario author',publishedDate:draft.knowledgeCutoff,sourceUrl:'local:harness/source',origin:'harness' as const,retrievedDate:today(),knowledgeDate:draft.knowledgeCutoff,documentType:'reference',text:''};onChange({...draft,resources:[...draft.resources,resource]});setResourceId(resource.id); }}>Add resource</Button>}>
+              <div className="resource-editor">
+                <aside className="resource-editor__list">
+                  {draft.resources.map((resource) => <button key={resource.id} type="button" className={`resource-editor__item${activeResource?.id === resource.id ? ' is-active' : ''}`} onClick={() => setResourceId(resource.id)}><FileText size={15} /><span><strong>{resource.title}</strong><small>{resource.documentType} · {resource.text.length.toLocaleString()} chars</small></span></button>)}
+                </aside>
+                {activeResource ? <ResourceForm resource={activeResource} locked={activeResource.id === 'background-guide' || activeResource.id === 'rules-excerpt'} onChange={updateResource} onRemove={() => { const resources=draft.resources.filter((item)=>item.id!==activeResource.id);onChange({...draft,resources});setResourceId(resources[0]?.id??''); }} /> : <div className="resource-editor__empty">Add a resource to begin.</div>}
+              </div>
+            </EditorSection>
+          ) : null}
+
+          {section === 'procedure' ? (
+            <EditorSection icon={<Gavel size={18} />} title="Rules of procedure" description="Set the permitted motion types and enforce timing at the engine boundary.">
+              <div className="procedure-editor">
+                <div className="procedure-editor__block">
+                  <h3>Motion set</h3>
+                  <div className="motion-checks">
+                    {(['moderated_caucus','unmoderated_caucus','consultation_of_whole','present_draft_resolution'] as const).map((motion) => <Checkbox key={motion} label={motion.replaceAll('_',' ')} checked={draft.procedure.allowedMotions.includes(motion)} onChange={(event) => setProcedure('allowedMotions', event.target.checked ? [...draft.procedure.allowedMotions, motion] : draft.procedure.allowedMotions.filter((item) => item !== motion))} />)}
+                  </div>
+                  <Checkbox label="Allow points of information" checked={draft.procedure.allowPointsOfInformation} onChange={(event) => setProcedure('allowPointsOfInformation', event.target.checked)} />
+                </div>
+                <div className="procedure-editor__block">
+                  <h3>Motion precedence</h3>
+                  <div className="precedence-editor">
+                    {draft.procedure.precedence.map((rule, index) => (
+                      <div key={rule.motionType} className="precedence-editor__row">
+                        <span>{rule.motionType.replaceAll('_', ' ')}</span>
+                        <Field label="Priority" htmlFor={`precedence-${rule.motionType}`}><Input id={`precedence-${rule.motionType}`} type="number" min={0} value={rule.priority} onChange={(event) => { const precedence=[...draft.procedure.precedence];precedence[index]={...rule,priority:Number(event.target.value)};setProcedure('precedence',precedence); }} /></Field>
+                        <Field label="Tie break" htmlFor={`tie-${rule.motionType}`}><Select id={`tie-${rule.motionType}`} value={rule.tieBreak} onChange={(event) => { const precedence=[...draft.procedure.precedence];precedence[index]={...rule,tieBreak:event.target.value as typeof rule.tieBreak};setProcedure('precedence',precedence); }}><option value="longer_duration">Longer duration</option><option value="shorter_duration">Shorter duration</option><option value="submission_order">Submission order</option><option value="deterministic_draw">Deterministic draw</option></Select></Field>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <div className="procedure-editor__block">
+                  <h3>Session policy</h3>
+                  <div className="scenario-form-grid scenario-form-grid--three">
+                    <NumberField label="Maximum sessions" value={draft.procedure.maxSessions ?? 0} min={0} onChange={(value) => setProcedure('maxSessions', value <= 0 ? null : value)} />
+                    <Field label="Empty COTW floor" htmlFor="scenario-cotw-empty"><Select id="scenario-cotw-empty" value={draft.procedure.cotwEmptyFloor} onChange={(event) => setProcedure('cotwEmptyFloor', event.target.value as ScenarioEditorDraft['procedure']['cotwEmptyFloor'])}><option value="allow_one_retry">Allow one retry</option><option value="close_immediately">Close immediately</option><option value="chair_decides">Chair decides</option></Select></Field>
+                    <Field label="Presentation answers" htmlFor="scenario-answer-mode"><Select id="scenario-answer-mode" value={draft.procedure.presentation.answerMode} onChange={(event) => setProcedure('presentation', { ...draft.procedure.presentation, answerMode: event.target.value as ScenarioEditorDraft['procedure']['presentation']['answerMode'] })}><option value="lead_sponsor">Lead sponsor</option><option value="any_sponsor">Any sponsor</option><option value="round_robin">Round robin</option></Select></Field>
+                  </div>
+                </div>
+                <div className="procedure-editor__block">
+                  <h3>Fallback caucus</h3>
+                  <Field label="Topic" htmlFor="fallback-topic"><Input id="fallback-topic" value={draft.procedure.fallbackCaucus.topic} onChange={(event) => setProcedure('fallbackCaucus', { ...draft.procedure.fallbackCaucus, topic: event.target.value })} /></Field>
+                  <div className="scenario-form-grid scenario-form-grid--three">
+                    <NumberField label="Total duration (seconds)" value={draft.procedure.fallbackCaucus.totalDurationSeconds} onChange={(value) => setProcedure('fallbackCaucus', { ...draft.procedure.fallbackCaucus, totalDurationSeconds: value })} />
+                    <NumberField label="Speaker time (seconds)" value={draft.procedure.fallbackCaucus.speakerTimeSeconds} onChange={(value) => setProcedure('fallbackCaucus', { ...draft.procedure.fallbackCaucus, speakerTimeSeconds: value })} />
+                  </div>
+                </div>
+                <TimingBlock title="Moderated caucus" fields={[['Minimum total',draft.procedure.moderatedCaucus.minTotalSeconds,'minTotalSeconds'],['Maximum total',draft.procedure.moderatedCaucus.maxTotalSeconds,'maxTotalSeconds'],['Minimum speaker',draft.procedure.moderatedCaucus.minSpeakerSeconds,'minSpeakerSeconds'],['Maximum speaker',draft.procedure.moderatedCaucus.maxSpeakerSeconds,'maxSpeakerSeconds'],['Minimum complete slots',draft.procedure.moderatedCaucus.minimumCompleteSlots,'minimumCompleteSlots']]} onChange={(key,value)=>setProcedure('moderatedCaucus',{...draft.procedure.moderatedCaucus,[key]:value})} />
+                <TimingBlock title="Unmoderated caucus" fields={[['Minimum total',draft.procedure.unmoderatedCaucus.minTotalSeconds,'minTotalSeconds'],['Maximum total',draft.procedure.unmoderatedCaucus.maxTotalSeconds,'maxTotalSeconds']]} onChange={(key,value)=>setProcedure('unmoderatedCaucus',{...draft.procedure.unmoderatedCaucus,[key]:value})} />
+                <TimingBlock title="Consultation of the whole" fields={[['Minimum total',draft.procedure.consultationOfWhole.minTotalSeconds,'minTotalSeconds'],['Maximum total',draft.procedure.consultationOfWhole.maxTotalSeconds,'maxTotalSeconds'],['Minimum turn',draft.procedure.consultationOfWhole.minTurnSeconds,'minTurnSeconds'],['Maximum turn',draft.procedure.consultationOfWhole.maxTurnSeconds,'maxTurnSeconds']]} onChange={(key,value)=>setProcedure('consultationOfWhole',{...draft.procedure.consultationOfWhole,[key]:value})} />
+                <TimingBlock title="Draft presentation" fields={[['Presentation time',draft.procedure.presentation.presentationSeconds,'presentationSeconds'],['Question time',draft.procedure.presentation.questionSeconds,'questionSeconds'],['Maximum questions',draft.procedure.presentation.maxQuestions,'maxQuestions']]} onChange={(key,value)=>setProcedure('presentation',{...draft.procedure.presentation,[key]:value})} />
+              </div>
+            </EditorSection>
+          ) : null}
+
+          {section === 'tools' ? (
+            <EditorSection icon={<Wrench size={18} />} title="Tool policy" description="Select the actions that the provider can call. The engine also applies phase and opportunity limits.">
+              <div className="tool-policy-head"><span>{draft.allowedTools.length} of {ALL_TOOLS.length} enabled</span><Button variant="ghost" size="sm" onClick={() => onChange({ ...draft, allowedTools: [...ALL_TOOLS] })}>Enable all</Button></div>
+              <div className="tool-policy-groups">
+                {TOOL_GROUPS.map((group) => <section key={group.title} className="tool-policy-group"><h3>{group.title}</h3>{group.tools.map((tool) => <label key={tool} className="tool-policy-row"><Checkbox checked={draft.allowedTools.includes(tool)} disabled={requiredTools.has(tool) && draft.allowedTools.includes(tool)} onChange={(event) => onChange({ ...draft, allowedTools: event.target.checked ? [...draft.allowedTools, tool] : draft.allowedTools.filter((item) => item !== tool) })} /><span><strong>{tool.replaceAll('_',' ')}{requiredTools.has(tool) ? ' · required' : ''}</strong><small>{toolDescription(tool)}</small></span></label>)}</section>)}
+              </div>
+            </EditorSection>
+          ) : null}
+        </main>
+
+        <aside className="scenario-studio__inspector">
+          <div className="scenario-studio__inspector-title"><Settings2 size={15} />Scenario outline</div>
+          <dl className="scenario-outline">
+            <div><dt>Delegations</dt><dd>{draft.delegations.length}</dd></div>
+            <div><dt>Resources</dt><dd>{draft.resources.length}</dd></div>
+            <div><dt>Tools</dt><dd>{draft.allowedTools.length}</dd></div>
+            <div><dt>Motion types</dt><dd>{draft.procedure.allowedMotions.length}</dd></div>
+          </dl>
+          <div className="scenario-studio__inspector-rule" />
+          <h3>Save review</h3>
+          {issues.length ? <ul className="scenario-issues">{issues.map((issue) => <li key={issue}>{issue}</li>)}</ul> : <div className="scenario-ready"><Check size={16} /><span>Required fields are complete.</span></div>}
+          {error ? <div className="scenario-save-error" role="alert">{error}</div> : null}
+          <div className="scenario-studio__inspector-note"><BookOpen size={15} /><p>New runs receive a fixed snapshot. Later edits do not change earlier runs.</p></div>
+        </aside>
+      </div>
+    </section>
+  );
+}
+
+function EditorSection({ icon, title, description, action, children }: { icon: ReactNode; title: string; description: string; action?: ReactNode; children: ReactNode }) {
+  return <section className="scenario-editor-section"><header><span className="scenario-editor-section__icon">{icon}</span><div><h1>{title}</h1><p>{description}</p></div>{action ? <div className="scenario-editor-section__action">{action}</div> : null}</header><div className="scenario-editor-section__body">{children}</div></section>;
+}
+
+function PromptField({ label, detail, value, onChange }: { label: string; detail: string; value: string; onChange: (value: string) => void }) {
+  const id = `prompt-${slug(label)}`;
+  return <div className="prompt-editor"><div className="prompt-editor__meta"><label htmlFor={id}>{label}</label><span>{detail}</span></div><Textarea id={id} rows={7} value={value} placeholder="No scenario-specific addition" onChange={(event) => onChange(event.target.value)} /></div>;
+}
+
+function ResourceForm({ resource, locked, onChange, onRemove }: { resource: ScenarioResourceDraft; locked: boolean; onChange: (resource: ScenarioResourceDraft) => void; onRemove: () => void }) {
+  const fileInput = useRef<HTMLInputElement>(null);
+  return <div className="resource-editor__form"><div className="resource-editor__form-head"><strong>{resource.title}</strong><span className="resource-editor__form-actions"><input ref={fileInput} className="sr-only" type="file" accept=".md,.txt,text/plain,text/markdown" onChange={(event)=>{const file=event.target.files?.[0];if(file)void file.text().then((text)=>onChange({...resource,text,title:resource.title==='New source'?file.name.replace(/\.[^.]+$/,''):resource.title}));event.target.value='';}} /><Button variant="ghost" size="sm" icon={<FileUp size={14} />} onClick={()=>fileInput.current?.click()}>Import text</Button><Button variant="ghost" size="icon-sm" aria-label="Remove resource" disabled={locked} onClick={onRemove}><Trash2 size={15} /></Button></span></div><div className="scenario-form-grid scenario-form-grid--two"><Field label="Resource ID" htmlFor="resource-id"><Input id="resource-id" disabled={locked} value={resource.id} onChange={(event)=>onChange({...resource,id:slug(event.target.value)})} /></Field><Field label="Document type" htmlFor="resource-type"><Input id="resource-type" value={resource.documentType} onChange={(event)=>onChange({...resource,documentType:event.target.value})} /></Field><Field label="Title" htmlFor="resource-title"><Input id="resource-title" value={resource.title} onChange={(event)=>onChange({...resource,title:event.target.value})} /></Field><Field label="Publisher" htmlFor="resource-publisher"><Input id="resource-publisher" value={resource.publisher} onChange={(event)=>onChange({...resource,publisher:event.target.value})} /></Field><Field label="Origin" htmlFor="resource-origin"><Select id="resource-origin" value={resource.origin} onChange={(event)=>onChange({...resource,origin:event.target.value as 'external'|'harness'})}><option value="harness">Local scenario</option><option value="external">External source</option></Select></Field><Field label="Source URL" htmlFor="resource-url"><Input id="resource-url" value={resource.sourceUrl} onChange={(event)=>onChange({...resource,sourceUrl:event.target.value})} /></Field><Field label="Published" htmlFor="resource-published"><Input id="resource-published" type="date" value={resource.publishedDate} onChange={(event)=>onChange({...resource,publishedDate:event.target.value})} /></Field><Field label="Knowledge date" htmlFor="resource-knowledge"><Input id="resource-knowledge" type="date" value={resource.knowledgeDate} onChange={(event)=>onChange({...resource,knowledgeDate:event.target.value})} /></Field><div className="scenario-form-grid__wide"><Field label="Resource text" htmlFor="resource-text" hint={`${resource.text.length.toLocaleString()} characters`}><Textarea id="resource-text" className="resource-editor__text" rows={18} value={resource.text} onChange={(event)=>onChange({...resource,text:event.target.value})} /></Field></div></div></div>;
+}
+
+function TimingBlock({ title, fields, onChange }: { title: string; fields: Array<[string, number, string]>; onChange: (key: string, value: number) => void }) {
+  return <div className="procedure-editor__block"><h3>{title}</h3><div className="scenario-form-grid scenario-form-grid--three">{fields.map(([label,value,key])=><NumberField key={key} label={`${title} ${label} (seconds)`} value={value} onChange={(next)=>onChange(key,next)} />)}</div></div>;
+}
+
+function toolDescription(tool: ScenarioToolName): string {
+  const descriptions: Partial<Record<ScenarioToolName,string>> = {
+    search_sources: 'Search the scenario corpus.', read_source: 'Read a returned source section.', read_research_bank: 'Read private preparation notes.', write_research_bank: 'Update private preparation notes.', end_preparation: 'Mark preparation complete.',
+    read_conference_notes: 'Read private conference notes.', write_conference_notes: 'Update private conference notes.', read_direct_notes: 'Read private diplomatic notes.', send_direct_note: 'Send a private note to another delegate.', read_transcript: 'Read prior public proceedings.', inspect_current_state: 'Inspect current procedural state.',
+    raise_motion: 'Submit a procedural motion.', request_floor: 'Request recognition.', give_speech: 'Deliver a recognized speech.', raise_point: 'Raise a formal point.', answer_point: 'Answer a directed point.', cast_vote: 'Cast a procedural ballot.', end_turn: 'Yield without another action.',
+    submit_room_turn: 'Act in a private working room.', request_cotw_floor: 'Request the consultation floor.', give_cotw_speech: 'Speak in a consultation.', present_draft_resolution: 'Present an approved draft.', ask_draft_resolution_question: 'Question the sponsors.', answer_draft_resolution_question: 'Answer a draft question.',
+  };
+  return descriptions[tool] ?? 'Allow this delegate action.';
+}

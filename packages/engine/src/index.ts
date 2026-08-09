@@ -16,6 +16,7 @@ import { HarnessDatabase, SqliteDocumentRepository, SqliteRuntimeEventStore, typ
 import type { DocumentRepository } from '../../ports/src/index.js';
 import { assertTransition } from '../../domain/src/procedure.js';
 import { codePointLength } from '../../domain/src/text.js';
+import { sha256Canonical } from '../../domain/src/canonical-json.js';
 import { toolsFor } from '../../domain/src/tools.js';
 import { compactionBrief } from '../../domain/src/context.js';
 import type { ResolutionPlan } from '../../domain/src/resolution-plan.js';
@@ -41,7 +42,7 @@ export class SimulationEngine {
     // in-process through the broker without a projector — the API process's
     // poller owns projection for cross-process SSE delivery.
     const eventStore = new SqliteRuntimeEventStore(store.db);
-    this.executor = new ActivityExecutor(store, spine ?? new RuntimeEventService(eventStore, new SqliteRuntimeDeliveryBroker(eventStore)), provider, this.delegateControl);
+    this.executor = new ActivityExecutor(store, spine ?? new RuntimeEventService(eventStore, new SqliteRuntimeDeliveryBroker(eventStore), store), provider, this.delegateControl);
     this.committer = new StepCommitter(store, this.executor);
     this.chairCommands = new ChairCommandService(store, documents);
   }
@@ -181,6 +182,7 @@ export class SimulationEngine {
     switch (run.phase) {
       case 'preparation': return await this.preparation(run, state);
       case 'conference_reset': return this.reset(run, state);
+      case 'note_passing': return await this.notePassing(run, state);
       case 'motion_window': return await this.motionWindow(run, state);
       case 'motion_validation': return this.motionValidation(run, state);
       case 'motion_ballot': return await this.motionBallot(run, state);
@@ -230,7 +232,7 @@ export class SimulationEngine {
     }
     return this.applyCommit(run, state, decision);
   }
-  private compactionCandidate(run:RunView):DelegateView|undefined{if(run.phase==='preparation'||run.phase==='conference_reset'||run.phase==='run_complete')return undefined;const delegateId=this.store.compactionCandidate(run.id);return delegateId?this.store.delegates(run.id).find((delegate)=>delegate.id===delegateId):undefined;}
+  private compactionCandidate(run:RunView):DelegateView|undefined{if(run.phase==='preparation'||run.phase==='conference_reset'||run.phase==='note_passing'||run.phase==='run_complete')return undefined;const delegateId=this.store.compactionCandidate(run.id);return delegateId?this.store.delegates(run.id).find((delegate)=>delegate.id===delegateId):undefined;}
   private compactionReason(phase:ProceduralPhase,state:State):InvocationReason{return phase==='motion_window'?'motion_intent':phase==='motion_ballot'?'procedural_vote':phase==='session_execution'?this.sessionCompactionReason(state):'motion_intent';}
   /** §Phase-1: the session stage the run is currently in decides the reason. */
   /** §audit BENCH-04: the compaction reason follows the ACTIVE session kind's
@@ -261,6 +263,36 @@ export class SimulationEngine {
     return this.applyCommit(run,state,reducePreparation({run,state,delegate,reason,continuation,finalization,sourceReads,result}));
   }
   private reset(run:RunView,state:State): CommitResult { return this.applyCommit(run,state,reduceReset(state,this.store.delegates(run.id))); }
+  private async notePassing(run:RunView,state:State): Promise<CommitResult> {
+    const delegates=this.store.delegates(run.id);
+    const messaging=run.config.messaging;
+    const participants=messaging?.mode==='all_at_interval'?delegates:delegates.length?[delegates[(state.notePassingCursor??0)%delegates.length]!]:[];
+    const {answers,cancelled,deferred}=await this.executeParallel(participants,run,(delegate)=>this.executor.runToolLoop(this.attempt!,run,delegate,'note_passing',`opp_note_${run.stepSeq+1}_${delegate.id}`));
+    if(cancelled)return this.cancelledResult(run);
+    if(deferred)return this.deferredResult(run);
+    const effects:CommitEffects={delegateMessages:[]};
+    const events:ReturnType<typeof event>[]=[];
+    for(const [index,answer] of answers.entries()){
+      const sender=participants[index]!;
+      const call=answer.toolCalls.find((item)=>item.name==='send_direct_note');
+      if(!call)continue;
+      const recipientId=String(call.arguments.recipient_delegate_id??'');
+      const recipient=delegates.find((item)=>item.id===recipientId);
+      if(!recipient||recipient.id===sender.id)continue;
+      const subject=typeof call.arguments.subject==='string'?call.arguments.subject:null;
+      const text=String(call.arguments.text??'').trim();
+      if(!text)continue;
+      const messageId=`note_${sha256Canonical({runId:run.id,stepSeq:run.stepSeq+1,senderId:sender.id,recipientId,callId:call.id}).slice(0,24)}`;
+      const activity=this.plan?.activities.find((item)=>item.actorId===sender.id&&item.activityType==='pass_diplomatic_note');
+      effects.delegateMessages!.push({id:messageId,senderDelegateId:sender.id,recipientDelegateId:recipientId,subject,text,textHash:sha256Canonical({text}),authorControllerType:'agent',authorPrincipalId:null,authorInvocationId:this.store.toolCallInvocationId(run.id,call.id)??null,authorActivityId:activity?.id??null,authorCommandId:null});
+      events.push(event('delegate_private','delegate.note_sent',`${sender.country} sends a private note to ${recipient.country}.`,sender.id,{messageId,recipientDelegateId:recipientId,subject}));
+    }
+    state.notePassingTurnsSincePhase=0;
+    if(messaging?.mode==='round_robin'&&delegates.length>0)state.notePassingCursor=((state.notePassingCursor??0)+1)%delegates.length;
+    const returnPhase=state.notePassingReturnPhase??'motion_window';
+    state.notePassingReturnPhase=null;
+    return this.applyCommit(run,state,{type:'note_passing.completed',summary:'Private note exchange completed',phase:returnPhase,events:[...events,event('system','note_passing.completed','The private note interval closed.')],effects});
+  }
   private motionValidationContext(run: RunView, state: State) {
     const scenario = this.store.scenario(run.id);
     return {
@@ -317,6 +349,17 @@ export class SimulationEngine {
 
   /** §15: assert the transition, then commit the reducer's decision. */
   private applyCommit(run:RunView,state:State,decision:StepDecision):CommitResult{
+    if(run.phase!=='preparation'&&run.phase!=='conference_reset'&&run.phase!=='note_passing'&&decision.phase!=='run_complete'){
+      const delegateTurns=(this.plan?.activities??[]).filter((activity)=>activity.actorId!==null&&activity.activityType!=='compact_delegate_session').length;
+      if(delegateTurns>0){
+        state.notePassingTurnsSincePhase=(state.notePassingTurnsSincePhase??0)+delegateTurns;
+        const messaging=run.config.messaging;
+        if(messaging?.enabled===true&&state.notePassingTurnsSincePhase>=messaging.intervalTurns){
+          state.notePassingReturnPhase=decision.phase as State['notePassingReturnPhase'];
+          decision={...decision,phase:'note_passing',events:[...decision.events,event('system','note_passing.opened','The Chair opens a private note interval.',null,{mode:messaging.mode,intervalTurns:messaging.intervalTurns})]};
+        }
+      }
+    }
     if(run.phase!==decision.phase)assertTransition(run.phase,decision.phase);
     return this.committer.commit({run,state,type:decision.type,summary:decision.summary,events:decision.events,phase:decision.phase,...(decision.status===undefined?{}:{status:decision.status}),...(decision.effects===undefined?{}:{effects:decision.effects}),...(this.attempt?{attempt:this.attempt}:{}),...(this.plan?{plan:this.plan}:{}),...(this.attempt?.signal?{signal:this.attempt.signal}:{})});
   }
@@ -349,4 +392,4 @@ export class SimulationEngine {
   }
 }
 
-export function initialState(): State { return { prepared: [], preparationContinuations: {}, preparationFinalizations: {}, preparationSourceReads: {}, motionIds: [], orderedMotionIds: [], motionCursor: 0, selectedMotionId: null, activeSession: null, sessionCount: 0 }; }
+export function initialState(): State { return { prepared: [], preparationContinuations: {}, preparationFinalizations: {}, preparationSourceReads: {}, motionIds: [], orderedMotionIds: [], motionCursor: 0, selectedMotionId: null, activeSession: null, sessionCount: 0, notePassingTurnsSincePhase: 0, notePassingCursor: 0, notePassingReturnPhase: null }; }

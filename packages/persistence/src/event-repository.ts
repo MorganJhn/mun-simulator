@@ -19,7 +19,7 @@ export class EventRepository {
   constructor(
     private readonly db: Sqlite,
   ) {
-    this.runtimeEventsRangeStmt = this.db.prepare("SELECT stream_seq AS streamSeq,event_type AS eventType,authority,visibility,channel,summary,payload_json AS payloadJson FROM runtime_events WHERE run_id=? AND stream_seq>? AND stream_seq<=? ORDER BY stream_seq");
+    this.runtimeEventsRangeStmt = this.db.prepare("SELECT stream_seq,event_type,authority,visibility,channel,summary,payload_json FROM runtime_events WHERE run_id=? AND stream_seq>? AND stream_seq<=? ORDER BY stream_seq");
   }
   /** §13.4: prepared once — hot query runtimeEventsRange. */
   private readonly runtimeEventsRangeStmt: Statement;

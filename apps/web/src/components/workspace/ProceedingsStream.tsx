@@ -1,20 +1,44 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ArrowsLeftRightIcon } from '@phosphor-icons/react/dist/csr/ArrowsLeftRight';
+import { BookOpenTextIcon } from '@phosphor-icons/react/dist/csr/BookOpenText';
+import { CheckSquareIcon } from '@phosphor-icons/react/dist/csr/CheckSquare';
+import { EarIcon } from '@phosphor-icons/react/dist/csr/Ear';
+import { FileTextIcon } from '@phosphor-icons/react/dist/csr/FileText';
+import { GaugeIcon } from '@phosphor-icons/react/dist/csr/Gauge';
+import { GavelIcon } from '@phosphor-icons/react/dist/csr/Gavel';
+import { HandIcon } from '@phosphor-icons/react/dist/csr/Hand';
+import { MagnifyingGlassIcon } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
+import { MemoryIcon } from '@phosphor-icons/react/dist/csr/Memory';
+import { MicrophoneStageIcon } from '@phosphor-icons/react/dist/csr/MicrophoneStage';
+import { NotePencilIcon } from '@phosphor-icons/react/dist/csr/NotePencil';
+import { NotebookIcon } from '@phosphor-icons/react/dist/csr/Notebook';
+import { PaperPlaneTiltIcon } from '@phosphor-icons/react/dist/csr/PaperPlaneTilt';
+import { ChatCircleDotsIcon } from '@phosphor-icons/react/dist/csr/ChatCircleDots';
+import { PresentationChartIcon } from '@phosphor-icons/react/dist/csr/PresentationChart';
+import { QuestionIcon } from '@phosphor-icons/react/dist/csr/Question';
+import { SignOutIcon } from '@phosphor-icons/react/dist/csr/SignOut';
 import {
   ArrowDownToLine,
+  Brain,
+  Check,
   ChevronDown,
-  ChevronRight,
   Copy,
   FileText,
   Gavel,
+  History,
   Landmark,
+  LoaderCircle,
   MessageSquareQuote,
   Mic,
+  PanelLeft,
+  PanelRightOpen,
   ScrollText,
   TriangleAlert,
-  Wrench,
 } from 'lucide-react';
 import type { ActiveSession, Delegate, MotionInput, Run, StreamMoment, TraceEvent } from '../../types.js';
 import { compactId, copyText, formatClock, motionLabel } from '../../lib.js';
+import { activityCopy, reasoningCopy, renderMarkdown, toolCopy } from '../../present.js';
+import { parseReasoningTrace } from '../../view-models/reasoningTrace.js';
 import { useNow } from '../../lib/useNow.js';
 import { useMotion } from '../../api/motions-queries.js';
 import { usePresentationQuestions } from '../../api/document-queries.js';
@@ -28,8 +52,9 @@ import {
   presentationSponsorsIndex,
   type PresentationClosingVm,
 } from '../../view-models/presentation.js';
-import type { MomentAmbientRow, MomentOperationBundle, MomentPublicCard, MomentToolRow } from '../../committeeMoments.model.js';
+import type { MomentAmbientRow, MomentOperationBundle, MomentPublicCard, MomentReasoningRow, MomentToolRow } from '../../committeeMoments.model.js';
 import { Menu, Tip } from '../primitives.js';
+import { CountryFlag } from '../ui/country-flag.js';
 import { StreamSearchJump } from '../StreamSearchJump.js';
 import { DocumentPresentationCard } from '../DocumentPresentationCard.js';
 import { QuestionExchangeCard, type QuestionExchangePair } from '../QuestionExchangeCard.js';
@@ -48,7 +73,6 @@ export type ProceedingsStreamProps = {
   live: boolean;
   followLatest: boolean;
   density: StreamDisplayMode;
-  onDensityChange: (mode: StreamDisplayMode) => void;
   expandedSteps: Set<number>;
   onToggleStep: (step: number) => void;
   selectedActivityId: string | undefined;
@@ -58,11 +82,16 @@ export type ProceedingsStreamProps = {
   session?: ActiveSession | null | undefined;
   historicalBanner: { text: string; actionLabel: string; onReturn: () => void } | undefined;
   onFollowLatest: (value: boolean) => void;
-  onSelectActivity: (activityId: string, focusToolCallId?: string) => void;
+  onSelectActivity: (activityId: string, focusToolCallId?: string, focusReasoningId?: string) => void;
   onSelectPublicEvent: (eventId: string) => void;
+  onSelectMotion: (motionId: string) => void;
   onSelectDelegate: (delegateId: string) => void;
   onSelectStep: (stepId: string, step: number) => void;
   jumpRequest: { step: number; nonce: number } | undefined;
+  sessionsActive?: boolean | undefined;
+  onOpenSessions?: (() => void) | undefined;
+  onOpenWorkspaceControls?: (() => void) | undefined;
+  onPreviewActivity?: ((activityId: string) => void) | undefined;
 };
 
 /** Public floor events that open a public-event detail panel. */
@@ -76,6 +105,7 @@ export type ProceedingsFlatRow =
   | { key: string; step: number; kind: 'public-card'; card: MomentPublicCard }
   | { key: string; step: number; kind: 'bundle'; bundle: MomentOperationBundle }
   | { key: string; step: number; kind: 'tool'; row: MomentToolRow }
+  | { key: string; step: number; kind: 'reasoning'; row: MomentReasoningRow }
   | { key: string; step: number; kind: 'ambient'; row: MomentAmbientRow }
   | { key: string; step: number; kind: 'result' };
 
@@ -85,22 +115,24 @@ export function flattenProceedings(stepsVm: ProceedingsStepVm[], density: Stream
   for (const stepVm of stepsVm) {
     const { step } = stepVm;
     flat.push({ key: `step-${step}`, step, kind: 'step-header' });
-    for (const item of stepVm.publicItems) {
-      if (item.kind === 'procedure_row') {
-        flat.push({ key: `evt-${item.event.id}`, step, kind: 'procedure', event: item.event, label: item.label });
-      } else {
-        for (const card of item.moment.publicCards) {
-          flat.push({ key: `evt-${card.event.id}`, step, kind: 'public-card', card });
+    for (const timelineItem of stepVm.timelineItems) {
+      if (timelineItem.kind === 'public') {
+        const item = timelineItem.item;
+        if (item.kind === 'procedure_row') {
+          flat.push({ key: `evt-${item.event.id}`, step, kind: 'procedure', event: item.event, label: item.label });
+        } else {
+          for (const card of item.moment.publicCards) {
+            flat.push({ key: `evt-${card.event.id}`, step, kind: 'public-card', card });
+          }
         }
-      }
-    }
-    if (density !== 'story') {
-      for (const item of stepVm.privateItems) {
+      } else if (timelineItem.kind === 'private' && density !== 'story') {
+        const item = timelineItem.item;
         if (item.kind === 'activity_row') {
           flat.push({ key: item.bundle.id, step, kind: 'bundle', bundle: item.bundle });
           if (density === 'full-detail') {
-            for (const group of item.bundle.toolGroups) {
-              for (const row of group.rows) flat.push({ key: row.id, step, kind: 'tool', row });
+            for (const traceRow of bundleTraceRows(item.bundle)) {
+              if (traceRow.kind === 'tool') flat.push({ key: traceRow.row.id, step, kind: 'tool', row: traceRow.row });
+              else flat.push({ key: traceRow.row.id, step, kind: 'reasoning', row: traceRow.row });
             }
           }
         } else if (item.kind === 'concurrent_cluster') {
@@ -110,29 +142,28 @@ export function flattenProceedings(stepsVm: ProceedingsStepVm[], density: Stream
         }
         // floor_requests / listener_batch are informational clusters with no
         // selectable activity rows; they stay out of search and roving focus.
+      } else if (timelineItem.kind === 'outcome') {
+        flat.push({ key: `result-${step}-${timelineItem.result.id}`, step, kind: 'result' });
       }
     }
-    if (stepVm.outcome) flat.push({ key: `result-${step}-${stepVm.outcome.id}`, step, kind: 'result' });
   }
   return flat;
 }
 
-/** Country avatar: 24px circle with the ISO-2 code (no flag assets exist). */
-export function FlagAvatar({ country, size = 24 }: { country: string; size?: number }) {
-  return (
-    <span className="flag-avatar" aria-hidden="true" style={{ width: size, height: size, fontSize: size >= 28 ? 11 : 9 }}>
-      {countryCodeLetters(country)}
-    </span>
-  );
+type BundleTraceRow =
+  | { kind: 'tool'; row: MomentToolRow }
+  | { kind: 'reasoning'; row: MomentReasoningRow };
+
+function bundleTraceRows(bundle: MomentOperationBundle): BundleTraceRow[] {
+  return [
+    ...bundle.toolGroups.flatMap((group) => group.rows.map((row) => ({ kind: 'tool' as const, row }))),
+    ...bundle.reasoningRows.map((row) => ({ kind: 'reasoning' as const, row })),
+  ].sort((a, b) => a.row.createdAt.localeCompare(b.row.createdAt) || a.row.id.localeCompare(b.row.id));
 }
 
-function countryCodeLetters(country: string): string {
-  const mapping: Record<string, string> = {
-    China: 'CN', France: 'FR', India: 'IN', Russia: 'RU', 'United States': 'US',
-  };
-  const code = mapping[country];
-  if (code) return code;
-  return country.replace(/[^a-zA-Z]/g, '').slice(0, 2).toUpperCase() || '—';
+/** Country avatar. Flags use SVG assets and retain a text fallback. */
+export function FlagAvatar({ country, size = 24 }: { country: string; size?: number }) {
+  return <CountryFlag country={country} size={size} />;
 }
 
 /** Nested delegate identity: stops propagation so the row still opens the
@@ -233,12 +264,13 @@ function motionFields(payload: MotionInput): string[] {
  * cached query (§audit PERF-14): one entry per (run, motion) with a
  * generous staleTime — motions are immutable after commit, and the stream
  * re-renders on every SSE flush. */
-function MotionRecordCard({ event, delegates, run, selected, onSelect, onSelectDelegate }: {
+function MotionRecordCard({ event, delegates, run, selected, onSelect, onSelectMotion, onSelectDelegate }: {
   event: TraceEvent;
   delegates: Delegate[];
   run?: Run | undefined;
   selected: boolean;
   onSelect: () => void;
+  onSelectMotion?: ((motionId: string) => void) | undefined;
   onSelectDelegate: (id: string) => void;
 }) {
   const delegate = delegates.find((item) => item.id === event.actorId);
@@ -260,7 +292,7 @@ function MotionRecordCard({ event, delegates, run, selected, onSelect, onSelectD
             {motion.validity === 'invalid' ? <span className="stream-motion__ruling">Ruling: {motion.rulingSummary ?? motion.rulingCode}</span> : null}
           </span>
         ) : null}
-        <button type="button" className="btn btn--ghost btn--sm stream-motion__action" onClick={(e) => { e.stopPropagation(); onSelect(); }}>
+        <button type="button" className="btn btn--ghost btn--sm stream-motion__action" onClick={(e) => { e.stopPropagation(); if (motionId) onSelectMotion?.(motionId); else onSelect(); }}>
           <ScrollText size={13} />View motion
         </button>
       </div>
@@ -336,12 +368,10 @@ function PublicProcedureRow({ event, delegates, label, recognition, closing }: {
 
 /** Compact private activity row: delegate, concise action, state,
  * executed/committed distinction — no nested card (§10.6). */
-function OperationBundleRow({ bundle, run, selected, showTools, onSelect, onSelectDelegate }: {
+function OperationBundleRow({ bundle, run, selected, onSelectDelegate }: {
   bundle: MomentOperationBundle;
   run: Run | undefined;
   selected: boolean;
-  showTools: boolean;
-  onSelect: () => void;
   onSelectDelegate: (id: string) => void;
 }) {
   const running = bundle.status === 'running';
@@ -355,29 +385,28 @@ function OperationBundleRow({ bundle, run, selected, showTools, onSelect, onSele
   else if (!terminal) timingLabel = 'Executed ' + started + ' · Awaiting commit';
   else timingLabel = `Executed ${started}`;
 
+  const action = activityCopy(bundle.activityType, bundle.activityId);
+
   return (
-    <article className={`stream-bundle${selected ? ' is-selected' : ''}`} onClick={onSelect}>
+    <article className={`stream-bundle${selected ? ' is-selected' : ''}`}>
       <EventTime value={bundle.timing.startedAt ?? ''} />
       <FlagAvatar country={bundle.country} size={18} />
       <div className="stream-bundle__body">
         <DelegateIdentityLink delegateId={bundle.delegateId} country={bundle.country} onSelect={onSelectDelegate} />
         <span className="stream-bundle__verb">
-          <span className={`stream-bundle__text${running ? ' is-running' : ''}`}>{running ? bundle.presentLabel : bundle.pastLabel}</span>
+          <span className={`stream-bundle__text${running ? ' is-running' : ''}`}>{action}</span>
           {running ? <span className="stream-bundle__dots" aria-hidden="true" /> : null}
         </span>
         {bundle.summaryFacts.length > 0 ? <span className="stream-bundle__facts">{bundle.summaryFacts.join(' · ')}</span> : null}
         <span className="stream-bundle__meta">
-          <span className="stream-bundle__private">Private operation</span>
           {timingLabel ? <span className="stream-bundle__timing mono">{timingLabel}</span> : null}
         </span>
-        {showTools && bundle.toolCallCount > 0 ? (
-          <span className="stream-bundle__toolcount mono">{bundle.toolCallCount} tool {bundle.toolCallCount === 1 ? 'call' : 'calls'}</span>
-        ) : null}
       </div>
-      {running ? <ElapsedTicker startedAt={bundle.timing.startedAt ?? ''} /> : <span className={`stream-bundle__status stream-bundle__status--${bundle.status}`}>{bundle.status}</span>}
-      <button type="button" className="btn btn--ghost btn--sm stream-bundle__expand" onClick={(e) => { e.stopPropagation(); onSelect(); }}>
-        Inspect
-      </button>
+      {running ? <ElapsedTicker startedAt={bundle.timing.startedAt ?? ''} /> : (
+        <span className={`stream-bundle__status stream-bundle__status--${bundle.status}`} aria-label={bundle.status}>
+          {bundle.status === 'completed' ? <Check size={13} /> : <TriangleAlert size={13} />}
+        </span>
+      )}
     </article>
   );
 }
@@ -401,9 +430,6 @@ function ConcurrentActivityRow({ row, selected, onSelect }: {
       <span className="stream-concurrent__name">{row.country}</span>
       <span className="stream-concurrent__label">{running ? row.label : row.pastLabel}</span>
       {running && row.startedAt ? <ElapsedTicker startedAt={row.startedAt} /> : null}
-      <button type="button" className="btn btn--ghost btn--sm stream-concurrent__inspect" onClick={(e) => { e.stopPropagation(); onSelect(); }}>
-        Inspect
-      </button>
     </article>
   );
 }
@@ -441,24 +467,86 @@ function ListenerBatchCluster({ listeners, failed, delegates }: {
   );
 }
 
-/** Tool summary row (§10.8): subordinate to the activity that owns it. */
-function ToolSummaryRow({ row, onSelect }: {
+type ToolPresentation = { icon: ReactNode; family: string };
+
+function toolPresentation(toolName: string): ToolPresentation {
+  const iconProps = { size: 13, weight: 'bold' as const };
+  switch (toolName) {
+    case 'search_sources': return { icon: <MagnifyingGlassIcon {...iconProps} />, family: 'source' };
+    case 'read_source': return { icon: <BookOpenTextIcon {...iconProps} />, family: 'source' };
+    case 'read_research_bank': return { icon: <MemoryIcon {...iconProps} />, family: 'memory' };
+    case 'write_research_bank': return { icon: <NotePencilIcon {...iconProps} />, family: 'memory' };
+    case 'read_conference_notes': return { icon: <NotebookIcon {...iconProps} />, family: 'notes' };
+    case 'write_conference_notes': return { icon: <NotePencilIcon {...iconProps} />, family: 'notes' };
+    case 'read_direct_notes': return { icon: <ChatCircleDotsIcon {...iconProps} />, family: 'message' };
+    case 'send_direct_note': return { icon: <PaperPlaneTiltIcon {...iconProps} />, family: 'message' };
+    case 'read_transcript': return { icon: <EarIcon {...iconProps} />, family: 'listening' };
+    case 'inspect_current_state': return { icon: <GaugeIcon {...iconProps} />, family: 'state' };
+    case 'raise_motion': return { icon: <GavelIcon {...iconProps} />, family: 'procedure' };
+    case 'request_floor':
+    case 'request_cotw_floor': return { icon: <HandIcon {...iconProps} />, family: 'floor' };
+    case 'give_speech':
+    case 'give_cotw_speech': return { icon: <MicrophoneStageIcon {...iconProps} />, family: 'speech' };
+    case 'raise_point':
+    case 'answer_point': return { icon: <QuestionIcon {...iconProps} />, family: 'procedure' };
+    case 'cast_vote': return { icon: <CheckSquareIcon {...iconProps} />, family: 'vote' };
+    case 'submit_room_turn': return { icon: <PaperPlaneTiltIcon {...iconProps} />, family: 'message' };
+    case 'present_draft_resolution': return { icon: <PresentationChartIcon {...iconProps} />, family: 'document' };
+    case 'ask_draft_resolution_question':
+    case 'answer_draft_resolution_question': return { icon: <FileTextIcon {...iconProps} />, family: 'document' };
+    case 'end_preparation':
+    case 'end_turn': return { icon: <SignOutIcon {...iconProps} />, family: 'terminal' };
+    default: return { icon: <ArrowsLeftRightIcon {...iconProps} />, family: 'action' };
+  }
+}
+
+/** Tool call row. The call stays in the main stream and expands in place. */
+function ToolSummaryRow({ row, onOpenTrace }: {
   row: MomentToolRow;
-  onSelect: () => void;
+  onOpenTrace: () => void;
 }) {
+  const statusIcon = row.status === 'running'
+    ? <LoaderCircle size={12} className="stream-tool__spinner" />
+    : row.status === 'success'
+      ? <Check size={12} />
+      : <TriangleAlert size={12} />;
+  const presentation = toolPresentation(row.toolName);
   return (
-    <article className="stream-tool">
-      <EventTime value={row.createdAt} />
-      <span className="stream-tool__connector" aria-hidden="true" />
-      <span className="stream-tool__icon" aria-hidden="true"><Wrench size={12} /></span>
-      <div className="stream-tool__body">
-        <code className="stream-tool__name">{row.toolName}</code>
-        {row.summary ? <span className="stream-tool__summary">{row.summary}</span> : null}
+    <article className="stream-tool" onClick={(event) => { event.stopPropagation(); onOpenTrace(); }}>
+      <div className="stream-tool__trigger">
+        <EventTime value={row.createdAt} />
+        <span className="stream-tool__connector" aria-hidden="true" />
+        <span className={`stream-tool__icon is-${presentation.family}`} aria-hidden="true">{presentation.icon}</span>
+        <span className="stream-tool__body">
+          <strong className="stream-tool__name">{toolCopy(row.toolName, row.id)}</strong>
+          {row.summary ? <span className="stream-tool__summary">{row.summary}</span> : null}
+        </span>
+        <span className={`stream-tool__status stream-tool__status--${row.status}`} aria-label={row.status}>{statusIcon}</span>
+        <PanelRightOpen size={13} className="stream-tool__open" aria-hidden="true" />
       </div>
-      <span className={`stream-tool__status stream-tool__status--${row.status}`}>{row.status}</span>
-      <button type="button" className="btn btn--ghost btn--sm" onClick={onSelect}>
-        Inspect
-      </button>
+    </article>
+  );
+}
+
+/** Provider-exposed reasoning. Content remains visible in the main stream. */
+function ReasoningTraceRow({ row, onOpenTrace }: {
+  row: MomentReasoningRow;
+  onOpenTrace: () => void;
+}) {
+  const readable = parseReasoningTrace(row.content);
+  return (
+    <article className="stream-reasoning" onClick={(event) => { event.stopPropagation(); onOpenTrace(); }}>
+      <div className="stream-reasoning__trigger">
+        <EventTime value={row.createdAt} />
+        <span className="stream-reasoning__connector" aria-hidden="true" />
+        <span className="stream-reasoning__icon" aria-hidden="true"><Brain size={12} /></span>
+        <div className="stream-reasoning__body">
+          <strong>{reasoningCopy(row.id)}</strong>
+          <span className="stream-reasoning__format">{readable.format}</span>
+          <div className="stream-reasoning__content">{renderMarkdown(readable.markdown)}</div>
+        </div>
+        <PanelRightOpen size={13} className="stream-reasoning__open" aria-hidden="true" />
+      </div>
     </article>
   );
 }
@@ -493,6 +581,31 @@ function TechnicalNotice({ notice }: { notice: NonNullable<ProceedingsStepVm['te
   );
 }
 
+function phaseTone(context: string): string {
+  if (context === 'Moderated caucus') return 'moderated';
+  if (context === 'Unmoderated caucus') return 'unmoderated';
+  if (context === 'Consultation of the whole') return 'consultation';
+  if (context === 'Draft resolution') return 'document';
+  if (context === 'Preparation') return 'preparation';
+  if (context === 'Committee floor') return 'floor';
+  return 'session';
+}
+
+function phaseIcon(context: string, label: string): ReactNode {
+  const value = `${context} ${label}`.toLowerCase();
+  const props = { size: 17, weight: 'duotone' as const, 'aria-hidden': true };
+  if (value.includes('floor')) return <HandIcon {...props} />;
+  if (value.includes('speech') || value.includes('speaker')) return <MicrophoneStageIcon {...props} />;
+  if (value.includes('listen')) return <EarIcon {...props} />;
+  if (value.includes('point') || value.includes('question')) return <QuestionIcon {...props} />;
+  if (value.includes('draft') || value.includes('document') || value.includes('presentation')) return <PresentationChartIcon {...props} />;
+  if (value.includes('vote') || value.includes('ballot') || value.includes('ordered')) return <CheckSquareIcon {...props} />;
+  if (value.includes('unmoderated') || value.includes('consultation') || value.includes('room')) return <ArrowsLeftRightIcon {...props} />;
+  if (value.includes('preparation') || value.includes('research')) return <BookOpenTextIcon {...props} />;
+  if (value.includes('complete')) return <CheckSquareIcon {...props} />;
+  return <GavelIcon {...props} />;
+}
+
 // ---------------------------------------------------------------------------
 // Step-grouped timeline (ui-revamp §10.1-§10.2)
 // ---------------------------------------------------------------------------
@@ -513,31 +626,14 @@ const MOMENT_ICONS: Record<string, ReactNode> = {
 
 /** §13.2: motion-window module state — live while the window collects,
  * closed through the validation/ballot pipeline, historical once the phase
- * has moved past the motion flow (collapsible). */
+ * has moved past the motion flow. It stays visible in the activity record. */
 export type MotionWindowModuleState = 'live' | 'closed' | 'historical';
 
 /** §13.2: compact in-flow motion-window status strip rendered inside the
- * stream scroll region above the first step group — not a dashboard card.
- * Historical windows collapse via <details>; the label strip stays visible. */
+ * stream scroll region above the first step group — not a dashboard card. */
 function MotionWindowModule({ state, moduleState }: { state: MotionWindowState; moduleState: MotionWindowModuleState }) {
   const orderingLabel = state.ordered ? 'ordering complete' : 'ordering pending';
   const stats = `${state.submitted} submitted · ${state.valid} valid · ${orderingLabel}`;
-  if (moduleState === 'historical') {
-    return (
-      <details
-        className="motion-window-module motion-window-module--historical"
-        data-state="historical"
-        data-testid="motion-window-module"
-      >
-        <summary className="motion-window-module__summary">
-          <span className="motion-window-module__label">Motion window</span>
-        </summary>
-        <div className="motion-window-module__body">
-          <span className="motion-window-module__stats">{stats}</span>
-        </div>
-      </details>
-    );
-  }
   return (
     <div className="motion-window-module" data-state={moduleState} data-testid="motion-window-module">
       <span className="motion-window-module__label">Motion window</span>
@@ -590,7 +686,7 @@ function QuestionQueueModule({ run, session, delegates }: {
  * (ui-revamp §10): public record + private activity groups under a sticky
  * step header — no universal moment-card nesting. */
 export function ProceedingsStream(props: ProceedingsStreamProps) {
-  const { run, stepsVm, moments, delegates, live, followLatest, density, onDensityChange, expandedSteps, onToggleStep, selectedActivityId, selectedEventId, session, historicalBanner, onFollowLatest, onSelectActivity, onSelectPublicEvent, onSelectDelegate, onSelectStep, jumpRequest } = props;
+  const { run, stepsVm, moments, delegates, live, followLatest, density, selectedActivityId, selectedEventId, session, historicalBanner, onFollowLatest, onSelectActivity, onSelectPublicEvent, onSelectMotion, onSelectDelegate, onSelectStep, jumpRequest, sessionsActive = false, onOpenSessions, onOpenWorkspaceControls, onPreviewActivity } = props;
 
   const regionRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<{ focusInput: () => void }>(null);
@@ -602,8 +698,10 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
   const [unseenCount, setUnseenCount] = useState(0);
 
   const rowTotal = useMemo(
-    () => stepsVm.reduce((total, stepVm) => total + stepVm.publicItems.length + stepVm.privateItems.length + (stepVm.outcome ? 1 : 0), 0),
-    [stepsVm],
+    () => stepsVm.reduce((total, stepVm) => total + stepVm.timelineItems.length + (density === 'full-detail'
+      ? stepVm.privateItems.reduce((children, item) => children + (item.kind === 'activity_row' ? bundleTraceRows(item.bundle).length : 0), 0)
+      : 0), 0),
+    [density, stepsVm],
   );
 
   // §remediation S2: event-shaped derivations (motion-window strip,
@@ -644,7 +742,7 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
 
   const flat = useMemo(() => flattenProceedings(stepsVm, density), [stepsVm, density]);
   const focusable = flat.filter(
-    (row) => row.kind === 'bundle' || row.kind === 'tool' || row.kind === 'ambient' || (row.kind === 'public-card' && (row.card.activityId || PUBLIC_DETAIL_TYPES.has(row.card.event.type))),
+    (row) => row.kind === 'bundle' || row.kind === 'tool' || row.kind === 'reasoning' || row.kind === 'ambient' || (row.kind === 'public-card' && (row.card.activityId || PUBLIC_DETAIL_TYPES.has(row.card.event.type))),
   );
   const keyIndex = useMemo(() => new Map(flat.map((row, index) => [row.key, index])), [flat]);
   const focusDomIndices = useMemo(() => focusable.map((row) => keyIndex.get(row.key) ?? 0), [focusable, keyIndex]);
@@ -785,12 +883,6 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
     return () => window.removeEventListener('keydown', handle);
   }, []);
 
-  const DENSITY_OPTIONS: Array<{ value: StreamDisplayMode; label: string; hint: string }> = [
-    { value: 'story', label: 'Story', hint: 'Public floor events and outcomes only' },
-    { value: 'story-plus-activity', label: 'Story + activity', hint: 'Public events plus summarized private operations and concurrent work' },
-    { value: 'full-detail', label: 'Full detail', hint: 'Everything, including individual tool calls' },
-  ];
-
   const slotProps = (key: string) => {
     const index = keyIndex.get(key) ?? 0;
     return {
@@ -837,7 +929,7 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
         );
       } else if (event.type === 'motion.submitted' || event.type === 'chair.motion_rejected') {
         body = (
-          <MotionRecordCard event={event} delegates={delegates} run={run} selected={selectedEventId === event.id} onSelect={() => onSelectCard(card)} onSelectDelegate={onSelectDelegate} />
+          <MotionRecordCard event={event} delegates={delegates} run={run} selected={selectedEventId === event.id} onSelect={() => onSelectCard(card)} onSelectMotion={onSelectMotion} onSelectDelegate={onSelectDelegate} />
         );
       } else if (event.type === 'point.raised' || event.type === 'point.answered') {
         body = (
@@ -943,7 +1035,11 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
           className={`stream-slot stream-slot--bundle${selectedActivityId === bundle.activityId ? ' is-selected' : ''}`}
           tabIndex={props.tabIndex}
           ref={props.ref}
-          onFocus={props.onFocus}
+          onPointerEnter={() => onPreviewActivity?.(bundle.activityId)}
+          onFocus={(event) => {
+            props.onFocus(event);
+            onPreviewActivity?.(bundle.activityId);
+          }}
           onClick={(clickEvent) => { clickEvent.stopPropagation(); onSelectActivity(bundle.activityId); }}
           onKeyDown={(keyEvent) => {
             if (keyEvent.key === 'Enter') {
@@ -957,32 +1053,41 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
             bundle={bundle}
             run={run}
             selected={selectedActivityId === bundle.activityId}
-            showTools={density === 'full-detail'}
-            onSelect={() => onSelectActivity(bundle.activityId)}
             onSelectDelegate={onSelectDelegate}
           />
           {selectedActivityId === bundle.activityId ? <span className="stream-slot__inspecting">Inspecting</span> : null}
           {density === 'full-detail'
-            ? bundle.toolGroups.flatMap((group) => group.rows).map((row) => {
-                const toolProps = slotProps(row.id);
+            ? bundleTraceRows(bundle).map((traceRow) => {
+                const row = traceRow.row;
+                const traceProps = slotProps(row.id);
                 return (
                   <div
                     key={row.id}
                     data-row-key={row.id}
-                    className="stream-slot stream-slot--tool"
-                    tabIndex={toolProps.tabIndex}
-                    ref={toolProps.ref}
-                    onFocus={toolProps.onFocus}
-                    onClick={(event) => { event.stopPropagation(); onSelectActivity(row.activityId, row.toolCallId); }}
+                    className={`stream-slot stream-slot--trace stream-slot--${traceRow.kind}`}
+                    tabIndex={traceProps.tabIndex}
+                    ref={traceProps.ref}
+                    onFocus={traceProps.onFocus}
                     onKeyDown={(event) => {
-                      if (event.key === 'Enter') {
+                      if (event.target === event.currentTarget && event.key === 'Enter') {
                         event.preventDefault();
                         event.stopPropagation();
-                        onSelectActivity(row.activityId, row.toolCallId);
+                        if (traceRow.kind === 'tool') onSelectActivity(traceRow.row.activityId, traceRow.row.toolCallId);
+                        else onSelectActivity(traceRow.row.activityId, undefined, traceRow.row.id);
                       }
                     }}
                   >
-                    <ToolSummaryRow row={row} onSelect={() => onSelectActivity(row.activityId, row.toolCallId)} />
+                    {traceRow.kind === 'tool' ? (
+                      <ToolSummaryRow
+                        row={traceRow.row}
+                        onOpenTrace={() => onSelectActivity(traceRow.row.activityId, traceRow.row.toolCallId)}
+                      />
+                    ) : (
+                      <ReasoningTraceRow
+                        row={traceRow.row}
+                        onOpenTrace={() => onSelectActivity(traceRow.row.activityId, undefined, traceRow.row.id)}
+                      />
+                    )}
                   </div>
                 );
               })
@@ -1048,61 +1153,52 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
 
   const renderStep = (stepVm: ProceedingsStepVm): ReactNode => {
     const { step } = stepVm;
-    const expanded = expandedSteps.has(step);
     const stepIndex = keyIndex.get(`step-${step}`) ?? 0;
+    const renderTimelineItem = (timelineItem: ProceedingsStepVm['timelineItems'][number]): ReactNode => {
+      if (timelineItem.kind === 'public') return renderPublicItem(timelineItem.item);
+      if (timelineItem.kind === 'private') return density === 'story' ? null : renderPrivateItem(timelineItem.item);
+      if (timelineItem.kind === 'outcome') return <ResultBlock key={timelineItem.id} result={timelineItem.result} />;
+      return <TechnicalNotice key={timelineItem.id} notice={timelineItem.notice} />;
+    };
     return (
       <section key={step} className="stream-step-section" data-step={step}>
         <div data-row-key={`step-${step}`}>
           <div
             className="stream-step"
             role="separator"
+            data-phase={phaseTone(stepVm.stepContext)}
+            aria-label={`${stepVm.stepContext}: ${stepVm.stepLabel}`}
             tabIndex={-1}
             ref={(el) => { rowRefs.current[stepIndex] = el; }}
           >
-            <button
-              type="button"
-              className="stream-step__toggle"
-              aria-expanded={expanded}
-              aria-label={expanded ? `Collapse step ${step}` : `Expand step ${step}`}
-              onClick={() => onToggleStep(step)}
-            >
-              {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-            </button>
-            <span className="stream-step__label">STEP {step} · {stepVm.stepLabel}</span>
-            {stepVm.summary !== '' ? <span className="stream-step__summary">{stepVm.summary}</span> : null}
-            {stepVm.committedAt ? <span className="stream-step__committed mono">Committed {formatClock(stepVm.committedAt)}</span> : null}
-            {run ? (
-              <button
-                type="button"
-                className="btn btn--ghost btn--sm stream-step__inspect"
-                aria-label={`Inspect step ${step}`}
-                onClick={(event) => { event.stopPropagation(); onSelectStep(`${run.id}_step_${String(step).padStart(6, '0')}`, step); }}
-              >
-                Inspect
-              </button>
-            ) : null}
+            <span className="stream-step__marker">{phaseIcon(stepVm.stepContext, stepVm.stepLabel)}</span>
+            <span className="stream-step__copy">
+              <span className="stream-step__context">{stepVm.stepContext}</span>
+              <span className="stream-step__label">{stepVm.stepLabel}</span>
+            </span>
             <span className="stream-step__rule" aria-hidden="true" />
+            {stepVm.committedAt ? <time className="stream-step__committed mono" dateTime={stepVm.committedAt} title={`Committed ${formatClock(stepVm.committedAt)}`}>{formatClock(stepVm.committedAt)}</time> : null}
+            {stepVm.stepId ? (
+              <Tip label="Inspect phase record">
+                <button
+                  type="button"
+                  className="stream-step__inspect"
+                  aria-label={`Inspect ${stepVm.stepLabel}`}
+                  onClick={() => onSelectStep(stepVm.stepId!, step)}
+                >
+                  <PanelRightOpen size={14} />
+                </button>
+              </Tip>
+            ) : null}
           </div>
         </div>
-        {expanded ? (
-          <>
-            {stepVm.publicItems.length > 0 ? (
-              <div className="stream-public-group">{stepVm.publicItems.map(renderPublicItem)}</div>
-            ) : null}
-            {density !== 'story' && (stepVm.privateItems.length > 0 || (liveFloorRequesters && step === (run?.stepSeq ?? 0) + 1)) ? (
-              <div className="stream-private-group">
-                <div className="stream-private-group__label">Private activity</div>
-                {stepVm.privateItems.map(renderPrivateItem)}
-                {liveFloorRequesters && step === (run?.stepSeq ?? 0) + 1 && !stepVm.privateItems.some((item) => item.kind === 'floor_requests') ? (
-                  <FloorRequestCluster requesters={liveFloorRequesters} delegates={delegates} />
-                ) : null}
-              </div>
-            ) : null}
-            {stepVm.outcome ? <ResultBlock key="result" result={stepVm.outcome} /> : null}
-            {stepVm.technical ? <TechnicalNotice key="tech" notice={stepVm.technical} /> : null}
-            {flashNew && step === stepsVm.at(-1)?.step ? <span className="stream-slot__flash" aria-hidden="true" /> : null}
-          </>
-        ) : null}
+        <div className="stream-timeline">
+          {stepVm.timelineItems.map(renderTimelineItem)}
+          {density !== 'story' && liveFloorRequesters && step === (run?.stepSeq ?? 0) + 1 && !stepVm.privateItems.some((item) => item.kind === 'floor_requests') ? (
+            <FloorRequestCluster requesters={liveFloorRequesters} delegates={delegates} />
+          ) : null}
+          {flashNew && step === stepsVm.at(-1)?.step ? <span className="stream-slot__flash" aria-hidden="true" /> : null}
+        </div>
       </section>
     );
   };
@@ -1113,24 +1209,24 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
         <div className="committee-stream__heading">
           <h2>Committee stream</h2>
           <span className="committee-stream__count">
-            {rowTotal} {rowTotal === 1 ? 'row' : 'rows'} · chronological
+            {rowTotal} {rowTotal === 1 ? 'entry' : 'entries'}
           </span>
         </div>
         <div className="committee-stream__tools">
-          <div className="stream-density" role="group" aria-label="Stream density">
-            {DENSITY_OPTIONS.map((option) => (
-              <Tip key={option.value} label={option.hint}>
-                <button
-                  type="button"
-                  className={`btn btn--ghost btn--sm stream-density__btn${density === option.value ? ' is-active' : ''}`}
-                  aria-pressed={density === option.value}
-                  onClick={() => onDensityChange(option.value)}
-                >
-                  {option.label}
-                </button>
-              </Tip>
-            ))}
-          </div>
+          {onOpenWorkspaceControls ? (
+            <Tip label="Open workspace controls">
+              <button type="button" className="btn btn--ghost btn--icon committee-stream__compact-action" aria-label="Open workspace controls" onClick={onOpenWorkspaceControls}>
+                <PanelLeft size={15} />
+              </button>
+            </Tip>
+          ) : null}
+          {onOpenSessions ? (
+            <Tip label="Inspect previous sessions">
+              <button type="button" className={`btn btn--ghost btn--icon committee-stream__compact-action${sessionsActive ? ' is-active' : ''}`} aria-label="Inspect previous sessions" aria-pressed={sessionsActive} onClick={onOpenSessions}>
+                <History size={15} />
+              </button>
+            </Tip>
+          ) : null}
           <StreamSearchJump
             ref={searchRef}
             flat={flat}
@@ -1144,12 +1240,12 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
           <Tip label="Follow latest — the stream scrolls to newly inserted events. Stream following never changes run execution.">
             <button
               type="button"
-              className="btn btn--ghost btn--sm committee-stream__follow"
+              className="btn btn--ghost btn--icon committee-stream__follow"
               aria-pressed={followLatest}
+              aria-label={followLatest ? 'Stop following latest entries' : 'Follow latest entries'}
               onClick={() => onFollowLatest(!followLatest)}
             >
               <ArrowDownToLine size={14} />
-              Follow latest: {followLatest ? 'on' : 'off'}
             </button>
           </Tip>
         </div>

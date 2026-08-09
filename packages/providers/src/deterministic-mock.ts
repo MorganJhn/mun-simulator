@@ -78,6 +78,19 @@ function presentationContextFromMessages(messages?: ProviderMessage[]): Record<s
   return null;
 }
 
+function notePassingContextFromMessages(messages?: ProviderMessage[]): { peers: Array<{ id: string; country: string }> } | null {
+  if (!messages) return null;
+  for (const message of messages) {
+    if (message.role !== 'user') continue;
+    const start = message.content.indexOf('NOTE_PASSING_CONTEXT ');
+    if (start === -1) continue;
+    const body = message.content.slice(start + 'NOTE_PASSING_CONTEXT '.length);
+    const end = body.indexOf('\n');
+    try { return JSON.parse(end === -1 ? body : body.slice(0, end)) as { peers: Array<{ id: string; country: string }> }; } catch { return null; }
+  }
+  return null;
+}
+
 /** Sibling delegate id for the same run (position + 1), matching both
  * legacy (`del_N`) and run-scoped (`del_<hash>_NNNN`) id formats. */
 function delegateIdForPosition(delegateId: string, position: number): string {
@@ -150,6 +163,12 @@ export class DeterministicMockAdapter implements ProviderAdapter {
       if(this.profile==='fault_injection'&&secondDelegate)return freeText(input);
       if(this.profile==='fault_injection'&&thirdDelegate)return call(input,'write_research_bank',{content:'X'.repeat(16001),expected_revision:0});
       return call(input, 'write_research_bank', { content: `# ${input.country} preparation\n\n${suffix}`, expected_revision: 0 });
+    }
+    if (input.reason === 'note_passing') {
+      if (this.profile === 'no_action') return call(input,'end_turn',{ opportunity_id:input.opportunityId,outcome:'no_action' });
+      const peer=notePassingContextFromMessages(input.messages)?.peers?.[0];
+      if(!peer)return call(input,'end_turn',{ opportunity_id:input.opportunityId,outcome:'no_action' });
+      return call(input,'send_direct_note',{recipient_delegate_id:peer.id,subject:'Coordination',text:`${input.country} proposes private coordination with ${peer.country} on verification language.`});
     }
     if (input.reason === 'motion_intent') { if (this.profile === 'no_action') return call(input,'end_turn',{ opportunity_id:input.opportunityId,outcome:'no_action' }); if (this.profile === 'fault_injection' && leadDelegate) return call(input,'raise_motion',{ opportunity_id:input.opportunityId,motion_type:'moderated_caucus',topic:'Invalid synthetic motion',total_duration_seconds:60,speaker_time_seconds:15 }); const position=rosterPositionOf(input.delegateId);const scripted=position===null?undefined:this.options.motionByRosterPosition?.[position];if(scripted)return call(input,'raise_motion',{ opportunity_id:input.opportunityId,...motionArgumentsFor(scripted) }); return call(input,'raise_motion',{ opportunity_id:input.opportunityId,motion_type:'moderated_caucus',topic:'Transparency and verification measures in outer space',total_duration_seconds:300,speaker_time_seconds:60 }); }
     if (input.reason === 'procedural_vote') return call(input,'cast_vote',{ opportunity_id:input.opportunityId,ballot_id:'ballot_current',choice: this.profile === 'fault_injection' && leadDelegate ? 'abstain' : 'yes' });

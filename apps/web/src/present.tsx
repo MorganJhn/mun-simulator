@@ -71,7 +71,9 @@ export const REASON_LABELS: Record<string, string> = {
 };
 
 export function eventLabel(type: string): string {
-  return EVENT_LABELS[type] ?? type.replaceAll('_', ' ');
+  if (EVENT_LABELS[type]) return EVENT_LABELS[type];
+  const readable = type.replace(/[._]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return readable ? titleText(readable) : 'Committee update';
 }
 
 export function humanReason(reason: string): string {
@@ -135,6 +137,8 @@ export function phaseLabel(phase: string | undefined): string {
       return 'Ballot';
     case 'session_execution':
       return 'Session';
+    case 'note_passing':
+      return 'Private notes';
     case 'document_review':
       return 'Documents';
     case 'run_complete':
@@ -455,8 +459,38 @@ export function countryCode(country: string): string {
 
 /** Humanized invocation reason → ambient activity row label (§A6, Appendix C). */
 export const AMBIENT_LABELS: Record<string, string> = {
+  research_assignment: 'reviewing assigned research',
+  preparation_finalization: 'finalizing the delegate brief',
+  conference_session_reset: 'resetting the conference session',
+  pass_diplomatic_note: 'writing a private diplomatic note',
+  prepare_motion: 'preparing a motion',
+  evaluate_motion: 'reviewing a motion',
+  validate_and_order_motions: 'ordering the motions',
+  cast_vote: 'casting a procedural vote',
+  open_caucus: 'opening a caucus',
+  request_floor: 'requesting the floor',
+  recognize_speaker: 'recognizing a speaker',
+  draft_speech: 'drafting a statement',
+  deliver_speech: 'addressing the committee',
+  listen_to_speech: 'following the debate',
+  update_notes: 'updating conference notes',
+  raise_point: 'raising a formal point',
+  answer_point: 'answering a formal point',
+  compact_delegate_session: 'organizing delegate memory',
+  chair_ruling: 'recording a Chair ruling',
+  complete_run: 'closing the session',
+  deliberation_room_turn: 'writing to a negotiation room',
+  administer_deliberation_room: 'coordinating a negotiation room',
+  settle_deliberation_cycle: 'closing the negotiation cycle',
+  request_cotw_floor: 'requesting the consultation floor',
+  deliver_cotw_speech: 'addressing the consultation',
+  listen_to_cotw_speech: 'following the consultation',
+  present_draft_resolution: 'presenting a draft resolution',
+  ask_draft_resolution_question: 'questioning a draft resolution',
+  answer_draft_resolution_question: 'answering a draft question',
   preparation_research: 'consulting research bank',
   preparation_finalize: 'finalizing preparation',
+  note_passing: 'reviewing private correspondence',
   motion_intent: 'preparing a motion',
   procedural_vote: 'casting a procedural vote',
   floor_intent: 'requesting the floor',
@@ -464,6 +498,15 @@ export const AMBIENT_LABELS: Record<string, string> = {
   listen_to_utterance: 'writing conference notes',
   formal_point: 'considering a formal point',
   answer_directed_point: 'drafting a response',
+  substream_room_turn: 'writing to a negotiation room',
+  substream_direct_response: 'replying in a negotiation room',
+  substream_document_conflict: 'reviewing a document conflict',
+  cotw_floor_intent: 'requesting the consultation floor',
+  cotw_speech: 'preparing a consultation statement',
+  cotw_listen: 'following the consultation',
+  draft_resolution_presentation: 'preparing a draft presentation',
+  draft_resolution_question: 'reviewing a draft resolution',
+  draft_resolution_answer: 'preparing a draft response',
 };
 
 export function ambientLabel(reason: string): string {
@@ -472,8 +515,38 @@ export function ambientLabel(reason: string): string {
 
 /** Past-tense operation label for completed/committed rows (spec §32). */
 export const AMBIENT_PAST_LABELS: Record<string, string> = {
+  research_assignment: 'reviewed assigned research',
+  preparation_finalization: 'finalized the delegate brief',
+  conference_session_reset: 'reset the conference session',
+  pass_diplomatic_note: 'sent a private diplomatic note',
+  prepare_motion: 'prepared a motion',
+  evaluate_motion: 'reviewed a motion',
+  validate_and_order_motions: 'ordered the motions',
+  cast_vote: 'cast a procedural vote',
+  open_caucus: 'opened a caucus',
+  request_floor: 'requested the floor',
+  recognize_speaker: 'recognized a speaker',
+  draft_speech: 'drafted a statement',
+  deliver_speech: 'addressed the committee',
+  listen_to_speech: 'followed the debate',
+  update_notes: 'updated conference notes',
+  raise_point: 'raised a formal point',
+  answer_point: 'answered a formal point',
+  compact_delegate_session: 'organized delegate memory',
+  chair_ruling: 'recorded a Chair ruling',
+  complete_run: 'closed the session',
+  deliberation_room_turn: 'wrote to a negotiation room',
+  administer_deliberation_room: 'coordinated a negotiation room',
+  settle_deliberation_cycle: 'closed the negotiation cycle',
+  request_cotw_floor: 'requested the consultation floor',
+  deliver_cotw_speech: 'addressed the consultation',
+  listen_to_cotw_speech: 'followed the consultation',
+  present_draft_resolution: 'presented a draft resolution',
+  ask_draft_resolution_question: 'questioned a draft resolution',
+  answer_draft_resolution_question: 'answered a draft question',
   preparation_research: 'consulted research bank',
   preparation_finalize: 'finalized preparation',
+  note_passing: 'reviewed private correspondence',
   motion_intent: 'prepared a motion',
   procedural_vote: 'cast a procedural vote',
   floor_intent: 'requested the floor',
@@ -481,10 +554,127 @@ export const AMBIENT_PAST_LABELS: Record<string, string> = {
   listen_to_utterance: 'wrote conference notes',
   formal_point: 'considered a formal point',
   answer_directed_point: 'drafted a response',
+  substream_room_turn: 'wrote to a negotiation room',
+  substream_direct_response: 'replied in a negotiation room',
+  substream_document_conflict: 'reviewed a document conflict',
+  cotw_floor_intent: 'requested the consultation floor',
+  cotw_speech: 'prepared a consultation statement',
+  cotw_listen: 'followed the consultation',
+  draft_resolution_presentation: 'prepared a draft presentation',
+  draft_resolution_question: 'reviewed a draft resolution',
+  draft_resolution_answer: 'prepared a draft response',
 };
 
 export function ambientPastLabel(reason: string): string {
   return AMBIENT_PAST_LABELS[reason] ?? ambientLabel(reason);
+}
+
+const ACTIVITY_COPY: Record<string, string[]> = {
+  research_assignment: ['Reviewing assigned research', 'Checking background material', 'Building the research brief'],
+  preparation_finalization: ['Organizing the delegate brief', 'Finalizing the position', 'Preparing conference notes'],
+  conference_session_reset: ['Preparing the conference floor', 'Resetting the session', 'Opening a new conference phase'],
+  pass_diplomatic_note: ['Drafting a diplomatic note', 'Writing to another delegation', 'Coordinating through a private channel'],
+  prepare_motion: ['Considering a motion', 'Drafting a motion', 'Weighing a procedural move'],
+  evaluate_motion: ['Reviewing the proposed motion', 'Checking the motion', 'Considering the motion'],
+  validate_and_order_motions: ['Ordering the motions', 'Checking procedural priority', 'Organizing the motion queue'],
+  cast_vote: ['Considering the ballot', 'Casting a vote', 'Reviewing the vote'],
+  open_caucus: ['Opening the caucus', 'Moving into caucus', 'Starting delegate consultation'],
+  request_floor: ['Waiting for recognition', 'Requesting the floor', 'Preparing to speak'],
+  recognize_speaker: ['Recognizing the next speaker', 'Opening the floor', 'Calling on a delegate'],
+  draft_speech: ['Contemplating a statement', 'Drafting a statement', 'Preparing remarks'],
+  deliver_speech: ['Addressing the committee', 'Delivering a statement', 'Speaking to the floor'],
+  listen_to_speech: ['Following the debate', 'Listening to the floor', 'Recording key points'],
+  update_notes: ['Updating conference notes', 'Recording key points', 'Organizing notes'],
+  raise_point: ['Considering a point', 'Reviewing procedure', 'Raising a formal point'],
+  answer_point: ['Preparing a response', 'Reviewing the question', 'Answering a formal point'],
+  compact_delegate_session: ['Organizing delegate memory', 'Condensing session context', 'Reviewing retained context'],
+  chair_ruling: ['Recording a Chair ruling', 'Resolving a procedural question', 'Issuing a ruling'],
+  complete_run: ['Closing the session', 'Finalizing the conference record', 'Completing the simulation'],
+  deliberation_room_turn: ['Sending a room message', 'Sharing a room update', 'Writing to the negotiation room'],
+  administer_deliberation_room: ['Coordinating the negotiation room', 'Managing room activity', 'Reviewing room progress'],
+  settle_deliberation_cycle: ['Closing the negotiation cycle', 'Collecting room outcomes', 'Finalizing deliberation results'],
+  request_cotw_floor: ['Requesting the consultation floor', 'Waiting to join the consultation', 'Seeking a consultation turn'],
+  deliver_cotw_speech: ['Addressing the consultation', 'Delivering consultation remarks', 'Speaking to the consultation'],
+  listen_to_cotw_speech: ['Following the consultation', 'Recording consultation notes', 'Listening to room statements'],
+  present_draft_resolution: ['Presenting the draft resolution', 'Introducing the draft', 'Briefing the committee on the draft'],
+  ask_draft_resolution_question: ['Reviewing the draft', 'Questioning a draft clause', 'Checking the proposed text'],
+  answer_draft_resolution_question: ['Answering a draft question', 'Clarifying the proposed text', 'Responding on the draft'],
+  preparation_research: ['Reviewing research', 'Checking background notes', 'Gathering context'],
+  preparation_finalize: ['Organizing notes', 'Finalizing a position', 'Preparing a brief'],
+  note_passing: ['Reviewing private correspondence', 'Considering a diplomatic note', 'Coordinating with another delegate'],
+  motion_intent: ['Considering a motion', 'Drafting a motion', 'Weighing a motion'],
+  procedural_vote: ['Considering the ballot', 'Casting a vote', 'Reviewing the vote'],
+  floor_intent: ['Waiting for recognition', 'Requesting the floor', 'Preparing to speak'],
+  recognized_speech: ['Contemplating a statement', 'Drafting a statement', 'Preparing remarks'],
+  listen_to_utterance: ['Following the debate', 'Checking notes', 'Recording key points'],
+  formal_point: ['Considering a point', 'Reviewing procedure', 'Preparing a point'],
+  answer_directed_point: ['Preparing a response', 'Reviewing the question', 'Considering a reply'],
+  substream_room_turn: ['Sending a room message', 'Sharing a room update', 'Writing to the negotiation room'],
+  substream_direct_response: ['Replying in the room', 'Drafting a direct response', 'Responding to a delegate'],
+  substream_document_conflict: ['Reviewing a document conflict', 'Checking competing edits', 'Resolving a draft conflict'],
+  cotw_floor_intent: ['Requesting the consultation floor', 'Waiting to join the consultation', 'Seeking a consultation turn'],
+  cotw_speech: ['Preparing consultation remarks', 'Drafting a consultation statement', 'Considering the consultation floor'],
+  cotw_listen: ['Following the consultation', 'Recording consultation notes', 'Reviewing room statements'],
+  draft_resolution_presentation: ['Preparing the draft presentation', 'Reviewing the draft before presentation', 'Organizing the draft briefing'],
+  draft_resolution_question: ['Reviewing the draft', 'Preparing a draft question', 'Checking a clause'],
+  draft_resolution_answer: ['Preparing a draft response', 'Reviewing the question', 'Checking the cited clause'],
+};
+
+const REASONING_COPY = [
+  'Considers the next move',
+  'Weighs the available options',
+  'Reviews the committee context',
+  'Tests an approach',
+  'Plans the next action',
+];
+
+const TOOL_COPY: Record<string, string[]> = {
+  search_sources: ['Searching for sources', 'Looking for background material', 'Checking references'],
+  read_source: ['Reading a source', 'Reviewing a reference', 'Checking source material'],
+  read_research_bank: ['Checks research notes', 'Reviews research notes', 'Looks through research'],
+  write_research_bank: ['Updates research notes', 'Adds to the research brief', 'Records research findings'],
+  end_preparation: ['Wraps up preparation', 'Closes the preparation brief', 'Marks preparation complete'],
+  read_conference_notes: ['Checks notes', 'Reviews conference notes', 'Looks through notes'],
+  write_conference_notes: ['Updates conference notes', 'Records conference notes', 'Adds a note'],
+  read_direct_notes: ['Checks private messages', 'Reviews diplomatic notes', 'Reads private correspondence'],
+  send_direct_note: ['Sends a diplomatic note', 'Writes to another delegation', 'Passes a private note'],
+  read_transcript: ['Reviews recent debate', 'Checks the debate transcript', 'Reads the latest proceedings'],
+  inspect_current_state: ['Checks the committee state', 'Reviews the current session', 'Inspects the floor state'],
+  raise_motion: ['Drafts a motion', 'Submits a motion', 'Prepares a motion'],
+  request_floor: ['Requests the floor', 'Signals for recognition', 'Joins the speaker queue'],
+  give_speech: ['Delivers a statement', 'Prepares a statement', 'Addresses the committee'],
+  raise_point: ['Raises a point', 'Flags a procedural point', 'Brings a point to the Chair'],
+  answer_point: ['Answers a point', 'Prepares a response', 'Responds to the Chair'],
+  cast_vote: ['Casts a vote', 'Records a vote', 'Responds to the ballot'],
+  end_turn: ['Concludes this turn', 'Finishes the response', 'Returns the floor'],
+  submit_room_turn: ['Sends a message to the room', 'Posts to the room', 'Shares a room update'],
+  request_cotw_floor: ['Requests the floor', 'Signals for recognition', 'Joins the speaker queue'],
+  give_cotw_speech: ['Addresses the committee', 'Prepares a statement', 'Delivers a statement'],
+  present_draft_resolution: ['Presents a draft resolution', 'Introduces the draft', 'Brings the draft to the floor'],
+  ask_draft_resolution_question: ['Asks about the draft', 'Raises a draft question', 'Questions the draft'],
+  answer_draft_resolution_question: ['Answers a draft question', 'Responds on the draft', 'Clarifies the draft'],
+};
+
+function copyVariant(options: string[] | undefined, key: string, fallback: string): string {
+  if (!options || options.length === 0) return fallback;
+  let hash = 0;
+  for (let index = 0; index < key.length; index += 1) hash = (hash * 31 + key.charCodeAt(index)) >>> 0;
+  return options[hash % options.length] ?? fallback;
+}
+
+/** Natural operation text for the operator stream. It never exposes tool IDs. */
+export function activityCopy(reason: string, key: string): string {
+  return copyVariant(ACTIVITY_COPY[reason], key, ambientLabel(reason));
+}
+
+/** Natural tool text for the operator stream. It never exposes tool IDs. */
+export function toolCopy(toolName: string, key: string): string {
+  return copyVariant(TOOL_COPY[toolName], key, humanReason(toolName));
+}
+
+/** Natural label for one provider-exposed reasoning record. */
+export function reasoningCopy(key: string): string {
+  return copyVariant(REASONING_COPY, key, 'Considers the next move');
 }
 
 /** Opportunity ids look like `opp_<window>_<step>_<delegate>` (§A9). */
@@ -510,16 +700,83 @@ export function opportunityWindow(opportunityId: string | null | undefined): str
   }
 }
 
-/** Step type → phase group label for stream separators (§A6). */
+/** Step type → session context for stream phase markers. */
 export function stepPhaseGroup(stepType: string): string {
-  if (stepType.startsWith('preparation.')) return 'PREPARATION';
-  if (stepType === 'conference.reset_completed') return 'CONFERENCE SESSION';
-  if (stepType === 'motion.window_closed') return 'COLLECTING MOTIONS';
-  if (stepType === 'motion.ordered') return 'MOTION ORDER';
-  if (stepType === 'motion.ballot_closed') return 'BALLOT';
-  if (stepType === 'session.compacted') return 'SESSION COMPACTION';
-  if (stepType === 'run.completed') return 'SESSION COMPLETE';
-  return 'MODERATED CAUCUS';
+  if (stepType.startsWith('preparation.')) return 'Preparation';
+  if (stepType === 'conference.reset_completed') return 'Conference session';
+  if (stepType.startsWith('note_passing.')) return 'Private note interval';
+  if (stepType.startsWith('motion.') || stepType === 'session.closed' || stepType === 'caucus.fallback') return 'Committee floor';
+  if (stepType.startsWith('cotw.')) return 'Consultation of the whole';
+  if (stepType.startsWith('substream.')) return 'Unmoderated caucus';
+  if (stepType.startsWith('document.') || stepType.startsWith('presentation.')) return 'Draft resolution';
+  if (
+    stepType.startsWith('caucus.')
+    || stepType.startsWith('speaker.')
+    || stepType.startsWith('speech.')
+    || stepType.startsWith('listener_batch.')
+    || stepType.startsWith('point.')
+    || stepType.startsWith('points.')
+  ) return 'Moderated caucus';
+  if (stepType === 'session.compacted') return 'Committee session';
+  if (stepType === 'run.completed') return 'Committee session';
+  return 'Committee session';
+}
+
+/** Step type → readable stage inside its session context. */
+export function stepPhaseLabel(stepType: string): string {
+  const labels: Record<string, string> = {
+    'preparation.completed': 'Preparation complete',
+    'preparation.continuation': 'Research continues',
+    'preparation.forced_closed': 'Preparation closed',
+    'preparation.research_limit': 'Research limit reached',
+    'conference.reset_completed': 'Conference opened',
+    'note_passing.completed': 'Correspondence exchanged',
+    'motion.window_closed': 'Motion window closed',
+    'motion.ordered': 'Motions ordered',
+    'motion.ballot_closed': 'Procedural vote',
+    'caucus.fallback': 'Moderated caucus opened',
+    'caucus.opened': 'Caucus opened',
+    'speaker.recognized': 'Floor open',
+    'speaker.recognition_ready': 'Speaker recognized',
+    'speech.delivered': 'Speech',
+    'speech.absent': 'Speaker absent',
+    'listener_batch.completed': 'Delegates listen',
+    'points.disabled': 'Floor reopens',
+    'point.window_closed': 'Points from the floor',
+    'point.response_not_required': 'Floor reopens',
+    'point.answered': 'Point response',
+    'point.unanswered': 'Point unanswered',
+    'caucus.time_expired': 'Caucus closed',
+    'caucus.no_speakers': 'Caucus closed',
+    'cotw.opened': 'Consultation opened',
+    'cotw.speaker_selected': 'Floor open',
+    'cotw.recognition_ready': 'Speaker recognized',
+    'cotw.speech_committed': 'Speech',
+    'cotw.speech_absent': 'Speaker absent',
+    'cotw.listener_batch_completed': 'Delegates listen',
+    'cotw.empty_floor': 'No floor requests',
+    'cotw.time_expired': 'Consultation closed',
+    'cotw.no_speakers': 'Consultation closed',
+    'substream.unmoderated_caucus_opened': 'Caucus opened',
+    'substream.cycle_opened': 'Rooms form',
+    'substream.turns_settled': 'Room activity',
+    'substream.cycle_settled': 'Cycle review',
+    'substream.rooms_idle': 'Rooms inactive',
+    'substream.consolidation_complete': 'Documents merged',
+    'substream.cycle_idle_closed': 'Caucus closed',
+    'document.presentation_committed': 'Sponsor presentation',
+    'document.presentation_absent': 'Sponsor absent',
+    'document.question_selected': 'Question floor',
+    'presentation.question_ready': 'Question selected',
+    'document.question_answered': 'Sponsor response',
+    'document.question_unanswered': 'Question unanswered',
+    'document.no_questions': 'Question floor closed',
+    'presentation.opened': 'Presentation opened',
+    'session.closed': 'Committee floor reopened',
+    'session.compacted': 'Session record compacted',
+    'run.completed': 'Conference complete',
+  };
+  return labels[stepType] ?? eventLabel(stepType);
 }
 
 /** Next-step label derived from the run phase and session stage (§A5, §25.6). */

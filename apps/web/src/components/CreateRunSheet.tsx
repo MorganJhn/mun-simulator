@@ -1,7 +1,8 @@
-import { Dices, Plus, Settings2 } from 'lucide-react';
+import { Dices, MessageCircleMore, Plus, Settings2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { DraftSettings, RuntimeSettings, ScenarioSummary } from '../types.js';
 import { DefinitionList, SectionHeader, SideSheet, StatusIndicator } from './primitives.js';
+import { Switch } from './ui/checkbox.js';
 import '../styles/runs.css';
 
 export type CreateRunSheetProps = {
@@ -21,6 +22,7 @@ export type CreateRunSheetProps = {
   onSeed: (value: string) => void;
   onMode: (value: 'mock' | 'provider') => void;
   onMockProfile: (value: 'happy_path' | 'no_action' | 'fault_injection') => void;
+  onMessaging: (patch: Partial<DraftSettings['messaging']>) => void;
   onCreate: () => void;
   onSettings: () => void;
 };
@@ -46,7 +48,7 @@ function randomSeed(): string {
 }
 
 /** Create-run form in a 560px side sheet (§8.5). */
-export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mode, mockProfile, draft, providerReady, pending, error, onScenario, onSeed, onMode, onMockProfile, onCreate, onSettings }: CreateRunSheetProps) {
+export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mode, mockProfile, draft, providerReady, pending, error, onScenario, onSeed, onMode, onMockProfile, onMessaging, onCreate, onSettings }: CreateRunSheetProps) {
   const selectedScenario = scenarios.find((item) => item.id === scenarioId);
   const scenarioOk = scenarios.some((item) => item.id === scenarioId);
   const seedOk = seed.length <= 128 && !SEED_CONTROL_RE.test(seed);
@@ -177,6 +179,24 @@ export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mod
           </div>
           {!seedOk ? (
             <span className="create-seed__error" role="alert">Seed must be 128 characters or fewer, with no control characters.</span>
+          ) : null}
+        </section>
+
+        <section className="create-section create-messaging" aria-label="Private messaging">
+          <SectionHeader title="Private messaging" detail="Scheduled delegate note exchanges during conference." />
+          <div className="create-messaging__topline">
+            <span className="create-messaging__icon"><MessageCircleMore size={18} /></span>
+            <div><strong>Note-passing phase</strong><small>Private notes never enter the public record.</small></div>
+            <Switch checked={draft.messaging.enabled} aria-label="Enable note-passing phase" onChange={(event) => onMessaging({ enabled: event.target.checked })} />
+          </div>
+          {draft.messaging.enabled ? (
+            <div className="create-messaging__controls">
+              <div className="create-messaging__mode" role="radiogroup" aria-label="Note-passing schedule">
+                <button type="button" className={draft.messaging.mode === 'round_robin' ? 'is-active' : ''} aria-pressed={draft.messaging.mode === 'round_robin'} onClick={() => onMessaging({ mode: 'round_robin' })}><strong>Rotate</strong><span>One delegate per interval</span></button>
+                <button type="button" className={draft.messaging.mode === 'all_at_interval' ? 'is-active' : ''} aria-pressed={draft.messaging.mode === 'all_at_interval'} onClick={() => onMessaging({ mode: 'all_at_interval' })}><strong>All delegates</strong><span>One shared interval</span></button>
+              </div>
+              <label className="field create-messaging__interval"><span>Open after</span><span className="create-messaging__number"><input type="number" min={1} max={100} value={draft.messaging.intervalTurns} onChange={(event) => onMessaging({ intervalTurns: Math.max(1, Math.min(100, Number(event.target.value) || 1)) })} /><b>delegate turns</b></span></label>
+            </div>
           ) : null}
         </section>
 

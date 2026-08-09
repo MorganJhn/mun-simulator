@@ -37,7 +37,7 @@ export class ActivityRepository {
 
   attemptIdForCommittedStep(runId: string, stepId: string): string | undefined { return (this.db.prepare('SELECT step_attempt_id FROM activities WHERE run_id=? AND committed_step_id=? LIMIT 1').get(runId, stepId) as { step_attempt_id: string } | undefined)?.step_attempt_id; }
 
-  activitiesForStep(runId: string, stepId: string): unknown[] { return this.db.prepare('SELECT id,actor_id AS actorId,activity_type AS activityType,status,outcome_type AS outcomeType,outcome_ref AS outcomeRef,summary,started_stream_seq AS startedStreamSeq,ended_stream_seq AS endedStreamSeq FROM activities WHERE run_id=? AND committed_step_id=? ORDER BY started_stream_seq,id').all(runId, stepId); }
+  activitiesForStep(runId: string, stepId: string): unknown[] { return this.db.prepare('SELECT * FROM activities WHERE run_id=? AND committed_step_id=? ORDER BY started_stream_seq,id').all(runId, stepId); }
 
   insertTraceNode(id: string, runId: string, activityId: string, parentNodeId: string | null, ordinal: number, nodeType: string, status: string, label: string, summary: string | null, inputRefJson: string | null, outputRefJson: string | null, metadataJson: string | null, startedAt: string, completedAt: string | null): void { this.db.prepare('INSERT INTO activity_trace_nodes(id,run_id,activity_id,parent_node_id,ordinal,revision,node_type,status,label,summary,input_ref_json,output_ref_json,metadata_json,started_at,completed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(activity_id, parent_node_id, ordinal) DO NOTHING').run(id,runId,activityId,parentNodeId,ordinal,1,nodeType,status,label,summary,inputRefJson,outputRefJson,metadataJson,startedAt,completedAt); }
 

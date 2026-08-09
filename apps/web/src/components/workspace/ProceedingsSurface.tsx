@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { ActiveSession, Delegate, Run, StreamMoment, ViewCursor } from '../../types.js';
 import type { ProceedingsStepVm } from '../../view-models/proceedings.js';
 import { SessionBar } from './SessionBar.js';
@@ -12,7 +12,6 @@ export type ProceedingsSurfaceProps = {
   delegates: Delegate[];
   live: boolean;
   density: StreamDisplayMode;
-  onDensityChange: (mode: StreamDisplayMode) => void;
   expandedSteps: Set<number>;
   onToggleStep: (step: number) => void;
   selectedActivityId: string | undefined;
@@ -21,8 +20,9 @@ export type ProceedingsSurfaceProps = {
   session: ActiveSession | null | undefined;
   sessionCount: number;
   onReturnLive: () => void;
-  onSelectActivity: (activityId: string, focusToolCallId?: string) => void;
+  onSelectActivity: (activityId: string, focusToolCallId?: string, focusReasoningId?: string) => void;
   onSelectPublicEvent: (eventId: string) => void;
+  onSelectMotion: (motionId: string) => void;
   onSelectDelegate: (delegateId: string) => void;
   onSelectStep: (stepId: string, step: number) => void;
   jumpRequest: { step: number; nonce: number } | undefined;
@@ -31,12 +31,16 @@ export type ProceedingsSurfaceProps = {
   hasEarlier: boolean;
   loadingEarlier: boolean;
   onLoadEarlier: () => void;
+  onPreviewActivity?: ((activityId: string) => void) | undefined;
+  sessionsActive?: boolean | undefined;
+  onOpenSessions?: (() => void) | undefined;
+  onOpenWorkspaceControls?: (() => void) | undefined;
 };
 
 /** The Proceedings center surface (ui-revamp §9.2): session bar + toolbar +
  * step-grouped stream. The stream remains the official narrative center. */
-export function ProceedingsSurface(props: ProceedingsSurfaceProps) {
-  const { run, stepsVm, moments, delegates, live, density, onDensityChange, expandedSteps, onToggleStep, selectedActivityId, selectedEventId, cursor, session, sessionCount, onReturnLive, onSelectActivity, onSelectPublicEvent, onSelectDelegate, onSelectStep, jumpRequest, hasEarlier, loadingEarlier, onLoadEarlier } = props;
+function ProceedingsSurfaceInner(props: ProceedingsSurfaceProps) {
+  const { run, stepsVm, moments, delegates, live, density, expandedSteps, onToggleStep, selectedActivityId, selectedEventId, cursor, session, sessionCount, onReturnLive, onSelectActivity, onSelectPublicEvent, onSelectMotion, onSelectDelegate, onSelectStep, jumpRequest } = props;
 
   // Local follow-latest (per run); the caller is notified on change.
   const [followLatest, setFollowLatest] = useState(true);
@@ -67,13 +71,6 @@ export function ProceedingsSurface(props: ProceedingsSurfaceProps) {
   return (
     <div className="ws-surface ws-surface--proceedings">
       <SessionBar session={session} sessionCount={sessionCount} />
-      {hasEarlier ? (
-        <div className="stream-load-earlier">
-          <button type="button" className="btn btn--ghost btn--sm" onClick={onLoadEarlier} disabled={loadingEarlier}>
-            {loadingEarlier ? 'Loading earlier events…' : 'Load earlier events'}
-          </button>
-        </div>
-      ) : null}
       <ProceedingsStream
         run={run}
         stepsVm={stepsVm}
@@ -82,7 +79,6 @@ export function ProceedingsSurface(props: ProceedingsSurfaceProps) {
         live={live}
         followLatest={followLatest}
         density={density}
-        onDensityChange={onDensityChange}
         expandedSteps={expandedSteps}
         onToggleStep={onToggleStep}
         selectedActivityId={selectedActivityId}
@@ -92,10 +88,35 @@ export function ProceedingsSurface(props: ProceedingsSurfaceProps) {
         onFollowLatest={setFollowLatest}
         onSelectActivity={onSelectActivity}
         onSelectPublicEvent={onSelectPublicEvent}
+        onSelectMotion={onSelectMotion}
         onSelectDelegate={onSelectDelegate}
         onSelectStep={onSelectStep}
         jumpRequest={jumpRequest}
+        sessionsActive={props.sessionsActive}
+        onOpenSessions={props.onOpenSessions}
+        onOpenWorkspaceControls={props.onOpenWorkspaceControls}
+        onPreviewActivity={props.onPreviewActivity}
       />
     </div>
   );
 }
+
+/** Inspector selection must not rebuild the full chronological stream. */
+export const ProceedingsSurface = memo(ProceedingsSurfaceInner, (previous, next) => (
+  previous.run === next.run
+  && previous.stepsVm === next.stepsVm
+  && previous.moments === next.moments
+  && previous.delegates === next.delegates
+  && previous.live === next.live
+  && previous.density === next.density
+  && previous.expandedSteps === next.expandedSteps
+  && previous.cursor === next.cursor
+  && previous.session === next.session
+  && previous.sessionCount === next.sessionCount
+  && previous.jumpRequest === next.jumpRequest
+  && previous.hasEarlier === next.hasEarlier
+  && previous.loadingEarlier === next.loadingEarlier
+  && previous.sessionsActive === next.sessionsActive
+  && previous.selectedActivityId === next.selectedActivityId
+  && previous.selectedEventId === next.selectedEventId
+));

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SqliteRuntimeDeliveryBroker, type RuntimeDelivery } from '../../packages/application/src/runtime-delivery-broker.js';
+import { RuntimeEventService } from '../../packages/application/src/runtime-event-service.js';
 import type { RuntimeEvent } from '../../packages/domain/src/runtime-event.js';
 import type { RuntimeEventStore } from '../../packages/ports/src/index.js';
 import type { CommitteeStreamProjector } from '../../packages/application/src/stream-projector.js';
@@ -37,6 +38,15 @@ class FakeStore implements RuntimeEventStore {
   }
 }
 
+class AppendableFakeStore extends FakeStore {
+  append(input: Parameters<RuntimeEventStore['append']>[0]): RuntimeEvent {
+    const events = this.events.get(input.runId) ?? [];
+    const appended = event(input.runId, events.length + 1);
+    this.events.set(input.runId, [...events, appended]);
+    return appended;
+  }
+}
+
 /** Records every projector application; can fail the first application. */
 class FakeProjector {
   applied: Array<{ runId: string; streamSeq: number }> = [];
@@ -62,6 +72,21 @@ function setup() {
 }
 
 describe('SqliteRuntimeDeliveryBroker (§8)', () => {
+  it('does not publish an appended event until its outer transaction commits', () => {
+    const store = new AppendableFakeStore();
+    const broker = new SqliteRuntimeDeliveryBroker(store);
+    const delivered: RuntimeDelivery[] = [];
+    broker.subscribe((delivery) => delivered.push(delivery));
+    const callbacks: Array<() => void> = [];
+    const spine = new RuntimeEventService(store, broker, { afterCommit: (callback) => callbacks.push(callback) });
+
+    spine.emit({ runId: 'run-a', eventType: 'test.event', authority: 'observational', visibility: 'system', channel: 'technical', payload: {} });
+    expect(delivered).toEqual([]);
+
+    for (const callback of callbacks) callback();
+    expect(delivered.map((item) => item.event.streamSeq)).toEqual([1]);
+  });
+
   it('publishThrough delivers the arriving event and contiguous above, in order', () => {
     const { store, broker, delivered } = setup();
     store.events.set('run-a', [event('run-a', 1), event('run-a', 2), event('run-a', 3)]);
@@ -91,6 +116,18 @@ describe('SqliteRuntimeDeliveryBroker (§8)', () => {
     // New durable events after the seed fan on the next catch-up.
     store.events.set('run-a', [event('run-a', 1), event('run-a', 2), event('run-a', 3)]);
     broker.catchUpRun('run-a');
+    expect(delivered.map((item) => item.event.streamSeq)).toEqual([3]);
+  });
+
+  it('initializes an absent cursor at a captured replay tail and catches later events', () => {
+    const { store, broker, delivered } = setup();
+    store.events.set('run-a', [event('run-a', 1), event('run-a', 2), event('run-a', 3)]);
+
+    // An SSE connection captured tail 2. Another process committed 3 before
+    // this process began its first catch-up.
+    broker.initializeCursorIfAbsent('run-a', 2);
+    broker.catchUpRun('run-a');
+
     expect(delivered.map((item) => item.event.streamSeq)).toEqual([3]);
   });
 

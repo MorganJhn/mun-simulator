@@ -18,6 +18,20 @@ export interface PendingMemoryWrite {
   codePoints: number;
 }
 
+export interface PendingDelegateMessage {
+  id: string;
+  senderDelegateId: string;
+  recipientDelegateId: string;
+  subject: string | null;
+  text: string;
+  textHash: string;
+  authorControllerType: 'agent' | 'human' | 'assisted';
+  authorPrincipalId: string | null;
+  authorInvocationId: string | null;
+  authorActivityId: string | null;
+  authorCommandId: string | null;
+}
+
 /** Shared-state effects that only a committed step may apply (§4.1). */
 /** A motion raised in a motion window, generic across all four kinds
  * (§ Phase 2): the payload is persisted canonically with its hash. */
@@ -34,6 +48,7 @@ export interface PendingMotion {
 
 export interface CommitEffects {
   memoryWrites?: PendingMemoryWrite[];
+  delegateMessages?: PendingDelegateMessage[];
   motions?: PendingMotion[];
   ballots?: Array<{
     id: string;

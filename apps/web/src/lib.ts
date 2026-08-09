@@ -19,6 +19,11 @@ export const fallbackDraft = (): DraftSettings => ({
     conferenceContinuations: 8,
     speechRate: 130,
   },
+  messaging: {
+    enabled: true,
+    mode: 'round_robin',
+    intervalTurns: 6,
+  },
 });
 
 const buildOperatorToken = (): string | undefined => {

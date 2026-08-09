@@ -45,14 +45,23 @@ export class PromptContextBuilder {
    * user turn (room context line, invocation prompt, procedural snapshot,
    * opportunity line). */
   buildPrompt(run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, session: SessionInfo | undefined, allowedTools: ToolName[]): ProviderMessage[] {
+    const scenario = this.store.scenario(run.id);
     // §audit PERF-01: bounded public tail after the delegate cursor — never
     // the full history.
     const unseen = this.store.publicEventsAfter(run.id, session?.cursor ?? 0, 400).map((item) => item.content);
-    const scenario = this.store.scenario(run.id);
     const mandatory = isMandatoryInvocation(reason);
     // §Phase-4: room turns carry their committed room context inline so the
     // deterministic mock can script from state alone (no invented ids).
     let roomContextLine = '';
+    const privateNotes = this.store.delegateMessageRows(run.id, delegate.id)
+      .filter((row) => String(row.sender_delegate_id) !== delegate.id)
+      .slice(-20)
+      .map((row) => ({ id: row.id, senderDelegateId: row.sender_delegate_id, subject: row.subject, text: row.text, createdAt: row.created_at }));
+    if (privateNotes.length > 0) roomContextLine += `PRIVATE_NOTE_INBOX ${JSON.stringify(privateNotes)}\n\n`;
+    if (reason === 'note_passing') {
+      const peers = this.store.delegates(run.id).filter((item) => item.id !== delegate.id).map((item) => ({ id: item.id, country: item.country }));
+      roomContextLine += `NOTE_PASSING_CONTEXT ${JSON.stringify({ peers })}\n\n`;
+    }
     if (reason === 'substream_room_turn') {
       const parsed = parseRoomOpportunityId(opportunityId);
       if (parsed) {
@@ -87,11 +96,15 @@ export class PromptContextBuilder {
         roomContextLine = `PRESENTATION_CONTEXT ${JSON.stringify({ draftResolutionId: session.draftResolutionId, revision: session.approvedRevision ?? 0, clauseIds, sponsorIds: session.presentingSponsorIds ?? [], leadSponsorId: session.leadSponsorId ?? null, activeQuestionId: session.activeQuestionId ?? null })}\n\n`;
       }
     }
+    const sessionHistory = session?.history ?? [];
+    const operatorGuidance = sessionHistory.filter((message) => message.role === 'user' && message.content.startsWith('OPERATOR_GUIDANCE\n'));
+    const modelHistory = sessionHistory.filter((message) => !(message.role === 'user' && message.content.startsWith('OPERATOR_GUIDANCE\n')));
     return [
-      { role: 'system', content: buildProtocolPrompt() },
-      { role: 'system', content: buildAssignmentPrompt({ country: delegate.country, committee: scenario.committee, agenda: scenario.agenda, knowledgeDate: scenario.knowledgeDate }) },
-      ...(session?.history ?? []),
-      { role: 'user', content: `${roomContextLine}${buildInvocationPrompt({ reason, publicEvents: unseen, phase: run.phase, tools: allowedTools, obligation: mandatory ? 'mandatory' : 'optional' })}\n\nProcedure snapshot:\n${JSON.stringify(buildDelegateProceduralView({ store: this.store, documents: this.documents, run, state: this.store.state(run.id) as unknown as ProceduralState, delegateId: delegate.id }))}\n\nOpportunity ID: ${opportunityId}.` },
+      { role: 'system', content: buildProtocolPrompt(scenario.prompts?.protocol ?? '') },
+      { role: 'system', content: buildAssignmentPrompt({ country: delegate.country, committee: scenario.committee, agenda: scenario.agenda, knowledgeDate: scenario.knowledgeDate, custom: scenario.prompts?.assignment ?? '' }) },
+      ...modelHistory,
+      ...operatorGuidance,
+      { role: 'user', content: `${roomContextLine}${buildInvocationPrompt({ reason, publicEvents: unseen, phase: run.phase, tools: allowedTools, obligation: mandatory ? 'mandatory' : 'optional' })}${(reason.startsWith('preparation') ? scenario.prompts?.preparation ?? '' : scenario.prompts?.conference ?? '').trim() ? `\n\nPhase instructions:\n${reason.startsWith('preparation') ? scenario.prompts?.preparation ?? '' : scenario.prompts?.conference ?? ''}` : ''}\n\nProcedure snapshot:\n${JSON.stringify(buildDelegateProceduralView({ store: this.store, documents: this.documents, run, state: this.store.state(run.id) as unknown as ProceduralState, delegateId: delegate.id }))}\n\nOpportunity ID: ${opportunityId}.` },
     ];
   }
 }

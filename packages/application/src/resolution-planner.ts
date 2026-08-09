@@ -27,6 +27,7 @@ const delegateActivityType: Record<string, ActivityType> = Object.fromEntries(
 const systemActivityType: Record<ProceduralPhase, ActivityType> = {
   preparation: 'chair_ruling',
   conference_reset: 'conference_session_reset',
+  note_passing: 'chair_ruling',
   motion_window: 'chair_ruling',
   motion_validation: 'validate_and_order_motions',
   motion_ballot: 'chair_ruling',
@@ -38,6 +39,7 @@ export function resolutionTypeFor(phase: ProceduralPhase): string {
   switch (phase) {
     case 'preparation': return 'research_assignment';
     case 'conference_reset': return 'conference_reset';
+    case 'note_passing': return 'note_passing';
     case 'motion_window': return 'motion_window';
     case 'motion_validation': return 'motion_validation';
     case 'motion_ballot': return 'motion_ballot';
@@ -62,6 +64,7 @@ interface StateView {
   preparationFinalizations?: Record<string, number>;
   activeSession?: { kind?: string; stage?: string } | null;
   pendingPoint?: { eventId: string; delegateId: string; target: string; pointType: string; content: string } | null;
+  notePassingCursor?: number;
 }
 
 /** Compaction step: one delegate activity, system-triggered. */
@@ -118,6 +121,15 @@ export function planNextStep(input: {
     case 'motion_validation':
       add(systemActivity(run, workerEpoch, 1, retryOrdinal, systemActivityType[phase]));
       break;
+    case 'note_passing': {
+      const messaging = run.config.messaging;
+      const participants = messaging?.mode === 'all_at_interval'
+        ? delegates
+        : delegates.length > 0 ? [delegates[(state.notePassingCursor ?? 0) % delegates.length]!] : [];
+      for (const delegate of participants) add(delegateActivity(run, workerEpoch, activities.length + 1, retryOrdinal, delegate, 'note_passing', `opp_note_${run.stepSeq + 1}_${delegate.id}`));
+      if (participants.length === 0) add(systemActivity(run, workerEpoch, 1, retryOrdinal, 'chair_ruling', 'note_passing.empty'));
+      break;
+    }
     case 'motion_window':
       for (const delegate of delegates) add(delegateActivity(run, workerEpoch, activities.length + 1, retryOrdinal, delegate, 'motion_intent', `opp_motion_${run.stepSeq + 1}_${delegate.id}`));
       break;

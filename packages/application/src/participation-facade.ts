@@ -11,7 +11,7 @@ import type { HarnessDatabase } from '../../persistence/src/index.js';
 import type { DelegateActionSubmission, DelegateControlAssignment, DelegateControllerType } from '../../contracts/src/index.js';
 import type { RunBlockingState } from '../../domain/src/run-control.js';
 import type { RuntimeEventService } from './runtime-event-service.js';
-import { DelegateControlService, type DelegateMessageInput, type ParticipationWindowView } from './delegate-control-service.js';
+import { DelegateControlService, type DelegateMessageInput, type OperatorGuidanceView, type ParticipationWindowView } from './delegate-control-service.js';
 import type { DelegateGrant } from './visibility.js';
 import type { RunLifecycleService } from './run-lifecycle.js';
 
@@ -61,6 +61,10 @@ export class ParticipationFacade {
   listDelegateSubmissions(runId: string): Array<Record<string, unknown>> { return this.delegateControl(runId).submissions(runId); }
   sendDirectNote(runId: string, input: Omit<DelegateMessageInput, 'runId'>): Record<string, unknown> { return this.delegateControl(runId).sendDirectNote(runId, { ...input, runId }); }
   listDirectNotes(runId: string): Array<Record<string, unknown>> { return this.delegateControl(runId).notes(runId); }
+  sendOperatorGuidance(runId: string, delegateId: string, text: string, commandId: string): OperatorGuidanceView {
+    return this.delegateControl(runId).sendOperatorGuidance(runId, delegateId, text, commandId);
+  }
+  listOperatorGuidance(runId: string): OperatorGuidanceView[] { return this.delegateControl(runId).operatorGuidance(runId); }
 
   /** §audit CTRL-02: the authoritative blocking state. An open window with
    * an open opportunity for a human/assisted-controlled delegate who has

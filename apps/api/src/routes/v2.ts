@@ -96,10 +96,20 @@ export function registerV2Routes(server: FastifyInstance, app: HarnessApplicatio
     catch(error){const view=toHttpError(error);reply.raw.statusCode=view.status;return reply.send({error:{code:view.code,message:view.message,request_id:request.id,details:view.details}});}
   });
   server.get('/api/v2/runs/:runId/submissions',{schema:{params:IdParamsSchema,response:{403:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;return app.listDelegateSubmissions(runId);});
-  server.get('/api/v2/runs/:runId/notes',{schema:{params:IdParamsSchema,response:{403:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;return app.listDirectNotes(runId);});
+  server.get('/api/v2/runs/:runId/notes',{schema:{params:IdParamsSchema,querystring:{type:'object',properties:{delegateId:{type:'string'},otherDelegateId:{type:'string'},activityId:{type:'string'}},additionalProperties:false},response:{403:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;const query=request.query as {delegateId?:string;otherDelegateId?:string;activityId?:string};let rows=app.listDirectNotes(runId);if(query.delegateId)rows=rows.filter((row)=>String(row.sender_delegate_id)===query.delegateId||String(row.recipient_json).includes(`\"${query.delegateId}\"`));if(query.otherDelegateId)rows=rows.filter((row)=>String(row.sender_delegate_id)===query.otherDelegateId||String(row.recipient_json).includes(`\"${query.otherDelegateId}\"`));if(query.activityId)rows=rows.filter((row)=>String(row.context_id)===query.activityId);return rows;});
   server.post('/api/v2/runs/:runId/notes',{schema:{params:IdParamsSchema,body:{type:'object',properties:{senderDelegateId:{type:'string'},recipientKind:{enum:['delegate','group','chair','all']},recipientJson:{type:'string'},subject:{type:'string'},text:{type:'string'},contextKind:{type:'string'},contextId:{type:['string','null']}},required:['senderDelegateId','recipientKind','recipientJson','text'],additionalProperties:false},response:{400:ErrorResponseSchema,403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request,reply)=>{
     const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;
     try{return app.sendDirectNote(runId,request.body as Parameters<typeof app.sendDirectNote>[1]);}
+    catch(error){const view=toHttpError(error);reply.raw.statusCode=view.status;return reply.send({error:{code:view.code,message:view.message,request_id:request.id,details:view.details}});}
+  });
+  server.get('/api/v2/runs/:runId/guidance',{schema:{params:IdParamsSchema,response:{403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request,reply)=>{
+    const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;
+    return app.listOperatorGuidance(runId);
+  });
+  server.post('/api/v2/runs/:runId/delegates/:delegateId/guidance',{schema:{params:DelegateParamsSchema,body:{type:'object',properties:{text:{type:'string',minLength:1,maxLength:4000}},required:['text'],additionalProperties:false},response:{400:ErrorResponseSchema,403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request,reply)=>{
+    const params=request.params as {runId:string;delegateId:string};if(!guardOperator(request,reply,params.runId))return;
+    const key=idempotencyKey(request,reply);if(!key)return;
+    try{return app.sendOperatorGuidance(params.runId,params.delegateId,(request.body as {text:string}).text,key);}
     catch(error){const view=toHttpError(error);reply.raw.statusCode=view.status;return reply.send({error:{code:view.code,message:view.message,request_id:request.id,details:view.details}});}
   });
   // §Phase-7 position-paper workflow (Phase 3 substrate; private).

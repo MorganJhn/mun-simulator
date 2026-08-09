@@ -4,7 +4,7 @@ import { OpaqueId } from './api.js';
 import { MOTION_TYPE_VALUES, ROOM_ACTION_VALUES, ROOM_TURN_TERMINAL_VALUES, VOTE_CHOICE_VALUES } from './enums.js';
 import { DocumentOperationSchema } from './documents.js';
 
-export const TOOL_NAMES = ['search_sources', 'read_source', 'read_research_bank', 'write_research_bank', 'end_preparation', 'read_conference_notes', 'write_conference_notes', 'read_transcript', 'inspect_current_state', 'raise_motion', 'request_floor', 'give_speech', 'raise_point', 'answer_point', 'cast_vote', 'end_turn', 'submit_room_turn', 'request_cotw_floor', 'give_cotw_speech', 'present_draft_resolution', 'ask_draft_resolution_question', 'answer_draft_resolution_question'] as const;
+export const TOOL_NAMES = ['search_sources', 'read_source', 'read_research_bank', 'write_research_bank', 'end_preparation', 'read_conference_notes', 'write_conference_notes', 'read_direct_notes', 'send_direct_note', 'read_diplomatic_channels', 'send_channel_message', 'read_crisis_updates', 'submit_crisis_response', 'read_transcript', 'inspect_current_state', 'raise_motion', 'request_floor', 'give_speech', 'raise_point', 'answer_point', 'cast_vote', 'end_turn', 'submit_room_turn', 'request_cotw_floor', 'give_cotw_speech', 'present_draft_resolution', 'ask_draft_resolution_question', 'answer_draft_resolution_question'] as const;
 export type ToolName = typeof TOOL_NAMES[number];
 
 export const ToolSchemas = {
@@ -15,6 +15,34 @@ export const ToolSchemas = {
   end_preparation: Type.Object({ outcome: Type.Literal('complete') }, { additionalProperties: false }),
   read_conference_notes: Type.Object({ revision: Type.Literal('latest') }, { additionalProperties: false }),
   write_conference_notes: Type.Object({ content: Type.String({ minLength: 0, maxLength: 8000 }), expected_revision: Type.Integer({ minimum: 0 }) }, { additionalProperties: false }),
+  read_direct_notes: Type.Object({
+    scope: Type.Union([Type.Literal('inbox'), Type.Literal('conversation'), Type.Literal('all')]),
+    other_delegate_id: Type.Optional(OpaqueId()),
+    max_messages: Type.Integer({ minimum: 1, maximum: 50 }),
+  }, { additionalProperties: false }),
+  send_direct_note: Type.Object({
+    recipient_delegate_id: OpaqueId(),
+    subject: Type.Optional(Type.String({ minLength: 1, maxLength: 160 })),
+    text: Type.String({ minLength: 1, maxLength: 4000 }),
+  }, { additionalProperties: false }),
+  read_diplomatic_channels: Type.Object({
+    scope: Type.Union([Type.Literal('open'), Type.Literal('all')]),
+    max_messages_per_channel: Type.Integer({ minimum: 1, maximum: 50 }),
+  }, { additionalProperties: false }),
+  send_channel_message: Type.Object({
+    opportunity_id: OpaqueId(),
+    channel_id: OpaqueId(),
+    text: Type.String({ minLength: 1, maxLength: 4000 }),
+  }, { additionalProperties: false }),
+  read_crisis_updates: Type.Object({ scope: Type.Union([Type.Literal('active'), Type.Literal('all')]) }, { additionalProperties: false }),
+  submit_crisis_response: Type.Object({
+    opportunity_id: OpaqueId(),
+    crisis_id: OpaqueId(),
+    response_type: Type.Union([Type.Literal('public_directive'), Type.Literal('private_directive'), Type.Literal('communique'), Type.Literal('portfolio_action')]),
+    text: Type.String({ minLength: 1, maxLength: 8000 }),
+    visibility: Type.Union([Type.Literal('public'), Type.Literal('chair_private')]),
+    target_delegate_ids: Type.Array(OpaqueId(), { maxItems: 12 }),
+  }, { additionalProperties: false }),
   read_transcript: Type.Object({ anchor_event_id: OpaqueId(), max_events: Type.Integer({ minimum: 1, maximum: 50 }) }, { additionalProperties: false }),
   inspect_current_state: Type.Object({ scope: Type.Literal('current') }, { additionalProperties: false }),
   // Union of complete objects (not an intersection): an intersection whose

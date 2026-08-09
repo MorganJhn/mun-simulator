@@ -83,6 +83,7 @@ export class HarnessDatabase {
   }
 
   transaction<T>(work: () => T): T { return this.kernel.transaction(work); }
+  afterCommit(callback: () => void): void { this.kernel.afterCommit(callback); }
   close(): void { this.kernel.close(); }
   schemaVersion(): number { return this.kernel.schemaVersion(); }
 

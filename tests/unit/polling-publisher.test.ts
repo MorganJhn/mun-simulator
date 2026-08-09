@@ -82,6 +82,10 @@ class FakeBroker implements RuntimeDeliveryBroker {
   seedAtTail(runId: string): number {
     return this.store.latestSequence(runId);
   }
+  initializeCursorIfAbsent(runId: string, replayTail: number): number {
+    if (!this.deliveredUpTo.has(runId)) this.deliveredUpTo.set(runId, replayTail);
+    return this.deliveredUpTo.get(runId)!;
+  }
   cursor(_runId: string): number {
     return 0;
   }

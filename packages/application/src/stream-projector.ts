@@ -97,6 +97,12 @@ export class CommitteeStreamProjector {
     }
     // §9.3: a shadow rebuild owns the projection until its flip — normal
     // catch-up must not interleave with the next generation's chunks.
+    if (this.moments.isRebuilding(runId, PROJECTOR_NAME)
+      && (state?.rebuildLeaseExpiresAt === null || (state?.rebuildLeaseExpiresAt !== undefined && Date.parse(state.rebuildLeaseExpiresAt) <= Date.now()))) {
+      // A crashed owner cannot wedge readers forever. claimRebuild performs
+      // the owner-token CAS and starts a clean shadow generation.
+      this.rebuild(runId);
+    }
     if (this.moments.isRebuilding(runId, PROJECTOR_NAME)) {
       return { applied: 0, lastStreamSeq: this.latestProjectedSeq(runId), complete: false };
     }
@@ -106,7 +112,10 @@ export class CommitteeStreamProjector {
     while (cursor < upto) {
       if (options?.maxEvents !== undefined && applied >= options.maxEvents) break;
       if (deadlineMs !== undefined && Date.now() >= deadlineMs) break;
-      const events = this.spine.store.list(runId, cursor, Math.min(PROJECTION_BATCH_SIZE, upto - cursor));
+      const remainingBudget = options?.maxEvents === undefined
+        ? PROJECTION_BATCH_SIZE
+        : Math.min(PROJECTION_BATCH_SIZE, options.maxEvents - applied);
+      const events = this.spine.store.list(runId, cursor, Math.min(remainingBudget, upto - cursor));
       if (events.length === 0) break;
       this.store.transaction(() => {
         for (const event of events) {
@@ -117,7 +126,9 @@ export class CommitteeStreamProjector {
         }
         this.flushEffects();
       });
-      cursor = events.at(-1)!.streamSeq;
+      // A budget may end inside a fetched page. The persisted projection
+      // state, not the page end, is the authoritative applied cursor.
+      cursor = this.latestProjectedSeq(runId);
     }
     return { applied, lastStreamSeq: cursor, complete: cursor >= upto };
   }
@@ -195,11 +206,8 @@ export class CommitteeStreamProjector {
   rebuild(runId: string): { appliedEvents: number; lastStreamSeq: number; projectionVersion: number; alreadyInProgress: boolean } {
     // §10.7: the claim (lease + next generation) is one statement — a
     // competing claim neither advances the generation nor touches anything.
-    let alreadyInProgress = false;
-    this.store.transaction(() => {
-      alreadyInProgress = !this.moments.claimRebuild(runId, PROJECTOR_NAME);
-    });
-    if (alreadyInProgress) {
+    const owner = this.store.transaction(() => this.moments.claimRebuild(runId, PROJECTOR_NAME));
+    if (owner === undefined) {
       return { appliedEvents: 0, lastStreamSeq: this.spine.latestSeq(runId), projectionVersion: PROJECTION_VERSION, alreadyInProgress: true };
     }
     // The write generation is now G+1 (live apply() during the rebuild is
@@ -208,22 +216,30 @@ export class CommitteeStreamProjector {
     let applied = 0;
     let cursor = 0;
     let lastAppliedSeq = 0;
-    while (cursor < tail) {
-      const events = this.spine.store.list(runId, cursor, Math.min(PROJECTION_BATCH_SIZE, tail - cursor));
-      if (events.length === 0) break;
-      this.store.transaction(() => {
-        for (const event of events) {
-          this.apply(event);
-          applied += 1;
+    try {
+      while (cursor < tail) {
+        if (!this.store.transaction(() => this.moments.renewRebuild(runId, PROJECTOR_NAME, owner))) {
+          return { appliedEvents: 0, lastStreamSeq: this.spine.latestSeq(runId), projectionVersion: PROJECTION_VERSION, alreadyInProgress: true };
         }
-        this.flushEffects();
-      });
-      lastAppliedSeq = events.at(-1)!.streamSeq;
-      cursor = lastAppliedSeq;
+        const events = this.spine.store.list(runId, cursor, Math.min(PROJECTION_BATCH_SIZE, tail - cursor));
+        if (events.length === 0) break;
+        this.store.transaction(() => {
+          for (const event of events) {
+            this.apply(event);
+            applied += 1;
+          }
+          this.flushEffects();
+        });
+        lastAppliedSeq = events.at(-1)!.streamSeq;
+        cursor = lastAppliedSeq;
+      }
+    } catch (error) {
+      this.store.transaction(() => this.moments.abortRebuild(runId, PROJECTOR_NAME, owner));
+      throw error;
     }
     // §9.3: the atomic flip — the next generation becomes the readable one,
     // the rebuilt tail anchors the offset, the lease releases. One UPDATE.
-    const flipped = this.store.transaction(() => this.moments.flipProjection(runId, PROJECTOR_NAME, PROJECTION_VERSION, lastAppliedSeq));
+    const flipped = this.store.transaction(() => this.moments.flipProjection(runId, PROJECTOR_NAME, PROJECTION_VERSION, lastAppliedSeq, owner));
     if (!flipped) {
       // The lease vanished mid-build (competing release) — nothing to do.
       return { appliedEvents: 0, lastStreamSeq: this.spine.latestSeq(runId), projectionVersion: PROJECTION_VERSION, alreadyInProgress: true };

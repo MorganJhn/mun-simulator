@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { FileText, Lock } from 'lucide-react';
+import { ArrowLeft, FileText, Lock } from 'lucide-react';
 import type { CommitteeDocumentView, Delegate } from '../../types.js';
 import { useDocument, useDocumentRevisions } from '../../api/document-queries.js';
 import {
@@ -50,7 +50,7 @@ export function DocumentWorkspaceSurface({ runId, documentId, documents, delegat
   return (
     <div className="ws-surface ws-surface--document">
       <header className="document-workspace__header">
-        <button type="button" className="btn btn--ghost btn--sm" onClick={onBack}>← All documents</button>
+        <button type="button" className="btn btn--ghost btn--sm" onClick={onBack}><ArrowLeft size={14} aria-hidden="true" />All documents</button>
         <div className="document-workspace__identity">
           <h2 className="document-workspace__title">{vm.typeLabel}</h2>
           <div className="document-workspace__meta">

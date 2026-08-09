@@ -73,6 +73,13 @@ export interface DelegateMessageInput {
   contextId?: string | null;
 }
 
+export interface OperatorGuidanceView {
+  id: string;
+  delegateId: string;
+  text: string;
+  createdAt: string;
+}
+
 export interface DelegateControlServiceContext {
   /** resolve the currently committed step id (the anchor for notes/windows) */
   currentStepId(runId: string): string | null;
@@ -918,7 +925,21 @@ export class DelegateControlService {
     if (!delegate) throw Object.assign(new Error('The sender is not on the roster.'), { code: 'invalid_request' });
     const stepId = this.ctx.currentStepId(runId);
     if (!stepId) throw Object.assign(new Error('No committed step anchors the note yet.'), { code: 'invalid_request' });
-    const id = `note_${runId}_${sha256Canonical(input).slice(0, 16)}`;
+    const text = input.text.trim();
+    if (!text || [...text].length > 4000) throw Object.assign(new Error('A note must contain between 1 and 4000 characters.'), { code: 'invalid_request' });
+    if (input.subject !== undefined && [...input.subject].length > 160) throw Object.assign(new Error('A note subject cannot exceed 160 characters.'), { code: 'invalid_request' });
+    let recipientDelegateIds: string[] = [];
+    try {
+      const parsed = JSON.parse(input.recipientJson) as unknown;
+      if (Array.isArray(parsed)) recipientDelegateIds = parsed.filter((item): item is string => typeof item === 'string');
+      else if (parsed && typeof parsed === 'object' && typeof (parsed as { delegateId?: unknown }).delegateId === 'string') recipientDelegateIds = [(parsed as { delegateId: string }).delegateId];
+    } catch { /* The validation below reports an invalid recipient. */ }
+    if (input.recipientKind === 'all') recipientDelegateIds = this.store.delegates(runId).map((item) => item.id).filter((id) => id !== input.senderDelegateId);
+    recipientDelegateIds = [...new Set(recipientDelegateIds)];
+    if ((input.recipientKind === 'delegate' || input.recipientKind === 'group') && recipientDelegateIds.length === 0) throw Object.assign(new Error('Select at least one delegate recipient.'), { code: 'invalid_request' });
+    const rosterIds = new Set(this.store.delegates(runId).map((item) => item.id));
+    if (recipientDelegateIds.some((id) => !rosterIds.has(id))) throw Object.assign(new Error('A note recipient is not on the roster.'), { code: 'invalid_request' });
+    const id = `note_${sha256Canonical({ runId, stepId, input: { ...input, text } }).slice(0, 24)}`;
     this.store.insertDelegateMessage({
       id,
       runId,
@@ -928,22 +949,84 @@ export class DelegateControlService {
       recipientKind: input.recipientKind,
       recipientJson: input.recipientJson,
       subject: input.subject ?? null,
-      text: input.text,
-      textHash: sha256Canonical({ text: input.text }),
+      text,
+      textHash: sha256Canonical({ text }),
       authorControllerType: this.controllerTypeOf(runId, input.senderDelegateId),
       authorPrincipalId: null,
       authorInvocationId: null,
       authorCommandId: null,
       committedStepId: stepId,
     });
-    // Delivery log — one row per note, anchored to the same committed step.
-    let recipientDelegateId: string | null = null;
-    try { const parsed = JSON.parse(input.recipientJson) as { delegateId?: string }; if (typeof parsed.delegateId === 'string') recipientDelegateId = parsed.delegateId; } catch { /* recipient_json may be a bare label */ }
-    this.store.insertDelegateMessageDelivery({ id: `dly_${id}`, runId, messageId: id, recipientDelegateId, recipientKind: input.recipientKind, deliveredStepId: stepId });
+    // One durable delivery row per delegate recipient. Chair-only notes keep
+    // one null-recipient audit row.
+    if (recipientDelegateIds.length === 0) this.store.insertDelegateMessageDelivery({ id: `dly_${id}`, runId, messageId: id, recipientDelegateId: null, recipientKind: input.recipientKind, deliveredStepId: stepId });
+    else for (const recipientDelegateId of recipientDelegateIds) this.store.insertDelegateMessageDelivery({ id: `dly_${id}_${recipientDelegateId}`, runId, messageId: id, recipientDelegateId, recipientKind: input.recipientKind, deliveredStepId: stepId });
     return this.store.delegateMessageRows(runId, input.senderDelegateId).find((row) => row.id === id)!;
   }
 
   notes(runId: string, delegateId?: string): Array<Record<string, unknown>> {
     return this.store.delegateMessageRows(runId, delegateId);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Operator guidance
+  // ---------------------------------------------------------------------------
+
+  /** Add a durable operator message to one active preparation session. The
+   * next provider invocation receives it through the normal session history.
+   * The dedicated id prefix keeps this intervention distinct from model and
+   * delegate messages in the private audit record. */
+  sendOperatorGuidance(runId: string, delegateId: string, text: string, commandId: string): OperatorGuidanceView {
+    const run = this.store.getRun(runId);
+    if (!run) throw Object.assign(new Error('Run not found'), { code: 'not_found' });
+    if (run.phase !== 'preparation') throw Object.assign(new Error('Operator guidance is only available during preparation.'), { code: 'invalid_request' });
+    if (!this.store.delegates(runId).some((delegate) => delegate.id === delegateId)) {
+      throw Object.assign(new Error('The delegate is not on the roster.'), { code: 'not_found' });
+    }
+    const message = text.trim();
+    if (!message) throw Object.assign(new Error('Guidance text is required.'), { code: 'invalid_request' });
+    const session = this.store.activeSessionInfo(runId, delegateId, 'preparation');
+    if (!session) throw Object.assign(new Error('The delegate has no active preparation session.'), { code: 'invalid_request' });
+    const createdAt = new Date().toISOString();
+    const id = `pmsg_guidance_${createHash('sha256').update(`${runId}:${delegateId}:${commandId}`).digest('hex').slice(0, 24)}`;
+    const content = `OPERATOR_GUIDANCE\n${message}`;
+    this.store.saveProviderMessage(
+      id,
+      runId,
+      session.id,
+      null,
+      0,
+      'user',
+      content,
+      JSON.stringify({ role: 'user', content }),
+      null,
+      null,
+      null,
+      null,
+      'committed',
+      createdAt,
+    );
+    return { id, delegateId, text: message, createdAt };
+  }
+
+  operatorGuidance(runId: string): OperatorGuidanceView[] {
+    const sessionOwners = new Map<string, string>();
+    for (const delegate of this.store.delegates(runId)) {
+      const session = this.store.activeSessionInfo(runId, delegate.id, 'preparation');
+      if (session) sessionOwners.set(session.id, delegate.id);
+    }
+    return (this.store.listProviderMessages(runId) as Array<Record<string, unknown>>)
+      .filter((row) => String(row.id).startsWith('pmsg_guidance_') && row.record_state === 'committed')
+      .flatMap((row) => {
+        const delegateId = sessionOwners.get(String(row.session_id));
+        if (!delegateId) return [];
+        const content = String(row.normalized_content ?? '');
+        return [{
+          id: String(row.id),
+          delegateId,
+          text: content.replace(/^OPERATOR_GUIDANCE\n/, ''),
+          createdAt: String(row.created_at),
+        }];
+      });
   }
 }

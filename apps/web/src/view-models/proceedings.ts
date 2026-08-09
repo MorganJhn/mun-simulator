@@ -1,14 +1,15 @@
-import type { Delegate, EventTiming, Invocation, StreamMoment, ToolCallRecord, TraceEvent } from '../types.js';
+import type { Delegate, EventTiming, Invocation, InvocationTrace, StreamMoment, ToolCallRecord, TraceEvent } from '../types.js';
 import type {
   CommitteeMoment,
   CommitteeMomentKind,
   MomentAmbientRow,
   MomentOperationBundle,
   MomentPublicCard,
+  MomentReasoningRow,
   MomentToolGroup,
   MomentToolRow,
 } from '../committeeMoments.model.js';
-import { ambientLabel, ambientPastLabel, eventLabel, phaseLabel, stepPhaseGroup } from '../present.js';
+import { ambientLabel, ambientPastLabel, eventLabel, phaseLabel, stepPhaseGroup, stepPhaseLabel } from '../present.js';
 import { toolRowStatus, toolSummaryFor } from '../committeeWorkspace.model.js';
 
 // ---------------------------------------------------------------------------
@@ -63,14 +64,25 @@ export type ProceedingsOutcomeVm = {
   status: 'success' | 'failed' | 'partial';
 };
 
+/** One entry in the chronological operator feed. Public and private activity
+ * stay in their original order inside each committed step. */
+export type ProceedingsTimelineItemVm =
+  | { kind: 'public'; id: string; item: ProceedingsPublicItemVm }
+  | { kind: 'private'; id: string; item: ProceedingsPrivateItemVm }
+  | { kind: 'outcome'; id: string; result: ProceedingsOutcomeVm }
+  | { kind: 'technical'; id: string; notice: NonNullable<ProceedingsStepVm['technical']> };
+
 export type ProceedingsStepVm = {
   step: number;
+  stepId?: string | undefined;
+  stepContext: string;
   stepLabel: string;
   summary: string;
   /** Step committed time from the step boundary moment (§10.2). */
   committedAt?: string | undefined;
   publicItems: ProceedingsPublicItemVm[];
   privateItems: ProceedingsPrivateItemVm[];
+  timelineItems: ProceedingsTimelineItemVm[];
   outcome?: ProceedingsOutcomeVm | undefined;
   technical?: { id: string; label: string; text: string; time: string; severity: 'warning' | 'info' } | undefined;
   hasPublic: boolean;
@@ -92,12 +104,25 @@ const QUESTION_TYPES = new Set(['document.question_selected', 'document.question
 
 /** Humanized labels for the ambient control/status notices. */
 const CONTROL_NOTICE_LABELS: Record<string, string> = {
-  'control.play_next_requested': 'Play next requested',
-  'control.auto_start_requested': 'Auto-start requested',
-  'control.pause_after_step_requested': 'Pause after step requested',
-  'control.stop_now_requested': 'Stop requested',
-  'control.resume_requested': 'Resume requested',
+  play_next_requested: 'Advances one step',
+  auto_start_requested: 'Starts automatic play',
+  pause_after_step_requested: 'Pauses after this step',
+  stop_now_requested: 'Stops the run',
+  resume_requested: 'Resumes the run',
 };
+
+function controlNoticeLabel(moment: StreamMoment): string {
+  const action = typeof moment.metadata.action === 'string' ? moment.metadata.action : '';
+  const source = `${action} ${moment.title}`.toLowerCase();
+  for (const [key, label] of Object.entries(CONTROL_NOTICE_LABELS)) {
+    if (source.includes(key)) return label;
+  }
+  if (source.includes('run running')) return 'Run resumed';
+  if (source.includes('run paused')) return 'Run paused';
+  if (source.includes('run completed')) return 'Run completed';
+  if (source.includes('run failed')) return 'Run stopped after an error';
+  return eventLabel(moment.title.replace(/^control:\s*/i, '').replace(/^control\./i, ''));
+}
 
 /** The step sequence a moment belongs to (projection metadata). */
 export function momentStepSeq(moment: StreamMoment): number | null {
@@ -201,45 +226,121 @@ function bundleStatus(status: StreamMoment['status']): MomentOperationBundle['st
 }
 
 /** Compact ambient activity row from an activity moment. */
-function bundleFor(moment: StreamMoment, step: number, delegates: Delegate[], invocations?: Invocation[], toolCalls?: ToolCallRecord[]): MomentOperationBundle {
+function parseJson(value: string): unknown {
+  try {
+    return JSON.parse(value) as unknown;
+  } catch {
+    return value;
+  }
+}
+
+function jsonForSummary(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? '';
+  } catch {
+    return String(value);
+  }
+}
+
+function visibleActivitySummary(summary: string | null | undefined): string[] {
+  const value = summary?.trim();
+  if (!value) return [];
+  const lifecycle = /^[a-z0-9_]+\s+(?:scheduled|started|running|waiting|completed|failed|cancelled|abandoned|skipped)\.?$/i;
+  return lifecycle.test(value) ? [] : [value];
+}
+
+/** Provider reasoning for one activity across all of its invocation continuations. */
+export function reasoningRowsForActivity(
+  activityId: string,
+  invocations: Invocation[] | undefined,
+  traces: InvocationTrace[] | undefined,
+): MomentReasoningRow[] {
+  if (!invocations || !traces) return [];
+  const invocationIds = new Set(invocations.filter((item) => item.activity_id === activityId).map((item) => item.id));
+  return traces
+    .filter((trace) => invocationIds.has(trace.invocationId))
+    .flatMap((trace) => trace.messages.flatMap((message) => {
+      const content = message.reasoning?.trim();
+      if (!content) return [];
+      return [{
+        id: `reasoning-${trace.invocationId}-${message.messageOrder}`,
+        activityId,
+        invocationId: trace.invocationId,
+        createdAt: message.createdAt,
+        content,
+        ...(message.model ? { model: message.model } : {}),
+        ...(message.finishReason ? { finishReason: message.finishReason } : {}),
+        ...(message.providerRequestId ? { providerRequestId: message.providerRequestId } : {}),
+        usage: message.usage,
+      } satisfies MomentReasoningRow];
+    }))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+}
+
+function bundleFor(
+  moment: StreamMoment,
+  step: number,
+  delegates: Delegate[],
+  invocations?: Invocation[],
+  toolCalls?: ToolCallRecord[],
+  traces?: InvocationTrace[],
+): MomentOperationBundle {
   const activityId = moment.activityId ?? moment.id;
   const delegateId = moment.actorId ?? '';
   const country = delegates.find((item) => item.id === delegateId)?.country ?? delegateId;
   const label = moment.title;
   const timing: EventTiming = { startedAt: moment.startedAt };
   if (moment.completedAt !== undefined) timing.completedAt = moment.completedAt;
-  // §10.8 full-detail opt-in: tool rows come from the v1 tool-call records
-  // (fetched on demand when the density is full-detail — never on the
-  // default screen). The bundle stays tool-less otherwise.
   let toolGroups: MomentToolGroup[] = [];
   let toolCallCount = 0;
-  if (invocations !== undefined && toolCalls !== undefined) {
-    const invocation = invocations.find((item) => item.activity_id === activityId);
-    if (invocation) {
-      const calls = toolCalls
-        .filter((call) => call.invocationId === invocation.id)
-        .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
-      toolCallCount = calls.length;
-      if (calls.length > 0) {
-        const byName = new Map<string, MomentToolRow[]>();
-        for (const call of calls) {
-          const summary = toolSummaryFor(call.resultJson, call.name);
-          const row: MomentToolRow = {
-            id: `tool-${call.id}`,
-            activityId,
-            toolCallId: call.providerCallId,
-            toolName: call.name,
-            status: toolRowStatus(call.status),
-            createdAt: call.createdAt,
-            ...(summary ? { summary } : {}),
-          };
-          const rows = byName.get(call.name) ?? [];
-          rows.push(row);
-          byName.set(call.name, rows);
-        }
-        toolGroups = [...byName.entries()].map(([name, rows]) => ({ name, rows }));
+  let reasoningRows: MomentReasoningRow[] = [];
+  if (invocations !== undefined) {
+    const activityInvocations = invocations.filter((item) => item.activity_id === activityId);
+    const invocationIds = new Set(activityInvocations.map((item) => item.id));
+    const activityTraces = (traces ?? []).filter((trace) => invocationIds.has(trace.invocationId));
+    const indexedTools = new Map<string, MomentToolRow>();
+
+    for (const call of toolCalls ?? []) {
+      if (!invocationIds.has(call.invocationId)) continue;
+      const summary = toolSummaryFor(call.resultJson, call.name);
+      indexedTools.set(call.providerCallId, {
+        id: `tool-${call.id}`,
+        activityId,
+        invocationId: call.invocationId,
+        toolCallId: call.providerCallId,
+        toolName: call.name,
+        status: toolRowStatus(call.status),
+        createdAt: call.createdAt,
+        arguments: parseJson(call.argumentsJson),
+        result: parseJson(call.resultJson),
+        ...(summary ? { summary } : {}),
+      });
+    }
+
+    for (const trace of activityTraces) {
+      for (const call of trace.toolCalls) {
+        const existing = indexedTools.get(call.providerCallId);
+        const summary = toolSummaryFor(jsonForSummary(call.result), call.name);
+        indexedTools.set(call.providerCallId, {
+          id: existing?.id ?? `tool-${trace.invocationId}-${call.providerCallId}`,
+          activityId,
+          invocationId: trace.invocationId,
+          toolCallId: call.providerCallId,
+          toolName: call.name,
+          status: existing?.status ?? toolRowStatus(call.status),
+          createdAt: existing?.createdAt ?? call.createdAt,
+          arguments: call.arguments,
+          result: call.result,
+          ...(summary ? { summary } : existing?.summary ? { summary: existing.summary } : {}),
+        });
       }
     }
+
+    const rows = [...indexedTools.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+    toolCallCount = rows.length;
+    toolGroups = rows.length > 0 ? [{ name: 'chronological', rows }] : [];
+
+    reasoningRows = reasoningRowsForActivity(activityId, activityInvocations, activityTraces);
   }
   return {
     id: `amb-${activityId}`,
@@ -247,13 +348,15 @@ function bundleFor(moment: StreamMoment, step: number, delegates: Delegate[], in
     step,
     delegateId,
     country,
+    activityType: label,
     presentLabel: ambientLabel(label),
     pastLabel: ambientPastLabel(label),
     status: bundleStatus(moment.status),
     timing,
-    summaryFacts: moment.summary ? [moment.summary] : [],
+    summaryFacts: visibleActivitySummary(moment.summary),
     toolGroups,
     toolCallCount,
+    reasoningRows,
   };
 }
 
@@ -302,6 +405,7 @@ function recognitionCount(event: TraceEvent): { requesterCount: number } | undef
 type StepAccumulator = {
   publicItems: ProceedingsPublicItemVm[];
   privateItems: ProceedingsPrivateItemVm[];
+  timelineItems: ProceedingsTimelineItemVm[];
   outcome: ProceedingsOutcomeVm | undefined;
   technical: ProceedingsStepVm['technical'];
   floorRequesters: Set<string>;
@@ -380,6 +484,7 @@ export function buildProceedings(input: {
    * with tool rows. Omitted (default) → bundles stay tool-less. */
   invocations?: Invocation[];
   toolCalls?: ToolCallRecord[];
+  traces?: InvocationTrace[];
 }): ProceedingsStepVm[] {
   const ordered = [...input.moments].sort((a, b) => a.firstStreamSeq - b.firstStreamSeq || a.lastStreamSeq - b.lastStreamSeq || a.id.localeCompare(b.id));
 
@@ -421,12 +526,17 @@ export function buildProceedings(input: {
     const acc: StepAccumulator = {
       publicItems: [],
       privateItems: [],
+      timelineItems: [],
       outcome: undefined,
       technical: undefined,
       floorRequesters: new Set(),
       listenerBatches: [],
     };
     for (const moment of moments) {
+      const publicStart = acc.publicItems.length;
+      const privateStart = acc.privateItems.length;
+      const outcomeBefore = acc.outcome;
+      const technicalBefore = acc.technical;
       switch (moment.kind) {
         case 'proceeding':
           classifyPublicEvent(acc, moment, windowState);
@@ -446,7 +556,7 @@ export function buildProceedings(input: {
           break;
         }
         case 'activity': {
-          const bundle = bundleFor(moment, step, input.delegates, input.invocations, input.toolCalls);
+          const bundle = bundleFor(moment, step, input.delegates, input.invocations, input.toolCalls, input.traces);
           acc.privateItems.push({ kind: 'activity_row', id: bundle.id, bundle });
           break;
         }
@@ -471,29 +581,55 @@ export function buildProceedings(input: {
           break;
         }
         case 'control_notice': {
-          acc.privateItems.push({ kind: 'notice', id: `notice-${moment.id}`, label: CONTROL_NOTICE_LABELS[moment.title] ?? moment.title, time: moment.startedAt });
+          acc.privateItems.push({ kind: 'notice', id: `notice-${moment.id}`, label: controlNoticeLabel(moment), time: moment.startedAt });
           break;
         }
         case 'step_boundary':
           break;
       }
+      for (const item of acc.publicItems.slice(publicStart)) {
+        acc.timelineItems.push({ kind: 'public', id: item.id, item });
+      }
+      for (const item of acc.privateItems.slice(privateStart)) {
+        acc.timelineItems.push({ kind: 'private', id: item.id, item });
+      }
+      if (acc.outcome !== undefined && acc.outcome !== outcomeBefore) {
+        acc.timelineItems.push({ kind: 'outcome', id: acc.outcome.id, result: acc.outcome });
+      }
+      if (acc.technical !== undefined && acc.technical !== technicalBefore) {
+        acc.timelineItems.push({ kind: 'technical', id: acc.technical.id, notice: acc.technical });
+      }
     }
     if (acc.floorRequesters.size > 0) {
-      acc.privateItems.push({ kind: 'floor_requests', id: `floor-requests-${step}`, requesters: [...acc.floorRequesters] });
+      const item: ProceedingsPrivateItemVm = { kind: 'floor_requests', id: `floor-requests-${step}`, requesters: [...acc.floorRequesters] };
+      acc.privateItems.push(item);
+      acc.timelineItems.push({ kind: 'private', id: item.id, item });
     }
     for (const batch of acc.listenerBatches) {
-      acc.privateItems.push({ kind: 'listener_batch', id: `listener-batch-${step}`, listeners: batch.listeners, failed: batch.failed });
+      const item: ProceedingsPrivateItemVm = { kind: 'listener_batch', id: `listener-batch-${step}`, listeners: batch.listeners, failed: batch.failed };
+      acc.privateItems.push(item);
+      acc.timelineItems.push({ kind: 'private', id: item.id, item });
     }
     const boundary = boundaryByStep.get(step);
+    const stepId = typeof boundary?.metadata.committedStepId === 'string'
+      ? boundary.metadata.committedStepId
+      : moments.map((moment) => moment.metadata.committedStepId).find((value): value is string => typeof value === 'string');
     const phaseAfter = typeof boundary?.metadata.phaseAfter === 'string' ? boundary.metadata.phaseAfter : undefined;
+    const phaseBefore = typeof boundary?.metadata.phaseBefore === 'string' ? boundary.metadata.phaseBefore : undefined;
     const stepType = typeof boundary?.metadata.type === 'string' ? boundary.metadata.type : undefined;
+    const summary = phaseBefore && phaseAfter
+      ? phaseBefore === phaseAfter ? phaseLabel(phaseAfter) : `${phaseLabel(phaseBefore)} → ${phaseLabel(phaseAfter)}`
+      : phaseAfter ? phaseLabel(phaseAfter) : '';
     result.push({
       step,
-      stepLabel: stepType ? stepPhaseGroup(stepType) : phaseAfter ? phaseLabel(phaseAfter) : `Step ${step}`,
-      summary: boundary?.summary ?? '',
+      ...(stepId ? { stepId } : {}),
+      stepContext: stepType ? stepPhaseGroup(stepType) : phaseAfter ? phaseLabel(phaseAfter) : 'Committee session',
+      stepLabel: stepType ? stepPhaseLabel(stepType) : phaseAfter ? phaseLabel(phaseAfter) : 'Committee update',
+      summary,
       ...(boundary?.startedAt ? { committedAt: boundary.startedAt } : {}),
       publicItems: acc.publicItems,
       privateItems: acc.privateItems,
+      timelineItems: acc.timelineItems,
       ...(acc.outcome ? { outcome: acc.outcome } : {}),
       ...(acc.technical ? { technical: acc.technical } : {}),
       hasPublic: acc.publicItems.length > 0,
@@ -509,10 +645,7 @@ export function proceedingsMomentStep(moment: StreamMoment): number {
 }
 
 export function countProceedingsRows(stepsVm: ProceedingsStepVm[]): number {
-  return stepsVm.reduce(
-    (total, step) => total + step.publicItems.length + step.privateItems.length + (step.outcome ? 1 : 0),
-    0,
-  );
+  return stepsVm.reduce((total, step) => total + step.timelineItems.length, 0);
 }
 
 /**

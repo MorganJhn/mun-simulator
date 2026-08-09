@@ -1,9 +1,11 @@
 import { useMemo } from 'react';
 import { ChevronRight } from 'lucide-react';
+import { ChatsCircleIcon } from '@phosphor-icons/react/dist/csr/ChatsCircle';
 import type { SubstreamSummary } from '../../types.js';
 import { groupRoomsByStatus, toRoomSummary } from '../../view-models/substreams.js';
-import { EmptyState, StatusIndicator } from '../primitives.js';
+import { StatusIndicator } from '../primitives.js';
 import { RoomAccessBadge } from '../SubstreamLobby.js';
+import { WorkspaceQuietState } from './WorkspaceQuietState.js';
 
 export type SubstreamLobbySurfaceProps = {
   rooms: SubstreamSummary[];
@@ -20,10 +22,11 @@ export function SubstreamLobbySurface({ rooms, onSelectRoom }: SubstreamLobbySur
   if (rooms.length === 0) {
     return (
       <div className="ws-surface ws-surface--substream-lobby">
-        <EmptyState
-          icon={<ChevronRight size={20} />}
+        <WorkspaceQuietState
+          icon={<ChatsCircleIcon size={22} weight="duotone" />}
           title="No substreams are active"
-          text="Rooms will appear when an unmoderated session creates them."
+          description="The room list opens automatically when delegates enter an unmoderated session."
+          trigger="The Chair opens an unmoderated session"
         />
       </div>
     );
@@ -50,7 +53,7 @@ export function SubstreamLobbySurface({ rooms, onSelectRoom }: SubstreamLobbySur
                 >
                   <div className="substream-lobby__identity">
                     <span className="substream-lobby__title">{room.title}</span>
-                    <span className="substream-lobby__kind">{vm.kindLabel}</span>
+                    <span className="substream-lobby__kind">{vm.kindLabel}{room.purpose ? ` · ${room.purpose}` : ''}</span>
                   </div>
                   <div className="substream-lobby__meta">
                     <RoomAccessBadge access={room.access} />

@@ -5,7 +5,7 @@
  * new code paths allowed to touch SQLite; the legacy HarnessDatabase gateway
  * remains untouched until its consumers migrate.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { Statement } from 'better-sqlite3';
 import type { RunStatus, RunView } from '../../contracts/src/index.js';
@@ -562,20 +562,32 @@ export class SqliteStreamMomentRepository implements StreamMomentRepository {
   deleteForRun(runId: string, projectorName = 'committee-stream-v1'): void {
     this.db.prepare('DELETE FROM stream_moments WHERE run_id=? AND projector_name=?').run(runId, projectorName);
   }
-  getProjectionState(runId: string, projectorName: string): { projectionVersion: number; lastStreamSeq: number; projectionGeneration: number; activeGeneration: number; rebuildInProgress: boolean } | undefined {
-    const row = this.db.prepare('SELECT projection_version,last_stream_seq,projection_generation,active_generation,rebuild_in_progress FROM stream_projection_state WHERE run_id=? AND projector_name=?').get(runId, projectorName) as { projection_version: number; last_stream_seq: number; projection_generation: number; active_generation: number; rebuild_in_progress: number } | undefined;
-    return row ? { projectionVersion: row.projection_version, lastStreamSeq: row.last_stream_seq, projectionGeneration: row.projection_generation, activeGeneration: row.active_generation, rebuildInProgress: row.rebuild_in_progress === 1 } : undefined;
+  getProjectionState(runId: string, projectorName: string): { projectionVersion: number; lastStreamSeq: number; projectionGeneration: number; activeGeneration: number; rebuildInProgress: boolean; rebuildOwner: string | null; rebuildLeaseExpiresAt: string | null } | undefined {
+    const row = this.db.prepare('SELECT projection_version,last_stream_seq,projection_generation,active_generation,rebuild_in_progress,rebuild_owner,rebuild_lease_expires_at FROM stream_projection_state WHERE run_id=? AND projector_name=?').get(runId, projectorName) as { projection_version: number; last_stream_seq: number; projection_generation: number; active_generation: number; rebuild_in_progress: number; rebuild_owner: string | null; rebuild_lease_expires_at: string | null } | undefined;
+    return row ? { projectionVersion: row.projection_version, lastStreamSeq: row.last_stream_seq, projectionGeneration: row.projection_generation, activeGeneration: row.active_generation, rebuildInProgress: row.rebuild_in_progress === 1, rebuildOwner: row.rebuild_owner, rebuildLeaseExpiresAt: row.rebuild_lease_expires_at } : undefined;
   }
   /** §10.7: transactionally claim the per-run rebuild lease AND allocate the
    * next projection generation in one statement; false if another rebuild
    * holds the lease (a competing claim never advances the generation). */
-  claimRebuild(runId: string, projectorName: string): boolean {
+  claimRebuild(runId: string, projectorName: string, leaseMs = 60_000): string | undefined {
     this.db.prepare('INSERT INTO stream_projection_state(run_id,projector_name,projection_version,last_stream_seq,projection_generation,rebuild_in_progress,updated_at) VALUES(?,?,0,0,0,0,?) ON CONFLICT(run_id,projector_name) DO NOTHING').run(runId, projectorName, new Date().toISOString());
-    const claimed = this.db.prepare('UPDATE stream_projection_state SET rebuild_in_progress=1,projection_generation=projection_generation+1,updated_at=? WHERE run_id=? AND projector_name=? AND rebuild_in_progress=0').run(new Date().toISOString(), runId, projectorName);
-    return claimed.changes > 0;
+    const owner = randomUUID();
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + leaseMs).toISOString();
+    const claimed = this.db.prepare('UPDATE stream_projection_state SET rebuild_in_progress=1,rebuild_owner=?,rebuild_lease_expires_at=?,projection_generation=projection_generation+1,updated_at=? WHERE run_id=? AND projector_name=? AND (rebuild_in_progress=0 OR rebuild_lease_expires_at IS NULL OR rebuild_lease_expires_at<=?)').run(owner, expiresAt, now.toISOString(), runId, projectorName, now.toISOString());
+    return claimed.changes > 0 ? owner : undefined;
   }
-  releaseRebuild(runId: string, projectorName: string): void {
-    this.db.prepare('UPDATE stream_projection_state SET rebuild_in_progress=0,updated_at=? WHERE run_id=? AND projector_name=?').run(new Date().toISOString(), runId, projectorName);
+  abortRebuild(runId: string, projectorName: string, owner: string): boolean {
+    const state = this.db.prepare('SELECT projection_generation FROM stream_projection_state WHERE run_id=? AND projector_name=? AND rebuild_in_progress=1 AND rebuild_owner=?').get(runId, projectorName, owner) as { projection_generation: number } | undefined;
+    if (state === undefined) return false;
+    this.db.prepare('DELETE FROM stream_moments WHERE run_id=? AND projector_name=? AND projection_generation=?').run(runId, projectorName, state.projection_generation);
+    const released = this.db.prepare('UPDATE stream_projection_state SET rebuild_in_progress=0,rebuild_owner=NULL,rebuild_lease_expires_at=NULL,updated_at=? WHERE run_id=? AND projector_name=? AND rebuild_owner=?').run(new Date().toISOString(), runId, projectorName, owner);
+    return released.changes > 0;
+  }
+  renewRebuild(runId: string, projectorName: string, owner: string, leaseMs = 60_000): boolean {
+    const now = new Date();
+    const renewed = this.db.prepare('UPDATE stream_projection_state SET rebuild_lease_expires_at=?,updated_at=? WHERE run_id=? AND projector_name=? AND rebuild_in_progress=1 AND rebuild_owner=?').run(new Date(now.getTime() + leaseMs).toISOString(), now.toISOString(), runId, projectorName, owner);
+    return renewed.changes > 0;
   }
   isRebuilding(runId: string, projectorName: string): boolean {
     const row = this.db.prepare('SELECT rebuild_in_progress FROM stream_projection_state WHERE run_id=? AND projector_name=?').get(runId, projectorName) as { rebuild_in_progress: number } | undefined;
@@ -601,9 +613,9 @@ export class SqliteStreamMomentRepository implements StreamMomentRepository {
    * generation the readable one: active_generation := projection_generation
    * (already bumped by the claim), version/tail anchored, lease released.
    * Refused (false) if the lease is not held. */
-  flipProjection(runId: string, projectorName: string, projectionVersion: number, lastStreamSeq: number): boolean {
-    const flipped = this.db.prepare('UPDATE stream_projection_state SET active_generation=projection_generation,projection_version=?,last_stream_seq=?,rebuild_in_progress=0,updated_at=? WHERE run_id=? AND projector_name=? AND rebuild_in_progress=1')
-      .run(projectionVersion, lastStreamSeq, new Date().toISOString(), runId, projectorName);
+  flipProjection(runId: string, projectorName: string, projectionVersion: number, lastStreamSeq: number, owner: string): boolean {
+    const flipped = this.db.prepare('UPDATE stream_projection_state SET active_generation=projection_generation,projection_version=?,last_stream_seq=?,rebuild_in_progress=0,rebuild_owner=NULL,rebuild_lease_expires_at=NULL,updated_at=? WHERE run_id=? AND projector_name=? AND rebuild_in_progress=1 AND rebuild_owner=?')
+      .run(projectionVersion, lastStreamSeq, new Date().toISOString(), runId, projectorName, owner);
     return flipped.changes > 0;
   }
   /** §9.3: bounded cleanup of superseded generations (called after the flip,

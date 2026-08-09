@@ -37,14 +37,23 @@ function TraceGraphOverlay({ trace, onClose }: { trace: ActivityTraceVm; onClose
   return (
     <div className="trace-graph-overlay" role="dialog" aria-modal="true" aria-label="Activity trace graph">
       <header className="trace-graph-overlay__header">
-        <div>
-          <div className="trace-graph-overlay__title">{trace.title}</div>
-          <div className="trace-graph-overlay__hint">Step {trace.step} · click a node for detail · click a branch node to collapse it · drag to pan · scroll to zoom</div>
+        <div className="trace-graph-overlay__identity">
+          <span className="trace-graph-overlay__mark"><Workflow size={16} aria-hidden="true" /></span>
+          <div>
+            <span className="trace-graph-overlay__eyebrow">Activity trace</span>
+            <div className="trace-graph-overlay__title">{trace.title}</div>
+          </div>
         </div>
         <button type="button" className="btn btn--icon" aria-label="Close trace graph" onClick={onClose}>
           <X size={16} />
         </button>
       </header>
+      <div className="trace-graph-overlay__toolbar">
+        <span className="mono">Step {trace.step}</span>
+        <span>Select a node for details</span>
+        <span>Select a branch to collapse it</span>
+        <span>Drag to pan · scroll to zoom</span>
+      </div>
       <Suspense fallback={<div className="trace-graph-overlay__loading" aria-label="Loading trace graph">Loading trace graph…</div>}>
         <TraceGraphLazy root={trace.root} />
       </Suspense>

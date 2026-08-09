@@ -22,7 +22,7 @@
 }
 
 .ui-button:focus-visible {
-  outline: 2px solid var(--accent-focus, #7aa4ff);
+  outline: 2px solid var(--accent-focus, #7057e8);
   outline-offset: 1px;
 }
 
@@ -50,7 +50,7 @@
 .ui-button--ghost:hover:not(:disabled) { background: var(--panel-hover, #f1f5f9); color: var(--text-primary); }
 
 .ui-button--danger { background: var(--danger, #b42318); color: #fff; }
-.ui-button--danger:hover:not(:disabled) { background: #99201a; }
+.ui-button--danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 84%, black); }
 
 .ui-button__icon { display: inline-flex; }
 .ui-button__spinner { animation: ui-spin 700ms linear infinite; }
@@ -88,7 +88,7 @@
 .ui-select:focus-visible,
 .ui-textarea:focus-visible {
   outline: none;
-  border-color: var(--accent, #1f5fa8);
+  border-color: var(--accent, #7057e8);
   box-shadow: 0 0 0 2px var(--accent-muted, #eaf1ff);
 }
 
@@ -114,14 +114,14 @@
 /* -- Checkbox / radio / switch --------------------------------------------- */
 
 .ui-checkbox-row { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; }
-.ui-checkbox { accent-color: var(--accent, #1f5fa8); width: 15px; height: 15px; }
-.ui-checkbox:focus-visible { outline: 2px solid var(--accent-focus, #7aa4ff); outline-offset: 2px; }
+.ui-checkbox { accent-color: var(--accent, #7057e8); width: 15px; height: 15px; }
+.ui-checkbox:focus-visible { outline: 2px solid var(--accent-focus, #7057e8); outline-offset: 2px; }
 
 .ui-radio-group { display: flex; flex-direction: column; gap: 4px; }
 .ui-radio-row { display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border-radius: var(--radius-control); cursor: pointer; font-size: 13px; }
 .ui-radio-row:hover { background: var(--panel-hover, #f1f5f9); }
-.ui-radio-row:has(.ui-radio:focus-visible) { outline: 2px solid var(--accent-focus, #7aa4ff); outline-offset: 1px; }
-.ui-radio { accent-color: var(--accent, #1f5fa8); margin-top: 2px; }
+.ui-radio-row:has(.ui-radio:focus-visible) { outline: 2px solid var(--accent-focus, #7057e8); outline-offset: 1px; }
+.ui-radio { accent-color: var(--accent, #7057e8); margin-top: 2px; }
 .ui-radio-row__body { display: flex; flex-direction: column; gap: 1px; }
 .ui-radio-row__label { font-weight: 500; }
 .ui-radio-row__description { font-size: 11.5px; color: var(--text-muted); }
@@ -129,12 +129,12 @@
 .ui-switch-row { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; }
 .ui-switch { position: relative; display: inline-block; }
 .ui-switch__input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
-.ui-switch__input:focus-visible + .ui-switch__track { outline: 2px solid var(--accent-focus, #7aa4ff); outline-offset: 2px; }
+.ui-switch__input:focus-visible + .ui-switch__track { outline: 2px solid var(--accent-focus, #7057e8); outline-offset: 2px; }
 .ui-switch__track {
   display: block; width: 34px; height: 20px; border-radius: 999px;
   background: var(--border-strong, #c7ced8); transition: background-color 120ms ease; position: relative;
 }
-.ui-switch[data-on="true"] .ui-switch__track { background: var(--accent, #1f5fa8); }
+.ui-switch[data-on="true"] .ui-switch__track { background: var(--accent, #7057e8); }
 .ui-switch__thumb {
   position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
   background: #fff; transition: transform 120ms ease;
@@ -155,7 +155,7 @@
   font: 600 13px var(--font-ui, var(--font-sans)); color: var(--text-primary); cursor: pointer; text-align: left;
 }
 .ui-collapsible__trigger:hover { background: var(--panel-hover, #f1f5f9); }
-.ui-collapsible__trigger:focus-visible { outline: 2px solid var(--accent-focus, #7aa4ff); outline-offset: -1px; }
+.ui-collapsible__trigger:focus-visible { outline: 2px solid var(--accent-focus, #7057e8); outline-offset: -1px; }
 .ui-collapsible__content { padding: 2px 8px 8px; }
 
 /* -- Popover ---------------------------------------------------------------- */
@@ -196,12 +196,12 @@
 
 /* -- Alert dialog ----------------------------------------------------------- */
 
-.ui-alert-dialog { display: flex; gap: 12px; padding: 18px 18px 16px; }
-.ui-alert-dialog__icon { color: var(--danger, #b42318); margin-top: 1px; }
+.ui-alert-dialog { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 12px; row-gap: 18px; padding: 20px; }
+.ui-alert-dialog__icon { color: var(--color-danger); margin-top: 1px; }
 .ui-alert-dialog__body { flex: 1; min-width: 0; }
 .ui-alert-dialog__title { font-size: 14px; font-weight: 600; margin: 0 0 4px; }
-.ui-alert-dialog__description { font-size: 12.5px; color: var(--text-secondary); line-height: 1.5; }
-.ui-alert-dialog__actions { display: flex; justify-content: flex-end; gap: 8px; padding: 0 18px 16px; }
+.ui-alert-dialog__description { max-width: 46ch; font-size: 12.5px; color: var(--color-text-secondary); line-height: 1.5; }
+.ui-alert-dialog__actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 8px; padding-top: 14px; border-top: 1px solid var(--color-divider); }
 
 /* -- Toast ------------------------------------------------------------------ */
 
@@ -214,11 +214,11 @@
   background: var(--panel-bg, #fff); border: 1px solid var(--border-default, #dfe4ea);
   border-left-width: 3px; border-radius: var(--radius-panel); box-shadow: var(--shadow-overlay);
 }
-.ui-toast--success { border-left-color: var(--success, #147a57); }
+.ui-toast--success { border-left-color: var(--success, #19845b); }
 .ui-toast--error { border-left-color: var(--danger, #b42318); }
 .ui-toast--info { border-left-color: var(--info, #2f6fed); }
 .ui-toast__icon { margin-top: 1px; }
-.ui-toast--success .ui-toast__icon { color: var(--success, #147a57); }
+.ui-toast--success .ui-toast__icon { color: var(--success, #19845b); }
 .ui-toast--error .ui-toast__icon { color: var(--danger, #b42318); }
 .ui-toast--info .ui-toast__icon { color: var(--info, #2f6fed); }
 .ui-toast__body { flex: 1; min-width: 0; }
@@ -226,7 +226,7 @@
 .ui-toast__description { font-size: 12px; color: var(--text-secondary); margin-top: 2px; }
 .ui-toast__close { border: 0; background: transparent; color: var(--text-muted); cursor: pointer; padding: 2px; border-radius: 4px; }
 .ui-toast__close:hover { color: var(--text-primary); }
-.ui-toast__close:focus-visible { outline: 2px solid var(--accent-focus, #7aa4ff); }
+.ui-toast__close:focus-visible { outline: 2px solid var(--accent-focus, #7057e8); }
 
 /* -- Workspace rail section labels (shared with the new shell) -------------- */
 

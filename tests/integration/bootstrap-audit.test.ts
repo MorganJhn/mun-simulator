@@ -81,6 +81,7 @@ describe('transactional run bootstrap (§15)', () => {
       publishRange: () => { throw new Error('publisher down'); },
       catchUpRun: () => { throw new Error('publisher down'); },
       seedAtTail: () => 0,
+      initializeCursorIfAbsent: () => 0,
       cursor: () => 0,
     };
     const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), broken, { pollIntervalMs: 0 });

@@ -1,6 +1,7 @@
 import { X } from 'lucide-react';
-import type { Delegate } from '../types.js';
+import type { Delegate, StepDetail } from '../types.js';
 import { useStepDetail } from '../api/workspace-queries.js';
+import { activityCopy, eventLabel } from '../present.js';
 import '../styles/workspace.css';
 
 /** Step inspector: committed-step detail from the v2 endpoint (§20.5, §21.1).
@@ -23,6 +24,19 @@ export function StepInspector({ runId, stepId, delegates, onClose, overlay = fal
   const countryOf = (delegateId: unknown): string => {
     if (typeof delegateId !== 'string') return 'Chair';
     return delegates.find((delegate) => delegate.id === delegateId)?.country ?? delegateId;
+  };
+  const activityLabel = (activity: StepDetail['activities'][number]): string => {
+    if (activity.activityType && activity.activityType !== 'undefined') return activityCopy(activity.activityType, activity.id);
+    if (activity.summary && activity.summary !== 'undefined') {
+      const type = activity.summary.match(/^([a-z0-9_]+)\s+(?:scheduled|started|completed|failed)\.?$/i)?.[1];
+      return type ? activityCopy(type, activity.id) : activity.summary.replace(/\.$/, '');
+    }
+    return 'System operation';
+  };
+  const streamEventLabel = (event: StepDetail['events'][number]): string => {
+    if (event.eventType && event.eventType !== 'undefined') return eventLabel(event.eventType);
+    if (event.summary && event.summary !== 'undefined') return event.summary.replace(/\.$/, '');
+    return 'System event';
   };
 
   return (
@@ -82,7 +96,7 @@ export function StepInspector({ runId, stepId, delegates, onClose, overlay = fal
                 {data.activities.map((activity) => (
                   <li key={activity.id} className="inspector__list-row">
                     <span className="inspector__list-label">{countryOf(activity.actorId)}</span>
-                    <span className="inspector__list-text">{activity.activityType}</span>
+                    <span className="inspector__list-text">{activityLabel(activity)}</span>
                     <span className={`trace-status trace-status--${activity.status === 'completed' ? 'success' : activity.status === 'failed' ? 'error' : 'running'}`}>{activity.status}</span>
                   </li>
                 ))}
@@ -97,7 +111,7 @@ export function StepInspector({ runId, stepId, delegates, onClose, overlay = fal
                 {data.events.map((event) => (
                   <li key={event.streamSeq} className="inspector__list-row">
                     <span className="mono inspector__list-label">#{event.streamSeq}</span>
-                    <span className="inspector__list-text">{event.eventType}</span>
+                    <span className="inspector__list-text">{streamEventLabel(event)}</span>
                   </li>
                 ))}
               </ul>

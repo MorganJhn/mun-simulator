@@ -41,6 +41,8 @@ export interface MomentOperationBundle {
   step: number;
   delegateId: string;
   country: string;
+  /** Source activity key. The stream uses it for readable action language. */
+  activityType: string;
   presentLabel: string;
   pastLabel: string;
   status: 'running' | 'completed' | 'failed' | 'cancelled';
@@ -50,6 +52,8 @@ export interface MomentOperationBundle {
   /** Tool rows for full-detail mode only. */
   toolGroups: MomentToolGroup[];
   toolCallCount: number;
+  /** Provider-exposed reasoning records, in original message order. */
+  reasoningRows: MomentReasoningRow[];
 }
 
 export interface MomentToolGroup {
@@ -60,11 +64,26 @@ export interface MomentToolGroup {
 export interface MomentToolRow {
   id: string;
   activityId: string;
+  invocationId: string;
   toolCallId: string;
   toolName: string;
   status: 'running' | 'success' | 'error';
   createdAt: string;
   summary?: string | undefined;
+  arguments?: unknown;
+  result?: unknown;
+}
+
+export interface MomentReasoningRow {
+  id: string;
+  activityId: string;
+  invocationId: string;
+  createdAt: string;
+  content: string;
+  model?: string | undefined;
+  finishReason?: string | undefined;
+  providerRequestId?: string | undefined;
+  usage?: { inputTokens: number | null; outputTokens: number | null; cachedTokens: number | null } | undefined;
 }
 
 /** A lightweight concurrent activity row (Level C). */

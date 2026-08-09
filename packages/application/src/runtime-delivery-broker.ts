@@ -49,6 +49,9 @@ export interface RuntimeDeliveryBroker {
   catchUpRun(runId: string, throughInclusive?: number): number;
   /** Seed the process cursor at the current durable tail. */
   seedAtTail(runId: string): number;
+  /** Set an absent cursor to an already-captured replay tail. Never moves an
+   * existing cursor backward. */
+  initializeCursorIfAbsent(runId: string, replayTail: number): number;
   /** Highest contiguous stream_seq delivered by this process. */
   cursor(runId: string): number;
   /** Wiring hook for the concrete broker's projector (spine<->projector
@@ -85,6 +88,11 @@ export class SqliteRuntimeDeliveryBroker implements RuntimeDeliveryBroker {
     const tail = this.store.latestSequence(runId);
     this.cursors.set(runId, tail);
     return tail;
+  }
+
+  initializeCursorIfAbsent(runId: string, replayTail: number): number {
+    if (!this.cursors.has(runId)) this.cursors.set(runId, replayTail);
+    return this.cursor(runId);
   }
 
   publishThrough(runId: string, throughInclusive: number): number {

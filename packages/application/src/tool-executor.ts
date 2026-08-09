@@ -14,6 +14,14 @@ export class DelegateToolExecutor {
   private preparationSessionId(){return this.store.activeSessionInfo(this.runId,this.delegateId,'preparation')?.id??null;}
   readResearchBank():ToolResult{return{ok:true,data:this.active('research')};}
   readConferenceNotes():ToolResult{return{ok:true,data:this.active('notebook')};}
+  readDirectNotes(input:{scope:'inbox'|'conversation'|'all';otherDelegateId?:string;maxMessages:number}):ToolResult{
+    const recipientIds=(row:Record<string,unknown>):string[]=>{try{const parsed=JSON.parse(String(row.recipient_json??'null')) as unknown;if(Array.isArray(parsed))return parsed.filter((item):item is string=>typeof item==='string');if(parsed&&typeof parsed==='object'&&typeof (parsed as {delegateId?:unknown}).delegateId==='string')return[(parsed as {delegateId:string}).delegateId];return[];}catch{return[];}};
+    let rows=this.store.delegateMessageRows(this.runId,this.delegateId);
+    if(input.scope==='inbox')rows=rows.filter((row)=>String(row.sender_delegate_id)!==this.delegateId);
+    if(input.scope==='conversation'&&input.otherDelegateId)rows=rows.filter((row)=>{const sender=String(row.sender_delegate_id);const recipients=recipientIds(row);return(sender===this.delegateId&&recipients.includes(input.otherDelegateId!))||(sender===input.otherDelegateId&&recipients.includes(this.delegateId));});
+    const messages=rows.slice(-input.maxMessages).map((row)=>({id:String(row.id),senderDelegateId:String(row.sender_delegate_id),recipientDelegateIds:recipientIds(row),subject:row.subject===null?null:String(row.subject),text:String(row.text),committedStepId:String(row.committed_step_id),createdAt:String(row.created_at)}));
+    return{ok:true,data:{messages}};
+  }
   writeResearchBank(input:{content:string;expectedRevision:number},stepSeq:number):ToolResult{return this.write('research',input,16_000,stepSeq);}
   writeConferenceNotes(input:{content:string;expectedRevision:number},stepSeq:number):ToolResult{return this.write('notebook',input,8_000,stepSeq);}
   private write(kind:'research'|'notebook',input:{content:string;expectedRevision:number},limit:number,stepSeq:number):ToolResult{const current=this.active(kind);if(current.revision!==input.expectedRevision)return toolError('revision_conflict','Your notes changed. Please read the latest revision before replacing it.',true);const content=normalizeText(input.content);const points=codePointLength(content);if(points>limit)return toolError('content_too_large',`This document has ${points} code points. The limit is ${limit}.`,true);const revision=this.store.saveMemory(kind,this.runId,this.delegateId,content,points,stepSeq);return{ok:true,data:{revision,codePoints:points}};}

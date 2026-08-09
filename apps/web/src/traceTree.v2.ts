@@ -14,7 +14,8 @@
  */
 import type { ActivityRecord, ActivityTraceResponse, AttemptRecord, TraceNodeRecord } from './types.js';
 import { toolSummaryFor, traceStatus, type TraceNodeKind, type TraceNodeVm } from './committeeWorkspace.model.js';
-import { ambientLabel } from './present.js';
+import { activityCopy, ambientLabel, humanReason, reasoningCopy, toolCopy } from './present.js';
+import { parseReasoningTrace } from './view-models/reasoningTrace.js';
 
 function kindFor(node: TraceNodeRecord): TraceNodeKind {
   switch (node.nodeType) {
@@ -22,6 +23,8 @@ function kindFor(node: TraceNodeRecord): TraceNodeKind {
     case 'trigger': return 'trigger';
     case 'provider_invocation': return 'context';
     case 'context_delivery': return 'artifact';
+    case 'reasoning': return 'reasoning';
+    case 'message': return 'reasoning_step';
     case 'tool_call': return 'tool';
     case 'outcome': return 'output';
     case 'failure': return 'error';
@@ -35,20 +38,52 @@ function labelFor(node: TraceNodeRecord, ref: Record<string, unknown> | undefine
       const type = node.label || 'activity';
       return `Root: ${ambientLabel(type)}`;
     }
-    case 'trigger': return `Trigger: ${node.label}`;
+    case 'trigger': return `Triggered by ${humanReason(node.label)}`;
     case 'provider_invocation': return 'Context read / state inspection';
+    case 'reasoning': return reasoningCopy(node.id);
+    case 'message': return 'Model response';
     case 'context_delivery': {
       const toolName = (ref?.toolCall as { name?: string } | undefined)?.name;
-      return `Artifact: ${toolName ?? node.label ?? 'tool result'}`;
+      return toolName ? `Result from ${toolCopy(toolName, node.id)}` : 'Context delivered';
     }
-    case 'tool_call': return `Tool: ${node.label}`;
-    case 'outcome': return `Outcome: ${node.label}`;
+    case 'tool_call': return toolCopy(node.label, node.id);
+    case 'outcome': {
+      const outcomes: Record<string, string> = {
+        terminal_action: 'Action completed',
+        observation: 'Observation recorded',
+        no_action: 'No action taken',
+        failure: 'Action failed',
+        suggestion: 'Suggestion recorded',
+      };
+      return outcomes[node.label] ?? `Outcome: ${humanReason(node.label)}`;
+    }
     case 'failure': return 'Failure';
-    default: return node.label;
+    default: return humanReason(node.label);
+  }
+}
+
+function rawText(value: unknown): string | undefined {
+  if (typeof value === 'string') return value.trim() || undefined;
+  if (value === null || value === undefined) return undefined;
+  if (typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    for (const key of ['reasoning', 'analysis', 'thinking', 'text', 'content', 'summary']) {
+      const nested = rawText(record[key]);
+      if (nested) return nested;
+    }
+  }
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value);
   }
 }
 
 function summaryFor(node: TraceNodeRecord, ref: Record<string, unknown> | undefined): string | undefined {
+  if (node.nodeType === 'reasoning' || node.nodeType === 'message') {
+    const raw = rawText(node.outputRef) ?? rawText(node.inputRef) ?? node.summary ?? undefined;
+    return raw ? parseReasoningTrace(raw).summary : undefined;
+  }
   if (node.nodeType === 'tool_call') {
     if (ref && typeof ref.toolCall === 'object' && ref.toolCall !== null) {
       const toolCall = ref.toolCall as { name?: string; resultJson?: string };
@@ -67,9 +102,13 @@ function summaryFor(node: TraceNodeRecord, ref: Record<string, unknown> | undefi
   }
   if (node.nodeType === 'provider_invocation') {
     const invocation = ref?.invocation as { reason?: string; status?: string } | undefined;
-    if (invocation?.reason) return `Invocation ${invocation.reason} · ${invocation.status ?? ''}`.trim();
+    if (invocation?.reason) {
+      const state = invocation.status ? humanReason(invocation.status).toLowerCase() : '';
+      return `${activityCopy(invocation.reason, node.id)}${state ? ` · ${state}` : ''}`;
+    }
     return node.summary ?? undefined;
   }
+  if (node.summary?.trim().toLowerCase() === node.label.trim().toLowerCase()) return undefined;
   return node.summary ?? undefined;
 }
 
@@ -80,7 +119,7 @@ function providerCallIdOf(node: TraceNodeRecord): string | undefined {
 }
 
 /** Build the recursive trace tree from the persisted flat node list. */
-export function buildV2TraceTree(input: ActivityTraceResponse): { root: TraceNodeVm } | undefined {
+export function buildV2TraceTree(input: ActivityTraceResponse, options?: { reasoningAvailable?: boolean }): { root: TraceNodeVm } | undefined {
   const { nodes, refs } = input;
   if (nodes.length === 0) return undefined;
   const childrenOf = new Map<string, TraceNodeRecord[]>();
@@ -101,7 +140,7 @@ export function buildV2TraceTree(input: ActivityTraceResponse): { root: TraceNod
     // §9.2: never fabricate a successful reasoning row. When the model
     // supplied no structured reasoning, represent the absence honestly as a
     // display-only message row.
-    if (node.nodeType === 'provider_invocation' && !children.some((child) => child.kind === 'reasoning')) {
+    if (node.nodeType === 'provider_invocation' && options?.reasoningAvailable !== true && !children.some((child) => child.kind === 'reasoning')) {
       children.push({
         id: `${node.id}-reasoning`,
         kind: 'reasoning',
@@ -128,6 +167,10 @@ export function buildV2TraceTree(input: ActivityTraceResponse): { root: TraceNod
       if (typeof toolCall.argumentsJson === 'string' && toolCall.argumentsJson.trim() !== '') vm.inputPreview = { format: 'json', text: toolCall.argumentsJson, openActionLabel: 'Open request' };
       if (typeof toolCall.resultJson === 'string' && toolCall.resultJson.trim() !== '') vm.outputPreview = { format: 'json', text: toolCall.resultJson, openActionLabel: 'Open result' };
     }
+    if (node.nodeType === 'reasoning' || node.nodeType === 'message') {
+      const raw = rawText(node.outputRef) ?? rawText(node.inputRef);
+      if (raw) vm.raw = raw;
+    }
     return vm;
   };
   if (!rootNode) return undefined;
@@ -141,7 +184,7 @@ export function buildV2TraceTree(input: ActivityTraceResponse): { root: TraceNod
 /** Activity summary for the inspector header, from the typed v2 detail (§19.2). */
 export function activityTraceSummary(activity: ActivityRecord, attempt: AttemptRecord | undefined): { delegateId: string; title: string; status: string; startedAt: string; finishedAt?: string; step: number; committedAt?: string } {
   const delegateId = activity.actorId ?? '';
-  const title = activity.activityType;
+  const title = activityCopy(activity.activityType, activity.id);
   const status = activity.status;
   const startedAt = activity.startedAt;
   const finishedAt = activity.completedAt ?? undefined;

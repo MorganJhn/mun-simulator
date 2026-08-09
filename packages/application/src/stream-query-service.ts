@@ -12,6 +12,7 @@ import type { RuntimeEvent } from '../../domain/src/runtime-event.js';
 import type { StreamMoment } from '../../domain/src/stream-moment.js';
 import type { RuntimeEventService } from './runtime-event-service.js';
 import { PROJECTOR_NAME, PROJECTION_VERSION, type CommitteeStreamProjector, type MomentDelta } from './stream-projector.js';
+import { ProjectionUnavailableError } from './errors.js';
 export interface MomentSnapshotPage {
   moments: StreamMoment[];
   hasBefore: boolean;
@@ -44,7 +45,11 @@ export class StreamQueryService {
    * serving reads. Bounded per page; may run until the tail is covered. */
   ensureProjectedToCapturedTail(runId: string): number {
     const tail = this.spine.latestSeq(runId);
-    return this.projector.syncTo(runId, tail).lastStreamSeq;
+    const result = this.projector.syncTo(runId, tail);
+    if (!result.complete || result.lastStreamSeq < tail) {
+      throw new ProjectionUnavailableError(`Projection for ${runId} does not cover durable stream sequence ${tail}.`);
+    }
+    return result.lastStreamSeq;
   }
 
   /** §9.5: keyset-paginated moment snapshot (immutable order
@@ -86,7 +91,8 @@ export class StreamQueryService {
    * (the event was never applied — the caller falls back to applying it). */
   updateFor(event: RuntimeEvent): MomentDelta | undefined {
     const row = this.effects.get(event.runId, PROJECTOR_NAME, PROJECTION_VERSION, event.streamSeq);
-    if (row === undefined || row.momentId === null) return {};
+    if (row === undefined) return undefined;
+    if (row.momentId === null) return {};
     const delta: MomentDelta = {};
     if (row.effectKind === 'created') delta.created = row.momentId;
     if (row.effectKind === 'updated') delta.updated = row.momentId;

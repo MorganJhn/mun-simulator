@@ -1,5 +1,5 @@
 import { useQueries, useQuery } from '@tanstack/react-query';
-import type { ExportArtifact, IntegrityReport, Run, RuntimeSettings, ScenarioSummary } from '../types.js';
+import type { ExportArtifact, IntegrityReport, Run, RuntimeSettings, ScenarioEditorDraft, ScenarioSummary } from '../types.js';
 import { apiRequest } from './client.js';
 import { runKeys } from './query-keys.js';
 
@@ -20,6 +20,10 @@ export function useRun(runId: string | undefined) {
 
 export function useScenarios() {
   return useQuery({ queryKey: runKeys.scenarios, queryFn: () => apiRequest<ScenarioSummary[]>('/api/v1/scenarios') });
+}
+
+export function useScenarioDraft(scenarioId: string | undefined) {
+  return useQuery({ queryKey: runKeys.scenario(scenarioId ?? ''), queryFn: () => apiRequest<ScenarioEditorDraft>(`/api/v1/scenarios/${scenarioId}`), enabled: Boolean(scenarioId) });
 }
 
 export function useSettings() {

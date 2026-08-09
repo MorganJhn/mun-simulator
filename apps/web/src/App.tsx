@@ -9,6 +9,7 @@ import { RunsPage } from './components/RunsPage.js';
 import { CreateRunSheet } from './components/CreateRunSheet.js';
 import { RunDetailsSheet } from './components/RunDetailsSheet.js';
 import { SettingsPage } from './components/SettingsPage.js';
+import { newScenarioDraft, normalizeScenarioDraft, ScenarioEditor } from './components/ScenarioEditor.js';
 import { fallbackDraft, request, settingsStorageKey } from './lib.js';
 import { useRun, useRunsRegistry, useScenarios, useSettings } from './api/runs-queries.js';
 import { runKeys, workspaceFamily, workspaceKeys } from './api/query-keys.js';
@@ -20,6 +21,7 @@ import type {
   Page,
   Run,
   RuntimeSettings,
+  ScenarioEditorDraft,
   ViewCursor,
 } from './types.js';
 
@@ -39,7 +41,7 @@ function restoreDraft(): DraftSettings | undefined {
     const value = localStorage.getItem(settingsStorageKey);
     if (value === null) return undefined;
     const parsed = JSON.parse(value) as DraftSettings;
-    return parsed.provider && parsed.limits ? parsed : undefined;
+    return parsed.provider && parsed.limits ? { ...fallbackDraft(), ...parsed, messaging: parsed.messaging ?? fallbackDraft().messaging } : undefined;
   } catch {
     return undefined;
   }
@@ -47,9 +49,12 @@ function restoreDraft(): DraftSettings | undefined {
 
 function pageFromHash(): Page {
   if (window.location.hash === '#runs') return 'runs';
+  if (window.location.hash === '#scenarios') return 'scenarios';
+  if (window.location.hash === '#preparation') return 'preparation';
+  if (window.location.hash === '#conference' || window.location.hash === '#workspace') return 'conference';
   if (window.location.hash === '#settings') return 'settings';
   if (window.location.hash === '#diagnostics') return 'diagnostics';
-  return 'workspace';
+  return 'runs';
 }
 
 function draftFromRuntime(settings: RuntimeSettings): DraftSettings {
@@ -64,12 +69,22 @@ function draftFromRuntime(settings: RuntimeSettings): DraftSettings {
       concurrency: settings.provider.concurrency,
     },
     limits: defaults.limits,
+    messaging: defaults.messaging,
   };
 }
 
 function isTextInput(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   return target.matches('input, textarea, select, [contenteditable="true"]');
+}
+
+function runStatusLabel(run: Run | undefined): string {
+  if (!run) return 'No active run';
+  if (run.status === 'running') return 'Live';
+  if (run.status === 'paused') return 'Paused';
+  if (run.status === 'completed') return 'Completed';
+  if (run.status === 'failed') return 'Failed';
+  return run.status;
 }
 
 export function App() {
@@ -100,6 +115,12 @@ export function App() {
   const [paletteQuery, setPaletteQuery] = useState('');
   const [createSheetOpen, setCreateSheetOpen] = useState(false);
   const [detailsRun, setDetailsRun] = useState<Run | undefined>();
+  const [scenarioDraft, setScenarioDraft] = useState<ScenarioEditorDraft | undefined>(() => window.location.hash === '#scenarios' ? newScenarioDraft() : undefined);
+  const [scenarioBaseline, setScenarioBaseline] = useState<ScenarioEditorDraft | undefined>();
+  const [scenarioEditorMode, setScenarioEditorMode] = useState<'create' | 'update'>('create');
+  const [scenarioEditorPending, setScenarioEditorPending] = useState(false);
+  const [scenarioEditorLoading, setScenarioEditorLoading] = useState(false);
+  const [scenarioEditorError, setScenarioEditorError] = useState<string | undefined>();
 
   // §audit PERF-12: the App shell owns ONLY the runs registry, scenarios,
   // settings, and the selected-run identity. All workspace/audit data lives
@@ -115,10 +136,19 @@ export function App() {
   const latestStep = activeRun?.stepSeq ?? 0;
 
   useEffect(() => {
-    const sync = () => setPage(pageFromHash());
+    const sync = () => {
+      const next = pageFromHash();
+      if (next === 'scenarios' && !scenarioDraft && !scenarioEditorLoading) {
+        const blank = newScenarioDraft();
+        setScenarioDraft(blank);
+        setScenarioBaseline(undefined);
+        setScenarioEditorMode('create');
+      }
+      setPage(next);
+    };
     window.addEventListener('hashchange', sync);
     return () => window.removeEventListener('hashchange', sync);
-  }, []);
+  }, [scenarioDraft, scenarioEditorLoading]);
   useEffect(() => {
     if (!runId && runs.data?.[0]) { setRunId(runs.data[0].id); setSelectedRun(runs.data[0]); }
   }, [runId, runs.data]);
@@ -133,9 +163,10 @@ export function App() {
   useLiveRun({ runId, queryClient });
 
   const navigate = (next: Page) => {
-    window.location.hash = next === 'runs' ? 'runs' : next === 'settings' ? 'settings' : next === 'diagnostics' ? 'diagnostics' : 'workspace';
+    window.location.hash = next === 'runs' ? 'runs' : next === 'scenarios' ? 'scenarios' : next === 'preparation' ? 'preparation' : next === 'conference' ? 'conference' : next === 'settings' ? 'settings' : 'diagnostics';
     setPage(next);
     setCreateSheetOpen(false);
+    setSelection({ kind: 'none' });
   };
 
   const selectRun = (item: Run) => {
@@ -143,7 +174,7 @@ export function App() {
     setSelectedRun(item);
     setCursor({ mode: 'live' });
     setSelection({ kind: 'none' });
-    navigate('workspace');
+    navigate(item.phase === 'preparation' || item.phase === 'conference_reset' ? 'preparation' : 'conference');
   };
 
   const selectStep = (step: number) => {
@@ -206,18 +237,72 @@ export function App() {
     const commandId = `web_${crypto.randomUUID()}`;
     setPending('create');
     try {
-      const item = await request<Run>('/api/v1/runs', { method: 'POST', headers: { 'Idempotency-Key': commandId }, body: JSON.stringify({ scenarioId, ...(seed.trim() ? { seed: seed.trim() } : {}), mode, mockProfile, provider: draft.provider, limits: draft.limits }) });
+      const item = await request<Run>('/api/v1/runs', { method: 'POST', headers: { 'Idempotency-Key': commandId }, body: JSON.stringify({ scenarioId, ...(seed.trim() ? { seed: seed.trim() } : {}), mode, mockProfile, provider: draft.provider, limits: draft.limits, messaging: draft.messaging }) });
       setRunId(item.id);
       setSelectedRun(item);
       setCursor({ mode: 'live' });
       setCreateSheetOpen(false);
       setSelection({ kind: 'none' });
       void queryClient.invalidateQueries({ queryKey: runKeys.all });
-      navigate('workspace');
+      navigate('preparation');
     } catch (error) {
       setCreateError(error instanceof Error ? error.message : 'The run could not start.');
     } finally {
       setPending(undefined);
+    }
+  };
+
+  const createScenario = (imported?: ScenarioEditorDraft) => {
+    const next = imported ? normalizeScenarioDraft(imported) : newScenarioDraft();
+    setScenarioEditorLoading(false);
+    setScenarioDraft(next);
+    setScenarioBaseline(undefined);
+    setScenarioEditorMode('create');
+    setScenarioEditorError(undefined);
+    navigate('scenarios');
+  };
+
+  const editScenario = async (targetScenarioId: string) => {
+    setScenarioDraft(undefined);
+    setScenarioBaseline(undefined);
+    setScenarioEditorMode('update');
+    setScenarioEditorLoading(true);
+    setScenarioEditorError(undefined);
+    navigate('scenarios');
+    try {
+      const loaded = await request<ScenarioEditorDraft>(`/api/v1/scenarios/${targetScenarioId}`);
+      const normalized = normalizeScenarioDraft(loaded);
+      setScenarioDraft(normalized);
+      setScenarioBaseline(normalized);
+      setScenarioEditorMode('update');
+    } catch (error) {
+      setScenarioEditorError(error instanceof Error ? error.message : 'The scenario could not open.');
+    } finally {
+      setScenarioEditorLoading(false);
+    }
+  };
+
+  const saveScenario = async () => {
+    if (!scenarioDraft) return;
+    const draftToSave = normalizeScenarioDraft(scenarioDraft);
+    setScenarioEditorPending(true);
+    setScenarioEditorError(undefined);
+    try {
+      const saved = await request<ScenarioEditorDraft>(scenarioEditorMode === 'create' ? '/api/v1/scenarios' : `/api/v1/scenarios/${draftToSave.id}`, {
+        method: scenarioEditorMode === 'create' ? 'POST' : 'PUT',
+        body: JSON.stringify(draftToSave),
+      });
+      const normalized = normalizeScenarioDraft(saved);
+      setScenarioDraft(normalized);
+      setScenarioBaseline(normalized);
+      setScenarioEditorMode('update');
+      setScenarioId(saved.id);
+      void queryClient.invalidateQueries({ queryKey: runKeys.scenarios });
+      void queryClient.setQueryData(runKeys.scenario(saved.id), saved);
+    } catch (error) {
+      setScenarioEditorError(error instanceof Error ? error.message : 'The scenario could not save.');
+    } finally {
+      setScenarioEditorPending(false);
     }
   };
 
@@ -263,7 +348,7 @@ export function App() {
         setCommandError(undefined);
         return;
       }
-      if (isTextInput(event.target) || page !== 'workspace' || paletteOpen) return;
+      if (isTextInput(event.target) || page !== 'conference' || paletteOpen) return;
       const runnable = activeRun?.status === 'paused' || activeRun?.status === 'running';
       if (!runnable || pending !== undefined) return;
       if (event.key === ' ' && !event.shiftKey) { event.preventDefault(); command('play_next'); }
@@ -292,16 +377,17 @@ export function App() {
       onSeed={setSeed}
       onMode={setMode}
       onMockProfile={setMockProfile}
+      onMessaging={(patch) => setDraft((current) => ({ ...current, messaging: { ...current.messaging, ...patch } }))}
       onCreate={() => void create()}
       onSettings={() => navigate('settings')}
     />
   );
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell app-shell--command-centre${page === 'preparation' || page === 'conference' || page === 'diagnostics' ? '' : ' app-shell--no-context'}`}>
       <AppHeader
         page={page}
-        onNavigate={navigate}
+        onNavigate={(next) => { if (next === 'scenarios' && !scenarioDraft) createScenario(); else navigate(next); }}
         run={activeRun}
         scenario={scenario}
         onPalette={() => setPaletteOpen(true)}
@@ -313,6 +399,18 @@ export function App() {
           if (action === 'config') navigate('runs');
         }}
       />
+      {page === 'preparation' || page === 'conference' || page === 'diagnostics' ? <div className="app-context-bar" aria-label="Current run">
+        <div className="app-context-bar__identity">
+          <span className="app-context-bar__label">Current run</span>
+          <strong>{activeRun ? `Run ${activeRun.id.slice(0, 8)}` : 'No run selected'}</strong>
+          {scenario ? <span className="app-context-bar__scenario">{scenario.committee}</span> : null}
+        </div>
+        <div className="app-context-bar__state">
+          <span className={`app-context-bar__dot app-context-bar__dot--${activeRun?.status ?? 'none'}`} aria-hidden="true" />
+          <span>{runStatusLabel(activeRun)}</span>
+          {activeRun ? <span className="app-context-bar__step">Step {activeRun.stepSeq}</span> : null}
+        </div>
+      </div> : null}
       <main id="main-content" className={page === 'runs' || page === 'settings' || page === 'diagnostics' ? 'route-page' : 'route-main'}>
         {page === 'runs' ? (
           <div className="route-page__inner">
@@ -325,8 +423,30 @@ export function App() {
               onResume={(item) => void runCommand(item.id, 'resume')}
               onExport={(item) => void runCommand(item.id, 'export')}
               onSettings={() => navigate('settings')}
+              onImportScenario={(imported) => createScenario(imported)}
+              onCreateScenario={() => createScenario()}
+              onEditScenario={(targetScenarioId) => void editScenario(targetScenarioId)}
+              onCreateFromScenario={(targetScenarioId) => { setScenarioId(targetScenarioId); setCreateSheetOpen(true); }}
             />
             {createForm}
+          </div>
+        ) : null}
+        {page === 'scenarios' ? (
+          <div className="scenario-route">
+            {scenarioDraft && !scenarioEditorLoading ? (
+              <ScenarioEditor
+                draft={normalizeScenarioDraft(scenarioDraft)}
+                mode={scenarioEditorMode}
+                dirty={JSON.stringify(normalizeScenarioDraft(scenarioDraft)) !== JSON.stringify(scenarioBaseline ? normalizeScenarioDraft(scenarioBaseline) : undefined)}
+                pending={scenarioEditorPending}
+                error={scenarioEditorError}
+                onChange={setScenarioDraft}
+                onBack={() => navigate('runs')}
+                onSave={() => void saveScenario()}
+              />
+            ) : (
+              <div className="scenario-route__loading" role="status">{scenarioEditorError ?? 'Opening scenario…'}</div>
+            )}
           </div>
         ) : null}
         {page === 'settings' ? (
@@ -340,6 +460,7 @@ export function App() {
               pending={pending}
               onProvider={(name, value) => setDraft((current) => ({ ...current, provider: { ...current.provider, [name]: value } }))}
               onLimit={(name, value) => setDraft((current) => ({ ...current, limits: { ...current.limits, [name]: value } }))}
+              onMessaging={(patch) => setDraft((current) => ({ ...current, messaging: { ...current.messaging, ...patch } }))}
               onSave={saveDefaults}
               onReset={resetDefaults}
               onProbe={() => void probeProvider()}
@@ -355,14 +476,15 @@ export function App() {
               historicalStep={historicalStep}
               displayedStep={historicalStep ?? latestStep}
               onStep={(step: number) => selectStep(step)}
-              onSelectDelegate={(id: string) => { setSelection({ kind: 'delegate', delegateId: id }); navigate('workspace'); }}
+              onSelectDelegate={(id: string) => { navigate('conference'); setSelection({ kind: 'delegate', delegateId: id }); }}
             />
           </div>
         ) : null}
-        {page === 'workspace' ? (
+        {page === 'preparation' || page === 'conference' ? (
           <div className="workspace-route">
             <CommitteeWorkspacePage
               run={activeRun}
+              phaseView={page === 'preparation' ? 'preparation' : 'conference'}
               pending={pending}
               selection={selection}
               onSelectionChange={setSelection}
@@ -393,7 +515,7 @@ export function App() {
         run={activeRun}
         pending={pending}
         onCommand={command}
-        onNavigate={navigate}
+        onNavigate={(next) => { if (next === 'scenarios' && !scenarioDraft) createScenario(); else navigate(next); }}
         onDiagTab={setDiagTab}
       />
       <div className="live-region" aria-live="polite">Run status: {activeRun?.status ?? 'No run'}. Committed step {latestStep}.</div>
@@ -407,5 +529,3 @@ function draftIsDirty(draft: DraftSettings, saved: DraftSettings | undefined, ru
   if (!baseline) return false;
   return JSON.stringify(draft) !== JSON.stringify(baseline);
 }
-
-

@@ -31,10 +31,10 @@ import {
   MessageSquareQuote,
   Mic,
   PanelLeft,
-  PanelRightOpen,
   ScrollText,
   TriangleAlert,
 } from 'lucide-react';
+
 import type { ActiveSession, Delegate, MotionInput, Run, StreamMoment, TraceEvent } from '../../types.js';
 import { compactId, copyText, formatClock, motionLabel } from '../../lib.js';
 import { activityCopy, reasoningCopy, renderMarkdown, toolCopy } from '../../present.js';
@@ -522,11 +522,11 @@ function ToolSummaryRow({ row, onOpenTrace }: {
           {row.summary ? <span className="stream-tool__summary">{row.summary}</span> : null}
         </span>
         <span className={`stream-tool__status stream-tool__status--${row.status}`} aria-label={row.status}>{statusIcon}</span>
-        <PanelRightOpen size={13} className="stream-tool__open" aria-hidden="true" />
       </div>
     </article>
   );
 }
+
 
 /** Provider-exposed reasoning. Interactive card with in-place expand/collapse and deep drawer drilldown. */
 function ReasoningTraceRow({ row, onOpenTrace }: {
@@ -580,22 +580,11 @@ function ReasoningTraceRow({ row, onOpenTrace }: {
                 type="button"
                 className="stream-reasoning__action-btn"
                 onClick={handleCopy}
+
                 title="Copy reasoning text"
                 aria-label="Copy reasoning text"
               >
                 {copied ? <Check size={12} className="stream-reasoning__copied-icon" /> : <Copy size={12} />}
-              </button>
-              <button
-                type="button"
-                className="stream-reasoning__action-btn"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpenTrace();
-                }}
-                title="Open in trace inspector"
-                aria-label="Open in trace inspector"
-              >
-                <PanelRightOpen size={12} />
               </button>
               <button
                 type="button"
@@ -606,6 +595,7 @@ function ReasoningTraceRow({ row, onOpenTrace }: {
                 <ChevronDown size={13} className={`stream-reasoning__chevron${expanded ? ' is-open' : ''}`} />
               </button>
             </div>
+
           </div>
 
           {expanded ? (
@@ -1246,12 +1236,22 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
       <section key={step} className="stream-step-section" data-step={step}>
         <div data-row-key={`step-${step}`}>
           <div
-            className="stream-step"
-            role="separator"
+            className={`stream-step${stepVm.stepId ? ' is-interactive' : ''}`}
+            role={stepVm.stepId ? 'button' : 'separator'}
             data-phase={phaseTone(stepVm.stepContext)}
             aria-label={`${stepVm.stepContext}: ${stepVm.stepLabel}`}
-            tabIndex={-1}
+            tabIndex={stepVm.stepId ? 0 : -1}
             ref={(el) => { rowRefs.current[stepIndex] = el; }}
+            onClick={() => {
+              if (stepVm.stepId) onSelectStep(stepVm.stepId, step);
+            }}
+            onKeyDown={(keyEvent) => {
+              if (keyEvent.key === 'Enter' || keyEvent.key === ' ') {
+                keyEvent.preventDefault();
+                keyEvent.stopPropagation();
+                if (stepVm.stepId) onSelectStep(stepVm.stepId, step);
+              }
+            }}
           >
             <span className="stream-step__marker">{phaseIcon(stepVm.stepContext, stepVm.stepLabel)}</span>
             <span className="stream-step__copy">
@@ -1260,19 +1260,8 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
             </span>
             <span className="stream-step__rule" aria-hidden="true" />
             {stepVm.committedAt ? <time className="stream-step__committed mono" dateTime={stepVm.committedAt} title={`Committed ${formatClock(stepVm.committedAt)}`}>{formatClock(stepVm.committedAt)}</time> : null}
-            {stepVm.stepId ? (
-              <Tip label="Inspect phase record">
-                <button
-                  type="button"
-                  className="stream-step__inspect"
-                  aria-label={`Inspect ${stepVm.stepLabel}`}
-                  onClick={() => onSelectStep(stepVm.stepId!, step)}
-                >
-                  <PanelRightOpen size={14} />
-                </button>
-              </Tip>
-            ) : null}
           </div>
+
         </div>
         <div className="stream-timeline">
           {stepVm.timelineItems.map(renderTimelineItem)}

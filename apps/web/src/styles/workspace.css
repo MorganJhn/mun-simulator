@@ -3122,9 +3122,27 @@
   box-shadow: inset 3px 0 0 var(--phase-accent), 0 1px 0 color-mix(in srgb, var(--phase-accent) 8%, transparent);
 }
 
+.stream-step.is-interactive {
+  cursor: pointer;
+  user-select: none;
+  transition: background 140ms ease, box-shadow 140ms ease, border-bottom-color 140ms ease;
+}
+
+.stream-step.is-interactive:hover {
+  background: color-mix(in srgb, var(--phase-wash) 96%, var(--color-surface));
+  border-bottom-color: color-mix(in srgb, var(--phase-accent) 32%, var(--color-divider));
+  box-shadow: inset 4px 0 0 var(--phase-accent), 0 2px 8px rgba(0, 0, 0, 0.06);
+}
+
+.stream-step.is-interactive:focus-visible {
+  outline: 2px solid var(--phase-accent);
+  outline-offset: -2px;
+}
+
 .stream-step-section + .stream-step-section .stream-step {
   margin-top: 7px;
 }
+
 
 .stream-step[data-phase='moderated'] {
   --phase-accent: var(--color-primary);

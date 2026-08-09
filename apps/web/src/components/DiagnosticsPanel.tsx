@@ -87,8 +87,17 @@ function useMediaQuery(query: string): boolean {
   useEffect(() => {
     const media = window.matchMedia(query);
     const onChange = () => setMatches(media.matches);
+    // Sync on attach: a viewport change during mount can land before the
+    // listener is registered, and then no change event ever fires. Listen
+    // to window resize as well: Chromium's emulated viewport commits can
+    // drop the matchMedia change event while resize always fires.
+    onChange();
     media.addEventListener('change', onChange);
-    return () => media.removeEventListener('change', onChange);
+    window.addEventListener('resize', onChange);
+    return () => {
+      media.removeEventListener('change', onChange);
+      window.removeEventListener('resize', onChange);
+    };
   }, [query]);
   return matches;
 }

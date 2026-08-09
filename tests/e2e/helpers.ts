@@ -22,7 +22,9 @@ export async function createRun(page: Page, seed = 'e2e-seed', mockProfile: 'hap
 /** Advance the run out of preparation and open the Conference surface.
  *  Creation lands on the preparation desk; the proceedings stream only
  *  renders once the run leaves preparation/conference_reset. Drives the
- *  run with run_to_pause until the phase boundary, then clicks the rail. */
+ *  run with run_to_pause until the phase boundary, then clicks the rail.
+ *  The app's run query lags the API drive, so wait for the rail to enable
+ *  (the app catches up on its refetch/SSE cycle) before clicking. */
 export async function openConference(page: Page, id: string): Promise<void> {
   for (let attempt = 0; attempt < 6; attempt += 1) {
     const run = (await (await page.request.get(`/api/v1/runs/${id}`)).json()) as { phase: string; status: string };
@@ -31,7 +33,9 @@ export async function openConference(page: Page, id: string): Promise<void> {
     await advance(page, 'run_to_pause', id);
     await page.waitForTimeout(800);
   }
-  await page.getByRole('button', { name: 'Conference', exact: true }).click();
+  const rail = page.getByRole('button', { name: 'Conference', exact: true });
+  await expect(rail).toBeEnabled({ timeout: 20_000 });
+  await rail.click();
   await expect(page).toHaveURL(/#conference$/);
   // The proceedings surface is the default tab; its step sections render
   // once the stream materializes.

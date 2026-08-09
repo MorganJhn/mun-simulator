@@ -117,6 +117,8 @@ export const ProceedingsSurface = memo(ProceedingsSurfaceInner, (previous, next)
   && previous.hasEarlier === next.hasEarlier
   && previous.loadingEarlier === next.loadingEarlier
   && previous.sessionsActive === next.sessionsActive
+  && (previous.onOpenSessions ?? null) === (next.onOpenSessions ?? null)
+  && (previous.onOpenWorkspaceControls ?? null) === (next.onOpenWorkspaceControls ?? null)
   && previous.selectedActivityId === next.selectedActivityId
   && previous.selectedEventId === next.selectedEventId
 ));

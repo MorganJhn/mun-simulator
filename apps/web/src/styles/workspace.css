@@ -2096,6 +2096,22 @@
   overflow-wrap: anywhere;
 }
 
+.trace-node__reasoning-expanded {
+  margin: 6px 0 4px;
+  border: 1px solid var(--color-divider);
+  border-radius: 6px;
+  background: var(--color-surface);
+  overflow: hidden;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+}
+
+.trace-node__reasoning-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+
 
 .inspector__body {
   flex: 1;

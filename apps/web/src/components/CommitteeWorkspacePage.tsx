@@ -471,7 +471,8 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
     const detail = activityDetail.data;
     const trace = activityTrace.data;
     if (!detail || !trace) return undefined;
-    const tree = buildV2TraceTree(trace, { reasoningAvailable: selectedActivityReasoning.length > 0 });
+    const tree = buildV2TraceTree(trace, { reasoningRows: selectedActivityReasoning, reasoningAvailable: selectedActivityReasoning.length > 0 });
+
     if (!tree) return undefined;
     const summary = activityTraceSummary(detail.activity, detail.attempt);
     const activity: InvocationShim = {

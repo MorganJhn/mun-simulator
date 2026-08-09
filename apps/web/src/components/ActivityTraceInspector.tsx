@@ -295,6 +295,96 @@ function RawReasoningRecords({ rows, focusReasoningId }: { rows: MomentReasoning
   );
 }
 
+function TraceReasoningNodeContent({
+  raw,
+  label,
+  expanded,
+  onOpenViewer,
+}: {
+  raw: string | undefined;
+  label: string;
+  expanded: boolean;
+  onOpenViewer: (title: string, value: string, kind?: string) => void;
+}) {
+  const [viewMode, setViewMode] = useState<'formatted' | 'raw'>('formatted');
+  const [copied, setCopied] = useState(false);
+
+  if (!raw) {
+    return <p className="trace-node__unavailable">No structured reasoning trace was recorded.</p>;
+  }
+
+  const readable = parseReasoningTrace(raw);
+
+  const handleCopy = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    copyText(raw);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
+
+  const toggleMode = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setViewMode((prev) => (prev === 'formatted' ? 'raw' : 'formatted'));
+  };
+
+  if (!expanded) {
+    return null;
+  }
+
+  return (
+    <div className="trace-node__reasoning-expanded">
+      <div className="inspector-reasoning__toolbar">
+        <div className="inspector-reasoning__mode-pills">
+          <button
+            type="button"
+            className={`inspector-reasoning__mode-btn${viewMode === 'formatted' ? ' is-active' : ''}`}
+            onClick={toggleMode}
+          >
+            <Eye size={11} /> Formatted
+          </button>
+          <button
+            type="button"
+            className={`inspector-reasoning__mode-btn${viewMode === 'raw' ? ' is-active' : ''}`}
+            onClick={toggleMode}
+          >
+            <Code size={11} /> Raw
+          </button>
+        </div>
+        <div className="trace-node__reasoning-actions">
+          <button
+            type="button"
+            className="inspector-reasoning__copy-btn"
+            onClick={handleCopy}
+            title="Copy reasoning text"
+            aria-label="Copy reasoning"
+          >
+            {copied ? <Check size={11} className="stream-reasoning__copied-icon" /> : <Copy size={11} />}
+            <span>{copied ? 'Copied' : 'Copy'}</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm trace-node__raw-btn"
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpenViewer(`${label} — reasoning`, raw, 'markdown');
+            }}
+          >
+            Expand modal
+          </button>
+        </div>
+      </div>
+
+      {viewMode === 'formatted' ? (
+        <div className="inspector-reasoning__formatted markdown">
+          {renderMarkdown(readable.markdown)}
+        </div>
+      ) : (
+        <pre className="inspector-reasoning__raw">{raw}</pre>
+      )}
+    </div>
+  );
+}
+
 /** One recursive trace node with connector gutter (spec §37). */
 function TraceTreeNodeInner({ node, depth, ancestorContinuation, expandedIds, collapsedIds, focusToolCallId, focusAncestorIds, activeNodeId, onActivate, onToggle, onOpenViewer }: {
   node: TraceNodeVm;
@@ -378,19 +468,23 @@ function TraceTreeNodeInner({ node, depth, ancestorContinuation, expandedIds, co
             <TraceStatus status={node.status} />
           </div>
           {node.summary ? <div className="trace-node__summary">{node.summary}</div> : null}
-          {node.kind === 'reasoning' && node.children.length === 0 && !node.raw ? (
-            <p className="trace-node__unavailable">No structured reasoning trace was recorded.</p>
-          ) : null}
-          {expanded && node.raw ? <pre className="trace-node__raw">{node.raw}</pre> : null}
-          {expanded && node.inputPreview ? <TracePreview title="Input" preview={node.inputPreview} onOpenViewer={onOpenViewer} /> : null}
-          {expanded && node.outputPreview ? <TracePreview title="Output" preview={node.outputPreview} onOpenViewer={onOpenViewer} /> : null}
-          {node.raw ? (
-            <button type="button" className="btn btn--ghost btn--sm trace-node__raw-btn" onClick={(event) => { event.stopPropagation(); onOpenViewer(`${node.label} — raw reasoning`, node.raw ?? '', 'text'); }}>
-              View raw
-            </button>
-          ) : null}
+          {node.kind === 'reasoning' || node.kind === 'reasoning_step' ? (
+            <TraceReasoningNodeContent
+              raw={node.raw}
+              label={node.label}
+              expanded={expanded}
+              onOpenViewer={onOpenViewer}
+            />
+          ) : (
+            <>
+              {expanded && node.raw ? <pre className="trace-node__raw">{node.raw}</pre> : null}
+              {expanded && node.inputPreview ? <TracePreview title="Input" preview={node.inputPreview} onOpenViewer={onOpenViewer} /> : null}
+              {expanded && node.outputPreview ? <TracePreview title="Output" preview={node.outputPreview} onOpenViewer={onOpenViewer} /> : null}
+            </>
+          )}
         </div>
       </div>
+
       {hasChildren && expanded ? (
         <div role="group">
           {node.children.map((child, index) => (

@@ -119,7 +119,10 @@ function providerCallIdOf(node: TraceNodeRecord): string | undefined {
 }
 
 /** Build the recursive trace tree from the persisted flat node list. */
-export function buildV2TraceTree(input: ActivityTraceResponse, options?: { reasoningAvailable?: boolean }): { root: TraceNodeVm } | undefined {
+export function buildV2TraceTree(
+  input: ActivityTraceResponse,
+  options?: { reasoningRows?: import('./committeeMoments.model.js').MomentReasoningRow[]; reasoningAvailable?: boolean }
+): { root: TraceNodeVm } | undefined {
   const { nodes, refs } = input;
   if (nodes.length === 0) return undefined;
   const childrenOf = new Map<string, TraceNodeRecord[]>();
@@ -137,17 +140,44 @@ export function buildV2TraceTree(input: ActivityTraceResponse, options?: { reaso
   const build = (node: TraceNodeRecord): TraceNodeVm => {
     const ref = refs[node.id];
     const children = (childrenOf.get(node.id) ?? []).map(build);
-    // §9.2: never fabricate a successful reasoning row. When the model
-    // supplied no structured reasoning, represent the absence honestly as a
-    // display-only message row.
-    if (node.nodeType === 'provider_invocation' && options?.reasoningAvailable !== true && !children.some((child) => child.kind === 'reasoning')) {
-      children.push({
-        id: `${node.id}-reasoning`,
-        kind: 'reasoning',
-        label: 'No structured reasoning was provided by the model.',
-        status: 'pending',
-        children: [],
-      });
+    // When the model supplied reasoning, unify it into the execution trace tree.
+    // When no structured reasoning was recorded, represent the absence honestly.
+    if (node.nodeType === 'provider_invocation') {
+      const existingReasoning = children.filter((child) => child.kind === 'reasoning');
+      if (options?.reasoningRows && options.reasoningRows.length > 0) {
+        if (existingReasoning.length === 0) {
+          for (const row of options.reasoningRows) {
+            const parsed = parseReasoningTrace(row.content);
+            children.unshift({
+              id: row.id,
+              kind: 'reasoning',
+              label: reasoningCopy(row.id),
+              summary: parsed.summary,
+              status: 'completed',
+              raw: row.content,
+              children: [],
+            });
+          }
+        } else {
+          // Hydrate existing reasoning node with full raw content
+          for (const rNode of existingReasoning) {
+            if (!rNode.raw && options.reasoningRows[0]) {
+              rNode.raw = options.reasoningRows[0].content;
+              const parsed = parseReasoningTrace(rNode.raw);
+              rNode.summary = parsed.summary;
+              rNode.status = 'completed';
+            }
+          }
+        }
+      } else if (options?.reasoningAvailable !== true && existingReasoning.length === 0) {
+        children.push({
+          id: `${node.id}-reasoning`,
+          kind: 'reasoning',
+          label: 'No structured reasoning was provided by the model.',
+          status: 'pending',
+          children: [],
+        });
+      }
     }
     const vm: TraceNodeVm = {
       id: node.nodeType === 'tool_call' || node.nodeType === 'context_delivery'
@@ -168,18 +198,20 @@ export function buildV2TraceTree(input: ActivityTraceResponse, options?: { reaso
       if (typeof toolCall.resultJson === 'string' && toolCall.resultJson.trim() !== '') vm.outputPreview = { format: 'json', text: toolCall.resultJson, openActionLabel: 'Open result' };
     }
     if (node.nodeType === 'reasoning' || node.nodeType === 'message') {
-      const raw = rawText(node.outputRef) ?? rawText(node.inputRef);
-      if (raw) vm.raw = raw;
+      const raw = rawText(node.outputRef) ?? rawText(node.inputRef) ?? (options?.reasoningRows?.[0]?.content);
+      if (raw) {
+        vm.raw = raw;
+        vm.summary = parseReasoningTrace(raw).summary;
+        vm.status = 'completed';
+      }
     }
     return vm;
   };
   if (!rootNode) return undefined;
   const root = build(rootNode);
-  // §9.6.7: the persisted hierarchy is rendered as persisted — tool and
-  // context nodes stay nested under their provider invocation, never
-  // flattened into root siblings.
   return { root };
 }
+
 
 /** Activity summary for the inspector header, from the typed v2 detail (§19.2). */
 export function activityTraceSummary(activity: ActivityRecord, attempt: AttemptRecord | undefined): { delegateId: string; title: string; status: string; startedAt: string; finishedAt?: string; step: number; committedAt?: string } {

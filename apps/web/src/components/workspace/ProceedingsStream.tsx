@@ -240,15 +240,9 @@ function SpeechRecordCard({ event, delegates, run, live, selected, cotw, onSelec
           ) : (
             <span className="stream-speech__tag stream-speech__tag--done">Speech delivered</span>
           )}
-          <Menu
-            label="More"
-            icon={<ChevronDown size={13} />}
-            items={[
-              { label: 'Copy speech text', icon: <Copy size={13} />, onClick: () => void copyText(event.content ?? '').catch(() => undefined) },
-            ]}
-          />
         </div>
         <div className="stream-speech__text">{(event.content ?? '').split('\n\n').map((paragraph, index) => <p key={index}>{paragraph}</p>)}</div>
+
       </div>
     </article>
   );

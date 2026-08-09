@@ -35,8 +35,8 @@ import { motionFields, motionStatus, motionTypeLabel } from '../view-models/moti
 import type { ActivityTraceInspectorProps } from './ActivityTraceInspector.js';
 import { ActivityTraceInspector } from './ActivityTraceInspector.js';
 import { StatusIndicator } from './primitives.js';
-import { OpenTraceGraphButton } from './trace-graph/TraceGraphExplorer.js';
 import { FlagAvatar } from './workspace/ProceedingsStream.js';
+
 
 type InspectorMode = 'resources' | 'trace';
 type ResourceWorkspace = 'sources' | 'memory' | 'messages' | 'floor' | 'transcript' | 'points' | 'rooms' | 'documents' | 'state';
@@ -195,11 +195,11 @@ export function ActivityInspector(props: ActivityInspectorProps) {
         <header className="inspector__header">
           <span className="inspector__eyebrow">Selected activity</span>
           <span className="inspector__header-actions">
-            <OpenTraceGraphButton trace={trace} />
             <button type="button" className="btn btn--icon" aria-label="Close inspector" onClick={onClose}><XIcon size={16} weight="bold" /></button>
           </span>
         </header>
       ) : null}
+
 
       <div className="inspector__summary activity-context__summary">
         <FlagAvatar country={country} size={30} />

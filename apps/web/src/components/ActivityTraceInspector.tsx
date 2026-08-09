@@ -19,9 +19,9 @@ import type { ActivityTraceVm, TraceNodeVm, TracePreviewVm } from '../committeeW
 import type { MomentReasoningRow } from '../committeeMoments.model.js';
 import { parseReasoningTrace } from '../view-models/reasoningTrace.js';
 import { CodeViewer, StatusIndicator } from './primitives.js';
-import { OpenTraceGraphButton } from './trace-graph/TraceGraphExplorer.js';
 import { FlagAvatar } from './workspace/ProceedingsStream.js';
 import '../styles/workspace.css';
+
 
 export type ActivityTraceInspectorProps = {
   activity: Invocation;
@@ -102,11 +102,11 @@ export function ActivityTraceInspector({ activity, trace, delegates, historical,
         <header className="inspector__header">
           <span className="inspector__eyebrow">SELECTED ACTIVITY TRACE</span>
           <span className="inspector__header-actions">
-            <OpenTraceGraphButton trace={trace} />
             <button type="button" className="btn btn--icon" aria-label="Close inspector" onClick={onClose}><X size={16} /></button>
           </span>
         </header>
       ) : null}
+
 
       {!embedded ? (
         <>

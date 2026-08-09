@@ -988,8 +988,10 @@ export class DelegateControlService {
     const session = this.store.activeSessionInfo(runId, delegateId, 'preparation');
     if (!session) throw Object.assign(new Error('The delegate has no active preparation session.'), { code: 'invalid_request' });
     const createdAt = new Date().toISOString();
-    const id = `pmsg_guidance_${createHash('sha256').update(`${runId}:${delegateId}:${commandId}`).digest('hex').slice(0, 24)}`;
+    const runHash = createHash('sha256').update(runId).digest('hex').slice(0, 24);
+    const id = `pmsg_guidance_${runHash}_${createHash('sha256').update(`${delegateId}:${commandId}`).digest('hex').slice(0, 16)}`;
     const content = `OPERATOR_GUIDANCE\n${message}`;
+
     this.store.saveProviderMessage(
       id,
       runId,

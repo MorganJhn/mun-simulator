@@ -528,28 +528,109 @@ function ToolSummaryRow({ row, onOpenTrace }: {
   );
 }
 
-/** Provider-exposed reasoning. Content remains visible in the main stream. */
+/** Provider-exposed reasoning. Interactive card with in-place expand/collapse and deep drawer drilldown. */
 function ReasoningTraceRow({ row, onOpenTrace }: {
   row: MomentReasoningRow;
   onOpenTrace: () => void;
 }) {
+  const [expanded, setExpanded] = useState(false);
+  const [copied, setCopied] = useState(false);
   const readable = parseReasoningTrace(row.content);
+  const tokenTotal = (row.usage?.inputTokens ?? 0) + (row.usage?.outputTokens ?? 0);
+
+  const handleCopy = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    copyText(row.content);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
+
+  const handleToggle = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setExpanded((prev) => !prev);
+  };
+
   return (
-    <article className="stream-reasoning" onClick={(event) => { event.stopPropagation(); onOpenTrace(); }}>
-      <div className="stream-reasoning__trigger">
+    <article className={`stream-reasoning${expanded ? ' is-expanded' : ''}`}>
+      <div
+        className="stream-reasoning__trigger"
+        onClick={handleToggle}
+        role="button"
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setExpanded((prev) => !prev);
+          }
+        }}
+        aria-expanded={expanded}
+      >
         <EventTime value={row.createdAt} />
         <span className="stream-reasoning__connector" aria-hidden="true" />
-        <span className="stream-reasoning__icon" aria-hidden="true"><Brain size={12} /></span>
+        <span className="stream-reasoning__icon" aria-hidden="true"><Brain size={13} /></span>
         <div className="stream-reasoning__body">
-          <strong>{reasoningCopy(row.id)}</strong>
-          <span className="stream-reasoning__format">{readable.format}</span>
-          <div className="stream-reasoning__content">{renderMarkdown(readable.markdown)}</div>
+          <div className="stream-reasoning__header-row">
+            <strong className="stream-reasoning__title">{reasoningCopy(row.id)}</strong>
+            <span className="stream-reasoning__format-badge">{row.model ?? readable.format}</span>
+            {tokenTotal > 0 ? (
+              <span className="stream-reasoning__token-badge mono">{tokenTotal.toLocaleString()} tok</span>
+            ) : null}
+            <div className="stream-reasoning__actions">
+              <button
+                type="button"
+                className="stream-reasoning__action-btn"
+                onClick={handleCopy}
+                title="Copy reasoning text"
+                aria-label="Copy reasoning text"
+              >
+                {copied ? <Check size={12} className="stream-reasoning__copied-icon" /> : <Copy size={12} />}
+              </button>
+              <button
+                type="button"
+                className="stream-reasoning__action-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenTrace();
+                }}
+                title="Open in trace inspector"
+                aria-label="Open in trace inspector"
+              >
+                <PanelRightOpen size={12} />
+              </button>
+              <button
+                type="button"
+                className="stream-reasoning__toggle-btn"
+                onClick={handleToggle}
+                aria-label={expanded ? 'Collapse reasoning' : 'Expand reasoning'}
+              >
+                <ChevronDown size={13} className={`stream-reasoning__chevron${expanded ? ' is-open' : ''}`} />
+              </button>
+            </div>
+          </div>
+
+          {expanded ? (
+            <div className="stream-reasoning__content is-full" onClick={(e) => e.stopPropagation()}>
+              <div className="stream-reasoning__full-markdown">
+                {renderMarkdown(readable.markdown)}
+              </div>
+              <button type="button" className="stream-reasoning__collapse-btn" onClick={handleToggle}>
+                Collapse reasoning <ChevronDown size={11} className="stream-reasoning__chevron is-open" />
+              </button>
+            </div>
+          ) : (
+            <div className="stream-reasoning__content is-preview">
+              <p className="stream-reasoning__preview-text">{readable.summary}</p>
+              <button type="button" className="stream-reasoning__read-more-btn" onClick={handleToggle}>
+                Show full reasoning <ChevronDown size={11} />
+              </button>
+            </div>
+          )}
         </div>
-        <PanelRightOpen size={13} className="stream-reasoning__open" aria-hidden="true" />
       </div>
     </article>
   );
 }
+
 
 /** Outcome/result block (§10.9 step outcome). */
 function ResultBlock({ result }: { result: NonNullable<ProceedingsStepVm['outcome']> }) {
@@ -1036,10 +1117,11 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
           tabIndex={props.tabIndex}
           ref={props.ref}
           onPointerEnter={() => onPreviewActivity?.(bundle.activityId)}
-          onFocus={(event) => {
-            props.onFocus(event);
+          onFocus={() => {
+            props.onFocus();
             onPreviewActivity?.(bundle.activityId);
           }}
+
           onClick={(clickEvent) => { clickEvent.stopPropagation(); onSelectActivity(bundle.activityId); }}
           onKeyDown={(keyEvent) => {
             if (keyEvent.key === 'Enter') {

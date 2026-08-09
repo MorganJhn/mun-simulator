@@ -148,12 +148,12 @@ export function ActivityTraceInspector({ activity, trace, delegates, historical,
       ) : traceError ? (
         <div className="inspector__unavailable">
           <p>Trace could not be loaded.</p>
-          <button type="button" className="btn btn--ghost btn--sm" onClick={onRetry}><RefreshCw size={13} />Retry</button>
+          {onRetry ? <button type="button" className="btn btn--ghost btn--sm" onClick={onRetry}><RefreshCw size={13} />Retry</button> : null}
         </div>
       ) : (
         <div className="inspector__unavailable">
           <p>No execution trace was recorded for this activity.</p>
-          <button type="button" className="btn btn--ghost btn--sm" onClick={onRetry}><RefreshCw size={13} />Retry</button>
+          {onRetry ? <button type="button" className="btn btn--ghost btn--sm" onClick={onRetry}><RefreshCw size={13} />Retry</button> : null}
         </div>
       )}
 
@@ -168,8 +168,11 @@ export function ActivityTraceInspector({ activity, trace, delegates, historical,
   );
 }
 
+
 function RawReasoningRecords({ rows, focusReasoningId }: { rows: MomentReasoningRow[]; focusReasoningId: string | undefined }) {
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set(focusReasoningId ? [focusReasoningId] : []));
+  const [viewModes, setViewModes] = useState<Record<string, 'formatted' | 'raw'>>({});
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!focusReasoningId) return;
@@ -179,21 +182,40 @@ function RawReasoningRecords({ rows, focusReasoningId }: { rows: MomentReasoning
     });
   }, [focusReasoningId]);
 
+  const handleCopy = (id: string, text: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    copyText(text);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId(null), 1800);
+  };
+
+  const toggleViewMode = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setViewModes((prev) => ({
+      ...prev,
+      [id]: prev[id] === 'raw' ? 'formatted' : 'raw',
+    }));
+  };
+
   return (
     <section className="inspector-reasoning" aria-label="Provider reasoning traces">
       <header className="inspector-reasoning__header">
         <span><Brain size={13} />Reasoning</span>
-        <span>{rows.length}</span>
+        <span className="inspector-reasoning__count-badge">{rows.length} {rows.length === 1 ? 'record' : 'records'}</span>
       </header>
       {rows.map((row) => {
         const expanded = expandedIds.has(row.id);
         const readable = parseReasoningTrace(row.content);
         const tokenTotal = (row.usage?.inputTokens ?? 0) + (row.usage?.outputTokens ?? 0);
+        const viewMode = viewModes[row.id] ?? 'formatted';
+        const isCopied = copiedId === row.id;
+
         return (
           <article key={row.id} data-reasoning-record={row.id} className={`inspector-reasoning__record${focusReasoningId === row.id ? ' is-focused' : ''}`}>
-            <button
-              type="button"
+            <div
               className="inspector-reasoning__trigger"
+              role="button"
+              tabIndex={0}
               aria-expanded={expanded}
               onClick={() => setExpandedIds((current) => {
                 const next = new Set(current);
@@ -201,18 +223,71 @@ function RawReasoningRecords({ rows, focusReasoningId }: { rows: MomentReasoning
                 else next.add(row.id);
                 return next;
               })}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setExpandedIds((current) => {
+                    const next = new Set(current);
+                    if (next.has(row.id)) next.delete(row.id);
+                    else next.add(row.id);
+                    return next;
+                  });
+                }
+              }}
             >
-              <Brain size={12} />
-              <span>
+              <Brain size={13} className="inspector-reasoning__brain-icon" />
+              <div className="inspector-reasoning__title-group">
                 <strong>{reasoningCopy(row.id)}</strong>
-                <small>{readable.summary}</small>
-              </span>
-              <span className="inspector-reasoning__meta mono">
-                {row.model ?? readable.format}{tokenTotal > 0 ? ` · ${tokenTotal.toLocaleString()} tokens` : ''}
-              </span>
+                <small className="inspector-reasoning__summary-text">{readable.summary}</small>
+              </div>
+              <div className="inspector-reasoning__meta-group">
+                <span className="inspector-reasoning__badge mono">{row.model ?? readable.format}</span>
+                {tokenTotal > 0 ? (
+                  <span className="inspector-reasoning__tokens mono">{tokenTotal.toLocaleString()} tok</span>
+                ) : null}
+              </div>
               <span className={`trace-node__chevron${expanded ? ' is-open' : ''}`} aria-hidden="true" />
-            </button>
-            {expanded ? <pre className="inspector-reasoning__raw">{row.content}</pre> : null}
+            </div>
+
+            {expanded ? (
+              <div className="inspector-reasoning__body-expanded">
+                <div className="inspector-reasoning__toolbar">
+                  <div className="inspector-reasoning__mode-pills">
+                    <button
+                      type="button"
+                      className={`inspector-reasoning__mode-btn${viewMode === 'formatted' ? ' is-active' : ''}`}
+                      onClick={(e) => toggleViewMode(row.id, e)}
+                    >
+                      <Eye size={11} /> Formatted
+                    </button>
+                    <button
+                      type="button"
+                      className={`inspector-reasoning__mode-btn${viewMode === 'raw' ? ' is-active' : ''}`}
+                      onClick={(e) => toggleViewMode(row.id, e)}
+                    >
+                      <Code size={11} /> Raw
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    className="inspector-reasoning__copy-btn"
+                    onClick={(e) => handleCopy(row.id, row.content, e)}
+                    title="Copy reasoning text"
+                  >
+                    {isCopied ? <Check size={12} className="stream-reasoning__copied-icon" /> : <Copy size={12} />}
+                    <span>{isCopied ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+
+                {viewMode === 'formatted' ? (
+                  <div className="inspector-reasoning__formatted markdown">
+                    {renderMarkdown(readable.markdown)}
+                  </div>
+                ) : (
+                  <pre className="inspector-reasoning__raw">{row.content}</pre>
+                )}
+              </div>
+            ) : null}
           </article>
         );
       })}

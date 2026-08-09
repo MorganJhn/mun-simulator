@@ -156,10 +156,16 @@ type BundleTraceRow =
 
 function bundleTraceRows(bundle: MomentOperationBundle): BundleTraceRow[] {
   return [
-    ...bundle.toolGroups.flatMap((group) => group.rows.map((row) => ({ kind: 'tool' as const, row }))),
     ...bundle.reasoningRows.map((row) => ({ kind: 'reasoning' as const, row })),
-  ].sort((a, b) => a.row.createdAt.localeCompare(b.row.createdAt) || a.row.id.localeCompare(b.row.id));
+    ...bundle.toolGroups.flatMap((group) => group.rows.map((row) => ({ kind: 'tool' as const, row }))),
+  ].sort((a, b) => {
+    // Within an activity, reasoning (thinking) always precedes tool actions
+    if (a.kind === 'reasoning' && b.kind !== 'reasoning') return -1;
+    if (b.kind === 'reasoning' && a.kind !== 'reasoning') return 1;
+    return a.row.createdAt.localeCompare(b.row.createdAt) || a.row.id.localeCompare(b.row.id);
+  });
 }
+
 
 /** Country avatar. Flags use SVG assets and retain a text fallback. */
 export function FlagAvatar({ country, size = 24 }: { country: string; size?: number }) {

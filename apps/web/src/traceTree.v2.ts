@@ -118,6 +118,20 @@ function providerCallIdOf(node: TraceNodeRecord): string | undefined {
   return typeof value === 'string' ? value : undefined;
 }
 
+function nodeOrderRank(node: TraceNodeVm): number {
+  switch (node.kind) {
+    case 'root': return 0;
+    case 'trigger': return 10;
+    case 'artifact': return 20; // context delivery
+    case 'reasoning': return 30; // strategic reasoning (always before tool calls)
+    case 'reasoning_step': return 35;
+    case 'tool': return 40; // tool calls
+    case 'output': return 50; // tool results / outcomes
+    case 'error': return 60;
+    default: return 100;
+  }
+}
+
 /** Build the recursive trace tree from the persisted flat node list. */
 export function buildV2TraceTree(
   input: ActivityTraceResponse,
@@ -179,6 +193,19 @@ export function buildV2TraceTree(
         });
       }
     }
+
+    // Sort child nodes by natural execution lifecycle (Context -> Reasoning -> Tool Calls -> Output/Results)
+    children.sort((a, b) => {
+      const rankA = nodeOrderRank(a);
+      const rankB = nodeOrderRank(b);
+      if (rankA !== rankB) return rankA - rankB;
+      if (a.startedAt && b.startedAt) {
+        const timeDiff = a.startedAt.localeCompare(b.startedAt);
+        if (timeDiff !== 0) return timeDiff;
+      }
+      return a.id.localeCompare(b.id);
+    });
+
     const vm: TraceNodeVm = {
       id: node.nodeType === 'tool_call' || node.nodeType === 'context_delivery'
         ? `${node.nodeType === 'tool_call' ? 'tool' : 'artifact'}-${providerCallIdOf(node) ?? node.id}`
@@ -211,6 +238,7 @@ export function buildV2TraceTree(
   const root = build(rootNode);
   return { root };
 }
+
 
 
 /** Activity summary for the inspector header, from the typed v2 detail (§19.2). */

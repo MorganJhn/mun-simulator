@@ -2,7 +2,7 @@
 
 **Date:** 2026-08-10
 **Baseline SHA:** `7182f18` (fix: correctness, public-surface removal, control, and scale remediation, Phases A–I)
-**Final SHA:** `<FINAL_SHA>` (filled at commit)
+**Final SHA:** `b3a8cd4`
 
 This pass implements the corrective revision directive
 (`revision-instructions-post-remediation.md`) on top of the completed

@@ -525,7 +525,6 @@ export interface RunSnapshot {
   activeDelegateCount: number;
   totalDelegateCount: number;
   lifecycleState: RunLifecycleState;
-  playMode: 'manual' | 'auto';
   pauseQueued: boolean;
 }
 

@@ -80,7 +80,7 @@ describe('visibility enforcement and run isolation (§12)', () => {
     await server.close();
   });
 
-  it('operator requests see the committee public record; anonymous record surfaces are rejected', async () => {
+  it('operator requests see the full record; anonymous callers see only the committee public record', async () => {
     const { app, runA, server, base } = await setup();
     // Internal projection: the committee public record carries only
     // public/system moments.
@@ -91,19 +91,26 @@ describe('visibility enforcement and run isolation (§12)', () => {
     const publicRows = app.store.events(runA.id, 'public');
     expect(publicRows.length).toBeGreaterThan(0);
     expect(publicRows.every((row) => row.visibility === 'public')).toBe(true);
-    // The operator reads the full record; the transcript route serves the
-    // public-only projection.
+    // The operator reads the full event record; the transcript route serves
+    // the public-only projection for every principal.
     const events = await get(base, `/api/v1/runs/${runA.id}/events`, true);
     expect(events.status).toBe(200);
     expect((events.body as unknown[]).length).toBeGreaterThan(0);
     const transcript = await get(base, `/api/v1/runs/${runA.id}/transcript`, true);
     expect(transcript.status).toBe(200);
     expect((transcript.body as Array<{ visibility?: string }>).every((row) => row.visibility === undefined || row.visibility === 'public')).toBe(true);
-    // The same record surfaces reject anonymous callers outright.
+    // Public-record routes accept anonymous callers (spectator principal)
+    // and serve ONLY the committee-public projection.
+    const anonymousTranscript = await get(base, `/api/v1/runs/${runA.id}/transcript`);
+    expect(anonymousTranscript.status).toBe(200);
+    expect((anonymousTranscript.body as Array<{ visibility?: string }>).every((row) => row.visibility === undefined || row.visibility === 'public')).toBe(true);
+    const anonymousStream = await get(base, `/api/v2/runs/${runA.id}/stream?limit=500`);
+    expect(anonymousStream.status).toBe(200);
+    expect((anonymousStream.body as { moments: Array<{ visibility: string }> }).moments.every((moment) => moment.visibility === 'public' || moment.visibility === 'system')).toBe(true);
+    // The FULL operator event record and the live edge still reject
+    // anonymous callers outright.
     for (const path of [
       `/api/v1/runs/${runA.id}/events`,
-      `/api/v1/runs/${runA.id}/transcript`,
-      `/api/v2/runs/${runA.id}/stream`,
       `/api/v2/runs/${runA.id}/live`,
     ]) {
       const denied = await get(base, path);
@@ -140,16 +147,13 @@ describe('visibility enforcement and run isolation (§12)', () => {
     await server.close();
   });
 
-  it('unauthenticated requests are rejected everywhere', async () => {
+  it('unauthenticated requests are rejected everywhere except public_record routes', async () => {
     const { runA, server, base } = await setup();
     // Operator-class run record surfaces: 403 from the operator gate.
     const operatorPaths = [
       `/api/v1/runs/${runA.id}/events`,
       `/api/v1/runs/${runA.id}/invocations`,
-      `/api/v2/runs/${runA.id}/stream`,
-      `/api/v1/runs/${runA.id}/transcript`,
-      `/api/v1/runs/${runA.id}/delegates`,
-      `/api/v2/runs/${runA.id}/documents`,
+      `/api/v1/runs/${runA.id}/state`,
     ];
     for (const path of operatorPaths) {
       const denied = await get(base, path);
@@ -165,6 +169,19 @@ describe('visibility enforcement and run isolation (§12)', () => {
       const denied = await get(base, path);
       expect(denied.status, path).toBe(403);
       expect((denied.body as { error?: { code?: string } }).error?.code, path).toBe('principal_required');
+    }
+    // Public-record routes resolve anonymous callers to the spectator
+    // principal: they are READABLE (never 403/500) and serve only the
+    // committee-public projection.
+    for (const path of [
+      `/api/v1/runs/${runA.id}/transcript`,
+      `/api/v1/runs/${runA.id}/delegates`,
+      `/api/v2/runs/${runA.id}/documents`,
+      `/api/v2/runs/${runA.id}/motions`,
+    ]) {
+      const response = await get(base, path);
+      expect(response.status, path).not.toBe(403);
+      expect(response.status, path).not.toBe(500);
     }
     await server.close();
   });

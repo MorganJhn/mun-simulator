@@ -67,16 +67,30 @@ returns zero rows on migrated databases (proved in `migrations.test.ts`).
 All other migrations 001–045 unchanged and applied in sequence (46 versions
 asserted in `tests/unit/repositories.test.ts`).
 
-## 6. Public View removal audit (§59)
+## 6. Public View removal audit (§59) — refined by the corrective revision
 
-Repository-wide search for `public view`, `Public View`, `spectator`,
-`MUNView`, `view=public`, `X-MUN-View`, `public principal`:
-- `packages/application/src/visibility.ts` — operator/delegate principals only; null principal is rejected by every guard (`guardOperator`/`guardAuthenticated`); no spectator fallback.
-- `apps/api/src/routes/runs.ts:41` — stream tickets require the operator.
-- `server.ts` — live SSE accepts only the operator or a ticket (which requires the operator).
+The web application remains an operator-only console (no `ApiView`,
+`X-MUN-View`, `?view=public`, public routing, or tokenless workspace — the
+tokenless build fails closed at bootstrap). The backend committee-public
+projection is a first-class contract, restored at the HTTP layer by the
+2026-08-10 corrective revision:
+- `packages/application/src/visibility.ts` — operator/delegate/spectator
+  principals; the spectator is synthesized ONLY on `public_record` routes
+  (`guardPublicRecord` in `server.ts`) and is rejected by
+  `requireAuthenticated`/`requireOperator`/`requireDelegateGrant`.
+- `apps/api/src/route-security.ts` — five explicit classes: `public`
+  (liveness), `public_record` (committee-public reads), `delegate`,
+  `operator`, `internal_e2e`; the matrix test fails on any mutation
+  classified `public_record` or any route without a class.
+- `apps/api/src/routes/runs.ts:41` — ticket minting requires the operator;
+  tickets bind an audience (`operator`/`public`) into the signed body.
+- `server.ts` — live SSE serves the full record to the operator and the
+  committee-public projection to public-ticket bearers; a supplied-but-
+  invalid ticket is a hard 403, never a silent downgrade.
 - `X-MUN-View` headers: removed from tests and docs; no route reads it.
-- `docs/operations.md` — security model rewritten (no omniscient-view claims).
-- Remaining `spectator`-adjacent mentions are legacy-migration/comment prose or privacy tests, per the allowed list.
+- `tests/integration/public-record.test.ts` — data-level privacy boundary:
+  public surfaces contain no operator/private content; operator surfaces
+  stay 403 for anonymous callers; delegate grants unaffected.
 
 ## 7. Architecture dependency graph after cleanup (§45/§47)
 

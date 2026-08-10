@@ -5,7 +5,7 @@ import type { RouteContext } from './context.js';
 import { toHttpError } from '../../../../packages/application/src/errors.js';
 
 export function registerRunsRoutes(server: FastifyInstance, app: HarnessApplication, ctx: RouteContext) {
-  const { idempotencyKey, reply403, guardOperator, guardOperatorGlobal, mintTicket } = ctx;
+  const { idempotencyKey, reply403, guardOperator, guardOperatorGlobal, guardPublicRecord, mintTicket } = ctx;
 
   // Phase A: run creation is an operator operation regardless of
   // provider/mock mode — the gate runs BEFORE idempotency reservation.
@@ -17,10 +17,15 @@ export function registerRunsRoutes(server: FastifyInstance, app: HarnessApplicat
   server.get('/api/v1/runs/:runId/steps',{schema:{params:RunIdParamsSchema,response:{403:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;return app.listSteps(runId);});
   server.get('/api/v1/runs/:runId/events',{schema:{params:RunIdParamsSchema,response:{403:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;return app.store.events(runId);});
   // §committee-record: the transcript is the committee public record —
-  // public-visibility events only. The route itself is operator-gated; the
-  // visibility filter is domain semantics, not an anonymous access path.
-  server.get('/api/v1/runs/:runId/transcript',{schema:{params:RunIdParamsSchema,response:{403:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;return app.store.events(runId,'public');});
-  server.get('/api/v1/runs/:runId/delegates',{schema:{params:RunIdParamsSchema,response:{403:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;return app.store.delegates(runId);});
+  // public-visibility events only. §post-remediation Revision A: the route
+  // is public_record-class (anonymous → spectator principal); the
+  // visibility filter is domain semantics, and the payload is identical
+  // for every principal (operators never see more here than the public
+  // record contains).
+  server.get('/api/v1/runs/:runId/transcript',{schema:{params:RunIdParamsSchema,response:{403:ErrorResponseSchema}}},async(request)=>{const runId=(request.params as {runId:string}).runId;guardPublicRecord(request);return app.store.events(runId,'public');});
+  // §post-remediation Revision A: the roster is committee-public record —
+  // id/country/roster_position/speaking_count facts, no private state.
+  server.get('/api/v1/runs/:runId/delegates',{schema:{params:RunIdParamsSchema,response:{403:ErrorResponseSchema}}},async(request)=>{const runId=(request.params as {runId:string}).runId;guardPublicRecord(request);return app.store.delegates(runId);});
   // §19.5: `stepSeq` bounds the delegate memory to revisions committed at or
   // before that step — historical inspection never shows future memory.
   server.get('/api/v1/runs/:runId/delegates/:delegateId/debug',{schema:{params:DelegateParamsSchema,querystring:StateQuerySchema,response:{403:ErrorResponseSchema}}},async(request, reply)=>{const params=request.params as {runId:string;delegateId:string};if(!guardOperator(request,reply,params.runId))return;const stepSeq=(request.query as {stepSeq?:string}).stepSeq?Number((request.query as {stepSeq:string}).stepSeq):undefined;return { delegate:app.store.delegates(params.runId).find((item)=>item.id===params.delegateId),research:stepSeq===undefined?app.store.readMemory('research',params.runId,params.delegateId):app.store.readMemoryAtStep('research',params.runId,params.delegateId,stepSeq),notebook:stepSeq===undefined?app.store.readMemory('notebook',params.runId,params.delegateId):app.store.readMemoryAtStep('notebook',params.runId,params.delegateId,stepSeq) };});
@@ -33,10 +38,49 @@ export function registerRunsRoutes(server: FastifyInstance, app: HarnessApplicat
   // §audit PERF-09: fast per-run health for interactive surfaces — cheap
   // counts/invariants only; deep integrity stays an explicit verifier.
   server.get('/api/v2/runs/:runId/health',{schema:{params:RunIdParamsSchema,response:{200:HealthResponseSchema,403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;return app.fastHealth(runId);});
-  server.post('/api/v1/runs/:runId/exports',{schema:{params:RunIdParamsSchema,response:{403:ErrorResponseSchema}}},async(request,reply)=>{const key=idempotencyKey(request,reply);if(!key)return;const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;return app.executeCommand(runId,key,'export');});
-  server.get('/api/v1/runs/:runId/exports',{schema:{params:RunIdParamsSchema,response:{200:ExportsListResponseSchema,403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;return app.listExports(runId);});
-  server.get('/api/v1/runs/:runId/exports/*',{schema:{params:ExportParamsSchema,response:{403:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;const params=request.params as {runId:string;'*':string};return reply.type('application/octet-stream').send(app.readExport(params.runId,params['*']));});
-  // Phase A: operator stream tickets only. The mint gate is the operator
-  // principal check; there is no public ticket type.
-  server.post('/api/v1/runs/:runId/stream-ticket',{schema:{params:RunIdParamsSchema,response:{200:{type:'object',properties:{ticket:{type:'string'},expiresAt:{type:'string'}},required:['ticket','expiresAt'],additionalProperties:false},403:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;const minted=mintTicket(runId);if(minted===null)return reply403(request,reply);return minted;});
+  // §post-remediation Revision A: export generation stays operator-only
+  // (mutating); the operator chooses the projection — public (committee
+  // public record) or operator_audit. The audience participates in the
+  // idempotent command hash. The body is OPTIONAL and validated manually:
+  // Fastify validates missing/text-plain bodies against body schemas with
+  // 400s, and bodiless mints must keep working.
+  server.post('/api/v1/runs/:runId/exports',{schema:{params:RunIdParamsSchema,response:{400:ErrorResponseSchema,403:ErrorResponseSchema}}},async(request,reply)=>{const key=idempotencyKey(request,reply);if(!key)return;const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;const body=request.body;let audience:'public'|'operator_audit'='operator_audit';
+    if(body!==undefined&&body!==null){
+      if(typeof body!=='object'||Array.isArray(body))return reply.code(400).send({error:{code:'invalid_request',message:'The export body must be an object.',request_id:request.id,details:{}}});
+      for(const key of Object.keys(body))if(key!=='audience')return reply.code(400).send({error:{code:'invalid_request',message:`Unknown export body field '${key}'.`,request_id:request.id,details:{}}});
+      const selected=(body as {audience?:unknown}).audience;
+      if(selected!==undefined&&selected!=='public'&&selected!=='operator_audit')return reply.code(400).send({error:{code:'invalid_request',message:'Export audience must be public or operator_audit.',request_id:request.id,details:{}}});
+      audience=selected as 'public'|'operator_audit';
+    }
+    return app.executeCommand(runId,key,'export',audience);});
+  // §post-remediation Revision A: the export LIST is public_record-class —
+  // the spectator sees ONLY audience='public' rows (the authoritative
+  // column), the operator sees every export.
+  server.get('/api/v1/runs/:runId/exports',{schema:{params:RunIdParamsSchema,response:{200:ExportsListResponseSchema,403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request)=>{const runId=(request.params as {runId:string}).runId;const principal=guardPublicRecord(request);return app.listExports(runId,principal.kind==='operator'?undefined:'public');});
+  server.get('/api/v1/runs/:runId/exports/*',{schema:{params:ExportParamsSchema,response:{403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;const artifact=(request.params as {runId:string;'*':string})['*'];const principal=guardPublicRecord(request);
+    // §post-remediation Revision A: non-operator callers may download ONLY
+    // public-record artifacts — the audience column is authoritative. A
+    // non-public artifact is 404 (mirrors the documents projection: absent
+    // from the committee-public record), never partially served.
+    if(principal.kind!=='operator'){
+      const publicPaths=new Set(app.listExports(runId,'public').map((row)=>row.path));
+      if(!publicPaths.has(artifact))return reply.code(404).send({error:{code:'not_found',message:'Export not found in the committee public record.',request_id:request.id,details:{}}});
+    }
+    return reply.type('application/octet-stream').send(app.readExport(runId,artifact));});
+  // §post-remediation Revision A: minting stays operator-only (the operator
+  // distributes tickets out-of-band). The optional body selects the
+  // audience — `operator` (default; full record for the operator console)
+  // or `public` (committee-public projection for non-operator consumers).
+  // The audience is bound into the signed ticket body; a public ticket can
+  // never unlock the operator stream. The body is validated manually so a
+  // bodiless mint (the operator console's request) keeps working.
+  server.post('/api/v1/runs/:runId/stream-ticket',{schema:{params:RunIdParamsSchema,response:{200:{type:'object',properties:{ticket:{type:'string'},expiresAt:{type:'string'},audience:{enum:['operator','public']}},required:['ticket','expiresAt','audience'],additionalProperties:false},400:ErrorResponseSchema,403:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;const body=request.body;let audience:'operator'|'public'='operator';
+    if(body!==undefined&&body!==null){
+      if(typeof body!=='object'||Array.isArray(body))return reply.code(400).send({error:{code:'invalid_request',message:'The ticket body must be an object.',request_id:request.id,details:{}}});
+      for(const key of Object.keys(body))if(key!=='audience')return reply.code(400).send({error:{code:'invalid_request',message:`Unknown ticket body field '${key}'.`,request_id:request.id,details:{}}});
+      const selected=(body as {audience?:unknown}).audience;
+      if(selected!==undefined&&selected!=='operator'&&selected!=='public')return reply.code(400).send({error:{code:'invalid_request',message:'Ticket audience must be operator or public.',request_id:request.id,details:{}}});
+      audience=selected as 'operator'|'public';
+    }
+    const minted=mintTicket(runId,audience);if(minted===null)return reply403(request,reply);return minted;});
 }

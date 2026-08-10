@@ -2,8 +2,9 @@
  * PRIV-03 / §9: the API route-security matrix.
  *
  * Walks the LIVE Fastify route table and enforces the explicit security
- * classification (Phase A: operator-only authorization — there is no
- * anonymous application access):
+ * classification (post-remediation Revision A: the operator console is the
+ * only application; the backend retains an explicitly classified
+ * committee-public projection):
  *  - every registered route MUST have a class in ROUTE_SECURITY (a new
  *    sensitive route added without a class fails this test);
  *  - every class entry MUST be registered (stale entries fail);
@@ -11,7 +12,14 @@
  *    accept an authenticated operator principal;
  *  - delegate-class routes MUST reject anonymous requests (403/400, never
  *    2xx/500) and accept an authenticated operator principal;
+ *  - public_record-class routes MUST be GET-only (a mutation classified
+ *    public_record fails), MUST accept anonymous requests (never 403/500 —
+ *    anonymous callers resolve to the limited spectator principal), and
+ *    MUST accept the operator principal;
  *  - `GET /health` is the ONLY public route and accepts anonymous.
+ *
+ * Data-level privacy (public_record payloads contain no operator/private
+ * content) is covered by tests/integration/public-record.test.ts.
  */
 import { describe, expect, it } from 'vitest';
 import { mkdtempSync } from 'node:fs';
@@ -145,6 +153,31 @@ describe('API route-security matrix (§9)', () => {
     expect(publicRoutes.map((route) => `${route.method} ${route.path}`)).toEqual(['GET /health']);
     const health = await server.inject({ method: 'GET', url: '/health' });
     expect(health.statusCode).toBe(200);
+    await server.close();
+  });
+
+  it('public_record-class routes are GET-only and accept anonymous and operator principals', async () => {
+    const { server } = await boot();
+    const routes = parseRouteTable(server.printRoutes());
+    const publicRecordRoutes = routes.filter((route) => ROUTE_SECURITY[`${route.method} ${route.path}`] === 'public_record' && !SSE_PATHS.has(route.path));
+    expect(publicRecordRoutes.length).toBeGreaterThan(0);
+    // A mutation route classified public_record fails the matrix — the
+    // class is committee-public READS only.
+    for (const route of publicRecordRoutes) {
+      expect(route.method, `${route.method} ${route.path} must be GET`).toBe('GET');
+    }
+    for (const route of publicRecordRoutes) {
+      const url = concreteUrl(route.path);
+      // Anonymous is ACCEPTED (resolved to the spectator principal): the
+      // handler may 200/400/404, never 403 (gated) or 500 (crash).
+      const anonymous = await server.inject({ method: 'GET', url, headers: { 'idempotency-key': 'matrix-key' } });
+      expect(anonymous.statusCode, `${route.method} ${url} anonymous`).not.toBe(403);
+      expect(anonymous.statusCode, `${route.method} ${url} anonymous`).not.toBe(500);
+      // The operator principal keeps access to the same surface.
+      const authenticated = await server.inject({ method: 'GET', url, headers: { 'idempotency-key': 'matrix-key', authorization: `Bearer ${OPERATOR_TOKEN}` } });
+      expect(authenticated.statusCode, `${route.method} ${url} authenticated`).not.toBe(403);
+      expect(authenticated.statusCode, `${route.method} ${url} authenticated`).not.toBe(500);
+    }
     await server.close();
   });
 

@@ -1,6 +1,6 @@
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
 import { EventEmitter } from 'node:events';
-import { HarnessDatabase, SqliteDocumentRepository, SqliteRunControlRepository, SqliteRuntimeEventStore, SqliteStreamMomentRepository, SqliteWorkerLeaseRepository, encodeMomentCursor, type MomentCursor, type CommitEffects, type CreateReservationLease } from '../../persistence/src/index.js';
+import { HarnessDatabase, SqliteDocumentRepository, SqliteRunControlRepository, SqliteRuntimeEventStore, SqliteStreamMomentRepository, SqliteWorkerLeaseRepository, encodeMomentCursor, type MomentCursor, type CommitEffects, type CreateReservationLease, type ExportRow } from '../../persistence/src/index.js';
 import { executeFencedSystemCommit } from './fenced-commit.js';
 import type { SimulationEngine } from './simulation-engine.js';
 import { DocumentService, type ProposedDocumentCommit } from './document-service.js';
@@ -240,7 +240,7 @@ export class HarnessApplication {
   /** §audit PERF-09: cheap per-run health for interactive surfaces. */
   fastHealth(runId:string):ReturnType<HarnessDatabase['fastHealth']>{return this.diagnostics.fastHealth(runId);}
   createExports(runId:string,outputRoot?:string,audience: 'public' | 'operator_audit' = 'operator_audit'){return this.exports.createExports(runId,outputRoot,audience);}
-  listExports(runId: string, audience?: 'public' | 'operator_audit' | 'delegate_private'): unknown[] { return this.exports.listExports(runId, audience); }
+  listExports(runId: string, audience?: 'public' | 'operator_audit' | 'delegate_private'): ExportRow[] { return this.exports.listExports(runId, audience); }
   readExport(runId:string,artifact:string):Buffer{return this.exports.readExport(runId,artifact);}
   /** §Phase-7: procedural Chair control. */
   submitChairCommand(runId: string, commandId: string, request: ChairCommandRequest): ChairCommandView {
@@ -339,11 +339,14 @@ export class HarnessApplication {
     const submitted = this.documents.submitDocument({ runId, documentId: current.document.id, delegateId, opportunityId: `opp_pos_submit_${runId}_${delegateId}`, submittedRevision: current.document.currentRevision, contentHash: revision.contentHash });
     this.commitDocumentProposal(runId, 'document.submitted', 'document.submitted', submitted.events, submitted.effects);
   }
-  async executeCommand(runId: string, commandId: string, type: 'advance_one_step'|'run_to_pause'|'pause'|'resume'|'export'): Promise<unknown> {
+  async executeCommand(runId: string, commandId: string, type: 'advance_one_step'|'run_to_pause'|'pause'|'resume'|'export', audience?: 'public' | 'operator_audit'): Promise<unknown> {
     // An unknown run is a 404, never an FK-constraint 500 from the command row.
     if (!this.getRun(runId)) throw new NotFoundError('Run not found');
     // §17: command records with canonical request hash; repeats replay.
-    const request = { runId, type };
+    // §post-remediation Revision A: the export audience participates in the
+    // canonical hash, so a repeated key with a different audience is a
+    // conflict, never a silent replay across projections.
+    const request = { runId, type, ...(audience !== undefined ? { audience } : {}) };
     const record = this.store.getCommandRecord(commandId);
     if (record) {
       const requestHash = sha256Canonical(request);
@@ -365,7 +368,7 @@ export class HarnessApplication {
       else if (type === 'run_to_pause') { this.runs.applyControl(runId, 'start_auto', 'boundary'); await this.coordinator.waitForIdle(runId); result = this.getRun(runId); }
       else if (type === 'pause') { this.runs.applyControl(runId, 'pause_after_step'); result = this.getRun(runId); }
       else if (type === 'resume') { this.runs.applyControl(runId, 'resume'); result = this.getRun(runId); }
-      else result = this.exports.createExports(runId);
+      else result = this.exports.createExports(runId, undefined, audience ?? 'operator_audit');
       this.spine.catchUpFrom(runId);
       this.store.completeCommand(commandId, result);
       const run = this.getRun(runId);

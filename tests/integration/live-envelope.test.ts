@@ -148,7 +148,7 @@ describe('live envelope (§corrective F1)', () => {
       const run = await app.createRun({ scenarioId: 'smoke-paros', mockProfile: 'happy_path', seed: 'env-ticket-ok' });
       const ticketResponse = await fetch(`${base}/api/v1/runs/${run.id}/stream-ticket`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${OPERATOR_TOKEN}` },
+        headers: { Authorization: `Bearer ${OPERATOR_TOKEN}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
       });
       expect(ticketResponse.status).toBe(200);

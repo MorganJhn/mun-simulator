@@ -1,5 +1,6 @@
 /**
- * §9 route security classification (audit remediation, Phase A).
+ * §9 route security classification (audit remediation, Phase A; revised
+ * post-remediation Revision A).
  *
  * Every registered HTTP route MUST have an explicit class here; the
  * route-security matrix test walks the live Fastify route table and fails
@@ -7,19 +8,28 @@
  * anonymous requests. Keys use the normalized route pattern exactly as
  * Fastify prints it: `METHOD /path/:param`.
  *
- * Classes (Phase A: no public application mode):
- * - public:       liveness only (`/health`). No run data, no session data,
- *                 no creation surface. Everything else requires a principal.
- * - delegate:     explicitly delegate-scoped APIs — substream reads/actions
- *                 and participation submissions. Requires an authenticated
- *                 principal (operator or delegate); delegate principals need
- *                 the relevant grant. Anonymous requests are rejected.
- * - operator:     the operator console: run lifecycle and metadata, stream,
- *                 documents, motions, exports, diagnostics, control. Requires
- *                 an operator principal.
- * - internal_e2e: e2e seed/script routes (registered only under MUN_E2E).
+ * Classes:
+ * - public:        liveness only (`/health`). No run data, no session data,
+ *                  no creation surface.
+ * - public_record: committee-public backend projection (Revision A). The
+ *                  ONLY routes an anonymous caller may read: the caller
+ *                  resolves to the limited spectator principal. GET-only —
+ *                  a mutation classified public_record fails the matrix.
+ *                  Handlers project committee_public_record data (never
+ *                  operator/private content); the operator console keeps
+ *                  the full record through the same routes.
+ * - delegate:      explicitly delegate-scoped APIs — substream reads/actions
+ *                  and participation submissions. Requires an authenticated
+ *                  principal (operator or delegate); delegate principals
+ *                  need the relevant grant. Anonymous requests are
+ *                  rejected.
+ * - operator:      the operator console: run lifecycle and metadata, full
+ *                  state, diagnostics, exports generation, control,
+ *                  controller management, chair commands. Requires an
+ *                  operator principal.
+ * - internal_e2e:  e2e seed/script routes (registered only under MUN_E2E).
  */
-export type RouteSecurity = 'public' | 'delegate' | 'operator' | 'internal_e2e';
+export type RouteSecurity = 'public' | 'public_record' | 'delegate' | 'operator' | 'internal_e2e';
 
 export const ROUTE_SECURITY: Record<string, RouteSecurity> = {
   // ---- health (liveness only) ----
@@ -85,30 +95,40 @@ export const ROUTE_SECURITY: Record<string, RouteSecurity> = {
   'GET /api/v2/runs/:runId/activities/:activityId/trace': 'operator',
   'GET /api/v2/runs/:runId/steps/:stepId': 'operator',
 
-  // ---- run record surfaces (operator console; domain visibility stays
-  // internal for transcript/export projections) ----
+  // ---- run record surfaces ----
+  // §post-remediation Revision A: committee-public record routes (GET-only,
+  // anonymous → spectator). The full run view, steps, and events remain
+  // operator-class: the operator event record is never public.
+  'GET /api/v2/runs/:runId/public-record': 'public_record',
+  'GET /api/v1/runs/:runId/transcript': 'public_record',
+  'GET /api/v1/runs/:runId/delegates': 'public_record',
+  'GET /api/v2/runs/:runId/stream': 'public_record',
+  'GET /api/v2/runs/:runId/stream-updates': 'public_record',
+  'GET /api/v2/runs/:runId/live': 'public_record',
   'GET /api/v1/runs/:runId/steps': 'operator',
   'GET /api/v1/runs/:runId/events': 'operator',
-  'GET /api/v1/runs/:runId/transcript': 'operator',
-  'GET /api/v1/runs/:runId/delegates': 'operator',
-  'GET /api/v2/runs/:runId/stream': 'operator',
-  'GET /api/v2/runs/:runId/stream-updates': 'operator',
-  'GET /api/v2/runs/:runId/live': 'operator',
 
-  // ---- document/presentation/motion reads (operator console) ----
-  'GET /api/v2/runs/:runId/motions': 'operator',
-  'GET /api/v2/runs/:runId/motions/:motionId': 'operator',
-  'GET /api/v2/runs/:runId/documents': 'operator',
-  'GET /api/v2/runs/:runId/documents/:documentId': 'operator',
-  'GET /api/v2/runs/:runId/documents/:documentId/revisions': 'operator',
-  'GET /api/v2/runs/:runId/documents/:documentId/revisions/:revision': 'operator',
+  // ---- document/motion reads ----
+  // §post-remediation Revision A: motions are committee-public procedural
+  // facts; documents serve the committee_public_record projection to
+  // non-operator principals (public-scope only). Presentations/questions
+  // stay operator-class.
+  'GET /api/v2/runs/:runId/motions': 'public_record',
+  'GET /api/v2/runs/:runId/motions/:motionId': 'public_record',
+  'GET /api/v2/runs/:runId/documents': 'public_record',
+  'GET /api/v2/runs/:runId/documents/:documentId': 'public_record',
+  'GET /api/v2/runs/:runId/documents/:documentId/revisions': 'public_record',
+  'GET /api/v2/runs/:runId/documents/:documentId/revisions/:revision': 'public_record',
   'GET /api/v2/runs/:runId/sessions/:sessionId/questions': 'operator',
   'GET /api/v2/runs/:runId/documents/:documentId/presentations': 'operator',
 
-  // ---- exports (operator) ----
+  // ---- exports ----
+  // §post-remediation Revision A: generation is operator-only (mutation);
+  // the export LIST and downloads are public_record-class — non-operator
+  // callers see/download ONLY audience='public' artifacts.
   'POST /api/v1/runs/:runId/exports': 'operator',
-  'GET /api/v1/runs/:runId/exports': 'operator',
-  'GET /api/v1/runs/:runId/exports/*': 'operator',
+  'GET /api/v1/runs/:runId/exports': 'public_record',
+  'GET /api/v1/runs/:runId/exports/*': 'public_record',
 
   // ---- stream ticket (operator stream tickets only) ----
   'POST /api/v1/runs/:runId/stream-ticket': 'operator',

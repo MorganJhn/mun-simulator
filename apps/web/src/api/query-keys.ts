@@ -4,8 +4,33 @@
  * moments; the default screen loads exactly one page (the latest tail) and
  * older pages on demand via opaque keyset cursors. Defined here — NOT in
  * workspace-queries.ts — so the pure live-cache module (which must stay free
- * of React/hooks imports) can share the constant without a cycle. */
-export const STREAM_PAGE_SIZE = 200;
+ * of React/hooks imports) can share the constant without a cycle.
+ *
+ * §post-remediation Revision B: both paging constants accept a runtime
+ * override via localStorage (`munStreamPageSize`, `munMaxRetainedOlderPages`)
+ * so the e2e can cross the retention cap with a scaled-down budget; the
+ * production default stays 200 moments / 12 older pages. The values are read
+ * once at module load (before any page fetch). */
+function scaledConstant(name: string, fallback: number): number {
+  try {
+    if (typeof localStorage === 'undefined') return fallback;
+    const raw = localStorage.getItem(name);
+    if (raw === null) return fallback;
+    const value = Number(raw);
+    return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export const STREAM_PAGE_SIZE = scaledConstant('munStreamPageSize', 200);
+
+/** §36/§post-remediation Revision B: the maximum number of RETAINED older
+ * pages. Beyond the cap, Load-earlier is refused and the UI shows the
+ * limit notice (rewind/jump remains the deep-history path). No page is
+ * ever evicted, so the loaded window is always contiguous with the live
+ * edge. */
+export const MAX_RETAINED_OLDER_PAGES = scaledConstant('munMaxRetainedOlderPages', 12);
 
 export const runKeys = {
   all: ['runs'] as const,

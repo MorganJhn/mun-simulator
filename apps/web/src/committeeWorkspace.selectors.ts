@@ -147,7 +147,6 @@ export function deriveRunSnapshot(  run: Run | undefined,
     activeDelegateCount,
     totalDelegateCount: delegates.length,
     lifecycleState,
-    playMode: 'manual',
     pauseQueued: lifecycleState === 'pause_queued',
   };
 }

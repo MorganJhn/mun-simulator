@@ -12,7 +12,7 @@ Worktree: `/tmp/mun-ui` (branch `ui/application-workspace-revision`, starting SH
 
 **Current invariant (C14): the web application is an operator console with
 omniscient access. There is no Public View UI, no Operator/Public toggle, and
-no spectator mode.** `.omp/committee-workspace-contract.md` C14 governs this
+no user-selectable spectator mode.** `.omp/committee-workspace-contract.md` C14 governs this
 decision and supersedes any historical Public View requirement in
 `ui-revamp-instruction.md`, `redesign-contract.md`, or `redesign-v2-contract.md`.
 
@@ -26,11 +26,15 @@ SegmentedControl, `clearPrivateSelection`, `publicSafeSurface`,
 fails closed at bootstrap (`apps/web/src/main.tsx` operator-config gate)
 instead of shipping a public-viewer UI.
 
-Backend public/spectator behavior is **unchanged and still tested**: request
-principals, `PUBLIC_VISIBILITIES` server-side filtering, public exports with
-their privacy allowlist, stream tickets, substream privacy, and the
-public-record event surface remain backend security contracts, not UI modes.
-`PublicEventInspector` is retained.
+Backend public/spectator behavior is a **first-class security contract**:
+request principals, `PUBLIC_VISIBILITIES` server-side filtering, public
+exports with their privacy allowlist, audience-bound stream tickets, and
+substream privacy remain backend contracts, not UI modes. Post-remediation
+revision A restored the spectator principal at the HTTP layer — anonymous
+callers may read only routes explicitly classified `public_record`
+(transcript, stream, public-scope documents, motions, roster, public
+exports, run metadata subset), and nothing else. `PublicEventInspector` is
+retained.
 
 ---
 

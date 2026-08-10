@@ -94,6 +94,11 @@ export type ProceedingsStreamProps = {
   /** §35/§36: explicit "Load earlier" paging — the stream NEVER walks the
    * run automatically; older history loads one page per click. */
   hasEarlier: boolean;
+  /** §post-remediation Revision B: true when the retention cap is reached
+   * with more history available — the Load-earlier button is replaced by
+   * the historical-window limit notice (deep history stays reachable
+   * through rewind/jump). */
+  historyCapReached: boolean;
   loadingEarlier: boolean;
   onLoadEarlier: () => void;
   sessionsActive?: boolean | undefined;
@@ -787,7 +792,7 @@ function QuestionQueueModule({ run, session, delegates }: {
  * container keeps its own scroll, and follow-latest / rewind-jump / roving
  * focus keep their existing semantics. */
 export function ProceedingsStream(props: ProceedingsStreamProps) {
-  const { run, stepsVm, moments, delegates, live, followLatest, density, expandedSteps, selectedActivityId, selectedEventId, session, historicalBanner, onFollowLatest, onSelectActivity, onSelectPublicEvent, onSelectMotion, onSelectDelegate, onSelectStep, jumpRequest, hasEarlier, loadingEarlier, onLoadEarlier, sessionsActive = false, onOpenSessions, onOpenWorkspaceControls, onPreviewActivity } = props;
+  const { run, stepsVm, moments, delegates, live, followLatest, density, expandedSteps, selectedActivityId, selectedEventId, session, historicalBanner, onFollowLatest, onSelectActivity, onSelectPublicEvent, onSelectMotion, onSelectDelegate, onSelectStep, jumpRequest, hasEarlier, historyCapReached, loadingEarlier, onLoadEarlier, sessionsActive = false, onOpenSessions, onOpenWorkspaceControls, onPreviewActivity } = props;
 
   const regionRef = useRef<HTMLDivElement>(null);
   const preludeRef = useRef<HTMLDivElement>(null);
@@ -1728,7 +1733,17 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
         onKeyDown={handleListKeyDown}
       >
         <div ref={preludeRef} className="committee-stream__prelude">
-          {hasEarlier ? (
+          {hasEarlier && historyCapReached ? (
+            // §post-remediation Revision B: the retention cap is EXPLICIT —
+            // the loaded window is contiguous with the live edge, and the
+            // omitted range is represented by this notice instead of a
+            // silently evicted interior page. Deeper history remains
+            // reachable through rewind/jump (step selection).
+            <div className="committee-stream__paging committee-stream__paging--capped" role="note" aria-label="Historical window limit reached">
+              <p className="committee-stream__limit-note">Historical window limit reached — use rewind or jump to inspect earlier steps.</p>
+            </div>
+          ) : null}
+          {hasEarlier && !historyCapReached ? (
             <div className="committee-stream__paging">
               <button
                 type="button"

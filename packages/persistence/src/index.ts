@@ -26,7 +26,7 @@ import { ParticipationRepository } from './participation-repository.js';
 import { SubstreamRepository } from './substream-repository.js';
 import { ChairRepository } from './chair-repository.js';
 import { MotionRepository } from './motion-repository.js';
-import { ExportRowSource } from './export-row-source.js';
+import { ExportRowSource, type ExportRow } from './export-row-source.js';
 import { IntegrityVerifier } from './integrity-verifier.js';
 import { SqliteConferenceOperationsRepository, type ConferenceOperationsRepository, type CrisisUpdateRow } from './conference-operations-repository.js';
 import type { ExportTableKey } from './export-registry.js';
@@ -183,7 +183,7 @@ export class HarnessDatabase {
   listContext(runId: string): unknown[]  { return this.invocations.listContext(runId); }
   traceContext(runId: string): unknown[]  { return this.invocations.traceContext(runId); }
   insertAttempt(id: string, runId: string, retryOfAttemptId: string | null, intendedStepSeq: number, phaseBefore: string, resolutionType: string, status: string, workerOwner: string, workerEpoch: number, firstStreamSeq: number, lastStreamSeq: number | null, startedAt: string, finishedAt: string | null, failureJson: string | null, stateBeforeHash: string | null = null, retryOrdinal: number = 1): void  { return this.attempts.insertAttempt(id, runId, retryOfAttemptId, intendedStepSeq, phaseBefore, resolutionType, status, workerOwner, workerEpoch, firstStreamSeq, lastStreamSeq, startedAt, finishedAt, failureJson, stateBeforeHash, retryOrdinal); }
-  listExports(runId: string, audience?: 'public' | 'operator_audit' | 'delegate_private'): unknown[]  { return this.exportRows.listExports(runId, audience); }
+  listExports(runId: string, audience?: 'public' | 'operator_audit' | 'delegate_private'): ExportRow[]  { return this.exportRows.listExports(runId, audience); }
   attemptRow(runId: string, attemptId: string): Record<string, unknown> | undefined  { return this.attempts.attemptRow(runId, attemptId); }
   attemptStatus(attemptId: string): { status: string; worker_owner: string; worker_epoch: number } | undefined  { return this.attempts.attemptStatus(attemptId); }
   attemptStepSeq(attemptId: string, runId: string): number | undefined  { return this.attempts.attemptStepSeq(attemptId, runId); }
@@ -367,5 +367,6 @@ export { SubstreamRepository } from './substream-repository.js';
 export { ChairRepository } from './chair-repository.js';
 export { MotionRepository } from './motion-repository.js';
 export { ExportRowSource } from './export-row-source.js';
+export type { ExportRow } from './export-row-source.js';
 export { IntegrityVerifier } from './integrity-verifier.js';
 export { SqliteDatabaseKernel } from './database.js';

@@ -361,3 +361,13 @@ Operator/Public split; that regression was removed again. This decision is
 stable: the web application is an operator-only console; public/spectator
 behavior is a backend security/export concern, never a frontend mode. Any
 future UI document claiming a Public View mode is superseded by C14.
+
+**Refined (post-remediation corrective revision 2026-08-10):** the backend
+committee-public projection is an explicit HTTP contract. Routes classified
+`public_record` in `apps/api/src/route-security.ts` (public transcript,
+public stream + audience-bound public tickets, public-scope documents,
+motions, roster, public exports, run metadata subset) resolve anonymous
+callers to a limited spectator principal. The spectator is an authorization
+concept with no operator/delegate authority and no mutation or diagnostics
+access; every other route still rejects anonymous callers. This does not
+reintroduce a UI mode.

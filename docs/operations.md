@@ -41,16 +41,22 @@ the position-paper workflow (`/delegates/:id/position-paper`).
   authenticates operator surfaces via `Authorization: Bearer`. There is no
   view-selection header — operator surfaces serve the full audit
   projection, and internal read projections (`operator_audit`,
-  `committee_public_record`, `delegate_private`) are never an HTTP access
-  mode.
+  `committee_public_record`, `delegate_private`) are never a user-selectable
+  application mode.
+- **Spectator (public-record routes only):** routes explicitly classified
+  `public_record` in `apps/api/src/route-security.ts` resolve an anonymous
+  caller to a limited spectator principal. The spectator has no operator
+  scope, no delegate grants, no mutation authority, no diagnostics, and no
+  private documents — it reads exactly the committee-public projection
+  (public transcript, public stream, public-scope documents, motions,
+  roster, public exports, run metadata subset). Anonymous requests to any
+  other route are rejected (`principal_required`).
 - **Principals:** `MUN_PRINCIPAL_TOKENS` maps a token to a principal, carried
   by the same `Authorization: Bearer` header. `X-MUN-Delegate` binds a
   principal to a specific delegation, and every represented-delegate
   request must match a persisted grant (`store.principalGrantRows` /
   `delegateControlService.delegateGrantsFor`). A principal cannot act for a
-  delegation it does not represent. Anonymous callers are rejected
-  (`principal_required`) — there is no spectator principal or public API
-  access.
+  delegation it does not represent.
 - **Submissions:** the request body never carries `principalId`; identity
   is server-derived from the authenticated principal and the represented
   delegate. Opportunity revision is required and validated; stale

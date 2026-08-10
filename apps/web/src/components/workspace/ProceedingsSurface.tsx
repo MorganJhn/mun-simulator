@@ -29,6 +29,9 @@ export type ProceedingsSurfaceProps = {
   /** §audit PERF-15: paged stream — "load earlier" appends the previous
    * page of stream moments to the workspace's loaded set. */
   hasEarlier: boolean;
+  /** §post-remediation Revision B: retention cap reached with more history
+   * available — Load-earlier is replaced by the limit notice. */
+  historyCapReached: boolean;
   loadingEarlier: boolean;
   onLoadEarlier: () => void;
   onPreviewActivity?: ((activityId: string) => void) | undefined;
@@ -93,6 +96,7 @@ function ProceedingsSurfaceInner(props: ProceedingsSurfaceProps) {
         onSelectStep={onSelectStep}
         jumpRequest={jumpRequest}
         hasEarlier={props.hasEarlier}
+        historyCapReached={props.historyCapReached}
         loadingEarlier={props.loadingEarlier}
         onLoadEarlier={props.onLoadEarlier}
         sessionsActive={props.sessionsActive}

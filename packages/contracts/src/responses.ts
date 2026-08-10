@@ -9,7 +9,7 @@ import { Type, type Static } from '@sinclair/typebox';
 import { OpaqueId, ErrorResponseSchema } from './api.js';
 import { ProceduralPhase, RunViewSchema, RunViewResponseSchema } from './run.js';
 import { ParticipationWindowContextSchema } from './delegates.js';
-import { MotionInputSchema } from './motions.js';
+import { MockScriptingMotionSchema } from './motions.js';
 
 export { ErrorResponseSchema };
 
@@ -172,7 +172,7 @@ export const MotionViewResponseSchema = Type.Object({
   runId: OpaqueId(),
   proposerDelegateId: OpaqueId(),
   motionType: Type.String({ minLength: 1 }),
-  payload: MotionInputSchema,
+  payload: MockScriptingMotionSchema,
   payloadHash: Type.String({ minLength: 1 }),
   validity: Type.Union([
     Type.Literal('valid'), Type.Literal('invalid'), Type.Literal('withdrawn'),

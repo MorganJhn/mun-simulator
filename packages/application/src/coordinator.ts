@@ -109,7 +109,11 @@ export class RunCoordinator {
     }, this.opts.heartbeatMs ?? DEFAULT_HEARTBEAT_MS);
     try {
       const initial = this.control.view(runId);
-      if (initial && initial.executionMode !== 'manual') this.control.runStatusRunning(runId);
+      // §corrective revision C: run status is LIFECYCLE, not mode — a
+      // manual attempt is a real attempt; runs.status=running while it
+      // executes and pauses at the checkpoint like any other mode.
+      // runStatusRunning is a no-op when already running.
+      if (initial) this.control.runStatusRunning(runId);
       while (true) {
         const control = this.control.view(runId);
         if (!control || control.desiredState !== 'running') break;
@@ -185,15 +189,17 @@ export class RunCoordinator {
     }
   }
 
-  /** §16.4 pause: desired_state=paused, pause_after_step=0, run.status=paused. */
-  private async pause(runId: string, control: RunControlView): Promise<void> {
+  /** §16.4 pause: desired_state=paused, pause_after_step=0, run.status=paused.
+   * §corrective revision C: pauseRunStatus is unconditional (no-op when
+   * already paused/terminal) — manual attempts pause on the checkpoint too. */
+  private async pause(runId: string, _control: RunControlView): Promise<void> {
     this.control.pauseControl(runId);
-    if (control.executionMode !== 'manual') this.control.pauseRunStatus(runId);
+    this.control.pauseRunStatus(runId);
   }
 
   /** §16.4 stop_now: clear stop flag + pause the run on the latest checkpoint. */
-  private async pauseAndClearStop(runId: string, control: RunControlView): Promise<void> {
+  private async pauseAndClearStop(runId: string, _control: RunControlView): Promise<void> {
     this.control.update(runId, { stopRequested: false, desiredState: 'paused' });
-    if (control.executionMode !== 'manual') this.control.pauseRunStatus(runId);
+    this.control.pauseRunStatus(runId);
   }
 }

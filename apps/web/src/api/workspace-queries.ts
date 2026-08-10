@@ -20,8 +20,9 @@ import type {
 } from '../types.js';
 import { queryClient } from '../query.js';
 import { apiRequest } from './client.js';
-import { workspaceKeys, STREAM_PAGE_SIZE } from './query-keys.js';
+import { workspaceKeys, STREAM_PAGE_SIZE, MAX_RETAINED_OLDER_PAGES } from './query-keys.js';
 import { toolReasoningRowsFromTrace } from '../view-models/proceedings.js';
+import { appendOlderPage, atRetentionCap, emptyStreamWindow, nextBeforeCursor, type LoadedStreamWindow } from '../view-models/stream-window.js';
 import type { MomentReasoningRow, MomentToolRow } from '../committeeMoments.model.js';
 
 /** Re-exported for compatibility: the constant lives in query-keys.ts so the
@@ -61,6 +62,11 @@ export type PagedStreamView = {
   latestStreamSeq: number;
   total: number;
   hasEarlier: boolean;
+  /** §post-remediation Revision B: true when MAX_RETAINED_OLDER_PAGES older
+   * pages are loaded AND more history exists — the UI must replace the
+   * Load-earlier button with the historical-window limit notice (deep
+   * history remains reachable through rewind/jump). */
+  historyCapReached: boolean;
   loadingEarlier: boolean;
   loadEarlier: () => void;
 };
@@ -105,81 +111,63 @@ export function mergeStreamPages(pages: StreamSnapshot[], live: StreamSnapshot |
  * record layer is fetched only on demand for detail surfaces. */
 export function usePagedWorkspaceStream(runId: string | undefined): PagedStreamView {
   const live = useWorkspaceStream(runId);
-  // Cursors of the loaded older pages, in LOAD ORDER (index 0 = nearest the
-  // live edge, last = oldest). The page DATA is NOT stored here — it lives
-  // in the query cache under workspaceKeys.streamPage and is observed below.
-  const [pageCursors, setPageCursors] = useState<string[]>([]);
+  // §post-remediation Revision B: the loaded-window model. Cursors alone
+  // encoded order-by-position; the explicit LoadedStreamWindow carries the
+  // page refs (cursor + olderCursor chain) and NEVER evicts an
+  // interior/near-live page — pages are only appended, and once the cap is
+  // reached further loads are refused (the UI shows the limit notice
+  // instead of a silently missing page).
+  const [window, setWindow] = useState<LoadedStreamWindow>(() => emptyStreamWindow());
   const [loadingEarlier, setLoadingEarlier] = useState(false);
-
-  // §36: bounded history retention. Clicking "Load earlier" forever would
-  // otherwise grow the loaded-page list AND its query-cache entries without
-  // limit. Cap retained older pages at MAX_RETAINED_OLDER_PAGES (12 pages ×
-  // ≤200 moments = ≤2400 historical moments): beyond the cap the OLDEST
-  // loaded page (load-order index 0, nearest the live edge — the page that
-  // has been loaded the longest and scrolled past) is evicted — its cursor
-  // leaves the list AND its stream-page query is removed from the cache, so
-  // memory stays bounded: the live edge + at most N historical pages. The
-  // evicted page simply re-loads on demand if the user asks for it again.
-  const MAX_RETAINED_OLDER_PAGES = 12;
 
   // Drop the loaded-page list when the run changes (the old run's page
   // caches stay keyed under the old runId and are untouched).
   useEffect(() => {
-    setPageCursors([]);
+    setWindow(emptyStreamWindow());
+    setLoadingEarlier(false);
   }, [runId]);
 
   // Observe every loaded page from the query cache: the App-level SSE patch
   // updates these entries in place, and the rendered rows follow.
+  // §post-remediation Revision B: loaded pages are IMMUTABLE snapshots —
+  // never auto-refetched on observer mount/focus (each load would duplicate
+  // the before= request). SSE patches and explicit command invalidations
+  // still refresh them.
   const pageQueries = useQueries({
-    queries: pageCursors.map((cursor) => ({
-      queryKey: workspaceKeys.streamPage(runId ?? '', cursor, STREAM_PAGE_SIZE),
-      queryFn: () => apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?before=${encodeURIComponent(cursor)}&limit=${STREAM_PAGE_SIZE}`),
+    queries: window.olderPages.map((page) => ({
+      queryKey: workspaceKeys.streamPage(runId ?? '', page.cursor, STREAM_PAGE_SIZE),
+      queryFn: () => apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?before=${encodeURIComponent(page.cursor)}&limit=${STREAM_PAGE_SIZE}`),
       enabled: Boolean(runId),
+      staleTime: Infinity,
+      refetchOnMount: false,
+      refetchOnReconnect: false,
+      refetchOnWindowFocus: false,
     })),
   });
 
-  // The oldest LOADED page's data drives the next `before` cursor (its
-  // `olderCursor` is authoritative once the page is loaded). The live-edge
-  // cursor is the fallback ONLY while no older page has loaded yet — when
-  // the oldest page is complete its `olderCursor` is null, and that null is
-  // final (a `?? live.data?.olderCursor` fallback would resurrect the
-  // load-earlier affordance forever).
-  let oldestPageData: StreamSnapshot | undefined;
-  for (let index = pageQueries.length - 1; index >= 0; index -= 1) {
-    const data = pageQueries[index]?.data;
-    if (data !== undefined && data !== null) { oldestPageData = data; break; }
-  }
-  const nextBefore = oldestPageData !== undefined
-    ? oldestPageData.olderCursor
-    : (live.data?.olderCursor ?? null);
+  // §post-remediation Revision B: the next `before` cursor comes from the
+  // window model — the oldest loaded page's `olderCursor` is authoritative
+  // once a page is loaded; the live edge's cursor is the fallback ONLY
+  // while no older page has loaded (a complete page's null is final).
+  const nextBefore = nextBeforeCursor(window, live.data?.olderCursor ?? null);
   const hasEarlier = nextBefore !== null;
+  const historyCapReached = atRetentionCap(window, MAX_RETAINED_OLDER_PAGES);
 
   const loadEarlier = useCallback(() => {
-    if (!runId || loadingEarlier || nextBefore === null) return;
+    // §post-remediation Revision B: at the retention cap the affordance is
+    // REFUSED — nothing is evicted and no interior page ever disappears.
+    if (!runId || loadingEarlier || nextBefore === null || atRetentionCap(window, MAX_RETAINED_OLDER_PAGES)) return;
     setLoadingEarlier(true);
     void queryClient
       .fetchQuery({
         queryKey: workspaceKeys.streamPage(runId, nextBefore, STREAM_PAGE_SIZE),
         queryFn: () => apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?before=${encodeURIComponent(nextBefore)}&limit=${STREAM_PAGE_SIZE}`),
       })
-      .then(() => {
-        setPageCursors((current) => {
-          const next = current.includes(nextBefore) ? current : [...current, nextBefore];
-          // §36: evict the OLDEST loaded page (load-order index 0) once the
-          // cap is exceeded — drop its cursor AND its query-cache entry so
-          // memory stays bounded. The live edge + at most N older pages.
-          if (next.length > MAX_RETAINED_OLDER_PAGES) {
-            const evicted = next[0];
-            if (evicted !== undefined) {
-              void queryClient.removeQueries({ queryKey: workspaceKeys.streamPage(runId, evicted, STREAM_PAGE_SIZE) });
-              return next.slice(1);
-            }
-          }
-          return next;
-        });
+      .then((snapshot) => {
+        setWindow((current) => appendOlderPage(current, nextBefore, snapshot.olderCursor, MAX_RETAINED_OLDER_PAGES));
       })
       .finally(() => setLoadingEarlier(false));
-  }, [runId, loadingEarlier, nextBefore]);
+  }, [runId, loadingEarlier, nextBefore, window]);
 
   // `useQueries` returns a new result array on every caller render. Preserve
   // the page-data array when its members did not change, or an inspector-only
@@ -204,6 +192,7 @@ export function usePagedWorkspaceStream(runId: string | undefined): PagedStreamV
     latestStreamSeq: live.data?.latestStreamSeq ?? 0,
     total: live.data?.total ?? 0,
     hasEarlier,
+    historyCapReached,
     loadingEarlier,
     loadEarlier,
   };

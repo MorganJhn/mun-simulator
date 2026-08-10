@@ -319,7 +319,7 @@ describe('negative contracts (§18.8)', () => {
       // are delivered contiguously.
       const ticketResponse = await fetch(`${base}/api/v1/runs/${run.id}/stream-ticket`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${process.env.MUN_OPERATOR_TOKEN}` },
+        headers: { Authorization: `Bearer ${process.env.MUN_OPERATOR_TOKEN}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
       });
       expect(ticketResponse.status).toBe(200);

@@ -112,3 +112,122 @@ test('default proceedings never load the run-wide record layer (§43.3)', async 
 
   expect(runWideRequests).toHaveLength(0);
 });
+
+test('crossing the retention cap shows the limit notice and never drops the near-live page (§post-remediation Revision B)', async ({ page }) => {
+  // Scale the paging budget down for THIS spec only (page size 5, cap 3
+  // older pages): the localStorage override is read at app module load, so
+  // the production default (200 moments / 12 pages) is untouched everywhere
+  // else. A mock run cannot produce the 2600+ moments a 13-page drain of
+  // the default budget would need.
+  await page.addInitScript(() => {
+    localStorage.setItem('munStreamPageSize', '5');
+    localStorage.setItem('munMaxRetainedOlderPages', '3');
+  });
+  const run = await createRun(page);
+  let stepSeq = 0;
+  for (let attempt = 0; attempt < 70; attempt += 1) {
+    const info = (await apiGet<{ status: string; stepSeq: number }>(page, `/api/v1/runs/${run.id}`));
+    stepSeq = info.stepSeq;
+    if (info.status === 'completed' || info.status === 'failed') break;
+    if (stepSeq >= 38) break;
+    await advance(page, 'run_to_pause', run.id);
+    await page.waitForTimeout(500);
+  }
+  expect(stepSeq).toBeGreaterThanOrEqual(38);
+
+  await openConference(page, run.id);
+  await page.reload();
+  await expect(page.locator('.stream-step').first()).toBeVisible({ timeout: 20000 });
+
+  const beforeRequests: string[] = [];
+  page.on('request', (request) => {
+    if (BEFORE_STREAM.test(request.url())) beforeRequests.push(request.url());
+  });
+
+  // Settle the SSE replay: the connect replay emits step.committed /
+  // run.status_changed signals that invalidate the stream-page family — with
+  // no pages loaded yet that is harmless, but counting must start after the
+  // invalidation storm settles.
+  await page.waitForTimeout(2500);
+
+  // Load exactly the cap (3 older pages): one page per click.
+  const loadEarlier = page.getByRole('button', { name: 'Load earlier events', exact: true });
+  await expect(loadEarlier).toBeVisible();
+  for (let index = 0; index < 3; index += 1) {
+    await loadEarlier.click();
+    await expect(page.getByRole('button', { name: 'Loading earlier events…', exact: true })).toHaveCount(0, { timeout: 15000 });
+  }
+  // THREE DISTINCT older pages loaded — the count is by cursor because a
+  // late signal invalidation may legitimately REFETCH an already-loaded
+  // page in place (same cursor); the 4th distinct page must never load.
+  await expect.poll(() => new Set(beforeRequests).size, { timeout: 15000 }).toBe(3);
+
+  // The Load-earlier button is GONE — replaced by the explicit limit
+  // notice. No interior page was evicted; the omitted range is named.
+  await expect(loadEarlier).toHaveCount(0);
+  await expect(page.getByRole('note', { name: 'Historical window limit reached' })).toBeVisible();
+  await expect(page.locator('.committee-stream__limit-note')).toContainText(/Historical window limit reached/);
+
+  // The near-live page (load-order index 0 — the page the OLD eviction
+  // policy dropped) still renders: scroll to the bottom and the newest
+  // loaded content must be present.
+  await page.locator('.committee-stream__scroll').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await expect(page.locator('.stream-slot').first()).toBeVisible({ timeout: 15000 });
+  // The cap is stable: no further DISTINCT page loads fire on their own.
+  await page.waitForTimeout(1500);
+  expect(new Set(beforeRequests).size).toBe(3);
+});
+
+test('a loaded older page stays stable while live updates flow (§post-remediation Revision B)', async ({ page }) => {
+  // Scaled paging budget (page size 5): with the default 200-moment pages
+  // the mock run's whole record fits in the live page and no older page
+  // exists to load.
+  await page.addInitScript(() => {
+    localStorage.setItem('munStreamPageSize', '5');
+    localStorage.setItem('munMaxRetainedOlderPages', '3');
+  });
+  const run = await createRun(page);
+  let stepSeq = 0;
+  for (let attempt = 0; attempt < 70; attempt += 1) {
+    const info = (await apiGet<{ status: string; stepSeq: number }>(page, `/api/v1/runs/${run.id}`));
+    stepSeq = info.stepSeq;
+    if (info.status === 'completed' || info.status === 'failed') break;
+    if (stepSeq >= 30) break;
+    await advance(page, 'run_to_pause', run.id);
+    await page.waitForTimeout(500);
+  }
+  expect(stepSeq).toBeGreaterThanOrEqual(30);
+
+  await openConference(page, run.id);
+  await page.reload();
+  await expect(page.locator('.stream-step').first()).toBeVisible({ timeout: 20000 });
+
+  const beforeRequests: string[] = [];
+  page.on('request', (request) => {
+    if (BEFORE_STREAM.test(request.url())) beforeRequests.push(request.url());
+  });
+
+  // Load ONE older page and capture its oldest rendered step header.
+  const loadEarlier = page.getByRole('button', { name: 'Load earlier events', exact: true });
+  await expect(loadEarlier).toBeVisible();
+  await loadEarlier.click();
+  await expect.poll(() => beforeRequests.length, { timeout: 15000 }).toBe(1);
+  await expect(page.getByRole('button', { name: 'Loading earlier events…', exact: true })).toHaveCount(0, { timeout: 15000 });
+  const oldestSection = page.locator('.stream-step-section').first();
+  const capturedLabel = await oldestSection.locator('.stream-step__label').first().textContent();
+
+  // Live updates flow: advance the run several steps. The paging window
+  // must NOT reset — no new before= requests, and the previously loaded
+  // older section still renders with its content (SSE patches in place).
+  for (let index = 0; index < 3; index += 1) {
+    await advance(page, 'run_to_pause', run.id);
+    await page.waitForTimeout(700);
+  }
+  await page.waitForTimeout(1500);
+  // The paging WINDOW is stable: advancing emits step.committed signals
+  // that may refetch the loaded page in place (same cursor), but the set of
+  // loaded pages never grows or resets.
+  expect(new Set(beforeRequests).size).toBe(1);
+  await expect(oldestSection).toBeVisible();
+  await expect(oldestSection.locator('.stream-step__label').first()).toHaveText(capturedLabel ?? '');
+});

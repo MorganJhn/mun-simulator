@@ -768,6 +768,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
             }}
             jumpRequest={jumpRequest}
             hasEarlier={pagedStream.hasEarlier}
+            historyCapReached={pagedStream.historyCapReached}
             loadingEarlier={pagedStream.loadingEarlier}
             onLoadEarlier={pagedStream.loadEarlier}
             onPreviewActivity={previewActivity}

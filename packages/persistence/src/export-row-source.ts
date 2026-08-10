@@ -9,6 +9,18 @@ import { createHash } from 'node:crypto';
 import { EXPORT_TABLES, DOCUMENT_CHILD_TABLE_KEYS, type ExportTableKey, type ExportTableDescriptor } from './export-registry.js';
 import type { Sqlite } from './repositories.js';
 
+/** One export artifact row. `audience` is authoritative — the public
+ * record API serves only rows with `audience='public'`. */
+export interface ExportRow {
+  id: string;
+  path: string;
+  contentHash: string;
+  audience: 'public' | 'operator_audit' | 'delegate_private';
+  authorizedDelegateId: string | null;
+  snapshotStepSeq: number | null;
+  createdAt: string;
+}
+
 export class ExportRowSource {
   constructor(
     private readonly db: Sqlite,
@@ -109,5 +121,5 @@ export class ExportRowSource {
     }
   }
 
-  listExports(runId: string, audience?: 'public' | 'operator_audit' | 'delegate_private'): unknown[] { return (audience === undefined ? this.db.prepare('SELECT id,path,content_hash AS contentHash,audience,authorized_delegate_id AS authorizedDelegateId,snapshot_step_seq AS snapshotStepSeq,created_at AS createdAt FROM exports WHERE run_id=? ORDER BY path').all(runId) : this.db.prepare('SELECT id,path,content_hash AS contentHash,audience,authorized_delegate_id AS authorizedDelegateId,snapshot_step_seq AS snapshotStepSeq,created_at AS createdAt FROM exports WHERE run_id=? AND audience=? ORDER BY path').all(runId, audience)); }
+  listExports(runId: string, audience?: 'public' | 'operator_audit' | 'delegate_private'): ExportRow[] { return (audience === undefined ? this.db.prepare('SELECT id,path,content_hash AS contentHash,audience,authorized_delegate_id AS authorizedDelegateId,snapshot_step_seq AS snapshotStepSeq,created_at AS createdAt FROM exports WHERE run_id=? ORDER BY path').all(runId) : this.db.prepare('SELECT id,path,content_hash AS contentHash,audience,authorized_delegate_id AS authorizedDelegateId,snapshot_step_seq AS snapshotStepSeq,created_at AS createdAt FROM exports WHERE run_id=? AND audience=? ORDER BY path').all(runId, audience)) as ExportRow[]; }
 }

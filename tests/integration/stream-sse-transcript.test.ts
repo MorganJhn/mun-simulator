@@ -326,7 +326,7 @@ describe('client-model equivalence through LiveEnvelopeSink (§18.3)', () => {
       // contiguously, which makes the sink watermarks exact.
       const ticketResponse = await fetch(`${base}/api/v1/runs/${run.id}/stream-ticket`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${process.env.MUN_OPERATOR_TOKEN}` },
+        headers: { Authorization: `Bearer ${process.env.MUN_OPERATOR_TOKEN}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
       });
       expect(ticketResponse.status).toBe(200);

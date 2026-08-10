@@ -167,7 +167,7 @@ describe('scale fixture (§10.2/#51): synthetic long run read paths', () => {
     const state = app.getState(runId);
     expect(state).toBeTruthy();
     expect(app.listSteps(runId).length).toBeGreaterThanOrEqual(1);
-    const window = app.streamSnapshot(runId, { limit: 200 }, 'omniscient');
+    const window = app.streamSnapshot(runId, { limit: 200 }, 'operator_audit');
     expect((window.moments as unknown[]).length).toBeGreaterThan(0);
     expect(performance.now() - payloadStart).toBeLessThan(2_000);
     // Stream catch-up from the start of history (not from the watermark).
@@ -175,7 +175,7 @@ describe('scale fixture (§10.2/#51): synthetic long run read paths', () => {
     let after = 0;
     let total = 0;
     for (let pages = 0; pages < 40; pages += 1) {
-      const page = app.streamUpdates(runId, after, 200, 'omniscient');
+      const page = app.streamUpdates(runId, after, 200, 'operator_audit');
       total += page.updates.length;
       if (!page.hasMore) break;
       after = page.nextAfter;
@@ -188,7 +188,7 @@ describe('scale fixture (§10.2/#51): synthetic long run read paths', () => {
     let roomAfter = 0;
     let messages = 0;
     for (let pages = 0; pages < 40; pages += 1) {
-      const page = substream.listMessagesPage(runId, 'room_scale', 'omniscient', undefined, { after: roomAfter, limit: 100 });
+      const page = substream.listMessagesPage(runId, 'room_scale', 'operator_audit', undefined, { after: roomAfter, limit: 100 });
       messages += page.messages.length;
       if (!page.hasNewer) break;
       roomAfter = page.nextAfter;
@@ -234,7 +234,7 @@ describe('scale fixture (§10.2/#51): synthetic long run read paths', () => {
     const buildMs = exportStart - start;
     expect(exportMs).toBeLessThan(15_000);
     const snapshotStart = performance.now();
-    const snapshot = app.streamSnapshot(runId, { limit: 200 }, 'omniscient');
+    const snapshot = app.streamSnapshot(runId, { limit: 200 }, 'operator_audit');
     expect((snapshot.moments as unknown[]).length).toBeGreaterThan(0);
     expect(performance.now() - snapshotStart).toBeLessThan(2_000);
     // Integrity semantics are covered by the committed-record suite at

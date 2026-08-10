@@ -1,5 +1,12 @@
 /** Centralized query keys (ui-revamp §19.2): no scattered key arrays. */
 
+/** §audit PERF-15/§corrective F2: the server clamps a snapshot page to 200
+ * moments; the default screen loads exactly one page (the latest tail) and
+ * older pages on demand via opaque keyset cursors. Defined here — NOT in
+ * workspace-queries.ts — so the pure live-cache module (which must stay free
+ * of React/hooks imports) can share the constant without a cycle. */
+export const STREAM_PAGE_SIZE = 200;
+
 export const runKeys = {
   all: ['runs'] as const,
   run: (runId: string) => ['runs', runId] as const,

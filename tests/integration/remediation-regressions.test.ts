@@ -35,9 +35,12 @@ import { join, resolve } from 'node:path';
 import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { RunCoordinator } from '../../packages/application/src/coordinator.js';
-import { SimulationEngine } from '../../packages/engine/src/index.js';
+import { SimulationEngine } from '../../packages/application/src/simulation-engine.js';
 import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput, type ProviderCallResult, type TokenCountMethod } from '../../packages/providers/src/index.js';
 import { buildServer } from '../../apps/api/src/server.js';
+
+const OPERATOR_TOKEN = 'remediation-regressions-operator-token';
+process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;
 
 /** Provider that blocks every call until released (for mid-attempt mutation). */
 class GatedProvider implements ProviderAdapter {
@@ -334,7 +337,7 @@ describe('remediation regressions (§12.3 matrix)', () => {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 30_000);
     try {
-      const response = await fetch(`http://127.0.0.1:${port}/api/v2/runs/${run.id}/live`, { signal: controller.signal });
+      const response = await fetch(`http://127.0.0.1:${port}/api/v2/runs/${run.id}/live`, { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` }, signal: controller.signal });
       const reader = response.body!.getReader();
       const decoder = new TextDecoder();
       let buffer = '';

@@ -1,7 +1,8 @@
 /**
  * PRIV-01: document event visibility derives from the authoritative document
  * scope — never the document type — and committee/private documents never
- * leak into public streams, spectator reads, or public exports.
+ * leak into public streams, the committee public-record projection, or
+ * public exports.
  *
  * Regression guard for the audit finding "settleAndStageDocumentOperations emits ALL
  * document events with visibility 'public' regardless of scope".
@@ -118,7 +119,7 @@ describe('PRIV-01: document event visibility follows scope, not type', () => {
 });
 
 describe('PRIV-01: read surfaces honor the scope matrix', () => {
-  it('spectator sees public only; roster delegate sees committee; owner sees private', async () => {
+  it('the committee public-record projection exposes only public-scope documents; a roster delegate sees committee; owner sees private', async () => {
     const { store, app, run } = await setup('priv01-reads');
     const delegates = store.delegates(run.id);
     const owner = delegates[0]!;
@@ -132,9 +133,9 @@ describe('PRIV-01: read surfaces honor the scope matrix', () => {
       const doc = app.documents.createDocument({ runId: run.id, delegateId, documentType, title, topic: title, context: 'preparation' });
       commitDirect(store, run.id, 'document.created', 'document.created', doc.events, doc.effects);
     }
-    // Spectator (public API view): only the public-scope resolution.
-    const spectator = app.documents.listVisible(run.id, null, false);
-    expect(spectator.map((document) => document.documentType)).toEqual(['draft_resolution']);
+    // Committee public-record projection: only the public-scope resolution.
+    const committeeRecord = app.listDocuments(run.id, 'committee_public_record');
+    expect(committeeRecord.map((document) => document.documentType)).toEqual(['draft_resolution']);
     // Roster delegate: committee + public, not another delegate's private paper.
     const otherView = app.documents.listVisible(run.id, other.id, false);
     expect(otherView.map((document) => document.documentType).sort()).toEqual(['draft_resolution', 'working_paper']);
@@ -152,8 +153,8 @@ describe('PRIV-01: read surfaces honor the scope matrix', () => {
     const doc = app.documents.createDocument({ runId: run.id, delegateId: delegate.id, documentType: 'working_paper', title: 'Internal', topic: 'Internal', context: 'preparation' });
     commitDirect(store, run.id, 'document.created', 'document.created', doc.events, doc.effects);
     const documentId = doc.effects.documentCreates![0]!.id;
-    expect(() => app.getDocument(run.id, documentId, 'public')).toThrow('not public');
-    const viaOperator = app.getDocument(run.id, documentId, 'omniscient');
+    expect(() => app.getDocument(run.id, documentId, 'committee_public_record')).toThrow('not public');
+    const viaOperator = app.getDocument(run.id, documentId, 'operator_audit');
     expect(viaOperator?.documentType).toBe('working_paper');
     expect(viaOperator?.visibilityScope).toBe('committee');
     store.close();
@@ -209,10 +210,10 @@ describe('PRIV-01: central visibility policy answers (assert-level properties)',
     expect(documentEventVisibility({ visibilityScope: 'public', ownerDelegateId: null, createdByDelegateId: 'd1' }, 'd1')).toBe('public');
   });
 
-  it('delegateCanViewDocument: committee is participants+operator, never spectators', () => {
+  it('delegateCanViewDocument: committee is participants+operator, never an anonymous caller', () => {
     const committee = { visibilityScope: 'committee' as const, ownerDelegateId: 'd1', createdByDelegateId: 'd1' };
     expect(delegateCanViewDocument(committee, 'd2')).toBe(true); // any roster delegate
-    expect(delegateCanViewDocument(committee, null)).toBe(false); // spectator
+    expect(delegateCanViewDocument(committee, null)).toBe(false); // anonymous (no delegate principal)
     const priv = { visibilityScope: 'private' as const, ownerDelegateId: 'd1', createdByDelegateId: 'd1' };
     expect(delegateCanViewDocument(priv, 'd1')).toBe(true);
     expect(delegateCanViewDocument(priv, 'd2')).toBe(false);

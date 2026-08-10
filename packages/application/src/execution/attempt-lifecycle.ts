@@ -38,8 +38,12 @@ export class AttemptLifecycleService {
     private readonly activityLifecycle: ActivityLifecycleService,
   ) {}
 
-  /** §12.1: attempt row, step_attempt.started, scheduled activities, events. */
-  openAttempt(run: RunView, plan: ResolutionPlan, opts?: { workerOwner?: string; signal?: AbortSignal }): AttemptContext {
+  /** §12.1: attempt row, step_attempt.started, scheduled activities, events.
+   * Phase B (§11): `controlGate` (coordinator path) makes activation depend
+   * on an ATOMIC control-row check inside the same transaction — a pause or
+   * stop intent accepted between the loop's read and attempt activation
+   * prevents the attempt from opening. Never a stale in-memory read. */
+  openAttempt(run: RunView, plan: ResolutionPlan, opts?: { workerOwner?: string; signal?: AbortSignal; controlGate?: boolean }): AttemptContext {
     const workerEpoch = plan.workerEpoch;
     const workerOwner = opts?.workerOwner ?? `test-${this.ids.stepAttemptId(run.id, plan.intendedStepSeq, workerEpoch, plan.retryOrdinal)}`;
     const retryOf = this.latestAttemptId(run.id, plan.intendedStepSeq, workerEpoch);
@@ -53,6 +57,14 @@ export class AttemptLifecycleService {
     }
     const context: AttemptContext = { attemptId, runId: run.id, intendedStepSeq: plan.intendedStepSeq, phaseBefore: plan.phaseBefore, resolutionType: plan.resolutionType, workerOwner, workerEpoch, firstStreamSeq: 0, signal: controller.signal, abort: (reason?: unknown) => { context.abortReason = reason; controller.abort(reason); }, deadlineAt: Date.now() + run.config.provider.opportunityTimeoutSeconds * 1000, stagedWrites: [], dispose: () => removeParentAbort() };
     this.store.transaction(() => {
+      // Phase B (§11): the atomic activation gate — re-verify the durable
+      // control row in the SAME transaction that opens the attempt. A
+      // stop_now or pause_after_step accepted after this point is still
+      // caught by the commit fence / loop re-read; one accepted before it
+      // blocks activation outright.
+      if (!this.store.controlPermitsAttemptOpening(run.id, opts?.controlGate ?? false)) {
+        throw Object.assign(new Error(`Attempt activation blocked for run ${run.id}: the control row no longer permits execution.`), { code: 'attempt_opening_blocked' });
+      }
       // §corrective S1: append the started event FIRST (its streamSeq seeds
       // the attempt row), but publish it only after insertAttempt — the live
       // projection's technical-notice moment FK-references step_attempts and

@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { HarnessDatabase, DeterministicIdGenerator, SqliteWorkerLeaseRepository } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
-import { SimulationEngine } from '../../packages/engine/src/index.js';
+import { SimulationEngine } from '../../packages/application/src/simulation-engine.js';
 import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput, type ProviderCallResult, type TokenCountMethod } from '../../packages/providers/src/index.js';
 import type { RunConfig } from '../../packages/contracts/src/index.js';
 import { randomUUID } from 'node:crypto';
@@ -128,7 +128,7 @@ describe('collision-safe identities (§6)', () => {
   it('legacy rows keep their identities when the migration runs', () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-ident-legacy-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    expect(store.schemaVersion()).toBe(45);
+    expect(store.schemaVersion()).toBe(46);
     const runId = makeRun(store, 'run_legacy');
     const delegateIds = store.delegates(runId).map((delegate) => delegate.id);
     const delLegacy = delegateIds[0]!;

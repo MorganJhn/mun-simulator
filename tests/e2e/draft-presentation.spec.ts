@@ -10,33 +10,26 @@
  * return to the motion window.
  */
 import { expect, test } from '@playwright/test';
-import { completeRun, openConference } from './helpers.js';
-
-const OPERATOR_HEADERS = { 'X-MUN-View': 'omniscient', Authorization: 'Bearer e2e-operator-token' };
+import { apiGet, apiPost, completeRun, openConference, OPERATOR_HEADERS } from './helpers.js';
 
 async function createPresentationRun(page: import('@playwright/test').Page, seed = 'drp-e2e'): Promise<{ run: { id: string; seed: string }; documentId: string }> {
   const key = `e2e-drp-${Date.now()}`;
-  const response = await page.request.post('/api/v1/runs', {
-    headers: { 'Idempotency-Key': key },
-    data: { scenarioId: 'presentation-2024', seed, mode: 'mock', mockProfile: 'happy_path' },
-  });
-  expect(response.ok()).toBe(true);
-  const run = (await response.json()) as { id: string; seed: string };
-  const seeded = await page.request.post(`/api/v1/e2e/runs/${run.id}/seed-draft-resolution`, { headers: OPERATOR_HEADERS });
-  expect(seeded.ok()).toBe(true);
-  const { documentId } = (await seeded.json()) as { documentId: string };
+  const run = await apiPost<{ id: string; seed: string }>(page, '/api/v1/runs', {
+    scenarioId: 'presentation-2024', seed, mode: 'mock', mockProfile: 'happy_path',
+  }, { 'Idempotency-Key': key });
+  const seeded = await apiPost<{ documentId: string }>(page, `/api/v1/e2e/runs/${run.id}/seed-draft-resolution`);
+  const { documentId } = seeded;
   const motions: Record<string, { motionType: 'present_draft_resolution'; draftResolutionId: string }> = {};
   for (let position = 1; position <= 12; position += 1) {
     motions[String(position)] = { motionType: 'present_draft_resolution', draftResolutionId: documentId };
   }
-  const scripted = await page.request.post(`/api/v1/e2e/runs/${run.id}/script-motions`, { headers: OPERATOR_HEADERS, data: { motions } });
-  expect(scripted.ok()).toBe(true);
+  await apiPost(page, `/api/v1/e2e/runs/${run.id}/script-motions`, { motions });
   // The old `/#workspace?run=` goto is dead: hash routing ignores the query
   // and lands on Runs. The app restores the selected run from sessionStorage
   // (mun-harness:selected-run), so stash the API run view — the same shape
   // the app persists — and boot onto the preparation desk. The tests then
   // drive the run out of preparation with openConference().
-  const runView = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as Record<string, unknown>;
+  const runView = (await apiGet<Record<string, unknown>>(page, `/api/v1/runs/${run.id}`));
   await page.addInitScript((value) => { sessionStorage.setItem('mun-harness:selected-run', JSON.stringify(value)); }, runView);
   await page.goto('/#preparation');
   return { run, documentId };
@@ -48,11 +41,11 @@ test.describe('phase 6 draft-resolution presentation', () => {
     await completeRun(page, run.id);
 
     // The run completed; the presentation session opened and closed.
-    const runView = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as { status: string };
+    const runView = (await apiGet<{ status: string }>(page, `/api/v1/runs/${run.id}`));
     expect(runView.status).toBe('completed');
 
     // Public transcript: presentation milestones and the question exchange.
-    const transcript = (await (await page.request.get(`/api/v1/runs/${run.id}/transcript`)).json()) as Array<{ type: string; content: string }>;
+    const transcript = (await apiGet<Array<{ type: string; content: string }>>(page, `/api/v1/runs/${run.id}/transcript`));
     const types = transcript.map((entry) => entry.type);
     expect(types).toContain('session.draft_resolution_presentation_opened');
     expect(types).toContain('document.presentation_committed');
@@ -124,19 +117,16 @@ test.describe('phase 6 draft-resolution presentation', () => {
 
   test('fault profile: duplicate questions collapse and a failed answer is recorded', async ({ page }) => {
     const key = `e2e-drp-fault-${Date.now()}`;
-    const response = await page.request.post('/api/v1/runs', {
-      headers: { 'Idempotency-Key': key },
-      data: { scenarioId: 'presentation-2024', seed: 'drp-e2e-fault', mode: 'mock', mockProfile: 'fault_injection' },
-    });
-    expect(response.ok()).toBe(true);
-    const run = (await response.json()) as { id: string; seed: string };
-    const seeded = await page.request.post(`/api/v1/e2e/runs/${run.id}/seed-draft-resolution`, { headers: OPERATOR_HEADERS });
-    const { documentId } = (await seeded.json()) as { documentId: string };
+    const run = await apiPost<{ id: string; seed: string }>(page, '/api/v1/runs', {
+      scenarioId: 'presentation-2024', seed: 'drp-e2e-fault', mode: 'mock', mockProfile: 'fault_injection',
+    }, { 'Idempotency-Key': key });
+    const seeded = await apiPost<{ documentId: string }>(page, `/api/v1/e2e/runs/${run.id}/seed-draft-resolution`);
+    const { documentId } = seeded;
     const motions: Record<string, { motionType: 'present_draft_resolution'; draftResolutionId: string }> = {};
     for (let position = 1; position <= 12; position += 1) {
       motions[String(position)] = { motionType: 'present_draft_resolution', draftResolutionId: documentId };
     }
-    await page.request.post(`/api/v1/e2e/runs/${run.id}/script-motions`, { headers: OPERATOR_HEADERS, data: { motions } });
+    await apiPost(page, `/api/v1/e2e/runs/${run.id}/script-motions`, { motions });
     await completeRun(page, run.id);
 
     const presentations = (await (await page.request.get(`/api/v2/runs/${run.id}/documents/${documentId}/presentations`, { headers: OPERATOR_HEADERS })).json()) as Array<{ questions: Array<{ status: string; question_text: string }> }>;

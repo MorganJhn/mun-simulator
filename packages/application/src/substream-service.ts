@@ -20,7 +20,7 @@ import { ToolSchemas, type RoomTurnSubmissionToolArgs } from '../../contracts/sr
 import { canonicalJson } from '../../domain/src/canonical-json.js';
 import { presenceAllowsEntry, roomMembershipIdFor } from '../../domain/src/deliberation-room.js';
 import type { CommitEffects } from '../../domain/src/resolution-outcome.js';
-import type { MUNView } from './visibility.js';
+import type { ProjectionAudience } from './visibility.js';
 
 // ---------------------------------------------------------------------------
 // Read-model types (camelCase; mirrored by apps/web for the substream UI)
@@ -138,11 +138,11 @@ export class SubstreamService {
   /** Public lobby: discoverable rooms only (access != invite_only). The
    * operator lobby lists every room of the run. Sorted by created_step_seq,
    * id — deterministic across identical runs. */
-  listSubstreams(runId: string, view: MUNView): { rooms: SubstreamSummary[] } {
+  listSubstreams(runId: string, audience: ProjectionAudience): { rooms: SubstreamSummary[] } {
     const counts = this.activeMemberCounts(runId);
     const rooms = this.store
       .roomRows(runId)
-      .filter((row) => view === 'omniscient' || String(row.access) !== 'invite_only')
+      .filter((row) => audience === 'operator_audit' || String(row.access) !== 'invite_only')
       .sort((a, b) => Number(a.created_step_seq) - Number(b.created_step_seq) || String(a.id).localeCompare(String(b.id)))
       .map((row) => mapSummary(row, counts.get(String(row.id)) ?? 0));
     return { rooms };
@@ -151,10 +151,10 @@ export class SubstreamService {
   /** Room detail. 404 when the room does not belong to the run. Private
    * arrays are full only for the operator view or an active member; a public
    * viewer cannot even discover an invite-only room (403). */
-  getSubstream(runId: string, roomId: string, view: MUNView, representedDelegateId?: string): SubstreamDetail {
+  getSubstream(runId: string, roomId: string, audience: ProjectionAudience, representedDelegateId?: string): SubstreamDetail {
     const row = this.requireRoom(runId, roomId);
-    this.requireAuthorization(runId, row, view, representedDelegateId);
-    const authorized = view === 'omniscient' || this.isActiveMember(runId, roomId, representedDelegateId);
+    this.requireAuthorization(runId, row, audience, representedDelegateId);
+    const authorized = audience === 'operator_audit' || this.isActiveMember(runId, roomId, representedDelegateId);
     const session = this.sessionFor(row);
     return {
       room: mapSummary(row, this.activeMemberCount(runId, roomId)),
@@ -180,15 +180,15 @@ export class SubstreamService {
   listMessagesPage(
     runId: string,
     roomId: string,
-    view: MUNView,
+    audience: ProjectionAudience,
     representedDelegateId?: string,
     options: { before?: number; after?: number; limit?: number } = {},
   ): { messages: SubstreamMessage[]; oldestRoomSeq: number | null; latestRoomSeq: number; hasOlder: boolean; hasNewer: boolean; nextBefore: number | null; nextAfter: number } {
     const row = this.requireRoom(runId, roomId);
-    this.requireAuthorization(runId, row, view, representedDelegateId);
+    this.requireAuthorization(runId, row, audience, representedDelegateId);
     const cap = Math.min(200, Math.max(1, options.limit ?? 100));
     const latestRoomSeq = Number(row.latest_room_seq);
-    const authorized = view === 'omniscient' || this.isActiveMember(runId, roomId, representedDelegateId);
+    const authorized = audience === 'operator_audit' || this.isActiveMember(runId, roomId, representedDelegateId);
     if (!authorized) {
       return { messages: [], oldestRoomSeq: null, latestRoomSeq, hasOlder: false, hasNewer: false, nextBefore: null, nextAfter: 0 };
     }
@@ -238,10 +238,10 @@ export class SubstreamService {
   }
 
   /** Room members. Same authorization rule. */
-  listMembers(runId: string, roomId: string, view: MUNView, representedDelegateId?: string): { members: SubstreamMember[] } {
+  listMembers(runId: string, roomId: string, audience: ProjectionAudience, representedDelegateId?: string): { members: SubstreamMember[] } {
     const row = this.requireRoom(runId, roomId);
-    this.requireAuthorization(runId, row, view, representedDelegateId);
-    const members = view === 'omniscient' || this.isActiveMember(runId, roomId, representedDelegateId) ? this.store.roomMemberships(runId, roomId).map(mapMember) : [];
+    this.requireAuthorization(runId, row, audience, representedDelegateId);
+    const members = audience === 'operator_audit' || this.isActiveMember(runId, roomId, representedDelegateId) ? this.store.roomMemberships(runId, roomId).map(mapMember) : [];
     return { members };
   }
 
@@ -342,11 +342,11 @@ export class SubstreamService {
     return this.store.getRun(runId)?.stepSeq ?? 0;
   }
 
-  /** Invite-only rooms are undiscoverable to non-operators; a public
-   * viewer without an active membership is rejected before any room data
+  /** Invite-only rooms are undiscoverable outside the operator audience; a
+   * delegate without an active membership is rejected before any room data
    * is returned. */
-  private requireAuthorization(runId: string, row: Record<string, unknown>, view: MUNView, representedDelegateId?: string): void {
-    if (view === 'omniscient') return;
+  private requireAuthorization(runId: string, row: Record<string, unknown>, audience: ProjectionAudience, representedDelegateId?: string): void {
+    if (audience === 'operator_audit') return;
     if (String(row.access) === 'invite_only' && !this.isActiveMember(runId, String(row.id), representedDelegateId)) {
       throw new ForbiddenError('Operator or active-member authorization is required for this room.', 'visibility_forbidden');
     }

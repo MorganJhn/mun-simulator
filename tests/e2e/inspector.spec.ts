@@ -11,19 +11,15 @@
  * cursor (§remediation: cursor changes rebuild the historical stream).
  */
 import { expect, test, type Page } from '@playwright/test';
-import { advance, createRun, openConference } from './helpers.js';
-
-// e2e.ts sets this token for the API server; private diagnostics require it.
-const E2E_OPERATOR_TOKEN = 'e2e-operator-token';
-const VIEW = { 'X-MUN-View': 'omniscient', Authorization: `Bearer ${E2E_OPERATOR_TOKEN}` };
+import { advance, createRun, openConference, OPERATOR_HEADERS } from './helpers.js';
 
 /** Find a random draw on the LAST committed step (each advance commits
  *  exactly one step, so the draw step is the newest one when found). */
 async function drawOnLastStep(page: Page, runId: string): Promise<{ stepId: string; stepSeq: number; purpose: string; result: string } | undefined> {
-  const steps = (await (await page.request.get(`/api/v1/runs/${runId}/steps`, { headers: VIEW })).json()) as Array<{ id: string; stepSeq: number }>;
+  const steps = (await (await page.request.get(`/api/v1/runs/${runId}/steps`, { headers: OPERATOR_HEADERS })).json()) as Array<{ id: string; stepSeq: number }>;
   const last = steps.at(-1);
   if (!last) return undefined;
-  const detail = (await (await page.request.get(`/api/v2/runs/${runId}/steps/${last.id}`, { headers: VIEW })).json()) as { randomDraws: Array<{ purpose: string; result: string }> };
+  const detail = (await (await page.request.get(`/api/v2/runs/${runId}/steps/${last.id}`, { headers: OPERATOR_HEADERS })).json()) as { randomDraws: Array<{ purpose: string; result: string }> };
   if (detail.randomDraws.length === 0) return undefined;
   return { stepId: last.id, stepSeq: last.stepSeq, purpose: detail.randomDraws[0]!.purpose, result: detail.randomDraws[0]!.result };
 }
@@ -99,9 +95,9 @@ test.describe('inspector and historical-state correctness (addendum §19.6)', ()
     const boundedResponse = await bounded;
     expect(boundedResponse.ok()).toBe(true);
     // API-level privacy: the memory at step 1 never exceeds the live revision.
-    const delegateId = (await (await page.request.get(`/api/v1/runs/${run.id}/delegates`, { headers: VIEW })).json())[0].id as string;
-    const live = (await (await page.request.get(`/api/v1/runs/${run.id}/delegates/${delegateId}/debug`, { headers: VIEW })).json()) as { research: { revision: number } };
-    const atStep = (await (await page.request.get(`/api/v1/runs/${run.id}/delegates/${delegateId}/debug?stepSeq=1`, { headers: VIEW })).json()) as { research: { revision: number } };
+    const delegateId = (await (await page.request.get(`/api/v1/runs/${run.id}/delegates`, { headers: OPERATOR_HEADERS })).json())[0].id as string;
+    const live = (await (await page.request.get(`/api/v1/runs/${run.id}/delegates/${delegateId}/debug`, { headers: OPERATOR_HEADERS })).json()) as { research: { revision: number } };
+    const atStep = (await (await page.request.get(`/api/v1/runs/${run.id}/delegates/${delegateId}/debug?stepSeq=1`, { headers: OPERATOR_HEADERS })).json()) as { research: { revision: number } };
     expect(atStep.research.revision).toBeLessThanOrEqual(live.research.revision);
   });
 

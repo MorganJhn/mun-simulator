@@ -27,10 +27,11 @@ invocations, tool calls, traces) is served by the typed activity/trace API
 (§STREAM-01) — the operator console composes both and never reconstructs
 provenance by id-parsing.
 
-The API server is operator-only: no Public View UI, no view switching, and
-the browser app fails closed at bootstrap when operator authentication is
-not configured. Backend public/spectator semantics (public transcript,
-public exports, stream privacy, spectator principals) remain tested.
+The API server is operator-only: no Public View UI, no view switching, no
+spectator principal, and the browser app fails closed at bootstrap when
+operator authentication is not configured. Backend projections (public
+transcript, public exports, stream privacy, delegate-private reads) remain
+tested against the operator-only auth contract.
 
 ## Verification gate
 

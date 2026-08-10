@@ -1,16 +1,16 @@
 import type { DelegateView, InvocationReason, MotionView, ParticipationWindowKind, ProceduralPhase, RunView, TraceEvent, ChairCommandView } from '../../contracts/src/index.js';
-import { ActivityExecutor, isDeferredAnswer, type AttemptContext, type DeferredAnswer } from '../../application/src/activity-executor.js';
-import { settleActivities, toExecutionError, STOP_NOW_REASON, type ActivitySettlement } from '../../application/src/execution.js';
-import { StepCommitter, type CommitResult, type ProceduralState } from '../../application/src/step-committer.js';
-import { reduceBallot, reduceMotionValidation, reduceMotionWindow, reducePreparation, reduceReset, type StepDecision } from '../../application/src/resolution-reducer.js';
-import { planCompaction, planNextStep } from '../../application/src/resolution-planner.js';
-import { registeredSessionKinds, sessionHandlerFor } from '../../application/src/session-registry.js';
+import { ActivityExecutor, isDeferredAnswer, type AttemptContext, type DeferredAnswer } from './activity-executor.js';
+import { settleActivities, toExecutionError, STOP_NOW_REASON, type ActivitySettlement } from './execution.js';
+import { StepCommitter, type CommitResult, type ProceduralState } from './step-committer.js';
+import { reduceBallot, reduceMotionValidation, reduceMotionWindow, reducePreparation, reduceReset, type StepDecision } from './resolution-reducer.js';
+import { planCompaction, planNextStep } from './resolution-planner.js';
+import { registeredSessionKinds, sessionHandlerFor } from './session-registry.js';
 import type { PresentationDocumentResolution } from '../../domain/src/session.js';
-import { buildRoomPlanContext, type RoomPlanContext } from '../../application/src/deliberation-room-context.js';
-import { ChairCommandService, chairCommandView, type ChairCommandContext } from '../../application/src/chair-command-service.js';
-import { DelegateControlService } from '../../application/src/delegate-control-service.js';
-import { RuntimeEventService } from '../../application/src/runtime-event-service.js';
-import { SqliteRuntimeDeliveryBroker } from '../../application/src/runtime-delivery-broker.js';
+import { buildRoomPlanContext, type RoomPlanContext } from './deliberation-room-context.js';
+import { ChairCommandService, chairCommandView, type ChairCommandContext } from './chair-command-service.js';
+import { DelegateControlService } from './delegate-control-service.js';
+import { RuntimeEventService } from './runtime-event-service.js';
+import { SqliteRuntimeDeliveryBroker } from './runtime-delivery-broker.js';
 import type { ProviderAdapter } from '../../providers/src/index.js';
 import { HarnessDatabase, SqliteDocumentRepository, SqliteRuntimeEventStore, type CommitEffects } from '../../persistence/src/index.js';
 import type { DocumentRepository } from '../../ports/src/index.js';
@@ -98,7 +98,7 @@ export class SimulationEngine {
   }
   /** The execution context of the in-flight attempt, when one is open. */
   activeAttempt(): AttemptContext | undefined { return this.attempt; }
-  async advance(runId: string, opts?: { workerOwner?: string; workerEpoch?: number; signal?: AbortSignal }): Promise<CommitResult> {
+  async advance(runId: string, opts?: { workerOwner?: string; workerEpoch?: number; signal?: AbortSignal; controlGate?: boolean }): Promise<CommitResult> {
     const run = this.store.getRun(runId); if (!run) throw new Error('Run not found'); if (run.status === 'completed') throw new Error('Run is completed');
     if (opts?.signal?.aborted) return { outcome: 'cancelled', attemptId: '', retainedStepSeq: run.stepSeq, retainedPhase: run.phase };
     const state = asState(this.store.state(runId));
@@ -127,7 +127,7 @@ export class SimulationEngine {
       const plan = compactDelegate ? planCompaction(run, compactDelegate, workerEpoch, retryOrdinal) : this.chairCommand
         ? this.chairCommands.plan(this.chairCommand, { run, state, workerEpoch, retryOrdinal })
         : planNextStep({ run, state, delegates: this.store.delegates(run.id), scenario: this.store.scenario(run.id), workerEpoch, retryOrdinal, ...(this.roomContext ? { rooms: this.roomContext } : {}) });
-      this.attempt = this.executor.openAttempt(run, plan, { ...(opts?.workerOwner !== undefined ? { workerOwner: opts.workerOwner } : {}), ...(opts?.signal !== undefined ? { signal: opts.signal } : {}) });
+      this.attempt = this.executor.openAttempt(run, plan, { ...(opts?.workerOwner !== undefined ? { workerOwner: opts.workerOwner } : {}), ...(opts?.signal !== undefined ? { signal: opts.signal } : {}), ...(opts?.controlGate !== undefined ? { controlGate: opts.controlGate } : {}) });
       this.plan = plan;
       const result = compactDelegate ? this.compactSession(run, state, compactDelegate) : this.chairCommand ? this.executeChairCommand(run, state, this.chairCommand) : await this.dispatch(run, state);
       if (result.outcome !== 'committed') this.store.releaseRunningChairCommand(run.id);
@@ -136,7 +136,18 @@ export class SimulationEngine {
     } catch(error){
       this.executor.roomContextOverride = null;
       const failure=toExecutionError(error);
-      if(failure.kind==='cancelled'){if(this.attempt)this.executor.cancelAttempt(this.attempt);return this.cancelledResult(run);}
+      if(failure.kind==='cancelled'){
+        if(this.attempt){
+          this.executor.cancelAttempt(this.attempt);
+          // Phase B (§9): the DURABLE stop fence path (a stop_now accepted
+          // by another process) reaches here WITHOUT a local abort — settle
+          // the attempt's plan windows as cancelled, exactly like the
+          // local-abort path. Idempotent: windows already cancelled are
+          // skipped (only 'open' windows are settled).
+          this.executor.settlePlanWindowsDirect(this.attempt, run, 'cancelled');
+        }
+        return this.cancelledResult(run);
+      }
       if(failure.kind==='fenced'){
         // §7.6/§4: a stale worker's commit is rejected inside the transaction;
         // the attempt is abandoned, the run status is untouched, and the
@@ -154,7 +165,7 @@ export class SimulationEngine {
         const retryEpoch=opts?.workerEpoch!==undefined?(failedAttempt?.workerEpoch??opts.workerEpoch):this.nextWorkerEpoch(runId,run.stepSeq+1);
         const retryOrdinal=this.store.nextAttemptOrdinal(runId,run.stepSeq+1,retryEpoch);
         const plan=planCompaction(run,delegate,retryEpoch,retryOrdinal);
-        this.attempt=this.executor.openAttempt(run,plan,{...(opts?.workerOwner!==undefined?{workerOwner:opts.workerOwner}:{}),...(opts?.signal!==undefined?{signal:opts.signal}:{})});
+        this.attempt=this.executor.openAttempt(run,plan,{...(opts?.workerOwner!==undefined?{workerOwner:opts.workerOwner}:{}),...(opts?.signal!==undefined?{signal:opts.signal}:{}),...(opts?.controlGate!==undefined?{controlGate:opts.controlGate}:{})});
         this.plan=plan;try{const result=this.compactSession(run,state,delegate);return result;}catch(innerError){const innerFailure=toExecutionError(innerError);if(innerFailure.kind==='fenced'){if(this.attempt)this.executor.abandonAttempt(this.attempt,innerFailure.message);return this.fencedResult(run);}throw innerError;}
       }}
       throw error;

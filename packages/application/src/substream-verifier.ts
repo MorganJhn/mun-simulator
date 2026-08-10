@@ -137,11 +137,9 @@ export function verifySubstreams(store: HarnessDatabase, runId: string): Substre
   // -------------------------------------------------------------------------
   // Authoritative substream events, replayed in stream_seq order.
   // -------------------------------------------------------------------------
-  const eventRows = store.db
-    .prepare(
-      "SELECT * FROM runtime_events WHERE run_id=? AND status='committed' AND authority='authoritative' AND scope='substream' ORDER BY stream_seq",
-    )
-    .all(runId) as Array<Record<string, unknown>>;
+  // Phase G (§47): verification reads go through the persistence gateway —
+  // application never touches SQL directly.
+  const eventRows = store.substreamCommittedRows(runId);
   const events = eventRows.map((row) => mapRuntimeEvent(row));
 
   // -------------------------------------------------------------------------
@@ -157,9 +155,7 @@ export function verifySubstreams(store: HarnessDatabase, runId: string): Substre
   const workspaceLinks = store.workspaceLinks(runId);
   const sessions = store.sessionsForRun(runId);
   const documents = store.documentsForRun(runId);
-  const documentRevisions = store.db
-    .prepare('SELECT document_id,revision FROM committee_document_revisions WHERE document_id IN (SELECT id FROM committee_documents WHERE run_id=?) ORDER BY document_id,revision')
-    .all(runId) as Array<{ document_id: string; revision: number }>;
+  const documentRevisions = store.committeeDocumentRevisionRows(runId);
   const stepSeqById = new Map(
     store.stepSeqByStepId(runId).map((row) => [row.id, row.step_seq]),
   );
@@ -431,9 +427,7 @@ export function verifySubstreams(store: HarnessDatabase, runId: string): Substre
   // settlement; the parent session's remaining_seconds equals initial minus
   // count*secondsPerCycle.
   {
-    const settlements = store.db
-      .prepare("SELECT event_seq,payload_json FROM trace_events WHERE run_id=? AND type='substream.cycle_settled' ORDER BY event_seq")
-      .all(runId) as Array<{ event_seq: number; payload_json: string }>;
+    const settlements = store.cycleSettledRows(runId);
     const failures: string[] = [];
     const parentSessions = new Set<string>();
     for (const room of rooms) {
@@ -566,11 +560,8 @@ export function verifySubstreams(store: HarnessDatabase, runId: string): Substre
     }
     // The public StepEvent projection must not contain an invite_only room
     // milestone either (StepEvents for invite_only rooms are not emitted).
-    const publicRoomOpened = store.db
-      .prepare("SELECT payload_json FROM trace_events WHERE run_id=? AND type='substream.room_opened'")
-      .all(runId) as Array<{ payload_json: string }>;
-    for (const row of publicRoomOpened) {
-      const access = String((JSON.parse(row.payload_json) as Record<string, unknown>).access);
+    for (const payload of store.traceEventPayloads(runId, 'substream.room_opened')) {
+      const access = String((JSON.parse(payload) as Record<string, unknown>).access);
       if (access === 'invite_only') failures.push('public StepEvent projection contains an invite_only room_opened milestone');
     }
     result('private_event_absent_from_public_projection', failures.length === 0, failures.length === 0 ? 'no private substream content in public projection' : failures.join('; '));

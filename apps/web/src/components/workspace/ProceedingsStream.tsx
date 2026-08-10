@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowsLeftRightIcon } from '@phosphor-icons/react/dist/csr/ArrowsLeftRight';
 import { BookOpenTextIcon } from '@phosphor-icons/react/dist/csr/BookOpenText';
 import { CheckSquareIcon } from '@phosphor-icons/react/dist/csr/CheckSquare';
@@ -42,6 +43,8 @@ import { parseReasoningTrace } from '../../view-models/reasoningTrace.js';
 import { useNow } from '../../lib/useNow.js';
 import { useMotion } from '../../api/motions-queries.js';
 import { usePresentationQuestions } from '../../api/document-queries.js';
+import { useExpandedActivityToolRows } from '../../api/workspace-queries.js';
+import { visibleRange } from '../../view-models/virtualWindow.js';
 import { momentEvents, momentStepSeq, type ProceedingsPrivateItemVm, type ProceedingsPublicItemVm, type ProceedingsStepVm } from '../../view-models/proceedings.js';
 import { motionWindowState, type MotionWindowState } from '../../view-models/motions.js';
 import {
@@ -88,6 +91,11 @@ export type ProceedingsStreamProps = {
   onSelectDelegate: (delegateId: string) => void;
   onSelectStep: (stepId: string, step: number) => void;
   jumpRequest: { step: number; nonce: number } | undefined;
+  /** §35/§36: explicit "Load earlier" paging — the stream NEVER walks the
+   * run automatically; older history loads one page per click. */
+  hasEarlier: boolean;
+  loadingEarlier: boolean;
+  onLoadEarlier: () => void;
   sessionsActive?: boolean | undefined;
   onOpenSessions?: (() => void) | undefined;
   onOpenWorkspaceControls?: (() => void) | undefined;
@@ -96,6 +104,24 @@ export type ProceedingsStreamProps = {
 
 /** Public floor events that open a public-event detail panel. */
 const PUBLIC_DETAIL_TYPES = new Set(['speech.delivered', 'motion.submitted', 'point.raised', 'point.answered', 'vote.cast']);
+
+/** §41: virtualization constants — the uniform row-height estimate used
+ * before per-row dynamic measurement, and the overscan (render units kept
+ * mounted beyond the viewport so fast scrolls stay rendered). Step-header
+ * rows are always mounted chrome (every step section renders its sticky
+ * header regardless of the window), so they are excluded from the virtual
+ * list and measured separately with this estimate before their first
+ * ResizeObserver measurement lands. */
+const ESTIMATE_ROW_HEIGHT = 96;
+const OVERSCAN_ROWS = 12;
+const ESTIMATE_HEADER_HEIGHT = 64;
+
+/** §41: streams small enough to render entirely keep the full-DOM behavior
+ * (every row mounted — the e2e suite and the pre-virtualization product
+ * treat content anywhere in a small record as present). Only LARGE
+ * proceedings window: the virtualizer mounts the viewport + overscan, so
+ * thousands of moments never mean thousands of DOM nodes. */
+const FULL_MOUNT_ROWS = 400;
 
 /** Flat row descriptors over the step-grouped timeline; only selectable rows
  * get focus (ui-revamp §23: roving focus for stream selectable rows). */
@@ -756,24 +782,123 @@ function QuestionQueueModule({ run, session, delegates }: {
 
 /** The center column: step-grouped continuous proceedings timeline
  * (ui-revamp §10): public record + private activity groups under a sticky
- * step header — no universal moment-card nesting. */
+ * step header — no universal moment-card nesting. §41 virtualizes the flat
+ * row list: only the visible window (+ overscan) mounts, the scroll
+ * container keeps its own scroll, and follow-latest / rewind-jump / roving
+ * focus keep their existing semantics. */
 export function ProceedingsStream(props: ProceedingsStreamProps) {
-  const { run, stepsVm, moments, delegates, live, followLatest, density, selectedActivityId, selectedEventId, session, historicalBanner, onFollowLatest, onSelectActivity, onSelectPublicEvent, onSelectMotion, onSelectDelegate, onSelectStep, jumpRequest, sessionsActive = false, onOpenSessions, onOpenWorkspaceControls, onPreviewActivity } = props;
+  const { run, stepsVm, moments, delegates, live, followLatest, density, expandedSteps, selectedActivityId, selectedEventId, session, historicalBanner, onFollowLatest, onSelectActivity, onSelectPublicEvent, onSelectMotion, onSelectDelegate, onSelectStep, jumpRequest, hasEarlier, loadingEarlier, onLoadEarlier, sessionsActive = false, onOpenSessions, onOpenWorkspaceControls, onPreviewActivity } = props;
 
   const regionRef = useRef<HTMLDivElement>(null);
+  const preludeRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<{ focusInput: () => void }>(null);
   const rowRefs = useRef<(HTMLElement | null)[]>([]);
   const prevLengthRef = useRef(stepsVm.length);
   const programmaticScrollRef = useRef(false);
+  const pendingFocusRef = useRef<number | undefined>(undefined);
+  const flashTimerRef = useRef<number | null>(null);
   const [focusedIndex, setFocusedIndex] = useState(0);
   const [flashNew, setFlashNew] = useState(false);
   const [unseenCount, setUnseenCount] = useState(0);
+  const [flashKey, setFlashKey] = useState<string | null>(null);
+  const [viewportHeight, setViewportHeight] = useState(0);
+  const [preludeHeight, setPreludeHeight] = useState(0);
+
+  // §41: the virtualizer's pre-measurement window needs the scroll
+  // container's viewport height; the prelude (Load-earlier button + motion/
+  // question modules) sits above the virtual content, so its measured height
+  // is folded into the top spacer to keep DOM positions == virtual offsets.
+  useEffect(() => {
+    const el = regionRef.current;
+    if (!el) return;
+    const update = () => setViewportHeight(el.clientHeight);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  useEffect(() => {
+    const el = preludeRef.current;
+    if (!el) return;
+    const update = () => setPreludeHeight(el.offsetHeight);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  // §39: the activity ids whose bundles sit in EXPANDED steps. Only these
+  // fetch their focused trace (mounting rows never trigger a request); their
+  // tool/reasoning rows enrich the bundles for full-detail density.
+  const expandedActivityIds = useMemo(() => {
+    if (density !== 'full-detail') return [] as string[];
+    // §42: enrichment must not become a request per visible row. Non-terminal
+    // runs expand EVERY step by default — fetching the per-activity trace of
+    // all of them is an N+1 request storm over the whole run. Enrich only:
+    //   - the CURRENT step's activities (the live window, ≤ a handful of rows)
+    //   - the step containing the SELECTED activity (already fetched for the
+    //     inspector — same query cache key, no duplicate request)
+    // Terminal runs keep user-driven expansion (bounded by explicit intent).
+    const terminal = run !== undefined && (run.status === 'completed' || run.status === 'failed');
+    const currentStep = run?.stepSeq ?? 0;
+    const selectedStep = stepsVm.find((stepVm) => stepVm.privateItems.some(
+      (item) => item.kind === 'activity_row' && item.bundle.activityId === selectedActivityId,
+    ))?.step;
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    for (const stepVm of stepsVm) {
+      if (!expandedSteps.has(stepVm.step)) continue;
+      if (!terminal && stepVm.step !== currentStep && stepVm.step !== selectedStep) continue;
+      for (const item of stepVm.privateItems) {
+        if (item.kind === 'activity_row' && !seen.has(item.bundle.activityId)) {
+          seen.add(item.bundle.activityId);
+          ids.push(item.bundle.activityId);
+        }
+      }
+    }
+    return ids;
+  }, [stepsVm, expandedSteps, density, run, selectedActivityId]);
+  const expandedToolRows = useExpandedActivityToolRows(run?.id, expandedActivityIds);
+
+  // §39: enrich the bundles of expanded steps with the focused per-activity
+  // tool/reasoning rows. Unenriched bundles stay tool-less, so the density
+  // toggle keeps working as a row-density control: 'story' hides private
+  // rows entirely; 'story-plus-activity' shows bundles without tool/reasoning
+  // rows; 'full-detail' shows them for expanded activities only.
+  const enrichedStepsVm = useMemo(() => {
+    if (density !== 'full-detail' || expandedActivityIds.length === 0) return stepsVm;
+    let changed = false;
+    const override = (bundle: MomentOperationBundle): MomentOperationBundle => {
+      const rows = expandedToolRows[bundle.activityId];
+      if (rows === undefined || (rows.toolRows.length === 0 && rows.reasoningRows.length === 0)) return bundle;
+      changed = true;
+      return {
+        ...bundle,
+        toolGroups: rows.toolRows.length > 0 ? [{ name: 'chronological', rows: rows.toolRows }] : [],
+        toolCallCount: rows.toolRows.length,
+        reasoningRows: rows.reasoningRows,
+      };
+    };
+    const next = stepsVm.map((stepVm) => {
+      if (!expandedSteps.has(stepVm.step)) return stepVm;
+      const privateItems = stepVm.privateItems.map((item) => {
+        if (item.kind !== 'activity_row') return item;
+        return { ...item, bundle: override(item.bundle) };
+      });
+      const timelineItems = stepVm.timelineItems.map((item) => {
+        if (item.kind !== 'private' || item.item.kind !== 'activity_row') return item;
+        return { ...item, item: { ...item.item, bundle: override(item.item.bundle) } };
+      });
+      return { ...stepVm, privateItems, timelineItems };
+    });
+    return changed ? next : stepsVm;
+  }, [stepsVm, expandedSteps, density, expandedActivityIds.length, expandedToolRows]);
 
   const rowTotal = useMemo(
-    () => stepsVm.reduce((total, stepVm) => total + stepVm.timelineItems.length + (density === 'full-detail'
+    () => enrichedStepsVm.reduce((total, stepVm) => total + stepVm.timelineItems.length + (density === 'full-detail'
       ? stepVm.privateItems.reduce((children, item) => children + (item.kind === 'activity_row' ? bundleTraceRows(item.bundle).length : 0), 0)
       : 0), 0),
-    [density, stepsVm],
+    [density, enrichedStepsVm],
   );
 
   // §remediation S2: event-shaped derivations (motion-window strip,
@@ -812,12 +937,183 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
   // `session.draft_resolution_presentation_opened` payloads.
   const sponsorsByDocument = useMemo(() => presentationSponsorsIndex(streamEvents), [streamEvents]);
 
-  const flat = useMemo(() => flattenProceedings(stepsVm, density), [stepsVm, density]);
+  const flat = useMemo(() => flattenProceedings(enrichedStepsVm, density), [enrichedStepsVm, density]);
   const focusable = flat.filter(
     (row) => row.kind === 'bundle' || row.kind === 'tool' || row.kind === 'reasoning' || row.kind === 'ambient' || (row.kind === 'public-card' && (row.card.activityId || PUBLIC_DETAIL_TYPES.has(row.card.event.type))),
   );
   const keyIndex = useMemo(() => new Map(flat.map((row, index) => [row.key, index])), [flat]);
   const focusDomIndices = useMemo(() => focusable.map((row) => keyIndex.get(row.key) ?? 0), [focusable, keyIndex]);
+
+  // §41: virtual render units. The DOM is step-section grouped, but the
+  // WINDOWING granularity is the render unit: public card section, bundle
+  // slot (with its nested trace rows), cluster, notice, outcome, technical.
+  // Step-header rows are NOT units — every section mounts its sticky header
+  // unconditionally (the proceedings record keeps every step header in the
+  // DOM), so the spacers account for them via measured header heights. Each
+  // unit maps 1:1 to a measured element, so the virtualizer's sizes match
+  // the DOM exactly (no double counting: the bundle slot is ONE unit that
+  // physically contains its trace rows).
+  type VirtualRow = { key: string; step: number; flatKeys: string[] };
+  const virtualRows = useMemo<VirtualRow[]>(() => {
+    const rows: VirtualRow[] = [];
+    for (const stepVm of enrichedStepsVm) {
+      for (const timelineItem of stepVm.timelineItems) {
+        // Every row's flatKeys MUST include the timelineItem.id itself:
+        // renderTimelineItem resolves the window slot by timelineItem.id,
+        // while search/roving-focus resolve by the flat row keys (evt-…,
+        // result-…, tool-…, reasoning-…). A row missing its own id from the
+        // map silently renders nothing (the pre-fix defect: public cards,
+        // notices, technical rows and clusters never mounted).
+        if (timelineItem.kind === 'public') {
+          const item = timelineItem.item;
+          if (item.kind === 'procedure_row') {
+            rows.push({ key: item.id, step: stepVm.step, flatKeys: [item.id, `evt-${item.event.id}`] });
+          } else {
+            rows.push({ key: item.id, step: stepVm.step, flatKeys: [item.id, ...item.moment.publicCards.map((card) => `evt-${card.event.id}`)] });
+          }
+        } else if (timelineItem.kind === 'private') {
+          const item = timelineItem.item;
+          if (item.kind === 'activity_row') {
+            rows.push({ key: item.id, step: stepVm.step, flatKeys: [item.id, item.bundle.id, ...bundleTraceRows(item.bundle).map((row) => row.row.id)] });
+          } else {
+            // concurrent_cluster / tool_rows / notice / floor_requests /
+            // listener_batch: rendered units — cluster/tool rows also join
+            // the flat search/focus list via their row ids; notice etc.
+            // stay out of search but still need their own id to mount.
+            rows.push({ key: item.id, step: stepVm.step, flatKeys: [item.id, ...(item.kind === 'concurrent_cluster' ? item.rows.map((row) => row.id) : item.kind === 'tool_rows' ? item.rows.map((row) => row.id) : [])] });
+          }
+        } else if (timelineItem.kind === 'outcome') {
+          rows.push({ key: timelineItem.id, step: stepVm.step, flatKeys: [timelineItem.id, `result-${stepVm.step}-${timelineItem.result.id}`] });
+        } else {
+          rows.push({ key: timelineItem.id, step: stepVm.step, flatKeys: [timelineItem.id] });
+        }
+      }
+    }
+    return rows;
+  }, [enrichedStepsVm]);
+
+  // flat key → virtual row index (search jumps / roving focus translate the
+  // flat index space into the virtualizer's index space).
+  const virtualIndexByKey = useMemo(() => {
+    const map = new Map<string, number>();
+    virtualRows.forEach((row, index) => {
+      for (const key of row.flatKeys) map.set(key, index);
+    });
+    return map;
+  }, [virtualRows]);
+
+  // Per-step virtual index ranges over the item-only list (window-overlap
+  // checks for the live floor-request cluster and flash spans).
+  const stepFirstVirtualIndex = useMemo(() => {
+    const map = new Map<number, number>();
+    let lastStep: number | undefined;
+    virtualRows.forEach((row, index) => {
+      if (row.step !== lastStep) {
+        map.set(row.step, index);
+        lastStep = row.step;
+      }
+    });
+    return map;
+  }, [virtualRows]);
+  const stepLastVirtualIndex = useMemo(() => {
+    const map = new Map<number, number>();
+    virtualRows.forEach((row, index) => map.set(row.step, index));
+    return map;
+  }, [virtualRows]);
+
+  // Step-header heights: every section's sticky header always mounts, so its
+  // real height is measurable. The spacers subtract these in-flow headers
+  // from the virtual offsets; a single ResizeObserver keeps the map current.
+  const headerHeightsRef = useRef(new Map<number, number>());
+  const [headerHeightsTick, setHeaderHeightsTick] = useState(0);
+  useEffect(() => {
+    const el = regionRef.current;
+    if (!el) return;
+    const update = () => {
+      let changed = false;
+      el.querySelectorAll<HTMLElement>('[data-step-header]').forEach((node) => {
+        const step = Number(node.getAttribute('data-step-header'));
+        if (Number.isNaN(step)) return;
+        const height = node.offsetHeight;
+        if (headerHeightsRef.current.get(step) !== height) {
+          headerHeightsRef.current.set(step, height);
+          changed = true;
+        }
+      });
+      if (changed) setHeaderHeightsTick((tick) => tick + 1);
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    el.querySelectorAll<HTMLElement>('[data-step-header]').forEach((node) => observer.observe(node));
+    return () => observer.disconnect();
+    // Re-observe when sections are added (new steps) or density swaps the
+    // per-section chrome; the observers themselves catch in-place reflows.
+  }, [stepsVm.length, density]);
+
+  const headerHeight = (step: number): number => headerHeightsRef.current.get(step) ?? ESTIMATE_HEADER_HEIGHT;
+  const headerHeightUpTo = (upToStep: number | undefined): number => {
+    if (upToStep === undefined) return 0;
+    let total = 0;
+    for (const stepVm of enrichedStepsVm) {
+      if (stepVm.step > upToStep) break;
+      total += headerHeight(stepVm.step);
+    }
+    return total;
+  };
+  const allHeaderHeights = useMemo(
+    () => {
+      // headerHeightsTick is an invalidation key: the memo re-runs after
+      // any header measurement even though the ref (not state) changed.
+      void headerHeightsTick;
+      return enrichedStepsVm.reduce((total, stepVm) => total + (headerHeightsRef.current.get(stepVm.step) ?? ESTIMATE_HEADER_HEIGHT), 0);
+    },
+    [enrichedStepsVm, headerHeightsTick],
+  );
+  // §41: the virtualizer drives the window over the render units. estimateSize
+  // covers unmeasured rows; measureElement (via data-index refs below) records
+  // real heights, so expanded rows re-measure automatically when they
+  // expand/collapse or when enrichment adds tool rows.
+  const virtualizer = useVirtualizer({
+    count: virtualRows.length,
+    getScrollElement: () => regionRef.current,
+    estimateSize: () => ESTIMATE_ROW_HEIGHT,
+    overscan: OVERSCAN_ROWS,
+    getItemKey: (index) => virtualRows[index]?.key ?? index,
+  });
+
+  const virtualItems = virtualizer.getVirtualItems();
+  // Pre-measurement fallback window (the virtualizer has no range until the
+  // first rows measure and the element's size is observed).
+  const estimatedRange = visibleRange(virtualRows.length, virtualizer.scrollOffset ?? 0, viewportHeight, ESTIMATE_ROW_HEIGHT, OVERSCAN_ROWS);
+  // Render window = the virtualizer's own window (viewport + overscan). Small
+  // streams mount everything (FULL_MOUNT_ROWS); focused/flashed rows enter
+  // the window by being scrolled into it BEFORE they are focused/flashed, so
+  // no bespoke window extension is needed — the spacers below stay exact.
+  const fullMount = virtualRows.length <= FULL_MOUNT_ROWS;
+  const windowStart = fullMount ? 0 : (virtualItems.length > 0 ? virtualItems[0]!.index : estimatedRange.start);
+  const windowEnd = fullMount ? Math.max(0, virtualRows.length - 1) : (virtualItems.length > 0 ? virtualItems[virtualItems.length - 1]!.index : estimatedRange.end);
+
+  // §41: in-flow spacers keep the DOM scroll height equal to the virtual
+  // total, so the scrollbar maps linearly and the record's end is reachable.
+  // topSpacer = the virtual offset of the first rendered unit MINUS the
+  // in-flow content above it (the prelude + every step header at or above
+  // the first windowed unit's step — all headers always mount). Because the
+  // virtualizer's start offsets and getTotalSize() draw from the SAME
+  // measurements the spacer math uses, the identity holds exactly: DOM
+  // height == total size, so follow-latest's scrollTo(el.scrollHeight) lands
+  // on the true virtual bottom with no estimate feedback loop.
+  let topSpacer = 0;
+  let bottomSpacer = 0;
+  if (!fullMount && virtualRows.length > 0) {
+    if (virtualItems.length > 0) {
+      const firstVirtual = virtualItems[0]!;
+      const firstStep = virtualRows[firstVirtual.index]?.step;
+      topSpacer = Math.max(0, firstVirtual.start - preludeHeight - headerHeightUpTo(firstStep));
+    }
+    const total = virtualizer.getTotalSize();
+    const windowed = virtualItems.reduce((sum, item) => sum + item.size, 0);
+    bottomSpacer = Math.max(0, total - topSpacer - preludeHeight - allHeaderHeights - windowed);
+  }
 
   useEffect(() => {
     if (focusDomIndices.length === 0) return;
@@ -844,20 +1140,32 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
     const timer = window.setTimeout(() => { programmaticScrollRef.current = false; }, 300);
     el.scrollTo({ top: el.scrollHeight, behavior: 'auto' });
     return () => window.clearTimeout(timer);
-  }, [followLatest, flat.length, live]);
+    // Re-scroll when measured heights settle (the virtual total changes as
+    // rows measure), so follow stays pinned to the true bottom.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [followLatest, flat.length, live, virtualizer.getTotalSize()]);
 
   useEffect(() => {
     if (!jumpRequest) return;
     const region = regionRef.current;
     if (!region) return;
-    const target = region.querySelector<HTMLElement>(`[data-row-key="step-${jumpRequest.step}"]`);
-    if (!target) return;
-    target.scrollIntoView({ block: 'start' });
-    target.classList.add('is-flash');
-    window.setTimeout(() => target.classList.remove('is-flash'), 900);
-    // stepsVm: a rewind to an unloaded step first loads earlier pages; the
-    // flash fires when the target section finally renders.
-  }, [jumpRequest, stepsVm]);
+    // Rewind to a step: scroll to the first render unit of that step (the
+    // sticky header always mounts, so the section's label rides along). A
+    // step with no units falls through to the next non-empty step.
+    const target = jumpRequest.step;
+    let index = stepFirstVirtualIndex.get(target);
+    if (index === undefined) {
+      for (const [step, first] of stepFirstVirtualIndex) {
+        if (step > target) { index = first; break; }
+      }
+    }
+    if (index === undefined) return;
+    virtualizer.scrollToIndex(index, { align: 'start' });
+    flashRow(`step-${target}`);
+    // stepFirstVirtualIndex: a rewind to an unloaded step first loads earlier
+    // pages; the effect re-runs when the target section finally arrives.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jumpRequest, stepFirstVirtualIndex]);
 
   const handleRegionScroll = (event: React.UIEvent<HTMLDivElement>) => {
     // Only user-originated scrolls (wheel, touch, keyboard) may turn follow
@@ -886,14 +1194,25 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
     setUnseenCount(0);
   };
 
+  /** §41: flash a row by flat key once it is mounted (the windowed render
+   * keeps the flashed row mounted via the window extension above). */
+  const flashRow = (key: string) => {
+    setFlashKey(key);
+    if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = window.setTimeout(() => {
+      setFlashKey(null);
+      flashTimerRef.current = null;
+    }, 900);
+  };
+  useEffect(() => () => {
+    if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+  }, []);
+
   const jumpToRowKey = (rowKey: string) => {
-    const region = regionRef.current;
-    if (!region) return;
-    const target = region.querySelector<HTMLElement>(`[data-row-key="${CSS.escape(rowKey)}"]`);
-    if (!target) return;
-    target.scrollIntoView({ block: 'center' });
-    target.classList.add('is-flash');
-    window.setTimeout(() => target.classList.remove('is-flash'), 900);
+    const index = virtualIndexByKey.get(rowKey);
+    if (index === undefined) return;
+    virtualizer.scrollToIndex(index, { align: 'center' });
+    flashRow(rowKey);
   };
 
   const handleListKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -925,8 +1244,20 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
     event.preventDefault();
     if (next === undefined) return;
     setFocusedIndex(next);
-    rowRefs.current[next]?.focus();
+    pendingFocusRef.current = next;
+    // Ensure the target row enters the rendered window, then focus it once
+    // it mounts (the effect below retries until the row is in the DOM).
+    virtualizer.scrollToIndex(virtualIndexByKey.get(flat[next]?.key ?? '') ?? 0, { align: 'auto' });
   };
+
+  useEffect(() => {
+    const target = pendingFocusRef.current;
+    if (target === undefined) return;
+    const element = rowRefs.current[target];
+    if (!element) return;
+    pendingFocusRef.current = undefined;
+    element.focus();
+  }, [focusedIndex, windowStart, windowEnd]);
 
   const selectRow = (row: (typeof focusable)[number]) => {
     if (row.kind === 'public-card') {
@@ -964,7 +1295,7 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
     };
   };
 
-  const renderPublicItem = (item: ProceedingsPublicItemVm): ReactNode => {
+  const renderPublicItem = (item: ProceedingsPublicItemVm, virtualIndex: number): ReactNode => {
     if (item.kind === 'procedure_row') {
       // §17.4: the presentation close row carries the committed closing
       // summary (answered/unanswered + return note) derived from the loaded
@@ -972,8 +1303,16 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
       const closing = item.event.type === 'session.draft_resolution_presentation_closed'
         ? presentationClosingSummary(streamEvents, item.event)
         : undefined;
+      const flash = flashKey === `evt-${item.event.id}`;
       return (
-        <div key={item.id} data-row-key={`evt-${item.event.id}`} className="stream-slot stream-slot--event" tabIndex={-1}>
+        <div
+          key={item.id}
+          data-row-key={`evt-${item.event.id}`}
+          data-index={virtualIndex}
+          ref={(el) => { virtualizer.measureElement(el); }}
+          className={`stream-slot stream-slot--event${flash ? ' is-flash' : ''}`}
+          tabIndex={-1}
+        >
           <PublicProcedureRow event={item.event} delegates={delegates} label={item.label} recognition={item.recognition} closing={closing} />
         </div>
       );
@@ -1028,7 +1367,7 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
           <div
             key={card.id}
             data-row-key={`evt-${event.id}`}
-            className={`stream-slot stream-slot--event${selectedEventId === event.id ? ' is-selected' : ''}`}
+            className={`stream-slot stream-slot--event${selectedEventId === event.id ? ' is-selected' : ''}${flashKey === `evt-${event.id}` ? ' is-flash' : ''}`}
             tabIndex={props.tabIndex}
             ref={props.ref}
             onFocus={props.onFocus}
@@ -1046,7 +1385,16 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
           </div>
         );
       }
-      return <div key={card.id} className="stream-slot stream-slot--event" tabIndex={-1}>{body}</div>;
+      return (
+        <div
+          key={card.id}
+          data-row-key={`evt-${event.id}`}
+          className={`stream-slot stream-slot--event${flashKey === `evt-${event.id}` ? ' is-flash' : ''}`}
+          tabIndex={-1}
+        >
+          {body}
+        </div>
+      );
     };
 
     /** §17.3: question-exchange moments render as LINKED objects — one card
@@ -1058,14 +1406,14 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
         if (group.kind === 'linked') {
           const pair: QuestionExchangePair = { selection: group.selection, resolution: group.resolution, outcome: group.outcome };
           return (
-            <div key={`exchange-${group.questionId}`} data-row-key={`evt-${group.selection.id}`} className="stream-slot stream-slot--event" tabIndex={-1}>
+            <div key={`exchange-${group.questionId}`} data-row-key={`evt-${group.selection.id}`} className={`stream-slot stream-slot--event${flashKey === `evt-${group.selection.id}` ? ' is-flash' : ''}`} tabIndex={-1}>
               <QuestionExchangeCard pair={pair} delegates={delegates} onSelect={() => onSelectPublicEvent(group.selection.id)} />
             </div>
           );
         }
         const card = cardByEventId.get(group.event.id);
         return (
-          <div key={card?.id ?? `evt-${group.event.id}`} data-row-key={`evt-${group.event.id}`} className="stream-slot stream-slot--event" tabIndex={-1}>
+          <div key={card?.id ?? `evt-${group.event.id}`} data-row-key={`evt-${group.event.id}`} className={`stream-slot stream-slot--event${flashKey === `evt-${group.event.id}` ? ' is-flash' : ''}`} tabIndex={-1}>
             <QuestionExchangeCard event={group.event} delegates={delegates} onSelect={card ? () => onSelectCard(card) : undefined} />
           </div>
         );
@@ -1073,7 +1421,13 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
     };
 
     return (
-      <section key={item.id} className={`moment-card ${kindClass}`.trim()} aria-label={item.moment.headline}>
+      <section
+        key={item.id}
+        data-index={virtualIndex}
+        ref={(el) => { virtualizer.measureElement(el); }}
+        className={`moment-card ${kindClass}`.trim()}
+        aria-label={item.moment.headline}
+      >
         {item.moment.publicCards.length > 0 ? (
           <header className="moment-card__head">
             <span className="moment-card__icon" aria-hidden="true">{icon}</span>
@@ -1096,7 +1450,7 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
     else onSelectPublicEvent(card.event.id);
   };
 
-  const renderPrivateItem = (item: ProceedingsPrivateItemVm): ReactNode => {
+  const renderPrivateItem = (item: ProceedingsPrivateItemVm, virtualIndex: number): ReactNode => {
     if (item.kind === 'activity_row') {
       const bundle = item.bundle;
       const props = slotProps(bundle.id);
@@ -1104,9 +1458,10 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
         <div
           key={bundle.id}
           data-row-key={bundle.id}
-          className={`stream-slot stream-slot--bundle${selectedActivityId === bundle.activityId ? ' is-selected' : ''}`}
+          data-index={virtualIndex}
+          className={`stream-slot stream-slot--bundle${selectedActivityId === bundle.activityId ? ' is-selected' : ''}${flashKey === bundle.id ? ' is-flash' : ''}`}
           tabIndex={props.tabIndex}
-          ref={props.ref}
+          ref={(el) => { props.ref(el); virtualizer.measureElement(el); }}
           onPointerEnter={() => onPreviewActivity?.(bundle.activityId)}
           onFocus={() => {
             props.onFocus();
@@ -1137,7 +1492,7 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
                   <div
                     key={row.id}
                     data-row-key={row.id}
-                    className={`stream-slot stream-slot--trace stream-slot--${traceRow.kind}`}
+                    className={`stream-slot stream-slot--trace stream-slot--${traceRow.kind}${flashKey === row.id ? ' is-flash' : ''}`}
                     tabIndex={traceProps.tabIndex}
                     ref={traceProps.ref}
                     onFocus={traceProps.onFocus}
@@ -1168,16 +1523,24 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
       );
     }
     if (item.kind === 'floor_requests') {
-      return <FloorRequestCluster key={item.id} requesters={item.requesters} delegates={delegates} />;
+      return (
+        <div key={item.id} data-index={virtualIndex} ref={(el) => { virtualizer.measureElement(el); }}>
+          <FloorRequestCluster requesters={item.requesters} delegates={delegates} />
+        </div>
+      );
     }
     if (item.kind === 'listener_batch') {
-      return <ListenerBatchCluster key={item.id} listeners={item.listeners} failed={item.failed} delegates={delegates} />;
+      return (
+        <div key={item.id} data-index={virtualIndex} ref={(el) => { virtualizer.measureElement(el); }}>
+          <ListenerBatchCluster listeners={item.listeners} failed={item.failed} delegates={delegates} />
+        </div>
+      );
     }
     if (item.kind === 'notice') {
       // §remediation S2: ambient control/status notice — visually
       // subordinate (info tone), never a public record.
       return (
-        <article key={item.id} className="stream-system stream-system--info" data-row-key={item.id}>
+        <article key={item.id} className={`stream-system stream-system--info${flashKey === item.id ? ' is-flash' : ''}`} data-row-key={item.id} data-index={virtualIndex} ref={(el) => { virtualizer.measureElement(el); }}>
           <EventTime value={item.time} />
           <span className="stream-system__icon" aria-hidden="true"><Landmark size={13} /></span>
           <div className="stream-system__body">
@@ -1190,7 +1553,7 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
     if (item.kind === 'concurrent_cluster') {
       const speakerCountry = item.speakerId ? delegates.find((delegate) => delegate.id === item.speakerId)?.country : undefined;
       return (
-        <div key={item.id} className="stream-concurrent">
+        <div key={item.id} className="stream-concurrent" data-index={virtualIndex} ref={(el) => { virtualizer.measureElement(el); }}>
           <span className="stream-concurrent__heading">
             While {speakerCountry ?? 'the floor'} was speaking
           </span>
@@ -1200,7 +1563,7 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
               <div
                 key={row.id}
                 data-row-key={row.id}
-                className="stream-slot stream-slot--ambient"
+                className={`stream-slot stream-slot--ambient${flashKey === row.id ? ' is-flash' : ''}`}
                 tabIndex={props.tabIndex}
                 ref={props.ref}
                 onFocus={props.onFocus}
@@ -1226,15 +1589,42 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
   const renderStep = (stepVm: ProceedingsStepVm): ReactNode => {
     const { step } = stepVm;
     const stepIndex = keyIndex.get(`step-${step}`) ?? 0;
+    // The step's content region overlaps the render window when its first
+    // unit sits at or above the window end AND its last unit reaches the
+    // window start. Header-only steps (no units) never match.
+    const stepFirst = stepFirstVirtualIndex.get(step);
+    const stepLast = stepLastVirtualIndex.get(step);
+    const stepInWindow = stepFirst !== undefined
+      && stepLast !== undefined
+      && stepFirst <= windowEnd
+      && stepLast >= windowStart;
     const renderTimelineItem = (timelineItem: ProceedingsStepVm['timelineItems'][number]): ReactNode => {
-      if (timelineItem.kind === 'public') return renderPublicItem(timelineItem.item);
-      if (timelineItem.kind === 'private') return density === 'story' ? null : renderPrivateItem(timelineItem.item);
-      if (timelineItem.kind === 'outcome') return <ResultBlock key={timelineItem.id} result={timelineItem.result} />;
-      return <TechnicalNotice key={timelineItem.id} notice={timelineItem.notice} />;
+      // §41: render only windowed units. The bundle's nested trace rows ride
+      // with their bundle — they are part of the same measured virtual unit.
+      const virtualIndex = virtualIndexByKey.get(timelineItem.id);
+      if (virtualIndex === undefined || virtualIndex < windowStart || virtualIndex > windowEnd) return null;
+      if (timelineItem.kind === 'public') return renderPublicItem(timelineItem.item, virtualIndex);
+      if (timelineItem.kind === 'private') return density === 'story' ? null : renderPrivateItem(timelineItem.item, virtualIndex);
+      if (timelineItem.kind === 'outcome') {
+        return (
+          <div key={timelineItem.id} data-index={virtualIndex} ref={(el) => { virtualizer.measureElement(el); }}>
+            <ResultBlock result={timelineItem.result} />
+          </div>
+        );
+      }
+      return (
+        <div key={timelineItem.id} data-index={virtualIndex} ref={(el) => { virtualizer.measureElement(el); }}>
+          <TechnicalNotice notice={timelineItem.notice} />
+        </div>
+      );
     };
     return (
       <section key={step} className="stream-step-section" data-step={step}>
-        <div data-row-key={`step-${step}`}>
+        <div
+          data-row-key={`step-${step}`}
+          data-step-header={step}
+          className={flashKey === `step-${step}` ? 'is-flash' : ''}
+        >
           <div
             className={`stream-step${stepVm.stepId ? ' is-interactive' : ''}`}
             role={stepVm.stepId ? 'button' : 'separator'}
@@ -1265,10 +1655,10 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
         </div>
         <div className="stream-timeline">
           {stepVm.timelineItems.map(renderTimelineItem)}
-          {density !== 'story' && liveFloorRequesters && step === (run?.stepSeq ?? 0) + 1 && !stepVm.privateItems.some((item) => item.kind === 'floor_requests') ? (
+          {density !== 'story' && stepInWindow && liveFloorRequesters && step === (run?.stepSeq ?? 0) + 1 && !stepVm.privateItems.some((item) => item.kind === 'floor_requests') ? (
             <FloorRequestCluster requesters={liveFloorRequesters} delegates={delegates} />
           ) : null}
-          {flashNew && step === stepsVm.at(-1)?.step ? <span className="stream-slot__flash" aria-hidden="true" /> : null}
+          {flashNew && stepInWindow && step === stepsVm.at(-1)?.step ? <span className="stream-slot__flash" aria-hidden="true" /> : null}
         </div>
       </section>
     );
@@ -1337,12 +1727,28 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
         onScroll={handleRegionScroll}
         onKeyDown={handleListKeyDown}
       >
-        {motionWindow && motionWindowModule && density !== 'story' ? (
-          <MotionWindowModule state={motionWindow} moduleState={motionWindowModule} />
-        ) : null}
-        {session?.kind === 'draft_resolution_presentation' && density !== 'story' ? (
-          <QuestionQueueModule run={run} session={session} delegates={delegates} />
-        ) : null}
+        <div ref={preludeRef} className="committee-stream__prelude">
+          {hasEarlier ? (
+            <div className="committee-stream__paging">
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm committee-stream__older"
+                onClick={onLoadEarlier}
+                disabled={loadingEarlier}
+                aria-busy={loadingEarlier}
+              >
+                {loadingEarlier ? 'Loading earlier events…' : 'Load earlier events'}
+              </button>
+            </div>
+          ) : null}
+          {motionWindow && motionWindowModule && density !== 'story' ? (
+            <MotionWindowModule state={motionWindow} moduleState={motionWindowModule} />
+          ) : null}
+          {session?.kind === 'draft_resolution_presentation' && density !== 'story' ? (
+            <QuestionQueueModule run={run} session={session} delegates={delegates} />
+          ) : null}
+        </div>
+        <div style={{ height: topSpacer }} aria-hidden="true" data-virtual-spacer="top" />
         {stepsVm.length === 0 ? (
           <div className="committee-stream__empty">
             <SkeletonRowsStub />
@@ -1352,8 +1758,9 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
             </div>
           </div>
         ) : (
-          stepsVm.map((stepVm) => renderStep(stepVm))
+          enrichedStepsVm.map((stepVm) => renderStep(stepVm))
         )}
+        <div style={{ height: bottomSpacer }} aria-hidden="true" data-virtual-spacer="bottom" />
       </div>
       {live && !followLatest ? (
         <div className="committee-stream__float">

@@ -20,12 +20,13 @@ import type {
 } from '../types.js';
 import { queryClient } from '../query.js';
 import { apiRequest } from './client.js';
-import { workspaceKeys } from './query-keys.js';
+import { workspaceKeys, STREAM_PAGE_SIZE } from './query-keys.js';
+import { toolReasoningRowsFromTrace } from '../view-models/proceedings.js';
+import type { MomentReasoningRow, MomentToolRow } from '../committeeMoments.model.js';
 
-/** §audit PERF-15/§corrective F2: the server clamps a snapshot page to 200
- * moments; the default screen loads exactly one page (the latest tail) and
- * older pages on demand via opaque keyset cursors. */
-export const STREAM_PAGE_SIZE = 200;
+/** Re-exported for compatibility: the constant lives in query-keys.ts so the
+ * pure live-cache module can import it without pulling in hooks. */
+export { STREAM_PAGE_SIZE };
 
 /** §15.5: anti-entropy polling cadence. SSE signals provide immediacy; the
  * poll is a fallback only — slow while running (10s), slower while paused
@@ -110,6 +111,17 @@ export function usePagedWorkspaceStream(runId: string | undefined): PagedStreamV
   const [pageCursors, setPageCursors] = useState<string[]>([]);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
 
+  // §36: bounded history retention. Clicking "Load earlier" forever would
+  // otherwise grow the loaded-page list AND its query-cache entries without
+  // limit. Cap retained older pages at MAX_RETAINED_OLDER_PAGES (12 pages ×
+  // ≤200 moments = ≤2400 historical moments): beyond the cap the OLDEST
+  // loaded page (load-order index 0, nearest the live edge — the page that
+  // has been loaded the longest and scrolled past) is evicted — its cursor
+  // leaves the list AND its stream-page query is removed from the cache, so
+  // memory stays bounded: the live edge + at most N historical pages. The
+  // evicted page simply re-loads on demand if the user asks for it again.
+  const MAX_RETAINED_OLDER_PAGES = 12;
+
   // Drop the loaded-page list when the run changes (the old run's page
   // caches stay keyed under the old runId and are untouched).
   useEffect(() => {
@@ -151,7 +163,20 @@ export function usePagedWorkspaceStream(runId: string | undefined): PagedStreamV
         queryFn: () => apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?before=${encodeURIComponent(nextBefore)}&limit=${STREAM_PAGE_SIZE}`),
       })
       .then(() => {
-        setPageCursors((current) => (current.includes(nextBefore) ? current : [...current, nextBefore]));
+        setPageCursors((current) => {
+          const next = current.includes(nextBefore) ? current : [...current, nextBefore];
+          // §36: evict the OLDEST loaded page (load-order index 0) once the
+          // cap is exceeded — drop its cursor AND its query-cache entry so
+          // memory stays bounded. The live edge + at most N older pages.
+          if (next.length > MAX_RETAINED_OLDER_PAGES) {
+            const evicted = next[0];
+            if (evicted !== undefined) {
+              void queryClient.removeQueries({ queryKey: workspaceKeys.streamPage(runId, evicted, STREAM_PAGE_SIZE) });
+              return next.slice(1);
+            }
+          }
+          return next;
+        });
       })
       .finally(() => setLoadingEarlier(false));
   }, [runId, loadingEarlier, nextBefore]);
@@ -272,12 +297,17 @@ export function usePrivateToolCalls(runId: string | undefined) {
   });
 }
 
-export function usePrivateTraces(runId: string | undefined) {
+/** §40: run-wide traces load WITHOUT polling by default. SSE signals
+ * (trace.updated → activity-trace family, step.committed → traces key)
+ * invalidate the focused and run-wide record queries on every change, so a
+ * fixed poll is unnecessary outside Diagnostics, which opts into the 2s
+ * cadence explicitly. */
+export function usePrivateTraces(runId: string | undefined, options?: { refetchInterval?: number | false }) {
   return useQuery({
     queryKey: workspaceKeys.traces(runId ?? ''),
     queryFn: () => apiRequest<InvocationTrace[]>(`/api/v1/runs/${runId}/traces`),
     enabled: Boolean(runId),
-    refetchInterval: 2_000,
+    refetchInterval: options?.refetchInterval ?? false,
   });
 }
 
@@ -313,6 +343,53 @@ export function prefetchActivityInspector(runId: string, activityId: string): vo
       staleTime: 30_000,
     }),
   ]);
+}
+
+/**
+ * §39: focused per-activity tool/reasoning rows for EXPANDED activities.
+ *
+ * Full-detail proceedings show tool/reasoning rows for expanded activities
+ * ONLY; those rows come from the v2 per-activity trace (persisted trace
+ * nodes + tool-call refs) — never the run-wide v1 record layer. Only
+ * expanded/selected activities fetch; mounting rows never trigger a request
+ * (the fetch is driven by `expandedSteps`, not visibility).
+ */
+export function useExpandedActivityToolRows(
+  runId: string | undefined,
+  activityIds: readonly string[],
+): Record<string, { toolRows: MomentToolRow[]; reasoningRows: MomentReasoningRow[] }> {
+  const traces = useQueries({
+    queries: activityIds.map((activityId) => ({
+      queryKey: workspaceKeys.activityTrace(runId ?? '', activityId),
+      queryFn: () => apiRequest<ActivityTraceResponse>(`/api/v2/runs/${runId}/activities/${activityId}/trace`),
+      enabled: Boolean(runId),
+      staleTime: 30_000,
+    })),
+  });
+  const tracesData = traces.map((query) => query.data);
+  // §41/§42: useQueries returns a new results array on EVERY render — the
+  // memo must depend on stable data identities, not the array. Mirror the
+  // stablePageDataRef pattern: keep the previous array, replace it only when
+  // a member changed, and memoize over the stable reference (a plain array
+  // dep, statically checkable).
+  const tracesDataRef = useRef<(ActivityTraceResponse | undefined)[]>([]);
+  const previousTracesData = tracesDataRef.current;
+  if (
+    previousTracesData.length !== tracesData.length
+    || tracesData.some((data, index) => previousTracesData[index] !== data)
+  ) {
+    tracesDataRef.current = tracesData;
+  }
+  const stableTracesData = tracesDataRef.current;
+  return useMemo(() => {
+    const rows: Record<string, { toolRows: MomentToolRow[]; reasoningRows: MomentReasoningRow[] }> = {};
+    stableTracesData.forEach((data, index) => {
+      const activityId = activityIds[index];
+      if (activityId === undefined || !data) return;
+      rows[activityId] = toolReasoningRowsFromTrace(data, activityId);
+    });
+    return rows;
+  }, [activityIds, stableTracesData]);
 }
 
 export function useDelegateDebug(runId: string | undefined, delegateId: string | undefined, stepSeq: number | undefined, enabledExtra: boolean) {

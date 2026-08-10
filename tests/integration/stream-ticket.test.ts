@@ -1,11 +1,15 @@
 /**
- * §F2 stream-ticket regression: the live stream never carries a ?view flag.
+ * §F2 stream-ticket regression (Phase A): operator stream tickets only.
  *
- * The operator UI exchanges its principal for a short-lived signed ticket
- * (scoped to run + view + expiry); a public caller gets the public stream.
- * Tampered or expired tickets degrade to public and never elevate.
+ * There is no public stream and no public ticket type. The operator UI
+ * exchanges its principal for a short-lived signed ticket (scoped to run +
+ * expiry — the ticket body is `<runId>.<exp>`, 2 dot-parts); the live
+ * stream accepts an operator principal or a valid ticket. Anonymous access,
+ * tampered tickets, expired tickets, and valid tickets for another run are
+ * hard 403s — the stream never silently downgrades.
  */
 import { expect, test } from 'vitest';
+import { createHmac } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -15,38 +19,66 @@ import { buildServer } from '../../apps/api/src/server.js';
 
 process.env.MUN_OPERATOR_TOKEN = 'scratch-operator-token';
 
-test('stream tickets: operator-only mint, elevates the live stream, expiry/tamper degrade to public', { timeout: 30_000 }, async () => {
+/** Mirrors the server's ticket-secret resolution (§audit SEC-01): the
+ * stream-ticket secret never falls back to a hard-coded default — with no
+ * configured secret it falls back to the operator token. */
+function signTicketBody(body: string): string {
+  const secret = process.env.MUN_STREAM_TICKET_SECRET ?? process.env.MUN_OPERATOR_TOKEN;
+  if (secret === undefined) throw new Error('no stream-ticket secret configured');
+  return createHmac('sha256', secret).update(body).digest('base64url');
+}
+
+test('stream tickets: operator-only mint, operator or ticket live access, tamper/expiry/wrong-run rejected', { timeout: 30_000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), 'mun-ticket-'));
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
   const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
   const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'ticket' });
+  const otherRun = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'ticket-other' });
   const server = buildServer(app);
   await server.listen({ host: '127.0.0.1', port: 0 });
   const port = (server.server.address() as { port: number }).port;
   const base = `http://127.0.0.1:${port}`;
   try {
-    // 1. Mint requires the operator principal.
+    // 1. Mint is operator-only and carries no view field.
     const denied = await fetch(`${base}/api/v1/runs/${run.id}/stream-ticket`, { method: 'POST' });
     expect(denied.status).toBe(403);
-    const granted = await fetch(`${base}/api/v1/runs/${run.id}/stream-ticket`, { method: 'POST', headers: { Authorization: 'Bearer scratch-operator-token', 'X-MUN-View': 'omniscient' } });
+    const granted = await fetch(`${base}/api/v1/runs/${run.id}/stream-ticket`, { method: 'POST', headers: { Authorization: 'Bearer scratch-operator-token' } });
     if (granted.status !== 200) console.log('TICKET BODY:', await granted.text());
     expect(granted.status).toBe(200);
-    const { ticket, expiresAt } = (await granted.json()) as { ticket: string; expiresAt: string };
-    expect(expiresAt).toBeTruthy();
+    const minted = (await granted.json()) as { ticket: string; expiresAt: string; view?: unknown };
+    expect(minted.expiresAt).toBeTruthy();
+    // Phase A: tickets are operator stream tickets — no view field.
+    expect(minted.view).toBeUndefined();
+    const ticket = minted.ticket;
+    // The ticket body is `<runId>.<exp>` (2 dot-parts, not 3).
+    const ticketParts = ticket.split('.');
+    expect(ticketParts).toHaveLength(2);
+    const decodedBody = Buffer.from(ticketParts[0]!, 'base64url').toString('utf8');
+    const bodyParts = decodedBody.split('.');
+    expect(bodyParts).toHaveLength(2);
+    expect(bodyParts[0]).toBe(run.id);
+    expect(Number(bodyParts[1])).toBeGreaterThan(Date.now());
 
-    // 2. An omniscient event is delivered to the ticket stream but not the public stream.
+    // 2. The live stream requires operator auth or a valid ticket; there is
+    //    no public stream. Anonymous is a hard 403.
+    const anonymousLive = await fetch(`${base}/api/v2/runs/${run.id}/live`, { signal: AbortSignal.timeout(5_000) });
+    expect(anonymousLive.status).toBe(403);
+
+    // An omniscient event is delivered to operator-authenticated and
+    // ticket-authenticated streams alike.
     app.spine.emit({ runId: run.id, eventType: 'technical.probe', authority: 'observational', visibility: 'omniscient', channel: 'technical', summary: 'secret', payload: { secret: true } });
     const expected = app.spine.latestSeq(run.id);
 
-    // The public stream carries every event except the omniscient probe; the
-    // ticket streams carry all of them. The reader drains until it has the
-    // target count or the safety abort fires (the connection stays open).
-    const readStream = async (url: string, target: number): Promise<number[]> => {
+    // The reader drains until it has the target count or the safety abort
+    // fires (the connection stays open).
+    const readStream = async (url: string, target: number, headers?: Record<string, string>): Promise<number[]> => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 10_000);
       let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
       try {
-        const response = await fetch(url, { signal: controller.signal });
+        const init: RequestInit = { signal: controller.signal };
+        if (headers !== undefined) init.headers = headers;
+        const response = await fetch(url, init);
         reader = response.body!.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
@@ -75,20 +107,28 @@ test('stream tickets: operator-only mint, elevates the live stream, expiry/tampe
       }
     };
 
-    const publicIds = await readStream(`${base}/api/v2/runs/${run.id}/live`, expected - 1);
-    expect(publicIds).not.toContain(expected); // omniscient event hidden from public.
+    const operatorIds = await readStream(`${base}/api/v2/runs/${run.id}/live`, expected, { Authorization: 'Bearer scratch-operator-token' });
+    expect(operatorIds).toContain(expected); // omniscient probe delivered to the operator.
     const ticketIds = await readStream(`${base}/api/v2/runs/${run.id}/live?ticket=${encodeURIComponent(ticket)}`, expected);
-    expect(ticketIds).toContain(expected); // delivered to the operator stream.
+    expect(ticketIds).toContain(expected); // and to the ticket bearer.
 
-    // 3. §corrective F1: a tampered or expired ticket is a hard 403 — the
-    // stream never silently downgrades to public.
+    // 3. Tampered, expired, and wrong-run tickets are hard 403s — the
+    //    stream never silently downgrades.
     const tampered = `${ticket.slice(0, -1)}x`;
     const tamperedResponse = await fetch(`${base}/api/v2/runs/${run.id}/live?ticket=${encodeURIComponent(tampered)}`, { signal: AbortSignal.timeout(5_000) });
     expect(tamperedResponse.status).toBe(403);
-    const expiredBody = Buffer.from(`${run.id}.omniscient.${Date.now() - 1000}`, 'utf8').toString('base64url');
-    const expired = `${expiredBody}.dummy`;
-    const expiredResponse = await fetch(`${base}/api/v2/runs/${run.id}/live?ticket=${encodeURIComponent(expired)}`, { signal: AbortSignal.timeout(5_000) });
+    // An expired ticket: valid signature over an expired `<runId>.<exp>`
+    // body (2 dot-parts) — rejected at the expiry check.
+    const expiredBody = Buffer.from(`${run.id}.${Date.now() - 1000}`, 'utf8').toString('base64url');
+    const expiredTicket = `${expiredBody}.${signTicketBody(expiredBody)}`;
+    const expiredResponse = await fetch(`${base}/api/v2/runs/${run.id}/live?ticket=${encodeURIComponent(expiredTicket)}`, { signal: AbortSignal.timeout(5_000) });
     expect(expiredResponse.status).toBe(403);
+    // A valid-format ticket signed for a DIFFERENT run — rejected at the
+    // run-scope check.
+    const wrongRunBody = Buffer.from(`${otherRun.id}.${Date.now() + 60_000}`, 'utf8').toString('base64url');
+    const wrongRunTicket = `${wrongRunBody}.${signTicketBody(wrongRunBody)}`;
+    const wrongRunResponse = await fetch(`${base}/api/v2/runs/${run.id}/live?ticket=${encodeURIComponent(wrongRunTicket)}`, { signal: AbortSignal.timeout(5_000) });
+    expect(wrongRunResponse.status).toBe(403);
   } finally {
     await server.close();
   }

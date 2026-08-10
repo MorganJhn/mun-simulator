@@ -6,7 +6,8 @@
  * - the submitted revision is immutable;
  * - approval freezes the document;
  * - rejection preserves the prior submission;
- * - visibility excludes private documents from public viewers;
+ * - visibility excludes private documents from the committee public-record
+ *   projection and the roster;
  * - the export fixture reconstructs the revision history.
  */
 import { describe, expect, it } from 'vitest';
@@ -256,7 +257,7 @@ describe('committee documents (§Phase-3)', () => {
     store.close();
   });
 
-  it('hides private documents from public viewers and the roster', async () => {
+  it('hides private documents from the committee public-record projection and the roster', async () => {
     const { store, app, run } = await setup('visibility-seed');
     const delegates = store.delegates(run.id);
     const owner = delegates[0]!;
@@ -266,13 +267,15 @@ describe('committee documents (§Phase-3)', () => {
     const working = app.documents.createDocument({ runId: run.id, delegateId: owner.id, documentType: 'working_paper', title: 'Joint working paper', topic: 'Verification', context: 'preparation' });
     commitDirect(store, run.id, 'document.created', 'document.created', working.events, working.effects);
 
-    // Operator sees everything; a public viewer sees only non-private docs.
+    // Operator sees everything; the committee public-record projection sees
+    // only public-scope documents.
     const operatorView = app.documents.listVisible(run.id, null, true);
     expect(operatorView).toHaveLength(2);
-    // §audit PRIV-01: a spectator sees only public-scope documents; the
-    // committee-scope working paper is participants/operator data.
-    const publicView = app.documents.listVisible(run.id, null, false);
-    expect(publicView).toEqual([]);
+    // §audit PRIV-01: the committee public-record projection carries only
+    // public-scope documents; the committee-scope working paper is
+    // participants/operator data.
+    const committeeRecord = app.listDocuments(run.id, 'committee_public_record');
+    expect(committeeRecord).toEqual([]);
     // The owner sees their private paper; a non-owner delegate does not.
     expect(app.documents.listVisible(run.id, owner.id, false).map((document) => document.documentType).sort()).toEqual(['position_paper', 'working_paper']);
     expect(app.documents.listVisible(run.id, other.id, false).map((document) => document.documentType)).toEqual(['working_paper']);

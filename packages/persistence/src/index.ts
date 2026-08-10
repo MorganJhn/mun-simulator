@@ -28,6 +28,7 @@ import { ChairRepository } from './chair-repository.js';
 import { MotionRepository } from './motion-repository.js';
 import { ExportRowSource } from './export-row-source.js';
 import { IntegrityVerifier } from './integrity-verifier.js';
+import { SqliteConferenceOperationsRepository, type ConferenceOperationsRepository, type CrisisUpdateRow } from './conference-operations-repository.js';
 import type { ExportTableKey } from './export-registry.js';
 import type { DelegateView, MotionView, ProceduralPhase, RunConfig, RunStatus, RunView, TraceEvent, Visibility } from '../../contracts/src/index.js';
 import type { Scenario } from '../../scenario/src/index.js';
@@ -61,6 +62,9 @@ export class HarnessDatabase {
   readonly motions: MotionRepository;
   readonly exportRows: ExportRowSource;
   readonly integrityVerifier: IntegrityVerifier;
+  /** Phase D: conference-operations persistence (diplomatic channels,
+   * crisis updates/responses). The application layer consumes this port. */
+  readonly conferenceOps: ConferenceOperationsRepository;
 
   constructor(path: string) {
     this.kernel = new SqliteDatabaseKernel(path);
@@ -80,6 +84,7 @@ export class HarnessDatabase {
     this.chair = new ChairRepository(db);
     this.exportRows = new ExportRowSource(db);
     this.integrityVerifier = new IntegrityVerifier(db);
+    this.conferenceOps = new SqliteConferenceOperationsRepository(db);
   }
 
   transaction<T>(work: () => T): T { return this.kernel.transaction(work); }
@@ -204,6 +209,8 @@ export class HarnessDatabase {
   completeTraceNode(nodeId: string, status: string, completedAt: string, outputRefJson: string | null): void  { return this.activities.completeTraceNode(nodeId, status, completedAt, outputRefJson); }
   setActiveAttempt(runId: string, attemptId: string, workerOwner: string): void  { return this.control.setActiveAttempt(runId, attemptId, workerOwner); }
   clearActiveAttempt(runId: string, attemptId: string): void  { return this.control.clearActiveAttempt(runId, attemptId); }
+  /** Phase B (§11): atomic control-row check for attempt activation. */
+  controlPermitsAttemptOpening(runId: string, expectRunning: boolean): boolean  { return this.control.controlPermitsAttemptOpening(runId, expectRunning); }
   insertSourceAccess(id: string, runId: string, delegateId: string, sessionId: string | null, kind: string, query: string, resultIdsJson: string, stepAttemptId: string | null, activityId: string | null, recordState: 'staged' | 'committed' | 'abandoned', createdAt: string): void  { return this.scenarios.insertSourceAccess(id, runId, delegateId, sessionId, kind, query, resultIdsJson, stepAttemptId, activityId, recordState, createdAt); }
   searchSources(runId: string, ftsQuery: string, maxResults: number): Array<{ source_id: string; title: string; chunk_index: number; text: string }>  { return this.scenarios.searchSources(runId, ftsQuery, maxResults); }
   readSourceChunk(runId: string, sourceId: string, chunkIndex: number): { text: string; title: string } | undefined  { return this.scenarios.readSourceChunk(runId, sourceId, chunkIndex); }
@@ -285,8 +292,15 @@ export class HarnessDatabase {
   sessionsForRun(runId: string): Array<Record<string, unknown>>  { return this.memory.sessionsForRun(runId); }
   documentsForRun(runId: string): Array<Record<string, unknown>>  { return this.substream.documentsForRun(runId); }
   stepSeqByStepId(runId: string): Array<{ id: string; step_seq: number }>  { return this.steps.stepSeqByStepId(runId); }
+  // Phase G (§47): verification reads — application never touches SQL
+  // directly; these keep substream verification behind the persistence layer.
+  committeeDocumentRevisionRows(runId: string): Array<{ document_id: string; revision: number }>  { return this.substream.committeeDocumentRevisionRows(runId); }
+  substreamCommittedRows(runId: string): Array<Record<string, unknown>>  { return this.substream.substreamCommittedRows(runId); }
+  traceEventPayloads(runId: string, eventType: string): string[]  { return this.eventRepository.traceEventPayloads(runId, eventType); }
+  cycleSettledRows(runId: string): Array<{ event_seq: number; payload_json: string }>  { return this.eventRepository.cycleSettledRows(runId); }
   submissionRows(runId: string, delegateId?: string): Array<Record<string, unknown>>  { return this.participation.submissionRows(runId, delegateId); }
   consumedResponderSets(runId: string, windowIds: string[]): Map<string, Set<string>>  { return this.participation.consumedResponderSets(runId, windowIds); }
+  validatedSubmissionResponderSets(runId: string, windowIds: string[]): Map<string, Set<string>>  { return this.participation.validatedSubmissionResponderSets(runId, windowIds); }
   openRoomOpportunityResponders(runId: string, windowIds: string[]): Map<string, Set<string>>  { return this.participation.openRoomOpportunityResponders(runId, windowIds); }
   effectiveControllers(runId: string, delegateIds: string[]): Map<string, string>  { return this.participation.effectiveControllers(runId, delegateIds); }
   insertDelegateSuggestion(record: { id: string; runId: string; delegateId: string; actionType: string; windowId: string; toolName: string; argumentsJson: string; createdAt: string }): void  { return this.participation.insertDelegateSuggestion(record); }
@@ -335,6 +349,9 @@ export type { ExportTableKey, ExportTableDescriptor } from './export-registry.js
 // Local re-export (already imported above for the delegation signatures) —
 // avoids a duplicate import statement of control-repository.js.
 export type { CreateReservationLease, CreateRequestRecord };
+// Phase D: conference-operations port + row types (imported above for the
+// HarnessDatabase delegation field).
+export type { ConferenceOperationsRepository, CrisisUpdateRow };
 
 export { RunRepository } from './run-repository.js';
 export { ScenarioRepository } from './scenario-repository.js';

@@ -52,6 +52,14 @@ const CODE_KINDS: Record<string, ExecutionFailureKind> = {
   stale_attempt_state: 'fenced',
   context_hard_stop: 'context_hard_stop',
   lease_lost: 'lease_lost',
+  // Phase B (§6): the durable commit fence rejected the commit because a
+  // stop_now was durably accepted — terminalize like a local abort, never
+  // like a worker takeover (the attempt is cancelled, not abandoned).
+  stop_requested: 'cancelled',
+  // Phase B (§11): attempt activation raced a control intent (pause or
+  // stop) — the atomic gate refused to open; the coordinator re-reads the
+  // control row and pauses. Fenced (the attempt never became active).
+  attempt_opening_blocked: 'fenced',
   timeout: 'provider_timeout',
   provider_timeout: 'provider_timeout',
   transport: 'provider_transport',

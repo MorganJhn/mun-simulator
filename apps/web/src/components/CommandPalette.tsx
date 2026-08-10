@@ -13,7 +13,9 @@ export type CommandPaletteProps = {
   onClose: () => void;
   run?: Run | undefined;
   pending?: string | undefined;
-  onCommand: (type: ControlAction | 'run_to_pause' | 'export') => void;
+  // §Phase E: continue_deferred is an INTERNAL transition (server-side
+  // submission path only) — never part of the web control surface.
+  onCommand: (type: Exclude<ControlAction, 'continue_deferred'> | 'run_to_pause' | 'export') => void;
   onNavigate: (page: Page) => void;
   onDiagTab: (tab: DiagTab) => void;
 };
@@ -41,7 +43,7 @@ export function CommandPalette({
   const [selected, setSelected] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
   const hasRun = Boolean(run);
-  const editing = (type: ControlAction | 'run_to_pause') => () => onCommand(type);
+  const editing = (type: Exclude<ControlAction, 'continue_deferred'> | 'run_to_pause') => () => onCommand(type);
 
   const commands = useMemo<PaletteCommand[]>(() => {
     const runState = run?.status;

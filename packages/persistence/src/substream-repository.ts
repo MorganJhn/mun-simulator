@@ -455,4 +455,16 @@ export class SubstreamRepository {
   documentsForRun(runId: string): Array<Record<string, unknown>> {
     return this.db.prepare('SELECT * FROM committee_documents WHERE run_id=? ORDER BY id').all(runId) as Array<Record<string, unknown>>;
   }
+
+  /** Phase G (§47): verification reads — document revisions for a run,
+   * deterministic order, no application-layer SQL. */
+  committeeDocumentRevisionRows(runId: string): Array<{ document_id: string; revision: number }> {
+    return this.db.prepare('SELECT document_id,revision FROM committee_document_revisions WHERE document_id IN (SELECT id FROM committee_documents WHERE run_id=?) ORDER BY document_id,revision').all(runId) as Array<{ document_id: string; revision: number }>;
+  }
+
+  /** Phase G (§47): committed authoritative substream runtime events,
+   * replayed in stream_seq order for verification. */
+  substreamCommittedRows(runId: string): Array<Record<string, unknown>> {
+    return this.db.prepare("SELECT * FROM runtime_events WHERE run_id=? AND status='committed' AND authority='authoritative' AND scope='substream' ORDER BY stream_seq").all(runId) as Array<Record<string, unknown>>;
+  }
 }

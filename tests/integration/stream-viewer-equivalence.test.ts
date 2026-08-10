@@ -18,16 +18,24 @@ import { createHash } from 'node:crypto';
 import {
   HarnessDatabase,
   SqliteWorkerLeaseRepository,
+  decodeMomentCursor,
   type CommitEffects,
 } from '../../packages/persistence/src/index.js';
-import { HarnessApplication } from '../../packages/application/src/index.js';
-import { SimulationEngine } from '../../packages/engine/src/index.js';
+import { HarnessApplication, type StreamSnapshotPage } from '../../packages/application/src/index.js';
+import { buildServer } from '../../apps/api/src/server.js';
+import { SimulationEngine } from '../../packages/application/src/simulation-engine.js';
 import { DeterministicMockAdapter } from '../../packages/providers/src/index.js';
 import type { ProposedDocumentCommit } from '../../packages/application/src/document-service.js';
+import type { ProjectionAudience } from '../../packages/application/src/visibility.js';
+import type { LiveUpdateEnvelope, StreamMoment } from '../../apps/web/src/types.js';
+import type { FastifyInstance } from 'fastify';
 
 const PROJECTOR = 'committee-stream-v1';
 const SCENARIOS = resolve(process.cwd(), 'scenarios');
 const SEED = 'viewer-equivalence-2026';
+
+// §Phase A: the live SSE edge is operator-guarded (no anonymous stream).
+process.env.MUN_OPERATOR_TOKEN = 'viewer-equivalence-operator-token';
 
 const now = (): string => new Date().toISOString();
 
@@ -138,10 +146,17 @@ function canonicalProjection(store: HarnessDatabase, runId: string): string[] {
   return rows.map((row) => `${row.kind}|${row.revision}|${row.status}|${row.visibility}|${row.hierarchy_level}|${row.first_stream_seq}|${row.last_stream_seq}`);
 }
 
+/** Durable identity of a moment — the fields the HTTP envelope delta and
+ * the projection rows both carry. */
+function momentKey(m: StreamMoment): string {
+  return `${m.kind}|${m.revision}|${m.status}|${m.visibility}|${m.firstStreamSeq}|${m.lastStreamSeq}`;
+}
+
 describe('stream-viewer live-path equivalence', () => {
   it('a connected viewer observes the identical projection as an unattended run', { timeout: 240_000 }, async () => {
     const unattended = await runScenario('none');
     const viewer = await runScenario('live');
+    let server: FastifyInstance | undefined;
     try {
       const unattendedSeq = unattended.app.spine.latestSeq(unattended.runId);
       const viewerSeq = viewer.app.spine.latestSeq(viewer.runId);
@@ -158,7 +173,83 @@ describe('stream-viewer live-path equivalence', () => {
       // The original flake's missing kind must be present in a full run.
       expect(kinds.has('question_exchange')).toBe(true);
       expect(kinds.has('proceeding')).toBe(true);
+
+      // §Phase A: the operator-audit HTTP stream and the app-level
+      // committee public-record projection agree on the same timeline —
+      // the operator stream carries the full projection, and the committee
+      // record is its public/system subset in the same order.
+      const { app, runId } = unattended;
+      server = buildServer(app);
+      await server.listen({ host: '127.0.0.1', port: 0 });
+      const base = `http://127.0.0.1:${(server.server.address() as { port: number }).port}`;
+      const tail = app.spine.latestSeq(runId);
+      const controller = new AbortController();
+      // Real-clock guard: the frames arrive over a live fetch socket, so
+      // deterministic time control cannot deliver them; the deadline only
+      // bounds a stuck socket, never paces the assertions.
+      const deadline = setTimeout(() => controller.abort(), 90_000);
+      const response = await fetch(`${base}/api/v2/runs/${runId}/live?after=0`, { signal: controller.signal, headers: { authorization: `Bearer ${process.env.MUN_OPERATOR_TOKEN}` } });
+      expect(response.ok).toBe(true);
+      const reader = response.body!.getReader();
+      const textDecoder = new TextDecoder();
+      let buffer = '';
+      let frames = 0;
+      const streamMoments = new Map<string, string>();
+      while (frames < tail) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += textDecoder.decode(value, { stream: true });
+        let boundary = buffer.indexOf('\n\n');
+        while (boundary >= 0) {
+          const block = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          const idLine = block.split('\n').find((line) => line.startsWith('id: '));
+          const dataLine = block.split('\n').find((line) => line.startsWith('data: '));
+          if (idLine && dataLine) {
+            frames += 1;
+            const envelope = JSON.parse(dataLine.slice(6)) as LiveUpdateEnvelope;
+            const moment = envelope.momentDelta?.moment;
+            if (moment) streamMoments.set(moment.id, momentKey(moment));
+          }
+          boundary = buffer.indexOf('\n\n');
+        }
+      }
+      controller.abort();
+      clearTimeout(deadline);
+      expect(frames).toBe(tail);
+
+      // The full operator-audit projection, walked page by page.
+      const walkAll = (audience: ProjectionAudience): StreamMoment[] => {
+        const all: StreamMoment[] = [];
+        let cursor: string | null = null;
+        for (let pageIndex = 0; ; pageIndex += 1) {
+          const page: StreamSnapshotPage = pageIndex === 0
+            ? app.streamSnapshot(runId, { limit: 200 }, audience)
+            : app.streamSnapshot(runId, { limit: 200, before: decodeMomentCursor(cursor!) }, audience);
+          all.push(...page.moments);
+          if (page.olderCursor === null) break;
+          cursor = page.olderCursor;
+        }
+        return all;
+      };
+      const fullMoments = walkAll('operator_audit');
+      const recordMoments = walkAll('committee_public_record');
+      // (a) The operator-audit HTTP stream carries exactly the operator-audit
+      // projection — every moment, final revision, same durable positions.
+      expect(fullMoments.length).toBeGreaterThan(0);
+      expect(new Map(fullMoments.map((m) => [m.id, momentKey(m)]))).toEqual(streamMoments);
+      // (b) The committee public-record projection is the public/system
+      // subset of the operator timeline, in the same (first_stream_seq, id)
+      // order.
+      const sortKey = (m: StreamMoment): string => `${String(m.firstStreamSeq).padStart(10, '0')}|${m.id}`;
+      const fullSorted = [...fullMoments].sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
+      const recordSorted = [...recordMoments].sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
+      expect(recordSorted.length).toBeGreaterThan(0);
+      expect(recordSorted.map((m) => m.id)).toEqual(
+        fullSorted.filter((m) => m.visibility === 'public' || m.visibility === 'system').map((m) => m.id),
+      );
     } finally {
+      await server?.close();
       viewer.app.close(); viewer.store.close();
       unattended.app.close(); unattended.store.close();
     }

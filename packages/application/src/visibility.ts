@@ -1,7 +1,7 @@
 /**
- * Request principal + authorization model (remediation §5).
+ * Request principal + authorization model (remediation §5, Phase A).
  *
- * Three principal kinds:
+ * Two principal kinds:
  *
  *   - `operator`: authenticated by `Authorization: Bearer <MUN_OPERATOR_TOKEN>`.
  *     A local deployment treats this token as a global Chair grant: the
@@ -15,14 +15,25 @@
  *     table (active human/assisted assignments). `X-MUN-Delegate` remains a
  *     REQUEST to select one represented delegate from the caller's grants —
  *     it never creates authority.
- *   - `spectator`: everything else. Public committee facts only.
  *
- * `X-MUN-View` / `?view` are display preferences, never authorization
- * (`resolveView` below). Private endpoints authorize through the helpers in
- * this module, which are the ONLY authorization entry points — endpoint code
- * never re-implements grant logic.
+ * Anything else is unauthenticated: `resolvePrincipal` returns `null` and
+ * every guard rejects it. There is no anonymous/spectator fallback and no
+ * spectator principal kind.
+ *
+ * There is no user-selectable view. Internal read projections are expressed
+ * with `ProjectionAudience` — an internal concern of exports/privacy
+ * verification, never an HTTP request mode.
  */
-export type MUNView = 'public' | 'omniscient';
+
+/** Internal projection audiences — never user-selectable request modes.
+ *
+ * - `operator_audit`: the full operator record.
+ * - `committee_public_record`: public/system-visible committee facts only
+ *   (transcript generation, export projections, privacy verification).
+ * - `delegate_private`: a delegate's own private projection (reserved for
+ *   future delegate-scoped read models).
+ */
+export type ProjectionAudience = 'operator_audit' | 'committee_public_record' | 'delegate_private';
 
 /** Fine-grained permissions a principal may hold for one delegate. */
 export type DelegatePermission = 'read_private' | 'submit_action' | 'send_note' | 'edit_position_paper';
@@ -37,7 +48,7 @@ export interface DelegateGrant {
 }
 
 export interface RequestPrincipal {
-  kind: 'operator' | 'delegate' | 'spectator';
+  kind: 'operator' | 'delegate';
   principalId: string | null;
   /** '*' for the operator; otherwise the runs the principal has grants in. */
   runScopes: '*' | string[];
@@ -47,7 +58,7 @@ export interface RequestPrincipal {
 /** Stable error codes for authorization failures (§5.6). */
 export type AuthorizationErrorCode = 'visibility_forbidden' | 'delegate_control_forbidden' | 'run_access_forbidden' | 'principal_required';
 
-import { ForbiddenError, appError } from './errors.js';
+import { appError } from './errors.js';
 const authError = (code: AuthorizationErrorCode, message: string): Error & { code: AuthorizationErrorCode } =>
   appError(message, code) as Error & { code: AuthorizationErrorCode };
 
@@ -74,17 +85,20 @@ function principalTokenMap(encoded: string | undefined): Map<string, string> {
 }
 
 /**
- * Resolve the authenticated principal from request headers.
+ * Resolve the authenticated principal from request headers. Returns `null`
+ * when the request carries no valid operator token and no valid principal
+ * secret — unauthenticated callers are REJECTED by every guard; there is
+ * no anonymous public fallback.
  *
  * `grantsFor(principalId)` supplies the authoritative delegate grants for a
  * principal (from the assignment store). A header can never supply grants:
- * without a matching principal secret the caller is a spectator even if it
- * presents `X-MUN-Delegate`.
+ * without a matching principal secret the caller is unauthenticated even if
+ * it presents `X-MUN-Delegate`.
  */
 export function resolvePrincipal(
   headers: Record<string, unknown>,
   grantsFor: (principalId: string) => DelegateGrant[] = () => [],
-): RequestPrincipal {
+): RequestPrincipal | null {
   const token = headers.authorization;
   const expected = process.env.MUN_OPERATOR_TOKEN;
   if (expected && typeof token === 'string' && token === `Bearer ${expected}`) {
@@ -100,11 +114,23 @@ export function resolvePrincipal(
       }
     }
   }
-  return { kind: 'spectator', principalId: null, runScopes: [], delegateGrants: [] };
+  return null;
+}
+
+/** Require ANY authenticated principal (operator or delegate). Delegates
+ * are only admitted to explicitly delegate-scoped APIs; operator routes use
+ * `requireOperator`/`requireOperatorGlobal`. */
+export function requireAuthenticated(principal: RequestPrincipal | null): void {
+  if (principal === null) {
+    throw authError('principal_required', 'Authentication is required for this action.');
+  }
 }
 
 /** Require an authenticated operator principal with access to `runId`. */
-export function requireOperator(principal: RequestPrincipal, runId: string): void {
+export function requireOperator(principal: RequestPrincipal | null, runId: string): void {
+  if (principal === null) {
+    throw authError('principal_required', 'Operator authentication is required for this committee action.');
+  }
   if (principal.kind !== 'operator' || (principal.runScopes !== '*' && !principal.runScopes.includes(runId))) {
     throw authError('visibility_forbidden', 'Operator authentication is required for this committee action.');
   }
@@ -112,7 +138,10 @@ export function requireOperator(principal: RequestPrincipal, runId: string): voi
 
 /** Require an authenticated operator principal (no run scope — for
  * server-level routes such as provider probes and settings). */
-export function requireOperatorGlobal(principal: RequestPrincipal): void {
+export function requireOperatorGlobal(principal: RequestPrincipal | null): void {
+  if (principal === null) {
+    throw authError('principal_required', 'Operator authentication is required for this action.');
+  }
   if (principal.kind !== 'operator') {
     throw authError('visibility_forbidden', 'Operator authentication is required for this action.');
   }
@@ -123,10 +152,13 @@ export function requireOperatorGlobal(principal: RequestPrincipal): void {
  * `permission`. The operator passes by design (impersonation is explicit at
  * the call site, which records the operator as the authorizing principal).
  */
-export function requireDelegateGrant(principal: RequestPrincipal, runId: string, delegateId: string, permission: DelegatePermission): void {
+export function requireDelegateGrant(principal: RequestPrincipal | null, runId: string, delegateId: string, permission: DelegatePermission): void {
+  if (principal === null) {
+    throw authError('principal_required', 'Authentication is required to act as a delegate.');
+  }
   if (principal.kind === 'operator') return;
   const grant = principal.delegateGrants.find((item) => item.runId === runId && item.delegateId === delegateId);
-  if (principal.kind !== 'delegate' || grant === undefined || !grant.permissions.includes(permission)) {
+  if (grant === undefined || !grant.permissions.includes(permission)) {
     throw authError('delegate_control_forbidden', `Delegate-control authorization is required to act as ${delegateId}.`);
   }
 }
@@ -139,11 +171,12 @@ export function requireDelegateGrant(principal: RequestPrincipal, runId: string,
  * represent the requested delegate (or requested none). The fine-grained
  * permission check happens separately via `requireDelegateGrant`.
  */
-export function resolveRepresentedDelegate(principal: RequestPrincipal, runId: string, requestedDelegateId: string | undefined): string | undefined {
+export function resolveRepresentedDelegate(principal: RequestPrincipal | null, runId: string, requestedDelegateId: string | undefined): string | undefined {
   if (requestedDelegateId === undefined) return undefined;
+  if (principal === null) return undefined;
   if (principal.kind === 'operator') return requestedDelegateId;
   const grant = principal.delegateGrants.find((item) => item.runId === runId && item.delegateId === requestedDelegateId);
-  if (principal.kind === 'delegate' && grant !== undefined) return requestedDelegateId;
+  if (grant !== undefined) return requestedDelegateId;
   return undefined;
 }
 
@@ -152,10 +185,9 @@ export function permissionsForControllerType(_controllerType: 'human' | 'assiste
   return [...DELEGATE_PERMISSIONS];
 }
 
-export function resolveView(principal: RequestPrincipal, requested: MUNView): MUNView {
-  if (requested === 'omniscient' && principal.kind !== 'operator') throw new ForbiddenError('Operator access is required.', 'visibility_forbidden');
-  return requested;
-}
-
-/** Public mode may read only these moment/event visibilities (§12.2). */
+/** Domain moment/event visibilities that belong to the committee public
+ * record projection (`committee_public_record`): the subset any
+ * public-facing transcript/export may carry. This is domain visibility —
+ * retained for export generation and privacy verification, never a
+ * user-selectable application mode. */
 export const PUBLIC_VISIBILITIES = ['public', 'system'] as const;

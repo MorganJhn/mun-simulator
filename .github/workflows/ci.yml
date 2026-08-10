@@ -66,6 +66,9 @@ jobs:
       - name: Architecture check (§19.1)
         run: pnpm check:architecture 2>&1 | tee ci-artifacts/architecture.log
         timeout-minutes: 10
+      - name: Architecture fixture (§47 Phase G)
+        run: pnpm check:architecture:fixture 2>&1 | tee ci-artifacts/architecture-fixture.log
+        timeout-minutes: 10
       - name: Unit tests
         run: pnpm test 2>&1 | tee ci-artifacts/test.log
         timeout-minutes: 30

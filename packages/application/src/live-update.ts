@@ -10,7 +10,7 @@
  */
 import type { RuntimeEvent } from '../../domain/src/runtime-event.js';
 import type { StreamMoment } from '../../domain/src/stream-moment.js';
-import type { MUNView } from './visibility.js';
+import type { ProjectionAudience } from './visibility.js';
 import type { MomentDelta } from './stream-projector.js';
 
 export const LIVE_SIGNALS = [
@@ -78,6 +78,7 @@ export function signalsFor(eventType: string, payload: Record<string, unknown>):
     case 'control.stop_now_requested':
     case 'control.stop_requested':
     case 'control.resume_requested':
+    case 'control.continue_deferred_requested':
       return ['run.control_updated'];
     case 'session.draft_resolution_presentation_opened':
     case 'session.draft_resolution_presentation_closed':
@@ -102,19 +103,19 @@ const isRoomTurnMoment = (moment: StreamMoment): boolean =>
   moment.kind === 'activity' && (String(moment.metadata['activityType'] ?? '') === 'deliberation_room_turn' || String(moment.metadata['activityType'] ?? '') === 'administer_deliberation_room');
 
 /** Project one runtime event + its moment delta into the canonical live
- * envelope. Returns null when the event is not visible to the view (a
- * public subscriber never receives delegate-private/omniscient content).
- * The cursor advances past EVERY sequence, including filtered ones, so a
- * private tail never stalls pagination. */
+ * envelope. Returns null when the event is not visible to the audience (a
+ * committee-record subscriber never receives delegate-private/omniscient
+ * content). The cursor advances past EVERY sequence, including filtered
+ * ones, so a private tail never stalls pagination. */
 export function buildLiveUpdate(
   event: RuntimeEvent,
   delta: MomentDelta,
   momentOf: (id: string) => StreamMoment | undefined,
-  view: MUNView,
+  audience: ProjectionAudience,
 ): LiveUpdateEnvelope | null {
-  if (view === 'public' && event.visibility !== 'public' && event.visibility !== 'system') return null;
-  const publicOnly = view === 'public';
-  const visible = (moment: StreamMoment): boolean => !publicOnly || moment.visibility === 'public' || moment.visibility === 'system';
+  if (audience === 'committee_public_record' && event.visibility !== 'public' && event.visibility !== 'system') return null;
+  const committeeRecordOnly = audience === 'committee_public_record';
+  const visible = (moment: StreamMoment): boolean => !committeeRecordOnly || moment.visibility === 'public' || moment.visibility === 'system';
   const created = delta.created !== undefined ? momentOf(delta.created) : undefined;
   const updated = delta.updated !== undefined ? momentOf(delta.updated) : undefined;
   let momentDelta: LiveUpdateEnvelope['momentDelta'];

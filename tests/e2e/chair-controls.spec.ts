@@ -12,9 +12,7 @@
  * ("Chair actions") opens the sheet with the server-provided panel.
  */
 import { expect, test, type Page } from '@playwright/test';
-import { advance, openConference } from './helpers.js';
-
-const OPERATOR_HEADERS = { 'X-MUN-View': 'omniscient', Authorization: 'Bearer e2e-operator-token' };
+import { advance, apiGet, openConference, OPERATOR_HEADERS } from './helpers.js';
 
 /** Create a run via the sheet with an explicit scenario (the helpers'
  *  createRun keeps the sheet default). */
@@ -37,7 +35,7 @@ async function createRunForScenario(page: Page, scenarioId: string, seed: string
 }
 
 async function phaseOf(page: Page, id: string): Promise<string> {
-  const run = (await (await page.request.get(`/api/v1/runs/${id}`)).json()) as { phase: string };
+  const run = (await apiGet<{ phase: string }>(page, `/api/v1/runs/${id}`));
   return run.phase;
 }
 
@@ -51,7 +49,7 @@ test.describe('phase 7 procedural chair control', () => {
     // motion window with no active session; run_to_pause skips past that
     // phase to the first pause boundary, so walk single steps to it.
     for (let attempt = 0; attempt < 12; attempt += 1) {
-      const runView = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as { phase: string };
+      const runView = (await apiGet<{ phase: string }>(page, `/api/v1/runs/${run.id}`));
       if (runView.phase === 'motion_window') break;
       await advance(page, 'advance_one_step', run.id);
       await page.waitForTimeout(400);
@@ -89,12 +87,12 @@ test.describe('phase 7 procedural chair control', () => {
     await panel.getByRole('button', { name: /Submit order/ }).click();
     await expect(panel.locator('.chair-panel__notice--ok')).toBeVisible({ timeout: 10_000 });
     await advance(page, 'advance_one_step', run.id);
-    const runView = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as { status: string; phase: string };
+    const runView = (await apiGet<{ status: string; phase: string }>(page, `/api/v1/runs/${run.id}`));
     expect(runView.status).toBe('completed');
     expect(runView.phase).toBe('run_complete');
 
     // The three commands committed with their chair origins and statuses.
-    const transcript = (await (await page.request.get(`/api/v1/runs/${run.id}/transcript`)).json()) as Array<{ type: string }>;
+    const transcript = (await apiGet<Array<{ type: string }>>(page, `/api/v1/runs/${run.id}/transcript`));
     const types = transcript.map((entry) => entry.type);
     expect(types).toContain('chair.session_opened');
     // §remediation 9: a Chair-forced close is handler-owned — the caucus

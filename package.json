@@ -12,6 +12,7 @@
   "scripts": {
     "lint": "eslint apps packages tests scripts --max-warnings=0",
     "check:architecture": "node scripts/check-architecture.mjs",
+    "check:architecture:fixture": "node scripts/check-architecture.test.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:integration": "vitest run -c vitest.integration.config.ts",
@@ -51,6 +52,7 @@
     "@phosphor-icons/react": "^2.1.10",
     "@sinclair/typebox": "^0.34.33",
     "@tanstack/react-query": "^5.82.0",
+    "@tanstack/react-virtual": "^3.14.9",
     "@xyflow/react": "^12.11.2",
     "better-sqlite3": "^11.10.0",
     "country-flag-icons": "^1.6.20",

@@ -54,6 +54,18 @@ export class EventRepository {
     return (this.db.prepare('SELECT COUNT(*) AS n FROM trace_events WHERE run_id=?').get(runId) as { n: number }).n;
   }
 
+  /** Phase G (§47): verification reads — payloads of a trace event type in
+   * event_seq order, without materializing TraceEvent[]. */
+  traceEventPayloads(runId: string, eventType: string): string[] {
+    return (this.db.prepare('SELECT payload_json FROM trace_events WHERE run_id=? AND type=? ORDER BY event_seq').all(runId, eventType) as Array<{ payload_json: string }>).map((row) => row.payload_json);
+  }
+
+  /** Phase G (§47): substream cycle settlements — sequence + payload for the
+   * parent-cycle verifier. */
+  cycleSettledRows(runId: string): Array<{ event_seq: number; payload_json: string }> {
+    return this.db.prepare("SELECT event_seq,payload_json FROM trace_events WHERE run_id=? AND type='substream.cycle_settled' ORDER BY event_seq").all(runId) as Array<{ event_seq: number; payload_json: string }>;
+  }
+
   /** Public events strictly after a public sequence, bounded. */
   publicEventsAfter(runId: string, publicSeq: number, limit: number): TraceEvent[] {
     const rows = this.db.prepare('SELECT * FROM trace_events WHERE run_id=? AND visibility=? AND public_seq>? ORDER BY public_seq LIMIT ?').all(runId, 'public', publicSeq, Math.max(1, Math.min(limit, 2000))) as Record<string, unknown>[];

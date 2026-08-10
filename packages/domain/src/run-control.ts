@@ -8,7 +8,7 @@ export type RunDesiredState = 'paused' | 'running';
 /** 'boundary': legacy run_to_pause — continuous until a natural boundary step. */
 export type RunExecutionMode = 'manual' | 'continuous' | 'boundary';
 
-export type ControlAction = 'play_next' | 'start_auto' | 'pause_after_step' | 'stop_now' | 'resume';
+export type ControlAction = 'play_next' | 'start_auto' | 'pause_after_step' | 'stop_now' | 'resume' | 'continue_deferred';
 
 /** §3.3: v2 control request with an explicit auto-run mode. */
 export interface ControlRequest {

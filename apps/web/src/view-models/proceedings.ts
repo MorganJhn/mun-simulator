@@ -1,4 +1,4 @@
-import type { Delegate, EventTiming, Invocation, InvocationTrace, StreamMoment, ToolCallRecord, TraceEvent } from '../types.js';
+import type { ActivityTraceResponse, Delegate, EventTiming, Invocation, InvocationTrace, StreamMoment, ToolCallRecord, TraceEvent } from '../types.js';
 import type {
   CommitteeMoment,
   CommitteeMomentKind,
@@ -107,6 +107,9 @@ const CONTROL_NOTICE_LABELS: Record<string, string> = {
   play_next_requested: 'Advances one step',
   auto_start_requested: 'Starts automatic play',
   pause_after_step_requested: 'Pauses after this step',
+  // Phase H (§49): `stop_requested` is the canonical stop_now event name;
+  // `stop_now_requested` is kept for legacy persisted streams only.
+  stop_requested: 'Stops the run',
   stop_now_requested: 'Stops the run',
   resume_requested: 'Resumes the run',
 };
@@ -275,6 +278,112 @@ export function reasoningRowsForActivity(
       } satisfies MomentReasoningRow];
     }))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+}
+
+/** Best available raw text of a trace node (reasoning/message nodes store
+ * the provider content in outputRef/inputRef/summary; prefer the deepest
+ * nested string field, mirroring traceTree.v2). */
+function traceNodeText(node: ActivityTraceResponse['nodes'][number]): string | undefined {
+  const scan = (value: unknown): string | undefined => {
+    if (typeof value === 'string') return value.trim() || undefined;
+    if (value === null || value === undefined) return undefined;
+    if (typeof value === 'object') {
+      const record = value as Record<string, unknown>;
+      for (const key of ['reasoning', 'analysis', 'thinking', 'text', 'content', 'summary']) {
+        const nested = scan(record[key]);
+        if (nested) return nested;
+      }
+    }
+    try {
+      return JSON.stringify(value, null, 2);
+    } catch {
+      return String(value);
+    }
+  };
+  return scan(node.outputRef) ?? scan(node.inputRef) ?? (node.summary?.trim() || undefined);
+}
+
+/** §39: derive the stream's tool/reasoning rows for ONE activity from the
+ * focused v2 activity trace (persisted trace nodes + tool-call refs). This
+ * replaces the run-wide v1 record layer for full-detail rows: expanded
+ * activities fetch their own trace, and the bundle rows keep the same
+ * MomentToolRow/MomentReasoningRow shapes with stable ids (`tool-<callId>` /
+ * `reasoning-<traceNodeId>` — the trace node ids are stable per persisted
+ * node, which is the derivable analog of the old
+ * `reasoning-<invocationId>-<messageOrder>` keys). */
+export function toolReasoningRowsFromTrace(
+  trace: ActivityTraceResponse,
+  activityId: string,
+): { toolRows: MomentToolRow[]; reasoningRows: MomentReasoningRow[] } {
+  const toolRows: MomentToolRow[] = [];
+  const reasoningRows: MomentReasoningRow[] = [];
+  for (const node of trace.nodes) {
+    const metadata = node.metadata;
+    if (node.nodeType === 'tool_call') {
+      const ref = trace.refs[node.id];
+      const toolCall = ref !== undefined && typeof ref.toolCall === 'object' && ref.toolCall !== null
+        ? (ref.toolCall as Partial<ToolCallRecord> & Record<string, unknown>)
+        : undefined;
+      const providerCallId = typeof metadata.providerCallId === 'string' ? metadata.providerCallId : (toolCall?.providerCallId ?? node.id);
+      const invocationId = typeof metadata.invocationId === 'string' ? metadata.invocationId : (toolCall?.invocationId ?? '');
+      const callId = typeof toolCall?.id === 'string' ? toolCall.id : node.id;
+      const name = typeof toolCall?.name === 'string' ? toolCall.name : node.label;
+      const argumentsJson = typeof toolCall?.argumentsJson === 'string' ? toolCall.argumentsJson : '{}';
+      const resultJson = typeof toolCall?.resultJson === 'string' ? toolCall.resultJson : '';
+      const status = typeof toolCall?.status === 'string' ? toolCall.status : node.status;
+      const createdAt = typeof toolCall?.createdAt === 'string'
+        ? toolCall.createdAt
+        : (node.startedAt ?? node.completedAt ?? '');
+      const summary = toolSummaryFor(resultJson, name);
+      toolRows.push({
+        id: `tool-${callId}`,
+        activityId,
+        invocationId,
+        toolCallId: providerCallId,
+        toolName: name,
+        status: toolRowStatus(status),
+        createdAt,
+        arguments: parseJson(argumentsJson),
+        result: parseJson(resultJson),
+        ...(summary !== undefined ? { summary } : {}),
+      });
+    } else if (node.nodeType === 'reasoning' || node.nodeType === 'message') {
+      const content = traceNodeText(node);
+      if (!content) continue;
+      reasoningRows.push({
+        id: `reasoning-${node.id}`,
+        activityId,
+        invocationId: typeof metadata.invocationId === 'string' ? metadata.invocationId : '',
+        createdAt: node.startedAt ?? node.completedAt ?? '',
+        content,
+      });
+    }
+  }
+  return { toolRows, reasoningRows };
+}
+
+/** §38: the activity inspector's tool-call records from the focused trace —
+ * the per-activity replacement for the run-wide v1 tool-call list. */
+export function toolCallRecordsFromTrace(trace: ActivityTraceResponse): ToolCallRecord[] {
+  const records: ToolCallRecord[] = [];
+  for (const node of trace.nodes) {
+    if (node.nodeType !== 'tool_call') continue;
+    const ref = trace.refs[node.id];
+    const toolCall = ref !== undefined && typeof ref.toolCall === 'object' && ref.toolCall !== null
+      ? (ref.toolCall as Partial<ToolCallRecord> & Record<string, unknown>)
+      : undefined;
+    records.push({
+      id: typeof toolCall?.id === 'string' ? toolCall.id : node.id,
+      invocationId: typeof node.metadata.invocationId === 'string' ? node.metadata.invocationId : (toolCall?.invocationId ?? ''),
+      providerCallId: typeof node.metadata.providerCallId === 'string' ? node.metadata.providerCallId : (toolCall?.providerCallId ?? node.id),
+      name: typeof toolCall?.name === 'string' ? toolCall.name : node.label,
+      argumentsJson: typeof toolCall?.argumentsJson === 'string' ? toolCall.argumentsJson : '{}',
+      resultJson: typeof toolCall?.resultJson === 'string' ? toolCall.resultJson : '',
+      status: typeof toolCall?.status === 'string' ? toolCall.status : node.status,
+      createdAt: typeof toolCall?.createdAt === 'string' ? toolCall.createdAt : (node.startedAt ?? node.completedAt ?? ''),
+    });
+  }
+  return records;
 }
 
 function bundleFor(

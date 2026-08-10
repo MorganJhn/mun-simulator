@@ -4,7 +4,9 @@
  * `resolvePrincipal` derives the request principal from headers; grants are
  * NEVER header-supplied — they come from the authoritative
  * delegate_control_assignments store (active human/assisted assignments).
- * `requireOperator`, `requireDelegateGrant`, and
+ * Unauthenticated requests resolve to `null` and are rejected by every
+ * guard — there is no anonymous fallback and no spectator principal kind.
+ * `requireAuthenticated`, `requireOperator`, `requireDelegateGrant`, and
  * `resolveRepresentedDelegate` are the only authorization entry points.
  */
 import { describe, expect, it } from 'vitest';
@@ -15,12 +17,12 @@ import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import {
   resolvePrincipal,
+  requireAuthenticated,
   requireOperator,
   requireDelegateGrant,
   resolveRepresentedDelegate,
   DELEGATE_PERMISSIONS,
   type DelegateGrant,
-  type RequestPrincipal,
 } from '../../packages/application/src/visibility.js';
 
 const OPERATOR_TOKEN = 'auth-unit-operator-token';
@@ -40,66 +42,99 @@ async function freshRun(seed = 'auth-unit'): Promise<{ store: HarnessDatabase; a
 
 const grantsFor = (grants: DelegateGrant[]) => (): DelegateGrant[] => grants;
 
+/** Capture the stable error code thrown by a guard (undefined = no throw). */
+const errorCode = (fn: () => void): string | undefined => {
+  try {
+    fn();
+    return undefined;
+  } catch (error) {
+    return (error as { code?: string }).code;
+  }
+};
+
 describe('central authorization model', () => {
   it('resolves the operator principal from the operator token only', () => {
     const principal = resolvePrincipal({ authorization: `Bearer ${OPERATOR_TOKEN}` });
-    expect(principal.kind).toBe('operator');
-    expect(principal.principalId).toBe('operator');
-    expect(principal.runScopes).toBe('*');
+    expect(principal).not.toBeNull();
+    expect(principal).toMatchObject({ kind: 'operator', principalId: 'operator', runScopes: '*', delegateGrants: [] });
   });
 
   it('resolves a delegate principal from its secret with store-derived grants', () => {
     const grants: DelegateGrant[] = [{ runId: 'run-1', delegateId: 'del-1', permissions: [...DELEGATE_PERMISSIONS] }];
     const principal = resolvePrincipal({ authorization: 'Bearer secret-a' }, grantsFor(grants));
-    expect(principal.kind).toBe('delegate');
-    expect(principal.principalId).toBe('principal-a');
-    expect(principal.delegateGrants).toEqual(grants);
-    expect(principal.runScopes).toEqual(['run-1']);
+    expect(principal).not.toBeNull();
+    expect(principal!.kind).toBe('delegate');
+    expect(principal!.principalId).toBe('principal-a');
+    expect(principal!.delegateGrants).toEqual(grants);
+    expect(principal!.runScopes).toEqual(['run-1']);
   });
 
-  it('treats an unknown or missing token as a spectator — grants are never header-supplied', () => {
-    const spectator = resolvePrincipal({ authorization: 'Bearer not-a-secret' }, grantsFor([{ runId: 'run-1', delegateId: 'del-1', permissions: [...DELEGATE_PERMISSIONS] }]));
-    expect(spectator.kind).toBe('spectator');
-    expect(spectator.principalId).toBeNull();
-    expect(spectator.delegateGrants).toEqual([]);
-    const none = resolvePrincipal({}, grantsFor([{ runId: 'run-1', delegateId: 'del-1', permissions: [...DELEGATE_PERMISSIONS] }]));
-    expect(none.kind).toBe('spectator');
+  it('rejects unknown or missing credentials as unauthenticated (null principal)', () => {
+    // An unknown secret resolves to null even when grants are offered — a
+    // header can never supply authority.
+    const grants = grantsFor([{ runId: 'run-1', delegateId: 'del-1', permissions: [...DELEGATE_PERMISSIONS] }]);
+    expect(resolvePrincipal({ authorization: 'Bearer not-a-secret' }, grants)).toBeNull();
+    // No credentials at all: null.
+    expect(resolvePrincipal({}, grants)).toBeNull();
+    // An X-MUN-Delegate header without credentials is inert.
+    expect(resolvePrincipal({ 'x-mun-delegate': 'del-1' }, grants)).toBeNull();
   });
 
-  it('requireOperator accepts the operator and rejects delegates and spectators', () => {
-    const operator = resolvePrincipal({ authorization: `Bearer ${OPERATOR_TOKEN}` });
+  it('requireOperator accepts the operator and rejects delegates and unauthenticated callers', () => {
+    const operator = resolvePrincipal({ authorization: `Bearer ${OPERATOR_TOKEN}` })!;
     expect(() => requireOperator(operator, 'run-1')).not.toThrow();
-    const delegate = resolvePrincipal({ authorization: 'Bearer secret-a' }, grantsFor([]));
+    const delegate = resolvePrincipal({ authorization: 'Bearer secret-a' }, grantsFor([]))!;
     expect(() => requireOperator(delegate, 'run-1')).toThrow('Operator authentication is required');
-    const spectator = resolvePrincipal({});
-    expect(() => requireOperator(spectator, 'run-1')).toThrow('Operator authentication is required');
+    // principal_required path: no principal at all.
+    expect(errorCode(() => requireOperator(null, 'run-1'))).toBe('principal_required');
+    const unauthenticated = resolvePrincipal({});
+    expect(unauthenticated).toBeNull();
+    expect(() => requireOperator(unauthenticated, 'run-1')).toThrow('Operator authentication is required');
+  });
+
+  it('requireAuthenticated admits any authenticated principal and rejects unauthenticated callers', () => {
+    expect(errorCode(() => requireAuthenticated(null))).toBe('principal_required');
+    const unauthenticated = resolvePrincipal({});
+    expect(unauthenticated).toBeNull();
+    expect(errorCode(() => requireAuthenticated(unauthenticated))).toBe('principal_required');
+    const operator = resolvePrincipal({ authorization: `Bearer ${OPERATOR_TOKEN}` })!;
+    expect(() => requireAuthenticated(operator)).not.toThrow();
+    const delegate = resolvePrincipal({ authorization: 'Bearer secret-a' }, grantsFor([]))!;
+    expect(() => requireAuthenticated(delegate)).not.toThrow();
   });
 
   it('requireDelegateGrant enforces the per-delegate permission grant', () => {
     const grantedA: DelegateGrant[] = [{ runId: 'run-1', delegateId: 'del-A', permissions: [...DELEGATE_PERMISSIONS] }];
     const principalA = resolvePrincipal({ authorization: 'Bearer secret-a' }, grantsFor(grantedA));
+    expect(principalA).not.toBeNull();
     expect(() => requireDelegateGrant(principalA, 'run-1', 'del-A', 'submit_action')).not.toThrow();
     // A principal granted delegate A cannot represent delegate B.
     expect(() => requireDelegateGrant(principalA, 'run-1', 'del-B', 'submit_action')).toThrow('Delegate-control authorization is required');
     // A principal without the specific permission is rejected.
     const readOnly: DelegateGrant[] = [{ runId: 'run-1', delegateId: 'del-A', permissions: ['read_private'] }];
     const readOnlyPrincipal = resolvePrincipal({ authorization: 'Bearer secret-b' }, grantsFor(readOnly));
+    expect(readOnlyPrincipal).not.toBeNull();
     expect(() => requireDelegateGrant(readOnlyPrincipal, 'run-1', 'del-A', 'submit_action')).toThrow('Delegate-control authorization is required');
     expect(() => requireDelegateGrant(readOnlyPrincipal, 'run-1', 'del-A', 'read_private')).not.toThrow();
+    // Unauthenticated callers are rejected before any grant lookup.
+    expect(errorCode(() => requireDelegateGrant(null, 'run-1', 'del-A', 'submit_action'))).toBe('principal_required');
   });
 
   it('resolveRepresentedDelegate selects only from the caller grants', () => {
     const grantedA: DelegateGrant[] = [{ runId: 'run-1', delegateId: 'del-A', permissions: [...DELEGATE_PERMISSIONS] }];
     const principalA = resolvePrincipal({ authorization: 'Bearer secret-a' }, grantsFor(grantedA));
+    expect(principalA).not.toBeNull();
     expect(resolveRepresentedDelegate(principalA, 'run-1', 'del-A')).toBe('del-A');
     expect(resolveRepresentedDelegate(principalA, 'run-1', 'del-B')).toBeUndefined();
     expect(resolveRepresentedDelegate(principalA, 'run-1', undefined)).toBeUndefined();
     // Operator may represent any delegate (impersonation is explicit).
-    const operator = resolvePrincipal({ authorization: `Bearer ${OPERATOR_TOKEN}` });
+    const operator = resolvePrincipal({ authorization: `Bearer ${OPERATOR_TOKEN}` })!;
     expect(resolveRepresentedDelegate(operator, 'run-1', 'del-Z')).toBe('del-Z');
-    // A spectator may not represent anyone.
-    const spectator = resolvePrincipal({});
-    expect(resolveRepresentedDelegate(spectator, 'run-1', 'del-A')).toBeUndefined();
+    // An unauthenticated caller may not represent anyone.
+    const unauthenticated = resolvePrincipal({});
+    expect(unauthenticated).toBeNull();
+    expect(resolveRepresentedDelegate(unauthenticated, 'run-1', 'del-A')).toBeUndefined();
+    expect(resolveRepresentedDelegate(null, 'run-1', 'del-A')).toBeUndefined();
   });
 
   it('derives grants from active human/assisted assignments only', async () => {
@@ -133,8 +168,9 @@ describe('central authorization model', () => {
     const { store, app, runId } = await freshRun('auth-e2e');
     const delegateA = app.store.delegates(runId)[0]!;
     app.assignDelegateController(runId, delegateA.id, 'human', 'principal-a');
-    const principal: RequestPrincipal = resolvePrincipal({ authorization: 'Bearer secret-a', 'x-mun-delegate': delegateA.id }, (pid) => app.delegateGrantsFor(pid));
-    expect(principal.kind).toBe('delegate');
+    const principal = resolvePrincipal({ authorization: 'Bearer secret-a', 'x-mun-delegate': delegateA.id }, (pid) => app.delegateGrantsFor(pid));
+    expect(principal).not.toBeNull();
+    expect(principal!.kind).toBe('delegate');
     const represented = resolveRepresentedDelegate(principal, runId, delegateA.id);
     expect(represented).toBe(delegateA.id);
     expect(() => requireDelegateGrant(principal, runId, delegateA.id, 'submit_action')).not.toThrow();

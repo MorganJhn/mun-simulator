@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { HarnessDatabase, SqliteWorkerLeaseRepository } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
-import { SimulationEngine } from '../../packages/engine/src/index.js';
+import { SimulationEngine } from '../../packages/application/src/simulation-engine.js';
 import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput, type ProviderCallResult, type TokenCountMethod } from '../../packages/providers/src/index.js';
 import { leasedAdvance } from '../../packages/test-support/src/index.js';
 import { canonicalJson, sha256Canonical } from '../../packages/domain/src/canonical-json.js';
@@ -109,7 +109,7 @@ describe('generic motions (§Phase-2)', () => {
     legacy.prepare('INSERT INTO motions(id,run_id,delegate_id,topic,total_seconds,speaker_seconds,valid,ruling,created_step_seq) VALUES(?,?,?,?,?,?,?,?,?)').run('mot_invalid', 'run_legacy', 'del_legacy', 'Bad topic', 60, 15, 0, 'The Chair requires a caucus duration from 180 through 480 seconds.', 3);
     legacy.close();
     const store = new HarnessDatabase(dbPath);
-    expect(store.schemaVersion()).toBe(45);
+    expect(store.schemaVersion()).toBe(46);
     const rows = store.db.prepare('SELECT id,motion_type,payload_json,payload_hash,validity,ruling_code,ruling_summary,proposer_delegate_id,created_step_seq FROM motions_v2 WHERE run_id=?').all('run_legacy') as Array<Record<string, unknown>>;
     expect(rows).toHaveLength(2);
     const valid = rows.find((row) => row.id === 'mot_legacy')!;

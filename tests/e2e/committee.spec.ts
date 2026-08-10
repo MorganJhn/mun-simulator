@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { advance, commitUntilPublicEvents, completeRun, createRun, openConference } from './helpers.js';
+import { advance, apiGet, commitUntilPublicEvents, completeRun, createRun, openConference } from './helpers.js';
 
 // The app was redesigned around two surfaces: the preparation desk
 // (new-run landing) and the conference room (proceedings stream). Creation
@@ -153,7 +153,20 @@ test.describe('moment content (instructions-v5.md §7-10)', () => {
     await openConference(page, run.id);
     await page.reload();
     await expect(page.locator('.stream-step').first()).toBeVisible({ timeout: 20000 });
-    const runInfo = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as { stepSeq: number };
+    const runInfo = (await apiGet<{ stepSeq: number }>(page, `/api/v1/runs/${run.id}`));
+    // §35: NO automatic history walk — the completed run initially renders
+    // only the live page. Drain the explicit "Load earlier" affordance until
+    // it disappears, then every committed step must render.
+    const loadEarlier = page.getByRole('button', { name: /Load earlier/i });
+    for (let guard = 0; guard < 40 && (await loadEarlier.count()) > 0; guard += 1) {
+      await loadEarlier.first().click();
+      // Wait until the button is re-enabled (another page available) or
+      // GONE (the stream drained) — the final click may do either.
+      await expect
+        .poll(async () => (await loadEarlier.count()) === 0 || !(await loadEarlier.first().isDisabled()), { timeout: 10000 })
+        .toBe(true);
+    }
+    await expect(loadEarlier).toHaveCount(0);
     // Every committed step renders; nothing is collapsed by default and the
     // final step carries the completion phase label.
     await expect(page.locator('.stream-step-section')).toHaveCount(runInfo.stepSeq);

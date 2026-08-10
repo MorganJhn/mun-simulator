@@ -92,6 +92,9 @@ function ProceedingsSurfaceInner(props: ProceedingsSurfaceProps) {
         onSelectDelegate={onSelectDelegate}
         onSelectStep={onSelectStep}
         jumpRequest={jumpRequest}
+        hasEarlier={props.hasEarlier}
+        loadingEarlier={props.loadingEarlier}
+        onLoadEarlier={props.onLoadEarlier}
         sessionsActive={props.sessionsActive}
         onOpenSessions={props.onOpenSessions}
         onOpenWorkspaceControls={props.onOpenWorkspaceControls}

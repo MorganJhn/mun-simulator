@@ -131,7 +131,9 @@ export function DiagnosticsPanel(props: DiagnosticsPanelProps) {
   const eventsQ = useWorkspaceEvents(showState || showContext ? runId : undefined);
   const stepsQ = useWorkspaceSteps(showState ? runId : undefined);
   const contextQ = usePrivateContext(showContext ? runId : undefined);
-  const tracesQ = usePrivateTraces(showCalls ? runId : undefined);
+  // §40: run-wide traces are confined to Diagnostics, which opts into the
+  // 2s cadence explicitly (the default for usePrivateTraces is no polling).
+  const tracesQ = usePrivateTraces(showCalls ? runId : undefined, { refetchInterval: 2_000 });
   const callsQ = usePrivateCalls(showCalls ? runId : undefined);
 
   const delegates = delegatesQ.data ?? [];

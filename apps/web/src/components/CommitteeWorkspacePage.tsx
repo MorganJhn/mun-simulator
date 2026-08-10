@@ -37,7 +37,7 @@ import {
   type InspectorSelection,
   type WorkspaceSurface,
 } from '../workspace-model.js';
-import { buildProceedings, proceedingsDefaultOpenStep, proceedingsMomentStep, reasoningRowsForActivity } from '../view-models/proceedings.js';
+import { buildProceedings, proceedingsDefaultOpenStep, proceedingsMomentStep, toolCallRecordsFromTrace, toolReasoningRowsFromTrace } from '../view-models/proceedings.js';
 import { buildSessionHistory } from '../view-models/sessionHistory.js';
 import { isParticipationOutstanding } from '../view-models/participation.js';
 import { inspectorSheetMeta, workspaceStatusLabel } from '../view-models/workspace.js';
@@ -216,20 +216,20 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const controlQ = useWorkspaceControl(runId, { refetchInterval: antiEntropyPollInterval(run?.status) });
   const integrityQ = useRunHealth(runId);
   const pagedStream = usePagedWorkspaceStream(runId);
-  const { hasEarlier: streamHasEarlier, loadingEarlier: streamLoadingEarlier, loadEarlier: loadStreamEarlier } = pagedStream;
 
-  // The proceedings view is a full activity history. Page through older
-  // committed moments until the stream has the complete record. The request
-  // remains keyset-paged, so each response stays bounded.
-  useEffect(() => {
-    if (!streamHasEarlier || streamLoadingEarlier) return;
-    loadStreamEarlier();
-  }, [streamHasEarlier, streamLoadingEarlier, loadStreamEarlier]);
+  // §35: NO automatic full-history walk. The proceedings initially render
+  // ONLY the live page; older history loads via the explicit "Load earlier"
+  // button or the explicit rewind-jump loader below. The stream never walks
+  // the run silently.
   // Tool rows load while full detail is active. Full detail is the default
-  // proceedings mode.
-  const invocationsQ = usePrivateInvocations(delegateOpen || density === 'full-detail' ? runId : undefined);
-  const toolCallsQ = usePrivateToolCalls(delegateOpen || density === 'full-detail' ? runId : undefined);
-  const tracesQ = usePrivateTraces(phaseView === 'preparation' || density === 'full-detail' ? runId : undefined);
+  // proceedings mode. §38/§39: the run-wide v1 record layer never loads for
+  // the proceedings — full-detail tool/reasoning rows come from the focused
+  // per-activity trace of EXPANDED activities. Run-wide invocations/tool
+  // calls load only for the delegate inspector and the preparation desk;
+  // run-wide traces load only for the preparation desk (§40: no polling).
+  const invocationsQ = usePrivateInvocations(delegateOpen || phaseView === 'preparation' ? runId : undefined);
+  const toolCallsQ = usePrivateToolCalls(delegateOpen || phaseView === 'preparation' ? runId : undefined);
+  const tracesQ = usePrivateTraces(phaseView === 'preparation' ? runId : undefined);
   const contextQ = usePrivateContext(selection.kind === 'delegate' ? runId : undefined);
   const chairCapabilitiesQ = useChairCapabilities(runId);
   const documentsQ = useDocuments(runId);
@@ -257,9 +257,13 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
 
   // -- Proceedings view model -------------------------------------------------
   const moments = pagedStream.moments;
+  // §38/§39: bundles are built tool-less — buildProceedings never receives
+  // the run-wide record layer. Full-detail tool/reasoning rows for EXPANDED
+  // activities are enriched in ProceedingsStream from the focused per-activity
+  // trace (useExpandedActivityToolRows), never run-wide arrays.
   const stepsVm = useMemo(
-    () => buildProceedings({ moments, delegates, ...(density === 'full-detail' ? { invocations, toolCalls, traces } : {}) }),
-    [moments, delegates, density, invocations, toolCalls, traces],
+    () => buildProceedings({ moments, delegates }),
+    [moments, delegates],
   );
   const publicEvents = useMemo(() => events.filter((item) => item.visibility === 'public'), [events]);
   const proceedingsRows = useMemo(() => flattenProceedings(stepsVm, density), [density, stepsVm]);
@@ -458,17 +462,20 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const selectedActivityId = selection.kind === 'activity' ? selection.activityId : undefined;
   const activityDetail = useActivityDetail(runId, selectedActivityId);
   const activityTrace = useActivityTrace(runId, selectedActivityId);
-  const selectedActivityToolCalls = useMemo(() => {
-    const ids = new Set(activityDetail.data?.invocations.map((item) => item.id) ?? []);
-    return toolCalls.filter((call) => ids.has(call.invocationId));
-  }, [activityDetail.data?.invocations, toolCalls]);
+  // §38: the activity inspector reads its tool calls and reasoning from the
+  // FOCUSED v2 trace of the selected activity (never run-wide arrays — those
+  // load only for the delegate inspector / preparation desk).
+  const selectedActivityToolCalls = useMemo(
+    () => (activityTrace.data ? toolCallRecordsFromTrace(activityTrace.data) : []),
+    [activityTrace.data],
+  );
   const focusedToolName = useMemo(
-    () => focusToolCallId ? toolCalls.find((call) => call.id === focusToolCallId)?.name : undefined,
-    [focusToolCallId, toolCalls],
+    () => (focusToolCallId ? selectedActivityToolCalls.find((call) => call.providerCallId === focusToolCallId)?.name : undefined),
+    [focusToolCallId, selectedActivityToolCalls],
   );
   const selectedActivityReasoning = useMemo(
-    () => selectedActivityId ? reasoningRowsForActivity(selectedActivityId, invocations, traces) : [],
-    [selectedActivityId, invocations, traces],
+    () => (selectedActivityId && activityTrace.data ? toolReasoningRowsFromTrace(activityTrace.data, selectedActivityId).reasoningRows : []),
+    [selectedActivityId, activityTrace.data],
   );
   const delegateDebug = useDelegateDebug(
     runId,

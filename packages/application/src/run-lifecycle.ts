@@ -11,7 +11,7 @@
 import { randomUUID } from 'node:crypto';
 import { loadScenario } from '../../scenario/src/index.js';
 import type { HarnessDatabase, CreateReservationLease } from '../../persistence/src/index.js';
-import { SimulationEngine, initialState } from '../../engine/src/index.js';
+import { SimulationEngine, initialState } from './simulation-engine.js';
 import { DeterministicMockAdapter, OpenCodeGoAdapter } from '../../providers/src/index.js';
 import type { ChairCapabilities, ChairCommandRequest, ChairCommandView, MockProfile, RunConfig, RunView } from '../../contracts/src/index.js';
 import type { ControlAction, RunExecutionMode } from '../../domain/src/run-control.js';

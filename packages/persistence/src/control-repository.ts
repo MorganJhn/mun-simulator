@@ -38,6 +38,15 @@ export class ControlRepository {
 
   releaseLease(runId: string, owner: string): void { this.db.prepare('DELETE FROM command_leases WHERE run_id=? AND owner=?').run(runId,owner); }
 
+  /** Phase B (§11): atomic control-row gate for attempt activation. */
+  controlPermitsAttemptOpening(runId: string, expectRunning: boolean): boolean {
+    const row = this.db.prepare('SELECT desired_state,stop_requested,pause_after_step FROM run_control WHERE run_id=?').get(runId) as { desired_state: string; stop_requested: number; pause_after_step: number } | undefined;
+    if (!row) return false;
+    if (row.stop_requested !== 0 || row.pause_after_step !== 0) return false;
+    if (expectRunning && row.desired_state !== 'running') return false;
+    return true;
+  }
+
   getCommand(commandId: string): unknown | undefined { const row=this.db.prepare("SELECT status,result_json FROM application_commands WHERE id=?").get(commandId) as {status:string;result_json:string|null}|undefined;return row?.status==='completed'&&row.result_json?JSON.parse(row.result_json):undefined; }
 
   /** §17: full idempotency record for replay/conflict decisions. */

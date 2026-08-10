@@ -38,6 +38,10 @@ export class ControlService {
     private readonly spine: RuntimeEventService,
     private readonly repo: RunControlRepository,
     private readonly recovery: RecoveryService,
+    /** Phase E: the deferred-wake gate — true only when every required
+     * human response for the run's open windows is present. Injected so the
+     * control layer never re-derives participation state. */
+    private readonly deferredWakeAllowed?: (runId: string) => boolean,
   ) {}
 
   view(runId: string): RunControlView | undefined {
@@ -129,6 +133,24 @@ export class ControlService {
         this.recovery.recover(runId);
         this.repo.update(runId, { desiredState: 'paused', pauseAfterStep: false, stopRequested: false });
         this.spine.controlRequested(runId, 'control.resume_requested', requestId);
+        break;
+      }
+      case 'continue_deferred': {
+        // Phase E (§29.4/§30-§32): INTERNAL deferred-wake transition — never
+        // exposed on the public API schema. Wakes a run paused on a deferred
+        // participation window once every required human response is present,
+        // PRESERVING the prior execution mode and remaining step budget
+        // (only desired_state flips). Idempotent: an already-running run is
+        // left untouched, and a stop_now remains authoritative (a stopped
+        // run is never woken by a submission).
+        if (this.deferredWakeAllowed === undefined) {
+          throw new ValidationError('Deferred wake is unavailable for this application.', 'invalid_request');
+        }
+        const current = this.repo.get(runId);
+        if (!current || current.desiredState === 'running' || current.stopRequested) break;
+        if (!this.deferredWakeAllowed(runId)) break;
+        this.repo.update(runId, { desiredState: 'running' });
+        this.spine.controlRequested(runId, 'control.continue_deferred_requested', requestId);
         break;
       }
     }

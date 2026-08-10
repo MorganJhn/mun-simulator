@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
-import { SimulationEngine } from '../../packages/engine/src/index.js';
+import { SimulationEngine } from '../../packages/application/src/simulation-engine.js';
 import type { ProviderAdapter, ProviderCallInput, ProviderCallResult } from '../../packages/providers/src/index.js';
 import { abortReasonError } from '../../packages/domain/src/cancellation.js';
 import { buildV2TraceTree } from '../../apps/web/src/traceTree.v2.js';

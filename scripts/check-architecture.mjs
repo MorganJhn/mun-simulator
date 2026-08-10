@@ -7,85 +7,86 @@
  * currently satisfies — the goal is to keep the boundaries from regressing,
  * not to describe a target the code has not reached yet.
  *
+ * Phase G (§44-47): `packages/engine` no longer exists. SimulationEngine is
+ * an application-runtime composition object living in
+ * packages/application/src/simulation-engine.ts — the application <-> engine
+ * cycle was resolved by merging the engine INTO the application package.
+ *
  * Rules:
- *   packages/contracts  must not import application, engine, persistence, apps
- *   packages/domain     must not import application, engine, persistence, apps
- *   packages/ports      must not import application, engine, persistence, apps
- *   packages/persistence must not import application, engine, apps
- *   packages/providers  must not import application, engine, persistence, apps
- *   apps/web            must not import persistence, providers, engine, application
- *   apps/api            must not import engine implementation directly
- *   no package/app     must import from apps/* (the apps are the top of the
+ *   packages/contracts  must not import application, persistence, apps
+ *   packages/domain     must not import application, persistence, apps
+ *   packages/ports      must not import application, persistence, apps
+ *   packages/persistence must not import application, apps
+ *   packages/providers  must not import application, persistence, apps
+ *   apps/web            must not import persistence, providers, application
+ *   packages/application must not reach raw SQL (persistence does storage)
+ *   packages/engine     must never be reintroduced
+ *   no package/app      must import from apps/* (the apps are the top of the
  *                       dependency stack)
  *
  * Every exception is listed in ALLOWED_EDGES with a reason and the planned
  * removal. Do not add edges there without a comment explaining why the
  * boundary cannot hold yet.
  */
-import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { dirname, join, normalize, relative, sep } from 'node:path';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { dirname, join, normalize, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+// Phase G (§44-47): the checker may be pointed at a fixture tree (the
+// architecture fixture test) — default is the real repository root.
+const ROOT = process.env.MUN_CHECK_ARCH_ROOT
+  ? resolve(process.env.MUN_CHECK_ARCH_ROOT)
+  : join(dirname(fileURLToPath(import.meta.url)), '..');
 
 const PACKAGES = new Set([
-  'application', 'contracts', 'domain', 'engine', 'export', 'persistence',
+  'application', 'contracts', 'domain', 'export', 'persistence',
   'ports', 'prompts', 'providers', 'scenario', 'test-support', 'traces',
 ]);
 
 // FORBIDDEN[owner][target] = reason. Both keys are package/app names.
+// Phase G (§44-46): there is NO `packages/engine` anymore — SimulationEngine
+// is an application-runtime composition object and lives inside
+// packages/application (packages/application/src/simulation-engine.ts), so
+// the application <-> engine cycle is gone by construction.
 const FORBIDDEN = {
   'packages/contracts': {
     'packages/application': 'leaf contracts must not depend on orchestration',
-    'packages/engine': 'leaf contracts must not depend on the engine',
     'packages/persistence': 'leaf contracts must not depend on storage',
     'apps': 'contracts must not depend on applications',
   },
   'packages/domain': {
     'packages/application': 'domain must not depend on orchestration',
-    'packages/engine': 'domain must not depend on the engine',
     'packages/persistence': 'domain must not depend on storage',
     'apps': 'domain must not depend on applications',
   },
   'packages/ports': {
     'packages/application': 'ports must not depend on orchestration',
-    'packages/engine': 'ports must not depend on the engine',
     'packages/persistence': 'ports must not depend on storage',
     'apps': 'ports must not depend on applications',
   },
   'packages/persistence': {
     'packages/application': 'persistence must not depend on orchestration',
-    'packages/engine': 'persistence must not depend on the engine',
     'apps': 'persistence must not depend on applications',
   },
   'packages/providers': {
     'packages/application': 'providers must not depend on orchestration',
-    'packages/engine': 'providers must not depend on the engine',
     'packages/persistence': 'providers must not depend on storage',
     'apps': 'providers must not depend on applications',
   },
   'apps/web': {
     'packages/persistence': 'web must not reach into storage',
     'packages/providers': 'web must not reach into providers',
-    'packages/engine': 'web must not reach into the engine',
     'packages/application': 'web must not reach into application implementation',
   },
-  'apps/api': {
-    'packages/engine': 'api should not import engine implementation directly',
-  },
-  'apps/cli': {
-    'packages/engine': 'cli should not import engine implementation directly',
-  },
+  // apps/api and apps/cli are the application's consumers: they import the
+  // facade (HarnessApplication) by design — the old engine-specific guards
+  // died with the engine package (Phase G).
 };
 
 // Explicit temporary exceptions. Every entry needs: why the edge exists
 // today, and the planned removal.
 const ALLOWED_EDGES = new Set([
-  // HarnessApplication is the composition root and instantiates
-  // SimulationEngine. Planned removal: inject the engine via constructor
-  // so application stops importing engine.
-  'packages/application -> packages/engine',
   // The CLI serve command reuses the API's buildServer factory. Planned
   // removal: move buildServer into a shared bootstrap package (or apps/api
   // entry re-export) that the CLI may import.
@@ -97,6 +98,7 @@ const ALLOWED_EDGES = new Set([
 ]);
 
 function collectTsFiles(dir, out) {
+  if (!existsSync(dir)) return out; // fixture trees may omit a root
   for (const entry of readdirSync(dir)) {
     if (entry === 'node_modules' || entry === 'dist' || entry === 'dist-tokenless') continue;
     const full = join(dir, entry);
@@ -177,6 +179,23 @@ for (const file of files.sort()) {
     console.error(`${file}: forbidden edge ${edge} (${blocked})`);
     violations += 1;
   }
+}
+
+// Phase G (§47): application must not reach raw SQL — persistence is the
+// only layer that touches the database.
+for (const file of collectTsFiles(join(ROOT, 'packages/application'), [])) {
+  const source = readFileSync(file, 'utf8');
+  if (/\.prepare\(|\.exec\(/.test(source)) {
+    console.error(`${file}: forbidden raw SQL in application (persistence owns storage)`);
+    violations += 1;
+  }
+}
+
+// Phase G (§46): the engine package must never be reintroduced — the chosen
+// resolution was merging SimulationEngine into packages/application.
+if (existsSync(join(ROOT, 'packages/engine'))) {
+  console.error('packages/engine must not exist (Phase G: SimulationEngine lives in packages/application/src/simulation-engine.ts)');
+  violations += 1;
 }
 
 if (violations > 0) {

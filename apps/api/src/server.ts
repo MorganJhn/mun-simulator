@@ -5,7 +5,7 @@ import { buildLiveUpdate, signalsFor, type HarnessApplication, type LiveUpdateEn
 import type { RuntimeDelivery, MomentDelta } from '../../../packages/application/src/runtime-delivery-broker.js';
 import type { RuntimeEvent } from '../../../packages/domain/src/runtime-event.js';
 import { toHttpError } from '../../../packages/application/src/errors.js';
-import { requireOperator, requireOperatorGlobal, resolvePrincipal, resolveRepresentedDelegate, resolveView, type MUNView, type RequestPrincipal } from '../../../packages/application/src/visibility.js';
+import { requireAuthenticated, requireOperator, requireOperatorGlobal, resolvePrincipal, resolveRepresentedDelegate, type RequestPrincipal } from '../../../packages/application/src/visibility.js';
 import { SubstreamService } from '../../../packages/application/src/substream-service.js';
 import { registerAdminRoutes } from './routes/admin.js';
 import { registerRunsRoutes } from './routes/runs.js';
@@ -17,15 +17,14 @@ export function buildServer(app: HarnessApplication) {
   const server=Fastify({logger:{level:logLevel},ajv:{customOptions:{removeAdditional:false}}});
   server.setErrorHandler((error,request,reply)=>{if(process.env.MUN_LOG_LEVEL==='debug')console.error('[api error]',(error as Error).stack??(error as Error).message);const view=toHttpError(error);reply.raw.statusCode=view.status;return reply.send({error:{code:view.code,message:view.message,request_id:request.id,details:view.details}});});
   const idempotencyKey=(request:{id:string;headers:Record<string,unknown>},reply:FastifyReply):string|undefined=>{const value=request.headers['idempotency-key'];if(typeof value==='string'&&value.trim())return value;reply.code(400).send({error:{code:'idempotency_required',message:'Provide an Idempotency-Key header for this request.',request_id:request.id,details:{}}});return undefined;};
-  // §12.3/§F1: X-MUN-View / ?view are display preferences, never
-  // authorization. An omniscient request resolves to public unless the
-  // request carries a trusted operator principal; private endpoints then
-  // reject with 403 before touching the store.
-  const viewOf=(request:{headers:Record<string,unknown>;query?:unknown}):MUNView=>{const requested=(request.headers['x-mun-view']==='omniscient'||(typeof request.query==='object'&&request.query!==null&&'view' in request.query&&(request.query as {view?:unknown}).view==='omniscient'))?'omniscient':'public';try{return resolveView(resolvePrincipal(request.headers),requested);}catch{return 'public';}};
-  const reply403=(request:{id:string},reply:import('fastify').FastifyReply)=>reply.code(403).send({error:{code:'visibility_forbidden',message:'Operator authentication is required for private diagnostics.',request_id:request.id,details:{}}});
+  // Phase A: no X-MUN-View / ?view — there is no public application mode.
+  // Every route is operator- or delegate-class; unauthenticated requests are
+  // rejected by the guards below. Internal projection audiences exist only
+  // inside the application/export layers.
+  const reply403=(request:{id:string},reply:import('fastify').FastifyReply,code='visibility_forbidden',message='Operator authentication is required for private diagnostics.')=>reply.code(403).send({error:{code,message,request_id:request.id,details:{}}});
   // §remediation 5.3: ONE principal resolution for every request — grants
   // come from the authoritative assignment store, never from headers.
-  const principalFrom=(request:{headers:Record<string,unknown>}):RequestPrincipal=>resolvePrincipal(request.headers,(principalId)=>app.delegateGrantsFor(principalId));
+  const principalFrom=(request:{headers:Record<string,unknown>}):RequestPrincipal|null=>resolvePrincipal(request.headers,(principalId)=>app.delegateGrantsFor(principalId));
   /** Centralized operator gate for Chair/administrative endpoints. The check
    * runs BEFORE idempotency reservation, validation, or any store write. */
   const guardOperator=(request:{id:string;headers:Record<string,unknown>},reply:import('fastify').FastifyReply,runId:string):boolean=>{
@@ -35,19 +34,28 @@ export function buildServer(app: HarnessApplication) {
   const guardOperatorGlobal=(request:{id:string;headers:Record<string,unknown>},reply:import('fastify').FastifyReply):boolean=>{
     try{requireOperatorGlobal(principalFrom(request));return true;}catch{reply403(request,reply);return false;}
   };
+  /** Gate for delegate-class routes: ANY authenticated principal (operator
+   * or delegate). Delegates are only admitted to explicitly delegate-scoped
+   * APIs; unauthenticated requests are rejected — no public fallback. */
+  const guardAuthenticated=(request:{id:string;headers:Record<string,unknown>},reply:import('fastify').FastifyReply):boolean=>{
+    try{requireAuthenticated(principalFrom(request));return true;}catch{reply403(request,reply,'principal_required','Authentication is required for this action.');return false;}
+  };
   // §audit SEC-01/§55: the ticket secret NEVER falls back to a hard-coded
-  // value — a known default would let anyone forge an omniscient ticket for
-  // the live stream. With no configured secret, omniscient tickets cannot be
-  // minted and no ticket verifies (public EventSource works ticket-free).
+  // value — a known default would let anyone forge an operator ticket for
+  // the live stream. With no configured secret, tickets cannot be minted
+  // and no ticket verifies.
   const ticketSecret=process.env.MUN_STREAM_TICKET_SECRET??process.env.MUN_OPERATOR_TOKEN??null;
   // §11.2: the TTL is bounded so a misconfigured deployment cannot mint
   // near-forever tickets (or reject all of them). Startup fails loudly.
   const streamTicketTtlMs=Number(process.env.MUN_STREAM_TICKET_TTL_MS??120_000);
   if(!Number.isFinite(streamTicketTtlMs)||streamTicketTtlMs<5_000||streamTicketTtlMs>3_600_000)throw new Error('Invalid MUN_STREAM_TICKET_TTL_MS');
-  const mintTicket=(runId:string,view:MUNView,now=Date.now()):{ticket:string;expiresAt:string;view:MUNView}|null=>{if(ticketSecret===null)return null;const exp=now+streamTicketTtlMs;const body=Buffer.from(`${runId}.${view}.${exp}`,'utf8').toString('base64url');const signature=createHmac('sha256',ticketSecret).update(body).digest('base64url');return{ticket:`${body}.${signature}`,expiresAt:new Date(exp).toISOString(),view};};
+  // Phase A: tickets are OPERATOR stream tickets only — there is no
+  // public/SSE ticket type. Minting requires an operator principal (the
+  // route gate); the ticket grants nothing but the live stream of one run.
+  const mintTicket=(runId:string,now=Date.now()):{ticket:string;expiresAt:string}|null=>{if(ticketSecret===null)return null;const exp=now+streamTicketTtlMs;const body=Buffer.from(`${runId}.${exp}`,'utf8').toString('base64url');const signature=createHmac('sha256',ticketSecret).update(body).digest('base64url');return{ticket:`${body}.${signature}`,expiresAt:new Date(exp).toISOString()};};
   // §11.1: constant-time signature comparison — decode both sides and
   // compare equal-length buffers with timingSafeEqual.
-  const verifyTicket=(ticket:string,runId:string,now=Date.now()):MUNView|null=>{if(ticketSecret===null)return null;const dot=ticket.lastIndexOf('.');if(dot<=0)return null;const body=ticket.slice(0,dot);const signature=ticket.slice(dot+1);const expected=createHmac('sha256',ticketSecret).update(body).digest();const provided=Buffer.from(signature,'base64url');if(provided.length!==expected.length||!timingSafeEqual(provided,expected))return null;const decoded=Buffer.from(body,'base64url').toString('utf8');const parts=decoded.split('.');if(parts.length!==3)return null;const[ticketRun,ticketView,expText]=parts as [string,string,string];if(ticketRun!==runId||(ticketView!=='omniscient'&&ticketView!=='public'))return null;if(Number(expText)<=now)return null;return ticketView;};
+  const verifyTicket=(ticket:string,runId:string,now=Date.now()):boolean=>{if(ticketSecret===null)return false;const dot=ticket.lastIndexOf('.');if(dot<=0)return false;const body=ticket.slice(0,dot);const signature=ticket.slice(dot+1);const expected=createHmac('sha256',ticketSecret).update(body).digest();const provided=Buffer.from(signature,'base64url');if(provided.length!==expected.length||!timingSafeEqual(provided,expected))return false;const decoded=Buffer.from(body,'base64url').toString('utf8');const parts=decoded.split('.');if(parts.length!==2)return false;const[ticketRun,expText]=parts as [string,string];if(ticketRun!==runId)return false;if(Number(expText)<=now)return false;return true;};
   server.addHook('onSend',async(_request,reply,payload)=>{reply.header('Content-Security-Policy',"default-src 'self'; connect-src 'self'; img-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'");return payload;});
   const live=async(request:{id:string;params:unknown;headers:Record<string,unknown>;query?:unknown;raw:{on:(event:string,listener:()=>void)=>void};log:{warn:(obj:Record<string,unknown>,msg:string)=>void}},reply:{hijack:()=>void;code:(status:number)=>{send:(body:unknown)=>unknown};raw:{writeHead:(status:number,headers:Record<string,string>)=>void;write:(chunk:string)=>boolean;end:()=>void;once:(event:'drain',listener:()=>void)=>void}})=>{
     const runId=(request.params as {runId:string}).runId;
@@ -61,13 +69,17 @@ export function buildServer(app: HarnessApplication) {
     const query=(request.query??{}) as {after?:unknown;ticket?:unknown};
     const afterQuery=typeof query.after==='string'&&Number.isFinite(Number(query.after))&&Number(query.after)>=0?Number(query.after):NaN;
     const cursor=Number.isFinite(afterQuery)?Math.max(headerCursor,afterQuery):headerCursor;
-    let view=viewOf(request);
-    if(typeof query.ticket==='string'){
-      // §fixes F1: a supplied-but-invalid/expired ticket is a hard 403 — the
-      // stream must never silently downgrade to public.
-      const ticketView=verifyTicket(query.ticket,runId);
-      if(ticketView===null){reply.code(403).send({error:{code:'invalid_ticket',message:'The stream ticket is invalid or expired.',request_id:request.id,details:{}}});return;}
-      view=ticketView;
+    // Phase A: the live stream is operator-only. EventSource cannot send
+    // Authorization headers, so an operator-minted stream ticket is the
+    // bearer for SSE; a ticketless request must carry an operator principal.
+    // There is no anonymous/public stream — a supplied-but-invalid/expired
+    // ticket is a hard 403, never a silent downgrade.
+    const principal=principalFrom(request);
+    if(!(principal!==null&&principal.kind==='operator')){
+      if(typeof query.ticket!=='string'||!verifyTicket(query.ticket,runId)){
+        reply.code(403).send({error:{code:'principal_required',message:'Operator authentication or a valid stream ticket is required for the live stream.',request_id:request.id,details:{}}});
+        return;
+      }
     }
     // §7.3: a client-supplied cursor beyond the durable tail indicates
     // corrupted/stale client state. Reject explicitly BEFORE hijacking —
@@ -141,7 +153,7 @@ export function buildServer(app: HarnessApplication) {
     keepalive=setInterval(()=>{void enqueueChunk(': keepalive\n\n');},15_000);
     keepalive.unref?.();
     const applyOne=(event:RuntimeEvent, delta:MomentDelta)=>{
-      const envelope=buildLiveUpdate(event,delta,(id)=>app.projector.moment(id),view);
+      const envelope=buildLiveUpdate(event,delta,(id)=>app.projector.moment(id),'operator_audit');
       // Hidden events advance nextExpected but emit no frame.
       if(envelope!==null)writeEnvelope(envelope);
     };
@@ -253,7 +265,7 @@ export function buildServer(app: HarnessApplication) {
       return reply.code(200).send(result);
     } catch(error){const known=error as Error&{code?:string};const conflict=known.code==='room_state_conflict'||known.code==='opportunity_conflict'||known.code==='idempotency_conflict';const auth=known.code==='visibility_forbidden'||known.code==='delegate_control_forbidden'||known.code==='principal_required'||known.code==='run_access_forbidden';return reply.code(known.code==='invalid_submission'?400:conflict?409:auth?403:400).send({error:{code:known.code??'invalid_request',message:known.message,request_id:request.id,details:{}}});}
   };
-  const ctx: RouteContext = { idempotencyKey, viewOf, reply403, guardOperator, guardOperatorGlobal, principalFrom, mintTicket, live, substreams, representedDelegate, substreamCommand, IdParamsSchema, ControlActionSchema, ActivityParamsSchema, StepParamsSchema };
+  const ctx: RouteContext = { idempotencyKey, reply403, guardOperator, guardOperatorGlobal, guardAuthenticated, principalFrom, mintTicket, live, substreams, representedDelegate, substreamCommand, IdParamsSchema, ControlActionSchema, ActivityParamsSchema, StepParamsSchema };
   registerAdminRoutes(server, app, ctx);
   registerRunsRoutes(server, app, ctx);
   registerV2Routes(server, app, ctx);

@@ -317,9 +317,14 @@ export class CommitteeStreamProjector {
       case 'proceeding.public_event_committed': return this.publicProceeding(event);
       case 'proceeding.step_committed': return this.stepBoundary(event);
       case 'run.status_changed': return this.controlNotice(event);
+      // Phase H (§49): `control.stop_requested` is the CANONICAL name the
+      // engine emits for stop_now (control-service.ts). The legacy
+      // `control.stop_now_requested` case exists only for persisted streams
+      // written before the normalization — newly issued stops never use it.
       case 'control.play_next_requested':
       case 'control.auto_start_requested':
       case 'control.pause_after_step_requested':
+      case 'control.stop_requested':
       case 'control.stop_now_requested':
       case 'control.resume_requested': return this.controlNotice(event);
       case 'step_attempt.started': return this.attemptNotice(event, 'running');

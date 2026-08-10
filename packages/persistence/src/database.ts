@@ -15,12 +15,17 @@ import type { Sqlite } from './repositories.js';
 const now = (): string => new Date().toISOString();
 export { now };
 
+/** One nesting level of transaction bookkeeping: the post-commit callbacks
+ * registered while this transaction (or savepoint) was the active frame. */
+type TransactionFrame = {
+  afterCommit: Array<() => void>;
+};
+
 export class SqliteDatabaseKernel {
   readonly db: Sqlite;
   /** The connection's file path (better-sqlite3 `Database.name`). */
   readonly name: string;
-  private transactionDepth = 0;
-  private afterCommitCallbacks: Array<() => void> = [];
+  private transactionFrames: TransactionFrame[] = [];
 
   constructor(path: string) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
@@ -76,6 +81,7 @@ export class SqliteDatabaseKernel {
     43: '043_runs_status_index.sql',
     44: '044_projection_rebuild_lease.sql',
     45: '045_conference_operations.sql',
+    46: '046_repair_conference_operations_fks.sql',
   };
 
   private applyMigrations(): void {
@@ -128,31 +134,53 @@ export class SqliteDatabaseKernel {
     }
   }
   /** Run work atomically and publish deferred side effects only after the
-   * outer SQLite transaction commits. Nested calls share the outer queue. */
+   * outer SQLite transaction commits. Three clearly separated phases:
+   *
+   *   1. run the transaction body (better-sqlite3, nested = savepoints);
+   *   2. SQLite COMMIT succeeds (outer) / savepoint releases (nested);
+   *   3. publish post-commit effects.
+   *
+   * Errors in phase 3 NEVER imply phase 2 rolled back: a failing
+   * post-commit callback is logged individually and every other callback
+   * still runs; the committed result is returned. A rolled-back nested
+   * transaction discards its callbacks; a successful nested transaction
+   * merges them into the parent frame in registration order. */
   transaction<T>(work: () => T): T {
-    const outermost = this.transactionDepth === 0;
-    if (outermost) this.afterCommitCallbacks = [];
-    this.transactionDepth += 1;
+    const frame: TransactionFrame = { afterCommit: [] };
+    this.transactionFrames.push(frame);
+    let result: T;
     try {
-      const result = this.db.transaction(work)();
-      this.transactionDepth -= 1;
-      if (outermost) {
-        const callbacks = this.afterCommitCallbacks;
-        this.afterCommitCallbacks = [];
-        for (const callback of callbacks) callback();
-      }
-      return result;
+      result = this.db.transaction(work)();
     } catch (error) {
-      this.transactionDepth -= 1;
-      if (outermost) this.afterCommitCallbacks = [];
+      // The transaction (or savepoint) rolled back: discard this frame's
+      // callbacks entirely — a rolled-back transaction never publishes.
+      this.transactionFrames.pop();
       throw error;
     }
+    this.transactionFrames.pop();
+    if (this.transactionFrames.length === 0) {
+      // Outer COMMIT succeeded. Publish AFTER bookkeeping is fully reset;
+      // a failing callback must not corrupt the stack nor surface as a
+      // transaction failure (best-effort publication plus durable catch-up).
+      for (const callback of frame.afterCommit) {
+        try {
+          callback();
+        } catch (error) {
+          console.error('[sqlite-kernel] post-commit callback failed (the database commit itself succeeded):', error);
+        }
+      }
+    } else {
+      // Nested transaction committed its savepoint: merge its callbacks
+      // into the parent frame, preserving registration order.
+      this.transactionFrames[this.transactionFrames.length - 1]!.afterCommit.push(...frame.afterCommit);
+    }
+    return result;
   }
 
   /** Schedule an external side effect after the enclosing outer commit. */
   afterCommit(callback: () => void): void {
-    if (this.transactionDepth === 0) callback();
-    else this.afterCommitCallbacks.push(callback);
+    if (this.transactionFrames.length === 0) callback();
+    else this.transactionFrames[this.transactionFrames.length - 1]!.afterCommit.push(callback);
   }
   close(): void { this.db.close(); }
 

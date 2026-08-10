@@ -198,7 +198,7 @@ describe('PRIV-02: delegate prompts never carry hidden identifiers (end-to-end)'
   it('full substream run: no captured prompt names the invite-only bloc room for non-members', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-priv02-e2e-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const { SimulationEngine } = await import('../../packages/engine/src/index.js');
+    const { SimulationEngine } = await import('../../packages/application/src/simulation-engine.js');
     // The factory must mirror engineFor: the mock adapter receives the
     // run's mockScripting so the scripted unmoderated motions actually fire.
     let recording: RecordingProvider | undefined;

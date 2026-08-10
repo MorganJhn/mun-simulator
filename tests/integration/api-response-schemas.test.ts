@@ -47,12 +47,12 @@ describe('API response schemas (§API-04)', () => {
     const server = await buildServer(app);
     const created = await server.inject({
       method: 'POST', url: '/api/v1/runs',
-      headers: { 'idempotency-key': 'api-schema-create' },
+      headers: { 'idempotency-key': 'api-schema-create', authorization: `Bearer ${OPERATOR_TOKEN}` },
       payload: { scenarioId: 'smoke-paros', mode: 'mock' },
     });
     const run: { id: string } = created.json();
     await app.executeCommand(run.id, 'api-schema-step', 'advance_one_step');
-    const operator = { 'authorization': `Bearer ${OPERATOR_TOKEN}`, 'x-mun-view': 'omniscient' };
+    const operator = { 'authorization': `Bearer ${OPERATOR_TOKEN}` };
     return { server, app, run: run.id, operator, root, store };
   }
 

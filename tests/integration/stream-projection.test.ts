@@ -16,8 +16,8 @@ import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { buildServer } from '../../apps/api/src/server.js';
 
-// §corrective F1: the live stream needs an operator to resolve the
-// omniscient view (the envelope carries delegate-private deltas).
+// §corrective F1: the live stream is operator-guarded (the envelope carries
+// delegate-private deltas).
 process.env.MUN_OPERATOR_TOKEN = 'projection-operator-token';
 
 async function setup() {
@@ -99,11 +99,11 @@ describe('stream projection (v2)', () => {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 15_000);
     try {
-      // §corrective F1: an operator with an omniscient view receives the
+      // §corrective F1: an operator-authenticated client receives the
       // canonical envelope — one `live.update` frame per durable sequence,
       // carrying moment delta + signals. Everything else (trace node names,
       // stream.moment_* split frames) was consolidated into the envelope.
-      const response = await fetch(`http://127.0.0.1:${port}/api/v2/runs/${run.id}/live`, { signal: controller.signal, headers: { 'X-MUN-View': 'omniscient', Authorization: `Bearer ${process.env.MUN_OPERATOR_TOKEN ?? ''}` } });
+      const response = await fetch(`http://127.0.0.1:${port}/api/v2/runs/${run.id}/live`, { signal: controller.signal, headers: { Authorization: `Bearer ${process.env.MUN_OPERATOR_TOKEN ?? ''}` } });
       const reader = response.body!.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
@@ -170,6 +170,31 @@ describe('stream projection (v2)', () => {
     const again = app.rebuildProjection(run.id);
     expect(again.appliedEvents).toBe(rebuilt.appliedEvents + 1);
     expect(again.lastStreamSeq).toBeGreaterThan(rebuilt.lastStreamSeq);
+    store.close();
+  });
+
+  it('Phase H: a newly issued stop_now projects the canonical control notice', async () => {
+    const { store, app, run } = await setup();
+    // The engine emits the CANONICAL event name for stop_now (control
+    // events live on the runtime-event spine, not the trace-event store).
+    app.applyControl(run.id, 'stop_now');
+    const runtimeEvents = app.spine.store.list(run.id, 0, 100);
+    expect(runtimeEvents.some((item) => item.eventType === 'control.stop_requested')).toBe(true);
+    expect(runtimeEvents.some((item) => item.eventType === 'control.stop_now_requested')).toBe(false);
+    // The projector folds the canonical event into an ambient control
+    // notice — the operator stream must show the stop, never silently drop
+    // it (the legacy-name-only matcher was the defect).
+    const moments = app.streamSnapshot(run.id, { limit: 200 }).moments;
+    const stopNotice = moments.filter((moment) => moment.kind === 'control_notice' && String(moment.metadata?.action ?? '').includes('stop'));
+    expect(stopNotice.length).toBe(1);
+    expect(stopNotice[0]!.metadata).toMatchObject({ action: 'stop_requested' });
+    expect(String(stopNotice[0]!.title)).toContain('stop_requested');
+    // Rebuild replays it identically (idempotent, canonical name retained).
+    const before = moments.filter((moment) => moment.kind === 'control_notice').map((moment) => ({ id: moment.id, title: moment.title, revision: moment.revision }));
+    const rebuilt = app.rebuildProjection(run.id);
+    const after = app.streamSnapshot(run.id, { limit: 200 }).moments.filter((moment) => moment.kind === 'control_notice').map((moment) => ({ id: moment.id, title: moment.title, revision: moment.revision }));
+    expect(after).toEqual(before);
+    expect(rebuilt.lastStreamSeq).toBeGreaterThan(0);
     store.close();
   });
 });

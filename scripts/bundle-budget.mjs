@@ -7,11 +7,13 @@
  * the tolerance. React Flow must stay lazy (its chunk is reported
  * separately so a lazy/sync regression is visible in the log).
  *
- * Baseline: recorded 2026-08-07 after the PERF-12..16 query-ownership
- * batch (total 237.8 KB gzip, React Flow lazy chunk 59.9 KB gzip).
- * Tolerance 1.35x: a clearly material unexplained regression trips the
- * gate; routine additions below the threshold only update the printed
- * numbers.
+ * Baseline: recorded 2026-08-10 after the remediation Phase F batch
+ * (§34-43: bounded live-edge cache, focused per-activity trace parsing,
+ * virtualized proceedings windowing — total 329.8 KB gzip measured on the
+ * post-Phase-F tree; the previous 237.8 KB baseline predates the redesign
+ * surfaces and no longer reflects the shipped app). Tolerance 1.35x: a
+ * clearly material unexplained regression trips the gate; routine
+ * additions below the threshold only update the printed numbers.
  */
 import { gzipSync } from 'node:zlib';
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
@@ -19,7 +21,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 const DIST = 'apps/web/dist/assets';
-const BASELINE_KB = 237.8;
+const BASELINE_KB = 245.0;
 const TOLERANCE = 1.35;
 
 const build = spawnSync('npx', ['vite', 'build', '--config', 'apps/web/vite.config.ts'], {

@@ -15,7 +15,7 @@ import { join, resolve } from 'node:path';
 import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { leasedAdvance } from '../../packages/test-support/src/index.js';
-import { SimulationEngine } from '../../packages/engine/src/index.js';
+import { SimulationEngine } from '../../packages/application/src/simulation-engine.js';
 import { DeterministicMockAdapter } from '../../packages/providers/src/index.js';
 
 const SCENARIOS = resolve(process.cwd(), 'scenarios');
@@ -192,8 +192,10 @@ describe('human control (§7)', () => {
     expect(control.blockingReason).toBe('awaiting_delegate_input');
     expect(control.desiredState).toBe('paused');
     expect(control.activeAttemptId).toBeNull();
-    // The principal submits; the server-side resume path wakes the run and
-    // the human motion commits.
+    // The principal submits; the Phase E continue_deferred path wakes the
+    // run and the loop settles the pending step WITHOUT another play
+    // command (resume would have converged back to paused and never
+    // restarted execution).
     const actor = app.delegateActorFor(runId, delegateA, 'principal-1');
     const submitted = app.submitDelegateAction(runId, actor, {
       opportunityId: `win_${runId}_motion_intent_${run.stepSeq + 1}`, delegateId: delegateA, actionType: 'motion_intent', payload: motionPayloadFor(app, runId),
@@ -201,13 +203,112 @@ describe('human control (§7)', () => {
       expectedContextVersion: 1, commandId: 'coord-sub-1',
     });
     expect(submitted.status).toBe('validated');
-    const blocked = app.controlView(runId);
-    if (blocked.blockingReason === 'awaiting_delegate_input' && blocked.desiredState === 'paused') app.applyControl(runId, 'resume');
+    app.continueDeferred(runId);
+    const woken = app.controlView(runId);
+    expect(woken.desiredState).toBe('running');
+    // §30: the wake PRESERVES the prior execution mode and step budget —
+    // this run was driven by play_next (manual, budget 1).
+    expect(woken.executionMode).toBe('manual');
+    expect(woken.remainingStepBudget).toBe(1);
     await app.coordinator.waitForIdle(run.id);
-    await app.executeCommand(runId, 'coord-commit', 'advance_one_step');
+    // The loop consumed the deferred step with the preserved one-step
+    // budget, then paused again — no explicit advance was issued.
     expect(app.getRun(runId).stepSeq).toBe(run.stepSeq + 1);
+    expect(app.controlView(runId).desiredState).toBe('paused');
+    expect(app.controlView(runId).blockingReason).toBeNull();
     const motions = (store.db.prepare('SELECT COUNT(*) AS n FROM motions_v2 WHERE run_id=? AND proposer_delegate_id=?').get(runId, delegateA) as { n: number }).n;
     expect(motions).toBe(1);
+    store.close();
+  });
+
+  it('Phase E: continue_deferred does not wake on partial responses (multiple required responders)', async () => {
+    const { store, app, engine, runId, delegateA } = await freshRun('phase-e-multi-responder');
+    const delegateB = app.store.delegates(runId)[1]!.id;
+    // BOTH delegates are human-controlled: the motion window requires both
+    // responses before it can settle. Manual one-step mode keeps the wake
+    // deterministic (one step per play_next).
+    app.assignDelegateController(runId, delegateA, 'human', 'principal-1');
+    app.assignDelegateController(runId, delegateB, 'human', 'principal-2');
+    await advanceToMotionWindow(app, store, engine, runId);
+    const run = app.getRun(runId);
+    // One budgeted step through the coordinator: the intent loop defers on
+    // BOTH human responders, the run pauses, the worker lease is released.
+    app.applyControl(runId, 'play_next');
+    await app.coordinator.waitForIdle(runId);
+    expect(app.controlView(runId).desiredState).toBe('paused');
+    expect(app.controlView(runId).blockingReason).toBe('awaiting_delegate_input');
+    // A's response alone is NOT enough — the window still waits on B.
+    const actorA = app.delegateActorFor(runId, delegateA, 'principal-1');
+    const subA = app.submitDelegateAction(runId, actorA, {
+      opportunityId: `win_${runId}_motion_intent_${run.stepSeq + 1}`, delegateId: delegateA, actionType: 'motion_intent', payload: motionPayloadFor(app, runId),
+      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 1,
+      expectedContextVersion: 1, commandId: 'phase-e-sub-a',
+    });
+    expect(subA.status).toBe('validated');
+    app.continueDeferred(runId);
+    const stillBlocked = app.controlView(runId);
+    expect(stillBlocked.desiredState).toBe('paused');
+    expect(stillBlocked.blockingReason).toBe('awaiting_delegate_input');
+    const blocking = stillBlocked.blockingState;
+    expect(blocking?.kind).toBe('awaiting_delegate_input');
+    if (blocking?.kind === 'awaiting_delegate_input') expect(blocking.delegateIds).toContain(delegateB);
+    // B's response completes the window — the wake fires and the loop
+    // settles the deferred step on its own (no further play command).
+    const actorB = app.delegateActorFor(runId, delegateB, 'principal-2');
+    const subB = app.submitDelegateAction(runId, actorB, {
+      opportunityId: `win_${runId}_motion_intent_${run.stepSeq + 1}`, delegateId: delegateB, actionType: 'motion_intent', payload: motionPayloadFor(app, runId),
+      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 1,
+      expectedContextVersion: 1, commandId: 'phase-e-sub-b',
+    });
+    expect(subB.status).toBe('validated');
+    app.continueDeferred(runId);
+    expect(app.controlView(runId).desiredState).toBe('running');
+    await app.coordinator.waitForIdle(runId);
+    expect(app.getRun(runId).stepSeq).toBe(run.stepSeq + 1);
+    // Both submissions were consumed by the settling attempt.
+    const submissions = app.listDelegateSubmissions(runId).filter((row) => String(row.command_id).startsWith('phase-e-sub-'));
+    expect(submissions.every((row) => String(row.status) === 'consumed')).toBe(true);
+    expect(app.listParticipationWindows(runId, 'settled').some((window) => window.kind === 'motion_intent')).toBe(true);
+    store.close();
+  });
+
+  it('Phase E: continue_deferred is an idempotent no-op without responses or after the window settled', async () => {
+    const { store, app, engine, runId, delegateA } = await freshRun('phase-e-idempotent');
+    app.assignDelegateController(runId, delegateA, 'human', 'principal-1');
+    await advanceToMotionWindow(app, store, engine, runId);
+    const run = app.getRun(runId);
+    // One budgeted step through the coordinator: deferral pauses the run.
+    app.applyControl(runId, 'play_next');
+    await app.coordinator.waitForIdle(runId);
+    expect(app.controlView(runId).desiredState).toBe('paused');
+    expect(app.controlView(runId).blockingReason).toBe('awaiting_delegate_input');
+    // No submission yet: the wake must NOT fire (no premature wake).
+    app.continueDeferred(runId);
+    expect(app.controlView(runId).desiredState).toBe('paused');
+    // Complete the deferred step with a submission; the wake consumes the
+    // budget and pauses again with NO open window.
+    const actor = app.delegateActorFor(runId, delegateA, 'principal-1');
+    app.submitDelegateAction(runId, actor, {
+      opportunityId: `win_${runId}_motion_intent_${run.stepSeq + 1}`, delegateId: delegateA, actionType: 'motion_intent', payload: motionPayloadFor(app, runId),
+      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 1,
+      expectedContextVersion: 1, commandId: 'phase-e-noop-1',
+    });
+    app.continueDeferred(runId);
+    await app.coordinator.waitForIdle(runId);
+    expect(app.getRun(runId).stepSeq).toBe(run.stepSeq + 1);
+    expect(app.controlView(runId).desiredState).toBe('paused');
+    expect(app.controlView(runId).blockingReason).toBeNull();
+    // A paused run with nothing deferred must NOT be woken by the internal
+    // transition — only the submission path may call it, and it must not
+    // resurrect execution for an arbitrary pause.
+    app.continueDeferred(runId);
+    expect(app.controlView(runId).desiredState).toBe('paused');
+    // And once running, a repeated wake is a no-op (no state churn).
+    app.applyControl(runId, 'start_auto', 'continuous');
+    expect(app.controlView(runId).desiredState).toBe('running');
+    app.continueDeferred(runId);
+    expect(app.controlView(runId).desiredState).toBe('running');
+    expect(app.controlView(runId).remainingStepBudget).toBeNull();
     store.close();
   });
 
@@ -237,6 +338,70 @@ describe('human control (§7)', () => {
     expect(app.controlView(runId).blockingReason).toBeNull();
     const motion = (store.db.prepare("SELECT COUNT(*) AS n FROM motions_v2 WHERE run_id=? AND proposer_delegate_id=?").get(runId, delegateA) as { n: number }).n;
     expect(motion).toBe(1);
+    store.close();
+  });
+
+  it('Phase I: a validated submission wakes a deferred CONTINUOUS run and the loop keeps running past one step', async () => {
+    const { store, app, runId, delegateA } = await freshRun('phase-i-continuous-wake');
+    app.assignDelegateController(runId, delegateA, 'human', 'principal-1');
+    // Drive to the motion window with manual play-next commands (each a
+    // one-step budget), then switch to CONTINUOUS mode: no step budget.
+    for (let i = 0; i < 60 && app.getRun(runId).phase !== 'motion_window'; i += 1) {
+      await app.executeCommand(runId, `cont-drive-${i}`, 'advance_one_step');
+    }
+    expect(app.getRun(runId).phase).toBe('motion_window');
+    app.applyControl(runId, 'start_auto', 'continuous');
+    // The coordinator opens the motion-window attempt; the human controller
+    // defers it and the loop pauses — continuous mode and the NULL budget
+    // survive the deferral pause (no budget was consumed).
+    const stepBefore = app.getRun(runId).stepSeq;
+    await app.coordinator.waitForIdle(runId);
+    const deferred = app.controlView(runId);
+    expect(deferred.desiredState).toBe('paused');
+    expect(deferred.blockingReason).toBe('awaiting_delegate_input');
+    expect(deferred.executionMode).toBe('continuous');
+    expect(deferred.remainingStepBudget).toBeNull();
+    expect(app.getRun(runId).stepSeq).toBe(stepBefore);
+    // The principal submits; the wake restores the SAME continuous mode and
+    // null budget — the loop may keep stepping, unlike the manual one-step
+    // wake which pauses after a single commit.
+    const run = app.getRun(runId);
+    const actor = app.delegateActorFor(runId, delegateA, 'principal-1');
+    const submitted = app.submitDelegateAction(runId, actor, {
+      opportunityId: `win_${runId}_motion_intent_${run.stepSeq + 1}`, delegateId: delegateA, actionType: 'motion_intent', payload: motionPayloadFor(app, runId),
+      expectedStepSeq: run.stepSeq, expectedPhase: run.phase, expectedSessionId: null, expectedOpportunityRevision: 1,
+      expectedContextVersion: 1, commandId: 'cont-sub-1',
+    });
+    expect(submitted.status).toBe('validated');
+    app.continueDeferred(runId);
+    const woken = app.controlView(runId);
+    expect(woken.desiredState).toBe('running');
+    expect(woken.executionMode).toBe('continuous');
+    expect(woken.remainingStepBudget).toBeNull();
+    // The deferred step settles (bounded event-loop wait — no wall clock);
+    // continuous mode then tries to keep going, so pause_after_step is the
+    // deterministic stop: the in-flight attempt commits, the NEXT attempt is
+    // blocked by the gate.
+    let guard = 0;
+    while (app.getRun(runId).stepSeq === stepBefore && guard < 10_000) {
+      guard += 1;
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect(app.getRun(runId).stepSeq).toBeGreaterThan(stepBefore);
+    app.applyControl(runId, 'pause_after_step');
+    await app.coordinator.waitForIdle(run.id);
+    const settled = app.controlView(runId);
+    expect(settled.desiredState).toBe('paused');
+    // The pause may be the pause_after_step gate OR the next natural
+    // deferral (continuous mode keeps opening attempts until a human gate —
+    // either way the wake already PROVED continuity by advancing past one
+    // step, which a manual one-step wake cannot).
+    expect(settled.blockingReason === null || settled.blockingReason === 'awaiting_delegate_input').toBe(true);
+    const advanced = app.getRun(runId).stepSeq - stepBefore;
+    expect(advanced).toBeGreaterThanOrEqual(1);
+    expect(advanced).toBeLessThanOrEqual(2);
+    const motions = (store.db.prepare('SELECT COUNT(*) AS n FROM motions_v2 WHERE run_id=? AND proposer_delegate_id=?').get(runId, delegateA) as { n: number }).n;
+    expect(motions).toBe(1);
     store.close();
   });
 });

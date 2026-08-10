@@ -111,4 +111,35 @@ export class ParticipationFacade {
     }
     return { kind: 'none' };
   }
+
+  /** Phase E (§29.4/§31): may the run wake from a deferred pause?
+   * True only when EVERY open window's required human/assisted responder
+   * is satisfied — by a consumed response OR a VALIDATED submission (the
+   * next attempt consumes it; the run is paused exactly so that attempt
+   * can settle the window). The blocking predicate (`blockingStateFor`)
+   * stays consumed-only; this WAKE predicate counts in-flight validated
+   * submissions so the transition fires when the last required response
+   * lands, never earlier (§31: no premature wake). */
+  deferredWakeAllowed(runId: string): boolean {
+    const windows = this.store.participationWindowRows(runId, 'open');
+    if (windows.length === 0) return false;
+    const windowIds = windows.map((window) => String(window.id));
+    const responded = this.store.consumedResponderSets(runId, windowIds);
+    const outstanding = this.store.openRoomOpportunityResponders(runId, windowIds);
+    const pending = this.store.validatedSubmissionResponderSets(runId, windowIds);
+    const waitingFor = (window: Record<string, unknown>): string[] => {
+      const windowId = String(window.id);
+      const byWindow = new Set<string>(outstanding.get(windowId) ?? []);
+      let required: string[] = [];
+      try { required = JSON.parse(String(window.required_delegate_ids ?? '[]')) as string[]; } catch { required = []; }
+      for (const delegateId of required) byWindow.add(delegateId);
+      const done = responded.get(windowId) ?? new Set<string>();
+      const inflight = pending.get(windowId) ?? new Set<string>();
+      const candidates = [...byWindow].filter((delegateId) => !done.has(delegateId) && !inflight.has(delegateId));
+      if (candidates.length === 0) return [];
+      const controllers = this.store.effectiveControllers(runId, candidates);
+      return candidates.filter((delegateId) => (controllers.get(delegateId) ?? 'agent') !== 'agent');
+    };
+    return windows.every((window) => waitingFor(window).length === 0);
+  }
 }

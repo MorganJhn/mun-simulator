@@ -38,14 +38,19 @@ the position-paper workflow (`/delegates/:id/position-paper`).
 ## Security model
 
 - **Operators:** `MUN_OPERATOR_TOKEN` (default `e2e-operator-token` in e2e)
-  authenticates operator surfaces via `Authorization: Bearer`, optionally
-  with `X-MUN-View: omniscient`.
-- **Principals:** `MUN_PRINCIPAL_TOKENS` maps a token to a principal;
-  `X-MUN-Principal` carries the principal bearer. `X-MUN-Delegate` binds a
+  authenticates operator surfaces via `Authorization: Bearer`. There is no
+  view-selection header — operator surfaces serve the full audit
+  projection, and internal read projections (`operator_audit`,
+  `committee_public_record`, `delegate_private`) are never an HTTP access
+  mode.
+- **Principals:** `MUN_PRINCIPAL_TOKENS` maps a token to a principal, carried
+  by the same `Authorization: Bearer` header. `X-MUN-Delegate` binds a
   principal to a specific delegation, and every represented-delegate
   request must match a persisted grant (`store.principalGrantRows` /
   `delegateControlService.delegateGrantsFor`). A principal cannot act for a
-  delegation it does not represent.
+  delegation it does not represent. Anonymous callers are rejected
+  (`principal_required`) — there is no spectator principal or public API
+  access.
 - **Submissions:** the request body never carries `principalId`; identity
   is server-derived from the authenticated principal and the represented
   delegate. Opportunity revision is required and validated; stale
@@ -56,9 +61,17 @@ the position-paper workflow (`/delegates/:id/position-paper`).
 - **Human delegates:** a human-controlled delegate's participation window
   defers the branch (`deferred` outcome, `awaiting_delegate_input`), the
   worker lease is released, and the coordinator pauses — no worker waits
-  on a human. Human submissions normalize to the same terminal tool-call
-  shape as agent results. Humans cannot execute Chair commands (those run
-  as system `chair_ruling` activities with zero delegate invocations).
+  on a human. A validated submission triggers the internal
+  `continue_deferred` transition (never a public control command): once
+  every required responder for the open window has a validated/consumed
+  response, the run wakes with its prior execution mode and step budget
+  preserved, the next attempt settles the window, and a manual-mode run
+  pauses again when the budget is consumed. Partial responses never wake
+  the run, and `stop_now` remains authoritative (a stopped run is never
+  woken by a submission). Human submissions normalize to the same terminal
+  tool-call shape as agent results. Humans cannot execute Chair commands
+  (those run as system `chair_ruling` activities with zero delegate
+  invocations).
 
 ## Provider setup
 

@@ -26,7 +26,7 @@ export default defineConfig({
       // §remediation S3 (§20.2): the live-activity spec holds mock provider
       // calls for runs seeded 'hold-e2e' so the in-flight state is
       // observable; every other run is unaffected.
-      env: { MUN_E2E_HOLD_SEED: 'hold-e2e', MUN_E2E_HOLD_MS: '4000' },
+      env: { MUN_E2E_HOLD_SEED: 'hold-e2e', MUN_E2E_HOLD_MS: '4000', MUN_PRINCIPAL_TOKENS: JSON.stringify({ 'e2e-delegate': 'e2e-delegate-secret' }) },
     },
     {
       command: 'node node_modules/vite/bin/vite.js --config apps/web/vite.e2e.config.ts',

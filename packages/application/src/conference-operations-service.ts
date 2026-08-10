@@ -1,6 +1,27 @@
+/**
+ * Phase D — conference-operations orchestration.
+ *
+ * The service validates inputs, resolves run/roster facts, and maps
+ * repository rows to views. ALL SQL lives in the
+ * ConferenceOperationsRepository port (packages/persistence); the
+ * application layer never touches the connection.
+ *
+ * Provenance contract: message authorship (controller type, principal,
+ * invocation, command) is supplied by the calling layer via
+ * `DiplomaticMessageAuthor` — the service never infers it from the
+ * operation type. `text_hash` is the canonical deterministic hash of the
+ * stored text (`sha256Canonical({ text })`, the delegate_messages
+ * convention), never a placeholder literal.
+ *
+ * Operator-issued records that require a committed procedural step (FK to
+ * `resolution_steps(id)`, repaired by migration 046) bind to the run's
+ * LATEST committed step; before any step has committed the operation
+ * fails closed rather than violating the FK.
+ */
 import { randomUUID } from 'node:crypto';
-import type { CreateCrisis, CreateDiplomaticChannel, CrisisView, DiplomaticChannelView, SendDiplomaticMessage } from '../../contracts/src/index.js';
-import type { HarnessDatabase } from '../../persistence/src/index.js';
+import { sha256Canonical } from '../../domain/src/canonical-json.js';
+import type { CreateCrisis, CreateCrisisResponse, CreateDiplomaticChannel, CrisisResponseAuthor, CrisisView, DiplomaticChannelView, DiplomaticMessageAuthor, SendDiplomaticMessage } from '../../contracts/src/index.js';
+import type { ConferenceOperationsRepository, CrisisUpdateRow, HarnessDatabase } from '../../persistence/src/index.js';
 import { NotFoundError, ValidationError } from './errors.js';
 
 const parseIds = (value: unknown): string[] => {
@@ -11,23 +32,28 @@ const parseIds = (value: unknown): string[] => {
 };
 
 export class ConferenceOperationsService {
-  constructor(private readonly store: HarnessDatabase) {}
+  constructor(
+    private readonly store: HarnessDatabase,
+    private readonly repo: ConferenceOperationsRepository = store.conferenceOps,
+  ) {}
 
   listChannels(runId: string, delegateId?: string): DiplomaticChannelView[] {
-    const rows = this.store.db.prepare("SELECT * FROM diplomatic_channels WHERE run_id=? ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END,created_at DESC").all(runId) as Array<Record<string, unknown>>;
-    return rows.map((row) => this.channel(String(row.id))).filter((channel): channel is DiplomaticChannelView => Boolean(channel && (!delegateId || channel.memberDelegateIds.includes(delegateId))));
+    return this.repo
+      .listChannelRows(runId)
+      .map((row) => this.channel(row.id))
+      .filter((channel): channel is DiplomaticChannelView => Boolean(channel && (!delegateId || channel.memberDelegateIds.includes(delegateId))));
   }
 
   channel(channelId: string): DiplomaticChannelView | undefined {
-    const row = this.store.db.prepare('SELECT * FROM diplomatic_channels WHERE id=?').get(channelId) as Record<string, unknown> | undefined;
+    const row = this.repo.channelRow(channelId);
     if (!row) return undefined;
-    const members = this.store.db.prepare('SELECT delegate_id FROM diplomatic_channel_members WHERE channel_id=? AND left_step_seq IS NULL ORDER BY role DESC,delegate_id').all(channelId) as Array<{delegate_id:string}>;
-    const messages = this.store.db.prepare("SELECT id,sender_delegate_id,text,committed_step_id,created_at FROM delegate_messages WHERE context_kind='diplomatic_channel' AND context_id=? ORDER BY created_at,id").all(channelId) as Array<Record<string, unknown>>;
+    const members = this.repo.channelMemberRows(channelId);
+    const messages = this.repo.channelMessageRows(channelId);
     return {
-      id: String(row.id), runId: String(row.run_id), title: String(row.title), purpose: String(row.purpose), status: String(row.status) as 'open'|'closed',
-      memberDelegateIds: members.map((item) => item.delegate_id),
-      messages: messages.map((message) => ({ id:String(message.id), channelId, senderDelegateId:String(message.sender_delegate_id), text:String(message.text), committedStepId:message.committed_step_id===null?null:String(message.committed_step_id), createdAt:String(message.created_at) })),
-      createdAt: String(row.created_at), closedAt: row.closed_at===null?null:String(row.closed_at),
+      id: row.id, runId: row.runId, title: row.title, purpose: row.purpose, status: row.status,
+      memberDelegateIds: members.map((item) => item.delegateId),
+      messages: messages.map((message) => ({ id: message.id, channelId, senderDelegateId: message.senderDelegateId, text: message.text, textHash: message.textHash, committedStepId: message.committedStepId, createdAt: message.createdAt })),
+      createdAt: row.createdAt, closedAt: row.closedAt,
     };
   }
 
@@ -39,50 +65,103 @@ export class ConferenceOperationsService {
     const createdAt = new Date().toISOString();
     const stepSeq = this.store.getRun(runId)?.stepSeq ?? 0;
     this.store.transaction(() => {
-      this.store.db.prepare("INSERT INTO diplomatic_channels(id,run_id,title,purpose,status,created_by_delegate_id,created_step_id,created_at,closed_at) VALUES(?,?,?,?, 'open',NULL,NULL,?,NULL)").run(id,runId,input.title.trim(),input.purpose.trim(),createdAt);
-      const insert = this.store.db.prepare("INSERT INTO diplomatic_channel_members(channel_id,delegate_id,role,joined_step_seq,left_step_seq) VALUES(?,?,?,?,NULL)");
-      members.forEach((delegateId,index)=>insert.run(id,delegateId,index===0?'host':'member',stepSeq));
+      this.repo.insertChannel({ id, runId, title: input.title.trim(), purpose: input.purpose.trim(), createdByDelegateId: null, createdAt });
+      members.forEach((delegateId, index) => this.repo.insertChannelMember({ channelId: id, delegateId, role: index === 0 ? 'host' : 'member', joinedStepSeq: stepSeq }));
     });
     return this.channel(id)!;
   }
 
   closeChannel(runId: string, channelId: string): DiplomaticChannelView {
-    const changed = this.store.db.prepare("UPDATE diplomatic_channels SET status='closed',closed_at=? WHERE id=? AND run_id=? AND status='open'").run(new Date().toISOString(),channelId,runId);
-    if (changed.changes !== 1) throw new NotFoundError('Open diplomatic channel not found.', 'not_found');
+    if (!this.repo.closeChannel(runId, channelId)) throw new NotFoundError('Open diplomatic channel not found.', 'not_found');
     return this.channel(channelId)!;
   }
 
-  sendMessage(runId: string, channelId: string, input: SendDiplomaticMessage): DiplomaticChannelView {
+  /** Send a diplomatic message with TRUSTED author metadata. The message
+   * and its recipient deliveries bind to the run's latest committed
+   * resolution step (FK); a run with no committed step rejects the
+   * message rather than violating the FK. */
+  sendMessage(runId: string, channelId: string, input: SendDiplomaticMessage, author: DiplomaticMessageAuthor): DiplomaticChannelView {
     const channel = this.channel(channelId);
     if (!channel || channel.runId !== runId || channel.status !== 'open') throw new NotFoundError('Open diplomatic channel not found.', 'not_found');
     if (!channel.memberDelegateIds.includes(input.senderDelegateId)) throw new ValidationError('The sender is not a channel member.', 'invalid_request');
-    const id=`dmsg_${randomUUID().replaceAll('-','')}`;
-    const createdAt=new Date().toISOString();
-    const recipients=channel.memberDelegateIds.filter((item)=>item!==input.senderDelegateId);
-    this.store.transaction(()=>{
-      this.store.db.prepare("INSERT INTO delegate_messages(id,run_id,context_kind,context_id,sender_delegate_id,recipient_kind,recipient_json,subject,text,text_hash,author_controller_type,author_principal_id,author_invocation_id,author_command_id,committed_step_id,created_at) VALUES(?,?,?,?,?,'group',?,NULL,?,'operator','human',NULL,NULL,NULL,NULL,?)").run(id,runId,'diplomatic_channel',channelId,input.senderDelegateId,JSON.stringify(recipients),input.text.trim(),createdAt);
-      const insert=this.store.db.prepare("INSERT INTO delegate_message_deliveries(id,run_id,message_id,recipient_delegate_id,recipient_kind,delivered_step_id,created_at) VALUES(?,?,?,?, 'delegate',NULL,?)");
-      recipients.forEach((recipientId)=>insert.run(`dly_${id}_${recipientId}`,runId,id,recipientId,createdAt));
+    const committedStepId = this.repo.latestCommittedStepId(runId);
+    if (committedStepId === null) throw new ValidationError('A committed procedural step is required before sending diplomatic messages.', 'invalid_request');
+    const id = `dmsg_${randomUUID().replaceAll('-','')}`;
+    const createdAt = new Date().toISOString();
+    const recipients = channel.memberDelegateIds.filter((item) => item !== input.senderDelegateId);
+    const text = input.text.trim();
+    this.store.transaction(() => {
+      this.repo.insertChannelMessage({
+        id, runId, channelId, senderDelegateId: input.senderDelegateId,
+        recipientJson: JSON.stringify(recipients), text,
+        textHash: sha256Canonical({ text }),
+        authorControllerType: author.controllerType,
+        authorPrincipalId: author.principalId,
+        authorInvocationId: author.invocationId,
+        authorCommandId: author.commandId,
+        committedStepId, createdAt,
+      });
+      recipients.forEach((recipientId) => this.repo.insertDelivery({
+        id: `dly_${id}_${recipientId}`, runId, messageId: id, recipientDelegateId: recipientId, deliveredStepId: committedStepId, createdAt,
+      }));
     });
     return this.channel(channelId)!;
   }
 
   listCrises(runId: string): CrisisView[] {
-    const rows=this.store.db.prepare("SELECT * FROM crisis_updates WHERE run_id=? ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'response_complete' THEN 1 ELSE 2 END,created_at DESC").all(runId) as Array<Record<string,unknown>>;
-    return rows.map((row)=>{
-      const crisisId=String(row.id);
-      const responses=this.store.db.prepare('SELECT * FROM crisis_responses WHERE crisis_id=? ORDER BY created_at,id').all(crisisId) as Array<Record<string,unknown>>;
-      return { id:crisisId,runId:String(row.run_id),title:String(row.title),summary:String(row.summary),severity:String(row.severity) as CrisisView['severity'],status:String(row.status) as CrisisView['status'],affectedDelegateIds:parseIds(row.affected_delegate_ids_json),responseDeadlineTurns:Number(row.response_deadline_turns),source:String(row.source),issuedStepId:row.issued_step_id===null?null:String(row.issued_step_id),responses:responses.map((response)=>({id:String(response.id),crisisId,delegateId:String(response.delegate_id),responseType:String(response.response_type) as CrisisView['responses'][number]['responseType'],visibility:String(response.visibility) as CrisisView['responses'][number]['visibility'],text:String(response.text),targetDelegateIds:parseIds(response.target_delegate_ids_json),committedStepId:response.committed_step_id===null?null:String(response.committed_step_id),createdAt:String(response.created_at)})),createdAt:String(row.created_at),resolvedAt:row.resolved_at===null?null:String(row.resolved_at) };
-    });
+    return this.repo.listCrisisRows(runId).map((row) => this.crisisView(row.id, row));
+  }
+
+  crisis(crisisId: string): CrisisView | undefined {
+    const row = this.repo.crisisRow(crisisId);
+    return row === undefined ? undefined : this.crisisView(row.id, row);
   }
 
   insertCrisis(runId: string, crisisId: string, input: CreateCrisis, issuedStepId: string | null): void {
-    this.store.db.prepare("INSERT INTO crisis_updates(id,run_id,title,summary,severity,status,affected_delegate_ids_json,response_deadline_turns,issued_step_id,source,created_at,completed_step_id,resolved_at) VALUES(?,?,?,?,?,'active',?,?,?,?,?,NULL,NULL)").run(crisisId,runId,input.title,input.summary,input.severity,JSON.stringify(input.affectedDelegateIds),input.responseDeadlineTurns,issuedStepId,input.source,new Date().toISOString());
+    this.repo.insertCrisis({
+      id: crisisId, runId, title: input.title, summary: input.summary, severity: input.severity,
+      affectedDelegateIdsJson: JSON.stringify(input.affectedDelegateIds),
+      responseDeadlineTurns: input.responseDeadlineTurns, issuedStepId, source: input.source,
+      createdAt: new Date().toISOString(),
+    });
+  }
+
+  /** Record one crisis response from a roster delegate. The crisis must
+   * not be resolved; the delegate must be on the roster. */
+  addCrisisResponse(runId: string, crisisId: string, input: CreateCrisisResponse, author: CrisisResponseAuthor): CrisisView {
+    const row = this.repo.crisisRow(crisisId);
+    if (!row || row.runId !== runId) throw new NotFoundError('Crisis not found.', 'not_found');
+    if (row.status === 'resolved') throw new ValidationError('The crisis is already resolved.', 'invalid_request');
+    const roster = new Set(this.store.delegates(runId).map((delegate) => delegate.id));
+    if (!roster.has(input.delegateId)) throw new ValidationError('The responding delegate is not on the roster.', 'invalid_request');
+    const id = `cresp_${randomUUID().replaceAll('-','')}`;
+    this.repo.insertCrisisResponse({
+      id, runId, crisisId, delegateId: input.delegateId, responseType: input.responseType, visibility: input.visibility,
+      text: input.text, targetDelegateIdsJson: JSON.stringify(input.targetDelegateIds),
+      authorInvocationId: author.invocationId, authorActivityId: author.activityId,
+      committedStepId: null, createdAt: new Date().toISOString(),
+    });
+    return this.crisis(crisisId)!;
   }
 
   resolveCrisis(runId: string, crisisId: string): CrisisView {
-    const changed=this.store.db.prepare("UPDATE crisis_updates SET status='resolved',resolved_at=? WHERE id=? AND run_id=? AND status!='resolved'").run(new Date().toISOString(),crisisId,runId);
-    if(changed.changes!==1)throw new NotFoundError('Active crisis not found.','not_found');
-    return this.listCrises(runId).find((item)=>item.id===crisisId)!;
+    if (!this.repo.resolveCrisis(runId, crisisId)) throw new NotFoundError('Active crisis not found.', 'not_found');
+    return this.crisis(crisisId)!;
+  }
+
+  private crisisView(crisisId: string, row: CrisisUpdateRow): CrisisView {
+    const responses = this.repo.listCrisisResponseRows(crisisId);
+    return {
+      id: crisisId, runId: row.runId, title: row.title, summary: row.summary, severity: row.severity, status: row.status,
+      affectedDelegateIds: parseIds(row.affectedDelegateIdsJson),
+      responseDeadlineTurns: row.responseDeadlineTurns, source: row.source,
+      issuedStepId: row.issuedStepId,
+      responses: responses.map((response) => ({
+        id: response.id, crisisId, delegateId: response.delegateId, responseType: response.responseType,
+        visibility: response.visibility, text: response.text, targetDelegateIds: parseIds(response.targetDelegateIdsJson),
+        committedStepId: response.committedStepId, createdAt: response.createdAt,
+      })),
+      createdAt: row.createdAt, resolvedAt: row.resolvedAt,
+    };
   }
 }

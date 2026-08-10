@@ -66,16 +66,16 @@ function insertMessages(store: HarnessDatabase, runId: string, roomId: string, s
 describe('§corrective S10: substream message paging (SUB-01)', () => {
   it('room detail never embeds the thread; empty rooms return an empty tail', async () => {
     const { service, runId, roomId } = await boot();
-    const detail = service.getSubstream(runId, roomId, 'omniscient');
+    const detail = service.getSubstream(runId, roomId, 'operator_audit');
     expect((detail as { messages?: unknown }).messages).toBeUndefined();
-    const tail = service.listMessagesPage(runId, roomId, 'omniscient', undefined, { limit: 200 });
+    const tail = service.listMessagesPage(runId, roomId, 'operator_audit', undefined, { limit: 200 });
     expect(tail).toEqual({ messages: [], oldestRoomSeq: null, latestRoomSeq: 0, hasOlder: false, hasNewer: false, nextBefore: null, nextAfter: 0 });
   });
 
   it('the tail returns the LATEST messages, ascending, never the full history', async () => {
     const { store, service, runId, roomId, host } = await boot();
     insertMessages(store, runId, roomId, host.id, 1, 5);
-    const tail = service.listMessagesPage(runId, roomId, 'omniscient', undefined, { limit: 200 });
+    const tail = service.listMessagesPage(runId, roomId, 'operator_audit', undefined, { limit: 200 });
     expect(tail.messages.map((message) => message.roomSeq)).toEqual([1, 2, 3, 4, 5]);
     expect(tail.latestRoomSeq).toBe(5);
     expect(tail.hasOlder).toBe(false);
@@ -86,12 +86,12 @@ describe('§corrective S10: substream message paging (SUB-01)', () => {
   it('with more messages than the limit, the tail is the newest page and hasOlder is exact', async () => {
     const { store, service, runId, roomId, host } = await boot();
     insertMessages(store, runId, roomId, host.id, 1, 250);
-    const tail = service.listMessagesPage(runId, roomId, 'omniscient', undefined, { limit: 200 });
+    const tail = service.listMessagesPage(runId, roomId, 'operator_audit', undefined, { limit: 200 });
     expect(tail.messages.map((message) => message.roomSeq)).toEqual([51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250]);
     expect(tail.hasOlder).toBe(true);
     expect(tail.nextBefore).toBe(51);
     // A single before-page walks the ENTIRE older history in bounded pages.
-    const older = service.listMessagesPage(runId, roomId, 'omniscient', undefined, { before: 51, limit: 200 });
+    const older = service.listMessagesPage(runId, roomId, 'operator_audit', undefined, { before: 51, limit: 200 });
     expect(older.messages.map((message) => message.roomSeq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50]);
     expect(older.hasOlder).toBe(false);
     expect(older.nextBefore).toBeNull();
@@ -101,14 +101,14 @@ describe('§corrective S10: substream message paging (SUB-01)', () => {
   it('the poll mode returns ONLY messages after the cursor and never refetches history', async () => {
     const { store, service, runId, roomId, host } = await boot();
     insertMessages(store, runId, roomId, host.id, 1, 100);
-    const tail = service.listMessagesPage(runId, roomId, 'omniscient', undefined, { limit: 200 });
+    const tail = service.listMessagesPage(runId, roomId, 'operator_audit', undefined, { limit: 200 });
     // Poll at the newest seen: nothing new.
-    let poll = service.listMessagesPage(runId, roomId, 'omniscient', undefined, { after: tail.latestRoomSeq, limit: 200 });
+    let poll = service.listMessagesPage(runId, roomId, 'operator_audit', undefined, { after: tail.latestRoomSeq, limit: 200 });
     expect(poll.messages).toHaveLength(0);
     expect(poll.hasNewer).toBe(false);
     // 60 messages arrive; the poll returns exactly those.
     insertMessages(store, runId, roomId, host.id, 101, 60);
-    poll = service.listMessagesPage(runId, roomId, 'omniscient', undefined, { after: 100, limit: 200 });
+    poll = service.listMessagesPage(runId, roomId, 'operator_audit', undefined, { after: 100, limit: 200 });
     expect(poll.messages.map((message) => message.roomSeq)).toEqual([101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160]);
     expect(poll.hasNewer).toBe(false);
     expect(poll.latestRoomSeq).toBe(160);
@@ -118,7 +118,7 @@ describe('§corrective S10: substream message paging (SUB-01)', () => {
     const { store, service, runId, roomId, host } = await boot();
     insertMessages(store, runId, roomId, host.id, 1, 10);
     insertMessages(store, runId, roomId, host.id, 11, 500);
-    const tail = service.listMessagesPage(runId, roomId, 'omniscient', undefined, { limit: 200 });
+    const tail = service.listMessagesPage(runId, roomId, 'operator_audit', undefined, { limit: 200 });
     expect(tail.messages).toHaveLength(200);
     expect(tail.hasOlder).toBe(true);
     // The page calls never materialize the full thread: the store's

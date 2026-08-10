@@ -7,8 +7,11 @@ the coordinator, control intents, the activity executor, the stream
 projector, the runtime delivery broker, and queries. It contains **no direct
 SQL** — every read and write
 goes through `HarnessDatabase` (the persistence gateway, `packages/persistence`)
-or the revision repositories beside it. The engine (`packages/engine`) reduces
-provider results into resolution effects. Fastify, the CLI, and React contain
+or the revision repositories beside it. `SimulationEngine` (an
+application-runtime composition, `packages/application/src/simulation-engine.ts`)
+reduces provider results into resolution effects — the engine package was
+merged into the application layer (Phase G) because the old `packages/engine`
+boundary was a cycle, not a layer. Fastify, the CLI, and React contain
 no parliamentary rules. SQLite is the only resume source; exports only read
 committed records.
 

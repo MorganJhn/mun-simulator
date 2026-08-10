@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { QueryClient } from '@tanstack/react-query';
 import { applyMomentBatchToCaches, invalidateSignals } from '../../apps/web/src/api/live-cache.js';
 import { INVALIDATIONS } from '../../apps/web/src/api/live-signals.js';
-import { workspaceKeys } from '../../apps/web/src/api/query-keys.js';
+import { workspaceKeys, STREAM_PAGE_SIZE } from '../../apps/web/src/api/query-keys.js';
 import type { LiveSignal, StreamMoment, StreamSnapshot } from '../../apps/web/src/types.js';
 
 const RUN = 'run_test';
@@ -135,6 +135,65 @@ describe('applyMomentBatchToCaches (§15.2)', () => {
     expect(client.getQueryData<StreamSnapshot>(pageB)?.moments[0]?.title).toBe('Moment m6');
     // Non-stream caches are untouched.
     expect(client.getQueryData(workspaceKeys.documents(RUN))).toEqual({ docs: true });
+  });
+
+  it('trims the live edge to the newest STREAM_PAGE_SIZE moments (§37/§43.1)', () => {
+    const client = newClient();
+    // Seed a 100-moment edge, then stream in 300 more across three batches —
+    // the edge must never exceed one page and must keep the NEWEST moments.
+    const seed = Array.from({ length: 100 }, (_, index) => moment(`m${index + 1}`, index + 1, index + 1, 1));
+    client.setQueryData(workspaceKeys.stream(RUN), snapshot(seed, 100));
+
+    const batch = (start: number) =>
+      Array.from({ length: 100 }, (_, index) => moment(`m${start + index}`, start + index, start + index, 1));
+    applyMomentBatchToCaches(client, RUN, batch(101));
+    applyMomentBatchToCaches(client, RUN, batch(201));
+    applyMomentBatchToCaches(client, RUN, batch(301));
+
+    const data = client.getQueryData<StreamSnapshot>(workspaceKeys.stream(RUN));
+    expect(data?.moments.length).toBeLessThanOrEqual(STREAM_PAGE_SIZE);
+    expect(data?.moments.length).toBe(STREAM_PAGE_SIZE);
+    // The retained window starts at the largest possible firstStreamSeq
+    // (newest page) and ends at the newest moment.
+    expect(data?.moments[0]?.firstStreamSeq).toBe(400 - STREAM_PAGE_SIZE + 1);
+    expect(data?.moments.at(-1)?.lastStreamSeq).toBe(400);
+    expect(data?.latestStreamSeq).toBe(400);
+
+    // The trim keeps the server total untouched (total comes from the
+    // snapshot, not from the edge cache).
+    expect(data?.total).toBe(100);
+  });
+
+  it('still patches revisions inside the trimmed edge and never reinserts evicted moments (§37)', () => {
+    const client = newClient();
+    const seed = Array.from({ length: 10 }, (_, index) => moment(`m${index + 1}`, index + 1, index + 1, 1));
+    client.setQueryData(workspaceKeys.stream(RUN), snapshot(seed, 10));
+
+    // Grow well past the page bound so the edge trims to the newest page.
+    const batch = (start: number) =>
+      Array.from({ length: 100 }, (_, index) => moment(`m${start + index}`, start + index, start + index, 1));
+    applyMomentBatchToCaches(client, RUN, batch(11));
+    applyMomentBatchToCaches(client, RUN, batch(111));
+    applyMomentBatchToCaches(client, RUN, batch(211));
+
+    const data = client.getQueryData<StreamSnapshot>(workspaceKeys.stream(RUN));
+    const oldestSeq = data?.moments[0]?.firstStreamSeq ?? 0;
+    expect(oldestSeq).toBeGreaterThan(50);
+
+    // A revision of a moment INSIDE the retained window patches in place.
+    const inWindow = moment(`m${oldestSeq + 5}`, oldestSeq + 5, oldestSeq + 5, 2, { title: 'revised in window' });
+    applyMomentBatchToCaches(client, RUN, [inWindow]);
+    const revised = client.getQueryData<StreamSnapshot>(workspaceKeys.stream(RUN))?.moments.find((m) => m.id === inWindow.id);
+    expect(revised?.revision).toBe(2);
+    expect(revised?.title).toBe('revised in window');
+
+    // A connect-replay moment OLDER than the retained window never re-enters
+    // the live edge (it belongs to loaded historical page caches).
+    const evicted = moment('m1', 1, 1, 9);
+    applyMomentBatchToCaches(client, RUN, [evicted]);
+    const after = client.getQueryData<StreamSnapshot>(workspaceKeys.stream(RUN));
+    expect(after?.moments.some((m) => m.id === 'm1')).toBe(false);
+    expect(after?.moments.length).toBeLessThanOrEqual(STREAM_PAGE_SIZE);
   });
 });
 

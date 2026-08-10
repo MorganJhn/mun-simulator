@@ -2,7 +2,7 @@ import { sha256Canonical } from '../../domain/src/canonical-json.js';
 import { EventEmitter } from 'node:events';
 import { HarnessDatabase, SqliteDocumentRepository, SqliteRunControlRepository, SqliteRuntimeEventStore, SqliteStreamMomentRepository, SqliteWorkerLeaseRepository, encodeMomentCursor, type MomentCursor, type CommitEffects, type CreateReservationLease } from '../../persistence/src/index.js';
 import { executeFencedSystemCommit } from './fenced-commit.js';
-import type { SimulationEngine } from '../../engine/src/index.js';
+import type { SimulationEngine } from './simulation-engine.js';
 import { DocumentService, type ProposedDocumentCommit } from './document-service.js';
 import { positionPaperReplaceOperations } from '../../domain/src/document-operations.js';
 import type { ChairCapabilities, ChairCommandRequest, ChairCommandView, DelegateActionSubmission, DelegateControlAssignment, DelegateControllerType, RunConfig, RunView } from '../../contracts/src/index.js';
@@ -15,7 +15,7 @@ import { SqliteRuntimeDeliveryBroker, type RuntimeDeliveryBroker } from './runti
 import { StreamQueryService } from './stream-query-service.js';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from './errors.js';
 import type { InvocationTrace } from '../../traces/src/index.js';
-import type { MUNView, DelegateGrant } from './visibility.js';
+import type { ProjectionAudience, DelegateGrant } from './visibility.js';
 import type { CommitteeDocumentRevisionView, CommitteeDocumentView } from '../../domain/src/documents.js';
 import { ControlService } from './control-service.js';
 import { RecoveryService } from './recovery-service.js';
@@ -149,7 +149,7 @@ export class HarnessApplication {
     this.pollingPublisher.start();
     this.leases = new SqliteWorkerLeaseRepository(store.db);
     this.recovery = new RecoveryService(store, this.spine, new SqliteRunControlRepository(store.db));
-    this.control = new ControlService(store, this.spine, new SqliteRunControlRepository(store.db), this.recovery);
+    this.control = new ControlService(store, this.spine, new SqliteRunControlRepository(store.db), this.recovery, (runId) => this.participation.deferredWakeAllowed(runId));
     this.documents = new DocumentService(store, new SqliteDocumentRepository(store.db));
     this.providerConfig = new ProviderConfigurationService(store);
     this.exports = new ExportService(store, exportRoot);
@@ -195,6 +195,15 @@ export class HarnessApplication {
     // settlementPolicy === 'all_required'.
     const blockingState = this.participation.blockingStateFor(runId);
     return { ...control, blockingReason: blockingState.kind === 'awaiting_delegate_input' ? 'awaiting_delegate_input' : null, blockingState };
+  }
+  /** Phase E (§29.4): internal deferred wake — resumes execution after a
+   * deferred participation window's required human responses are complete,
+   * preserving execution mode and remaining step budget. NOT a public
+   * control command: never exposed on the API schema, only invoked by the
+   * submission path. Idempotent — a no-op when already running or when
+   * required responses are still missing. */
+  continueDeferred(runId: string): void {
+    this.runs.applyControl(runId, 'continue_deferred');
   }
   createRun(input: CreateRunInput, commandId?: string, lease?: CreateReservationLease): Promise<RunView> {
     return this.runs.createRun(input, commandId, lease);
@@ -382,30 +391,30 @@ export class HarnessApplication {
    * would shift underneath retained pages, so pages are addressed by an
    * opaque (first_stream_seq, last_stream_seq, id) cursor. `total` is
    * display metadata only — never a pagination anchor. */
-  streamSnapshot(runId: string, options: { limit: number; before?: MomentCursor; after?: MomentCursor }, view: MUNView = 'omniscient'): StreamSnapshotPage {
+  streamSnapshot(runId: string, options: { limit: number; before?: MomentCursor; after?: MomentCursor }, audience: ProjectionAudience = 'operator_audit'): StreamSnapshotPage {
     // Sync first: a projection-version mismatch triggers a rebuild, which
     // emits a technical notice and advances the stream — read latest after.
     this.projector.syncTo(runId, this.spine.latestSeq(runId));
     const latest = this.spine.latestSeq(runId);
-    const publicOnly = view === 'public';
+    const committeeRecordOnly = audience === 'committee_public_record';
     const repo = new SqliteStreamMomentRepository(this.store.db);
     const limit = Math.max(1, Math.min(200, options.limit));
     let moments: StreamMoment[];
-    if (options.before !== undefined) moments = repo.listBefore(runId, options.before, limit, publicOnly);
-    else if (options.after !== undefined) moments = repo.listAfter(runId, options.after, limit, publicOnly);
-    else moments = repo.listTail(runId, limit, publicOnly);
+    if (options.before !== undefined) moments = repo.listBefore(runId, options.before, limit, committeeRecordOnly);
+    else if (options.after !== undefined) moments = repo.listAfter(runId, options.after, limit, committeeRecordOnly);
+    else moments = repo.listTail(runId, limit, committeeRecordOnly);
     // Both continuation cursors are computed for every page: the page can be
     // entered from either side (before/after), so it must advertise the way
     // out in both directions.
     const oldest = moments[0];
     const newest = moments[moments.length - 1];
-    const olderCursor = oldest !== undefined && repo.hasBefore(runId, cursorOf(oldest), publicOnly)
+    const olderCursor = oldest !== undefined && repo.hasBefore(runId, cursorOf(oldest), committeeRecordOnly)
       ? encodeMomentCursor(cursorOf(oldest))
       : null;
-    const newerCursor = newest !== undefined && repo.hasAfter(runId, cursorOf(newest), publicOnly)
+    const newerCursor = newest !== undefined && repo.hasAfter(runId, cursorOf(newest), committeeRecordOnly)
       ? encodeMomentCursor(cursorOf(newest))
       : null;
-    const total = repo.countForRun(runId, publicOnly);
+    const total = repo.countForRun(runId, committeeRecordOnly);
     return { runId, moments, latestStreamSeq: latest, olderCursor, newerCursor, hasEarlier: olderCursor !== null, total };
   }
 
@@ -413,12 +422,12 @@ export class HarnessApplication {
   /** §corrective F1: incremental stream updates paged by the runtime-event
    * sequence. One runtime event → one LiveUpdateEnvelope (moment delta +
    * signals), identical to the SSE /live projection. */
-  streamUpdates(runId: string, after: number, limit: number, view: MUNView = 'omniscient'): StreamUpdatePage {
+  streamUpdates(runId: string, after: number, limit: number, audience: ProjectionAudience = 'operator_audit'): StreamUpdatePage {
     const latest = this.spine.latestSeq(runId);
     const events = this.spine.store.list(runId, after, limit);
     const updates: LiveUpdateEnvelope[] = [];
     for (const event of events) {
-      const envelope = buildLiveUpdate(event, this.projector.applyForSse(event), (id) => this.projector.moment(id), view);
+      const envelope = buildLiveUpdate(event, this.projector.applyForSse(event), (id) => this.projector.moment(id), audience);
       if (envelope !== null) updates.push(envelope);
     }
     // The cursor advances past EVERY event in the page (included or
@@ -427,42 +436,42 @@ export class HarnessApplication {
     return { runId, after, latestStreamSeq: latest, updates, nextAfter, hasMore: latest > nextAfter };
   }
   /** § Phase 3: v2 document reads — private scope is visible to the
-   * Chair/operator only (never to a public viewer). */
-  listDocuments(runId: string, view: MUNView): CommitteeDocumentView[] {
-    const operator = view === 'omniscient';
-    // §audit PRIV-01: non-operator views see public-scope documents only
-    // (committee scope is not a spectator surface).
+   * Chair/operator only (never outside the operator audience). */
+  listDocuments(runId: string, audience: ProjectionAudience): CommitteeDocumentView[] {
+    const operator = audience === 'operator_audit';
+    // §audit PRIV-01: outside the operator audience, only public-scope
+    // documents are readable (committee scope is not a spectator surface).
     return this.documents.listVisible(runId, null, operator).filter((document) => operator || document.visibilityScope === 'public');
   }
-  getDocument(runId: string, documentId: string, view: MUNView): CommitteeDocumentView | undefined {
-    const operator = view === 'omniscient';
+  getDocument(runId: string, documentId: string, audience: ProjectionAudience): CommitteeDocumentView | undefined {
+    const operator = audience === 'operator_audit';
     const document = this.documents.get(runId, documentId);
     if (!document) return undefined;
     // §audit PRIV-01: only public-scope documents are readable outside the
-    // operator view; committee and private documents are not spectator data.
+    // operator audience; committee and private documents are not spectator data.
     if (!operator && document.visibilityScope !== 'public') throw new ForbiddenError('The document is not public.', 'visibility_forbidden');
     return document;
   }
-  listDocumentRevisions(runId: string, documentId: string, view: MUNView): CommitteeDocumentRevisionView[] {
-    if (!this.getDocument(runId, documentId, view)) throw new NotFoundError(`Document ${documentId} not found`);
+  listDocumentRevisions(runId: string, documentId: string, audience: ProjectionAudience): CommitteeDocumentRevisionView[] {
+    if (!this.getDocument(runId, documentId, audience)) throw new NotFoundError(`Document ${documentId} not found`);
     return this.documents.listRevisions(runId, documentId);
   }
-  getDocumentRevision(runId: string, documentId: string, revision: number, view: MUNView): CommitteeDocumentRevisionView | undefined {
-    this.getDocument(runId, documentId, view);
+  getDocumentRevision(runId: string, documentId: string, revision: number, audience: ProjectionAudience): CommitteeDocumentRevisionView | undefined {
+    this.getDocument(runId, documentId, audience);
     return this.documents.getRevision(runId, documentId, revision);
   }
   /** §Phase-6: presentation history for a document — every presentation
    * session that opened for it, its committed presentation facts, and the
-   * persisted question lifecycle. Public viewers get the same rows the
-   * public trace carries (question text, requester, answer). */
-  presentationHistory(runId: string, documentId: string, view: MUNView): Array<{
+   * persisted question lifecycle. Outside the operator audience the rows
+   * carry only the public trace facts (question text, requester, answer). */
+  presentationHistory(runId: string, documentId: string, audience: ProjectionAudience): Array<{
     sessionId: string;
     status: string;
     stage: string;
     committed: Array<{ revision: number; highlightedClauseIds: string[]; presentedBy: string | null }>;
     questions: Array<Record<string, unknown>>;
   }> {
-    this.getDocument(runId, documentId, view);
+    this.getDocument(runId, documentId, audience);
     // §audit DOC-03 (§17): only the presentation sessions FOR THIS DOCUMENT.
     // The session's committed configuration carries the presented document
     // id (draftResolutionId), so the join is explicit, never "all

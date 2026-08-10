@@ -98,6 +98,30 @@ export class ParticipationRepository {
     return result;
   }
 
+  /** Phase E (§31): VALIDATED submissions grouped by their participation
+   * window — a validated submission counts as an in-flight response for the
+   * deferred-wake predicate (the next attempt consumes it). Non-room
+   * windows use the window id AS the opportunity id; room opportunities
+   * resolve to their window via delegate_action_opportunities.window_id. */
+  validatedSubmissionResponderSets(runId: string, windowIds: string[]): Map<string, Set<string>> {
+    const result = new Map<string, Set<string>>();
+    if (windowIds.length === 0) return result;
+    const placeholders = windowIds.map(() => '?').join(',');
+    const rows = this.db.prepare(`
+      SELECT COALESCE(o.window_id, s.opportunity_id) AS window_id, s.delegate_id
+      FROM delegate_action_submissions s
+      LEFT JOIN delegate_action_opportunities o ON o.id = s.opportunity_id
+      WHERE s.run_id=? AND s.status='validated'
+        AND COALESCE(o.window_id, s.opportunity_id) IN (${placeholders})
+    `).all(runId, ...windowIds) as Array<{ window_id: string; delegate_id: string }>;
+    for (const row of rows) {
+      let set = result.get(row.window_id);
+      if (!set) { set = new Set(); result.set(row.window_id, set); }
+      set.add(row.delegate_id);
+    }
+    return result;
+  }
+
   /** §corrective S9 (§11.2): open room opportunities (turn/question
    * responders) scoped to the given windows only. */
   openRoomOpportunityResponders(runId: string, windowIds: string[]): Map<string, Set<string>> {

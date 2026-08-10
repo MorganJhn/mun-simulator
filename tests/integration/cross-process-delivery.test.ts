@@ -16,6 +16,9 @@ import { HarnessApplication } from '../../packages/application/src/index.js';
 import { buildServer } from '../../apps/api/src/server.js';
 import type { NewRuntimeEvent } from '../../packages/domain/src/runtime-event.js';
 
+const OPERATOR_TOKEN = 'cross-process-operator-token';
+process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;
+
 async function setup() {
   const root = mkdtempSync(join(tmpdir(), 'mun-xproc-'));
   const dbPath = join(root, 'db.sqlite');
@@ -42,7 +45,7 @@ async function readSse(base: string, runId: string, lastEventId: number, expecte
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const headers: Record<string, string> = { accept: 'text/event-stream' };
+    const headers: Record<string, string> = { accept: 'text/event-stream', authorization: `Bearer ${OPERATOR_TOKEN}` };
     if (lastEventId > 0) headers['last-event-id'] = String(lastEventId);
     const response = await fetch(`${base}/api/v2/runs/${runId}/live`, { headers, signal: controller.signal });
     const reader = response.body!.getReader();

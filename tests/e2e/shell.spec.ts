@@ -1,14 +1,10 @@
 import { expect, test } from '@playwright/test';
-import { advance, completeRun, createRun, openConference, openMore, pbpButtons } from './helpers.js';
-
-// e2e.ts sets this token for the API server; export listings are
-// operator_audit and therefore invisible to unauthenticated callers.
-const OPERATOR_HEADERS = { Authorization: 'Bearer e2e-operator-token', 'X-MUN-View': 'omniscient' };
+import { advance, apiGet, completeRun, createRun, openConference, openMore, pbpButtons } from './helpers.js';
 
 /** Poll the export listing until the async export command lands on disk. */
 async function waitForExports(page: import('@playwright/test').Page, runId: string): Promise<unknown[]> {
   for (let guard = 0; guard < 40; guard += 1) {
-    const rows = (await (await page.request.get(`/api/v1/runs/${runId}/exports`, { headers: OPERATOR_HEADERS })).json()) as unknown[];
+    const rows = (await apiGet<unknown[]>(page, `/api/v1/runs/${runId}/exports`));
     if (rows.length > 0) return rows;
     await page.waitForTimeout(250);
   }
@@ -120,10 +116,10 @@ test.describe('play-by-play (corrective §22-25)', () => {
     const run = await createRun(page);
     await openConference(page, run.id);
     await page.reload();
-    const before = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as { stepSeq: number };
+    const before = (await apiGet<{ stepSeq: number }>(page, `/api/v1/runs/${run.id}`));
     await page.getByRole('button', { name: 'Run next step' }).click();
     await expect(page.locator('.header-status')).toHaveText('PAUSED', { timeout: 20000 });
-    const step = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as { stepSeq: number };
+    const step = (await apiGet<{ stepSeq: number }>(page, `/api/v1/runs/${run.id}`));
     expect(step.stepSeq).toBe(before.stepSeq + 1);
   });
 
@@ -131,10 +127,10 @@ test.describe('play-by-play (corrective §22-25)', () => {
     const run = await createRun(page);
     await openConference(page, run.id);
     await page.reload();
-    const before = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as { stepSeq: number };
+    const before = (await apiGet<{ stepSeq: number }>(page, `/api/v1/runs/${run.id}`));
     await advance(page, 'run_to_pause', run.id);
     await expect(page.locator('.header-status')).toHaveText('PAUSED', { timeout: 20000 });
-    const step = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as { stepSeq: number };
+    const step = (await apiGet<{ stepSeq: number }>(page, `/api/v1/runs/${run.id}`));
     expect(step.stepSeq).toBeGreaterThan(before.stepSeq);
   });
 

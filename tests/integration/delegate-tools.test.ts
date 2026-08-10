@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { DelegateToolExecutor } from '../../packages/application/src/tool-executor.js';
-import { SimulationEngine } from '../../packages/engine/src/index.js';
+import { SimulationEngine } from '../../packages/application/src/simulation-engine.js';
 import type { ProviderAdapter, ProviderCallInput, ProviderCallResult } from '../../packages/providers/src/index.js';
 import { leasedAdvance } from '../../packages/test-support/src/index.js';
 
@@ -47,6 +47,42 @@ describe('provider tool loop',()=>{
     const root=mkdtempSync(join(tmpdir(),'mun-replay-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'scenarios'),join(root,'exports'));const run=await app.createRun({scenarioId:'smoke-paros'});const inputs:ProviderCallInput[]=[];
     const provider:ProviderAdapter={id:'replay-script',async countTokens(){return{tokens:1,method:'byte_estimated'};},async probe(){return{};},async complete(input):Promise<ProviderCallResult>{inputs.push(input);if(input.continuation<2)return{content:'',toolCalls:[{id:'same-read',name:'read_research_bank',arguments:{revision:'latest'}}],rawRequest:{},rawResponse:{},usage:{inputTokens:1,outputTokens:1}};return{content:'',toolCalls:[{id:'finish',name:'end_preparation',arguments:{outcome:'complete'}}],rawRequest:{},rawResponse:{},usage:{inputTokens:1,outputTokens:1}};}};
     await leasedAdvance(store, new SimulationEngine(store, provider), run.id);expect(inputs).toHaveLength(3);expect(inputs[2]!.messages).toContainEqual(expect.objectContaining({role:'tool',content:expect.not.stringContaining('duplicate_tool_call')}));expect(store.db.prepare("SELECT COUNT(*) AS n FROM tool_calls WHERE run_id=? AND provider_call_id='same-read'").get(run.id)).toMatchObject({n:1});store.close();
+  });
+  it('§Phase H: a replayed multi-tool assistant turn is sent exactly once (canonical outbound order)',async()=>{
+    const root=mkdtempSync(join(tmpdir(),'mun-replay-order-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'scenarios'),join(root,'exports'));const run=await app.createRun({scenarioId:'smoke-paros'});const delegateId=store.delegates(run.id)[0]!.id;
+    // Call-time snapshots: the live messages array is mutated in place by
+    // later rounds, so each round's outbound sequence must be captured when
+    // complete() runs, never read back from the shared reference.
+    const snapshots:Array<{delegateId:string;continuation:number;roles:Array<{role:string;toolCallId:string|undefined;toolCallIds:string[]|undefined}>}>=[];const tokenSnapshots:Array<{delegateId:string;continuation:number;roles:Array<{role:string;toolCallId:string|undefined;toolCallIds:string[]|undefined}>}>=[];const capture=(input:{delegateId:string;continuation:number;messages?:Array<{role:string;toolCallId?:string;toolCalls?:Array<{id:string}>}>})=>({delegateId:input.delegateId,continuation:input.continuation,roles:(input.messages ?? []).map((message)=>({role:message.role,toolCallId:message.toolCallId,toolCallIds:message.toolCalls?.map((call)=>call.id)}))});
+    const twoReads=(delegateId:string)=>[{id:`r1-${delegateId}`,name:'read_research_bank',arguments:{revision:'latest'}},{id:`r2-${delegateId}`,name:'read_research_bank',arguments:{revision:'latest'}}];
+    const provider:ProviderAdapter={id:'replay-order',async countTokens(input){tokenSnapshots.push(capture(JSON.parse(input.text) as {delegateId:string;continuation:number;messages:Array<{role:string;toolCallId?:string;toolCalls?:Array<{id:string}>}>}));return{tokens:1,method:'byte_estimated'};},async probe(){return{};},async complete(input):Promise<ProviderCallResult>{snapshots.push(capture(input));if(input.continuation===0||input.continuation===1)return{content:'',toolCalls:twoReads(input.delegateId),rawRequest:{},rawResponse:{},usage:{inputTokens:1,outputTokens:1}};return{content:'',toolCalls:[{id:`finish-${input.delegateId}`,name:'end_preparation',arguments:{outcome:'complete'}}],rawRequest:{},rawResponse:{},usage:{inputTokens:1,outputTokens:1}};}};
+    await leasedAdvance(store, new SimulationEngine(store, provider), run.id);
+    const rounds=snapshots.filter((entry)=>entry.delegateId===delegateId);
+    expect(rounds.length).toBe(3);
+    const replayRound=rounds[1]!;
+    // §48: the replay round's outbound tail is assistant(tool_calls) then
+    // ONE tool result per replayed call — never a duplicated assistant.
+    const tail=replayRound.roles.slice(-3).map((message)=>message.role);
+    expect(tail).toEqual(['assistant','tool','tool']);
+    const assistantTurns=replayRound.roles.filter((message)=>message.role==='assistant'&&Array.isArray(message.toolCallIds));
+    expect(assistantTurns).toHaveLength(1);
+    const toolCalls=assistantTurns[0]!.toolCallIds!;
+    expect(toolCalls).toEqual([`r1-${delegateId}`,`r2-${delegateId}`]);
+    const toolResults=replayRound.roles.slice(-2);
+    expect(toolResults.map((message)=>message.toolCallId)).toEqual([`r1-${delegateId}`,`r2-${delegateId}`]);
+    // The finish round continues AFTER the replayed results: its snapshot
+    // (captured before the terminal append) ends with the replayed
+    // assistant(tool_calls) + results, and every round carries exactly ONE
+    // assistant turn with tool calls — never a duplicated assistant.
+    const finishRound=rounds[2]!;
+    expect(finishRound.roles.slice(-3).map((message)=>message.role)).toEqual(['assistant','tool','tool']);
+    // Token/context accounting sees the corrected list: countTokens
+    // receives the same canonical message sequence for the replay round.
+    const tokenRound=tokenSnapshots.find((entry)=>entry.delegateId===delegateId&&entry.continuation===1);
+    expect(tokenRound).toBeDefined();
+    expect(tokenRound!.roles.slice(-3).map((message)=>message.role)).toEqual(['assistant','tool','tool']);
+    expect(tokenRound!.roles.filter((message)=>message.role==='assistant'&&Array.isArray(message.toolCallIds))).toHaveLength(1);
+    store.close();
   });
   it('replays a committed call ID when the same conference session receives it again',async()=>{
     const root=mkdtempSync(join(tmpdir(),'mun-session-replay-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'scenarios'),join(root,'exports'));const run=await app.createRun({scenarioId:'smoke-paros'});const delegates=store.delegates(run.id);const speaker=delegates[0]!;const inputs:ProviderCallInput[]=[];

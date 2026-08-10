@@ -8,7 +8,7 @@
  */
 import type { QueryClient } from '@tanstack/react-query';
 import { INVALIDATIONS } from './live-signals.js';
-import { workspaceKeys } from './query-keys.js';
+import { workspaceKeys, STREAM_PAGE_SIZE } from './query-keys.js';
 import type { LiveSignal, StreamMoment, StreamSnapshot } from '../types.js';
 
 /**
@@ -50,6 +50,16 @@ export function applyMomentBatchToCaches(queryClient: QueryClient, runId: string
     }
     if (!changed) return current;
     next.sort((a, b) => a.firstStreamSeq - b.firstStreamSeq || a.lastStreamSeq - b.lastStreamSeq);
+    // §37: keep the live-edge cache bounded. The edge must hold AT MOST the
+    // newest STREAM_PAGE_SIZE moments (the same bound as a server page):
+    // after merge + sort, trim to the newest page. Older moments belong to
+    // the stream-page caches (patched above by moment id), never the edge —
+    // so a long-lived run cannot grow the default screen unboundedly. The
+    // server `total`/hasEarlier semantics are untouched (they come from the
+    // snapshot, not from this cache).
+    if (next.length > STREAM_PAGE_SIZE) {
+      next = next.slice(-STREAM_PAGE_SIZE);
+    }
     return { ...current, moments: next, latestStreamSeq: latest };
   });
   // §15.3: index the batch by moment id ONCE — the page patch used to call

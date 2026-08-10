@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { createRun, openConference } from './helpers.js';
+import { apiGet, createRun, openConference } from './helpers.js';
 
 /**
  * §20.2 live activity before commit: activity starts → the live row renders
@@ -35,7 +35,7 @@ test('a running activity renders live before its step commits, then the same row
   expect(keysDuring.length).toBeGreaterThan(0);
 
   // The step has NOT committed yet — stepSeq unchanged.
-  const during = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as { stepSeq: number };
+  const during = (await apiGet<{ stepSeq: number }>(page, `/api/v1/runs/${run.id}`));
 
   // The command resolves only after the step commits; the SAME rows then
   // settle (no live dots, no duplicates — the running rows become the
@@ -49,6 +49,6 @@ test('a running activity renders live before its step commits, then the same row
   const keysAfter = await page.locator('.stream-bundle').evaluateAll((els) => els.map((el) => el.closest('[data-row-key]')?.getAttribute('data-row-key') ?? ''));
   for (const key of keysDuring) expect(keysAfter).toContain(key);
   expect(new Set(keysAfter).size).toBe(keysAfter.length);
-  const after = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as { stepSeq: number };
+  const after = (await apiGet<{ stepSeq: number }>(page, `/api/v1/runs/${run.id}`));
   expect(after.stepSeq).toBe(during.stepSeq + 1);
 });

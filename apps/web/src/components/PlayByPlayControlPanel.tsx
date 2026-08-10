@@ -24,7 +24,9 @@ export type PlayByPlayControlPanelProps = {
    * moments — the panel needs no invocation records. */
   liveActivities: Array<{ id: string; reason: string; startedAt: string }>;
   pending?: string | undefined;
-  onCommand: (type: ControlAction | 'export') => void;
+  // §Phase E: continue_deferred is an INTERNAL transition (server-side
+  // submission path only) — never part of the web control surface.
+  onCommand: (type: Exclude<ControlAction, 'continue_deferred'> | 'export') => void;
   onOpenRunDetails?: (() => void) | undefined;
   onRewind?: ((step: number) => void) | undefined;
   /** §19.6.6: true while viewing a historical step — all controls disabled. */

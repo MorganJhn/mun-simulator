@@ -9,9 +9,11 @@
  *     nothing at or below the cursor;
  *   - disconnect before the tail, then reconnect: the final client model
  *     (ordered visible frame-id list) equals an uninterrupted connection's;
- *   - a filtered (public) view: ordering holds but NO numeric adjacency is
- *     required (interleaved public/system/private events; the public frames
- *     are a strictly ascending subsequence with gaps).
+ *   - a filtered (committee public-record) stream: ordering holds but NO
+ *     numeric adjacency is required (interleaved public/system/private
+ *     events; the public frames are a strictly ascending subsequence with
+ *     gaps). The SSE edge is operator-audit only, so the filtered view is
+ *     asserted at the app level via `streamUpdates(…, 'committee_public_record')`.
  *
  * §18.3 — client-model equivalence through the web client's own reducer:
  * `LiveEnvelopeSink` (apps/web/src/api/live-envelope-sink.ts), the
@@ -32,9 +34,10 @@ import { LiveEnvelopeSink } from '../../apps/web/src/api/live-envelope-sink.js';
 import type { LiveUpdateEnvelope, StreamMoment } from '../../apps/web/src/types.js';
 import type { NewRuntimeEvent } from '../../packages/domain/src/runtime-event.js';
 
-// §18.3 needs omniscient tickets (minted only when a secret is configured);
-// §18.2 connections stay in the default public view.
-process.env.MUN_OPERATOR_TOKEN = 'sse-transcript-operator';
+// §18.3 needs operator stream tickets (minted only when a secret is
+// configured); §18.2 connections are operator-authenticated.
+const OPERATOR_TOKEN = 'sse-transcript-operator';
+process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;
 
 async function setup() {
   const root = mkdtempSync(join(tmpdir(), 'mun-sse-transcript-'));
@@ -78,13 +81,13 @@ function delay(ms: number): Promise<void> {
 function openStream(
   base: string,
   runId: string,
-  opts: { after?: number; ticket?: string },
+  opts: { after?: number; ticket?: string; token?: string },
 ): { frames: TranscriptFrame[]; closed: Promise<void>; abort: () => void } {
   const frames: TranscriptFrame[] = [];
   const controller = new AbortController();
   const url = `${base}/api/v2/runs/${runId}/live?after=${opts.after ?? 0}${opts.ticket ? `&ticket=${encodeURIComponent(opts.ticket)}` : ''}`;
   const closed = (async () => {
-    const response = await fetch(url, { signal: controller.signal, headers: { accept: 'text/event-stream' } });
+    const response = await fetch(url, { signal: controller.signal, headers: { accept: 'text/event-stream', ...(opts.token !== undefined ? { authorization: `Bearer ${opts.token}` } : {}) } });
     if (!response.ok || response.body === null) throw new Error(`SSE open failed with ${response.status}`);
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
@@ -156,7 +159,7 @@ describe('SSE transcript (§18.2)', () => {
       // backlog (the store, not the live fanout) — the exact path a
       // reconnecting client exercises.
       apiApp.spine.emitMany(Array.from({ length: total }, (_, index) => synthetic(run.id, tail + 1 + index)));
-      const stream = openStream(base, run.id, { after: tail });
+      const stream = openStream(base, run.id, { after: tail, token: OPERATOR_TOKEN });
       await waitForCount(stream.frames, total);
       stream.abort();
       await stream.closed;
@@ -180,7 +183,7 @@ describe('SSE transcript (§18.2)', () => {
       const firstBatch = 150;
       const secondBatch = 40;
       // Connection 1 reads a prefix of the stream.
-      const first = openStream(base, run.id, { after: tail });
+      const first = openStream(base, run.id, { after: tail, token: OPERATOR_TOKEN });
       apiApp.spine.emitMany(Array.from({ length: firstBatch }, (_, index) => synthetic(run.id, tail + 1 + index)));
       await waitForCount(first.frames, firstBatch);
       first.abort();
@@ -189,7 +192,7 @@ describe('SSE transcript (§18.2)', () => {
 
       // Connection 2 resumes from the last processed id; new events land
       // after it.
-      const second = openStream(base, run.id, { after: lastProcessedId });
+      const second = openStream(base, run.id, { after: lastProcessedId, token: OPERATOR_TOKEN });
       apiApp.spine.emitMany(Array.from({ length: secondBatch }, (_, index) => synthetic(run.id, lastProcessedId + 1 + index)));
       await waitForCount(second.frames, secondBatch);
       second.abort();
@@ -215,9 +218,9 @@ describe('SSE transcript (§18.2)', () => {
       const total = phase1Events + phase2Events;
 
       // Uninterrupted client: connected across BOTH emission phases.
-      const uninterrupted = openStream(base, run.id, { after: tail });
+      const uninterrupted = openStream(base, run.id, { after: tail, token: OPERATOR_TOKEN });
       // Interrupted client: disconnects after phase 1.
-      const interrupted = openStream(base, run.id, { after: tail });
+      const interrupted = openStream(base, run.id, { after: tail, token: OPERATOR_TOKEN });
 
       apiApp.spine.emitMany(Array.from({ length: phase1Events }, (_, index) => synthetic(run.id, tail + 1 + index)));
       await waitForCount(interrupted.frames, phase1Events);
@@ -235,7 +238,7 @@ describe('SSE transcript (§18.2)', () => {
 
       // Reconnect from the last processed id: the durable replay returns
       // exactly the events the disconnected client never saw.
-      const resumed = openStream(base, run.id, { after: interrupted.frames.at(-1)!.id });
+      const resumed = openStream(base, run.id, { after: interrupted.frames.at(-1)!.id, token: OPERATOR_TOKEN });
       await waitForCount(resumed.frames, total - readBeforeDisconnect);
       resumed.abort();
       await resumed.closed;
@@ -252,8 +255,8 @@ describe('SSE transcript (§18.2)', () => {
     }
   });
 
-  it('a public view emits a strictly ascending, non-contiguous subsequence', async () => {
-    const { apiApp, run, server, base } = await setup();
+  it('the committee public-record stream emits a strictly ascending, non-contiguous subsequence', async () => {
+    const { apiApp, run, server } = await setup();
     try {
       const tail = apiApp.spine.latestSeq(run.id);
       // Interleave: visible (public/system), hidden (private), visible, ...
@@ -268,12 +271,11 @@ describe('SSE transcript (§18.2)', () => {
       }));
       const visibleCount = pattern.filter((visibility) => visibility !== 'delegate_private').length;
 
-      const stream = openStream(base, run.id, { after: tail }); // default public view
-      await waitForCount(stream.frames, visibleCount);
-      stream.abort();
-      await stream.closed;
-
-      const ids = stream.frames.map((frame) => frame.id);
+      // The SSE edge is operator-audit only; the filtered committee
+      // public-record stream is asserted at the app level (the same
+      // buildLiveUpdate filter the SSE edge applies for that audience).
+      const updates = apiApp.streamUpdates(run.id, tail, pattern.length, 'committee_public_record');
+      const ids = updates.updates.map((update) => update.streamSeq);
       expect(ids).toHaveLength(visibleCount);
       // Ordering holds — the public frames are a strictly ascending
       // subsequence of the full stream.
@@ -281,7 +283,8 @@ describe('SSE transcript (§18.2)', () => {
       // No numeric adjacency is required: every visible frame is followed by
       // a hidden one, so consecutive frame ids always differ by > 1.
       for (let index = 1; index < ids.length; index += 1) expect(ids[index]! - ids[index - 1]!).toBeGreaterThan(1);
-      // Hidden (delegate-private) sequences never surface in the public view.
+      // Hidden (delegate-private) sequences never surface in the committee
+      // public-record stream.
       for (const id of hiddenIds) expect(ids).not.toContain(id);
     } finally {
       await server.close();
@@ -319,11 +322,11 @@ describe('client-model equivalence through LiveEnvelopeSink (§18.3)', () => {
   it('a disconnected-then-reconnected sink converges to the uninterrupted model', async () => {
     const { apiApp, run, server, base } = await setup();
     try {
-      // Omniscient ticket: both connections see every sequence contiguously,
-      // which makes the sink watermarks exact.
+      // Operator stream ticket: both connections see every sequence
+      // contiguously, which makes the sink watermarks exact.
       const ticketResponse = await fetch(`${base}/api/v1/runs/${run.id}/stream-ticket`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${process.env.MUN_OPERATOR_TOKEN}`, 'X-MUN-View': 'omniscient' },
+        headers: { Authorization: `Bearer ${process.env.MUN_OPERATOR_TOKEN}` },
         body: JSON.stringify({}),
       });
       expect(ticketResponse.status).toBe(200);

@@ -213,4 +213,49 @@ describe('delegate submission authorization (§6)', () => {
       await server.close();
     }
   });
+
+  it('Phase E: a validated HTTP submission wakes a run paused on a deferred window', async () => {
+    const { app, run, server, delegateId } = await setup('phase-e-http-wake');
+    process.env.MUN_PRINCIPAL_TOKENS = JSON.stringify({ 'principal-1': 'secret-1' });
+    try {
+      app.assignDelegateController(run.id, delegateId, 'human', 'principal-1');
+      // One budgeted step through the coordinator: the intent loop defers
+      // (no submission yet) and the run pauses with the worker released.
+      await app.executeCommand(run.id, 'phase-e-defer', 'advance_one_step');
+      const paused = app.controlView(run.id);
+      expect(paused.desiredState).toBe('paused');
+      expect(paused.blockingReason).toBe('awaiting_delegate_input');
+      expect(paused.executionMode).toBe('manual');
+      expect(paused.remainingStepBudget).toBe(1);
+      const stepBefore = app.getRun(run.id).stepSeq;
+      const opportunitiesBody = (await server.inject({ method: 'GET', url: `/api/v2/runs/${run.id}/opportunities`, headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } })).json();
+      const windows: Array<Record<string, unknown>> = Array.isArray(opportunitiesBody) ? opportunitiesBody : [];
+      const windowId = `win_${run.id}_motion_intent_${stepBefore + 1}`;
+      const window = windows.find((item) => String(item.id) === windowId);
+      expect(window).toBeDefined();
+      // The HTTP submission lands; the route triggers the internal
+      // continue_deferred wake — the coordinator settles the pending step
+      // with the PRESERVED one-step budget, then pauses again. No play
+      // command is issued.
+      const submitted = await server.inject({
+        method: 'POST',
+        url: `/api/v2/runs/${run.id}/opportunities/${String(window!.id)}/submissions`,
+        headers: { 'idempotency-key': 'phase-e-http-sub', authorization: 'Bearer secret-1', 'x-mun-delegate': delegateId },
+        payload: submissionBody(app.getRun(run.id), delegateId, String(window!.toolOpportunityId ?? window!.id)),
+      });
+      expect(submitted.statusCode).toBe(200);
+      const submittedBody = submitted.json();
+      expect(submittedBody !== null && typeof submittedBody === 'object' && 'status' in submittedBody && String(submittedBody.status)).toBe('validated');
+      await app.coordinator.waitForIdle(run.id);
+      expect(app.getRun(run.id).stepSeq).toBe(stepBefore + 1);
+      const after = app.controlView(run.id);
+      expect(after.desiredState).toBe('paused');
+      expect(after.blockingReason).toBeNull();
+      const motion = (app.store.db.prepare('SELECT COUNT(*) AS n FROM motions_v2 WHERE run_id=?').get(run.id) as { n: number }).n;
+      expect(motion).toBe(1);
+    } finally {
+      await server.close();
+      delete process.env.MUN_PRINCIPAL_TOKENS;
+    }
+  });
 });

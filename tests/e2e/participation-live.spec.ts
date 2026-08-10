@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { advance, createRun, openConference, OPERATOR_HEADERS } from './helpers.js';
+import { advance, apiGet, createRun, openConference, OPERATOR_HEADERS } from './helpers.js';
 
 /**
  * §20.3/§20.4: participation without commit + human submission resume —
@@ -16,11 +16,11 @@ import { advance, createRun, openConference, OPERATOR_HEADERS } from './helpers.
  */
 test('a deferred participation window opens and settles with live rail updates (§20.3/§20.4)', async ({ page }) => {
   const run = await createRun(page, 'participation-e2e');
-  const delegates = (await (await page.request.get(`/api/v1/runs/${run.id}/delegates`)).json()) as Array<{ id: string }>;
+  const delegates = (await apiGet<Array<{ id: string }>>(page, `/api/v1/runs/${run.id}/delegates`));
   const delegateId = delegates[0]!.id;
   // §corrective S7 (§9.6): the transition route (with expectedStepSeq) is
   // the only controller write path — the legacy POST /controllers is gone.
-  const initialState = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as { stepSeq: number };
+  const initialState = (await apiGet<{ stepSeq: number }>(page, `/api/v1/runs/${run.id}`));
   const assign = await page.request.post(`/api/v2/runs/${run.id}/delegates/${delegateId}/controller`, {
     headers: OPERATOR_HEADERS,
     data: { controllerType: 'human', expectedStepSeq: initialState.stepSeq },
@@ -30,7 +30,7 @@ test('a deferred participation window opens and settles with live rail updates (
   // Drive out of preparation onto the conference surface; the run pauses at
   // the natural boundary (motion window) with the delegate step ahead.
   await openConference(page, run.id);
-  const boundary = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as { stepSeq: number; phase: string; status: string };
+  const boundary = (await apiGet<{ stepSeq: number; phase: string; status: string }>(page, `/api/v1/runs/${run.id}`));
   expect(boundary.status).toBe('paused');
   expect(boundary.phase).toBe('motion_window');
   await expect(page.locator('.delegate-row').first()).toBeVisible({ timeout: 20000 });
@@ -45,7 +45,7 @@ test('a deferred participation window opens and settles with live rail updates (
   const opportunities = (await (await page.request.get(`/api/v2/runs/${run.id}/opportunities`, { headers: OPERATOR_HEADERS })).json()) as Array<{ id: string; kind: string; revision: number; status: string; toolOpportunityId: string | null; contextVersion: number }>;
   const window = opportunities.find((item) => item.kind === 'motion_intent' && item.status === 'open');
   expect(window).toBeDefined();
-  const runState = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as { stepSeq: number; phase: string; status: string };
+  const runState = (await apiGet<{ stepSeq: number; phase: string; status: string }>(page, `/api/v1/runs/${run.id}`));
   expect(runState.status).toBe('paused');
   expect(runState.stepSeq).toBe(boundary.stepSeq);
 
@@ -66,7 +66,7 @@ test('a deferred participation window opens and settles with live rail updates (
   // and settles the window — the rail drops the motion item live.
   await advance(page, 'advance_one_step', run.id);
   await expect(page.locator('.ws-participation')).not.toContainText('motion intent', { timeout: 60000 });
-  const after = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as { stepSeq: number };
+  const after = (await apiGet<{ stepSeq: number }>(page, `/api/v1/runs/${run.id}`));
   expect(after.stepSeq).toBeGreaterThan(runState.stepSeq);
   const settled = (await (await page.request.get(`/api/v2/runs/${run.id}/opportunities`, { headers: OPERATOR_HEADERS })).json()) as Array<{ id: string; status: string }>;
   expect(settled.find((item) => item.id === window!.id)?.status).toBe('settled');

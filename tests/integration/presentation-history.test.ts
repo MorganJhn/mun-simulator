@@ -62,7 +62,7 @@ describe('§17 presentation history association (DOC-03)', () => {
 
     // doc_a history: exactly the two doc_a sessions, each with ONLY its own
     // committed event and ONLY its own question — never the other's.
-    const historyA = app.presentationHistory(runId, 'doc_a', 'omniscient');
+    const historyA = app.presentationHistory(runId, 'doc_a', 'operator_audit');
     expect(historyA.map((entry) => entry.sessionId).sort()).toEqual([`${runId}_ses_a1`, `${runId}_ses_a2`]);
     const byId = new Map(historyA.map((entry) => [entry.sessionId, entry]));
     expect(byId.get(`${runId}_ses_a1`)!.committed).toHaveLength(1);
@@ -75,7 +75,7 @@ describe('§17 presentation history association (DOC-03)', () => {
     expect(historyA.some((entry) => entry.sessionId === `${runId}_ses_b1`)).toBe(false);
 
     // doc_b history: only the doc_b session, with the doc_b event.
-    const historyB = app.presentationHistory(runId, 'doc_b', 'omniscient');
+    const historyB = app.presentationHistory(runId, 'doc_b', 'operator_audit');
     expect(historyB.map((entry) => entry.sessionId)).toEqual([`${runId}_ses_b1`]);
     expect(historyB[0]!.committed).toHaveLength(1);
     expect(historyB[0]!.committed[0]).toMatchObject({ revision: 2 });

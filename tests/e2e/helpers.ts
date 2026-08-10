@@ -27,7 +27,7 @@ export async function createRun(page: Page, seed = 'e2e-seed', mockProfile: 'hap
  *  (the app catches up on its refetch/SSE cycle) before clicking. */
 export async function openConference(page: Page, id: string): Promise<void> {
   for (let attempt = 0; attempt < 6; attempt += 1) {
-    const run = (await (await page.request.get(`/api/v1/runs/${id}`)).json()) as { phase: string; status: string };
+    const run = (await apiGet<{ phase: string; status: string }>(page, `/api/v1/runs/${id}`));
     if (run.status === 'completed' || run.status === 'failed') break;
     if (run.phase !== 'preparation' && run.phase !== 'conference_reset') break;
     await advance(page, 'run_to_pause', id);
@@ -45,11 +45,7 @@ export async function openConference(page: Page, id: string): Promise<void> {
 /** Send an observer command over the API (§17: body command ID must match the header key). */
 export async function advance(page: Page, type: 'advance_one_step' | 'run_to_pause', id: string): Promise<void> {
   const commandId = `e2e-${type}-${Date.now()}-${Math.random()}`;
-  const response = await page.request.post(`/api/v1/runs/${id}/commands`, {
-    headers: { 'Idempotency-Key': commandId, Authorization: 'Bearer e2e-operator-token' },
-    data: { commandId, type },
-  });
-  expect(response.ok()).toBe(true);
+  await apiPost(page, `/api/v1/runs/${id}/commands`, { commandId, type }, { 'Idempotency-Key': commandId });
 }
 
 /** Wait for the run to reach a terminal state, driving it with run_to_pause.
@@ -57,7 +53,7 @@ export async function advance(page: Page, type: 'advance_one_step' | 'run_to_pau
  *  must cover the whole procedure. */
 export async function completeRun(page: Page, id: string): Promise<void> {
   for (let attempt = 0; attempt < 90; attempt += 1) {
-    const run = (await (await page.request.get(`/api/v1/runs/${id}`)).json()) as { status: string };
+    const run = (await apiGet<{ status: string }>(page, `/api/v1/runs/${id}`));
     if (run.status === 'completed' || run.status === 'failed') return;
     await advance(page, 'run_to_pause', id);
     await page.waitForTimeout(600);
@@ -70,7 +66,7 @@ export async function completeRun(page: Page, id: string): Promise<void> {
  *  public event is the motion window at step ~27). */
 export async function commitUntilPublicEvents(page: Page, id: string, max = 32): Promise<void> {
   for (let attempt = 0; attempt < max; attempt += 1) {
-    const transcript = (await (await page.request.get(`/api/v1/runs/${id}/transcript`)).json()) as unknown[];
+    const transcript = (await apiGet<unknown[]>(page, `/api/v1/runs/${id}/transcript`));
     if (transcript.length > 0) return;
     await advance(page, 'advance_one_step', id);
     await page.waitForTimeout(500);
@@ -110,12 +106,9 @@ export async function createSubstreamRun(page: Page, seed = 'substream-e2e'): Pr
     motionByRosterPosition[String(position)] = { motionType: 'unmoderated_caucus', purpose: 'Draft the verification annex', totalDurationSeconds: 300 };
   }
   const key = `e2e-substream-${Date.now()}`;
-  const response = await page.request.post('/api/v1/runs', {
-    headers: { 'Idempotency-Key': key },
-    data: { scenarioId: 'substream-2024', seed, mode: 'mock', mockProfile: 'happy_path', mockScripting: { motionByRosterPosition } },
-  });
-  expect(response.ok()).toBe(true);
-  const run = (await response.json()) as { id: string; seed: string };
+  const run = await apiPost<{ id: string; seed: string }>(page, '/api/v1/runs', {
+    scenarioId: 'substream-2024', seed, mode: 'mock', mockProfile: 'happy_path', mockScripting: { motionByRosterPosition },
+  }, { 'Idempotency-Key': key });
   // The old `/#workspace?run=` goto is dead: hash routing ignores the query
   // and lands on Runs. The app restores the selected run from sessionStorage
   // (mun-harness:selected-run), so stash the API run view — the same shape
@@ -123,7 +116,7 @@ export async function createSubstreamRun(page: Page, seed = 'substream-e2e'): Pr
   // once the run leaves preparation, so drive it out and open the Conference
   // surface (openConference stops at the first non-preparation boundary; the
   // unmoderated motion and its rooms follow in the motion window).
-  const runView = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as Record<string, unknown>;
+  const runView = (await apiGet<Record<string, unknown>>(page, `/api/v1/runs/${run.id}`));
   // Set the selected-run before the app boots (the page starts opaque until
   // the first navigation, so sessionStorage must be written via an init
   // script that runs before the app's own code).
@@ -133,20 +126,38 @@ export async function createSubstreamRun(page: Page, seed = 'substream-e2e'): Pr
   return run;
 }
 
-/** Operator view request: the dev operator token drives the omniscient
- *  substream endpoints (e2e API boots with MUN_OPERATOR_TOKEN=e2e-operator-token). */
-export const OPERATOR_HEADERS = { 'X-MUN-View': 'omniscient', Authorization: 'Bearer e2e-operator-token' };
+/** Operator request headers: the dev operator token authenticates every
+ *  run-data endpoint (e2e API boots with MUN_OPERATOR_TOKEN=e2e-operator-token).
+ *  There is no X-MUN-View mode anymore — the operator principal is the only
+ *  viewer. */
+export const OPERATOR_HEADERS = { Authorization: 'Bearer e2e-operator-token' };
 
-export async function substreams(page: Page, runId: string, view: 'omniscient' | 'public'): Promise<unknown> {
-  const headers = view === 'omniscient' ? OPERATOR_HEADERS : {};
-  const response = await page.request.get(`/api/v2/runs/${runId}/substreams`, { headers });
+/** Operator-authenticated GET of a run-data endpoint. */
+export async function apiGet<T>(page: Page, path: string): Promise<T> {
+  const response = await page.request.get(path, { headers: OPERATOR_HEADERS });
+  expect(response.ok()).toBe(true);
+  return response.json() as Promise<T>;
+}
+
+/** Operator-authenticated POST of a run-data endpoint. `extraHeaders` merge
+ *  over OPERATOR_HEADERS (e.g. Idempotency-Key). */
+export async function apiPost<T>(page: Page, path: string, data?: unknown, extraHeaders?: Record<string, string>): Promise<T> {
+  const response = await page.request.post(path, {
+    headers: { ...OPERATOR_HEADERS, ...extraHeaders },
+    data,
+  });
+  expect(response.ok()).toBe(true);
+  return response.json() as Promise<T>;
+}
+
+/** GET the operator substream lobby (every room of the run). */
+export async function substreams(page: Page, runId: string): Promise<unknown> {
+  const response = await page.request.get(`/api/v2/runs/${runId}/substreams`, { headers: OPERATOR_HEADERS });
   expect(response.ok()).toBe(true);
   return response.json();
 }
 
 /** GET an operator-view substream endpoint. */
 export async function substreamGet<T>(page: Page, path: string): Promise<T> {
-  const response = await page.request.get(path, { headers: OPERATOR_HEADERS });
-  expect(response.ok()).toBe(true);
-  return response.json() as Promise<T>;
+  return apiGet<T>(page, path);
 }

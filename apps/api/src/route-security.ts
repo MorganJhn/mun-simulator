@@ -1,5 +1,5 @@
 /**
- * §9 route security classification (audit remediation).
+ * §9 route security classification (audit remediation, Phase A).
  *
  * Every registered HTTP route MUST have an explicit class here; the
  * route-security matrix test walks the live Fastify route table and fails
@@ -7,40 +7,38 @@
  * anonymous requests. Keys use the normalized route pattern exactly as
  * Fastify prints it: `METHOD /path/:param`.
  *
- * Classes:
- * - public:       read-only public committee data (transcript, run metadata,
- *                 public stream/exports, view-scoped reads). Mock run
- *                 creation stays open (provider-backed creation is gated
- *                 inside the handler per SEC-01).
- * - delegate:     principal-aware routes where a delegate grant (or explicit
- *                 operator impersonation) is required to see/act; anonymous
- *                 public viewers still get the public projection.
- * - operator:     Chair/administrative: execution control, chair commands,
- *                 controllers, provider settings/probes, full state,
- *                 diagnostics/traces, private documents/notes, operator
- *                 exports, opportunity listings.
+ * Classes (Phase A: no public application mode):
+ * - public:       liveness only (`/health`). No run data, no session data,
+ *                 no creation surface. Everything else requires a principal.
+ * - delegate:     explicitly delegate-scoped APIs — substream reads/actions
+ *                 and participation submissions. Requires an authenticated
+ *                 principal (operator or delegate); delegate principals need
+ *                 the relevant grant. Anonymous requests are rejected.
+ * - operator:     the operator console: run lifecycle and metadata, stream,
+ *                 documents, motions, exports, diagnostics, control. Requires
+ *                 an operator principal.
  * - internal_e2e: e2e seed/script routes (registered only under MUN_E2E).
  */
 export type RouteSecurity = 'public' | 'delegate' | 'operator' | 'internal_e2e';
 
 export const ROUTE_SECURITY: Record<string, RouteSecurity> = {
-  // ---- health / settings / metadata (public) ----
+  // ---- health (liveness only) ----
   'GET /health': 'public',
-  'GET /api/v1/settings': 'public',
-  'GET /api/v1/scenarios': 'public',
+
+  // ---- settings / scenarios / provider probes (operator) ----
+  'GET /api/v1/settings': 'operator',
+  'GET /api/v1/scenarios': 'operator',
   'GET /api/v1/scenarios/:scenarioId': 'operator',
   'POST /api/v1/scenarios': 'operator',
   'PUT /api/v1/scenarios/:scenarioId': 'operator',
-
-  // ---- provider probes (operator) ----
   'POST /api/v1/provider-probe': 'operator',
   'POST /api/v1/providers/:providerId/probes': 'operator',
   'GET /api/v1/providers/probes': 'operator',
 
-  // ---- run lifecycle ----
-  'POST /api/v1/runs': 'public', // mock creation open; provider mode gated in-handler
-  'GET /api/v1/runs': 'public',
-  'GET /api/v1/runs/:runId': 'public',
+  // ---- run lifecycle (operator; creation is an operator operation) ----
+  'POST /api/v1/runs': 'operator',
+  'GET /api/v1/runs': 'operator',
+  'GET /api/v1/runs/:runId': 'operator',
 
   // ---- execution control + full state (operator) ----
   'POST /api/v1/runs/:runId/commands': 'operator',
@@ -74,7 +72,7 @@ export const ROUTE_SECURITY: Record<string, RouteSecurity> = {
   'POST /api/v2/runs/:runId/delegates/:delegateId/position-paper/revisions': 'operator',
   'POST /api/v2/runs/:runId/delegates/:delegateId/position-paper/submit': 'operator',
 
-  // ---- diagnostics / traces (operator via view amplification) ----
+  // ---- diagnostics / traces (operator) ----
   'GET /api/v1/runs/:runId/delegates/:delegateId/debug': 'operator',
   'GET /api/v1/runs/:runId/invocations': 'operator',
   'GET /api/v1/runs/:runId/provider-calls': 'operator',
@@ -87,34 +85,35 @@ export const ROUTE_SECURITY: Record<string, RouteSecurity> = {
   'GET /api/v2/runs/:runId/activities/:activityId/trace': 'operator',
   'GET /api/v2/runs/:runId/steps/:stepId': 'operator',
 
-  // ---- public record / stream surfaces ----
-  'GET /api/v1/runs/:runId/steps': 'public', // type-name summaries only
-  'GET /api/v1/runs/:runId/events': 'public', // view-scoped: public events only
-  'GET /api/v1/runs/:runId/transcript': 'public',
-  'GET /api/v1/runs/:runId/delegates': 'public',
-  'GET /api/v2/runs/:runId/stream': 'public',
-  'GET /api/v2/runs/:runId/stream-updates': 'public',
-  'GET /api/v2/runs/:runId/live': 'public',
+  // ---- run record surfaces (operator console; domain visibility stays
+  // internal for transcript/export projections) ----
+  'GET /api/v1/runs/:runId/steps': 'operator',
+  'GET /api/v1/runs/:runId/events': 'operator',
+  'GET /api/v1/runs/:runId/transcript': 'operator',
+  'GET /api/v1/runs/:runId/delegates': 'operator',
+  'GET /api/v2/runs/:runId/stream': 'operator',
+  'GET /api/v2/runs/:runId/stream-updates': 'operator',
+  'GET /api/v2/runs/:runId/live': 'operator',
 
-  // ---- public document/presentation/motion reads (view-scoped) ----
-  'GET /api/v2/runs/:runId/motions': 'public',
-  'GET /api/v2/runs/:runId/motions/:motionId': 'public',
-  'GET /api/v2/runs/:runId/documents': 'public',
-  'GET /api/v2/runs/:runId/documents/:documentId': 'public',
-  'GET /api/v2/runs/:runId/documents/:documentId/revisions': 'public',
-  'GET /api/v2/runs/:runId/documents/:documentId/revisions/:revision': 'public',
-  'GET /api/v2/runs/:runId/sessions/:sessionId/questions': 'public',
-  'GET /api/v2/runs/:runId/documents/:documentId/presentations': 'public',
+  // ---- document/presentation/motion reads (operator console) ----
+  'GET /api/v2/runs/:runId/motions': 'operator',
+  'GET /api/v2/runs/:runId/motions/:motionId': 'operator',
+  'GET /api/v2/runs/:runId/documents': 'operator',
+  'GET /api/v2/runs/:runId/documents/:documentId': 'operator',
+  'GET /api/v2/runs/:runId/documents/:documentId/revisions': 'operator',
+  'GET /api/v2/runs/:runId/documents/:documentId/revisions/:revision': 'operator',
+  'GET /api/v2/runs/:runId/sessions/:sessionId/questions': 'operator',
+  'GET /api/v2/runs/:runId/documents/:documentId/presentations': 'operator',
 
-  // ---- exports ----
-  'POST /api/v1/runs/:runId/exports': 'operator', // operator export generation
-  'GET /api/v1/runs/:runId/exports': 'public', // view-scoped: public exports only
+  // ---- exports (operator) ----
+  'POST /api/v1/runs/:runId/exports': 'operator',
+  'GET /api/v1/runs/:runId/exports': 'operator',
   'GET /api/v1/runs/:runId/exports/*': 'operator',
 
-  // ---- stream ticket (omniscient view only; mintable only with a secret) ----
+  // ---- stream ticket (operator stream tickets only) ----
   'POST /api/v1/runs/:runId/stream-ticket': 'operator',
 
-  // ---- substreams (delegate grant amplification) ----
+  // ---- substreams (delegate-class: authenticated principal + grant) ----
   'GET /api/v2/runs/:runId/substreams': 'delegate',
   'GET /api/v2/runs/:runId/substreams/:roomId': 'delegate',
   'GET /api/v2/runs/:runId/substreams/:roomId/messages': 'delegate',

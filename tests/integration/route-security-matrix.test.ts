@@ -2,13 +2,16 @@
  * PRIV-03 / §9: the API route-security matrix.
  *
  * Walks the LIVE Fastify route table and enforces the explicit security
- * classification:
+ * classification (Phase A: operator-only authorization — there is no
+ * anonymous application access):
  *  - every registered route MUST have a class in ROUTE_SECURITY (a new
  *    sensitive route added without a class fails this test);
  *  - every class entry MUST be registered (stale entries fail);
  *  - operator-class routes MUST reject anonymous requests with 403 and
  *    accept an authenticated operator principal;
- *  - public/delegate-class routes MUST NOT reject anonymous requests.
+ *  - delegate-class routes MUST reject anonymous requests (403/400, never
+ *    2xx/500) and accept an authenticated operator principal;
+ *  - `GET /health` is the ONLY public route and accepts anonymous.
  */
 import { describe, expect, it } from 'vitest';
 import { mkdtempSync } from 'node:fs';
@@ -127,28 +130,44 @@ describe('API route-security matrix (§9)', () => {
       // validation runs first. Never 2xx (data served) or 500.
       expect([403, 400], `${route.method} ${url} anonymous`).toContain(anonymous.statusCode);
       const authenticated = await server.inject(route.method === 'POST'
-        ? { method: 'POST', url, payload: {}, headers: { 'idempotency-key': 'matrix-key', authorization: `Bearer ${OPERATOR_TOKEN}`, 'x-mun-view': 'omniscient' } }
-        : { method: 'GET', url, headers: { 'idempotency-key': 'matrix-key', authorization: `Bearer ${OPERATOR_TOKEN}`, 'x-mun-view': 'omniscient' } });
+        ? { method: 'POST', url, payload: {}, headers: { 'idempotency-key': 'matrix-key', authorization: `Bearer ${OPERATOR_TOKEN}` } }
+        : { method: 'GET', url, headers: { 'idempotency-key': 'matrix-key', authorization: `Bearer ${OPERATOR_TOKEN}` } });
       expect(authenticated.statusCode, `${route.method} ${url} authenticated`).not.toBe(403);
       expect(authenticated.statusCode, `${route.method} ${url} authenticated`).not.toBe(500);
     }
     await server.close();
   });
 
-  it('public and delegate-class routes never reject anonymous requests', async () => {
+  it('the only public route is GET /health; it accepts anonymous requests', async () => {
     const { server } = await boot();
     const routes = parseRouteTable(server.printRoutes());
-    const openRoutes = routes.filter((route) => {
-      const security = ROUTE_SECURITY[`${route.method} ${route.path}`];
-      return (security === 'public' || security === 'delegate') && !SSE_PATHS.has(route.path);
-    });
-    for (const route of openRoutes) {
+    const publicRoutes = routes.filter((route) => ROUTE_SECURITY[`${route.method} ${route.path}`] === 'public');
+    expect(publicRoutes.map((route) => `${route.method} ${route.path}`)).toEqual(['GET /health']);
+    const health = await server.inject({ method: 'GET', url: '/health' });
+    expect(health.statusCode).toBe(200);
+    await server.close();
+  });
+
+  it('delegate-class routes reject anonymous requests and accept an operator principal', async () => {
+    const { server } = await boot();
+    const routes = parseRouteTable(server.printRoutes());
+    const delegateRoutes = routes.filter((route) => ROUTE_SECURITY[`${route.method} ${route.path}`] === 'delegate' && !SSE_PATHS.has(route.path));
+    expect(delegateRoutes.length).toBeGreaterThan(0);
+    for (const route of delegateRoutes) {
       const url = concreteUrl(route.path);
-      const response = await server.inject(route.method === 'POST'
+      // Anonymous is rejected: 403 from the principal gate, or 400 when
+      // Fastify schema validation runs first. Never 2xx (data served) or 500.
+      const anonymous = await server.inject(route.method === 'POST'
         ? { method: 'POST', url, payload: {}, headers: { 'idempotency-key': 'matrix-key' } }
         : { method: 'GET', url, headers: { 'idempotency-key': 'matrix-key' } });
-      expect(response.statusCode, `${route.method} ${url}`).not.toBe(403);
-      expect(response.statusCode, `${route.method} ${url}`).not.toBe(500);
+      expect([403, 400], `${route.method} ${url} anonymous`).toContain(anonymous.statusCode);
+      // An authenticated operator principal passes the gate (subsequent
+      // validation or missing resources may still 400/404, never 403/500).
+      const authenticated = await server.inject(route.method === 'POST'
+        ? { method: 'POST', url, payload: {}, headers: { 'idempotency-key': 'matrix-key', authorization: `Bearer ${OPERATOR_TOKEN}` } }
+        : { method: 'GET', url, headers: { 'idempotency-key': 'matrix-key', authorization: `Bearer ${OPERATOR_TOKEN}` } });
+      expect(authenticated.statusCode, `${route.method} ${url} authenticated`).not.toBe(403);
+      expect(authenticated.statusCode, `${route.method} ${url} authenticated`).not.toBe(500);
     }
     await server.close();
   });

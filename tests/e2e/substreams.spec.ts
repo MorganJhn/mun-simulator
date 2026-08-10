@@ -8,16 +8,16 @@
  * ephemeral).
  */
 import { expect, test } from '@playwright/test';
-import { completeRun, createSubstreamRun, substreamGet, substreams } from './helpers.js';
+import { apiGet, apiPost, completeRun, createSubstreamRun, substreamGet, substreams } from './helpers.js';
 
 test.describe('phase 4 substreams', () => {
-  test('unmoderated motion passes; session opens; three rooms negotiate; invite-only room is hidden from the public lobby', async ({ page }) => {
+  test('unmoderated motion passes; session opens; three rooms negotiate; invite-only room is hidden from the delegate lobby', async ({ page }) => {
     const run = await createSubstreamRun(page);
     await completeRun(page, run.id);
 
     // Sanitized milestones reached the public transcript; private room
     // message text never did.
-    const transcript = (await (await page.request.get(`/api/v1/runs/${run.id}/transcript`)).json()) as Array<{ type: string; content: string }>;
+    const transcript = (await apiGet<Array<{ type: string; content: string }>>(page, `/api/v1/runs/${run.id}/transcript`));
     const joined = transcript.map((entry) => `${entry.type} ${entry.content}`).join('\n');
     expect(joined).toContain('substream.unmoderated_caucus_opened');
     expect(joined).toContain('substream.cycle_settled');
@@ -25,9 +25,9 @@ test.describe('phase 4 substreams', () => {
     expect(joined).not.toContain('concrete verification measures');
     expect(joined).not.toContain('reiterates support for the verification annex');
 
-    // Operator lobby lists all three rooms; the public lobby sees only the
+    // Operator lobby lists all three rooms; the delegate lobby sees only the
     // two discoverable ones (invite_only hidden, §15/§16).
-    const operator = (await substreams(page, run.id, 'omniscient')) as { rooms: Array<{ id: string; access: string; status: string; persistence: string }> };
+    const operator = (await substreams(page, run.id)) as { rooms: Array<{ id: string; access: string; status: string; persistence: string }> };
     expect(operator.rooms).toHaveLength(3);
     const accesses = operator.rooms.map((room) => room.access).sort();
     expect(accesses).toEqual(['invite_only', 'open', 'request_to_join']);
@@ -39,20 +39,34 @@ test.describe('phase 4 substreams', () => {
     expect(persistent.length).toBe(1);
     expect(persistent[0]!.status).toBe('dormant');
 
-    const publicView = (await substreams(page, run.id, 'public')) as { rooms: Array<{ id: string }> };
-    expect(publicView.rooms).toHaveLength(2);
-    expect(publicView.rooms.every((room) => room.id !== operator.rooms.find((room) => room.access === 'invite_only')!.id)).toBe(true);
+    // A delegate principal reads the same lobby through the delegate_private
+    // projection: grants come from an active human controller assignment
+    // (MUN_PRINCIPAL_TOKENS maps e2e-delegate → e2e-delegate-secret), and the
+    // invite_only room is hidden from the delegate lobby.
+    const runView = (await apiGet<{ stepSeq: number }>(page, `/api/v1/runs/${run.id}`));
+    const roster = (await apiGet<Array<{ id: string }>>(page, `/api/v1/runs/${run.id}/delegates`));
+    const delegateId = roster[0]!.id;
+    await apiPost(page, `/api/v2/runs/${run.id}/delegates/${delegateId}/controller`, {
+      controllerType: 'human', principalId: 'e2e-delegate', expectedStepSeq: runView.stepSeq,
+    }, { 'Idempotency-Key': `e2e-delegate-${Date.now()}` });
+    const delegateResponse = await page.request.get(`/api/v2/runs/${run.id}/substreams`, {
+      headers: { Authorization: 'Bearer e2e-delegate-secret', 'X-MUN-Delegate': delegateId },
+    });
+    expect(delegateResponse.status()).toBe(200);
+    const delegateLobby = (await delegateResponse.json()) as { rooms: Array<{ id: string }> };
+    expect(delegateLobby.rooms).toHaveLength(2);
+    expect(delegateLobby.rooms.every((room) => room.id !== operator.rooms.find((room) => room.access === 'invite_only')!.id)).toBe(true);
 
     // The parent session closed deterministically after exactly two cycles.
-    const runView = (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()) as { status: string };
-    expect(runView.status).toBe('completed');
+    const completed = (await apiGet<{ status: string }>(page, `/api/v1/runs/${run.id}`));
+    expect(completed.status).toBe('completed');
   });
 
   test('document workspace receives structured operations; budgets and members are visible in the operator room view', async ({ page }) => {
     const run = await createSubstreamRun(page);
     await completeRun(page, run.id);
 
-    const operator = (await substreams(page, run.id, 'omniscient')) as { rooms: Array<{ id: string; kind: string }> };
+    const operator = (await substreams(page, run.id)) as { rooms: Array<{ id: string; kind: string }> };
     const workspaceRoom = operator.rooms.find((room) => room.kind === 'document_workspace')!;
     const detail = await substreamGet<{
       room: { id: string };
@@ -90,7 +104,7 @@ test.describe('phase 4 substreams', () => {
     // Single-step advances expose the mid-conversation window that
     // run_to_pause skips past (one command settles many room turns).
     for (let attempt = 0; attempt < 90 && roomId === null; attempt += 1) {
-      const operator = (await substreams(page, run.id, 'omniscient')) as { rooms: Array<{ id: string; status: string; latestRoomSeq: number }> };
+      const operator = (await substreams(page, run.id)) as { rooms: Array<{ id: string; status: string; latestRoomSeq: number }> };
       const growing = operator.rooms.find((room) => room.status === 'active' && room.latestRoomSeq > 0 && room.latestRoomSeq < 13);
       if (growing) {
         roomId = growing.id;

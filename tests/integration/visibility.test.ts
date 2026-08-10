@@ -1,12 +1,13 @@
 /**
- * Addendum §12/Phase 0 §F: visibility enforcement, principal authorization,
- * and run isolation.
+ * §remediation Phase A: operator-only authorization, the committee public
+ * record, and run isolation.
  *
- * §F1 X-MUN-View / ?view are display preferences, never authorization:
- * omniscient requires a trusted operator principal (Authorization: Bearer
- * <MUN_OPERATOR_TOKEN>); everything else resolves to public and private
- * endpoints reject with 403 BEFORE touching the store. §12.4 every entity
- * query is scoped by run_id; §12.5 required tests.
+ * There is no public mode and no X-MUN-View request header: every run
+ * surface is operator-gated (or delegate-class), and anonymous requests are
+ * rejected with 403 before touching the store. The committee public record
+ * (public/system moments) is an internal projection used by
+ * transcript/export generation — never a user-selectable request mode.
+ * §12.4 every entity query is scoped by run_id; §12.5 required tests.
  */
 import { describe, expect, it } from 'vitest';
 import { mkdtempSync } from 'node:fs';
@@ -38,9 +39,8 @@ async function setup() {
   return { store, app, runA, runB, server, base };
 }
 
-async function get(base: string, path: string, view?: string, operator = false): Promise<{ status: number; body: unknown }> {
+async function get(base: string, path: string, operator = false): Promise<{ status: number; body: unknown }> {
   const headers: Record<string, string> = {};
-  if (view !== undefined) headers['x-mun-view'] = view;
   if (operator) headers['authorization'] = `Bearer ${OPERATOR_TOKEN}`;
   const response = await fetch(`${base}${path}`, { headers });
   const text = await response.text();
@@ -70,106 +70,124 @@ describe('visibility enforcement and run isolation (§12)', () => {
   it('activity + trace of run A cannot be fetched through run B URL over HTTP', async () => {
     const { app, runA, runB, server, base } = await setup();
     const activityId = (app.store.db.prepare('SELECT id FROM activities WHERE run_id=? LIMIT 1').get(runA.id) as { id: string }).id;
-    const omni = { 'x-mun-view': 'omniscient', authorization: `Bearer ${OPERATOR_TOKEN}` };
-    const crossActivity = await fetch(`${base}/api/v2/runs/${runB.id}/activities/${activityId}`, { headers: omni });
+    const auth = { authorization: `Bearer ${OPERATOR_TOKEN}` };
+    const crossActivity = await fetch(`${base}/api/v2/runs/${runB.id}/activities/${activityId}`, { headers: auth });
     expect(crossActivity.status).toBe(404);
-    const crossTrace = await fetch(`${base}/api/v2/runs/${runB.id}/activities/${activityId}/trace`, { headers: omni });
+    const crossTrace = await fetch(`${base}/api/v2/runs/${runB.id}/activities/${activityId}/trace`, { headers: auth });
     expect(crossTrace.status).toBe(404);
-    const ownActivity = await fetch(`${base}/api/v2/runs/${runA.id}/activities/${activityId}`, { headers: omni });
+    const ownActivity = await fetch(`${base}/api/v2/runs/${runA.id}/activities/${activityId}`, { headers: auth });
     expect(ownActivity.status).toBe(200);
     await server.close();
   });
 
-  it('public mode receives no delegate-private events and no private diagnostics', async () => {
+  it('operator requests see the committee public record; anonymous record surfaces are rejected', async () => {
     const { app, runA, server, base } = await setup();
-    const events = await get(base, `/api/v1/runs/${runA.id}/events`, 'public');
+    // Internal projection: the committee public record carries only
+    // public/system moments.
+    const snapshot = app.streamSnapshot(runA.id, { limit: 500 }, 'committee_public_record');
+    expect(snapshot.moments.length).toBeGreaterThan(0);
+    expect(snapshot.moments.every((moment) => moment.visibility === 'public' || moment.visibility === 'system')).toBe(true);
+    // The public event repository rows are exactly the public subset.
+    const publicRows = app.store.events(runA.id, 'public');
+    expect(publicRows.length).toBeGreaterThan(0);
+    expect(publicRows.every((row) => row.visibility === 'public')).toBe(true);
+    // The operator reads the full record; the transcript route serves the
+    // public-only projection.
+    const events = await get(base, `/api/v1/runs/${runA.id}/events`, true);
     expect(events.status).toBe(200);
-    const rows = events.body as Array<{ visibility?: string }>;
-    expect(rows.length).toBeGreaterThan(0);
-    expect(rows.every((row) => row.visibility === undefined || row.visibility === 'public' || row.visibility === 'system')).toBe(true);
-    // Private diagnostics are rejected before any store query.
+    expect((events.body as unknown[]).length).toBeGreaterThan(0);
+    const transcript = await get(base, `/api/v1/runs/${runA.id}/transcript`, true);
+    expect(transcript.status).toBe(200);
+    expect((transcript.body as Array<{ visibility?: string }>).every((row) => row.visibility === undefined || row.visibility === 'public')).toBe(true);
+    // The same record surfaces reject anonymous callers outright.
+    for (const path of [
+      `/api/v1/runs/${runA.id}/events`,
+      `/api/v1/runs/${runA.id}/transcript`,
+      `/api/v2/runs/${runA.id}/stream`,
+      `/api/v2/runs/${runA.id}/live`,
+    ]) {
+      const denied = await get(base, path);
+      expect(denied.status, path).toBe(403);
+      expect(['principal_required', 'visibility_forbidden'], path).toContain((denied.body as { error?: { code?: string } }).error?.code);
+    }
+    await server.close();
+  });
+
+  it('operator-audit diagnostics require an operator principal; anonymous is rejected', async () => {
+    const { app, runA, server, base } = await setup();
+    const delegateId = (app.store.delegates(runA.id)[0] as { id: string }).id;
+    const stepId = (app.store.db.prepare('SELECT id FROM resolution_steps WHERE run_id=? LIMIT 1').get(runA.id) as { id: string }).id;
+    // Anonymous requests never reach the diagnostics.
+    const denied = await get(base, `/api/v1/runs/${runA.id}/invocations`);
+    expect(denied.status).toBe(403);
+    expect((denied.body as { error?: { code?: string } }).error?.code).toBe('visibility_forbidden');
+    // The operator token grants every operator-audit surface.
     for (const path of [
       `/api/v1/runs/${runA.id}/invocations`,
       `/api/v1/runs/${runA.id}/provider-calls`,
       `/api/v1/runs/${runA.id}/tool-calls`,
       `/api/v1/runs/${runA.id}/context`,
       `/api/v1/runs/${runA.id}/traces`,
-      `/api/v1/runs/${runA.id}/delegates/${(app.store.delegates(runA.id)[0] as { id: string }).id}/debug`,
-      `/api/v2/runs/${runA.id}/steps/${(app.store.db.prepare('SELECT id FROM resolution_steps WHERE run_id=? LIMIT 1').get(runA.id) as { id: string }).id}`,
+      `/api/v1/runs/${runA.id}/delegates/${delegateId}/debug`,
+      `/api/v2/runs/${runA.id}/steps/${stepId}`,
+      `/api/v2/runs/${runA.id}/stream?limit=10`,
     ]) {
-      const response = await get(base, path, 'public');
-      expect(response.status).toBe(403);
-      expect((response.body as { error?: { code?: string } }).error?.code).toBe('visibility_forbidden');
+      const response = await get(base, path, true);
+      expect(response.status, path).toBe(200);
+    }
+    const invocations = await get(base, `/api/v1/runs/${runA.id}/invocations`, true);
+    expect((invocations.body as unknown[]).length).toBeGreaterThan(0);
+    await server.close();
+  });
+
+  it('unauthenticated requests are rejected everywhere', async () => {
+    const { runA, server, base } = await setup();
+    // Operator-class run record surfaces: 403 from the operator gate.
+    const operatorPaths = [
+      `/api/v1/runs/${runA.id}/events`,
+      `/api/v1/runs/${runA.id}/invocations`,
+      `/api/v2/runs/${runA.id}/stream`,
+      `/api/v1/runs/${runA.id}/transcript`,
+      `/api/v1/runs/${runA.id}/delegates`,
+      `/api/v2/runs/${runA.id}/documents`,
+    ];
+    for (const path of operatorPaths) {
+      const denied = await get(base, path);
+      expect(denied.status, path).toBe(403);
+      expect((denied.body as { error?: { code?: string } }).error?.code, path).toBe('visibility_forbidden');
+    }
+    // The live stream and delegate-class substreams reject with
+    // principal_required — there is no anonymous fallback.
+    for (const path of [
+      `/api/v2/runs/${runA.id}/live`,
+      `/api/v2/runs/${runA.id}/substreams`,
+    ]) {
+      const denied = await get(base, path);
+      expect(denied.status, path).toBe(403);
+      expect((denied.body as { error?: { code?: string } }).error?.code, path).toBe('principal_required');
     }
     await server.close();
   });
 
-  it('omniscient mode requires an operator principal and receives the permitted private diagnostics', async () => {
+  it('the stream projection is one timeline; the committee public record is the read-time subset (§22.15, §remediation S2)', async () => {
     const { app, runA, server, base } = await setup();
-    // §F1: the header alone must NOT elevate — no operator principal → 403.
-    const denied = await get(base, `/api/v1/runs/${runA.id}/invocations`, 'omniscient');
-    expect(denied.status).toBe(403);
-    expect((denied.body as { error?: { code?: string } }).error?.code).toBe('visibility_forbidden');
-    // An operator principal may request the private diagnostics.
-    const invocations = await get(base, `/api/v1/runs/${runA.id}/invocations`, 'omniscient', true);
-    expect(invocations.status).toBe(200);
-    expect((invocations.body as unknown[]).length).toBeGreaterThan(0);
-    const calls = await get(base, `/api/v1/runs/${runA.id}/provider-calls`, 'omniscient', true);
-    expect(calls.status).toBe(200);
-    const delegateId = (app.store.delegates(runA.id)[0] as { id: string }).id;
-    const debug = await get(base, `/api/v1/runs/${runA.id}/delegates/${delegateId}/debug`, 'omniscient', true);
-    expect(debug.status).toBe(200);
-    const stepId = (app.store.db.prepare('SELECT id FROM resolution_steps WHERE run_id=? LIMIT 1').get(runA.id) as { id: string }).id;
-    const step = await get(base, `/api/v2/runs/${runA.id}/steps/${stepId}`, 'omniscient', true);
-    expect(step.status).toBe(200);
-    // §F1: the query parameter is equally inert without a principal.
-    const queryDenied = await fetch(`${base}/api/v2/runs/${runA.id}/stream?limit=10&view=omniscient`);
-    expect(queryDenied.status).toBe(200); // public view is served, not elevated
-    await server.close();
-  });
-
-  it('a request without the header defaults to public (remote-safe)', async () => {
-    const { runA, server, base } = await setup();
-    // No X-MUN-View header: behaves exactly like public.
-    const events = await get(base, `/api/v1/runs/${runA.id}/events`);
-    expect(events.status).toBe(200);
-    expect((events.body as Array<{ visibility?: string }>).every((row) => row.visibility === undefined || row.visibility === 'public' || row.visibility === 'system')).toBe(true);
-    const invocations = await get(base, `/api/v1/runs/${runA.id}/invocations`);
-    expect(invocations.status).toBe(403);
-    // The v2 stream in public view contains no delegate-private moments.
-    const stream = await get(base, `/api/v2/runs/${runA.id}/stream?limit=500`);
-    expect(stream.status).toBe(200);
-    const moments = (stream.body as { moments: Array<{ visibility: string }> }).moments;
-    expect(moments.every((moment) => moment.visibility === 'public' || moment.visibility === 'system')).toBe(true);
-    await server.close();
-  });
-
-  it('omniscient stream projection contains no private data; private events flow on the event stream (§22.15, §remediation S2)', async () => {
-    const { app, runA, server, base } = await setup();
-    const omni = await get(base, `/api/v2/runs/${runA.id}/stream?limit=500`, 'omniscient', true);
-    const publicStream = await get(base, `/api/v2/runs/${runA.id}/stream?limit=500`, 'public');
-    const omniMoments = (omni.body as { moments: Array<{ visibility: string }> }).moments;
-    const publicMoments = (publicStream.body as { moments: Array<{ visibility: string }> }).moments;
-    // §remediation S2: the projection is the OPERATOR proceedings stream.
-    // Omniscient activity moments materialize for the operator; delegate-
-    // private content never materializes. Public viewers get the same
-    // projection filtered at read time to public/system only.
+    const omni = await get(base, `/api/v2/runs/${runA.id}/stream?limit=500`, true);
+    expect(omni.status).toBe(200);
+    const omniMoments = (omni.body as { moments: Array<{ visibility: string; id?: string }> }).moments;
+    const publicSnapshot = app.streamSnapshot(runA.id, { limit: 500 }, 'committee_public_record');
+    const publicMoments = publicSnapshot.moments;
+    // The operator stream carries public/system/omniscient activity moments;
+    // delegate-private content never materializes.
     expect(omniMoments.every((moment) => moment.visibility === 'public' || moment.visibility === 'system' || moment.visibility === 'omniscient')).toBe(true);
+    // The committee public record is exactly the public/system subset of the
+    // same projection — read-time filtering, no second timeline.
     expect(publicMoments.every((moment) => moment.visibility === 'public' || moment.visibility === 'system')).toBe(true);
-    // The run executes activities, so the operator slice is strictly larger
-    // than the public slice — and the public slice is exactly the public
-    // subset of the operator slice (read-time filtering, no second timeline).
     expect(omniMoments.length).toBeGreaterThan(publicMoments.length);
-    const omniIds = new Set(omniMoments.map((moment) => (moment as { id?: string }).id ?? ''));
-    expect(publicMoments.every((moment) => omniIds.has((moment as { id?: string }).id ?? ''))).toBe(true);
-    // Private content still reaches omniscient viewers through the runtime
-    // event stream (delegate_private events are stored, not projected).
-    const privateEvents = (app.spine.store.list(runA.id, 0, 10000) as Array<{ visibility: string }>).filter((row) => row.visibility === 'delegate_private' || row.visibility === 'omniscient');
+    const omniIds = new Set(omniMoments.map((moment) => moment.id ?? ''));
+    expect(publicMoments.every((moment) => omniIds.has(moment.id ?? ''))).toBe(true);
+    // Private content is stored on the runtime spine but never projected.
+    const privateEvents = app.spine.store.list(runA.id, 0, 10000).filter((row) => row.visibility === 'delegate_private' || row.visibility === 'omniscient');
     expect(privateEvents.length).toBeGreaterThan(0);
-    // ... and the v1 raw event stream (public view) excludes them.
-    const events = await get(base, `/api/v1/runs/${runA.id}/events`);
-    expect(events.status).toBe(200);
-    expect((events.body as Array<{ visibility?: string }>).every((row) => row.visibility === undefined || row.visibility === 'public' || row.visibility === 'system')).toBe(true);
     await server.close();
   });
 });

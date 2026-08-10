@@ -26,8 +26,8 @@ async function setup() {
 }
 
 /** Read SSE frames until `count` frames (or the abort fires). */
-async function readSse(url: string, count: number, signal: AbortSignal): Promise<Array<{ id: number; event: string; data: unknown }>> {
-  const response = await fetch(url, { signal });
+async function readSse(url: string, count: number, signal: AbortSignal, headers: Record<string, string> = {}): Promise<Array<{ id: number; event: string; data: unknown }>> {
+  const response = await fetch(url, { signal, headers });
   const frames: Array<{ id: number; event: string; data: unknown }> = [];
   if (!response.ok || response.body === null) return frames;
   const reader = response.body.getReader();
@@ -61,7 +61,7 @@ describe('live envelope (§corrective F1)', () => {
     try {
       const run = await app.createRun({ scenarioId: 'smoke-paros', mockProfile: 'happy_path', seed: 'env-monotonic' });
       const controller = new AbortController();
-      const reading = readSse(`${base}/api/v2/runs/${run.id}/live`, 25, controller.signal);
+      const reading = readSse(`${base}/api/v2/runs/${run.id}/live`, 25, controller.signal, { authorization: `Bearer ${OPERATOR_TOKEN}` });
       // Advance the run so the stream has live content to emit.
       await app.runToPause(run.id);
       const frames = await reading;
@@ -91,7 +91,7 @@ describe('live envelope (§corrective F1)', () => {
     try {
       const run = await app.createRun({ scenarioId: 'smoke-paros', mockProfile: 'happy_path', seed: 'env-commit' });
       const controller = new AbortController();
-      const reading = readSse(`${base}/api/v2/runs/${run.id}/live`, 60, controller.signal);
+      const reading = readSse(`${base}/api/v2/runs/${run.id}/live`, 60, controller.signal, { authorization: `Bearer ${OPERATOR_TOKEN}` });
       await app.runToPause(run.id);
       const frames = await reading;
       controller.abort();
@@ -115,7 +115,7 @@ describe('live envelope (§corrective F1)', () => {
       await app.runToPause(run.id);
       const tail = app.spine.latestSeq(run.id);
       const controller = new AbortController();
-      const reading = readSse(`${base}/api/v2/runs/${run.id}/live?after=${tail}`, 10, controller.signal);
+      const reading = readSse(`${base}/api/v2/runs/${run.id}/live?after=${tail}`, 10, controller.signal, { authorization: `Bearer ${OPERATOR_TOKEN}` });
       await app.runToPause(run.id);
       const frames = await reading;
       controller.abort();
@@ -133,19 +133,22 @@ describe('live envelope (§corrective F1)', () => {
       const response = await fetch(`${base}/api/v2/runs/${run.id}/live?ticket=garbage.invalid.token`, { signal: AbortSignal.timeout(5_000) });
       expect(response.status).toBe(403);
       const body = (await response.json()) as { error?: { code?: string } };
-      expect(body.error?.code).toBe('invalid_ticket');
+      // §Phase A: a ticketless request must carry an operator principal; a
+      // supplied-but-invalid ticket is rejected with the same code — never a
+      // silent downgrade to public data.
+      expect(body.error?.code).toBe('principal_required');
     } finally {
       await server.close();
     }
   });
 
-  it('a valid ticket streams omniscient content including private activity deltas', async () => {
+  it('a valid ticket streams operator-audit content including private activity deltas', async () => {
     const { app, server, base } = await setup();
     try {
       const run = await app.createRun({ scenarioId: 'smoke-paros', mockProfile: 'happy_path', seed: 'env-ticket-ok' });
       const ticketResponse = await fetch(`${base}/api/v1/runs/${run.id}/stream-ticket`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${OPERATOR_TOKEN}`, 'X-MUN-View': 'omniscient' },
+        headers: { Authorization: `Bearer ${OPERATOR_TOKEN}` },
         body: JSON.stringify({}),
       });
       expect(ticketResponse.status).toBe(200);
@@ -155,7 +158,7 @@ describe('live envelope (§corrective F1)', () => {
       await app.runToPause(run.id);
       const frames = await reading;
       controller.abort();
-      // Private (omniscient) activity moments reach the operator stream.
+      // Private (operator-audit) activity moments reach the operator stream.
       const withDelta = frames.filter((frame) => {
         const envelope = frame.data as { momentDelta?: unknown };
         return envelope.momentDelta !== undefined;

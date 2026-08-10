@@ -56,6 +56,11 @@ export class StepRepository {
       if (!attempt.state_before_hash || attempt.state_before_hash !== expectedStateBeforeHash) throw Object.assign(new Error('Commit fencing gate rejected stale state.'), { code: 'stale_attempt_state' });
       const control = this.db.prepare('SELECT worker_owner,worker_epoch,lease_expires_at,active_attempt_id FROM run_control WHERE run_id=?').get(runId) as { worker_owner: string | null; worker_epoch: number; lease_expires_at: string | null; active_attempt_id: string | null } | undefined;
       if (!control || control.active_attempt_id !== attemptId || control.worker_owner !== attempt.worker_owner || control.worker_epoch !== attempt.worker_epoch || !control.lease_expires_at || control.lease_expires_at <= now()) throw Object.assign(new Error('Commit fencing gate rejected worker ownership.'), { code: 'worker_fenced' });
+      // Phase B (§6): the DURABLE stop fence — a stop_now accepted in any
+      // process before authoritative commit invalidates the commit, even if
+      // this process never observed the local AbortController abort.
+      const stopped = this.db.prepare('SELECT stop_requested FROM run_control WHERE run_id=?').get(runId) as { stop_requested: number } | undefined;
+      if (stopped?.stop_requested === 1) throw Object.assign(new Error('Commit fencing gate rejected a stopped run.'), { code: 'stop_requested' });
       const openActivities = this.db.prepare("SELECT COUNT(*) AS n FROM activities WHERE step_attempt_id=? AND status IN ('scheduled','running','waiting')").get(attemptId) as { n: number };
       if (openActivities.n > 0) throw Object.assign(new Error('Commit fencing gate found open activities.'), { code: 'stale_execution' });
       const openTrace = this.db.prepare("SELECT COUNT(*) AS n FROM activity_trace_nodes WHERE activity_id IN (SELECT id FROM activities WHERE step_attempt_id=?) AND status NOT IN ('completed','failed','cancelled','abandoned')").get(attemptId) as { n: number };
@@ -65,7 +70,15 @@ export class StepRepository {
 
 
   commitStep(runId: string, type: string, summary: string, next: { status?: RunStatus; phase: ProceduralPhase; state: unknown; events: Array<Omit<TraceEvent, 'id' | 'stepId' | 'eventSeq' | 'publicSeq' | 'createdAt'>>; effects?: CommitEffects; attempt?: { id: string } }): { stepId: string; stepSeq: number } {
-    return this.transaction(() => { const run = this.runs.getRun(runId); if (!run) throw new Error('Run not found'); const stepSeq = run.stepSeq + 1; const stepId = `${runId}_step_${String(stepSeq).padStart(6, '0')}`; const timestamp = now(); const effects=next.effects??{}; const roomRuntimeInputs: NewRuntimeEvent[] = []; this.stmt('INSERT INTO resolution_steps(id,run_id,step_seq,type,status,summary,created_at,completed_at) VALUES(?,?,?,?,?,?,?,?)').run(stepId,runId,stepSeq,type,'committed',summary,timestamp,timestamp); let eventSeq = (this.stmt('SELECT COALESCE(MAX(event_seq),0) n FROM trace_events WHERE run_id=?').get(runId) as {n:number}).n; let publicSeq = (this.stmt('SELECT COALESCE(MAX(public_seq),0) n FROM trace_events WHERE run_id=?').get(runId) as {n:number}).n; const insert = this.stmt('INSERT INTO trace_events VALUES(?,?,?,?,?,?,?,?,?,?,?)'); for (const event of next.events) { eventSeq += 1; const publicValue = event.visibility === 'public' ? ++publicSeq : null; insert.run(`${runId}_evt_${String(eventSeq).padStart(6,'0')}`,runId,stepId,eventSeq,publicValue,event.visibility,event.type,event.actorId,event.content,JSON.stringify(event.payload),timestamp); }
+    return this.transaction(() => { const run = this.runs.getRun(runId); if (!run) throw new Error('Run not found'); // Phase B (§6): the DURABLE commit-time stop fence runs FIRST, inside
+      // the commit transaction — a stop_now durably accepted by ANY process
+      // before this point invalidates the commit. The throw aborts the whole
+      // transaction (no resolution_step, no events, no state transition);
+      // the engine classifies 'stop_requested' as cancelled and terminalizes
+      // the attempt.
+      const stopped = this.db.prepare('SELECT stop_requested FROM run_control WHERE run_id=?').get(runId) as { stop_requested: number } | undefined;
+      if (stopped?.stop_requested === 1) throw Object.assign(new Error(`Commit rejected: stop_now accepted for run ${runId}.`), { code: 'stop_requested' });
+      const stepSeq = run.stepSeq + 1; const stepId = `${runId}_step_${String(stepSeq).padStart(6, '0')}`; const timestamp = now(); const effects=next.effects??{}; const roomRuntimeInputs: NewRuntimeEvent[] = []; this.stmt('INSERT INTO resolution_steps(id,run_id,step_seq,type,status,summary,created_at,completed_at) VALUES(?,?,?,?,?,?,?,?)').run(stepId,runId,stepSeq,type,'committed',summary,timestamp,timestamp); let eventSeq = (this.stmt('SELECT COALESCE(MAX(event_seq),0) n FROM trace_events WHERE run_id=?').get(runId) as {n:number}).n; let publicSeq = (this.stmt('SELECT COALESCE(MAX(public_seq),0) n FROM trace_events WHERE run_id=?').get(runId) as {n:number}).n; const insert = this.stmt('INSERT INTO trace_events VALUES(?,?,?,?,?,?,?,?,?,?,?)'); for (const event of next.events) { eventSeq += 1; const publicValue = event.visibility === 'public' ? ++publicSeq : null; insert.run(`${runId}_evt_${String(eventSeq).padStart(6,'0')}`,runId,stepId,eventSeq,publicValue,event.visibility,event.type,event.actorId,event.content,JSON.stringify(event.payload),timestamp); }
       this.writeDelegateSessionEffects(effects, runId, stepId, stepSeq, timestamp);
       if(effects.motions?.length)this.motions.insertMany(runId,stepSeq,effects.motions);
       this.writeBallotAndDrawEffects(effects, runId, stepId, stepSeq, timestamp);

@@ -108,7 +108,7 @@ describe('runtime event spine', () => {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 10_000);
       try {
-        const response = await fetch(`${base}/api/v2/runs/${run.id}/live?after=${after}`, { headers: { 'X-MUN-View': 'omniscient', authorization: `Bearer ${OPERATOR_TOKEN}` }, signal: controller.signal });
+        const response = await fetch(`${base}/api/v2/runs/${run.id}/live?after=${after}`, { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` }, signal: controller.signal });
         const reader = response.body!.getReader();
         const decoder = new TextDecoder();
         let buffer = '';

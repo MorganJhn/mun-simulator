@@ -12,7 +12,7 @@
  * for runs seeded 'hold-e2e'.)
  */
 import { expect, test, type Page } from '@playwright/test';
-import { createRun, openConference } from './helpers.js';
+import { apiGet, createRun, openConference, OPERATOR_HEADERS } from './helpers.js';
 import Database from 'better-sqlite3';
 
 const E2E_DB = process.env.MUN_DB_PATH ?? 'var/playwright-4412.sqlite';
@@ -22,13 +22,13 @@ function db(): Database.Database {
 }
 
 async function runStatus(page: Page, id: string): Promise<{ status: string; stepSeq: number }> {
-  return (await (await page.request.get(`/api/v1/runs/${id}`)).json()) as { status: string; stepSeq: number };
+  return apiGet<{ status: string; stepSeq: number }>(page, `/api/v1/runs/${id}`);
 }
 
 async function postControl(page: Page, id: string, action: string, executionMode?: string): Promise<{ status: number; body: unknown }> {
   const commandId = `e2e-ctl-${Date.now()}-${Math.random()}`;
   const response = await page.request.post(`/api/v2/runs/${id}/control`, {
-    headers: { 'Idempotency-Key': commandId, 'X-MUN-View': 'omniscient', Authorization: 'Bearer e2e-operator-token' },
+    headers: { 'Idempotency-Key': commandId, ...OPERATOR_HEADERS },
     data: executionMode === undefined ? { action } : { action, executionMode },
   });
   return { status: response.status(), body: (await response.json()) as unknown };

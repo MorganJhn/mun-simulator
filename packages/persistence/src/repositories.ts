@@ -259,6 +259,20 @@ export class SqliteRunControlRepository implements RunControlRepository {
   clearActiveAttempt(runId: string): void {
     this.db.prepare('UPDATE run_control SET active_attempt_id=NULL,control_revision=control_revision+1,updated_at=? WHERE run_id=?').run(this.clock.now(), runId);
   }
+  /** Phase B (§11): may a NEW attempt open for this run? Atomic control-row
+   * check used INSIDE the attempt-opening transaction — the durable
+   * stop_requested and pause_after_step flags always block; `expectRunning`
+   * additionally requires desired_state='running' (coordinator path, where
+   * a pause intent accepted between the loop's read and attempt activation
+   * must prevent the attempt). The raw/leased test seams pass
+   * expectRunning=false and stay governed by the lease + commit fence. */
+  controlPermitsAttemptOpening(runId: string, expectRunning: boolean): boolean {
+    const row = this.db.prepare('SELECT desired_state,stop_requested,pause_after_step FROM run_control WHERE run_id=?').get(runId) as { desired_state: string; stop_requested: number; pause_after_step: number } | undefined;
+    if (!row) return false;
+    if (row.stop_requested !== 0 || row.pause_after_step !== 0) return false;
+    if (expectRunning && row.desired_state !== 'running') return false;
+    return true;
+  }
 }
 
 export class SqliteWorkerLeaseRepository implements WorkerLeaseRepository {

@@ -90,7 +90,7 @@ async function setup(): Promise<{ store: HarnessDatabase; app: HarnessApplicatio
 }
 
 describe('privacy matrix (§10.1/#50): one fixture across every surface', () => {
-  it('API reads: public view is the public projection; operator sees everything', async () => {
+  it('API reads: the committee public-record projection carries public facts; the operator audit surface sees everything', async () => {
     const { store, app, runId } = await setup();
     // Public transcript never names private/committee artifacts.
     const publicEvents = store.events(runId, 'public');
@@ -127,26 +127,26 @@ describe('privacy matrix (§10.1/#50): one fixture across every surface', () => 
     store.close();
   });
 
-  it('the stream projection is the public committee stream — no private content, operator sees system notices', async () => {
+  it('the committee public-record stream projection excludes private content; the operator audit projection includes them', async () => {
     const { store, app, runId } = await setup();
-    const publicSnapshot = app.streamSnapshot(runId, { limit: 200 }, 'public');
-    const publicJson = JSON.stringify(publicSnapshot.moments);
+    const committeeRecord = app.streamSnapshot(runId, { limit: 200 }, 'committee_public_record');
+    const publicJson = JSON.stringify(committeeRecord.moments);
     expect(publicJson).not.toContain('A private position');
     expect(publicJson).not.toContain('room_b_invite');
     expect(publicJson).not.toContain('Sensitive direct message');
-    const omniscient = app.streamSnapshot(runId, { limit: 200 }, 'omniscient');
-    expect((omniscient.moments as unknown[]).length).toBeGreaterThanOrEqual((publicSnapshot.moments as unknown[]).length);
+    const operatorAudit = app.streamSnapshot(runId, { limit: 200 }, 'operator_audit');
+    expect((operatorAudit.moments as unknown[]).length).toBeGreaterThanOrEqual((committeeRecord.moments as unknown[]).length);
     store.close();
   });
 
-  it('rooms: the public lobby hides the invite-only room; the operator lobby lists it', async () => {
+  it('rooms: the committee public-record lobby hides the invite-only room; the operator lobby lists it', async () => {
     const { store, app, runId } = await setup();
     const { SubstreamService } = await import('../../packages/application/src/substream-service.js');
     const service = new SubstreamService(app.store);
-    const publicLobby = service.listSubstreams(runId, 'public');
-    expect(publicLobby.rooms.map((room) => room.id)).toContain('room_open');
-    expect(publicLobby.rooms.map((room) => room.id)).not.toContain('room_b_invite');
-    const operatorLobby = service.listSubstreams(runId, 'omniscient');
+    const committeeLobby = service.listSubstreams(runId, 'committee_public_record');
+    expect(committeeLobby.rooms.map((room) => room.id)).toContain('room_open');
+    expect(committeeLobby.rooms.map((room) => room.id)).not.toContain('room_b_invite');
+    const operatorLobby = service.listSubstreams(runId, 'operator_audit');
     expect(operatorLobby.rooms.map((room) => room.id).sort()).toEqual(['room_b_invite', 'room_open']);
     store.close();
   });

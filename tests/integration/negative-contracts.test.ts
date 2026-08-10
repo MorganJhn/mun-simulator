@@ -21,8 +21,9 @@
  *     terminal contract fails validateToolBatch (unknown name → tool
  *     unavailable; a valid-but-non-terminal tool as the concluding action →
  *     budget_exhausted);
- *   - visibility: a private event is denied to the public view on the live
- *     SSE edge and delivered only to an omniscient (ticketed) view.
+ *   - visibility: a private event is excluded from the committee
+ *     public-record projection and delivered on the operator-audit
+ *     (ticketed) live SSE edge.
  */
 import { describe, expect, it } from 'vitest';
 import { mkdtempSync } from 'node:fs';
@@ -31,7 +32,7 @@ import { join, resolve } from 'node:path';
 import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { buildServer } from '../../apps/api/src/server.js';
-import { SimulationEngine } from '../../packages/engine/src/index.js';
+import { SimulationEngine } from '../../packages/application/src/simulation-engine.js';
 import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput, type ProviderCallResult, type TokenCountMethod } from '../../packages/providers/src/index.js';
 import { validateToolBatch } from '../../packages/domain/src/tools.js';
 import type { ParticipationWindowContext, RunView } from '../../packages/contracts/src/index.js';
@@ -104,17 +105,20 @@ describe('negative contracts (§18.8)', () => {
     try {
       await server.listen({ host: '127.0.0.1', port: 0 });
       const base = `http://127.0.0.1:${(server.server.address() as { port: number }).port}`;
+      const auth = { authorization: `Bearer ${process.env.MUN_OPERATOR_TOKEN}` };
       const cases = [
         `${base}/api/v2/runs/${run.id}/live?after=-5`,
         `${base}/api/v2/runs/${run.id}/live?after=abc`,
         `${base}/api/v2/runs/${run.id}/stream-updates?after=-1`,
       ];
       for (const url of cases) {
-        const response = await fetch(url);
+        // The cursor schema rejects BEFORE the operator guard; the request
+        // still carries operator credentials, as a real client would.
+        const response = await fetch(url, { headers: auth });
         expect(response.status, url).toBe(400);
       }
-      // A non-negative cursor still opens fine (control).
-      const ok = await fetch(`${base}/api/v2/runs/${run.id}/stream-updates?after=0`);
+      // A non-negative cursor still opens fine (control; operator-guarded).
+      const ok = await fetch(`${base}/api/v2/runs/${run.id}/stream-updates?after=0`, { headers: auth });
       expect(ok.status).toBe(200);
       await ok.body!.cancel();
     } finally {
@@ -291,7 +295,7 @@ describe('negative contracts (§18.8)', () => {
     expect(terminal).toMatchObject({ ok: true });
   });
 
-  it('visibility: a private event is denied to the public view and delivered to the omniscient view', async () => {
+  it('visibility: a private event is excluded from the committee public-record projection and delivered on the operator-audit live edge', async () => {
     const { app, run, store } = await basicRun('neg-visibility');
     const server = buildServer(app);
     try {
@@ -305,20 +309,23 @@ describe('negative contracts (§18.8)', () => {
         { runId: run.id, eventType: 'test.synthetic', authority: 'observational', visibility: 'delegate_private', channel: 'technical', summary: 'hidden', payload: { seq: privateSeq } },
       ]);
 
-      // Public (default) view: the private sequence never appears.
-      const publicFrames = await readFrames(`${base}/api/v2/runs/${run.id}/live?after=${tail}`, 1);
-      expect(publicFrames.map((frame) => frame.id)).toEqual([publicSeq]);
+      // The committee public-record stream (app-level projection, the same
+      // buildLiveUpdate filter the SSE edge applies): the private sequence
+      // never appears — there is no anonymous public HTTP view.
+      const committeeUpdates = app.streamUpdates(run.id, tail, 10, 'committee_public_record');
+      expect(committeeUpdates.updates.map((update) => update.streamSeq)).toEqual([publicSeq]);
 
-      // Omniscient view (operator ticket): the private sequence is delivered.
+      // Operator-audit live edge (operator stream ticket): both sequences
+      // are delivered contiguously.
       const ticketResponse = await fetch(`${base}/api/v1/runs/${run.id}/stream-ticket`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${process.env.MUN_OPERATOR_TOKEN}`, 'X-MUN-View': 'omniscient' },
+        headers: { Authorization: `Bearer ${process.env.MUN_OPERATOR_TOKEN}` },
         body: JSON.stringify({}),
       });
       expect(ticketResponse.status).toBe(200);
       const { ticket } = (await ticketResponse.json()) as { ticket: string };
-      const omniscientFrames = await readFrames(`${base}/api/v2/runs/${run.id}/live?after=${tail}&ticket=${encodeURIComponent(ticket)}`, 2);
-      expect(omniscientFrames.map((frame) => frame.id)).toEqual([publicSeq, privateSeq]);
+      const operatorFrames = await readFrames(`${base}/api/v2/runs/${run.id}/live?after=${tail}&ticket=${encodeURIComponent(ticket)}`, 2);
+      expect(operatorFrames.map((frame) => frame.id)).toEqual([publicSeq, privateSeq]);
     } finally {
       await server.close();
       store.close();

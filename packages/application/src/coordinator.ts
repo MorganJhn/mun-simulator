@@ -11,11 +11,15 @@ import type { HarnessDatabase } from '../../persistence/src/index.js';
 import type { WorkerLeaseRepository } from '../../ports/src/index.js';
 import type { RunControlView } from '../../domain/src/run-control.js';
 import type { ControlService } from './control-service.js';
+import { STOP_NOW_REASON } from './execution.js';
 
 export type AdvanceOptions = {
   workerOwner?: string;
   workerEpoch?: number;
   signal?: AbortSignal;
+  /** Phase B (§11): atomically re-verify the control row before attempt
+   * activation (coordinator path only). */
+  controlGate?: boolean;
 };
 
 export type AdvanceStep = (runId: string, opts?: AdvanceOptions) => Promise<unknown>;
@@ -91,6 +95,17 @@ export class RunCoordinator {
     this.signals.set(runId, signal);
     const heartbeat = setInterval(() => {
       this.control.heartbeat(runId, owner, epoch, new Date(Date.now() + ttlMs).toISOString());
+      // Phase B (§7): durable-stop poll at heartbeat cadence — a stop_now
+      // accepted by ANOTHER process (which cannot abort this process's
+      // AbortController) is observed here and aborts the local attempt.
+      // The commit-time durable fence remains the correctness guarantee;
+      // this poll is the responsiveness optimization. One single-row read
+      // per cadence; no extra SQLite contention.
+      const view = this.control.view(runId);
+      if (view?.stopRequested && !signal.signal.aborted) {
+        this.control.emit(runId, 'technical.stop_polled', { owner, epoch, expiresAt: view.leaseExpiresAt ?? null });
+        signal.abort(STOP_NOW_REASON);
+      }
     }, this.opts.heartbeatMs ?? DEFAULT_HEARTBEAT_MS);
     try {
       const initial = this.control.view(runId);
@@ -118,7 +133,10 @@ export class RunCoordinator {
           this.control.pauseControl(runId);
           break;
         }
-        const result = await this.advance(runId, { workerOwner: owner, workerEpoch: epoch, signal: signal.signal });
+        // Phase B (§11): controlGate makes attempt activation re-verify the
+        // durable control row atomically — a pause/stop intent accepted
+        // after this loop read cannot race an unwanted attempt open.
+        const result = await this.advance(runId, { workerOwner: owner, workerEpoch: epoch, signal: signal.signal, controlGate: true });
         this.lastResults.set(runId, result);
         const after = this.control.view(runId);
         if (!after) break;

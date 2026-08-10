@@ -680,6 +680,28 @@
   flex: none;
 }
 
+/* §35/§36: explicit "Load earlier" paging inside the stream scroll region.
+   The prelude (button + motion/question modules) sits above the virtualized
+   content; its height is folded into the virtualizer's top spacer so DOM
+   positions match virtual offsets. */
+.committee-stream__prelude {
+  flex: none;
+}
+
+.committee-stream__paging {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-violet-subtle);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.committee-stream__older {
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+
 /* ---------------------------------------------------------------------------
    Stream scroll region (§29)
    --------------------------------------------------------------------------- */

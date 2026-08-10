@@ -22,6 +22,7 @@ import { OpenCodeGoAdapter, type ProviderCallInput } from '../../packages/provid
 import { resolveProviderProfile } from '../../packages/providers/src/origin-policy.js';
 
 const OPERATOR_TOKEN = 'provider-origin-operator-token';
+process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;
 
 const envBackup = new Map<string, string | undefined>();
 function setEnv(key: string, value: string | undefined): void {
@@ -203,8 +204,6 @@ describe('provider credential origin policy (SEC-01)', () => {
 });
 
 describe('provider route authorization (SEC-01/PRIV-03)', () => {
-  process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;
-
   it('requires an operator principal for provider probes and probe listings', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-sec01-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
@@ -242,8 +241,8 @@ describe('provider route authorization (SEC-01/PRIV-03)', () => {
       const operator = await server.inject({ method: 'POST', url: '/api/v1/runs', headers: { 'idempotency-key': 'p5', authorization: `Bearer ${OPERATOR_TOKEN}` }, payload: { scenarioId: 'smoke-paros', mode: 'provider', provider: { endpoint: 'https://evil.example/v1' } } });
       expect(operator.statusCode).toBe(400);
       expect(operator.json()).toMatchObject({ error: { code: 'provider_credential_origin_forbidden' } });
-      // Mock run creation stays open (no credential involved).
-      const mock = await server.inject({ method: 'POST', url: '/api/v1/runs', headers: { 'idempotency-key': 'p6' }, payload: { scenarioId: 'smoke-paros', mode: 'mock' } });
+      // Mock run creation still requires an operator principal (no credential involved).
+      const mock = await server.inject({ method: 'POST', url: '/api/v1/runs', headers: { 'idempotency-key': 'p6', authorization: `Bearer ${OPERATOR_TOKEN}` }, payload: { scenarioId: 'smoke-paros', mode: 'mock' } });
       expect(mock.statusCode).toBe(201);
     } finally {
       await server.close();

@@ -18,6 +18,9 @@ import { HarnessApplication } from '../../packages/application/src/index.js';
 import { buildServer } from '../../apps/api/src/server.js';
 import type { NewRuntimeEvent } from '../../packages/domain/src/runtime-event.js';
 
+const OPERATOR_TOKEN = 'live-sse-hardening-operator-token';
+process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;
+
 async function setup() {
   const root = mkdtempSync(join(tmpdir(), 'mun-sse-hard-'));
   const apiStore = new HarnessDatabase(join(root, 'db.sqlite'));
@@ -54,7 +57,7 @@ async function readSse(
 ): Promise<SseResult> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), opts.timeoutMs ?? 20_000);
-  const headers: Record<string, string> = { accept: 'text/event-stream' };
+  const headers: Record<string, string> = { accept: 'text/event-stream', authorization: `Bearer ${OPERATOR_TOKEN}` };
   if (opts.lastEventId !== undefined) headers['last-event-id'] = String(opts.lastEventId);
   let url = `${base}/api/v2/runs/${runId}/live`;
   if (opts.after !== undefined) url += `?after=${opts.after}`;
@@ -105,7 +108,7 @@ describe('live SSE hardening (§7.3-§7.6)', () => {
     const { apiApp, run, server, base } = await setup();
     try {
       const tail = apiApp.spine.latestSeq(run.id);
-      const response = await fetch(`${base}/api/v2/runs/${run.id}/live?after=${tail + 5}`);
+      const response = await fetch(`${base}/api/v2/runs/${run.id}/live?after=${tail + 5}`, { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } });
       expect(response.status).toBe(409);
       const body = (await response.json()) as { error: { code: string; details: { requested: number; latest: number } } };
       expect(body.error.code).toBe('stream_cursor_ahead');
@@ -119,7 +122,7 @@ describe('live SSE hardening (§7.3-§7.6)', () => {
     const { apiApp, run, server, base } = await setup();
     try {
       const tail = apiApp.spine.latestSeq(run.id);
-      const response = await fetch(`${base}/api/v2/runs/${run.id}/live`, { headers: { 'last-event-id': String(tail + 3) } });
+      const response = await fetch(`${base}/api/v2/runs/${run.id}/live`, { headers: { 'last-event-id': String(tail + 3), authorization: `Bearer ${OPERATOR_TOKEN}` } });
       expect(response.status).toBe(409);
       const body = (await response.json()) as { error: { code: string } };
       expect(body.error.code).toBe('stream_cursor_ahead');
@@ -132,7 +135,7 @@ describe('live SSE hardening (§7.3-§7.6)', () => {
     const { apiApp, run, server, base } = await setup();
     try {
       const tail = apiApp.spine.latestSeq(run.id);
-      const response = await fetch(`${base}/api/v2/runs/${run.id}/live?after=${tail}`);
+      const response = await fetch(`${base}/api/v2/runs/${run.id}/live?after=${tail}`, { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } });
       expect(response.status).toBe(200);
       await response.body!.cancel();
     } finally {

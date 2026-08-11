@@ -201,12 +201,16 @@ export function resetMotionWindowState(state: ProceduralState): void {
  */
 export function reduceReset(state: ProceduralState, delegates: DelegateView[]): StepDecision {
   resetMotionWindowState(state);
-  const effects: CommitEffects = {
+  const firstGeneration = (state.conferenceSessionGeneration ?? 0) === 0;
+  state.conferenceSessionGeneration = (state.conferenceSessionGeneration ?? 0) + 1;
+  const effects: CommitEffects = firstGeneration ? {
     archivePreparationSessions: true,
     startConferenceSessions: delegates.map((delegate) => delegate.id),
     memoryWrites: delegates.map((delegate) => ({ kind: 'notebook', delegateId: delegate.id, content: '', codePoints: 0 })),
+  } : {
+    startFreshConferenceSessions: delegates.map((delegate) => ({ delegateId: delegate.id, brief: `A new scheduled Committee Session is beginning. Retain the delegation's durable notebook and rely on the active-lineage timetable and summaries.` })),
   };
-  return { type: 'conference.reset_completed', summary: 'conference.reset_completed', phase: 'motion_window', events: [event('system', 'conference.reset_completed', 'Preparation sessions were archived. Conference sessions started with empty notebooks.')], effects };
+  return { type: 'conference.reset_completed', summary: 'conference.reset_completed', phase: 'motion_window', events: [event('system', 'conference.reset_completed', firstGeneration ? 'Preparation sessions were archived. Conference sessions started.' : 'Fresh delegate conversations started for the next scheduled Committee Session.')], effects };
 }
 export function reduceBallot(run: RunView, state: ProceduralState, delegates: DelegateView[], choices: string[], lookupMotion: (id: string) => MotionView | undefined, fallbackCaucus: { topic: string; totalDurationSeconds: number; speakerTimeSeconds: number }, resolvePresentation?: (motion: MotionView) => PresentationDocumentResolution): StepDecision {
     const yes = choices.filter((choice) => choice === 'yes').length;

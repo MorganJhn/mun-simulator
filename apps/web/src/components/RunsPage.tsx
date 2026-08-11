@@ -13,6 +13,7 @@ import { PencilLineIcon } from '@phosphor-icons/react/dist/csr/PencilLine';
 import { PlayCircleIcon } from '@phosphor-icons/react/dist/csr/PlayCircle';
 import { PlayIcon } from '@phosphor-icons/react/dist/csr/Play';
 import { PlusIcon } from '@phosphor-icons/react/dist/csr/Plus';
+import { LayoutTemplate } from 'lucide-react';
 import { compactId, copyText, formatDate, title } from '../lib.js';
 import { phaseLabel, statusTone } from '../present.js';
 import type { Run, ScenarioEditorDraft, ScenarioSummary } from '../types.js';
@@ -20,6 +21,7 @@ import { useRunExportsQueries, useRunHealthQueries } from '../api/runs-queries.j
 import { Badge, DataTable, EmptyState, Menu, PageHeader, SkeletonRows, StatusIndicator, Tip, Toolbar, type TableColumn } from './primitives.js';
 import { RunDetailsSheet } from './RunDetailsSheet.js';
 import { Button } from './ui/button.js';
+import { TemplateManager } from './TemplateManager.js';
 import '../styles/runs.css';
 
 export type RunsPageProps = {
@@ -60,6 +62,7 @@ export function RunsPage({ runs, runsLoading, scenarios, onCreate, onOpen, onRes
   const [sort, setSort] = useState<SortKey>('updated-desc');
   const [details, setDetails] = useState<Run | undefined>();
   const [importError, setImportError] = useState<string | undefined>();
+  const [templateManagerOpen, setTemplateManagerOpen] = useState(false);
   const importInput = useRef<HTMLInputElement>(null);
   const registry = useRef<HTMLDivElement>(null);
 
@@ -264,6 +267,11 @@ export function RunsPage({ runs, runsLoading, scenarios, onCreate, onOpen, onRes
             <span className="start-action__copy"><strong>Create scenario</strong><small>Define a committee from a blank draft.</small></span>
             <ArrowRightIcon size={16} weight="bold" />
           </button>
+          <button type="button" className="start-action" onClick={() => setTemplateManagerOpen(true)}>
+            <span className="start-action__icon"><LayoutTemplate size={20} /></span>
+            <span className="start-action__copy"><strong>Document templates</strong><small>Format the documents agents produce.</small></span>
+            <ArrowRightIcon size={16} weight="bold" />
+          </button>
         </div>
         <input
           ref={importInput}
@@ -407,6 +415,7 @@ export function RunsPage({ runs, runsLoading, scenarios, onCreate, onOpen, onRes
         onResume={onResume}
         onExport={onExport}
       />
+      {templateManagerOpen ? <TemplateManager open onClose={() => setTemplateManagerOpen(false)} /> : null}
     </section>
   );
 }

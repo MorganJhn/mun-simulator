@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import type { CommitteeDocumentRevisionView, CommitteeDocumentView, PresentationHistoryEntry } from '../types.js';
+import type { CommitteeDocumentRevisionView, CommitteeDocumentView, DocumentContributionView, PresentationHistoryEntry } from '../types.js';
 import type { PresentationQuestionRow } from '../view-models/presentation.js';
 import { apiRequest } from './client.js';
 import { workspaceKeys } from './query-keys.js';
@@ -41,6 +41,14 @@ export function useDocumentPresentations(runId: string | undefined, documentId: 
     queryKey: workspaceKeys.documentPresentations(runId ?? '', documentId ?? ''),
     queryFn: () => apiRequest<PresentationHistoryEntry[]>(`/api/v2/runs/${runId}/documents/${documentId}/presentations`),
     enabled: Boolean(runId && documentId && enabledExtra),
+  });
+}
+
+export function useDocumentContributions(runId: string | undefined, documentId: string | undefined) {
+  return useQuery({
+    queryKey: workspaceKeys.documentContributions(runId ?? '', documentId ?? ''),
+    queryFn: () => apiRequest<DocumentContributionView[]>(`/api/v2/runs/${runId}/documents/${documentId}/contributions`),
+    enabled: Boolean(runId && documentId),
   });
 }
 

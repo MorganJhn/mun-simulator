@@ -3,10 +3,13 @@ export * from './motions.js';
 export * from './chair.js';
 export * from './delegates.js';
 export * from './documents.js';
+export * from './document-templates.js';
+export * from './extensions.js';
 export * from './tools.js';
 export * from './api.js';
 export * from './responses.js';
 export * from './conference-operations.js';
+export * from './preparation.js';
 
 // Revision domain contracts (revision directive §8): re-exported from domain.
 export type {

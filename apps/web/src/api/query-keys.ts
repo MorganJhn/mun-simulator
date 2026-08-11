@@ -66,6 +66,8 @@ export const runKeys = {
   scenarios: ['scenarios'] as const,
   scenario: (scenarioId: string) => ['scenarios', scenarioId] as const,
   settings: ['settings'] as const,
+  documentTemplates: ['document-templates'] as const,
+  runDocumentTemplates: (runId: string) => ['runs', runId, 'document-templates'] as const,
   export: (runId: string) => ['exports', runId] as const,
   /** Fast per-run health (§audit PERF-09): shared by the Runs registry and
    * the workspace integrity line. */
@@ -73,6 +75,8 @@ export const runKeys = {
   /** Deep integrity report — Diagnostics integrity tab only (on-demand). */
   integrityReport: (runId: string) => ['integrity', runId, 'report'] as const,
 };
+
+export const extensionKeys = { all: ['extensions'] as const, catalog: ['extensions', 'catalog'] as const };
 
 /** §audit PERF-14: one motion view per (run, motion); motions are immutable
  * after commit, so consumers may cache aggressively. */
@@ -120,6 +124,8 @@ export const workspaceKeys = {
   state: (runId: string, stepSeq?: number) => ['workspace', runId, 'state', stepSeq ?? 0] as const,
   control: (runId: string) => ['workspace', runId, 'control'] as const,
   delegates: (runId: string) => ['workspace', runId, 'delegates'] as const,
+  preparation: (runId: string) => ['workspace', runId, 'preparation'] as const,
+  preparationFeed: (runId: string, delegateIds: string[]) => ['workspace', runId, 'preparation-feed', [...delegateIds].sort().join(',')] as const,
   invocations: (runId: string) => ['workspace', runId, 'invocations'] as const,
   toolCalls: (runId: string) => ['workspace', runId, 'tool-calls'] as const,
   context: (runId: string) => ['workspace', runId, 'context'] as const,
@@ -137,6 +143,7 @@ export const workspaceKeys = {
   document: (runId: string, documentId: string) => ['workspace', runId, 'document', documentId] as const,
   documentRevisions: (runId: string, documentId: string) => ['workspace', runId, 'document-revisions', documentId] as const,
   documentPresentations: (runId: string, documentId: string) => ['workspace', runId, 'document-presentations', documentId] as const,
+  documentContributions: (runId: string, documentId: string) => ['workspace', runId, 'document-contributions', documentId] as const,
 
   substreams: (runId: string) => ['workspace', runId, 'substreams'] as const,
   substream: (runId: string, roomId: string, delegateId?: string) => ['workspace', runId, 'substream', roomId, delegateId ?? ''] as const,

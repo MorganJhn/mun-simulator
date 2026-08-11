@@ -65,6 +65,7 @@ import { DocumentsSurface } from './workspace/DocumentsSurface.js';
 import { DocumentWorkspaceSurface } from './workspace/DocumentWorkspaceSurface.js';
 import { PreparationSurface } from './workspace/PreparationSurface.js';
 import { WorkspaceHeader } from './workspace/WorkspaceHeader.js';
+import { JourneySurface } from './workspace/JourneySurface.js';
 import '../styles/workspace.css';
 import '../styles/app-workspace.css';
 
@@ -176,6 +177,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
 
   // -- Workspace surface state (ui-revamp §7.2) -----------------------------
   const [surface, setSurface] = useState<WorkspaceSurface>({ kind: 'proceedings' });
+  useEffect(() => { if (run?.phase === 'session_hold') setSurface({ kind: 'journey' }); }, [run?.phase]);
   const navigateSurface = (next: WorkspaceSurface) => {
     setSurface((current) => workspaceSurfaceReducer(current, surfaceActionFor(next)));
     onSelectionChange({ kind: 'none' });
@@ -318,7 +320,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const terminal = run?.status === 'completed' || run?.status === 'failed';
   const live = run?.status === 'running' || run?.status === 'paused';
   const preparing = phaseView === 'preparation';
-  const conferenceOperational = run !== undefined && run.phase !== 'preparation' && run.phase !== 'conference_reset';
+  const conferenceOperational = run !== undefined && run.phase !== 'preparation' && run.phase !== 'preparation_review' && run.phase !== 'conference_reset';
 
   const defaultStep = useMemo(
     () => proceedingsDefaultOpenStep(stepsVm, run?.stepSeq ?? 0, terminal),
@@ -718,7 +720,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
           toolCalls={toolCalls}
           traces={traces}
           pending={pending}
-          onRunPreparation={() => onCommand('run_to_pause')}
+          onRunPreparation={() => onCommand('start_auto')}
           onPausePreparation={() => onCommand('pause_after_step')}
           onStartConference={() => onCommand('play_next')}
         />
@@ -822,6 +824,8 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
             onBack={() => navigateSurface({ kind: 'documents' })}
           />
         );
+      case 'journey':
+        return <JourneySurface run={run} documents={documents} />;
     }
   })();
 
@@ -949,6 +953,8 @@ function surfaceActionFor(next: WorkspaceSurface): Parameters<typeof workspaceSu
       return { type: 'open_documents' };
     case 'document':
       return { type: 'open_document', documentId: next.documentId };
+    case 'journey':
+      return { type: 'open_journey' };
   }
 }
 

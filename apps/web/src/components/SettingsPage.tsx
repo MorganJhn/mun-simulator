@@ -2,11 +2,13 @@ import { Fragment, useEffect, useRef, useState } from 'react';
 import { Check, Radio, RotateCcw, Save, X } from 'lucide-react';
 import { DefinitionList, InlineNotice, PageHeader, SectionHeader, StatusIndicator, Tip } from './primitives.js';
 import type { DraftSettings, Limits, ProviderConfig, RuntimeSettings } from '../types.js';
+import type { ModelProviderManifest } from '../../../../packages/contracts/src/extensions.js';
 import { Switch } from './ui/checkbox.js';
 import '../styles/settings.css';
 
 export type SettingsPageProps = {
   settings?: RuntimeSettings | undefined;
+  modelProviders: ModelProviderManifest[];
   draft: DraftSettings;
   dirty: boolean;
   notice?: string | undefined;
@@ -55,6 +57,7 @@ const LIMIT_GROUPS: LimitGroup[] = [
     label: 'Continuations',
     fields: [
       { key: 'preparationContinuations', label: 'Preparation continuations', min: 0, max: 64, helper: 'Extra turns taken before the session opens.' },
+      { key: 'preparationGeneratedTokens', label: 'Preparation generated-token budget', unit: 'tokens', min: 1000, max: 1000000, helper: 'Provider-reported generated tokens available to each delegate during preparation.' },
       { key: 'conferenceContinuations', label: 'Conference continuations', min: 1, max: 32, helper: 'Extra speaker turns allowed within a caucus block.' },
     ],
   },
@@ -151,7 +154,7 @@ function ProbeRow({ ok, label }: { ok: boolean; label: string }) {
   );
 }
 
-export function SettingsPage({ settings, draft, dirty, notice, probeResult, pending, onProvider, onLimit, onMessaging, onSave, onReset, onProbe }: SettingsPageProps) {
+export function SettingsPage({ settings, modelProviders, draft, dirty, notice, probeResult, pending, onProvider, onLimit, onMessaging, onSave, onReset, onProbe }: SettingsPageProps) {
   const configured = settings?.provider.apiKeyConfigured;
 
   const [activeSection, setActiveSection] = useState<string>(DEFAULT_SECTION_ID);
@@ -249,6 +252,7 @@ export function SettingsPage({ settings, draft, dirty, notice, probeResult, pend
             ) : null}
 
             <div className="field-grid settings-provider-grid">
+              <SelectField label="Adapter" value={draft.provider.id ?? settings?.provider.id ?? 'opencode-go-v1'} options={modelProviders.map((provider) => ({ value: provider.id, label: provider.title }))} onChange={(value) => onProvider('id', value)} ariaLabel="Model provider adapter" />
               <TextField label="Endpoint" wide value={draft.provider.endpoint} onChange={(value) => onProvider('endpoint', value)} ariaLabel="Provider endpoint" />
               <TextField label="Model" value={draft.provider.model} onChange={(value) => onProvider('model', value)} ariaLabel="Provider model" />
               <SelectField label="Reasoning" value={draft.provider.reasoningEffort} options={REASONING_OPTIONS} onChange={(value) => onProvider('reasoningEffort', value)} ariaLabel="Reasoning effort" />

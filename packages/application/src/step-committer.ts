@@ -28,6 +28,20 @@ export type ProceduralState = {
   selectedMotionId: string | null;
   activeSession: ActiveSession | null;
   sessionCount: number;
+  scheduledSession?: {
+    instanceId: string;
+    definitionId: string;
+    ordinal: number;
+    blocksCompleted: number;
+    blockLimit: number;
+  } | null;
+  scheduleCursor?: number;
+  holdReason?: 'session_complete' | 'awaiting_voting_slate' | null;
+  evaluatedMilestoneIds?: string[];
+  conferenceSessionGeneration?: number;
+  votingSlate?: string[];
+  votingCursor?: number;
+  votingSessionInstanceId?: string | null;
   pendingPoint?: { eventId: string; delegateId: string; target: string; pointType: string; content: string };
   notePassingTurnsSincePhase?: number;
   notePassingCursor?: number;

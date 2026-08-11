@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { Files, MessagesSquare, ScrollText } from 'lucide-react';
+import { Files, GitBranch, MessagesSquare, ScrollText } from 'lucide-react';
 import type { CommitteeDocumentView, SubstreamSummary } from '../../types.js';
 import type { WorkspaceSurface } from '../../workspace-model.js';
 
@@ -18,6 +18,7 @@ export function WorkspaceResourceNav({ surface, onNavigate, substreams, document
   const reviewPending = useMemo(() => documents.filter((document) => document.status === 'submitted').length, [documents]);
 
   const items: Array<{ key: string; label: string; icon: React.ReactNode; count?: number | undefined; active: boolean; go: WorkspaceSurface }> = [
+    { key: 'journey', label: 'Journey', icon: <GitBranch size={14} aria-hidden="true" />, active: surface.kind === 'journey', go: { kind: 'journey' } },
     { key: 'proceedings', label: 'Proceedings', icon: <ScrollText size={14} aria-hidden="true" />, active: surface.kind === 'proceedings', go: { kind: 'proceedings' } },
     {
       key: 'substreams',

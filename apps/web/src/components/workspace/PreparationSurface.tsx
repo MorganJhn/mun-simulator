@@ -1,17 +1,17 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
   Archive,
   Bot,
   Brain,
   Check,
+  ChevronRight,
   CirclePause,
   FileText,
   KeyRound,
   LayoutGrid,
   LoaderCircle,
   LockKeyhole,
-  MessageSquareText,
   NotebookPen,
   Play,
   Search,
@@ -20,10 +20,11 @@ import {
   ShieldCheck,
   Sparkles,
   Rows3,
+  X,
   UserRoundCog,
   Wrench,
 } from 'lucide-react';
-import type { CommitteeDocumentView, Delegate, Invocation, InvocationTrace, ProceduralState, Run, ToolCallRecord } from '../../types.js';
+import type { CommitteeDocumentView, Delegate, Invocation, InvocationTrace, PreparationTask, ProceduralState, Run, ToolCallRecord } from '../../types.js';
 import { useDocumentRevisions } from '../../api/document-queries.js';
 import {
   useChangeController,
@@ -32,11 +33,15 @@ import {
   useSendOperatorGuidance,
   type OperatorGuidanceView,
 } from '../../api/participation-queries.js';
-import { useDelegateDebug } from '../../api/workspace-queries.js';
-import { toolSummaryFor } from '../../committeeWorkspace.model.js';
+import { useActivityDetail, useActivityTrace, useDelegateDebug } from '../../api/workspace-queries.js';
+import { usePreparationCommand, usePreparationFeed, usePreparationOverview } from '../../api/preparation-queries.js';
+import { toolSummaryFor, traceStatus, type ActivityTraceVm, type TraceNodeVm } from '../../committeeWorkspace.model.js';
+import { buildV2TraceTree, activityTraceSummary } from '../../traceTree.v2.js';
+import { toolReasoningRowsFromTrace } from '../../view-models/proceedings.js';
 import { formatClock } from '../../lib.js';
-import { activityCopy, toolCopy } from '../../present.js';
-import { AlertDialog, Button, IconButton, Textarea, Tip, useToast } from '../ui/index.js';
+import { activityCopy, renderMarkdown, toolCopy } from '../../present.js';
+import { AlertDialog, Button, IconButton, Tip, useToast } from '../ui/index.js';
+import { ActivityTraceInspector, defaultExpanded } from '../ActivityTraceInspector.js';
 import { FlagAvatar } from './ProceedingsStream.js';
 
 type PreparationDocument = 'research' | 'notes' | 'position-paper';
@@ -56,11 +61,21 @@ type TimelineItem = {
   delegateId: string;
   createdAt: string;
   kind: 'activity' | 'tool' | 'reasoning' | 'guidance';
+  channel?: 'model' | 'reasoning' | 'tool' | 'operator' | 'scheduler';
   title: string;
   status: string;
   summary?: string | undefined;
   detail?: unknown;
   live?: boolean | undefined;
+};
+
+type TranscriptEntry = {
+  id: string;
+  kind: 'assistant' | 'reasoning' | 'actions' | 'operator' | 'notice';
+  createdAt: string;
+  content?: string;
+  items: TimelineItem[];
+  live: boolean;
 };
 
 export type PreparationSurfaceProps = {
@@ -106,6 +121,7 @@ function buildTimeline(traces: InvocationTrace[], liveActivities: LivePreparatio
       delegateId: activity.delegateId,
       createdAt: activity.startedAt,
       kind: 'activity',
+      channel: 'scheduler',
       title: activityCopy(activity.reason, activity.id),
       status: 'running',
       live: true,
@@ -117,6 +133,7 @@ function buildTimeline(traces: InvocationTrace[], liveActivities: LivePreparatio
       delegateId: trace.delegateId,
       createdAt: trace.createdAt,
       kind: 'activity',
+      channel: 'scheduler',
       title: activityCopy(trace.reason, trace.invocationId),
       status: trace.status,
       summary: `${trace.summary.toolCallCount} actions · ${trace.summary.reasoningChunks} reasoning records`,
@@ -135,24 +152,40 @@ function buildTimeline(traces: InvocationTrace[], liveActivities: LivePreparatio
         delegateId: trace.delegateId,
         createdAt: call.createdAt,
         kind: 'tool',
+        channel: 'tool',
         title: toolCopy(call.name, call.providerCallId),
         status: call.status,
         summary: toolSummaryFor(safeJson(call.result), call.name),
-        detail: { tool: call.name, arguments: call.arguments, result: call.result, status: call.status },
+        detail: { invocationId: trace.invocationId, providerCallId: call.providerCallId, tool: call.name, arguments: call.arguments, result: call.result, status: call.status },
       });
     }
     for (const [index, message] of trace.messages.entries()) {
+      if (message.role === 'assistant' && message.content.trim()) {
+        items.push({
+          id: `output:${trace.invocationId}:${index}`,
+          delegateId: trace.delegateId,
+          createdAt: message.createdAt,
+          kind: 'activity',
+          channel: 'model',
+          title: 'Model output',
+          status: trace.status,
+          summary: message.content,
+          detail: { invocationId: trace.invocationId, model: message.model, providerRequestId: message.providerRequestId },
+        });
+      }
       if (!message.reasoning?.trim()) continue;
       items.push({
         id: `reasoning:${trace.invocationId}:${index}`,
         delegateId: trace.delegateId,
         createdAt: message.createdAt,
         kind: 'reasoning',
+        channel: 'reasoning',
         title: 'Reasoning trace recorded',
         status: 'recorded',
         summary: message.reasoning,
         detail: {
           reasoning: message.reasoning,
+          invocationId: trace.invocationId,
           model: message.model,
           finishReason: message.finishReason,
           usage: message.usage,
@@ -167,6 +200,7 @@ function buildTimeline(traces: InvocationTrace[], liveActivities: LivePreparatio
       delegateId: item.delegateId,
       createdAt: item.createdAt,
       kind: 'guidance',
+      channel: 'operator',
       title: 'Operator guidance added',
       status: 'delivered',
       summary: item.text,
@@ -176,17 +210,123 @@ function buildTimeline(traces: InvocationTrace[], liveActivities: LivePreparatio
   return items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
+function streamedTimeline(items: import('../../types.js').PreparationStreamSegmentView[]): TimelineItem[] {
+  return items.map((item) => ({
+    id: `segment:${item.id}`,
+    delegateId: item.delegateId,
+    createdAt: item.createdAt,
+    kind: item.channel === 'tool' ? 'tool' : item.channel === 'reasoning' ? 'reasoning' : item.channel === 'operator' ? 'guidance' : 'activity',
+    channel: item.channel === 'output' ? 'model' : item.channel === 'validation' || item.channel === 'lifecycle' ? 'scheduler' : item.channel,
+    title: item.channel === 'scheduler' ? item.content : item.channel === 'tool' ? `Tool · ${item.content}` : item.channel === 'reasoning' ? 'Reasoning stream' : item.channel === 'operator' ? 'Operator intervention' : 'Model output',
+    status: item.status,
+    summary: ['scheduler', 'tool'].includes(item.channel) ? undefined : item.content,
+    detail: { channel: item.channel, content: item.content, invocationId: item.invocationId },
+    live: item.status === 'streaming',
+  }));
+}
+
 function activityIcon(item: TimelineItem): ReactNode {
-  if (item.live) return <LoaderCircle size={14} className="prep-spinner" />;
+  if (item.live && item.channel === 'model') return <LoaderCircle size={14} className="prep-spinner" />;
   if (item.kind === 'tool') return <Wrench size={14} />;
-  if (item.kind === 'reasoning') return <Bot size={14} />;
-  if (item.kind === 'guidance') return <MessageSquareText size={14} />;
-  return <Sparkles size={14} />;
+  if (item.kind === 'reasoning') return <Brain size={14} />;
+  if (item.channel === 'model') return <Bot size={14} />;
+  return null;
 }
 
 function DocumentReading({ content, empty }: { content: string | undefined; empty: string }) {
   if (!content?.trim()) return <p className="prep-empty">{empty}</p>;
   return <pre className="prep-document__text">{content}</pre>;
+}
+
+function detailRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function invocationIdFor(item: TimelineItem): string | undefined {
+  const detail = detailRecord(item.detail);
+  return typeof detail?.invocationId === 'string' ? detail.invocationId : undefined;
+}
+
+function isFailedStatus(status: string): boolean {
+  return /fail|error|reject|invalid/i.test(status);
+}
+
+function transcriptFor(items: TimelineItem[]): TranscriptEntry[] {
+  const streamedChannels = new Map<string, Set<string>>();
+  const tracedTools = new Set<string>();
+  for (const item of items) {
+    const invocationId = invocationIdFor(item);
+    if (!invocationId) continue;
+    if (item.id.startsWith('segment:') && item.channel) {
+      const channels = streamedChannels.get(invocationId) ?? new Set<string>();
+      channels.add(item.channel);
+      streamedChannels.set(invocationId, channels);
+    }
+    if (item.kind === 'tool' && typeof detailRecord(item.detail)?.providerCallId === 'string') tracedTools.add(invocationId);
+  }
+
+  const entries: TranscriptEntry[] = [];
+  for (const item of items) {
+    const invocationId = invocationIdFor(item);
+    const isStreamSegment = item.id.startsWith('segment:');
+    if (item.channel === 'scheduler') continue;
+    if (item.kind === 'reasoning' && !isStreamSegment && invocationId && streamedChannels.get(invocationId)?.has('reasoning')) continue;
+    if (item.kind === 'tool' && isStreamSegment && invocationId && tracedTools.has(invocationId)) continue;
+    if (item.channel === 'model' && !isStreamSegment && invocationId && streamedChannels.get(invocationId)?.has('model')) continue;
+
+    const kind: TranscriptEntry['kind'] = item.kind === 'tool'
+      ? 'actions'
+      : item.kind === 'reasoning'
+        ? 'reasoning'
+        : item.kind === 'guidance'
+          ? 'operator'
+          : item.channel === 'model'
+            ? 'assistant'
+            : 'notice';
+    const content = item.summary ?? item.title;
+    const previous = entries.at(-1);
+    const mergeable = previous?.kind === kind && (
+      kind === 'actions'
+      || ((kind === 'assistant' || kind === 'reasoning')
+        && invocationId !== undefined
+        && invocationIdFor(previous.items[0]!) === invocationId)
+    );
+    if (mergeable && previous) {
+      previous.items.push(item);
+      previous.live ||= Boolean(item.live);
+      if (kind !== 'actions') previous.content = `${previous.content ?? ''}${content}`;
+      continue;
+    }
+    entries.push({ id: item.id, kind, createdAt: item.createdAt, ...(kind === 'actions' ? {} : { content }), items: [item], live: Boolean(item.live) });
+  }
+  return entries;
+}
+
+const PREPARATION_ACTIONS: Record<string, string> = {
+  search_sources: 'Searched for sources',
+  read_source: 'Read a source',
+  read_research_bank: 'Reviewed research notes',
+  write_research_bank: 'Updated research notes',
+  read_conference_notes: 'Reviewed conference notes',
+  write_conference_notes: 'Updated conference notes',
+  end_preparation: 'Requested preparation completion',
+};
+
+function actionSummary(items: TimelineItem[]): string {
+  const actions: string[] = [];
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    const detail = detailRecord(item.detail);
+    const toolName = typeof detail?.tool === 'string'
+      ? detail.tool
+      : typeof detail?.content === 'string'
+        ? detail.content
+        : item.title.replace(/^Tool · /, '');
+    const label = PREPARATION_ACTIONS[toolName] ?? toolCopy(toolName, item.id);
+    if (!counts.has(label)) actions.push(label);
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  return actions.map((label) => `${label}${(counts.get(label) ?? 0) > 1 ? ` ×${counts.get(label)}` : ''}`).join(', ');
 }
 
 function TimelineRow({ item, delegate, expanded, onToggle }: {
@@ -196,11 +336,12 @@ function TimelineRow({ item, delegate, expanded, onToggle }: {
   onToggle: () => void;
 }) {
   const failed = /fail|error|reject|invalid/i.test(item.status);
+  const icon = activityIcon(item);
   return (
     <article className={`prep-event${item.live ? ' is-live' : ''}${failed ? ' is-attention' : ''}`}>
       <button type="button" className="prep-event__trigger" aria-expanded={expanded} onClick={onToggle}>
         <span className="prep-event__time">{formatClock(item.createdAt)}</span>
-        <span className="prep-event__rail"><span className="prep-event__icon">{activityIcon(item)}</span></span>
+        <span className="prep-event__rail">{icon ? <span className="prep-event__icon">{icon}</span> : null}</span>
         <span className="prep-event__body">
           <span className="prep-event__identity">
             {delegate ? <FlagAvatar country={delegate.country} size={17} /> : null}
@@ -227,9 +368,13 @@ function AgentWindow({
   sourceReads,
   calls,
   failures,
-  expandedEventId,
+  paused,
+  busy,
+  canIntervene,
   onSelect,
   onEvent,
+  onNudge,
+  onTogglePause,
 }: {
   delegate: Delegate;
   items: TimelineItem[];
@@ -240,42 +385,81 @@ function AgentWindow({
   sourceReads: number;
   calls: number;
   failures: number;
-  expandedEventId: string | undefined;
+  paused: boolean;
+  busy: boolean;
+  canIntervene: boolean;
   onSelect: () => void;
-  onEvent: (id: string) => void;
+  onEvent: (item: TimelineItem) => void;
+  onNudge: (task: PreparationTask, text: string) => Promise<void>;
+  onTogglePause: () => void;
 }) {
+  const threadRef = useRef<HTMLDivElement>(null);
+  const stickToBottom = useRef(true);
+  const latestItem = items.at(-1);
+  const transcript = useMemo(() => transcriptFor(items), [items]);
+  const [draft, setDraft] = useState('');
+  const [task, setTask] = useState<PreparationTask>('conference_notes');
+  const [sending, setSending] = useState(false);
+
+  useEffect(() => {
+    const thread = threadRef.current;
+    if (thread && stickToBottom.current) thread.scrollTop = thread.scrollHeight;
+  }, [items.length, latestItem?.status, latestItem?.summary]);
+
   return (
     <article className={`prep-agent-window${selected ? ' is-selected' : ''}${failures > 0 ? ' is-attention' : ''}`}>
       <button type="button" className="prep-agent-window__header" onClick={onSelect}>
-        <FlagAvatar country={delegate.country} size={27} />
+        <FlagAvatar country={delegate.country} size={22} />
         <span className="prep-agent-window__identity">
           <strong>{delegate.country}</strong>
-          <small>{active ? 'Working now' : ready ? 'Preparation complete' : 'Standing by'}</small>
+          <small>{active ? 'Working now' : ready ? 'Complete' : 'Standing by'} · {sourceReads} sources · {calls} actions{failures > 0 ? ` · ${failures} flags` : ''}</small>
         </span>
         <span className={`prep-agent-window__state${active ? ' is-live' : ''}${controller !== 'agent' ? ' is-blocked' : ''}`}>
           {controller !== 'agent' ? <ShieldOff size={12} /> : active ? <LoaderCircle size={12} className="prep-spinner" /> : ready ? <Check size={12} /> : <CirclePause size={12} />}
         </span>
       </button>
-      <div className="prep-agent-window__metrics" aria-label={`${delegate.country} preparation totals`}>
-        <span><b>{sourceReads}</b> sources</span>
-        <span><b>{calls}</b> actions</span>
-        <span className={failures > 0 ? 'is-attention' : ''}><b>{failures}</b> flags</span>
-      </div>
-      <div className="prep-agent-window__thread">
-        {items.map((item) => {
-          const expanded = expandedEventId === item.id;
-          return (
-            <div key={item.id} className={`prep-agent-window__event${expanded ? ' is-expanded' : ''}`}>
-              <button type="button" onClick={() => onEvent(item.id)} aria-expanded={expanded}>
-                <span className="prep-agent-window__event-icon">{activityIcon(item)}</span>
-                <span className="prep-agent-window__event-copy">
-                  <strong>{item.title}</strong>
-                  {item.summary ? <small>{item.summary}</small> : null}
-                </span>
-                <time>{formatClock(item.createdAt)}</time>
+      <div
+        ref={threadRef}
+        className="prep-agent-window__thread"
+        onScroll={(event) => {
+          const target = event.currentTarget;
+          stickToBottom.current = target.scrollHeight - target.scrollTop - target.clientHeight < 56;
+        }}
+      >
+        {transcript.map((entry) => {
+          if (entry.kind === 'assistant') return (
+            <article key={entry.id} className={`prep-transcript-turn prep-transcript-turn--assistant${entry.live ? ' is-live' : ''}`}>
+              <span className="prep-transcript-turn__icon">{entry.live ? <LoaderCircle size={14} className="prep-spinner" /> : <Bot size={14} />}</span>
+              <div className="prep-transcript-turn__prose">{renderMarkdown(entry.content ?? '')}</div>
+            </article>
+          );
+          if (entry.kind === 'reasoning') return (
+            <details key={entry.id} className="prep-transcript-reasoning">
+              <summary><Brain size={13} /><span>Thinking</span><ChevronRight size={12} /></summary>
+              <div className="prep-transcript-reasoning__content">{renderMarkdown(entry.content ?? '')}</div>
+            </details>
+          );
+          if (entry.kind === 'actions') {
+            const failed = entry.items.some((item) => isFailedStatus(item.status));
+            const inspectItem = (failed ? entry.items.find((item) => isFailedStatus(item.status)) : undefined) ?? entry.items.at(-1)!;
+            return (
+              <button key={entry.id} type="button" className={`prep-transcript-actions${failed ? ' is-attention' : ''}`} onClick={() => onEvent(inspectItem)}>
+                <Wrench size={13} />
+                <span>{actionSummary(entry.items)}</span>
+                <small>{entry.live ? 'running' : failed ? 'needs review' : entry.items.length === 1 ? '1 action' : `${entry.items.length} actions`}</small>
+                <ChevronRight size={12} />
               </button>
-              {expanded ? <pre className="prep-agent-window__detail">{safeJson(item.detail ?? { status: item.status })}</pre> : null}
-            </div>
+            );
+          }
+          if (entry.kind === 'operator') return (
+            <article key={entry.id} className="prep-transcript-turn prep-transcript-turn--operator">
+              <div className="prep-transcript-turn__operator-copy">{entry.content}</div>
+            </article>
+          );
+          return (
+            <button key={entry.id} type="button" className="prep-transcript-notice" onClick={() => onEvent(entry.items[0]!)}>
+              <AlertTriangle size={12} /><span>{entry.content}</span><ChevronRight size={11} />
+            </button>
           );
         })}
         {items.length === 0 ? (
@@ -285,6 +469,62 @@ function AgentWindow({
           </div>
         ) : null}
       </div>
+      <form
+        className="prep-agent-composer"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const text = draft.trim();
+          if (!text || sending || busy || !canIntervene) return;
+          setSending(true);
+          void onNudge(task, text)
+            .then(() => setDraft(''))
+            .finally(() => setSending(false));
+        }}
+      >
+        <textarea
+          rows={1}
+          maxLength={4000}
+          value={draft}
+          disabled={!canIntervene}
+          aria-label={`Nudge ${delegate.country}`}
+          placeholder={canIntervene ? `Nudge ${delegate.country}…` : 'Nudges unavailable in this phase'}
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !event.shiftKey) {
+              event.preventDefault();
+              event.currentTarget.form?.requestSubmit();
+            }
+          }}
+        />
+        <div className="prep-agent-composer__toolbar">
+          <select value={task} disabled={!canIntervene || busy} aria-label={`Nudge task for ${delegate.country}`} onChange={(event) => setTask(event.target.value as PreparationTask)}>
+            <option value="research_foundation">Research</option>
+            <option value="position_paper">Position paper</option>
+            <option value="conference_notes">Conference notes</option>
+            <option value="final_readiness">Final readiness</option>
+          </select>
+          <span className="prep-agent-composer__count">{draft.length > 0 ? `${draft.length}/4000` : 'Enter to send'}</span>
+          <button
+            type="button"
+            className="prep-agent-composer__control"
+            disabled={!canIntervene || busy}
+            aria-label={paused ? `Continue ${delegate.country}` : `Pause ${delegate.country}`}
+            title={paused ? 'Continue delegate' : 'Pause delegate'}
+            onClick={onTogglePause}
+          >
+            {paused ? <Play size={13} /> : <CirclePause size={13} />}
+          </button>
+          <button
+            type="submit"
+            className="prep-agent-composer__send"
+            disabled={!draft.trim() || !canIntervene || busy || sending}
+            aria-label={`Send nudge to ${delegate.country}`}
+            title="Send nudge"
+          >
+            {sending ? <LoaderCircle size={13} className="prep-spinner" /> : <Send size={13} />}
+          </button>
+        </div>
+      </form>
     </article>
   );
 }
@@ -310,12 +550,23 @@ export function PreparationSurface({
   const [monitorView, setMonitorView] = useState<MonitorView>('grid');
   const [delegateSearch, setDelegateSearch] = useState('');
   const [expandedEventId, setExpandedEventId] = useState<string | undefined>();
-  const [guidanceText, setGuidanceText] = useState('');
+  const [budgetTopUp, setBudgetTopUp] = useState(4_000);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [traceSelection, setTraceSelection] = useState<{ invocationId: string; providerCallId?: string } | undefined>();
+  const [traceExpandedIds, setTraceExpandedIds] = useState<Set<string>>(() => new Set());
+  const [traceCollapsedIds, setTraceCollapsedIds] = useState<Set<string>>(() => new Set());
+  const [monitoredIds, setMonitoredIds] = useState<string[]>(() => delegates.slice(0, 4).map((delegate) => delegate.id));
   const [confirmBlock, setConfirmBlock] = useState(false);
+  const autoStartedRun = useRef<string | null>(null);
   const { toast } = useToast();
 
   useEffect(() => {
     setSelectedDelegateId((current) => delegates.some((delegate) => delegate.id === current) ? current : delegates[0]?.id);
+    setMonitoredIds((current) => {
+      const retained = current.filter((id) => delegates.some((delegate) => delegate.id === id)).slice(0, 4);
+      for (const delegate of delegates) if (retained.length < 4 && !retained.includes(delegate.id)) retained.push(delegate.id);
+      return retained;
+    });
   }, [delegates]);
 
   const selectedDelegate = delegates.find((delegate) => delegate.id === selectedDelegateId);
@@ -324,20 +575,54 @@ export function PreparationSurface({
   const changeController = useChangeController(run?.id);
   const guidance = useOperatorGuidance(run?.id);
   const sendGuidance = useSendOperatorGuidance(run?.id);
+  const preparation = usePreparationOverview(run);
+  const preparationCommand = usePreparationCommand(run);
+  const preparationFeed = usePreparationFeed(run, monitoredIds);
+  const selectedTraceInvocation = traceSelection ? invocations.find((item) => item.id === traceSelection.invocationId) : undefined;
+  const selectedTraceActivityId = selectedTraceInvocation?.activity_id ?? undefined;
+  const traceActivityDetail = useActivityDetail(run?.id, selectedTraceActivityId);
+  const traceActivity = useActivityTrace(run?.id, selectedTraceActivityId);
+  const selectedTraceReasoning = useMemo(
+    () => selectedTraceActivityId && traceActivity.data ? toolReasoningRowsFromTrace(traceActivity.data, selectedTraceActivityId).reasoningRows : [],
+    [selectedTraceActivityId, traceActivity.data],
+  );
+  const selectedTraceVm = useMemo<ActivityTraceVm | undefined>(() => {
+    if (!traceActivityDetail.data || !traceActivity.data) return undefined;
+    const tree = buildV2TraceTree(traceActivity.data, { reasoningRows: selectedTraceReasoning, reasoningAvailable: selectedTraceReasoning.length > 0 });
+    if (!tree) return undefined;
+    const summary = activityTraceSummary(traceActivityDetail.data.activity, traceActivityDetail.data.attempt);
+    return {
+      activityId: traceActivityDetail.data.activity.id,
+      delegateId: summary.delegateId,
+      title: summary.title,
+      status: traceStatus(summary.status),
+      startedAt: summary.startedAt,
+      step: summary.step,
+      root: tree.root,
+      ...(summary.finishedAt !== undefined ? { finishedAt: summary.finishedAt } : {}),
+      ...(summary.committedAt !== undefined ? { committedAt: summary.committedAt } : {}),
+    };
+  }, [selectedTraceReasoning, traceActivity.data, traceActivityDetail.data]);
+  useEffect(() => {
+    if (!run || run.phase !== 'preparation' || run.status !== 'paused' || run.stepSeq !== 0 || preparation.isLoading || autoStartedRun.current === run.id) return;
+    autoStartedRun.current = run.id;
+    onRunPreparation();
+  }, [onRunPreparation, preparation.isLoading, run]);
   const positionPaper = useMemo(
     () => documents.find((document) => document.documentType === 'position_paper' && document.ownerDelegateId === selectedDelegateId),
     [documents, selectedDelegateId],
   );
   const paperRevisions = useDocumentRevisions(run?.id, positionPaper?.id);
   const currentPaper = paperRevisions.data?.at(-1);
-  const preparationClosed = run !== undefined && run.phase !== 'preparation';
+  const preparationClosed = run !== undefined && run.phase !== 'preparation' && run.phase !== 'preparation_review';
+  const preparationByDelegate = useMemo(() => new Map((preparation.data?.delegates ?? []).map((delegate) => [delegate.delegateId, delegate])), [preparation.data]);
   const prepared = useMemo(
-    () => new Set(preparationClosed ? delegates.map((delegate) => delegate.id) : (state?.prepared ?? [])),
-    [delegates, preparationClosed, state?.prepared],
+    () => new Set(preparation.data?.delegates.filter((delegate) => delegate.status === 'ready' || delegate.status === 'accepted_incomplete').map((delegate) => delegate.delegateId) ?? (preparationClosed ? delegates.map((delegate) => delegate.id) : (state?.prepared ?? []))),
+    [delegates, preparation.data, preparationClosed, state?.prepared],
   );
   const timeline = useMemo(
-    () => buildTimeline(traces, liveActivities, guidance.data ?? []),
-    [guidance.data, liveActivities, traces],
+    () => [...streamedTimeline(preparationFeed.data?.items ?? []), ...buildTimeline(traces, liveActivities, guidance.data ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    [guidance.data, liveActivities, preparationFeed.data?.items, traces],
   );
   const controllerByDelegate = useMemo(() => {
     const indexed = new Map<string, { type: 'agent' | 'human' | 'assisted'; step: number }>();
@@ -383,14 +668,21 @@ export function PreparationSurface({
     const stats = preparationStats.get(delegateId);
     return stats ? Math.max(stats.tracedCalls, stats.recordedCalls) : 0;
   };
-  const sourceReadsFor = (delegateId: string) => Number(state?.preparationSourceReads?.[delegateId] ?? 0);
+  const sourceReadsFor = (delegateId: string) => preparationByDelegate.get(delegateId)?.sourceReads ?? Number(state?.preparationSourceReads?.[delegateId] ?? 0);
   const paperFor = (delegateId: string) => paperByDelegate.get(delegateId);
-  const activeCount = liveDelegateIds.size;
-  const attentionCount = delegates.filter((delegate) => failuresFor(delegate.id) > 0 || activeController(delegate.id) !== 'agent').length;
+  const activeCount = preparation.data?.delegates.filter((delegate) => delegate.status === 'working').length ?? liveDelegateIds.size;
+  const attentionCount = delegates.filter((delegate) => (preparationByDelegate.get(delegate.id)?.failureCount ?? failuresFor(delegate.id)) > 0 || ['validation_flagged', 'incomplete_budget_exhausted', 'blocked_provider'].includes(preparationByDelegate.get(delegate.id)?.status ?? '') || activeController(delegate.id) !== 'agent').length;
   const blockedCount = delegates.filter((delegate) => activeController(delegate.id) !== 'agent').length;
+  const reviewReady = delegates.length > 0 && prepared.size === delegates.length;
   const totalCalls = traces.filter((trace) => trace.phase === 'preparation').reduce((total, trace) => total + trace.summary.toolCallCount, 0);
 
   const visibleDelegates = delegates.filter((delegate) => !delegateSearch || delegate.country.toLowerCase().includes(delegateSearch.toLowerCase()));
+  const monitoredDelegates = monitoredIds.map((id) => delegates.find((delegate) => delegate.id === id)).filter((delegate): delegate is Delegate => Boolean(delegate));
+
+  const showDelegate = (delegateId: string) => {
+    setSelectedDelegateId(delegateId);
+    setMonitoredIds((current) => current.includes(delegateId) ? current : current.length < 4 ? [...current, delegateId] : [...current.slice(0, 3), delegateId]);
+  };
 
   const visibleTimeline = timeline.filter((item) => {
     if (activityFilter === 'tools') return item.kind === 'tool';
@@ -413,7 +705,38 @@ export function PreparationSurface({
 
   const selectedController = selectedDelegateId ? activeController(selectedDelegateId) : 'agent';
   const selectedGuidance = (guidance.data ?? []).filter((item) => item.delegateId === selectedDelegateId).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  const busy = pending !== undefined || changeController.isPending || sendGuidance.isPending;
+  const busy = pending !== undefined || changeController.isPending || sendGuidance.isPending || preparationCommand.isPending;
+
+  const openTimelineItem = (item: TimelineItem) => {
+    setSelectedDelegateId(item.delegateId);
+    if (item.kind === 'tool' || item.kind === 'activity') {
+      const detail = detailRecord(item.detail);
+      const invocationId = typeof detail?.invocationId === 'string' ? detail.invocationId : undefined;
+      if (invocationId && invocations.some((invocation) => invocation.id === invocationId)) {
+        const providerCallId = typeof detail?.providerCallId === 'string' ? detail.providerCallId : undefined;
+        setTraceSelection({ invocationId, ...(providerCallId ? { providerCallId } : {}) });
+        setTraceExpandedIds(new Set());
+        setTraceCollapsedIds(new Set());
+        setInspectorOpen(false);
+        return;
+      }
+    }
+    setExpandedEventId((current) => current === item.id ? undefined : item.id);
+  };
+
+  const toggleTraceNode = (node: TraceNodeVm) => {
+    if (traceExpandedIds.has(node.id)) {
+      setTraceExpandedIds((current) => { const next = new Set(current); next.delete(node.id); return next; });
+      setTraceCollapsedIds((current) => new Set(current).add(node.id));
+      return;
+    }
+    if (traceCollapsedIds.has(node.id)) {
+      setTraceCollapsedIds((current) => { const next = new Set(current); next.delete(node.id); return next; });
+      return;
+    }
+    if (defaultExpanded(node, traceSelection?.providerCallId)) setTraceCollapsedIds((current) => new Set(current).add(node.id));
+    else setTraceExpandedIds((current) => new Set(current).add(node.id));
+  };
 
   const blockSelectedDelegate = () => {
     if (!selectedDelegateId || !run) return;
@@ -441,22 +764,37 @@ export function PreparationSurface({
     );
   };
 
-  const nudgeSelectedDelegate = () => {
-    if (!selectedDelegateId || !guidanceText.trim()) return;
-    sendGuidance.mutate(
-      { delegateId: selectedDelegateId, text: guidanceText.trim() },
+  const nudgeDelegate = async (delegate: Delegate, task: PreparationTask, text: string): Promise<void> => {
+    try {
+      await preparationCommand.mutateAsync({ action: 'nudge', delegateIds: [delegate.id], task, text });
+      toast('success', `Nudge sent to ${delegate.country}`, 'It will be included in the next preparation turn.');
+    } catch (error) {
+      toast('error', 'Nudge failed', error instanceof Error ? error.message : String(error));
+      throw error;
+    }
+  };
+
+  const toggleDelegatePause = (delegate: Delegate, paused: boolean) => {
+    const action = paused ? 'continue' : 'pause';
+    preparationCommand.mutate(
+      { action, delegateIds: [delegate.id] },
       {
-        onSuccess: () => {
-          setGuidanceText('');
-          toast('success', 'Guidance added', 'The next preparation turn will receive this message.');
-        },
-        onError: (error) => toast('error', 'Guidance failed', error instanceof Error ? error.message : String(error)),
+        onSuccess: () => toast('success', `${delegate.country} ${paused ? 'continued' : 'paused'}`, paused ? 'The next preparation opportunity may begin.' : 'No new opportunity will begin for this delegate.'),
+        onError: (error) => toast('error', `${paused ? 'Continue' : 'Pause'} failed`, error instanceof Error ? error.message : String(error)),
       },
     );
   };
 
   return (
-    <main className="ws-surface prep-lab" aria-label="Preparation research workspace">
+    <main
+      className="ws-surface prep-lab"
+      aria-label="Preparation research workspace"
+      onPointerDown={(event) => {
+        const target = event.target as HTMLElement;
+        if (inspectorOpen && !target.closest('.prep-inspector') && !target.closest('.prep-agent-window__header')) setInspectorOpen(false);
+        if (traceSelection && !target.closest('.prep-trace-overlay') && !target.closest('.stream-tool')) setTraceSelection(undefined);
+      }}
+    >
       <header className="prep-commandbar">
         <div className="prep-commandbar__identity">
           <span>Preparation research</span>
@@ -475,7 +813,7 @@ export function PreparationSurface({
             </Tip>
           ) : null}
           {run?.phase === 'preparation' ? (
-            <Tip label={blockedCount > 0 ? `Release ${blockedCount} blocked ${blockedCount === 1 ? 'delegate' : 'delegates'} before preparation continues` : 'Run delegate preparation to its next boundary'}>
+            <Tip label={blockedCount > 0 ? `Release ${blockedCount} blocked ${blockedCount === 1 ? 'delegate' : 'delegates'} before preparation continues` : 'Run preparation continuously until review or a safety pause'}>
               <span>
                 <Button size="sm" loading={pending !== undefined} disabled={prepared.size >= delegates.length || blockedCount > 0} icon={<Play size={15} />} onClick={onRunPreparation}>
                   {blockedCount > 0 ? `${blockedCount} blocked` : run.status === 'paused' ? 'Continue preparation' : 'Run preparation'}
@@ -483,7 +821,11 @@ export function PreparationSurface({
               </span>
             </Tip>
           ) : null}
-          {run?.phase === 'conference_reset' ? (
+          {run?.phase === 'preparation_review' ? (
+            <Tip label={reviewReady ? 'Approve preparation and open the conference' : `${delegates.length - prepared.size} delegates still require review or acceptance`}>
+              <span><Button size="sm" disabled={!reviewReady} loading={preparationCommand.isPending} icon={<KeyRound size={15} />} onClick={() => preparationCommand.mutate({ action: 'approve_review' }, { onError: (error) => toast('error', 'Review is not ready', error instanceof Error ? error.message : String(error)) })}>Approve &amp; open conference</Button></span>
+            </Tip>
+          ) : run?.phase === 'conference_reset' ? (
             <Button size="sm" loading={pending !== undefined} icon={<KeyRound size={15} />} onClick={onStartConference}>Open conference</Button>
           ) : run?.phase === 'preparation' ? (
             <Tip label={`${Math.max(0, delegates.length - prepared.size)} delegates must finish before conference release`}>
@@ -514,19 +856,13 @@ export function PreparationSurface({
               const ready = prepared.has(delegate.id);
               const selected = selectedDelegateId === delegate.id;
               return (
-                <button key={delegate.id} type="button" className={`prep-delegate-row${selected ? ' is-selected' : ''}`} onClick={() => setSelectedDelegateId(delegate.id)}>
-                  <span className="prep-delegate-row__flag"><FlagAvatar country={delegate.country} size={25} /></span>
+                <button key={delegate.id} type="button" className={`prep-delegate-row${selected ? ' is-selected' : ''}${monitoredIds.includes(delegate.id) ? ' is-monitored' : ''}`} onClick={() => showDelegate(delegate.id)}>
+                  <span className="prep-delegate-row__flag"><FlagAvatar country={delegate.country} size={20} /></span>
                   <span className="prep-delegate-row__main">
                     <span className="prep-delegate-row__identity"><strong>{delegate.country}</strong>{controller !== 'agent' ? <ShieldOff size={12} /> : null}</span>
-                    <span className={`prep-delegate-row__activity${activity?.active ? ' is-live' : ''}`}>
-                      {activity?.active ? <LoaderCircle size={11} className="prep-spinner" /> : ready ? <Check size={11} /> : <Search size={11} />}
-                      {activity ? activityCopy(activity.reason, activity.id) : ready ? 'Preparation complete' : 'Waiting to begin'}
-                    </span>
                   </span>
                   <span className="prep-delegate-row__signals">
-                    <small title="Source reads">{sourceReadsFor(delegate.id)} src</small>
-                    <small title="Tool actions">{callsFor(delegate.id)} act</small>
-                    {failures > 0 ? <b>{failures}</b> : paperFor(delegate.id) ? <Check size={12} /> : null}
+                    {activity?.active ? <LoaderCircle size={11} className="prep-spinner" /> : failures > 0 ? <b>{failures}</b> : ready || paperFor(delegate.id) ? <Check size={12} /> : <CirclePause size={11} />}
                   </span>
                 </button>
               );
@@ -538,7 +874,7 @@ export function PreparationSurface({
           <header className="prep-activity__header">
             <div>
               <strong>{monitorView === 'grid' ? 'Agent windows' : 'All delegate activity'}</strong>
-              <span>{monitorView === 'grid' ? `${visibleDelegates.length} monitored delegates` : `Newest first · ${visibleTimeline.length} records`}</span>
+              <span>{monitorView === 'grid' ? `${monitoredDelegates.length} of 4 windows · select a delegate to replace the last` : `Newest first · ${visibleTimeline.length} records`}</span>
             </div>
             <div className="prep-activity__tools">
               <nav className="prep-activity-filter" aria-label="Activity filters">
@@ -560,24 +896,28 @@ export function PreparationSurface({
           </header>
           {monitorView === 'grid' ? (
             <div className="prep-agent-grid">
-              {visibleDelegates.map((delegate) => (
+              {monitoredDelegates.map((delegate) => (
                 <AgentWindow
                   key={delegate.id}
                   delegate={delegate}
-                  items={visibleTimeline.filter((item) => item.delegateId === delegate.id)}
+                  items={visibleTimeline.filter((item) => item.delegateId === delegate.id).reverse()}
                   selected={selectedDelegateId === delegate.id}
                   ready={prepared.has(delegate.id)}
-                  active={liveDelegateIds.has(delegate.id)}
+                  active={preparationByDelegate.get(delegate.id)?.status === 'working' || liveDelegateIds.has(delegate.id)}
                   controller={activeController(delegate.id)}
                   sourceReads={sourceReadsFor(delegate.id)}
                   calls={callsFor(delegate.id)}
                   failures={failuresFor(delegate.id)}
-                  expandedEventId={expandedEventId}
-                  onSelect={() => setSelectedDelegateId(delegate.id)}
-                  onEvent={(id) => { setSelectedDelegateId(delegate.id); setExpandedEventId((current) => current === id ? undefined : id); }}
+                  paused={preparationByDelegate.get(delegate.id)?.paused ?? false}
+                  busy={busy}
+                  canIntervene={run?.phase === 'preparation' && activeController(delegate.id) === 'agent'}
+                  onSelect={() => { setSelectedDelegateId(delegate.id); setTraceSelection(undefined); setInspectorOpen(true); }}
+                  onEvent={openTimelineItem}
+                  onNudge={(task, text) => nudgeDelegate(delegate, task, text)}
+                  onTogglePause={() => toggleDelegatePause(delegate, preparationByDelegate.get(delegate.id)?.paused ?? false)}
                 />
               ))}
-              {visibleDelegates.length === 0 ? <p className="prep-empty">No delegates match this view.</p> : null}
+              {monitoredDelegates.length === 0 ? <p className="prep-empty">Select a delegate to open an agent window.</p> : null}
             </div>
           ) : (
             <div className="prep-activity__stream">
@@ -587,7 +927,7 @@ export function PreparationSurface({
                   item={item}
                   delegate={delegates.find((delegate) => delegate.id === item.delegateId)}
                   expanded={expandedEventId === item.id}
-                  onToggle={() => setExpandedEventId((current) => current === item.id ? undefined : item.id)}
+                  onToggle={() => openTimelineItem(item)}
                 />
               ))}
               {visibleTimeline.length === 0 ? <p className="prep-empty">No activity matches this view.</p> : null}
@@ -595,7 +935,7 @@ export function PreparationSurface({
           )}
         </section>
 
-        <aside className="prep-inspector" aria-label="Selected delegate inspector">
+        <aside className={`prep-inspector${inspectorOpen ? ' is-open' : ''}`} aria-label="Selected delegate inspector" aria-hidden={!inspectorOpen}>
           <header className="prep-inspector__identity">
             {selectedDelegate ? <FlagAvatar country={selectedDelegate.country} size={32} /> : null}
             <div><span>Selected delegate</span><strong>{selectedDelegate?.country ?? 'None'}</strong></div>
@@ -603,6 +943,7 @@ export function PreparationSurface({
               {selectedController === 'agent' ? <ShieldCheck size={13} /> : <ShieldOff size={13} />}
               {selectedController === 'agent' ? 'Autonomous' : 'Human control'}
             </span>
+            <IconButton label="Close inspector" variant="ghost" onClick={() => setInspectorOpen(false)}><X size={16} /></IconButton>
           </header>
           <nav className="prep-inspector__tabs" aria-label="Delegate inspector sections">
             {([
@@ -655,9 +996,8 @@ export function PreparationSurface({
                 <p>Blocking pauses the full run after the current safe step and transfers this delegate to human control.</p>
               </div>
               <div className="prep-intervention__section">
-                <div className="prep-section-title"><div><strong>Operator guidance</strong><span>Delivered on the next preparation turn.</span></div><MessageSquareText size={15} /></div>
-                <Textarea value={guidanceText} maxLength={4000} placeholder="Example: Compare your policy claims with two primary sources. Record conflicts in your notes." onChange={(event) => setGuidanceText(event.target.value)} />
-                <div className="prep-guidance-compose__footer"><span>{guidanceText.length}/4000</span><Button size="sm" icon={<Send size={14} />} loading={sendGuidance.isPending} disabled={!guidanceText.trim() || run?.phase !== 'preparation'} onClick={nudgeSelectedDelegate}>Send guidance</Button></div>
+                <div className="prep-section-title"><div><strong>Generated-token allowance</strong><span>Extend one delegate after operator review.</span></div></div>
+                <div className="prep-budget-control"><input type="number" min={1} step={1000} value={budgetTopUp} onChange={(event) => setBudgetTopUp(Math.max(1, Number(event.target.value)))} /><Button variant="outline" size="sm" disabled={!selectedDelegateId || preparationCommand.isPending} onClick={() => selectedDelegateId && preparationCommand.mutate({ action: 'extend_budget', delegateIds: [selectedDelegateId], generatedTokens: budgetTopUp })}>Add tokens</Button></div>
               </div>
               <div className="prep-guidance-history">
                 <div className="prep-section-title"><div><strong>Intervention record</strong><span>{selectedGuidance.length} messages</span></div></div>
@@ -676,12 +1016,38 @@ export function PreparationSurface({
                 <div><dt>Failed traces</dt><dd className={selectedDelegateId && failuresFor(selectedDelegateId) > 0 ? 'is-attention' : ''}>{selectedDelegateId ? failuresFor(selectedDelegateId) : 0}</dd></div>
                 <div><dt>Reasoning records</dt><dd>{selectedDelegateId ? (preparationStats.get(selectedDelegateId)?.reasoning ?? 0) : 0}</dd></div>
                 <div><dt>Position paper</dt><dd>{positionPaper ? `Revision ${positionPaper.currentRevision}` : 'Not created'}</dd></div>
+                <div><dt>Generated tokens</dt><dd>{selectedDelegateId ? `${(preparationByDelegate.get(selectedDelegateId)?.generatedTokensUsed ?? 0).toLocaleString()} / ${(preparationByDelegate.get(selectedDelegateId)?.generatedTokenBudget ?? 0).toLocaleString()}` : '—'}</dd></div>
+                <div><dt>Current task</dt><dd>{selectedDelegateId ? (preparationByDelegate.get(selectedDelegateId)?.currentTask?.replaceAll('_', ' ') ?? '—') : '—'}</dd></div>
                 <div><dt>Controller</dt><dd>{selectedController}</dd></div>
               </dl>
               <div className="prep-evidence__note"><AlertTriangle size={14} /><p>Reasoning traces depend on provider support. Missing reasoning does not mean that the agent did not reason.</p></div>
+              {run?.phase === 'preparation_review' && selectedDelegateId ? <div className="prep-review-actions"><Button variant="outline" size="sm" onClick={() => preparationCommand.mutate({ action: 'return_for_revision', delegateIds: [selectedDelegateId], task: 'final_readiness', text: 'Operator requested another preparation pass.' })}>Return for revision</Button><Button size="sm" onClick={() => preparationCommand.mutate({ action: 'accept_incomplete', delegateIds: [selectedDelegateId] })}>Accept incomplete</Button></div> : null}
               <Button variant="outline" size="sm" icon={<Rows3 size={14} />} onClick={() => { setMonitorView('stream'); setActivityFilter('all'); }}>Open combined history</Button>
             </section>
           ) : null}
+        </aside>
+
+        <aside className={`prep-trace-overlay${traceSelection ? ' is-open' : ''}`} aria-label="Preparation tool trace inspector" aria-hidden={!traceSelection}>
+          {selectedTraceInvocation ? (
+            <ActivityTraceInspector
+              activity={selectedTraceInvocation}
+              trace={selectedTraceVm}
+              delegates={delegates}
+              historical={false}
+              terminal={run?.status === 'completed' || run?.status === 'failed'}
+              loading={!selectedTraceVm && (traceActivityDetail.isLoading || traceActivity.isLoading || traceActivityDetail.isFetching || traceActivity.isFetching)}
+              traceError={traceActivityDetail.isError || traceActivity.isError}
+              expandedIds={traceExpandedIds}
+              collapsedIds={traceCollapsedIds}
+              focusToolCallId={traceSelection?.providerCallId}
+              reasoningRows={selectedTraceReasoning}
+              focusReasoningId={undefined}
+              onToggle={toggleTraceNode}
+              onClose={() => setTraceSelection(undefined)}
+              onSelectDelegate={(delegateId) => setSelectedDelegateId(delegateId)}
+              onRetry={() => { void traceActivityDetail.refetch(); void traceActivity.refetch(); }}
+            />
+          ) : <p className="prep-empty">The recorded invocation for this tool call is unavailable.</p>}
         </aside>
       </div>
 

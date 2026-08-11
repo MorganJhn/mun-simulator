@@ -20,6 +20,8 @@ import { sha256Canonical } from '../../domain/src/canonical-json.js';
 import { toolsFor } from '../../domain/src/tools.js';
 import { compactionBrief } from '../../domain/src/context.js';
 import type { ResolutionPlan } from '../../domain/src/resolution-plan.js';
+import { ScheduledSessionService } from './scheduled-session-service.js';
+import { delegationHasRight } from '../../domain/src/scenario-policy.js';
 
 type State = ProceduralState;
 const asState = (input: Record<string,unknown>): State => input as unknown as State;
@@ -35,6 +37,7 @@ export class SimulationEngine {
   private plan: ResolutionPlan | undefined;
   private readonly chairCommands: ChairCommandService;
   private readonly delegateControl: DelegateControlService;
+  private readonly scheduledSessions: ScheduledSessionService;
   constructor(private readonly store: HarnessDatabase, private readonly provider: ProviderAdapter, spine?: RuntimeEventService, documents: DocumentRepository = new SqliteDocumentRepository(store.db)) {
     this.documents = documents;
     this.delegateControl = new DelegateControlService(store, { currentStepId: (runId) => store.latestCommittedStepId(runId) });
@@ -45,6 +48,7 @@ export class SimulationEngine {
     this.executor = new ActivityExecutor(store, spine ?? new RuntimeEventService(eventStore, new SqliteRuntimeDeliveryBroker(eventStore), store), provider, this.delegateControl);
     this.committer = new StepCommitter(store, this.executor);
     this.chairCommands = new ChairCommandService(store, documents);
+    this.scheduledSessions = new ScheduledSessionService(store);
   }
   /** §Phase-7: controller-neutral delegate surface (assignments, windows,
    * submissions, direct notes). Shared with the API. */
@@ -192,12 +196,17 @@ export class SimulationEngine {
   private async dispatch(run: RunView, state: State): Promise<CommitResult> {
     switch (run.phase) {
       case 'preparation': return await this.preparation(run, state);
+      case 'preparation_review': return this.preparationReview(run,state);
       case 'conference_reset': return this.reset(run, state);
       case 'note_passing': return await this.notePassing(run, state);
       case 'motion_window': return await this.motionWindow(run, state);
       case 'motion_validation': return this.motionValidation(run, state);
       case 'motion_ballot': return await this.motionBallot(run, state);
       case 'session_execution': return await this.executeActiveSession(run, state);
+      case 'session_hold':
+        throw new Error('A Committee Session hold requires an operator action.');
+      case 'substantive_voting':
+        return await this.substantiveVoting(run, state);
       case 'run_complete':
         throw new Error('Run is completed');
       default:
@@ -263,15 +272,86 @@ export class SimulationEngine {
   private async preparation(run:RunView,state:State): Promise<CommitResult> {
     state.preparationSourceReads??={};
     state.preparationFinalizations??={};
-    const delegate = this.store.delegates(run.id).find((item)=>!state.prepared.includes(item.id));
-    if (!delegate) return this.applyCommit(run,state,reducePreparation({run,state,delegate:undefined}));
-    const continuation = state.preparationContinuations[delegate.id] ?? 0;
-    const finalization=state.preparationFinalizations[delegate.id]??0;
-    const sourceReads=state.preparationSourceReads[delegate.id]??0;
-    const reason=continuation>=run.config.limits.preparationContinuations?'preparation_finalize':'preparation_research';
-    if(continuation>=run.config.limits.preparationContinuations&&finalization>=2){return this.applyCommit(run,state,reducePreparation({run,state,delegate,reason,continuation,finalization,sourceReads}));}
-    const result = await this.executor.runToolLoop(this.attempt!,run,delegate,reason,`opp_prepare_${run.stepSeq+1}_${delegate.id}`,continuation,sourceReads,finalization);
-    return this.applyCommit(run,state,reducePreparation({run,state,delegate,reason,continuation,finalization,sourceReads,result}));
+    const delegates = this.store.delegates(run.id);
+    const pending = delegates.filter((item)=>!state.prepared.includes(item.id));
+    if (!pending.length) return this.applyCommit(run,state,{...reducePreparation({run,state,delegate:undefined}),phase:'preparation_review',status:'paused',events:[event('system','preparation.review_opened','Preparation is ready for operator review.')]});
+    const overview = this.store.preparation.overview(run.id);
+    const summaries = new Map(overview.delegates.map((item)=>[item.delegateId,item]));
+    const preparationRound=this.store.preparation.beginRound(run.id,pending.map((delegate)=>delegate.id));
+    type PreparationSettlement = { delegate: DelegateView; result?: Awaited<ReturnType<ActivityExecutor['runToolLoop']>>; reason: 'preparation_research'|'preparation_finalize'; continuation: number; finalization: number; sourceReads: number; failure?: Error; skipped?: boolean };
+    const {answers,cancelled} = await this.executeParallel<DelegateView,PreparationSettlement>(pending,run,async(delegate)=>{
+      const summary=summaries.get(delegate.id);
+      const continuation=state.preparationContinuations[delegate.id]??0;
+      const finalization=state.preparationFinalizations[delegate.id]??0;
+      const sourceReads=state.preparationSourceReads[delegate.id]??0;
+      const reason=continuation>=run.config.limits.preparationContinuations?'preparation_finalize':'preparation_research';
+      const activity=this.executor.activityFor(delegate.id,reason);
+      if(summary?.paused||summary?.status==='blocked_provider'){
+        this.executor.skipActivity(this.attempt!,activity,'actor_unavailable');
+        return {delegate,reason,continuation,finalization,sourceReads,skipped:true};
+      }
+      if(summary&&summary.generatedTokensUsed>=summary.generatedTokenBudget){
+        this.executor.skipActivity(this.attempt!,activity,'time_expired');
+        this.store.preparation.setDelegateStatus(run.id,delegate.id,'incomplete_budget_exhausted',null);
+        return {delegate,reason,continuation,finalization,sourceReads,skipped:true};
+      }
+      if(continuation>=run.config.limits.preparationContinuations&&finalization>=2){
+        this.executor.startActivity(this.attempt!,activity);
+        this.executor.completeActivity(this.attempt!,activity,{type:'terminal_action',summary:'Preparation allowance exhausted.'});
+        return {delegate,reason,continuation,finalization,sourceReads};
+      }
+      try{
+        const result=await this.executor.runToolLoop(this.attempt!,run,delegate,reason,`opp_prepare_${run.stepSeq+1}_${delegate.id}`,continuation,sourceReads,finalization);
+        return {delegate,result,reason,continuation,finalization,sourceReads};
+      }catch(error){
+        const failure=error instanceof Error?error:new Error(String(error));
+        const code=String((failure as Error&{code?:string}).code??'provider_transport');
+        const retryable=!['provider_request_rejected','provider_configuration','tool_unavailable'].includes(code);
+        const kind=code==='provider_timeout'||code==='opportunity_deadline_exceeded'?'provider_timeout':code==='provider_rate_limited'?'provider_rate_limited':code==='provider_unavailable'?'provider_unavailable':code==='provider_request_rejected'||code==='provider_configuration'||code==='tool_unavailable'?'provider_configuration':'provider_transport';
+        this.store.preparation.recordProviderIncident({runId:run.id,delegateId:delegate.id,invocationId:null,failureKind:kind,retryCount:run.config.provider.maxAttempts??3,retryable,message:failure.message});
+        this.store.preparation.setDelegateStatus(run.id,delegate.id,kind==='provider_configuration'?'blocked_provider':'validation_flagged',null);
+        return {delegate,reason,continuation,finalization,sourceReads,failure};
+      }
+    });
+    if(cancelled)return this.cancelledResult(run);
+    const settledSummaries=new Map(this.store.preparation.overview(run.id).delegates.map((item)=>[item.delegateId,item]));
+    this.store.preparation.completeRound(preparationRound.id,answers.map((answer)=>({delegateId:answer.delegate.id,task:settledSummaries.get(answer.delegate.id)?.currentTask??'research_foundation',status:answer.failure?'retry_scheduled':answer.skipped?(settledSummaries.get(answer.delegate.id)?.status==='incomplete_budget_exhausted'?'budget_exhausted':'completed'):'completed',generatedTokens:answer.result?.usage.outputTokens??0,...(answer.failure?{failureKind:String((answer.failure as Error&{code?:string}).code??'provider_transport')}:{}) ,summary:answer.failure?answer.failure.message:answer.skipped?'Delegate was skipped at a safe boundary.':'Preparation opportunity settled.'})));
+    const events:ReturnType<typeof event>[]=[];
+    const effects:CommitEffects={memoryWrites:[]};
+    for(const answer of answers){
+      if(answer.skipped||answer.failure)continue;
+      const decision=reducePreparation({run,state,delegate:answer.delegate,reason:answer.reason,continuation:answer.continuation,finalization:answer.finalization,sourceReads:answer.sourceReads,...(answer.result?{result:answer.result}:{})});
+      events.push(...decision.events);
+      effects.memoryWrites!.push(...(decision.effects?.memoryWrites??[]));
+      if(state.prepared.includes(answer.delegate.id))this.store.preparation.setDelegateStatus(run.id,answer.delegate.id,answer.result?.budgetExhausted||answer.result?.rawResponse.safeOutcome===true?'incomplete_budget_exhausted':'ready',null);
+    }
+    const failures=this.store.preparation.recentInfrastructureFailures(run.id,60_000);
+    const affected=new Set(failures.map((row)=>String(row.delegate_id??''))).size;
+    const configFailure=failures.some((row)=>row.failure_kind==='provider_configuration');
+    const circuitOpen=configFailure||(failures.length>=3&&affected>=2)||(pending.length>0&&answers.filter((answer)=>answer.failure).length>=Math.ceil(pending.length/2));
+    if(circuitOpen){
+      const reason=configFailure?'Provider configuration or capability mismatch.':'Provider infrastructure failures crossed the preparation safety threshold.';
+      this.store.preparation.setProviderState(run.id,'open',reason);
+      events.push(event('system','preparation.provider_paused',reason));
+      return this.applyCommit(run,state,{type:'preparation.provider_paused',summary:reason,phase:'preparation',status:'paused',events,effects});
+    }
+    if(state.prepared.length>=delegates.length){
+      events.push(event('system','preparation.review_opened','Preparation is ready for operator review.'));
+      return this.applyCommit(run,state,{type:'preparation.completed',summary:'Preparation review opened',phase:'preparation_review',status:'paused',events,effects});
+    }
+    return this.applyCommit(run,state,{type:'preparation.round_completed',summary:'Preparation round completed',phase:'preparation',events,effects});
+  }
+  private preparationReview(run:RunView,state:State):CommitResult{
+    const intervention=this.store.preparation.consumeGlobalIntervention(run.id);
+    if(intervention?.kind==='return_for_revision'){
+      const revising=new Set(this.store.preparation.overview(run.id).delegates.filter((delegate)=>delegate.status==='validation_flagged').map((delegate)=>delegate.delegateId));
+      state.prepared=state.prepared.filter((delegateId)=>!revising.has(delegateId));
+      return this.applyCommit(run,state,{type:'preparation.returned_for_revision',summary:'Preparation returned for revision',phase:'preparation',events:[event('system','preparation.returned_for_revision','The operator returned flagged preparation work for revision.')]});
+    }
+    if(intervention?.kind!=='continue')throw new Error('Preparation review requires an operator decision.');
+    const unresolved=this.store.preparation.overview(run.id).delegates.filter((delegate)=>delegate.status!=='ready'&&delegate.status!=='accepted_incomplete');
+    if(unresolved.length)throw Object.assign(new Error('Every delegate must be ready or explicitly accepted as incomplete before the conference begins.'),{code:'preparation_review_incomplete'});
+    return this.applyCommit(run,state,{type:'preparation.completed',summary:'Preparation approved by operator',phase:'conference_reset',events:[event('system','preparation.review_approved','The operator approved preparation and released the committee schedule.')]});
   }
   private reset(run:RunView,state:State): CommitResult { return this.applyCommit(run,state,reduceReset(state,this.store.delegates(run.id))); }
   private async notePassing(run:RunView,state:State): Promise<CommitResult> {
@@ -331,7 +411,8 @@ export class SimulationEngine {
     return this.applyCommit(run,state,reduceMotionValidation(run,state,this.store.listValidForWindow(run.id,state.motionIds),scenario.procedure.fallbackCaucus,scenario.procedure.precedence));
   }
   private async motionBallot(run: RunView, state: State): Promise<CommitResult> {
-    const delegates = this.store.delegates(run.id);
+    const scenario = this.store.scenario(run.id);
+    const delegates = this.store.delegates(run.id).filter((delegate) => delegationHasRight(scenario, delegate, 'procedural_vote'));
     const { answers, cancelled, deferred } = await this.executeParallel(delegates, run, (delegate) => this.executor.delegateAnswer(this.attempt!,run, delegate, 'procedural_vote', `opp_vote_${run.stepSeq+1}_${delegate.id}`, delegates.map((item) => item.id)), ['procedural_vote']);
     if (cancelled) return this.cancelledResult(run);
     if (deferred) return this.deferredResult(run);
@@ -340,6 +421,29 @@ export class SimulationEngine {
     const consumptions = this.executor.pendingSubmissionConsumptions(this.attempt!);
     decision.effects = { ...(decision.effects ?? {}), participationWindowSettlements: this.executor.windowSettlementsForKinds(this.attempt!, run, ['procedural_vote'], 'settled'), ...(consumptions.length > 0 ? { submissionConsumptions: consumptions } : {}) };
     return this.applyCommit(run,state,decision);
+  }
+  private async substantiveVoting(run: RunView, state: State): Promise<CommitResult> {
+    const slate = state.votingSlate ?? [];
+    const cursor = state.votingCursor ?? 0;
+    const documentId = slate[cursor];
+    if (!documentId) throw new Error('No draft resolution remains on the substantive voting slate.');
+    const scenario = this.store.scenario(run.id);
+    const delegates = this.store.delegates(run.id).filter((delegate) => delegationHasRight(scenario, delegate, 'substantive_vote'));
+    const ballotId = `${run.id}_substantive_${String(run.stepSeq + 1).padStart(6, '0')}`;
+    const { answers, cancelled, deferred } = await this.executeParallel(delegates, run, (delegate) => this.executor.delegateAnswer(this.attempt!, run, delegate, 'procedural_vote', `opp_substantive_${run.stepSeq + 1}_${delegate.id}`, delegates.map((item) => item.id)), ['procedural_vote']);
+    if (cancelled) return this.cancelledResult(run);
+    if (deferred) return this.deferredResult(run);
+    const votes = answers.map((answer, index) => { const raw = String(answer.toolCalls[0]?.arguments.choice ?? 'abstain'); return { delegateId: delegates[index]!.id, choice: (raw === 'yes' || raw === 'no' ? raw : 'abstain') as 'yes'|'no'|'abstain' }; });
+    const yesCount = votes.filter((item) => item.choice === 'yes').length;
+    const noCount = votes.filter((item) => item.choice === 'no').length;
+    const abstainCount = votes.filter((item) => item.choice === 'abstain').length;
+    const vetoedBy = votes.filter((vote) => vote.choice === 'no' && delegationHasRight(scenario, delegates.find((delegate) => delegate.id === vote.delegateId)!, 'veto')).map((vote) => vote.delegateId);
+    const passed = yesCount > noCount && vetoedBy.length === 0;
+    state.votingCursor = cursor + 1;
+    const finished = state.votingCursor >= slate.length;
+    const votingSessionInstanceId = state.votingSessionInstanceId ?? null;
+    if (finished) { state.holdReason = 'session_complete'; state.votingSlate = []; state.votingCursor = 0; state.votingSessionInstanceId = null; }
+    return this.applyCommit(run, state, { type: 'substantive_vote.completed', summary: `Substantive vote ${passed ? 'adopted' : 'defeated'} ${documentId}`, phase: finished ? 'session_hold' : 'substantive_voting', ...(finished ? { status: 'paused' as const } : {}), events: [event('public', 'substantive_vote.completed', `Draft resolution ${documentId} was ${passed ? 'adopted' : vetoedBy.length ? 'defeated by veto' : 'defeated'} by ${yesCount} votes to ${noCount}, with ${abstainCount} abstentions.`, null, { ballotId, documentId, yesCount, noCount, abstainCount, passed, vetoedBy })], effects: { substantiveBallots: [{ id: ballotId, branchId: run.activeBranchId!, scheduledSessionInstanceId: votingSessionInstanceId, documentId, yesCount, noCount, abstainCount, passed, votes }] } });
   }
   /** §4.6: cancelled result — no step ID, retained committed state only. */
   private cancelledResult(run: RunView): CommitResult {
@@ -360,6 +464,20 @@ export class SimulationEngine {
 
   /** §15: assert the transition, then commit the reducer's decision. */
   private applyCommit(run:RunView,state:State,decision:StepDecision):CommitResult{
+    decision = this.scheduledSessions.decorate(run, state, decision);
+    if (this.attempt && (Object.keys(this.attempt.stagedEffects).length > 0 || this.attempt.stagedEvents.length > 0)) {
+      const base=decision.effects??{};const staged=this.attempt.stagedEffects;
+      decision = { ...decision, events: [...decision.events, ...this.attempt.stagedEvents], effects: {
+        ...base,
+        documentCreates:[...(base.documentCreates??[]),...(staged.documentCreates??[])],
+        documentOperationResults:[...(base.documentOperationResults??[]),...(staged.documentOperationResults??[])],
+        documentRevisionCreates:[...(base.documentRevisionCreates??[]),...(staged.documentRevisionCreates??[])],
+        documentConflictChanges:[...(base.documentConflictChanges??[]),...(staged.documentConflictChanges??[])],
+        documentLockChanges:[...(base.documentLockChanges??[]),...(staged.documentLockChanges??[])],
+        documentStatusChanges:[...(base.documentStatusChanges??[]),...(staged.documentStatusChanges??[])],
+        documentRoleChanges: [...(base.documentRoleChanges ?? []), ...(staged.documentRoleChanges ?? [])].sort((a,b) => `${a.delegateId}:${a.documentId}:${a.role}:${a.action}`.localeCompare(`${b.delegateId}:${b.documentId}:${b.role}:${b.action}`)),
+      } };
+    }
     if(run.phase!=='preparation'&&run.phase!=='conference_reset'&&run.phase!=='note_passing'&&decision.phase!=='run_complete'){
       const delegateTurns=(this.plan?.activities??[]).filter((activity)=>activity.actorId!==null&&activity.activityType!=='compact_delegate_session').length;
       if(delegateTurns>0){
@@ -403,4 +521,4 @@ export class SimulationEngine {
   }
 }
 
-export function initialState(): State { return { prepared: [], preparationContinuations: {}, preparationFinalizations: {}, preparationSourceReads: {}, motionIds: [], orderedMotionIds: [], motionCursor: 0, selectedMotionId: null, activeSession: null, sessionCount: 0, notePassingTurnsSincePhase: 0, notePassingCursor: 0, notePassingReturnPhase: null }; }
+export function initialState(): State { return { prepared: [], preparationContinuations: {}, preparationFinalizations: {}, preparationSourceReads: {}, motionIds: [], orderedMotionIds: [], motionCursor: 0, selectedMotionId: null, activeSession: null, sessionCount: 0, scheduledSession: null, scheduleCursor: 0, holdReason: null, evaluatedMilestoneIds: [], conferenceSessionGeneration: 0, notePassingTurnsSincePhase: 0, notePassingCursor: 0, notePassingReturnPhase: null }; }

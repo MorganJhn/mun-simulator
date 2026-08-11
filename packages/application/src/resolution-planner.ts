@@ -26,6 +26,7 @@ const delegateActivityType: Record<string, ActivityType> = Object.fromEntries(
 
 const systemActivityType: Record<ProceduralPhase, ActivityType> = {
   preparation: 'chair_ruling',
+  preparation_review: 'chair_ruling',
   conference_reset: 'conference_session_reset',
   note_passing: 'chair_ruling',
   backroom_diplomacy: 'chair_ruling',
@@ -34,12 +35,15 @@ const systemActivityType: Record<ProceduralPhase, ActivityType> = {
   motion_validation: 'validate_and_order_motions',
   motion_ballot: 'chair_ruling',
   session_execution: 'chair_ruling',
+  session_hold: 'chair_ruling',
+  substantive_voting: 'chair_ruling',
   run_complete: 'complete_run',
 };
 
 export function resolutionTypeFor(phase: ProceduralPhase): string {
   switch (phase) {
     case 'preparation': return 'research_assignment';
+    case 'preparation_review': return 'preparation_review';
     case 'conference_reset': return 'conference_reset';
     case 'note_passing': return 'note_passing';
     case 'motion_window': return 'motion_window';
@@ -112,11 +116,13 @@ export function planNextStep(input: {
 
   switch (phase) {
     case 'preparation': {
-      const delegate = delegates.find((item) => !(state.prepared ?? []).includes(item.id));
-      if (!delegate) { add(systemActivity(run, workerEpoch, 1, retryOrdinal, 'chair_ruling', 'preparation.completed')); break; }
-      const continuation = state.preparationContinuations?.[delegate.id] ?? 0;
-      const reason = continuation >= run.config.limits.preparationContinuations ? 'preparation_finalize' : 'preparation_research';
-      add(delegateActivity(run, workerEpoch, 1, retryOrdinal, delegate, reason, `opp_prepare_${run.stepSeq + 1}_${delegate.id}`));
+      const pending = delegates.filter((item) => !(state.prepared ?? []).includes(item.id));
+      if (!pending.length) { add(systemActivity(run, workerEpoch, 1, retryOrdinal, 'chair_ruling', 'preparation.completed')); break; }
+      for (const delegate of pending) {
+        const continuation = state.preparationContinuations?.[delegate.id] ?? 0;
+        const reason = continuation >= run.config.limits.preparationContinuations ? 'preparation_finalize' : 'preparation_research';
+        add(delegateActivity(run, workerEpoch, activities.length + 1, retryOrdinal, delegate, reason, `opp_prepare_${run.stepSeq + 1}_${delegate.id}`));
+      }
       break;
     }
     case 'conference_reset':
@@ -137,6 +143,9 @@ export function planNextStep(input: {
       break;
     case 'motion_ballot':
       for (const delegate of delegates) add(delegateActivity(run, workerEpoch, activities.length + 1, retryOrdinal, delegate, 'procedural_vote', `opp_vote_${run.stepSeq + 1}_${delegate.id}`));
+      break;
+    case 'substantive_voting':
+      for (const delegate of delegates) add(delegateActivity(run, workerEpoch, activities.length + 1, retryOrdinal, delegate, 'procedural_vote', `opp_substantive_vote_${run.stepSeq + 1}_${delegate.id}`));
       break;
     case 'session_execution': {
       // §Phase-1: the active session's handler owns the stage machine.

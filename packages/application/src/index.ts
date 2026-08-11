@@ -5,7 +5,7 @@ import { executeFencedSystemCommit } from './fenced-commit.js';
 import type { SimulationEngine } from './simulation-engine.js';
 import { DocumentService, type ProposedDocumentCommit } from './document-service.js';
 import { positionPaperReplaceOperations } from '../../domain/src/document-operations.js';
-import type { ChairCapabilities, ChairCommandRequest, ChairCommandView, DelegateActionSubmission, DelegateControlAssignment, DelegateControllerType, RunConfig, RunView } from '../../contracts/src/index.js';
+import type { ChairCapabilities, ChairCommandRequest, ChairCommandView, DelegateActionSubmission, DelegateControlAssignment, DelegateControllerType, DocumentTemplateDefinition, PreparationFeedPage, PreparationOverview, PreparationTask, RunConfig, RunView } from '../../contracts/src/index.js';
 import { DelegateControlService, type DelegateMessageInput, type ParticipationWindowView } from './delegate-control-service.js';
 import { RuntimeEventService } from './runtime-event-service.js';
 import { CommitteeStreamProjector } from './stream-projector.js';
@@ -23,9 +23,12 @@ import { RunCoordinator, type AdvanceOptions } from './coordinator.js';
 import { SubstreamService } from './substream-service.js';
 import { RunLifecycleService, type CreateRunInput } from './run-lifecycle.js';
 import { ProviderConfigurationService, type ProviderProbeInput } from './provider-configuration.js';
+import { createCoreExtensionRegistry, setActiveHarnessExtensionRegistry, type HarnessExtensionRegistry } from '../../extensions/src/index.js';
+import type { ExtensionCatalog } from '../../contracts/src/extensions.js';
 import { ExportService } from './export-service.js';
 import { DiagnosticsQueryService } from './diagnostics-query.js';
 import { ParticipationFacade } from './participation-facade.js';
+import { TimelineCommandService, type TimelineGuard } from './timeline-command-service.js';
 import type { ScenarioEditorDraft } from '../../scenario/src/index.js';
 export { SubstreamService };
 export { CreateRunIdempotency } from './create-run-idempotency.js';
@@ -55,6 +58,7 @@ export type { LiveSignal, LiveUpdateEnvelope } from './live-update.js';
 import type { WorkerLeaseRepository } from '../../ports/src/index.js';
 import type { ControlAction, RunBlockingState, RunControlView, RunExecutionMode } from '../../domain/src/run-control.js';
 import type { StreamMoment } from '../../domain/src/stream-moment.js';
+import { projectStructuredDocument } from '../../domain/src/document-templates.js';
 
 /** §10.2: incremental stream feed paged by runtime-event sequence.
  * Each update is the canonical LiveUpdateEnvelope — one durable sequence,
@@ -135,15 +139,19 @@ export class HarnessApplication {
   readonly diagnostics: DiagnosticsQueryService;
   /** §14 Phase 9: participation windows, submissions, notes, blocking state. */
   readonly participation: ParticipationFacade;
+  readonly timeline: TimelineCommandService;
+  readonly extensions: HarnessExtensionRegistry;
   /** §14: the export output root (kept on the facade for tests that verify
    * atomic export directory semantics). */
   readonly exportRoot: string;
-  constructor(readonly store: HarnessDatabase, scenarioRoot: string, exportRoot: string, delivery?: RuntimeDeliveryBroker, options?: { engineFactory?: (config: RunConfig) => SimulationEngine; pollIntervalMs?: number }) {
+  constructor(readonly store: HarnessDatabase, scenarioRoot: string, exportRoot: string, delivery?: RuntimeDeliveryBroker, options?: { engineFactory?: (config: RunConfig) => SimulationEngine; pollIntervalMs?: number; extensions?: HarnessExtensionRegistry }) {
     // §11/§8: cross-process live delivery — the broker owns the delivery
     // cursor, projection application for delivery, and ordered fanout; the
     // polling service only discovers durable tails for active/subscribed
     // runs and asks the broker to catch them up.
     this.exportRoot = exportRoot;
+    this.extensions = options?.extensions ?? createCoreExtensionRegistry();
+    setActiveHarnessExtensionRegistry(this.extensions);
     const eventStore = new SqliteRuntimeEventStore(store.db);
     this.liveDeliveries = delivery ?? new SqliteRuntimeDeliveryBroker(eventStore);
     this.spine = new RuntimeEventService(eventStore, this.liveDeliveries, store);
@@ -162,13 +170,14 @@ export class HarnessApplication {
     this.recovery = new RecoveryService(store, this.spine, new SqliteRunControlRepository(store.db));
     this.control = new ControlService(store, this.spine, new SqliteRunControlRepository(store.db), this.recovery, (runId) => this.participation.deferredWakeAllowed(runId));
     this.documents = new DocumentService(store, new SqliteDocumentRepository(store.db));
-    this.providerConfig = new ProviderConfigurationService(store);
+    this.providerConfig = new ProviderConfigurationService(store, this.extensions);
     this.exports = new ExportService(store, exportRoot);
-    this.diagnostics = new DiagnosticsQueryService(store, scenarioRoot, exportRoot);
+    this.diagnostics = new DiagnosticsQueryService(store, scenarioRoot, exportRoot, this.extensions);
     this.runs = new RunLifecycleService(store, scenarioRoot, this.spine, this.control, this.recovery, this.leases, this.providerConfig, options?.engineFactory === undefined ? undefined : { engineFactory: options.engineFactory });
     this.coordinator = new RunCoordinator(store, this.control, this.leases, (runId, opts) => this.runs.advanceOneStep(runId, opts));
     this.runs.attachCoordinator(this.coordinator);
     this.participation = new ParticipationFacade(store, this.spine, this.runs);
+    this.timeline = new TimelineCommandService(store);
   }
   /** §corrective F3: dispose the polling publisher BEFORE the database
    * closes — a poll against a closed store would otherwise trip the poll
@@ -231,6 +240,7 @@ export class HarnessApplication {
   runtimeSettings(): {provider:{id:'opencode-go-v1';apiKeyConfigured:boolean;endpoint:string;model:string;reasoningEffort:string;timeoutSeconds:number;opportunityTimeoutSeconds:number;concurrency:number};runtime:{host:string;port:number}} {
     return this.providerConfig.runtimeSettings();
   }
+  extensionCatalog(): ExtensionCatalog { return this.extensions.catalog(); }
   /** Legacy CLI path: run until the next natural boundary (deprecated: use v2 control). */
   async runToPause(runId: string): Promise<RunView> { return this.runs.runToPause(runId); }
   /** Legacy CLI path: pause after the current step (deprecated: use v2 control). */
@@ -244,7 +254,13 @@ export class HarnessApplication {
     return this.runs.resumeRun(runId);
   }
   getRun(runId:string):RunView{return this.runs.getRun(runId);}
-  listScenarios():Array<{id:string;name:string;committee:string;agenda:string;delegates:number}>{return this.diagnostics.listScenarios();}
+  journey(runId:string):Record<string,unknown>{return this.timeline.journey(runId);}
+  journeyNode(runId:string,nodeId:string):Record<string,unknown>{return this.timeline.node(runId,nodeId);}
+  continueJourney(runId:string,guard:TimelineGuard):RunView{return this.timeline.continue(runId,guard);}
+  completeJourney(runId:string,guard:TimelineGuard):RunView{return this.timeline.complete(runId,guard);}
+  rollbackJourney(runId:string,checkpointId:string,guard:TimelineGuard):RunView{return this.timeline.rollback(runId,checkpointId,guard);}
+  selectVotingSlate(runId:string,documentIds:string[],guard:TimelineGuard):RunView{return this.timeline.selectVotingSlate(runId,documentIds,guard);}
+  listScenarios():ReturnType<DiagnosticsQueryService['listScenarios']>{return this.diagnostics.listScenarios();}
   getScenarioDraft(scenarioId:string):ScenarioEditorDraft{return this.diagnostics.getScenarioDraft(scenarioId);}
   saveScenarioDraft(input:ScenarioEditorDraft,mode:'create'|'update'):ScenarioEditorDraft{return this.diagnostics.saveScenarioDraft(input,mode);}
   integrity(runId:string):ReturnType<HarnessDatabase['integrity']>{return this.diagnostics.integrity(runId);}
@@ -291,6 +307,76 @@ export class HarnessApplication {
     return this.participation.sendOperatorGuidance(runId, delegateId, text, commandId);
   }
   listOperatorGuidance(runId: string) { return this.participation.listOperatorGuidance(runId); }
+
+  preparationOverview(runId: string): PreparationOverview {
+    const run = this.getRun(runId);
+    this.store.preparation.ensureRun(runId, run.config.limits.preparationGeneratedTokens ?? 48_000);
+    return this.store.preparation.overview(runId);
+  }
+
+  preparationFeed(runId: string, delegateIds: string[], after = 0, limit = 200): PreparationFeedPage {
+    this.getRun(runId);
+    return this.store.preparation.feed(runId, delegateIds, after, limit);
+  }
+
+  preparationCommand(runId: string, input: {
+    commandId: string;
+    action: 'pause' | 'continue' | 'nudge' | 'extend_budget' | 'accept_incomplete' | 'return_for_revision' | 'approve_review';
+    delegateIds?: string[];
+    task?: PreparationTask;
+    text?: string;
+    generatedTokens?: number;
+    expectedStepSeq: number;
+    expectedPhase: string;
+  }): PreparationOverview {
+    const run = this.getRun(runId);
+    if (run.stepSeq !== input.expectedStepSeq || run.phase !== input.expectedPhase) throw new ConflictError('The run advanced since this preparation command was composed.', 'stale_execution');
+    if (run.phase !== 'preparation' && run.phase !== 'preparation_review') throw new ValidationError('Preparation controls are only available during preparation and its review hold.', 'invalid_request');
+    const roster = this.store.delegates(runId);
+    const selected = input.delegateIds?.length ? roster.filter((delegate) => input.delegateIds!.includes(delegate.id)) : roster;
+    if (input.delegateIds?.length && selected.length !== new Set(input.delegateIds).size) throw new NotFoundError('A selected delegate was not found.', 'not_found');
+    if (input.action === 'nudge' && (!input.task || !input.text?.trim())) throw new ValidationError('A nudge requires a target task and guidance text.', 'invalid_request');
+    if (input.action === 'extend_budget' && (!Number.isInteger(input.generatedTokens) || Number(input.generatedTokens) <= 0)) throw new ValidationError('A positive generated-token extension is required.', 'invalid_request');
+    if (input.action === 'approve_review') {
+      if (run.phase !== 'preparation_review') throw new ValidationError('Preparation can only be approved from the review hold.', 'invalid_request');
+      const unresolved = this.preparationOverview(runId).delegates.filter((delegate) => delegate.status !== 'ready' && delegate.status !== 'accepted_incomplete');
+      if (unresolved.length) throw new ConflictError('Resolve or explicitly accept every incomplete delegate before approval.', 'preparation_review_incomplete');
+      this.store.preparation.queueIntervention({ runId, delegateId: null, kind: 'continue', commandId: input.commandId });
+      this.applyControl(runId, 'resume');
+      return this.preparationOverview(runId);
+    }
+    for (const delegate of selected) {
+      const commandId = `${input.commandId}:${delegate.id}`;
+      if (input.action === 'pause') {
+        this.store.preparation.setDelegateStatus(runId, delegate.id, 'paused', null);
+        this.store.preparation.queueIntervention({ runId, delegateId: delegate.id, kind: 'pause', commandId });
+      } else if (input.action === 'continue') {
+        const current = this.preparationOverview(runId).delegates.find((item) => item.delegateId === delegate.id);
+        if (!['ready', 'accepted_incomplete'].includes(current?.status ?? '')) this.store.preparation.setDelegateStatus(runId, delegate.id, 'working', current?.currentTask ?? null);
+        this.store.preparation.queueIntervention({ runId, delegateId: delegate.id, kind: 'continue', commandId });
+      } else if (input.action === 'nudge') {
+        this.store.preparation.queueIntervention({ runId, delegateId: delegate.id, kind: 'nudge', task: input.task!, text: input.text!.trim(), commandId });
+      } else if (input.action === 'extend_budget') {
+        this.store.preparation.extendBudget(runId, delegate.id, input.generatedTokens!, commandId, input.text);
+        const current = this.preparationOverview(runId).delegates.find((item) => item.delegateId === delegate.id);
+        if (current?.status === 'incomplete_budget_exhausted') this.store.preparation.setDelegateStatus(runId, delegate.id, 'working', current.currentTask);
+      } else if (input.action === 'accept_incomplete') {
+        this.store.preparation.setDelegateStatus(runId, delegate.id, 'accepted_incomplete', null);
+        this.store.preparation.queueIntervention({ runId, delegateId: delegate.id, kind: 'accept_incomplete', commandId });
+      } else if (input.action === 'return_for_revision') {
+        this.store.preparation.setDelegateStatus(runId, delegate.id, 'validation_flagged', input.task ?? 'final_readiness');
+        this.store.preparation.queueIntervention({ runId, delegateId: delegate.id, kind: 'return_for_revision', task: input.task ?? 'final_readiness', ...(input.text === undefined ? {} : { text: input.text }), commandId });
+      }
+      this.store.preparation.appendSegment({ runId, delegateId: delegate.id, invocationId: null, channel: 'operator', ordinal: 0, content: input.text?.trim() || input.action.replaceAll('_', ' '), status: 'complete', relativeStartMs: 0, relativeEndMs: 0 });
+    }
+    if (input.action === 'pause' && !input.delegateIds?.length) this.applyControl(runId, 'pause_after_step');
+    if (input.action === 'continue' && !input.delegateIds?.length && run.status === 'paused') this.applyControl(runId, 'resume');
+    if (input.action === 'return_for_revision' && run.phase === 'preparation_review') {
+      this.store.preparation.queueIntervention({ runId, delegateId: null, kind: 'return_for_revision', commandId: `${input.commandId}:review` });
+      this.applyControl(runId, 'resume');
+    }
+    return this.preparationOverview(runId);
+  }
 
   // §Phase-7 position-paper workflow (Phase 3 document substrate). Each
   // proposal is committed as a fenced attempt — one bounded commit per
@@ -495,12 +581,27 @@ export class HarnessApplication {
     return document;
   }
   listDocumentRevisions(runId: string, documentId: string, audience: ProjectionAudience): CommitteeDocumentRevisionView[] {
-    if (!this.getDocument(runId, documentId, audience)) throw new NotFoundError(`Document ${documentId} not found`);
-    return this.documents.listRevisions(runId, documentId);
+    const document=this.getDocument(runId, documentId, audience);if(!document)throw new NotFoundError(`Document ${documentId} not found`);
+    const snapshot=this.store.documentTemplates.snapshot(runId,document.documentType);
+    if(!snapshot)return this.documents.listRevisions(runId,documentId);
+    const scenario=this.store.scenario(runId);const delegates=this.store.delegates(runId);const countryById=new Map(delegates.map((item)=>[item.id,item.country]));const country=document.ownerDelegateId?countryById.get(document.ownerDelegateId):undefined;const sponsors=this.documents.roleDelegateIds(runId,documentId,'sponsor').map((id)=>countryById.get(id)).filter((item):item is string=>item!==undefined);const signatories=this.documents.roleDelegateIds(runId,documentId,'signatory').map((id)=>countryById.get(id)).filter((item):item is string=>item!==undefined);
+    return this.documents.listRevisions(runId,documentId).map((revision)=>({...revision,structuredContent:projectStructuredDocument(snapshot.definition,snapshot.definitionHash,revision.content,{committee:scenario.committee,sponsors,signatories,...(country?{country}:{})})}));
   }
   getDocumentRevision(runId: string, documentId: string, revision: number, audience: ProjectionAudience): CommitteeDocumentRevisionView | undefined {
-    this.getDocument(runId, documentId, audience);
-    return this.documents.getRevision(runId, documentId, revision);
+    const document=this.getDocument(runId, documentId, audience);if(!document)return undefined;const found=this.documents.getRevision(runId,documentId,revision);if(!found)return undefined;const snapshot=this.store.documentTemplates.snapshot(runId,document.documentType);if(!snapshot)return found;const scenario=this.store.scenario(runId);const delegates=this.store.delegates(runId);const countryById=new Map(delegates.map((item)=>[item.id,item.country]));const country=document.ownerDelegateId?countryById.get(document.ownerDelegateId):undefined;const sponsors=this.documents.roleDelegateIds(runId,documentId,'sponsor').map((id)=>countryById.get(id)).filter((item):item is string=>item!==undefined);const signatories=this.documents.roleDelegateIds(runId,documentId,'signatory').map((id)=>countryById.get(id)).filter((item):item is string=>item!==undefined);return{...found,structuredContent:projectStructuredDocument(snapshot.definition,snapshot.definitionHash,found.content,{committee:scenario.committee,sponsors,signatories,...(country?{country}:{})})};
+  }
+  listDocumentTemplates() { return this.store.documentTemplates.list(); }
+  getDocumentTemplate(templateId: string) { return this.store.documentTemplates.get(templateId); }
+  createDocumentTemplate(input: {name:string;documentType:string;description:string;definition:DocumentTemplateDefinition}) { return this.store.documentTemplates.create(input); }
+  updateDocumentTemplate(templateId: string, input: {name:string;documentType:string;description:string;definition:DocumentTemplateDefinition}) { return this.store.documentTemplates.update(templateId,input); }
+  deleteDocumentTemplate(templateId: string): void { this.store.documentTemplates.delete(templateId); }
+  runDocumentTemplateSnapshots(runId: string) {
+    if (!this.store.getRun(runId)) throw new NotFoundError('Run not found');
+    return this.store.documentTemplates.snapshots(runId);
+  }
+  documentContributions(runId: string, documentId: string) {
+    this.getDocument(runId,documentId,'operator_audit');
+    return this.documents.listContributions(runId,documentId);
   }
   /** §Phase-6: presentation history for a document — every presentation
    * session that opened for it, its committed presentation facts, and the

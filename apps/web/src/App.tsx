@@ -12,6 +12,8 @@ import { SettingsPage } from './components/SettingsPage.js';
 import { newScenarioDraft, normalizeScenarioDraft, ScenarioEditor } from './components/ScenarioEditor.js';
 import { fallbackDraft, request, settingsStorageKey } from './lib.js';
 import { useRun, useRunsRegistry, useScenarios, useSettings } from './api/runs-queries.js';
+import { useDocumentTemplates } from './api/template-queries.js';
+import { useExtensionCatalog } from './api/extension-queries.js';
 import { runKeys, workspaceFamily, workspaceKeys } from './api/query-keys.js';
 import { useLiveRun } from './api/use-live-run.js';
 import type {
@@ -41,7 +43,7 @@ function restoreDraft(): DraftSettings | undefined {
     const value = localStorage.getItem(settingsStorageKey);
     if (value === null) return undefined;
     const parsed = JSON.parse(value) as DraftSettings;
-    return parsed.provider && parsed.limits ? { ...fallbackDraft(), ...parsed, messaging: parsed.messaging ?? fallbackDraft().messaging } : undefined;
+    return parsed.provider && parsed.limits ? { ...fallbackDraft(), ...parsed, messaging: parsed.messaging ?? fallbackDraft().messaging, diplomacy: parsed.diplomacy ?? fallbackDraft().diplomacy } : undefined;
   } catch {
     return undefined;
   }
@@ -61,6 +63,7 @@ function draftFromRuntime(settings: RuntimeSettings): DraftSettings {
   const defaults = fallbackDraft();
   return {
     provider: {
+      id: settings.provider.id,
       endpoint: settings.provider.endpoint,
       model: settings.provider.model,
       reasoningEffort: settings.provider.reasoningEffort,
@@ -70,6 +73,7 @@ function draftFromRuntime(settings: RuntimeSettings): DraftSettings {
     },
     limits: defaults.limits,
     messaging: defaults.messaging,
+    diplomacy: defaults.diplomacy,
   };
 }
 
@@ -103,6 +107,8 @@ export function App() {
   const [seed, setSeed] = useState('');
   const [mode, setMode] = useState<'mock' | 'provider'>('mock');
   const [mockProfile, setMockProfile] = useState<'happy_path' | 'no_action' | 'fault_injection'>('happy_path');
+  const [documentTemplateIds, setDocumentTemplateIds] = useState<Record<'position_paper' | 'working_paper' | 'draft_resolution', string>>({ position_paper: '', working_paper: '', draft_resolution: '' });
+  const [templateWarnings, setTemplateWarnings] = useState<string[]>([]);
   const [draft, setDraft] = useState<DraftSettings>(savedDraft ?? fallbackDraft);
   const [hasSavedDraft, setHasSavedDraft] = useState(Boolean(savedDraft));
   const [savedBaseline, setSavedBaseline] = useState<DraftSettings | undefined>(savedDraft);
@@ -114,12 +120,15 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState('');
   const [createSheetOpen, setCreateSheetOpen] = useState(false);
+  const [createDefaultsRevision, setCreateDefaultsRevision] = useState(0);
+  const appliedCreateDefaults = useRef('');
   // §remediation: the Radix dialog restores focus to a portal-internal
   // element on close (or loses it entirely once unmounted); keep the real
   // trigger and hand focus back to it on user-initiated closes.
   const createSheetTriggerRef = useRef<HTMLElement | null>(null);
   const openCreateSheet = () => {
     createSheetTriggerRef.current = document.activeElement as HTMLElement | null;
+    setCreateDefaultsRevision((current) => current + 1);
     setCreateSheetOpen(true);
   };
   const closeCreateSheet = (restoreFocus: boolean) => {
@@ -146,6 +155,8 @@ export function App() {
   const runs = useRunsRegistry();
   const scenarios = useScenarios();
   const settings = useSettings();
+  const documentTemplates = useDocumentTemplates();
+  const extensionCatalog = useExtensionCatalog();
   const run = useRun(runId);
 
   const activeRun = run.data ?? selectedRun;
@@ -172,6 +183,27 @@ export function App() {
   useEffect(() => { if (run.data) setSelectedRun(run.data); }, [run.data]);
   useEffect(() => { if (selectedRun) sessionStorage.setItem(selectedRunKey, JSON.stringify(selectedRun)); }, [selectedRun]);
   useEffect(() => { if (settings.data && !hasSavedDraft) setDraft(draftFromRuntime(settings.data)); }, [hasSavedDraft, settings.data]);
+  useEffect(() => {
+    if (!createSheetOpen || !scenarios.data || !documentTemplates.data) return;
+    const key = `${createDefaultsRevision}:${scenarioId}`;
+    if (appliedCreateDefaults.current === key) return;
+    const selected = scenarios.data.find((item) => item.id === scenarioId);
+    if (!selected) return;
+    const warnings: string[] = [];
+    const templateIds = { ...selected.runDefaults.documentTemplateIds };
+    for (const type of ['position_paper', 'working_paper', 'draft_resolution'] as const) {
+      const available = documentTemplates.data.some((item) => item.id === templateIds[type] && item.documentType === type);
+      if (available) continue;
+      const fallback = documentTemplates.data.find((item) => item.documentType === type && item.builtIn) ?? documentTemplates.data.find((item) => item.documentType === type);
+      warnings.push(`${type.replaceAll('_', ' ')} default was unavailable and was replaced with ${fallback?.name ?? 'no template'}.`);
+      templateIds[type] = fallback?.id ?? '';
+    }
+    setDocumentTemplateIds(templateIds);
+    setTemplateWarnings(warnings);
+    setDraft((current) => ({ ...current, limits: { ...selected.runDefaults.limits }, messaging: { ...selected.runDefaults.messaging }, diplomacy: { ...selected.runDefaults.diplomacy } }));
+    setSeed('');
+    appliedCreateDefaults.current = key;
+  }, [createDefaultsRevision, createSheetOpen, documentTemplates.data, scenarioId, scenarios.data]);
 
   // §15.1: the entire SSE/live protocol (ticket mint, reconnect cursor,
   // LiveEnvelopeSink, moment patches, signal invalidations, keepalive/close)
@@ -191,7 +223,7 @@ export function App() {
     setSelectedRun(item);
     setCursor({ mode: 'live' });
     setSelection({ kind: 'none' });
-    navigate(item.phase === 'preparation' || item.phase === 'conference_reset' ? 'preparation' : 'conference');
+    navigate(item.phase === 'preparation' || item.phase === 'preparation_review' || item.phase === 'conference_reset' ? 'preparation' : 'conference');
   };
 
   const selectStep = (step: number) => {
@@ -254,7 +286,7 @@ export function App() {
     const commandId = `web_${crypto.randomUUID()}`;
     setPending('create');
     try {
-      const item = await request<Run>('/api/v1/runs', { method: 'POST', headers: { 'Idempotency-Key': commandId }, body: JSON.stringify({ scenarioId, ...(seed.trim() ? { seed: seed.trim() } : {}), mode, mockProfile, provider: draft.provider, limits: draft.limits, messaging: draft.messaging }) });
+      const item = await request<Run>('/api/v1/runs', { method: 'POST', headers: { 'Idempotency-Key': commandId }, body: JSON.stringify({ scenarioId, ...(seed.trim() ? { seed: seed.trim() } : {}), mode, mockProfile, provider: draft.provider, limits: draft.limits, messaging: draft.messaging, diplomacy: draft.diplomacy, documentTemplateIds }) });
       setRunId(item.id);
       setSelectedRun(item);
       setCursor({ mode: 'live' });
@@ -344,7 +376,7 @@ export function App() {
     setSettingsNotice(undefined);
     setProbeResult(undefined);
     try {
-      const result = await request<Record<string, unknown>>('/api/v1/provider-probe', { method: 'POST', headers: { 'Idempotency-Key': commandId }, body: JSON.stringify({ mode: 'provider', endpoint: draft.provider.endpoint, model: draft.provider.model, reasoningEffort: draft.provider.reasoningEffort }) });
+      const result = await request<Record<string, unknown>>('/api/v1/provider-probe', { method: 'POST', headers: { 'Idempotency-Key': commandId }, body: JSON.stringify({ id: draft.provider.id, mode: 'provider', endpoint: draft.provider.endpoint, model: draft.provider.model, reasoningEffort: draft.provider.reasoningEffort }) });
       setProbeResult(result);
       setSettingsNotice(result.basicResponse === true && result.toolCall === true ? 'Provider probe passed.' : 'Provider probe found missing capabilities.');
     } catch (error) {
@@ -385,6 +417,9 @@ export function App() {
       seed={seed}
       mode={mode}
       mockProfile={mockProfile}
+      documentTemplates={documentTemplates.data ?? []}
+      documentTemplateIds={documentTemplateIds}
+      templateWarnings={templateWarnings}
       draft={draft}
       providerReady={settings.data?.provider.apiKeyConfigured}
       runtime={settings.data}
@@ -394,7 +429,10 @@ export function App() {
       onSeed={setSeed}
       onMode={setMode}
       onMockProfile={setMockProfile}
+      onDocumentTemplate={(type,templateId)=>setDocumentTemplateIds((current)=>({...current,[type]:templateId}))}
       onMessaging={(patch) => setDraft((current) => ({ ...current, messaging: { ...current.messaging, ...patch } }))}
+      onDiplomacy={(patch) => setDraft((current) => ({ ...current, diplomacy: { ...current.diplomacy, ...patch } }))}
+      onLimit={(name,value) => setDraft((current) => ({ ...current, limits: { ...current.limits, [name]: value } }))}
       onCreate={() => void create()}
       onSettings={() => navigate('settings')}
     />
@@ -457,6 +495,8 @@ export function App() {
                 dirty={JSON.stringify(normalizeScenarioDraft(scenarioDraft)) !== JSON.stringify(scenarioBaseline ? normalizeScenarioDraft(scenarioBaseline) : undefined)}
                 pending={scenarioEditorPending}
                 error={scenarioEditorError}
+                documentTemplates={documentTemplates.data ?? []}
+                extensionCatalog={extensionCatalog.data}
                 onChange={setScenarioDraft}
                 onBack={() => navigate('runs')}
                 onSave={() => void saveScenario()}
@@ -470,6 +510,7 @@ export function App() {
           <div className="route-page__inner">
             <SettingsPage
               settings={settings.data}
+              modelProviders={extensionCatalog.data?.modelProviders ?? []}
               draft={draft}
               dirty={draftIsDirty(draft, savedBaseline, settings.data)}
               notice={settingsNotice}

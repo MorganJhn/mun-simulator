@@ -123,16 +123,130 @@
 .precedence-editor__row > span { align-self: center; font-family: var(--font-mono); font-size: 11px; }
 .procedure-editor__block > .ui-field + .scenario-form-grid { margin-top: 16px; }
 
+.scenario-defaults { display: flex; flex-direction: column; gap: 28px; }
+.scenario-defaults__block { padding-bottom: 27px; border-bottom: 1px solid var(--line-subtle); }
+.scenario-defaults__block:last-child { padding-bottom: 0; border-bottom: 0; }
+.scenario-defaults__heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; margin-bottom: 16px; }
+.scenario-defaults__heading h3 { color: var(--text); font-size: 12px; }
+.scenario-defaults__heading p { margin-top: 3px; color: var(--text-muted); font-size: 10.5px; line-height: 1.45; }
+.scenario-defaults__heading > span { flex: none; padding: 3px 6px; border: 1px solid var(--line); border-radius: 3px; color: var(--text-muted); font: 9px var(--font-mono); text-transform: uppercase; }
+.scenario-defaults__schedules { border-top: 1px solid var(--line); }
+.scenario-defaults__schedule { display: grid; grid-template-columns: minmax(220px,1fr) auto minmax(150px,.65fr) 130px; align-items: end; gap: 14px; padding: 13px 0; border-bottom: 1px solid var(--line-subtle); }
+.scenario-defaults__schedule > div:first-child { align-self: center; display: flex; min-width: 0; flex-direction: column; gap: 3px; }
+.scenario-defaults__schedule strong { color: var(--text); font-size: 11.5px; }
+.scenario-defaults__schedule small { color: var(--text-muted); font-size: 10px; line-height: 1.4; }
+.scenario-defaults__schedule .ui-switch-row { align-self: center; }
+
+.schedule-editor { display: grid; gap: 22px; }
+.schedule-editor__session { border-top: 1px solid var(--line-strong); background: var(--surface); }
+.schedule-editor__session > header { display: grid; grid-template-columns: 34px minmax(0,1fr) 28px; align-items: center; gap: 12px; padding: 13px 0; border-bottom: 1px solid var(--line-subtle); }
+.schedule-editor__session > header > span { color: var(--accent); font: 650 11px var(--font-mono); }
+.schedule-editor__session > header > div { min-width: 0; display: grid; grid-template-columns: minmax(180px,420px) auto; align-items: center; gap: 10px; }
+.schedule-editor__session > header small { color: var(--text-muted); font-size: 10px; }
+.schedule-editor__grid { display: grid; grid-template-columns: minmax(160px,.65fr) 170px minmax(260px,1.4fr); gap: 14px; padding: 16px 0; }
+.milestone-editor { margin-left: 46px; border-left: 1px solid var(--line); }
+.milestone-editor__heading { display: flex; align-items: center; justify-content: space-between; padding: 6px 0 9px 14px; }
+.milestone-editor__heading strong { font-size: 10px; letter-spacing: .07em; text-transform: uppercase; }
+.milestone-editor__row { display: grid; grid-template-columns: minmax(150px,1fr) minmax(160px,1fr) 120px 78px 145px 28px; gap: 7px; padding: 9px 0 9px 14px; border-top: 1px solid var(--line-subtle); }
+.milestone-editor__guidance { grid-column: 1 / -1; resize: vertical; }
+.dr-policy-editor { display: grid; grid-template-columns: minmax(220px,.65fr) minmax(420px,1.35fr); gap: 36px; margin-top: 12px; padding: 24px 0 8px; border-top: 2px solid var(--text); }
+.dr-policy-editor > div:first-child > span { color: var(--accent); font-size: 9px; font-weight: 750; letter-spacing: .09em; text-transform: uppercase; }
+.dr-policy-editor h3 { margin-top: 4px; font-size: 15px; letter-spacing: -.02em; }
+.dr-policy-editor p { max-width: 34ch; margin-top: 5px; color: var(--text-muted); font-size: 10.5px; line-height: 1.5; }
+
 .tool-policy-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; color: var(--text-muted); font-size: 11px; }
 .tool-policy-groups { border-top: 1px solid var(--line); }
 .tool-policy-group { display: grid; grid-template-columns: 160px minmax(0,1fr); border-bottom: 1px solid var(--line); }
 .tool-policy-group h3 { padding: 15px 12px 15px 0; color: var(--text-secondary); font-size: 11px; }
-.tool-policy-row { display: grid; grid-template-columns: 20px minmax(0,1fr); gap: 8px; padding: 11px 8px; border-bottom: 1px solid var(--line-subtle); cursor: pointer; }
+.tool-policy-row { display: grid; grid-template-columns: 20px minmax(0,1fr) auto; gap: 8px; align-items: center; padding: 11px 8px; border-bottom: 1px solid var(--line-subtle); cursor: pointer; }
 .tool-policy-row:last-child { border-bottom: 0; }
 .tool-policy-row:hover { background: var(--surface-subtle); }
 .tool-policy-row > span { display: flex; flex-direction: column; }
 .tool-policy-row strong { font-family: var(--font-mono); font-size: 11px; font-weight: 600; }
 .tool-policy-row small { color: var(--text-muted); font-size: 10px; }
+.tool-policy-budget { display: grid; gap: 3px; min-width: 100px; color: var(--text-muted); font-size: 10px; cursor: default; }
+.tool-policy-budget input { width: 100px; }
+.tool-policy-overview { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-bottom: 16px; border-bottom: 1px solid var(--line-subtle); }
+.tool-policy-overview > div:first-child { display: flex; align-items: baseline; gap: 8px; }
+.tool-policy-overview > div:first-child strong { font: 600 24px/1 var(--font-mono); }
+.tool-policy-overview > div:first-child span { color: var(--text-muted); font-size: 11px; }
+.tool-policy-overview__actions { display: flex; gap: 6px; }
+.tool-domain-grid { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 1px; margin-top: 16px; border: 1px solid var(--line-subtle); background: var(--line-subtle); }
+.tool-domain-grid button { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 4px 8px; padding: 12px; border: 0; background: var(--surface); color: var(--text); text-align: left; }
+.tool-domain-grid button:hover { background: var(--surface-subtle); }
+.tool-domain-grid button[aria-pressed="true"] strong { color: var(--text); }
+.tool-domain-grid button:disabled { opacity: .55; }
+.tool-domain-grid button span { font-size: 11px; font-weight: 600; }
+.tool-domain-grid button strong { font: 600 10px/1 var(--font-mono); color: var(--text-muted); }
+.tool-domain-grid button small { grid-column: 1 / -1; color: var(--text-muted); font-size: 9px; }
+.tool-exceptions, .extension-tool-list { display: grid; grid-template-columns: minmax(180px,.75fr) minmax(220px,1fr); gap: 14px 28px; margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line-subtle); }
+.tool-exceptions h3, .extension-tool-list h3 { margin: 0; font-size: 12px; }
+.tool-exceptions p, .extension-tool-list p { margin: 4px 0 0; color: var(--text-muted); font-size: 10px; line-height: 1.45; }
+.tool-exception-list { grid-column: 2; display: flex; flex-wrap: wrap; gap: 6px; }
+.tool-exception-list button { display: inline-flex; align-items: center; gap: 6px; padding: 5px 8px; border: 1px solid var(--line-subtle); border-radius: 3px; background: var(--surface-subtle); color: var(--text-secondary); font-size: 10px; text-transform: capitalize; }
+.extension-tool-row { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(160px,.75fr) minmax(220px,1fr) auto; align-items: center; gap: 20px; padding: 10px 0; border-top: 1px solid var(--line-subtle); }
+.extension-tool-row > span { display: grid; gap: 3px; color: var(--text-secondary); font-size: 11px; }
+.extension-tool-row > span small { color: var(--text-muted); font-size: 9px; }
+
+/* Extensibility editors: dense, neutral work surfaces. */
+.delegation-types-editor, .procedure-components-editor { border-top: 1px solid var(--line-subtle); border-bottom: 1px solid var(--line-subtle); padding: 18px 0; margin-bottom: 22px; }
+.delegation-types-editor > header, .procedure-components-editor > header, .procedure-component-detail__head, .procedure-component-detail__subhead { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.delegation-types-editor h3, .procedure-components-editor h3, .delegation-types-editor h4, .procedure-components-editor h4 { margin: 0; font-size: 13px; }
+.delegation-types-editor header p, .procedure-components-editor header p { margin: 3px 0 0; color: var(--text-muted); font-size: 12px; }
+.delegation-types-editor__layout, .procedure-components-editor__layout { display: grid; grid-template-columns: minmax(150px, 190px) minmax(0, 1fr); gap: 22px; margin-top: 16px; }
+.delegation-types-editor nav, .procedure-components-editor nav { border-right: 1px solid var(--line-subtle); padding-right: 12px; }
+.delegation-types-editor nav button, .procedure-components-editor nav button { display: grid; width: 100%; gap: 2px; padding: 9px 10px; border: 0; border-radius: 4px; background: transparent; color: inherit; text-align: left; }
+.delegation-types-editor nav button:hover, .delegation-types-editor nav button.is-active, .procedure-components-editor nav button:hover, .procedure-components-editor nav button.is-active { background: var(--surface-subtle); }
+.delegation-types-editor nav small, .procedure-components-editor nav small { color: var(--text-muted); font-size: 10px; }
+.procedure-components-editor nav button > span { color: var(--text-muted); font: 9px/1 var(--font-mono); text-transform: uppercase; }
+.delegation-type-detail, .procedure-component-detail { min-width: 0; }
+.delegation-preset-strip { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 1px; margin-bottom: 18px; background: var(--line-subtle); border: 1px solid var(--line-subtle); }
+.delegation-preset-strip button { display: grid; gap: 3px; min-height: 62px; padding: 10px 12px; border: 0; background: var(--surface); color: var(--text); text-align: left; }
+.delegation-preset-strip button:hover { background: var(--surface-subtle); }
+.delegation-preset-strip button[aria-pressed="true"] { background: var(--text); color: var(--surface); }
+.delegation-preset-strip button span { color: var(--text-muted); font-size: 10px; line-height: 1.3; }
+.delegation-preset-strip button[aria-pressed="true"] span { color: color-mix(in srgb, var(--surface) 65%, transparent); }
+.delegation-rights { display: grid; gap: 10px; margin: 20px 0; }
+.delegation-rights__head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.delegation-rights__head span { color: var(--text-muted); font-size: 10px; }
+.delegation-rights__group { display: grid; grid-template-columns: 74px minmax(0,1fr); align-items: center; gap: 10px; }
+.delegation-rights__group > span { color: var(--text-muted); font: 9px/1 var(--font-mono); text-transform: uppercase; }
+.delegation-rights__group > div { display: flex; flex-wrap: wrap; gap: 5px; }
+.delegation-rights__group button { min-height: 29px; padding: 5px 9px; border: 1px solid var(--line-subtle); border-radius: 3px; background: transparent; color: var(--text-secondary); font-size: 11px; }
+.delegation-rights__group button:hover { border-color: var(--line-strong); }
+.delegation-rights__group button[aria-pressed="true"] { border-color: var(--text); background: var(--text); color: var(--surface); }
+.delegation-tool-policy { margin: 0 0 14px; border-top: 1px solid var(--line-subtle); padding-top: 12px; }
+.delegation-tool-policy summary, .legacy-procedure-controls > summary { cursor: pointer; color: var(--text-secondary); font-size: 12px; font-weight: 600; }
+.delegation-tool-policy summary span { float: right; color: var(--text-muted); font-weight: 450; }
+.delegation-tool-policy__content { display: grid; gap: 12px; margin-top: 12px; }
+.delegation-tool-policy__exceptions { display: flex; flex-wrap: wrap; gap: 6px; }
+.delegation-tool-policy__exceptions p { margin: 0; color: var(--text-muted); font-size: 11px; }
+.delegation-tool-policy__exceptions button { display: inline-flex; align-items: center; gap: 6px; padding: 5px 8px; border: 1px solid var(--line-subtle); border-radius: 3px; background: var(--surface-subtle); color: var(--text-secondary); font-size: 10px; }
+.delegation-tool-policy__budgets { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px 12px; }
+.delegation-tool-policy__budgets h5 { grid-column: 1 / -1; margin: 2px 0; font-size: 11px; }
+.delegation-tool-policy__budgets label { display: grid; grid-template-columns: minmax(0,1fr) 100px; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 10px; }
+.delegate-editor-row { align-items: flex-start; }
+.delegate-editor-row__fields { display: grid; gap: 13px; }
+.delegate-editor-row__identity { display: grid; grid-template-columns: 1.2fr 1.2fr 1fr auto; gap: 10px; align-items: end; }
+.delegate-editor-row__guidance { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+.delegate-editor-row__guidance > :last-child { grid-column: 1 / -1; }
+.procedure-component-detail__head { padding-bottom: 13px; border-bottom: 1px solid var(--line-subtle); }
+.procedure-component-detail__head > span { display: flex; gap: 4px; }
+.procedure-component-detail__subhead { margin: 18px 0 10px; }
+.procedure-component-detail__subhead button { border: 0; background: transparent; color: var(--text-muted); font-size: 11px; text-decoration: underline; text-underline-offset: 3px; }
+.manifest-fields { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; }
+.manifest-fields .ui-checkbox-row span { display: grid; }
+.manifest-fields .ui-checkbox-row small { color: var(--text-muted); font-size: 10px; }
+.condition-builder { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+.condition-builder--nested { padding: 10px; border-left: 1px solid var(--line-strong); }
+.condition-builder__group { grid-column: 1 / -1; display: grid; gap: 10px; }
+.condition-builder__group-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--text-secondary); font-size: 11px; }
+.condition-builder__child { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: start; gap: 8px; }
+.legacy-procedure-controls { margin-top: 22px; border-top: 1px solid var(--line-subtle); padding-top: 14px; }
+.legacy-procedure-controls > .procedure-editor { margin-top: 16px; }
+.scenario-source-preview { margin-top: 14px; border-top: 1px solid var(--line-subtle); padding-top: 11px; }
+.scenario-source-preview summary { cursor: pointer; color: var(--text-secondary); font-size: 11px; font-weight: 650; }
+.scenario-source-preview pre { max-height: 280px; overflow: auto; margin: 10px 0 0; padding: 10px; background: var(--surface-subtle); color: var(--text-secondary); font: 9px/1.5 var(--font-mono); white-space: pre-wrap; }
 
 @media (max-width: 1180px) {
   .scenario-studio__body { grid-template-columns: 224px minmax(500px,1fr); }
@@ -148,6 +262,17 @@
   .scenario-studio__canvas { overflow: visible; }
   .scenario-editor-section > header { position: static; padding: 18px; }
   .scenario-editor-section__body { padding: 20px 18px 40px; }
-  .scenario-form-grid--two, .scenario-form-grid--three, .delegate-editor-row__fields, .prompt-editor, .resource-editor, .tool-policy-group, .precedence-editor__row { grid-template-columns: 1fr; }
+  .scenario-form-grid--two, .scenario-form-grid--three, .delegate-editor-row__fields, .prompt-editor, .resource-editor, .tool-policy-group, .precedence-editor__row, .scenario-defaults__schedule { grid-template-columns: 1fr; }
+  .schedule-editor__grid, .dr-policy-editor { grid-template-columns: 1fr; }
+  .milestone-editor { margin-left: 0; }
+  .milestone-editor__row { grid-template-columns: 1fr; }
+  .milestone-editor__guidance { grid-column: auto; }
   .resource-editor__list { border-right: 0; border-bottom: 1px solid var(--line); }
+  .delegation-types-editor__layout, .procedure-components-editor__layout, .delegate-editor-row__identity, .delegate-editor-row__guidance, .manifest-fields, .condition-builder { grid-template-columns: 1fr; }
+  .delegation-preset-strip, .tool-domain-grid, .tool-exceptions, .extension-tool-list { grid-template-columns: 1fr; }
+  .tool-exception-list, .extension-tool-row { grid-column: auto; }
+  .extension-tool-row { grid-template-columns: 1fr; gap: 8px; }
+  .delegation-types-editor nav, .procedure-components-editor nav { border-right: 0; border-bottom: 1px solid var(--line-subtle); padding: 0 0 10px; }
+  .delegate-editor-row__guidance > :last-child { grid-column: auto; }
+  .delegation-rights { grid-template-columns: repeat(2,minmax(0,1fr)); }
 }

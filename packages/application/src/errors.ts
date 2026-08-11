@@ -100,6 +100,9 @@ export function appError(message: string, code?: string): AppError {
     case 'content_hash_mismatch':
     case 'invalid_status_transition':
     case 'document_not_editable':
+    case 'invalid_document_template':
+    case 'document_template_missing':
+    case 'document_template_type_mismatch':
     case 'provider_credential_origin_forbidden':
       return new ValidationError(message, code);
     case 'room_state_conflict':
@@ -117,6 +120,7 @@ export function appError(message: string, code?: string): AppError {
     case 'run_completed':
     case 'recovery_conflict':
     case 'document_not_approved':
+    case 'document_template_builtin':
     case 'stale_expectations':
     case 'stale_execution':
     case 'worker_fenced':

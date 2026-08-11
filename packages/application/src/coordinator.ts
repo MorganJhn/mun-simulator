@@ -162,6 +162,10 @@ export class RunCoordinator {
           break;
         }
         const runAfter = this.store.getRun(runId);
+        if (runAfter?.status === 'paused') {
+          this.control.pauseControl(runId);
+          break;
+        }
         if (runAfter?.status === 'completed' || runAfter?.status === 'failed') {
           this.control.pauseControl(runId);
           break;

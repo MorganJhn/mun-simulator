@@ -12,6 +12,7 @@ import type { RuntimeEventService } from '../runtime-event-service.js';
 import type { RunView } from '../../../contracts/src/index.js';
 import type { ResolutionPlan } from '../../../domain/src/resolution-plan.js';
 import type { ActivityLifecycleService } from './activity-lifecycle.js';
+import type { CommitEffects, ProposedTraceEvent } from '../../../domain/src/resolution-outcome.js';
 
 export interface AttemptContext extends AttemptExecutionContext {
   attemptId: string;
@@ -24,6 +25,8 @@ export interface AttemptContext extends AttemptExecutionContext {
   firstStreamSeq: number;
   abortReason?: unknown;
   stagedWrites: Array<{ kind: 'research' | 'notebook'; delegateId: string; content: string; codePoints: number }>;
+  stagedEffects: CommitEffects;
+  stagedEvents: ProposedTraceEvent[];
   dispose(): void;
 }
 
@@ -55,7 +58,7 @@ export class AttemptLifecycleService {
       const forward = () => { this.spine.emit({ runId: run.id, eventType: 'step_attempt.cancel_requested', authority: 'observational', visibility: 'system', channel: 'technical', stepAttemptId: attemptId, status: 'cancelling', summary: `Stop requested for step attempt ${plan.intendedStepSeq}.`, payload: { attemptId, intendedStepSeq: plan.intendedStepSeq, phaseBefore: plan.phaseBefore, resolutionType: plan.resolutionType, workerEpoch } }); controller.abort(STOP_NOW_REASON); };
       if (parent.aborted) forward(); else { parent.addEventListener('abort', forward, { once: true }); removeParentAbort = () => parent.removeEventListener('abort', forward); }
     }
-    const context: AttemptContext = { attemptId, runId: run.id, intendedStepSeq: plan.intendedStepSeq, phaseBefore: plan.phaseBefore, resolutionType: plan.resolutionType, workerOwner, workerEpoch, firstStreamSeq: 0, signal: controller.signal, abort: (reason?: unknown) => { context.abortReason = reason; controller.abort(reason); }, deadlineAt: Date.now() + run.config.provider.opportunityTimeoutSeconds * 1000, stagedWrites: [], dispose: () => removeParentAbort() };
+    const context: AttemptContext = { attemptId, runId: run.id, intendedStepSeq: plan.intendedStepSeq, phaseBefore: plan.phaseBefore, resolutionType: plan.resolutionType, workerOwner, workerEpoch, firstStreamSeq: 0, signal: controller.signal, abort: (reason?: unknown) => { context.abortReason = reason; controller.abort(reason); }, deadlineAt: Date.now() + run.config.provider.opportunityTimeoutSeconds * 1000, stagedWrites: [], stagedEffects: {}, stagedEvents: [], dispose: () => removeParentAbort() };
     this.store.transaction(() => {
       // Phase B (§11): the atomic activation gate — re-verify the durable
       // control row in the SAME transaction that opens the attempt. A

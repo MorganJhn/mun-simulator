@@ -19,6 +19,9 @@ import { assertActive, toExecutionError } from '../execution.js';
 import type { RuntimeEventService } from '../runtime-event-service.js';
 import type { AttemptContext } from './attempt-lifecycle.js';
 import type { TraceLifecycleService } from './trace-lifecycle.js';
+import { choosePreparationTask } from '../preparation-orchestration.js';
+import { activeHarnessExtensionRegistry } from '../../../extensions/src/registry.js';
+import { delegationTypeFor } from '../../../domain/src/scenario-policy.js';
 
 export type ActivityLinks = { attemptId: string; activityId: string; invocationId?: string };
 export const assistantMessage = (result: ProviderCallResult): ProviderMessage => ({ role: 'assistant', content: result.content, ...(result.toolCalls.length ? { toolCalls: result.toolCalls.map((call) => ({ id: call.id, name: call.name, arguments: call.arguments })) } : {}) });
@@ -49,7 +52,32 @@ export class ProviderInvocationService {
     });
     let invocationNode: string | null = null; let contextNode: string | null = null; let result: ProviderCallResult | undefined;
     try {
-      const allowedToolNames = availableToolNames; const input = { runSeed: run.seed, delegateId: delegate.id, country: delegate.country, reason, continuation, opportunityId, messages, allowedToolNames, reasoningEffort: run.config.provider.reasoningEffort, signal, deadlineAt, perRequestTimeoutMs, correlationId: invocationId, tools: allowedToolNames.map((name) => ({ type: 'function' as const, function: { name, strict: true, parameters: ToolSchemas[name] } })) };
+      const allowedToolNames = availableToolNames;
+      let preparationTask: import('../../../contracts/src/index.js').PreparationTask | null = null;
+      const streamOrdinals = new Map<string, number>();
+      const streamBuffers = new Map<string, string>();
+      const flushStream = (channel: 'output' | 'reasoning' | 'tool', force = false): void => {
+        const content = streamBuffers.get(channel) ?? '';
+        if (!content || (!force && content.length < 200 && channel !== 'tool')) return;
+        const ordinal = streamOrdinals.get(channel) ?? 0;
+        this.store.preparation.appendSegment({ runId: run.id, delegateId: delegate.id, invocationId, channel, ordinal, content, status: 'recorded', relativeStartMs: 0, relativeEndMs: 0 });
+        streamOrdinals.set(channel, ordinal + 1);
+        streamBuffers.set(channel, '');
+      };
+      const invocationMessages = [...messages];
+      if (sessionPhase === 'preparation') {
+        this.store.preparation.ensureRun(run.id, run.config.limits.preparationGeneratedTokens ?? 48_000);
+        const summary = this.store.preparation.overview(run.id).delegates.find((item) => item.delegateId === delegate.id);
+        const selection = choosePreparationTask(summary?.tasks ?? [], summary?.currentTask ?? null);
+        preparationTask = selection.task;
+        this.store.preparation.setDelegateStatus(run.id, delegate.id, 'working', selection.task);
+        this.store.preparation.updateTask({ runId: run.id, delegateId: delegate.id, task: selection.task, status: 'working', selectionReason: selection.reason });
+        const intervention = this.store.preparation.consumeNextIntervention(run.id, delegate.id);
+        invocationMessages.push({ role: 'user', content: `Preparation monitor: focus this opportunity on ${selection.task.replaceAll('_', ' ')}. Maintain useful work already completed in other preparation artifacts.${intervention?.kind === 'nudge' && intervention.text ? ` Operator nudge: ${String(intervention.text)}` : ''}` });
+        this.store.preparation.appendSegment({ runId: run.id, delegateId: delegate.id, invocationId, channel: 'scheduler', ordinal: 0, content: `Focus: ${selection.task.replaceAll('_', ' ')} (${selection.reason}).`, status: 'complete', relativeStartMs: 0, relativeEndMs: 0 });
+      }
+      const registry = activeHarnessExtensionRegistry();
+      const input = { runSeed: run.seed, delegateId: delegate.id, country: delegate.country, reason, continuation, opportunityId, messages: invocationMessages, allowedToolNames, reasoningEffort: run.config.provider.reasoningEffort, signal, deadlineAt, perRequestTimeoutMs, correlationId: invocationId, maxAttempts: run.config.provider.maxAttempts ?? 3, streamingIdleTimeoutMs: (run.config.provider.streamingIdleTimeoutSeconds ?? 60) * 1000, ...(sessionPhase === 'preparation' ? { onEvent: (event: import('../../../providers/src/index.js').ProviderStreamEvent) => { streamBuffers.set(event.channel, (streamBuffers.get(event.channel) ?? '') + event.content); flushStream(event.channel); } } : {}), tools: allowedToolNames.map((name) => ({ type: 'function' as const, function: { name, strict: true, parameters: ToolSchemas[name] ?? registry?.toolByName(name)?.manifest.inputSchema } })) };
       this.store.setInvocationPayload(invocationId, JSON.stringify({ opportunityId, continuation, promptTemplateVersion: PROMPT_TEMPLATE_VERSION, messages, allowedToolNames }));
       assertActive(signal);
       const counted = await this.provider.countTokens({ text: JSON.stringify(input) });
@@ -62,6 +90,8 @@ export class ProviderInvocationService {
       contextNode = ctx && links && invocationNode ? this.trace.childNode(ctx, links.activityId, invocationNode, 'context_delivery', 'Context delivered', { estimatedTokens, level }) : null;
       assertActive(signal);
       result = await this.provider.complete(input);
+      for (const channel of ['output', 'reasoning', 'tool'] as const) flushStream(channel, true);
+      if (preparationTask) this.store.preparation.addGeneratedUsage(run.id, delegate.id, preparationTask, result.usage.outputTokens);
       assertActive(signal);
       this.providerEvent(run, links, ctx, invocationId, 'provider.invocation_completed', { usage: result.usage, finishReason: result.finishReason ?? null });
       if (contextNode && ctx) this.trace.completeNode(ctx, contextNode, 'completed', { estimatedTokens, level });
@@ -113,6 +143,27 @@ export class ProviderInvocationService {
       case 'read_transcript': return tools.readTranscript({ anchorEventId: String(call.arguments.anchor_event_id), maxEvents: Number(call.arguments.max_events) });
       case 'inspect_current_state': return tools.inspectCurrentState();
       default: throw new Error(`Tool ${call.name} is not read-only.`);
+    }
+  }
+
+  async executeExtensionTool(run: RunView, delegate: DelegateView, reason: InvocationReason, call: ToolCallInput, signal: AbortSignal): Promise<ToolResult> {
+    const registry = activeHarnessExtensionRegistry();
+    const registration = registry?.toolByName(call.name);
+    if (!registration?.handler) return toolError('tool_unavailable', `Tool handler is not installed: ${call.name}`, false);
+    const scenario = this.store.scenario(run.id);
+    const delegationType = delegationTypeFor(scenario, delegate);
+    const calls = this.store.toolCallCount(run.id, delegate.id, call.name);
+    const accruedCost = calls * registration.manifest.cost.amount;
+    const configuredLimits = [scenario.toolPolicy.budgets[registration.manifest.id], delegationType.toolPolicy.budgets[registration.manifest.id]].filter((limit): limit is number => Number.isFinite(limit));
+    if (configuredLimits.some((limit) => accruedCost > limit)) return toolError('budget_exhausted', `${registration.manifest.title} exceeded the configured ${registration.manifest.cost.unit} budget.`, false);
+    const dependencyId = registration.manifest.providerDependencyId;
+    const providerRegistration = dependencyId ? registry?.toolProvider(dependencyId) : undefined;
+    const provider = providerRegistration ? await providerRegistration.factory(scenario.toolPolicy.configurations[dependencyId!] ?? {}) : undefined;
+    try {
+      return await registration.handler({ runId: run.id, delegateId: delegate.id, invocationReason: reason, phase: reason.startsWith('preparation') ? 'preparation' : 'conference', arguments: call.arguments, configuration: scenario.toolPolicy.configurations[registration.manifest.id] ?? {}, signal }, provider);
+    } catch (error) {
+      if (signal.aborted) throw error;
+      return toolError('provider_failure', error instanceof Error ? error.message : String(error), true);
     }
   }
 

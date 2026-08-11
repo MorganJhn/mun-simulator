@@ -50,6 +50,8 @@ export class InvocationRepository {
 
   listToolCalls(runId: string): unknown[] { return this.db.prepare('SELECT id,invocation_id AS invocationId,provider_call_id AS providerCallId,name,arguments_json AS argumentsJson,result_json AS resultJson,status,created_at AS createdAt FROM tool_calls WHERE run_id=? ORDER BY created_at,id').all(runId); }
 
+  toolCallCount(runId: string, delegateId: string, name: string): number { return Number((this.db.prepare("SELECT COUNT(*) AS count FROM tool_calls t JOIN invocations i ON i.id=t.invocation_id WHERE t.run_id=? AND i.delegate_id=? AND t.name=? AND t.record_state!='abandoned'").get(runId, delegateId, name) as { count: number }).count); }
+
   traceToolCalls(runId: string): unknown[] { return this.db.prepare('SELECT id,invocation_id,provider_call_id,name,arguments_json,result_json,status,created_at FROM tool_calls WHERE run_id=? ORDER BY created_at,id').all(runId); }
 
   executedProviderCallIds(runId: string, sessionId: string): string[] { return (this.db.prepare("SELECT DISTINCT tool_calls.provider_call_id FROM tool_calls JOIN provider_messages ON provider_messages.invocation_id=tool_calls.invocation_id WHERE tool_calls.run_id=? AND provider_messages.session_id=? AND provider_messages.record_state='committed'").all(runId, sessionId) as Array<{ provider_call_id: string }>).map((row) => row.provider_call_id); }

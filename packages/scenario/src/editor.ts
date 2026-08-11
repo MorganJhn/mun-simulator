@@ -4,6 +4,9 @@ import { join, resolve } from 'node:path';
 import YAML from 'yaml';
 import { TOOL_NAMES, type MotionType, type ToolName } from '../../contracts/src/index.js';
 import type { Scenario } from './index.js';
+import { normalizeScenarioRunDefaults, scenarioRunDefaultsToYaml, type ScenarioRunDefaults } from './run-defaults.js';
+import { conferenceScheduleToYaml, draftResolutionPolicyToYaml, normalizeConferenceSchedule, normalizeDraftResolutionPolicy, type ConferenceSchedule, type DraftResolutionPolicy } from './conference-schedule.js';
+import { delegationTypesToYaml, normalizeDelegationTypes, normalizeProcedureComponents, normalizeScenarioToolPolicy, procedureComponentsToYaml, toolPolicyToYaml, type DelegationTypeDefinition, type ProcedureComponentInstance, type ScenarioToolPolicy } from './extensibility.js';
 
 export interface ScenarioResourceDraft {
   id: string;
@@ -28,7 +31,11 @@ export interface ScenarioEditorDraft {
   knowledgeCutoff: string;
   defaultSeed: string;
   delegations: string[];
-  delegateProfiles: Array<{ id: string; country: string; communicationStyle: string }>;
+  delegateProfiles: Array<{ id: string; country: string; displayName: string; fictional: boolean; delegationTypeId: string; stance: string; behaviorProfile: string; communicationStyle: string; publicMetadata: Record<string,string> }>;
+  delegationTypes: DelegationTypeDefinition[];
+  procedureComponents: ProcedureComponentInstance[];
+  toolPolicy: ScenarioToolPolicy;
+  requiredExtensions: Array<{ id: string; version: string }>;
   prompts: {
     protocol: string;
     assignment: string;
@@ -36,6 +43,9 @@ export interface ScenarioEditorDraft {
     conference: string;
   };
   allowedTools: ToolName[];
+  runDefaults: ScenarioRunDefaults;
+  conferenceSchedule: ConferenceSchedule;
+  draftResolutionPolicy: DraftResolutionPolicy;
   procedure: {
     allowedMotions: MotionType[];
     precedence: Array<{ motionType: MotionType; priority: number; tieBreak: 'longer_duration' | 'shorter_duration' | 'submission_order' | 'deterministic_draw' }>;
@@ -82,10 +92,23 @@ export function scenarioToEditorDraft(scenario: Scenario): ScenarioEditorDraft {
     delegateProfiles: scenario.delegateProfiles.map((profile) => ({
       id: profile.id,
       country: profile.country,
+      displayName: profile.displayName,
+      fictional: profile.fictional,
+      delegationTypeId: profile.delegationTypeId,
+      stance: profile.stance,
+      behaviorProfile: profile.behaviorProfile,
       communicationStyle: profile.communicationStyle ?? '',
+      publicMetadata: { ...profile.publicMetadata },
     })),
+    delegationTypes: structuredClone(scenario.delegationTypes),
+    procedureComponents: structuredClone(scenario.procedureComponents),
+    toolPolicy: structuredClone(scenario.toolPolicy),
+    requiredExtensions: structuredClone(scenario.requiredExtensions),
     prompts: { ...scenario.prompts },
     allowedTools: [...scenario.allowedTools],
+    runDefaults: normalizeScenarioRunDefaults(scenario.runDefaults),
+    conferenceSchedule: normalizeConferenceSchedule(scenario.conferenceSchedule),
+    draftResolutionPolicy: normalizeDraftResolutionPolicy(scenario.draftResolutionPolicy),
     procedure: {
       allowedMotions: [...scenario.procedure.allowedMotionTypes],
       precedence: scenario.procedure.precedence.map((rule) => ({ ...rule })),
@@ -138,10 +161,21 @@ export function validateScenarioEditorDraft(input: ScenarioEditorDraft): Scenari
   const allowedMotions = new Set(input.procedure.allowedMotions);
   if (!allowedMotions.size) throw new Error('Select at least one motion type.');
   if (new Set(input.procedure.precedence.map((rule) => rule.motionType)).size !== input.procedure.precedence.length || input.procedure.precedence.some((rule) => !Number.isInteger(rule.priority) || rule.priority < 0 || !['longer_duration', 'shorter_duration', 'submission_order', 'deterministic_draw'].includes(rule.tieBreak))) throw new Error('Motion precedence has an invalid rule.');
+  const runDefaults = normalizeScenarioRunDefaults(input.runDefaults);
+  const conferenceSchedule = normalizeConferenceSchedule(input.conferenceSchedule);
+  const draftResolutionPolicy = normalizeDraftResolutionPolicy(input.draftResolutionPolicy);
+  const delegationTypes = normalizeDelegationTypes(input.delegationTypes);
+  const delegationTypeIds = new Set(delegationTypes.map((type) => type.id));
+  const procedureComponents = normalizeProcedureComponents(input.procedureComponents, []);
+  if (!procedureComponents.length) throw new Error('Add at least one procedure component.');
+  const toolPolicy = normalizeScenarioToolPolicy(input.toolPolicy, input.allowedTools);
   const requiredTools = new Set<ToolName>(['end_preparation', 'raise_motion', 'cast_vote', 'request_floor', 'give_speech', 'end_turn']);
+  if (input.procedure.allowPointsOfInformation) { requiredTools.add('raise_point'); requiredTools.add('answer_point'); }
   if (allowedMotions.has('unmoderated_caucus')) requiredTools.add('submit_room_turn');
   if (allowedMotions.has('consultation_of_whole')) { requiredTools.add('request_cotw_floor'); requiredTools.add('give_cotw_speech'); }
   if (allowedMotions.has('present_draft_resolution')) { requiredTools.add('present_draft_resolution'); requiredTools.add('ask_draft_resolution_question'); requiredTools.add('answer_draft_resolution_question'); }
+  if (runDefaults.messaging.enabled) { requiredTools.add('read_direct_notes'); requiredTools.add('send_direct_note'); }
+  if (runDefaults.diplomacy.enabled) { requiredTools.add('read_diplomatic_channels'); requiredTools.add('send_channel_message'); }
   const missingTools = [...requiredTools].filter((tool) => !input.allowedTools.includes(tool));
   if (missingTools.length) throw new Error(`Enable the tools required by this procedure: ${missingTools.join(', ')}.`);
   if (input.procedure.maxSessions !== null && (!Number.isInteger(input.procedure.maxSessions) || input.procedure.maxSessions < 1)) throw new Error('Maximum sessions must be empty or a positive integer.');
@@ -152,7 +186,9 @@ export function validateScenarioEditorDraft(input: ScenarioEditorDraft): Scenari
   const profiles = countries.map((country) => {
     const id = slug(country);
     const current = input.delegateProfiles.find((profile) => profile.country === country || profile.id === id);
-    return { id, country, communicationStyle: current?.communicationStyle.trim().slice(0, 240) ?? '' };
+    const delegationTypeId = current?.delegationTypeId ?? 'member-state';
+    if (!delegationTypeIds.has(delegationTypeId)) throw new Error(`Delegation ${country} references unknown type ${delegationTypeId}.`);
+    return { id, country, displayName: current?.displayName.trim() || country, fictional: current?.fictional === true, delegationTypeId, stance: current?.stance.trim().slice(0, 4000) ?? '', behaviorProfile: current?.behaviorProfile.trim().slice(0, 4000) ?? '', communicationStyle: current?.communicationStyle.trim().slice(0, 240) ?? '', publicMetadata: { ...(current?.publicMetadata ?? {}) } };
   });
   return {
     ...input,
@@ -163,7 +199,13 @@ export function validateScenarioEditorDraft(input: ScenarioEditorDraft): Scenari
     defaultSeed: input.defaultSeed.trim(),
     delegations: countries,
     delegateProfiles: profiles,
+    delegationTypes,
+    procedureComponents,
+    toolPolicy,
     allowedTools: [...new Set(input.allowedTools)],
+    runDefaults,
+    conferenceSchedule,
+    draftResolutionPolicy,
     resources: input.resources.map((resource) => ({ ...resource, text: cleanText(resource.text) })),
   };
 }
@@ -198,8 +240,15 @@ function writeDraftDirectory(directory: string, draft: ScenarioEditorDraft): voi
     knowledge_cutoff: draft.knowledgeCutoff,
     default_seed: draft.defaultSeed,
     roster: draft.delegations,
+    delegation_types: delegationTypesToYaml(draft.delegationTypes),
+    procedure_components: procedureComponentsToYaml(draft.procedureComponents),
+    tool_policy: toolPolicyToYaml(draft.toolPolicy),
+    required_extensions: draft.requiredExtensions,
     prompts: draft.prompts,
     allowed_tools: draft.allowedTools,
+    run_defaults: scenarioRunDefaultsToYaml(draft.runDefaults),
+    conference_schedule: conferenceScheduleToYaml(draft.conferenceSchedule),
+    draft_resolution_policy: draftResolutionPolicyToYaml(draft.draftResolutionPolicy),
     procedure: {
       allowed_motions: draft.procedure.allowedMotions,
       precedence: draft.procedure.precedence.map((rule) => ({ motion_type: rule.motionType, priority: rule.priority, tie_break: rule.tieBreak })),
@@ -241,7 +290,7 @@ function writeDraftDirectory(directory: string, draft: ScenarioEditorDraft): voi
   writeFileSync(join(directory, 'scenario.yaml'), YAML.stringify(scenarioYaml), 'utf8');
   writeFileSync(join(directory, 'corpus', 'manifest.yaml'), YAML.stringify({ documents: manifest }), 'utf8');
   for (const profile of draft.delegateProfiles) {
-    writeFileSync(join(directory, 'delegates', `${profile.id}.yaml`), YAML.stringify({ id: profile.id, country: profile.country, ...(profile.communicationStyle ? { communication_style: profile.communicationStyle } : {}) }), 'utf8');
+    writeFileSync(join(directory, 'delegates', `${profile.id}.yaml`), YAML.stringify({ id: profile.id, country: profile.country, display_name: profile.displayName, fictional: profile.fictional, delegation_type_id: profile.delegationTypeId, ...(profile.stance ? { stance: profile.stance } : {}), ...(profile.behaviorProfile ? { behavior_profile: profile.behaviorProfile } : {}), ...(profile.communicationStyle ? { communication_style: profile.communicationStyle } : {}), ...(Object.keys(profile.publicMetadata).length ? { public_metadata: profile.publicMetadata } : {}) }), 'utf8');
   }
 }
 

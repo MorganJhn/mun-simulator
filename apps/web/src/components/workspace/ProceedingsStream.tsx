@@ -554,7 +554,7 @@ function toolPresentation(toolName: string): ToolPresentation {
 }
 
 /** Tool call row. The call stays in the main stream and expands in place. */
-function ToolSummaryRow({ row, onOpenTrace }: {
+export function ToolSummaryRow({ row, onOpenTrace }: {
   row: MomentToolRow;
   onOpenTrace: () => void;
 }) {
@@ -582,7 +582,7 @@ function ToolSummaryRow({ row, onOpenTrace }: {
 
 
 /** Provider-exposed reasoning. Interactive card with in-place expand/collapse and deep drawer drilldown. */
-function ReasoningTraceRow({ row }: {
+export function ReasoningTraceRow({ row }: {
   row: MomentReasoningRow;
 }) {
   const [expanded, setExpanded] = useState(false);

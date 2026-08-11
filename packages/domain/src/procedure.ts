@@ -35,15 +35,18 @@ export function evaluateSpeech(text: string, speakerSeconds: number, wordsPerMin
   return { kind: 'publish', targetWords, published: text };
 }
 const NEXT: Record<ProceduralPhase, ProceduralPhase[]> = {
-  preparation: ['preparation', 'conference_reset'],
+  preparation: ['preparation', 'preparation_review', 'conference_reset'],
+  preparation_review: ['preparation', 'conference_reset'],
   conference_reset: ['motion_window'],
-  motion_window: ['motion_validation', 'session_execution', 'note_passing', 'backroom_diplomacy', 'crisis_response', 'run_complete'],
+  motion_window: ['motion_validation', 'session_execution', 'note_passing', 'backroom_diplomacy', 'crisis_response', 'session_hold', 'run_complete'],
   motion_validation: ['motion_ballot', 'session_execution', 'note_passing', 'backroom_diplomacy', 'crisis_response'],
   motion_ballot: ['motion_ballot', 'session_execution', 'note_passing', 'backroom_diplomacy', 'crisis_response'],
-  session_execution: ['session_execution', 'motion_window', 'note_passing', 'backroom_diplomacy', 'crisis_response', 'run_complete'],
-  note_passing: ['motion_window', 'motion_validation', 'motion_ballot', 'session_execution', 'backroom_diplomacy', 'crisis_response', 'run_complete'],
-  backroom_diplomacy: ['motion_window', 'motion_validation', 'motion_ballot', 'session_execution', 'note_passing', 'crisis_response', 'run_complete'],
-  crisis_response: ['motion_window', 'motion_validation', 'motion_ballot', 'session_execution', 'note_passing', 'backroom_diplomacy', 'run_complete'],
+  session_execution: ['session_execution', 'motion_window', 'note_passing', 'backroom_diplomacy', 'crisis_response', 'session_hold', 'run_complete'],
+  note_passing: ['motion_window', 'motion_validation', 'motion_ballot', 'session_execution', 'backroom_diplomacy', 'crisis_response', 'session_hold', 'run_complete'],
+  backroom_diplomacy: ['motion_window', 'motion_validation', 'motion_ballot', 'session_execution', 'note_passing', 'crisis_response', 'session_hold', 'run_complete'],
+  crisis_response: ['motion_window', 'motion_validation', 'motion_ballot', 'session_execution', 'note_passing', 'backroom_diplomacy', 'session_hold', 'run_complete'],
+  session_hold: ['conference_reset', 'substantive_voting', 'run_complete'],
+  substantive_voting: ['substantive_voting', 'session_hold', 'run_complete'],
   run_complete: [],
 };
 export function assertTransition(from: ProceduralPhase, to: ProceduralPhase): void { if (!NEXT[from].includes(to)) throw new Error(`Illegal phase transition: ${from} -> ${to}`); }

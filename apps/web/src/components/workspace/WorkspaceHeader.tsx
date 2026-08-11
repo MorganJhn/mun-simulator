@@ -52,5 +52,7 @@ function surfaceTitle(surface: WorkspaceSurface): string {
       return 'Committee documents';
     case 'document':
       return 'Document workspace';
+    case 'journey':
+      return 'Conference journey';
   }
 }

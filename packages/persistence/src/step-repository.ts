@@ -17,6 +17,7 @@ import type { Statement } from 'better-sqlite3';
 import type { RunRepository } from './run-repository.js';
 import type { SubstreamRepository } from './substream-repository.js';
 import type { MotionRepository } from './motion-repository.js';
+import type { TimelineRepository } from './timeline-repository.js';
 
 function operationTargetColumn(operation: { type: string; clauseId?: string; subclauseId?: string }): string | null {
   if (operation.type === 'set_title' || operation.type === 'set_topic') return operation.type === 'set_title' ? 'title' : 'topic';
@@ -34,6 +35,7 @@ export class StepRepository {
     private readonly runs: RunRepository,
     private readonly substream: SubstreamRepository,
     private readonly motions: MotionRepository,
+    private readonly timelines: TimelineRepository,
   ) {
   }
   /** §13.4: prepared-statement cache — hot effect writers never re-parse
@@ -78,11 +80,12 @@ export class StepRepository {
       // the attempt.
       const stopped = this.db.prepare('SELECT stop_requested FROM run_control WHERE run_id=?').get(runId) as { stop_requested: number } | undefined;
       if (stopped?.stop_requested === 1) throw Object.assign(new Error(`Commit rejected: stop_now accepted for run ${runId}.`), { code: 'stop_requested' });
-      const stepSeq = run.stepSeq + 1; const stepId = `${runId}_step_${String(stepSeq).padStart(6, '0')}`; const timestamp = now(); const effects=next.effects??{}; const roomRuntimeInputs: NewRuntimeEvent[] = []; this.stmt('INSERT INTO resolution_steps(id,run_id,step_seq,type,status,summary,created_at,completed_at) VALUES(?,?,?,?,?,?,?,?)').run(stepId,runId,stepSeq,type,'committed',summary,timestamp,timestamp); let eventSeq = (this.stmt('SELECT COALESCE(MAX(event_seq),0) n FROM trace_events WHERE run_id=?').get(runId) as {n:number}).n; let publicSeq = (this.stmt('SELECT COALESCE(MAX(public_seq),0) n FROM trace_events WHERE run_id=?').get(runId) as {n:number}).n; const insert = this.stmt('INSERT INTO trace_events VALUES(?,?,?,?,?,?,?,?,?,?,?)'); for (const event of next.events) { eventSeq += 1; const publicValue = event.visibility === 'public' ? ++publicSeq : null; insert.run(`${runId}_evt_${String(eventSeq).padStart(6,'0')}`,runId,stepId,eventSeq,publicValue,event.visibility,event.type,event.actorId,event.content,JSON.stringify(event.payload),timestamp); }
+      const stepSeq = run.stepSeq + 1; const stepId = `${runId}_step_${String(stepSeq).padStart(6, '0')}`; const timestamp = now(); const effects=next.effects??{}; const roomRuntimeInputs: NewRuntimeEvent[] = []; const ownership=this.timelines.stepOwnership(runId); this.stmt('INSERT INTO resolution_steps(id,run_id,step_seq,type,status,summary,created_at,completed_at,branch_id,branch_step_seq,scheduled_session_instance_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(stepId,runId,stepSeq,type,'committed',summary,timestamp,timestamp,ownership.branchId,ownership.branchStepSeq,ownership.scheduledSessionInstanceId); let eventSeq = (this.stmt('SELECT COALESCE(MAX(event_seq),0) n FROM trace_events WHERE run_id=?').get(runId) as {n:number}).n; let publicSeq = (this.stmt('SELECT COALESCE(MAX(public_seq),0) n FROM trace_events WHERE run_id=?').get(runId) as {n:number}).n; const insert = this.stmt('INSERT INTO trace_events VALUES(?,?,?,?,?,?,?,?,?,?,?)'); for (const event of next.events) { eventSeq += 1; const publicValue = event.visibility === 'public' ? ++publicSeq : null; insert.run(`${runId}_evt_${String(eventSeq).padStart(6,'0')}`,runId,stepId,eventSeq,publicValue,event.visibility,event.type,event.actorId,event.content,JSON.stringify(event.payload),timestamp); }
       this.writeDelegateSessionEffects(effects, runId, stepId, stepSeq, timestamp);
       if(effects.motions?.length)this.motions.insertMany(runId,stepSeq,effects.motions);
       this.writeBallotAndDrawEffects(effects, runId, stepId, stepSeq, timestamp);
       this.writeCommitteeSessionEffects(effects, runId, stepId, timestamp);
+      this.writeTimelineEffects(effects, runId, stepId, stepSeq);
       this.writeChairCommandResults(effects, stepId, timestamp);
       this.writeParticipationSettlements(effects, stepId, timestamp);
       this.writeDocumentEffects(effects, runId, stepId, timestamp, roomRuntimeInputs);
@@ -187,6 +190,27 @@ for(const cursor of effects.cursorAdvances??[])this.stmt("UPDATE agent_sessions 
 if(effects.archivePreparationSessions)this.stmt("UPDATE agent_sessions SET status='archived' WHERE run_id=? AND phase='preparation' AND status='active'").run(runId);
 for(const delegateId of effects.startConferenceSessions??[])this.stmt('INSERT INTO agent_sessions(id,run_id,delegate_id,phase,generation,status,prompt_version,event_cursor,history_json) VALUES(?,?,?,?,?,?,?,0,?)').run(`ses_${delegateId}_conference_1`,runId,delegateId,'conference',1,'active','v1','[]');
 for(const compaction of effects.compactSessions??[]){const active=this.stmt("SELECT id,event_cursor,generation FROM agent_sessions WHERE run_id=? AND delegate_id=? AND phase='conference' AND status='active' ORDER BY generation DESC LIMIT 1").get(runId,compaction.delegateId) as {id:string;event_cursor:number;generation:number}|undefined;if(!active)throw new Error('Conference session is unavailable for compaction.');this.stmt("UPDATE agent_sessions SET status='archived' WHERE id=?").run(active.id);const generation=active.generation+1;this.stmt('INSERT INTO agent_sessions(id,run_id,delegate_id,phase,generation,status,prompt_version,event_cursor,history_json) VALUES(?,?,?,?,?,?,?, ?,?)').run(`ses_${compaction.delegateId}_conference_${generation}`,runId,compaction.delegateId,'conference',generation,'active','v1',active.event_cursor,JSON.stringify([{role:'system',content:compaction.brief}]));/* §audit PERF-08: the compaction brief is canonical history — a committed provider_message row on the new generation session (materialized by activeSessionInfo). */this.db.prepare('INSERT INTO provider_messages(id,run_id,session_id,invocation_id,message_order,role,normalized_content,normalized_payload_json,raw_request_json,raw_response_json,step_attempt_id,activity_id,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING').run(`pmsg_brief_${compaction.delegateId}_${generation}`,runId,`ses_${compaction.delegateId}_conference_${generation}`,null,0,'system',compaction.brief,null,null,null,null,null,'committed',timestamp);}
+for(const fresh of effects.startFreshConferenceSessions??[]){const active=this.stmt("SELECT id,event_cursor,generation FROM agent_sessions WHERE run_id=? AND delegate_id=? AND phase='conference' AND status='active' ORDER BY generation DESC LIMIT 1").get(runId,fresh.delegateId) as {id:string;event_cursor:number;generation:number}|undefined;const generation=(active?.generation??0)+1;if(active)this.stmt("UPDATE agent_sessions SET status='archived' WHERE id=?").run(active.id);const sessionId=`ses_${fresh.delegateId}_conference_${generation}`;this.stmt('INSERT INTO agent_sessions(id,run_id,delegate_id,phase,generation,status,prompt_version,event_cursor,history_json) VALUES(?,?,?,?,?,?,?, ?,?)').run(sessionId,runId,fresh.delegateId,'conference',generation,'active','v1',active?.event_cursor??0,JSON.stringify([{role:'system',content:fresh.brief}]));this.db.prepare('INSERT INTO provider_messages(id,run_id,session_id,invocation_id,message_order,role,normalized_content,normalized_payload_json,raw_request_json,raw_response_json,step_attempt_id,activity_id,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING').run(`pmsg_session_brief_${fresh.delegateId}_${generation}`,runId,sessionId,null,0,'system',fresh.brief,null,null,null,null,null,'committed',timestamp);}
+}
+
+  private writeTimelineEffects(effects: CommitEffects, runId: string, stepId: string, stepSeq: number): void {
+    if (effects.scheduledSessionOpen) this.timelines.openScheduledSession({ runId, ...effects.scheduledSessionOpen, openedStepId: stepId });
+    if (effects.scheduledSessionBlockIncrement) this.timelines.incrementScheduledSessionBlocks(effects.scheduledSessionBlockIncrement.instanceId);
+    if (effects.scheduledSessionComplete) this.timelines.completeScheduledSession({ instanceId: effects.scheduledSessionComplete.instanceId, closedStepId: stepId });
+    if (effects.phaseCheckpoint) this.timelines.insertCheckpoint({ runId, stepSeq, ...effects.phaseCheckpoint });
+    for (const outcome of effects.milestoneOutcomes ?? []) this.timelines.insertMilestoneOutcome({ runId, committedStepId: stepId, ...outcome });
+    if (effects.phaseSummary) this.timelines.insertPhaseSummary({ runId, ...effects.phaseSummary });
+    if (effects.freezeDraftResolutions) {
+      this.db.prepare('INSERT INTO run_document_policy_state(run_id,branch_id,draft_resolution_creation_closed,deadline_step_id) VALUES(?,?,1,?) ON CONFLICT(run_id,branch_id) DO UPDATE SET draft_resolution_creation_closed=1,deadline_step_id=excluded.deadline_step_id').run(runId, effects.freezeDraftResolutions.branchId, stepId);
+      this.db.prepare("UPDATE committee_documents SET edit_mode='frozen',updated_at=? WHERE run_id=? AND document_type='draft_resolution' AND status IN ('draft','active','consolidating')").run(now(), runId);
+    }
+    for (const ballot of effects.substantiveBallots ?? []) {
+      const presentAndVoting = ballot.yesCount + ballot.noCount;
+      this.db.prepare('INSERT INTO substantive_ballots(id,run_id,branch_id,scheduled_session_instance_id,document_id,yes_count,no_count,abstain_count,present_and_voting,passed,committed_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(ballot.id, runId, ballot.branchId, ballot.scheduledSessionInstanceId, ballot.documentId, ballot.yesCount, ballot.noCount, ballot.abstainCount, presentAndVoting, ballot.passed ? 1 : 0, stepId, now());
+      const insertVote = this.db.prepare('INSERT INTO substantive_votes(ballot_id,delegate_id,choice) VALUES(?,?,?)');
+      for (const vote of ballot.votes) insertVote.run(ballot.id, vote.delegateId, vote.choice);
+      this.db.prepare('INSERT INTO draft_resolution_outcomes(run_id,branch_id,document_id,outcome,ballot_id) VALUES(?,?,?,?,?) ON CONFLICT(run_id,branch_id,document_id) DO UPDATE SET outcome=excluded.outcome,ballot_id=excluded.ballot_id').run(runId, ballot.branchId, ballot.documentId, ballot.passed ? 'adopted' : 'defeated', ballot.id);
+    }
   }
 
 
@@ -296,6 +320,16 @@ for (const lock of effects.documentLockChanges ?? []) {
 }
 for (const role of effects.documentRoleChanges ?? []) {
   if (role.action === 'add') {
+    const document = this.stmt('SELECT run_id,document_type,status,edit_mode FROM committee_documents WHERE id=?').get(role.documentId) as { run_id: string; document_type: string; status: string; edit_mode: string } | undefined;
+    if (!document || document.run_id !== runId) throw new Error(`Document ${role.documentId} is unavailable.`);
+    if (document.document_type !== 'draft_resolution' || document.edit_mode === 'frozen' || document.status === 'submitted' || document.status === 'approved') throw new Error(`Document ${role.documentId} cannot accept role changes.`);
+    const opposite = role.role === 'sponsor' ? 'signatory' : 'sponsor';
+    const oppositeRow = this.stmt('SELECT 1 FROM committee_document_roles WHERE document_id=? AND delegate_id=? AND role=?').get(role.documentId, role.delegateId, opposite);
+    if (oppositeRow) throw new Error(`A delegation cannot be both sponsor and signatory on ${role.documentId}.`);
+    if (role.role === 'sponsor') {
+      const another = this.stmt("SELECT r.document_id FROM committee_document_roles r JOIN committee_documents d ON d.id=r.document_id WHERE d.run_id=? AND r.delegate_id=? AND r.role='sponsor' AND r.document_id<>? AND d.document_type='draft_resolution' AND d.status NOT IN ('rejected','withdrawn','superseded') LIMIT 1").get(runId, role.delegateId, role.documentId);
+      if (another) throw new Error('A delegation may sponsor only one active draft resolution.');
+    }
     this.stmt('INSERT OR IGNORE INTO committee_document_roles(document_id,delegate_id,role,created_at) VALUES(?,?,?,?)').run(role.documentId, role.delegateId, role.role, timestamp);
   } else {
     this.stmt('DELETE FROM committee_document_roles WHERE document_id=? AND delegate_id=? AND role=?').run(role.documentId, role.delegateId, role.role);

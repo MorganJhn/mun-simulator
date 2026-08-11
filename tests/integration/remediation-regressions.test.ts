@@ -220,6 +220,24 @@ describe('remediation regressions (§12.3 matrix)', () => {
     store.close();
   });
 
+  it('stops a continuous coordinator loop when a committed phase boundary pauses the run', async () => {
+    const { store, app, run } = await setup();
+    let advances = 0;
+    const coord = new RunCoordinator(store, app.control, app.leases, async () => {
+      advances += 1;
+      if (advances === 1) store.markRunPaused(run.id);
+      else store.db.prepare("UPDATE runs SET status='failed' WHERE id=?").run(run.id);
+      return { outcome: 'committed', stepId: `step-${advances}`, stepSeq: advances, retainedStepSeq: advances - 1, retainedPhase: 'preparation' };
+    });
+    app.control.apply(run.id, 'start_auto', 'continuous');
+    coord.ensureRunning(run.id);
+    await coord.waitForIdle(run.id);
+    expect(advances).toBe(1);
+    expect(store.getRun(run.id)?.status).toBe('paused');
+    expect(app.controlView(run.id).desiredState).toBe('paused');
+    store.close();
+  });
+
   it('a cancelled result consumes no budget and stop_now is cleared between attempts', async () => {
     const { store, app, run } = await setup();
     let advanced = false;

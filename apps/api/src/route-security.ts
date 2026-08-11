@@ -37,6 +37,7 @@ export const ROUTE_SECURITY: Record<string, RouteSecurity> = {
 
   // ---- settings / scenarios / provider probes (operator) ----
   'GET /api/v1/settings': 'operator',
+  'GET /api/v1/extensions/catalog': 'operator',
   'GET /api/v1/scenarios': 'operator',
   'GET /api/v1/scenarios/:scenarioId': 'operator',
   'POST /api/v1/scenarios': 'operator',
@@ -44,11 +45,17 @@ export const ROUTE_SECURITY: Record<string, RouteSecurity> = {
   'POST /api/v1/provider-probe': 'operator',
   'POST /api/v1/providers/:providerId/probes': 'operator',
   'GET /api/v1/providers/probes': 'operator',
+  'GET /api/v1/document-templates': 'operator',
+  'GET /api/v1/document-templates/:templateId': 'operator',
+  'POST /api/v1/document-templates': 'operator',
+  'PUT /api/v1/document-templates/:templateId': 'operator',
+  'DELETE /api/v1/document-templates/:templateId': 'operator',
 
   // ---- run lifecycle (operator; creation is an operator operation) ----
   'POST /api/v1/runs': 'operator',
   'GET /api/v1/runs': 'operator',
   'GET /api/v1/runs/:runId': 'operator',
+  'GET /api/v1/runs/:runId/document-templates': 'operator',
 
   // ---- execution control + full state (operator) ----
   'POST /api/v1/runs/:runId/commands': 'operator',
@@ -123,6 +130,7 @@ export const ROUTE_SECURITY: Record<string, RouteSecurity> = {
   'GET /api/v2/runs/:runId/documents/:documentId': 'public_record',
   'GET /api/v2/runs/:runId/documents/:documentId/revisions': 'public_record',
   'GET /api/v2/runs/:runId/documents/:documentId/revisions/:revision': 'public_record',
+  'GET /api/v2/runs/:runId/documents/:documentId/contributions': 'operator',
   'GET /api/v2/runs/:runId/sessions/:sessionId/questions': 'operator',
   'GET /api/v2/runs/:runId/documents/:documentId/presentations': 'operator',
 

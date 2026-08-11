@@ -40,14 +40,14 @@ export interface InvocationSpec {
   pointGated?: boolean;
 }
 
-const conferenceReadTools = ['read_research_bank', 'read_conference_notes', 'read_direct_notes', 'read_transcript', 'inspect_current_state'] as const;
+const conferenceReadTools = ['read_research_bank', 'read_conference_notes', 'read_direct_notes', 'read_transcript', 'inspect_current_state', 'set_draft_resolution_role'] as const;
 
 export const INVOCATIONS: Record<InvocationReason, InvocationSpec> = {
   preparation_research: {
     reason: 'preparation_research',
     activityType: 'research_assignment',
     phase: 'preparation',
-    tools: ['search_sources', 'read_source', 'read_research_bank', 'write_research_bank', 'end_preparation'],
+    tools: ['search_sources', 'read_source', 'read_research_bank', 'write_research_bank', 'read_conference_notes', 'write_conference_notes', 'write_position_paper', 'end_preparation'],
     terminalTools: ['end_preparation'],
     primaryTerminalTool: 'end_preparation',
     participationKind: null,
@@ -58,7 +58,7 @@ export const INVOCATIONS: Record<InvocationReason, InvocationSpec> = {
     reason: 'preparation_finalize',
     activityType: 'preparation_finalization',
     phase: 'preparation',
-    tools: ['read_research_bank', 'write_research_bank', 'end_preparation'],
+    tools: ['read_research_bank', 'write_research_bank', 'read_conference_notes', 'write_conference_notes', 'write_position_paper', 'end_preparation'],
     terminalTools: ['end_preparation'],
     primaryTerminalTool: 'end_preparation',
     participationKind: null,

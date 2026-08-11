@@ -29,6 +29,9 @@ import { MotionRepository } from './motion-repository.js';
 import { ExportRowSource, type ExportRow } from './export-row-source.js';
 import { IntegrityVerifier } from './integrity-verifier.js';
 import { SqliteConferenceOperationsRepository, type ConferenceOperationsRepository, type CrisisUpdateRow } from './conference-operations-repository.js';
+import { DocumentTemplateRepository } from './document-template-repository.js';
+import { TimelineRepository, type NewPhaseCheckpoint, type PhaseCheckpointView, type ScheduledSessionInstanceView, type TimelineBranchView } from './timeline-repository.js';
+import { PreparationRepository } from './preparation-repository.js';
 import type { ExportTableKey } from './export-registry.js';
 import type { DelegateView, MotionView, ProceduralPhase, RunConfig, RunStatus, RunView, TraceEvent, Visibility } from '../../contracts/src/index.js';
 import type { Scenario } from '../../scenario/src/index.js';
@@ -36,6 +39,7 @@ import type { CommitEffects } from '../../domain/src/resolution-outcome.js';
 
 export type Sqlite = InstanceType<typeof Database>;
 export type { CommitEffects } from '../../domain/src/resolution-outcome.js';
+export type { NewPhaseCheckpoint, PhaseCheckpointView, ScheduledSessionInstanceView, TimelineBranchView } from './timeline-repository.js';
 
 export function migrate(path: string): HarnessDatabase { return new HarnessDatabase(path); }
 
@@ -65,16 +69,22 @@ export class HarnessDatabase {
   /** Phase D: conference-operations persistence (diplomatic channels,
    * crisis updates/responses). The application layer consumes this port. */
   readonly conferenceOps: ConferenceOperationsRepository;
+  readonly documentTemplates: DocumentTemplateRepository;
+  readonly timelines: TimelineRepository;
+  readonly preparation: PreparationRepository;
 
   constructor(path: string) {
     this.kernel = new SqliteDatabaseKernel(path);
     const db = this.kernel.db;
+    this.documentTemplates = new DocumentTemplateRepository(db);
+    this.timelines = new TimelineRepository(db);
+    this.preparation = new PreparationRepository(db);
     this.memory = new MemoryRepository(db);
     this.control = new ControlRepository(db);
-    this.runs = new RunRepository(db, this.memory, this.control);
+    this.runs = new RunRepository(db, this.memory, this.control, this.documentTemplates, this.timelines);
     this.substream = new SubstreamRepository(db);
     this.motions = new MotionRepository(db);
-    this.steps = new StepRepository(db, this.runs, this.substream, this.motions);
+    this.steps = new StepRepository(db, this.runs, this.substream, this.motions, this.timelines);
     this.attempts = new AttemptRepository(db);
     this.activities = new ActivityRepository(db);
     this.invocations = new InvocationRepository(db);
@@ -92,11 +102,23 @@ export class HarnessDatabase {
   close(): void { this.kernel.close(); }
   schemaVersion(): number { return this.kernel.schemaVersion(); }
 
-  createRun(input: { id: string; snapshotId: string; scenario: Scenario; mode: 'mock' | 'provider'; seed: string; config: RunConfig; countries: string[]; state: unknown; commandId?: string; lease?: CreateReservationLease }): RunView  { return this.runs.createRun(input); }
+  createRun(input: { id: string; snapshotId: string; scenario: Scenario; mode: 'mock' | 'provider'; seed: string; config: RunConfig; countries: string[]; state: unknown; documentTemplateIds?: Record<string,string>; commandId?: string; lease?: CreateReservationLease }): RunView  { return this.runs.createRun(input); }
   getRun(id: string): RunView | undefined  { return this.runs.getRun(id); }
   listRuns(): RunView[]  { return this.runs.listRuns(); }
   state(runId: string): Record<string, unknown>  { return this.runs.state(runId); }
   scenario(runId:string):Scenario  { return this.scenarios.scenario(runId); }
+  activeTimelineBranch(runId:string):TimelineBranchView|undefined { return this.timelines.activeBranch(runId); }
+  timelineBranch(id:string):TimelineBranchView|undefined { return this.timelines.branch(id); }
+  timelineLineage(runId:string,branchId:string):TimelineBranchView[] { return this.timelines.lineage(runId,branchId); }
+  timelineTopology(runId:string):Array<Record<string,unknown>> { return this.timelines.topology(runId); }
+  createTimelineBranch(input:{runId:string;parentBranchId:string;forkCheckpointId:string;seed:string}):TimelineBranchView { return this.timelines.createBranch(input); }
+  activateTimelineBranch(runId:string,branchId:string,checkpointId:string|null):void { return this.timelines.activateBranch(runId,branchId,checkpointId); }
+  openScheduledSession(input:{runId:string;branchId:string;definitionId:string;ordinal:number;title:string;blockLimit:number;openedStepId?:string|null}):ScheduledSessionInstanceView { return this.timelines.openScheduledSession(input); }
+  activeScheduledSession(runId:string,branchId:string):ScheduledSessionInstanceView|undefined { return this.timelines.activeScheduledSession(runId,branchId); }
+  incrementScheduledSessionBlocks(instanceId:string):ScheduledSessionInstanceView { return this.timelines.incrementScheduledSessionBlocks(instanceId); }
+  completeScheduledSession(input:{instanceId:string;closedStepId:string}):ScheduledSessionInstanceView { return this.timelines.completeScheduledSession(input); }
+  insertPhaseCheckpoint(input:NewPhaseCheckpoint):PhaseCheckpointView { return this.timelines.insertCheckpoint(input); }
+  phaseCheckpoint(id:string):PhaseCheckpointView|undefined { return this.timelines.checkpoint(id); }
   delegates(runId: string): DelegateView[]  { return this.runs.delegates(runId); }
   preflightCommit(runId: string, attemptId: string, expectedPhase: string, expectedStepSeq: number, expectedStateBeforeHash: string): void  { return this.steps.preflightCommit(runId, attemptId, expectedPhase, expectedStepSeq, expectedStateBeforeHash); }
   commitStep(runId: string, type: string, summary: string, next: { status?: RunStatus; phase: ProceduralPhase; state: unknown; events: Array<Omit<TraceEvent, 'id' | 'stepId' | 'eventSeq' | 'publicSeq' | 'createdAt'>>; effects?: CommitEffects; attempt?: { id: string } }): { stepId: string; stepSeq: number }  { return this.steps.commitStep(runId, type, summary, next); }
@@ -175,6 +197,7 @@ export class HarnessDatabase {
   updateToolCallResult(runId: string, providerCallId: string, resultJson: string, invocationId: string): void  { return this.invocations.updateToolCallResult(runId, providerCallId, resultJson, invocationId); }
   toolCallInvocationId(runId: string, providerCallId: string): string | undefined  { return this.invocations.toolCallInvocationId(runId, providerCallId); }
   listToolCalls(runId: string): unknown[]  { return this.invocations.listToolCalls(runId); }
+  toolCallCount(runId: string, delegateId: string, name: string): number  { return this.invocations.toolCallCount(runId, delegateId, name); }
   traceToolCalls(runId: string): unknown[]  { return this.invocations.traceToolCalls(runId); }
   executedProviderCallIds(runId: string, sessionId: string): string[]  { return this.invocations.executedProviderCallIds(runId, sessionId); }
   saveContextTelemetry(id: string, runId: string, delegateId: string, sessionId: string | null, invocationId: string, estimatedTokens: number, level: string, estimated: number, countMethod: string, stepAttemptId: string | null, activityId: string | null, recordState: 'staged' | 'committed' | 'abandoned', createdAt: string): void  { return this.invocations.saveContextTelemetry(id, runId, delegateId, sessionId, invocationId, estimatedTokens, level, estimated, countMethod, stepAttemptId, activityId, recordState, createdAt); }
@@ -370,3 +393,6 @@ export { ExportRowSource } from './export-row-source.js';
 export type { ExportRow } from './export-row-source.js';
 export { IntegrityVerifier } from './integrity-verifier.js';
 export { SqliteDatabaseKernel } from './database.js';
+export { DocumentTemplateRepository } from './document-template-repository.js';
+export type { DocumentTemplateInput } from './document-template-repository.js';
+export { PreparationRepository } from './preparation-repository.js';

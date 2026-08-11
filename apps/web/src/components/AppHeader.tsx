@@ -41,7 +41,7 @@ function statusText(run: Run | undefined): string {
 /** Global operator navigation. Run identity stays in the context bar. */
 export function AppHeader({ page, onNavigate, run, scenario, onPalette, onMore }: AppHeaderProps) {
   const modeLabel = run?.mode === 'provider' ? 'Provider' : 'Mock';
-  const conferenceAvailable = run?.phase !== undefined && run.phase !== 'preparation' && run.phase !== 'conference_reset';
+  const conferenceAvailable = run?.phase !== undefined && run.phase !== 'preparation' && run.phase !== 'preparation_review' && run.phase !== 'conference_reset';
   const libraryPage = page === 'runs' || page === 'scenarios';
 
   const railItems = [

@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import { ArrowLeft, FileText, Lock } from 'lucide-react';
 import type { CommitteeDocumentView, Delegate } from '../../types.js';
-import { useDocument, useDocumentRevisions } from '../../api/document-queries.js';
+import { useDocument, useDocumentContributions, useDocumentRevisions } from '../../api/document-queries.js';
+import { useRunDocumentTemplates } from '../../api/template-queries.js';
 import {
   DOCUMENT_TABS,
   documentEditModeLabel,
@@ -10,6 +11,7 @@ import {
   type DocumentTab,
 } from '../../view-models/documents.js';
 import { EmptyState, InlineNotice, StatusIndicator, Tabs } from '../primitives.js';
+import { PrintDocumentViewer } from '../PrintDocumentViewer.js';
 
 export type DocumentWorkspaceSurfaceProps = {
   runId: string | undefined;
@@ -30,6 +32,8 @@ export function DocumentWorkspaceSurface({ runId, documentId, documents, delegat
 
   const detail = useDocument(runId, documentId);
   const revisions = useDocumentRevisions(runId, documentId);
+  const contributions = useDocumentContributions(runId, documentId);
+  const templates = useRunDocumentTemplates(runId);
 
   const active = detail.data ?? document;
   if (!active) {
@@ -43,7 +47,8 @@ export function DocumentWorkspaceSurface({ runId, documentId, documents, delegat
   const vm = toDocumentSummary(active);
   const countryOf = (delegateId: string | null): string =>
     delegates.find((delegate) => delegate.id === delegateId)?.country ?? '—';
-  const latest = revisions.data?.at(-1);
+  const latest = revisions.data?.find((revision) => revision.revision === active.currentRevision) ?? revisions.data?.at(-1);
+  const template = templates.data?.find((item) => item.documentType === active.documentType);
   const tone = documentStatusTone(active);
   const reviewPending = active.status === 'submitted';
 
@@ -75,7 +80,7 @@ export function DocumentWorkspaceSurface({ runId, documentId, documents, delegat
         ariaLabel="Document sections"
       />
 
-      <div className="document-workspace__body">
+      <div className={`document-workspace__body${tab === 'Document' ? ' is-document-tab' : ''}`}>
         {tab === 'Document' ? (
           <div className="document-workspace__content">
             <dl className="document-workspace__facts">
@@ -84,23 +89,18 @@ export function DocumentWorkspaceSurface({ runId, documentId, documents, delegat
               <div><dt>Workflow</dt><dd>{vm.workflowLabel}</dd></div>
               <div><dt>Primary room</dt><dd>{active.primaryRoomId ? active.primaryRoomId.slice(0, 12) : '—'}</dd></div>
             </dl>
-            {latest ? (
-              <div className="document-workspace__reading">
-                <h3>{latest.content.title}</h3>
-                <p className="document-workspace__topic">{latest.content.topic}</p>
-                {latest.content.preambulatoryClauses.length > 0 ? (
-                  <section>
-                    <h4>Preambulatory clauses</h4>
-                    {latest.content.preambulatoryClauses.map((clause) => <p key={clause.id} className="document-workspace__clause">{clause.text}</p>)}
-                  </section>
-                ) : null}
-                {latest.content.operativeClauses.length > 0 ? (
-                  <section>
-                    <h4>Operative clauses</h4>
-                    {latest.content.operativeClauses.map((clause, index) => <p key={clause.id} className="document-workspace__clause"><strong>{index + 1}.</strong> {clause.text}</p>)}
-                  </section>
-                ) : null}
-              </div>
+            {latest && template ? (
+              <PrintDocumentViewer
+                revision={latest}
+                template={template}
+                contributions={contributions.data ?? []}
+                delegates={delegates}
+                ownerDelegateId={active.ownerDelegateId}
+              />
+            ) : latest && templates.isLoading ? (
+              <InlineNotice title="Preparing print view">Loading the run's document template snapshot…</InlineNotice>
+            ) : latest ? (
+              <InlineNotice title="Template snapshot unavailable" tone="warning">This run does not have a snapshot for this document type.</InlineNotice>
             ) : (
               <InlineNotice title="No committed revision content">The document has no committed revision to display.</InlineNotice>
             )}

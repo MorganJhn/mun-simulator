@@ -13,12 +13,16 @@ import type { Scenario } from '../../scenario/src/index.js';
 import type { CreateReservationLease, ControlRepository } from './control-repository.js';
 import type { MemoryRepository } from './memory-repository.js';
 import type { Sqlite } from './repositories.js';
+import type { DocumentTemplateRepository } from './document-template-repository.js';
+import type { TimelineRepository } from './timeline-repository.js';
 
 export class RunRepository {
   constructor(
     private readonly db: Sqlite,
     private readonly memory: MemoryRepository,
     private readonly control: ControlRepository,
+    private readonly documentTemplates: DocumentTemplateRepository,
+    private readonly timelines: TimelineRepository,
   ) {
   }
   transaction<T>(work: () => T): T { return this.db.transaction(work)(); }
@@ -30,12 +34,14 @@ export class RunRepository {
    * when `commandId` is given — the create-run idempotency record. No run
    * record is visible before this transaction commits.
    */
-  createRun(input: { id: string; snapshotId: string; scenario: Scenario; mode: 'mock' | 'provider'; seed: string; config: RunConfig; countries: string[]; state: unknown; commandId?: string; lease?: CreateReservationLease }): RunView {
+  createRun(input: { id: string; snapshotId: string; scenario: Scenario; mode: 'mock' | 'provider'; seed: string; config: RunConfig; countries: string[]; state: unknown; documentTemplateIds?: Record<string,string>; commandId?: string; lease?: CreateReservationLease }): RunView {
     const timestamp = now();
     return this.transaction(() => {
       const hash = sha256Canonical(input.scenario);
       this.db.prepare('INSERT INTO scenario_snapshots VALUES (?, ?, ?, ?, ?)').run(input.snapshotId, input.config.scenarioId, JSON.stringify(input.scenario), hash, timestamp);
-      this.db.prepare('INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, ?, ?, NULL)').run(input.id, input.snapshotId, input.mode, input.seed, 'paused', 'preparation', JSON.stringify(input.config), JSON.stringify(input.state), timestamp, timestamp);
+      this.db.prepare('INSERT INTO runs(id,scenario_snapshot_id,mode,seed,status,phase,step_seq,config_json,state_json,error,created_at,updated_at,failure_json,active_branch_id,active_checkpoint_id) VALUES(?,?,?,?,?,?,0,?,?,NULL,?,?,NULL,NULL,NULL)').run(input.id, input.snapshotId, input.mode, input.seed, 'paused', 'preparation', JSON.stringify(input.config), JSON.stringify(input.state), timestamp, timestamp);
+      this.timelines.createRootBranch({ runId: input.id, seed: input.seed });
+      this.documentTemplates.snapshotForRun(input.id, input.documentTemplateIds ?? {});
       this.db.prepare('INSERT OR IGNORE INTO run_stream_sequences(run_id,next_stream_seq) VALUES(?,0)').run(input.id);
       this.db.prepare('INSERT OR IGNORE INTO run_control(run_id,desired_state,execution_mode,remaining_step_budget,pause_after_step,stop_requested,control_revision,worker_owner,worker_epoch,lease_expires_at,heartbeat_at,active_attempt_id,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(input.id, 'paused', 'manual', null, 0, 0, 0, null, 0, null, null, null, timestamp);
       const addDelegate = this.db.prepare('INSERT INTO run_delegates VALUES (?, ?, ?, ?, 0)');
@@ -75,7 +81,7 @@ export class RunRepository {
     });
   }
 
-  getRun(id: string): RunView | undefined { const r = this.db.prepare('SELECT * FROM runs WHERE id=?').get(id) as Record<string, unknown> | undefined; if (!r) return undefined; return { id: r.id as string, status: r.status as RunStatus, phase: r.phase as ProceduralPhase, stepSeq: r.step_seq as number, seed: r.seed as string, mode: r.mode as 'mock' | 'provider', config: JSON.parse(r.config_json as string) as RunConfig, createdAt: r.created_at as string, updatedAt: r.updated_at as string }; }
+  getRun(id: string): RunView | undefined { const r = this.db.prepare('SELECT * FROM runs WHERE id=?').get(id) as Record<string, unknown> | undefined; if (!r) return undefined; return { id: r.id as string, status: r.status as RunStatus, phase: r.phase as ProceduralPhase, stepSeq: r.step_seq as number, seed: r.seed as string, mode: r.mode as 'mock' | 'provider', config: JSON.parse(r.config_json as string) as RunConfig, activeBranchId: r.active_branch_id === null ? null : String(r.active_branch_id), activeCheckpointId: r.active_checkpoint_id === null ? null : String(r.active_checkpoint_id), createdAt: r.created_at as string, updatedAt: r.updated_at as string }; }
 
   listRuns(): RunView[] { return (this.db.prepare('SELECT id FROM runs ORDER BY created_at DESC').all() as { id: string }[]).map(({ id }) => this.getRun(id)!); }
 

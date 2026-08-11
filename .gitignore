@@ -42,3 +42,7 @@ scratch/
 .agents/
 .gemini/
 
+# Local tooling runtime artifacts
+.playwright-cli/
+.superpowers/
+

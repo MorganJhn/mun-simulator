@@ -64,6 +64,59 @@ export interface CommitEffects {
   archivePreparationSessions?: boolean;
   startConferenceSessions?: string[];
   compactSessions?: Array<{ delegateId: string; brief: string }>;
+  startFreshConferenceSessions?: Array<{ delegateId: string; brief: string }>;
+
+  /** Scheduled conference lifecycle. These are applied in the same fenced
+   * transaction as the proceeding step which reaches the boundary. */
+  scheduledSessionOpen?: {
+    branchId: string;
+    definitionId: string;
+    ordinal: number;
+    title: string;
+    blockLimit: number;
+  };
+  scheduledSessionBlockIncrement?: { instanceId: string };
+  scheduledSessionComplete?: { instanceId: string };
+  phaseCheckpoint?: {
+    id: string;
+    branchId: string;
+    kind: 'preparation' | 'committee_session';
+    scheduledSessionInstanceId: string | null;
+    state: Record<string, unknown>;
+    manifest: Record<string, unknown>;
+  };
+  milestoneOutcomes?: Array<{
+    id: string;
+    branchId: string;
+    scheduledSessionInstanceId: string;
+    milestoneId: string;
+    status: 'met' | 'partially_met' | 'missed' | 'blocked' | 'enforced';
+    facts: Record<string, unknown>;
+    enforcedAction: string | null;
+  }>;
+  phaseSummary?: {
+    id: string;
+    branchId: string;
+    checkpointId: string;
+    facts: Record<string, unknown>;
+    narrativeStatus: 'available' | 'unavailable';
+    narrative: string | null;
+    failureReason: string | null;
+    evidence: Record<string, unknown>;
+    delegateMetrics: Array<{ delegateId: string; metrics: Record<string, unknown> }>;
+  };
+  freezeDraftResolutions?: { branchId: string };
+  substantiveBallots?: Array<{
+    id: string;
+    branchId: string;
+    scheduledSessionInstanceId: string | null;
+    documentId: string;
+    yesCount: number;
+    noCount: number;
+    abstainCount: number;
+    passed: boolean;
+    votes: Array<{ delegateId: string; choice: 'yes' | 'no' | 'abstain' }>;
+  }>;
 
   /** Phase 1: committee session lifecycle effects (session kernel). */
   sessionOpens?: Array<{

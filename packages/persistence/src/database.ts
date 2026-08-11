@@ -82,6 +82,10 @@ export class SqliteDatabaseKernel {
     44: '044_projection_rebuild_lease.sql',
     45: '045_conference_operations.sql',
     46: '046_repair_conference_operations_fks.sql',
+    47: '047_add_document_templates.sql',
+    48: '048_add_run_timelines.sql',
+    49: '049_add_document_deadlines_and_substantive_votes.sql',
+    50: '050_add_preparation_observatory.sql',
   };
 
   private applyMigrations(): void {

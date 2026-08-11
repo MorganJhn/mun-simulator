@@ -5,7 +5,7 @@
  * Kept byte-compatible with the original method bodies; only the
  * receiver changed (`this.db` stays the raw better-sqlite3 connection).
  */
-import type { Scenario } from '../../scenario/src/index.js';
+import { normalizeConferenceSchedule, normalizeDraftResolutionPolicy, type Scenario } from '../../scenario/src/index.js';
 import type { Sqlite } from './repositories.js';
 
 export class ScenarioRepository {
@@ -15,7 +15,7 @@ export class ScenarioRepository {
   }
   transaction<T>(work: () => T): T { return this.db.transaction(work)(); }
 
-  scenario(runId:string):Scenario { const row=this.db.prepare('SELECT scenario_snapshots.content_json FROM runs JOIN scenario_snapshots ON scenario_snapshots.id=runs.scenario_snapshot_id WHERE runs.id=?').get(runId) as {content_json:string}|undefined;if(!row)throw new Error('Run scenario not found');return JSON.parse(row.content_json) as Scenario; }
+  scenario(runId:string):Scenario { const row=this.db.prepare('SELECT scenario_snapshots.content_json FROM runs JOIN scenario_snapshots ON scenario_snapshots.id=runs.scenario_snapshot_id WHERE runs.id=?').get(runId) as {content_json:string}|undefined;if(!row)throw new Error('Run scenario not found');const parsed=JSON.parse(row.content_json) as Partial<Scenario>;return {...parsed,conferenceSchedule:normalizeConferenceSchedule(parsed.conferenceSchedule),draftResolutionPolicy:normalizeDraftResolutionPolicy(parsed.draftResolutionPolicy)} as Scenario; }
 
   scenarioSnapshot(runId: string): { id: string; scenario_id: string; hash: string; content: unknown } { const row = this.db.prepare('SELECT scenario_snapshots.id,scenario_snapshots.scenario_id,scenario_snapshots.hash,scenario_snapshots.content_json FROM runs JOIN scenario_snapshots ON scenario_snapshots.id=runs.scenario_snapshot_id WHERE runs.id=?').get(runId) as { id: string; scenario_id: string; hash: string; content_json: string } | undefined; if (!row) throw new Error('Run not found'); return { id: row.id, scenario_id: row.scenario_id, hash: row.hash, content: JSON.parse(row.content_json) }; }
 

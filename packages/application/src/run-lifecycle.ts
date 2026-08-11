@@ -12,7 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { loadScenario } from '../../scenario/src/index.js';
 import type { HarnessDatabase, CreateReservationLease } from '../../persistence/src/index.js';
 import { SimulationEngine, initialState } from './simulation-engine.js';
-import { DeterministicMockAdapter, OpenCodeGoAdapter } from '../../providers/src/index.js';
+import { DelegationRoutingAdapter, DeterministicMockAdapter } from '../../providers/src/index.js';
 import type { ChairCapabilities, ChairCommandRequest, ChairCommandView, MockProfile, RunConfig, RunView } from '../../contracts/src/index.js';
 import type { ControlAction, RunExecutionMode } from '../../domain/src/run-control.js';
 import type { WorkerLeaseRepository } from '../../ports/src/index.js';
@@ -28,7 +28,7 @@ import { DelegateControlService } from './delegate-control-service.js';
 
 type ProviderOverride = Partial<RunConfig['provider']> & { /** §audit SEC-01: explicit credential for credentialSource 'explicit_dev' only. Never persisted. */ apiKey?: string };
 type LimitOverride = Partial<RunConfig['limits']>;
-export type CreateRunInput = { scenarioId?: string; seed?: string; mode?: 'mock'|'provider'; mockProfile?: MockProfile; model?: string; reasoningEffort?: string; provider?:ProviderOverride; limits?:LimitOverride; messaging?:RunConfig['messaging']; diplomacy?:RunConfig['diplomacy']; /** §Phase-4: deterministic mock scripting for API/CLI runs. */ mockScripting?: RunConfig['mockScripting'] };
+export type CreateRunInput = { scenarioId?: string; seed?: string; mode?: 'mock'|'provider'; mockProfile?: MockProfile; model?: string; reasoningEffort?: string; provider?:ProviderOverride; limits?:LimitOverride; messaging?:RunConfig['messaging']; diplomacy?:RunConfig['diplomacy']; documentTemplateIds?:Partial<Record<'position_paper'|'working_paper'|'draft_resolution',string>>; /** §Phase-4: deterministic mock scripting for API/CLI runs. */ mockScripting?: RunConfig['mockScripting'] };
 
 export interface RunLifecycleOptions {
   engineFactory?: (config: RunConfig) => SimulationEngine;
@@ -80,7 +80,8 @@ export class RunLifecycleService {
     else this.coordinator.ensureRunning(runId);
   }
 
-  async createRun(input: CreateRunInput, commandId?: string, lease?: CreateReservationLease): Promise<RunView> { const scenarioId=input.scenarioId??'paros-2024';const scenario=loadScenario(this.scenarioRoot,scenarioId);const mode=input.mode??'mock';const mockProfile=input.mockProfile??'happy_path';const provider=input.provider??{};const defaults=this.providerConfig.runtimeSettings().provider;const limits=input.limits??{};const scripted=input.mockScripting?.motionByRosterPosition??{};const mockScripting=input.mockScripting?{motionByRosterPosition:Object.fromEntries(Object.entries(scripted).map(([key,value])=>[Number(key),value]))}:undefined;
+  async createRun(input: CreateRunInput, commandId?: string, lease?: CreateReservationLease): Promise<RunView> { const scenarioId=input.scenarioId??'paros-2024';const scenario=loadScenario(this.scenarioRoot,scenarioId);const mode=input.mode??'mock';const mockProfile=input.mockProfile??'happy_path';const provider=input.provider??{};const defaults=this.providerConfig.runtimeSettings().provider;const limits={...scenario.runDefaults.limits,...(input.limits??{})};const messaging={...scenario.runDefaults.messaging,...(input.messaging??{})};const diplomacy={...scenario.runDefaults.diplomacy,...(input.diplomacy??{})};const documentTemplateIds={...scenario.runDefaults.documentTemplateIds,...(input.documentTemplateIds??{})};const scripted=input.mockScripting?.motionByRosterPosition??{};const mockScripting=input.mockScripting?{motionByRosterPosition:Object.fromEntries(Object.entries(scripted).map(([key,value])=>[Number(key),value]))}:undefined;
+    this.providerConfig.validateScenarioExtensions(scenario);
     // §corrective S6: a persistent run NEVER consumes a raw API key — the
     // key cannot be persisted (restart-safe runs reconstruct the engine by
     // re-resolving the profile secret from MUN_CREDENTIAL_PROFILE_<ID>), so
@@ -93,15 +94,16 @@ export class RunLifecycleService {
     if (mode === 'provider' && provider.credentialSource === 'explicit_dev' && provider.credentialProfileId === undefined) {
       throw Object.assign(new Error('Persistent explicit_dev runs require a credentialProfileId — a raw API key cannot be persisted for restart-safe runs.'), { code: 'invalid_request' });
     }
-    const profile=mode==='provider'?this.providerConfig.providerProfile(provider.endpoint,provider.credentialSource,undefined,provider.credentialProfileId):{endpoint:this.providerConfig.validateEndpointSyntax(provider.endpoint),apiKey:undefined as string|undefined,credentialSource:'none' as const};const config:RunConfig={scenarioId,seed:input.seed??scenario.defaultSeed,mode,mockProfile,rosterSize:scenario.delegations.length,...(mockScripting?{mockScripting}:{}),provider:{endpoint:profile.endpoint,credentialSource:profile.credentialSource,...(provider.credentialProfileId?{credentialProfileId:provider.credentialProfileId}:{}),model:provider.model??input.model??defaults.model,reasoningEffort:provider.reasoningEffort??input.reasoningEffort??defaults.reasoningEffort,timeoutSeconds:provider.timeoutSeconds??defaults.timeoutSeconds,opportunityTimeoutSeconds:provider.opportunityTimeoutSeconds??defaults.opportunityTimeoutSeconds,concurrency:provider.concurrency??defaults.concurrency},limits:{preparationContinuations:limits.preparationContinuations??16,sourceReads:limits.sourceReads??12,bankCodePoints:limits.bankCodePoints??16000,notebookCodePoints:limits.notebookCodePoints??8000,conferenceContinuations:limits.conferenceContinuations??8,speechRate:limits.speechRate??130},messaging:input.messaging??{enabled:true,mode:'round_robin',intervalTurns:6},diplomacy:input.diplomacy??{enabled:true,intervalTurns:8,delegatesPerRound:3}};if(mode==='provider')await this.providerConfig.ensureProviderProbe(config);const id=`run_${randomUUID().replaceAll('-','')}`;const snapshotId=`snap_${randomUUID().replaceAll('-','')}`;
+    const profile=mode==='provider'?this.providerConfig.providerProfile(provider.endpoint,provider.credentialSource,undefined,provider.credentialProfileId):{endpoint:this.providerConfig.validateEndpointSyntax(provider.endpoint),apiKey:undefined as string|undefined,credentialSource:'none' as const};const config:RunConfig={scenarioId,seed:input.seed??scenario.defaultSeed,mode,mockProfile,rosterSize:scenario.delegations.length,...(mockScripting?{mockScripting}:{}),provider:{id:provider.id??'opencode-go-v1',endpoint:profile.endpoint,credentialSource:profile.credentialSource,...(provider.credentialProfileId?{credentialProfileId:provider.credentialProfileId}:{}),model:provider.model??input.model??defaults.model,reasoningEffort:provider.reasoningEffort??input.reasoningEffort??defaults.reasoningEffort,timeoutSeconds:provider.timeoutSeconds??defaults.timeoutSeconds,opportunityTimeoutSeconds:provider.opportunityTimeoutSeconds??defaults.opportunityTimeoutSeconds,concurrency:provider.concurrency??defaults.concurrency,maxAttempts:provider.maxAttempts??scenario.runDefaults.providerResilience.maxAttempts,streamingIdleTimeoutSeconds:provider.streamingIdleTimeoutSeconds??scenario.runDefaults.providerResilience.streamingIdleTimeoutSeconds},limits,messaging,diplomacy};if(mode==='provider')await this.providerConfig.ensureProviderProbe(config);const id=`run_${randomUUID().replaceAll('-','')}`;const snapshotId=`snap_${randomUUID().replaceAll('-','')}`;
     // §15.1: the ENTIRE bootstrap — run records, scenario sources + FTS,
     // preparation sessions, initial procedural snapshot, and (when given) the
     // create-run idempotency record — commits in ONE store transaction. No
     // run is visible before that transaction commits.
-    const run=this.store.createRun({id,snapshotId,scenario,mode,seed:config.seed,config,countries:scenario.delegations,state:initialState(),...(commandId===undefined?{}:{commandId}),...(lease===undefined?{}:{lease})});
+    const run=this.store.createRun({id,snapshotId,scenario,mode,seed:config.seed,config,countries:scenario.delegations,state:initialState(),documentTemplateIds,...(commandId===undefined?{}:{commandId}),...(lease===undefined?{}:{lease})});
+    this.store.preparation.ensureRun(id, limits.preparationGeneratedTokens);
     // §15.2: post-commit — cache the engine and publish the initial status
     // event; a publish failure must NOT remove the durable run.
-    this.engines.set(id,this.engineFor(config,profile.apiKey));
+    this.engines.set(id,this.engineFor(config,profile.apiKey,id));
     try{this.spine.runStatusChanged(id,'created',run.status);}catch{/* §15.2: publish is best-effort after the durable commit. */}
     return run; }
   /** §Phase-6 e2e seam: replace the run's scripted motion plan AFTER the
@@ -128,8 +130,25 @@ export class RunLifecycleService {
     return this.createIdempotency.create(commandId, input);
   }
 
-  private engineFor(config:RunConfig, explicitApiKey?: string):SimulationEngine { if (this.engineFactory) return this.engineFactory(config); const provider=config.mode==='mock'?new DeterministicMockAdapter(config.mockProfile, { ...(config.mockScripting ?? {}), ...(process.env.MUN_E2E_HOLD_SEED ? { holdSeed: process.env.MUN_E2E_HOLD_SEED, holdMs: Number(process.env.MUN_E2E_HOLD_MS ?? 3000) } : {}) }):new OpenCodeGoAdapter(this.providerConfig.providerProfile(config.provider.endpoint, config.provider.credentialSource, explicitApiKey, config.provider.credentialProfileId).apiKey??explicitApiKey,config.provider.endpoint,config.provider.model);return new SimulationEngine(this.store,provider,this.spine); }
-  private engine(run:RunView):SimulationEngine { const cached=this.engines.get(run.id);if(cached)return cached;const engine=this.engineFor(run.config);this.engines.set(run.id,engine);return engine; }
+  private engineFor(config:RunConfig, explicitApiKey?: string, runId?: string):SimulationEngine {
+    if (this.engineFactory) return this.engineFactory(config);
+    if (config.mode === 'mock') return new SimulationEngine(this.store, new DeterministicMockAdapter(config.mockProfile, { ...(config.mockScripting ?? {}), ...(process.env.MUN_E2E_HOLD_SEED ? { holdSeed: process.env.MUN_E2E_HOLD_SEED, holdMs: Number(process.env.MUN_E2E_HOLD_MS ?? 3000) } : {}) }), this.spine);
+    const fallback = this.providerConfig.createAdapter(config.provider, explicitApiKey);
+    if (!runId) return new SimulationEngine(this.store, fallback, this.spine);
+    const scenario = this.store.scenario(runId);
+    const routes = new Map<string, import('../../providers/src/types.js').ProviderAdapter>();
+    const adapters = new Map<string, import('../../providers/src/types.js').ProviderAdapter>();
+    for (const delegate of this.store.delegates(runId)) {
+      const profile = scenario.delegateProfiles[delegate.rosterPosition - 1];
+      const type = scenario.delegationTypes.find((entry) => entry.id === profile?.delegationTypeId);
+      if (!type?.providerProfileId) continue;
+      let adapter = adapters.get(type.providerProfileId);
+      if (!adapter) { adapter = this.providerConfig.createProfileAdapter(type.providerProfileId, config.provider); adapters.set(type.providerProfileId, adapter); }
+      routes.set(delegate.id, adapter);
+    }
+    return new SimulationEngine(this.store, new DelegationRoutingAdapter(fallback, routes), this.spine);
+  }
+  private engine(run:RunView):SimulationEngine { const cached=this.engines.get(run.id);if(cached)return cached;const engine=this.engineFor(run.config,undefined,run.id);this.engines.set(run.id,engine);return engine; }
 
   /** Legacy CLI path: run until the next natural boundary (deprecated: use v2 control). */
   async runToPause(runId: string): Promise<RunView> { this.applyControl(runId, 'start_auto', 'boundary'); await this.coordinator.waitForIdle(runId); return this.getRun(runId); }

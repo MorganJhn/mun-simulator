@@ -1,0 +1,72 @@
+import type { DelegateView, ToolName } from '../../contracts/src/index.js';
+import type { DelegationRight } from '../../contracts/src/extensions.js';
+import type { DelegateProfile, DelegationTypeDefinition, Scenario } from '../../scenario/src/index.js';
+import { activeHarnessExtensionRegistry } from '../../extensions/src/registry.js';
+
+const TOOL_RIGHTS: Partial<Record<string, DelegationRight>> = {
+  raise_motion: 'propose_motion',
+  request_floor: 'speak',
+  give_speech: 'speak',
+  request_cotw_floor: 'speak',
+  give_cotw_speech: 'speak',
+  raise_point: 'raise_point',
+  cast_vote: 'procedural_vote',
+  submit_room_turn: 'join_informal_session',
+  write_position_paper: 'author_document',
+  set_draft_resolution_role: 'sign_document',
+  present_draft_resolution: 'present_document',
+  ask_draft_resolution_question: 'speak',
+  answer_draft_resolution_question: 'present_document',
+};
+
+export function profileForDelegate(scenario: Scenario, delegate: DelegateView): DelegateProfile {
+  return scenario.delegateProfiles[delegate.rosterPosition - 1] ?? {
+    id: delegate.country.toLocaleLowerCase().replaceAll(/[^a-z0-9]+/g, '-').replaceAll(/^-|-$/g, ''),
+    country: delegate.country,
+    displayName: delegate.country,
+    fictional: false,
+    delegationTypeId: 'member-state',
+    stance: '',
+    behaviorProfile: '',
+    publicMetadata: {},
+  };
+}
+
+export function delegationTypeFor(scenario: Scenario, delegate: DelegateView): DelegationTypeDefinition {
+  const profile = profileForDelegate(scenario, delegate);
+  return scenario.delegationTypes.find((type) => type.id === profile.delegationTypeId) ?? scenario.delegationTypes[0]!;
+}
+
+export function delegationHasRight(scenario: Scenario, delegate: DelegateView, right: DelegationRight): boolean {
+  return delegationTypeFor(scenario, delegate).rights[right];
+}
+
+export function toolsAllowedForDelegation(scenario: Scenario, delegate: DelegateView, candidates: ToolName[]): ToolName[] {
+  const type = delegationTypeFor(scenario, delegate);
+  const registry = activeHarnessExtensionRegistry();
+  const toolName = (id: string) => registry?.tool(id)?.manifest.name ?? (id.startsWith('core.tool.') ? id.slice('core.tool.'.length).replaceAll('-', '_') : id);
+  const scenarioEnabled = new Set(scenario.toolPolicy.enabledToolIds.map(toolName));
+  const granted = new Set(type.toolPolicy.grantedToolIds.map(toolName));
+  const denied = new Set(type.toolPolicy.deniedToolIds.map(toolName));
+  return candidates.filter((tool) => {
+    if ((!scenarioEnabled.has(tool) && !granted.has(tool)) || denied.has(tool)) return false;
+    const extensionRights = registry?.toolByName(tool)?.manifest.requiredRights ?? [];
+    if (extensionRights.some((right) => !type.rights[right])) return false;
+    const right = TOOL_RIGHTS[tool];
+    return right === undefined || type.rights[right];
+  });
+}
+
+export function delegatePolicyPrompt(scenario: Scenario, delegate: DelegateView): Record<string, unknown> {
+  const profile = profileForDelegate(scenario, delegate);
+  const type = delegationTypeFor(scenario, delegate);
+  return {
+    identity: { displayName: profile.displayName, rosterName: profile.country, fictional: profile.fictional, publicMetadata: profile.publicMetadata },
+    delegationType: { id: type.id, name: type.name, description: type.description },
+    rights: type.rights,
+    stance: profile.stance,
+    behaviorProfile: profile.behaviorProfile,
+    communicationStyle: profile.communicationStyle ?? '',
+    providerProfileId: type.providerProfileId ?? null,
+  };
+}

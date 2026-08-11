@@ -11,6 +11,7 @@ import type { Statement } from 'better-sqlite3';
 import type { RunStatus, RunView } from '../../contracts/src/index.js';
 import type { CommitteeDocumentRevisionView, CommitteeDocumentView } from '../../domain/src/documents.js';
 import type { DocumentConflict } from '../../domain/src/document-operations.js';
+import type { DocumentContributionView } from '../../domain/src/document-templates.js';
 import type { PendingDocumentOperationResult } from '../../domain/src/resolution-outcome.js';
 import type {
   ActivityRepository,
@@ -766,6 +767,27 @@ export class SqliteDocumentRepository implements DocumentRepository, DocumentOpe
     return row ? rowToRevisionView(row) : undefined;
   }
 
+  /** Accepted, committed operation provenance for the read-only document
+   * contribution ledger. One row remains attributable to one delegate. */
+  listContributions(runId: string, documentId: string): DocumentContributionView[] {
+    if (!this.get(runId, documentId)) throw new Error(`Document ${documentId} not found in run ${runId}`);
+    const rows = this.db.prepare(`
+      SELECT id,document_id,author_delegate_id,operation_type,target_id,committed_revision,created_at
+      FROM committee_document_operations
+      WHERE run_id=? AND document_id=? AND record_state='committed' AND status='committed'
+      ORDER BY committed_revision,created_at,id
+    `).all(runId, documentId) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      operationId: String(row.id),
+      documentId: String(row.document_id),
+      authorDelegateId: String(row.author_delegate_id),
+      operationType: String(row.operation_type),
+      targetId: row.target_id === null ? null : String(row.target_id),
+      committedRevision: row.committed_revision === null ? null : Number(row.committed_revision),
+      createdAt: String(row.created_at),
+    }));
+  }
+
   listOpenConflicts(runId: string, documentId: string): DocumentConflict[];
   listOpenConflicts(runId: string, documentIds: string[]): DocumentConflict[];
   listOpenConflicts(runId: string, documentIdOrIds: string | string[]): DocumentConflict[] {
@@ -804,15 +826,19 @@ export class SqliteDocumentRepository implements DocumentRepository, DocumentOpe
     return rows.map((row) => row.id);
   }
 
-  sponsorDelegateIds(runId: string, documentId: string): string[] {
+  roleDelegateIds(runId: string, documentId: string, role: 'sponsor' | 'signatory'): string[] {
     const rows = this.db.prepare(`
       SELECT roles.delegate_id
       FROM committee_document_roles roles
       JOIN run_delegates delegates ON delegates.id = roles.delegate_id AND delegates.run_id = ?
-      WHERE roles.document_id = ? AND roles.role = 'sponsor'
+      WHERE roles.document_id = ? AND roles.role = ?
       ORDER BY delegates.roster_position, roles.delegate_id
-    `).all(runId, documentId) as Array<{ delegate_id: string }>;
+    `).all(runId, documentId, role) as Array<{ delegate_id: string }>;
     return rows.map((row) => row.delegate_id);
+  }
+
+  sponsorDelegateIds(runId: string, documentId: string): string[] {
+    return this.roleDelegateIds(runId, documentId, 'sponsor');
   }
 }
 

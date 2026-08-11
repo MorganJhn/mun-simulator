@@ -145,6 +145,8 @@ export function RunDetailsSheet({ open, onClose, run, scenario, integrity, expor
               },
               { term: 'Concurrency', detail: `${run.config.provider.concurrency} parallel calls`, mono: true },
               { term: 'Preparation continuations', detail: String(run.config.limits.preparationContinuations), mono: true },
+              { term: 'Preparation token budget', detail: `${(run.config.limits.preparationGeneratedTokens ?? 48_000).toLocaleString()} generated`, mono: true },
+              { term: 'Provider retries', detail: `${run.config.provider.maxAttempts ?? 3} attempts · ${run.config.provider.streamingIdleTimeoutSeconds ?? 60}s idle timeout`, mono: true },
               { term: 'Source reads', detail: String(run.config.limits.sourceReads), mono: true },
             ]}
           />

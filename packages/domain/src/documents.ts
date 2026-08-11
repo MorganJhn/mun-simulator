@@ -7,6 +7,7 @@
  * document operations. This module holds the read model, the phase-lock
  * policy, role rules, and status transitions — pure, no I/O.
  */
+import type { StructuredDocumentContent } from './document-templates.js';
 export type CommitteeDocumentType = 'position_paper' | 'working_paper' | 'draft_resolution';
 
 export type CommitteeDocumentStatus =
@@ -85,6 +86,9 @@ export interface CommitteeDocumentRevisionView {
   settlementCycle: number | null;
   committedStepId: string | null;
   createdAt: string;
+  /** Canonical template projection consumed by external agents and the
+   * print viewer. Legacy clause fields remain the settlement substrate. */
+  structuredContent?: StructuredDocumentContent;
 }
 
 /** Document roles beyond the owner (owner lives in owner_delegate_id). */

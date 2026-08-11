@@ -4,6 +4,7 @@ export const settingsStorageKey = 'mun-harness:run-defaults';
 
 export const fallbackDraft = (): DraftSettings => ({
   provider: {
+    id: 'opencode-go-v1',
     endpoint: 'https://opencode.ai/zen/go/v1',
     model: 'deepseek-v4-flash',
     reasoningEffort: 'high',
@@ -13,6 +14,7 @@ export const fallbackDraft = (): DraftSettings => ({
   },
   limits: {
     preparationContinuations: 16,
+    preparationGeneratedTokens: 48000,
     sourceReads: 12,
     bankCodePoints: 16000,
     notebookCodePoints: 8000,
@@ -23,6 +25,11 @@ export const fallbackDraft = (): DraftSettings => ({
     enabled: true,
     mode: 'round_robin',
     intervalTurns: 6,
+  },
+  diplomacy: {
+    enabled: true,
+    intervalTurns: 8,
+    delegatesPerRound: 3,
   },
 });
 

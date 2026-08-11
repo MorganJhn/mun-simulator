@@ -15,6 +15,10 @@ Use `OPENCODE_GO_API_KEY` only for the OpenCode Go adapter. Set
 `MUN_PROVIDER_ENDPOINT` to an HTTPS endpoint, or to an HTTP localhost endpoint.
 Run a provider probe before a provider run. Each run stores its resolved seed,
 provider settings, and limits. The observer and export summary show these values.
+
+## Customization
+
+The harness supports declarative scenario composition and trusted server-installed extensions. Start with [the customization guide](docs/customization/README.md) for delegation types, conference procedure components, tools, external tool providers, and model-provider adapters.
 The application redacts credentials from provider records and exports.
 
 Use the web **Settings** page to view API-key readiness, test the provider, and

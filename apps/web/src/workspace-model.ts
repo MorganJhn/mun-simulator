@@ -6,7 +6,8 @@ export type WorkspaceSurface =
   | { kind: 'substream_lobby' }
   | { kind: 'substream'; roomId: string }
   | { kind: 'documents' }
-  | { kind: 'document'; documentId: string };
+  | { kind: 'document'; documentId: string }
+  | { kind: 'journey' };
 
 /** Inspector selection (ui-revamp §7.3): routing never infers meaning from a
  * generic id. Selection and surface are separate concerns. */
@@ -27,6 +28,7 @@ export type WorkspaceSurfaceAction =
   | { type: 'open_substream'; roomId: string }
   | { type: 'open_documents' }
   | { type: 'open_document'; documentId: string }
+  | { type: 'open_journey' }
   | { type: 'back' }
   | { type: 'reset' };
 
@@ -43,6 +45,8 @@ export function workspaceSurfaceReducer(state: WorkspaceSurface, action: Workspa
       return { kind: 'documents' };
     case 'open_document':
       return { kind: 'document', documentId: action.documentId };
+    case 'open_journey':
+      return { kind: 'journey' };
     case 'back':
       if (state.kind === 'substream') return { kind: 'substream_lobby' };
       if (state.kind === 'document') return { kind: 'documents' };
@@ -65,5 +69,7 @@ export function surfaceLabel(surface: WorkspaceSurface): string {
       return 'Documents';
     case 'document':
       return 'Document';
+    case 'journey':
+      return 'Conference journey';
   }
 }

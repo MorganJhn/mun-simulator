@@ -11,18 +11,23 @@ import type {
   SubstreamMessage,
   SubstreamOpportunity,
 } from '../../../packages/contracts/src/index.js';
+import type { ConferenceSchedule, DelegationTypeDefinition, DraftResolutionPolicy, ProcedureComponentInstance, ScenarioRunDefaults, ScenarioToolPolicy } from '../../../packages/scenario/src/index.js';
 
 export type ProviderConfig = {
+  id?: string;
   endpoint: string;
   model: string;
   reasoningEffort: string;
   timeoutSeconds: number;
   opportunityTimeoutSeconds: number;
   concurrency: number;
+  maxAttempts?: number;
+  streamingIdleTimeoutSeconds?: number;
 };
 
 export type Limits = {
   preparationContinuations: number;
+  preparationGeneratedTokens: number;
   sourceReads: number;
   bankCodePoints: number;
   notebookCodePoints: number;
@@ -34,6 +39,12 @@ export type MessagingSettings = {
   enabled: boolean;
   mode: 'all_at_interval' | 'round_robin';
   intervalTurns: number;
+};
+
+export type DiplomacySettings = {
+  enabled: boolean;
+  intervalTurns: number;
+  delegatesPerRound: number;
 };
 
 // §corrective S13 (§15.6): the web consumes the WIRE run config — imported
@@ -60,13 +71,29 @@ export type ScenarioSummary = {
   name: string;
   committee: string;
   agenda: string;
+  knowledgeCutoff: string;
+  defaultSeed: string;
   delegates: number;
+  delegations: string[];
+  procedure: {
+    allowedMotions: Array<'moderated_caucus' | 'unmoderated_caucus' | 'consultation_of_whole' | 'present_draft_resolution'>;
+    allowPointsOfInformation: boolean;
+    maxSessions: number | null;
+  };
+  delegationTypes?: DelegationTypeDefinition[];
+  procedureComponents?: ProcedureComponentInstance[];
+  toolPolicy?: ScenarioToolPolicy;
+  runDefaults: ScenarioRunDefaults;
+  conferenceSchedule: ConferenceSchedule;
+  draftResolutionPolicy: DraftResolutionPolicy;
 };
 
 export type ScenarioToolName =
-  | 'search_sources' | 'read_source' | 'read_research_bank' | 'write_research_bank' | 'end_preparation'
+  | 'search_sources' | 'read_source' | 'read_research_bank' | 'write_research_bank' | 'write_position_paper' | 'end_preparation'
   | 'read_conference_notes' | 'write_conference_notes' | 'read_transcript' | 'inspect_current_state'
+  | 'set_draft_resolution_role'
   | 'read_direct_notes' | 'send_direct_note'
+  | 'read_diplomatic_channels' | 'send_channel_message' | 'read_crisis_updates' | 'submit_crisis_response'
   | 'raise_motion' | 'request_floor' | 'give_speech' | 'raise_point' | 'answer_point' | 'cast_vote' | 'end_turn'
   | 'submit_room_turn' | 'request_cotw_floor' | 'give_cotw_speech' | 'present_draft_resolution'
   | 'ask_draft_resolution_question' | 'answer_draft_resolution_question';
@@ -86,9 +113,16 @@ export type ScenarioEditorDraft = {
   knowledgeCutoff: string;
   defaultSeed: string;
   delegations: string[];
-  delegateProfiles: Array<{ id: string; country: string; communicationStyle: string }>;
+  delegateProfiles: Array<{ id: string; country: string; displayName: string; fictional: boolean; delegationTypeId: string; stance: string; behaviorProfile: string; communicationStyle: string; publicMetadata: Record<string,string> }>;
+  delegationTypes: DelegationTypeDefinition[];
+  procedureComponents: ProcedureComponentInstance[];
+  toolPolicy: ScenarioToolPolicy;
+  requiredExtensions: Array<{ id: string; version: string }>;
   prompts: { protocol: string; assignment: string; preparation: string; conference: string };
   allowedTools: ScenarioToolName[];
+  runDefaults: ScenarioRunDefaults;
+  conferenceSchedule: ConferenceSchedule;
+  draftResolutionPolicy: DraftResolutionPolicy;
   procedure: {
     allowedMotions: Array<'moderated_caucus' | 'unmoderated_caucus' | 'consultation_of_whole' | 'present_draft_resolution'>;
     precedence: Array<{ motionType: 'moderated_caucus' | 'unmoderated_caucus' | 'consultation_of_whole' | 'present_draft_resolution'; priority: number; tieBreak: 'longer_duration' | 'shorter_duration' | 'submission_order' | 'deterministic_draw' }>;
@@ -220,11 +254,11 @@ export type DelegateDebug = {
 };
 
 export type RuntimeSettings = {
-  provider: ProviderConfig & { id: 'opencode-go-v1'; apiKeyConfigured: boolean };
+  provider: ProviderConfig & { id: string; apiKeyConfigured: boolean };
   runtime: { host: string; port: number };
 };
 
-export type DraftSettings = { provider: ProviderConfig; limits: Limits; messaging: MessagingSettings };
+export type DraftSettings = { provider: ProviderConfig; limits: Limits; messaging: MessagingSettings; diplomacy: DiplomacySettings };
 
 export type ResolutionStep = {
   id: string;
@@ -442,6 +476,8 @@ export type {
 
 /** Canonical committee-document types (contracts documents.ts), re-exported. */
 export type { CommitteeDocumentView, CommitteeDocumentRevisionView } from '../../../packages/contracts/src/index.js';
+export type { DocumentContributionView, DocumentTemplateBlock, DocumentTemplateDefinition, DocumentTemplateView, RunDocumentTemplateSnapshot, StructuredDocumentContent } from '../../../packages/contracts/src/index.js';
+export type { PreparationDelegateSummary, PreparationFeedPage, PreparationOverview, PreparationStreamSegmentView, PreparationTask } from '../../../packages/contracts/src/index.js';
 
 export type PresentationHistoryEntry = {
   sessionId: string;

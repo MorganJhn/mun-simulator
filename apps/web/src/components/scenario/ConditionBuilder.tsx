@@ -1,0 +1,31 @@
+import type { ScenarioCondition } from '../../../../../packages/contracts/src/extensions.js';
+import { Button, Field, Input, Select } from '../ui/index.js';
+
+const list = (value: string) => value.split(',').map((item) => item.trim()).filter(Boolean);
+const defaultCondition = (kind: ScenarioCondition['kind']): ScenarioCondition => {
+  if (kind === 'phase_in') return { kind, phases: ['motion_window'] };
+  if (kind === 'session_kind_in') return { kind, sessionKinds: ['moderated_caucus'] };
+  if (kind === 'schedule_position') return { kind, operator: 'at_or_after', session: 1 };
+  if (kind === 'prior_event') return { kind, eventType: '', minimumCount: 1 };
+  if (kind === 'document_status') return { kind, documentType: 'draft_resolution', statuses: ['approved'] };
+  if (kind === 'delegation_right') return { kind, right: 'propose_motion' };
+  if (kind === 'all' || kind === 'any') return { kind, conditions: [{ kind: 'always' }] };
+  if (kind === 'not') return { kind, condition: { kind: 'always' } };
+  return { kind: 'always' };
+};
+
+export function ConditionBuilder({ value, onChange, path = 'condition', depth = 0 }: { value: ScenarioCondition; onChange: (value: ScenarioCondition) => void; path?: string; depth?: number }) {
+  return <div className={`condition-builder${depth ? ' condition-builder--nested' : ''}`}>
+    <Field label={depth ? 'Condition' : 'Available when'} htmlFor={`${path}-kind`}><Select id={`${path}-kind`} value={value.kind} onChange={(event) => onChange(defaultCondition(event.target.value as ScenarioCondition['kind']))}>
+      <option value="always">Always at a motion window</option><option value="phase_in">During phases</option><option value="session_kind_in">During session types</option><option value="schedule_position">At a schedule position</option><option value="prior_event">After a recorded event</option><option value="document_status">When a document reaches status</option><option value="delegation_right">For a delegation right</option><option value="all">All conditions match</option><option value="any">Any condition matches</option><option value="not">Condition does not match</option>
+    </Select></Field>
+    {value.kind === 'phase_in' ? <Field label="Phases" htmlFor={`${path}-phases`}><Input id={`${path}-phases`} value={value.phases.join(', ')} onChange={(event) => onChange({ kind: 'phase_in', phases: list(event.target.value) })} /></Field> : null}
+    {value.kind === 'session_kind_in' ? <Field label="Session types" htmlFor={`${path}-sessions`}><Input id={`${path}-sessions`} value={value.sessionKinds.join(', ')} onChange={(event) => onChange({ kind: 'session_kind_in', sessionKinds: list(event.target.value) })} /></Field> : null}
+    {value.kind === 'schedule_position' ? <><Field label="Position" htmlFor={`${path}-operator`}><Select id={`${path}-operator`} value={value.operator} onChange={(event) => onChange({ ...value, operator: event.target.value as typeof value.operator })}><option value="before">Before</option><option value="at_or_after">At or after</option></Select></Field><Field label="Session" htmlFor={`${path}-session`}><Input id={`${path}-session`} type="number" min={1} value={value.session} onChange={(event) => onChange({ ...value, session: Number(event.target.value) })} /></Field><Field label="Block (optional)" htmlFor={`${path}-block`}><Input id={`${path}-block`} type="number" min={1} value={value.block ?? ''} onChange={(event) => { const block = Number(event.target.value); onChange(event.target.value ? { ...value, block } : { kind: value.kind, operator: value.operator, session: value.session }); }} /></Field></> : null}
+    {value.kind === 'prior_event' ? <><Field label="Event type" htmlFor={`${path}-event`}><Input id={`${path}-event`} value={value.eventType} onChange={(event) => onChange({ ...value, eventType: event.target.value })} /></Field><Field label="Minimum count" htmlFor={`${path}-count`}><Input id={`${path}-count`} type="number" min={1} value={value.minimumCount} onChange={(event) => onChange({ ...value, minimumCount: Number(event.target.value) })} /></Field></> : null}
+    {value.kind === 'document_status' ? <><Field label="Document type" htmlFor={`${path}-document`}><Input id={`${path}-document`} value={value.documentType} onChange={(event) => onChange({ ...value, documentType: event.target.value })} /></Field><Field label="Statuses" htmlFor={`${path}-status`}><Input id={`${path}-status`} value={value.statuses.join(', ')} onChange={(event) => onChange({ ...value, statuses: list(event.target.value) })} /></Field></> : null}
+    {value.kind === 'delegation_right' ? <Field label="Required right" htmlFor={`${path}-right`}><Select id={`${path}-right`} value={value.right} onChange={(event) => onChange({ kind: 'delegation_right', right: event.target.value as typeof value.right })}>{['speak','propose_motion','raise_point','procedural_vote','substantive_vote','veto','sponsor_document','present_document'].map((right) => <option key={right} value={right}>{right.replaceAll('_', ' ')}</option>)}</Select></Field> : null}
+    {(value.kind === 'all' || value.kind === 'any') ? <div className="condition-builder__group"><div className="condition-builder__group-head"><span>{value.kind === 'all' ? 'Every condition must match' : 'At least one condition must match'}</span><Button variant="ghost" size="sm" disabled={depth >= 3} onClick={() => onChange({ ...value, conditions: [...value.conditions, { kind: 'always' }] })}>Add condition</Button></div>{value.conditions.map((condition, index) => <div className="condition-builder__child" key={`${path}-${index}`}><ConditionBuilder value={condition} path={`${path}-${index}`} depth={depth + 1} onChange={(next) => onChange({ ...value, conditions: value.conditions.map((item, itemIndex) => itemIndex === index ? next : item) })} /><Button variant="ghost" size="sm" disabled={value.conditions.length === 1} onClick={() => onChange({ ...value, conditions: value.conditions.filter((_, itemIndex) => itemIndex !== index) })}>Remove</Button></div>)}</div> : null}
+    {value.kind === 'not' ? <div className="condition-builder__group"><ConditionBuilder value={value.condition} path={`${path}-not`} depth={depth + 1} onChange={(condition) => onChange({ kind: 'not', condition })} /></div> : null}
+  </div>;
+}

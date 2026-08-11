@@ -14,6 +14,7 @@ import { settleDocumentOperations } from './document-settlement.js';
 import { documentEventVisibility } from './visibility-policy.js';
 import type { CommitEffects, PendingDocumentOperationResult, PendingDocumentRevision, ProposedTraceEvent } from '../../domain/src/resolution-outcome.js';
 import type { HarnessDatabase, SqliteDocumentRepository } from '../../persistence/src/index.js';
+import { delegationHasRight } from '../../domain/src/scenario-policy.js';
 
 export interface ProposedDocumentCommit {
   events: ProposedTraceEvent[];
@@ -27,6 +28,7 @@ export interface CreateDocumentInput {
   title: string;
   topic: string;
   context: string;
+  content?: ResolutionDocumentContent;
 }
 
 export interface ProposeOperationsInput {
@@ -130,6 +132,14 @@ export class DocumentService {
     return { document, content };
   }
 
+  listContributions(runId: string, documentId: string) {
+    return this.documents.listContributions(runId, documentId);
+  }
+
+  roleDelegateIds(runId: string, documentId: string, role: 'sponsor' | 'signatory') {
+    return this.documents.roleDelegateIds(runId, documentId, role);
+  }
+
   // -------------------------------------------------------------------------
   // Creation
   // -------------------------------------------------------------------------
@@ -137,6 +147,14 @@ export class DocumentService {
   createDocument(input: CreateDocumentInput): ProposedDocumentCommit {
     const run = this.store.getRun(input.runId);
     if (!run) throw new NotFoundError('Run not found');
+    if (input.documentType === 'draft_resolution') {
+      const branchId = run.activeBranchId;
+      const closed = branchId ? this.store.db.prepare('SELECT draft_resolution_creation_closed AS closed FROM run_document_policy_state WHERE run_id=? AND branch_id=?').get(input.runId, branchId) as { closed: number } | undefined : undefined;
+      if (closed?.closed === 1) throw new ValidationError('The draft-resolution deadline has passed; new draft resolutions are closed.', 'document_not_editable');
+      const active = this.documents.listAll(input.runId).filter((item) => item.documentType === 'draft_resolution' && !['rejected','withdrawn','superseded'].includes(item.status)).length;
+      const cap = this.store.scenario(input.runId).draftResolutionPolicy.maxActiveDraftResolutions;
+      if (active >= cap) throw new ValidationError(`The committee already has ${cap} active draft resolutions. Blocs must merge or withdraw a draft before creating another.`, 'draft_resolution_cap_reached');
+    }
     const ordinal = this.documents.listAll(input.runId).length + 1;
     const id = `doc_${input.runId}_${String(ordinal).padStart(6, '0')}`;
     const createdByDelegateId = input.delegateId;
@@ -145,7 +163,7 @@ export class DocumentService {
     const editMode: DocumentEditMode = editModeFor({ document: { documentType: input.documentType, status }, context: input.context, finalCycle: false, isSponsor: true });
     const visibilityScope = defaultVisibilityFor(input.documentType);
     const workflowKind = defaultWorkflowFor(input.documentType);
-    const content: ResolutionDocumentContent = { title: input.title, topic: input.topic, preambulatoryClauses: [], operativeClauses: [] };
+    const content: ResolutionDocumentContent = input.content ?? { title: input.title, topic: input.topic, preambulatoryClauses: [], operativeClauses: [] };
     // §audit PRIV-01: event visibility derives from the authoritative
     // document scope, never the document type. Committee-scope events are
     // delegate_private on the transport (operator stream only).
@@ -341,7 +359,7 @@ export class DocumentService {
   // -------------------------------------------------------------------------
 
   submitDocument(input: SubmitDocumentInput): ProposedDocumentCommit {
-    const { document } = this.load(input.runId, input.documentId);
+    const { document, content } = this.load(input.runId, input.documentId);
     if (!canTransitionStatus(document.status, 'submitted')) {
       throw new ValidationError(`Document ${input.documentId} (${document.status}) cannot be submitted.`, 'invalid_status_transition');
     }
@@ -351,6 +369,20 @@ export class DocumentService {
     const current = this.documents.currentRevision(input.runId, input.documentId);
     if (input.contentHash !== current.contentHash) {
       throw new ValidationError('The submitted content hash does not match the current revision.', 'content_hash_mismatch');
+    }
+    if (document.documentType === 'draft_resolution') {
+      const policy = this.store.scenario(input.runId).draftResolutionPolicy;
+      const sponsors = this.documents.roleDelegateIds(input.runId, input.documentId, 'sponsor').length;
+      const signatories = this.documents.roleDelegateIds(input.runId, input.documentId, 'signatory').length;
+      const requiredSignatories = policy.minSignatories.mode === 'absolute' ? policy.minSignatories.count : Math.ceil(this.store.delegates(input.runId).length * policy.minSignatories.percentage / 100);
+      const failures: Array<{ criterion: string; required: number | boolean; actual: number | boolean }> = [];
+      if (content.title.trim().length === 0) failures.push({ criterion: 'title', required: true, actual: false });
+      if (content.topic.trim().length === 0) failures.push({ criterion: 'topic', required: true, actual: false });
+      if (sponsors < policy.minSponsors) failures.push({ criterion: 'sponsors', required: policy.minSponsors, actual: sponsors });
+      if (signatories < requiredSignatories) failures.push({ criterion: 'signatories', required: requiredSignatories, actual: signatories });
+      if (content.preambulatoryClauses.length < policy.requiredPreambulatoryClauses) failures.push({ criterion: 'preambulatory_clauses', required: policy.requiredPreambulatoryClauses, actual: content.preambulatoryClauses.length });
+      if (content.operativeClauses.length < policy.requiredOperativeClauses) failures.push({ criterion: 'operative_clauses', required: policy.requiredOperativeClauses, actual: content.operativeClauses.length });
+      if (failures.length > 0) throw Object.assign(new ValidationError('The draft resolution does not meet the configured submission criteria.', 'draft_resolution_criteria_failed'), { details: { failures } });
     }
     const country = this.delegateCountry(input.runId, input.delegateId);
     const title = this.titleOf(input.runId, input.documentId);
@@ -455,12 +487,23 @@ export class DocumentService {
 
   setRoles(input: SetDocumentRolesInput): ProposedDocumentCommit {
     const { document } = this.load(input.runId, input.documentId);
+    const delegate = this.store.delegates(input.runId).find((item) => item.id === input.delegateId);
+    const scenario = this.store.scenario(input.runId);
+    const requiredRight = input.role === 'sponsor' ? 'sponsor_document' : 'sign_document';
+    if (!delegate || !delegationHasRight(scenario, delegate, requiredRight)) throw new ValidationError(`This delegation type cannot become a ${input.role}.`, 'document_role_conflict');
     const roleValidation = validateRoleChange({ documentType: document.documentType, role: input.role, action: input.action });
     if (!roleValidation.ok) {
       throw Object.assign(new Error(roleValidation.message), { code: roleValidation.code });
     }
-    if (document.status === 'submitted' || document.status === 'approved') {
+    if (document.status === 'submitted' || document.status === 'approved' || document.editMode === 'frozen') {
       throw new ValidationError('A submitted or approved document cannot change sponsors.', 'document_not_editable');
+    }
+    const currentSponsors = this.documents.roleDelegateIds(input.runId, input.documentId, 'sponsor');
+    const currentSignatories = this.documents.roleDelegateIds(input.runId, input.documentId, 'signatory');
+    if (input.action === 'add' && input.role === 'signatory' && currentSponsors.includes(input.delegateId)) throw new ValidationError('A sponsor cannot also be a signatory of the same draft resolution.', 'document_role_conflict');
+    if (input.action === 'add' && input.role === 'sponsor') {
+      const sponsoredElsewhere = this.documents.listAll(input.runId).some((item) => item.id !== input.documentId && item.documentType === 'draft_resolution' && !['rejected','withdrawn','superseded'].includes(item.status) && this.documents.roleDelegateIds(input.runId, item.id, 'sponsor').includes(input.delegateId));
+      if (sponsoredElsewhere) throw new ValidationError('A delegation may sponsor only one active draft resolution.', 'sponsor_exclusive');
     }
     const country = this.delegateCountry(input.runId, input.delegateId);
     const eventVisibility = documentEventVisibility(document, input.delegateId);
@@ -475,12 +518,15 @@ export class DocumentService {
         payload: { documentId: input.documentId, role: input.role, action: input.action, delegateId: input.delegateId },
       }],
       effects: {
-        documentRoleChanges: [{
+        documentRoleChanges: [
+          ...(input.action === 'add' && input.role === 'sponsor' && currentSignatories.includes(input.delegateId) ? [{ documentId: input.documentId, delegateId: input.delegateId, role: 'signatory' as const, action: 'remove' as const }] : []),
+          {
           documentId: input.documentId,
           delegateId: input.delegateId,
           role: input.role,
           action: input.action,
-        }],
+          },
+        ],
       },
     };
   }

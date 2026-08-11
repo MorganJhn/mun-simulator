@@ -1,7 +1,50 @@
-import type { ProviderAdapter, ProviderCallInput, ProviderCallResult, TokenCountMethod } from './types.js';
+import type { ProviderAdapter, ProviderCallInput, ProviderCallResult, ProviderStreamEvent, TokenCountMethod } from './types.js';
 import { serializeMessages } from './message-serialization.js';
 import { redactSecrets } from './redaction.js';
 import { OpportunityDeadlineExceededError, abortableSleep, abortReasonError, remainingMs, requestSignal } from '../../domain/src/cancellation.js';
+
+type StreamTool = { id: string; name: string; arguments: string };
+
+export class OpenAIStreamAccumulator {
+  private content = '';
+  private reasoning = '';
+  private finishReason: string | undefined;
+  private usage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0 };
+  private readonly tools = new Map<number, StreamTool>();
+
+  constructor(private readonly emit: (event: ProviderStreamEvent) => void) {}
+
+  push(raw: Record<string, unknown>): void {
+    const choice = (raw.choices as Array<Record<string, unknown>> | undefined)?.[0];
+    const delta = (choice?.delta ?? {}) as Record<string, unknown>;
+    const output = typeof delta.content === 'string' ? delta.content : '';
+    const reasoning = typeof delta.reasoning_content === 'string' ? delta.reasoning_content : typeof delta.reasoning === 'string' ? delta.reasoning : '';
+    if (reasoning) { this.reasoning += reasoning; this.emit({ channel: 'reasoning', content: reasoning }); }
+    if (output) { this.content += output; this.emit({ channel: 'output', content: output }); }
+    const toolDeltas = Array.isArray(delta.tool_calls) ? delta.tool_calls as Array<Record<string, unknown>> : [];
+    for (const item of toolDeltas) {
+      const index = Number(item.index ?? 0);
+      const fn = (item.function ?? {}) as Record<string, unknown>;
+      const previous = this.tools.get(index) ?? { id: '', name: '', arguments: '' };
+      const next = { id: previous.id + String(item.id ?? ''), name: previous.name + String(fn.name ?? ''), arguments: previous.arguments + String(fn.arguments ?? '') };
+      this.tools.set(index, next);
+      if (!previous.name && next.name) this.emit({ channel: 'tool', content: next.name });
+    }
+    if (typeof choice?.finish_reason === 'string') this.finishReason = choice.finish_reason;
+    const usage = (raw.usage ?? {}) as Record<string, unknown>;
+    const details = (usage.prompt_tokens_details ?? {}) as Record<string, unknown>;
+    if (Object.keys(usage).length) this.usage = { inputTokens: Number(usage.prompt_tokens ?? 0), outputTokens: Number(usage.completion_tokens ?? 0), cachedTokens: Number(details.cached_tokens ?? 0) };
+  }
+
+  result(): Pick<ProviderCallResult, 'content' | 'toolCalls' | 'usage' | 'finishReason' | 'exposedReasoning'> {
+    const toolCalls = [...this.tools.entries()].sort(([a], [b]) => a - b).map(([, tool]) => {
+      let args: Record<string, unknown> = {};
+      try { args = JSON.parse(tool.arguments || '{}') as Record<string, unknown>; } catch { args = {}; }
+      return { id: tool.id, name: tool.name, arguments: args };
+    });
+    return { content: this.content, toolCalls, usage: this.usage, ...(this.finishReason ? { finishReason: this.finishReason } : {}), ...(this.reasoning ? { exposedReasoning: this.reasoning } : {}) };
+  }
+}
 
 export class OpenCodeGoAdapter implements ProviderAdapter {
   readonly id = 'opencode-go-v1';
@@ -15,7 +58,71 @@ export class OpenCodeGoAdapter implements ProviderAdapter {
     if (correlationId) headers['X-Request-ID'] = correlationId;
     return headers;
   }
-  async complete(input: ProviderCallInput): Promise<ProviderCallResult> { const body={ model:this.model, reasoning_effort:input.reasoningEffort??'high', messages:serializeMessages(input.messages??[{ role:'user',content:`You are a human MUN delegate. Use the available tool protocol for ${input.reason}.` }]), tools:input.tools, tool_choice:'auto', max_tokens:input.maxOutputTokens??8192, stream:false }; let lastError:unknown; for(let attempt=0;attempt<5;attempt+=1){
+  private async streamingComplete(input: ProviderCallInput): Promise<ProviderCallResult> {
+    const body = { model: this.model, reasoning_effort: input.reasoningEffort ?? 'high', messages: serializeMessages(input.messages ?? [{ role: 'user', content: `You are a human MUN delegate. Use the available tool protocol for ${input.reason}.` }]), tools: input.tools, tool_choice: 'auto', max_tokens: input.maxOutputTokens ?? 8192, stream: true, stream_options: { include_usage: true } };
+    const attempts = Math.max(1, Math.min(5, input.maxAttempts ?? 3));
+    let lastError: unknown;
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      const remaining = remainingMs(input.deadlineAt);
+      if (remaining <= 0) throw new OpportunityDeadlineExceededError();
+      const deadline = requestSignal(input.signal, remaining);
+      const requestTimeout = AbortSignal.timeout(Math.min(input.perRequestTimeoutMs, remaining));
+      const composed = AbortSignal.any([deadline.signal, requestTimeout]);
+      try {
+        const response = await fetch(`${this.endpoint}/chat/completions`, { method: 'POST', headers: this.requestHeaders(input.correlationId), redirect: 'error', body: JSON.stringify(body), signal: composed });
+        if (!response.ok) {
+          const code = response.status === 429 ? 'provider_rate_limited' : response.status >= 500 ? 'provider_unavailable' : 'provider_request_rejected';
+          const error = Object.assign(new Error(`Provider request failed: ${response.status}`), { code, retryAfter: response.headers.get('retry-after') });
+          if (response.status < 500 && response.status !== 429) throw error;
+          lastError = error;
+          if (attempt + 1 < attempts) {
+            const retryAfter = Number(response.headers.get('retry-after'));
+            const backoff = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter, 60) * 1000 : (attempt + 1) * 1000;
+            await abortableSleep(Math.min(backoff, remainingMs(input.deadlineAt)), input.signal);
+            continue;
+          }
+          throw error;
+        }
+        if (!response.body || !String(response.headers.get('content-type')).includes('text/event-stream')) {
+          const { onEvent: _onEvent, ...fallbackInput } = input;
+          return this.complete(fallbackInput);
+        }
+        const accumulator = new OpenAIStreamAccumulator(input.onEvent!);
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let pending = '';
+        while (true) {
+          const idle = AbortSignal.timeout(Math.max(1_000, input.streamingIdleTimeoutMs ?? 60_000));
+          const read = await Promise.race([
+            reader.read(),
+            new Promise<never>((_, reject) => idle.addEventListener('abort', () => reject(Object.assign(new Error('Provider stream became idle.'), { code: 'provider_timeout' })), { once: true })),
+          ]);
+          if (read.done) break;
+          pending += decoder.decode(read.value, { stream: true });
+          const lines = pending.split(/\r?\n/);
+          pending = lines.pop() ?? '';
+          for (const line of lines) {
+            if (!line.startsWith('data:')) continue;
+            const data = line.slice(5).trim();
+            if (!data || data === '[DONE]') continue;
+            accumulator.push(JSON.parse(data) as Record<string, unknown>);
+          }
+        }
+        const result = accumulator.result();
+        const providerRequestId = response.headers.get('x-request-id') ?? response.headers.get('request-id');
+        return { ...result, rawRequest: { endpoint: this.endpoint, authorization: '[REDACTED]', body }, rawResponse: { streamed: true }, ...(providerRequestId ? { providerRequestId } : {}) };
+      } catch (error) {
+        if (deadline.signal.aborted) throw deadline.signal.reason instanceof Error ? deadline.signal.reason : abortReasonError(deadline.signal.reason);
+        if (input.signal.aborted) throw abortReasonError(input.signal.reason);
+        lastError = error;
+        if ((error as { code?: string }).code === 'provider_request_rejected' || attempt + 1 >= attempts) throw error;
+        await abortableSleep(Math.min((attempt + 1) * 1000, remainingMs(input.deadlineAt)), input.signal);
+      } finally { deadline.dispose(); }
+    }
+    throw lastError instanceof Error ? lastError : Object.assign(new Error('Provider request failed.'), { code: 'provider_transport' });
+  }
+
+  async complete(input: ProviderCallInput): Promise<ProviderCallResult> { if (input.onEvent) return this.streamingComplete(input); const body={ model:this.model, reasoning_effort:input.reasoningEffort??'high', messages:serializeMessages(input.messages??[{ role:'user',content:`You are a human MUN delegate. Use the available tool protocol for ${input.reason}.` }]), tools:input.tools, tool_choice:'auto', max_tokens:input.maxOutputTokens??8192, stream:false }; let lastError:unknown; const maxAttempts=Math.max(1,Math.min(5,input.maxAttempts??3)); for(let attempt=0;attempt<maxAttempts;attempt+=1){
     // §5.4: recalculate the remaining deadline before every operation.
     const remaining=remainingMs(input.deadlineAt);if(remaining<=0)throw new OpportunityDeadlineExceededError();
     // One absolute-deadline signal: aborts at the deadline or when the
@@ -34,7 +141,7 @@ export class OpenCodeGoAdapter implements ProviderAdapter {
       // §corrective S7: a request/capability rejection (HTTP 4xx) is never
       // retried — the provider refused the request itself.
       if((error as {code?:unknown}).code==='provider_request_rejected')throw error;
-      lastError=error;if(attempt===2)break;if(attempt<2)await abortableSleep(Math.min((attempt+1)*1000,remainingMs(input.deadlineAt)),input.signal);
+      lastError=error;if(attempt+1>=maxAttempts)break;await abortableSleep(Math.min((attempt+1)*1000,remainingMs(input.deadlineAt)),input.signal);
     }finally{deadline.dispose();}
   }const finalError=lastError instanceof Error?lastError:new Error('Provider request failed.');
     // §corrective S7: deterministic failure taxonomy — per-request timeout
@@ -47,4 +154,3 @@ export class OpenCodeGoAdapter implements ProviderAdapter {
   async countTokens(input: { text: string }): Promise<{ tokens: number; method: TokenCountMethod }> { return { tokens: Math.ceil(Buffer.byteLength(input.text,'utf8') / 2), method: 'byte_estimated' }; }
   async probe(input: { reasoningEffort?: string } = {}): Promise<Record<string,unknown>> { if (!this.apiKey) throw new Error('OPENCODE_GO_API_KEY is required for the provider probe.'); const reasoningEffort=input.reasoningEffort??'high';const probeSignal=new AbortController().signal;const probeDeadline=Date.now()+120_000;const base={runSeed:'probe',delegateId:'probe',country:'Probe',reason:'motion_intent' as const,continuation:0,opportunityId:'probe',reasoningEffort,signal:probeSignal,deadlineAt:probeDeadline,perRequestTimeoutMs:120_000};const tool={type:'function',function:{name:'probe_read',strict:true,parameters:{type:'object',properties:{value:{type:'string'}},required:['value'],additionalProperties:false}}};const twoTools=[tool,{type:'function',function:{name:'probe_read_second',strict:true,parameters:{type:'object',properties:{value:{type:'string'}},required:['value'],additionalProperties:false}}}];const errors:Record<string,string>={};const attempt=async<T>(name:string,work:()=>Promise<T>):Promise<T|undefined>=>{try{return await work();}catch(error){errors[name]=error instanceof Error?error.message:String(error);return undefined;}};const basic=await attempt('basicResponse',()=>this.complete({...base,messages:[{role:'user',content:'Return a short acknowledgement.'}]}));const toolCall=await attempt('toolCall',()=>this.complete({...base,tools:[tool],allowedToolNames:['probe_read'],messages:[{role:'user',content:'Call probe_read with value probe.'}]}));const sequential=toolCall?.toolCalls[0]?await attempt('sequentialTools',()=>{const firstCall=toolCall.toolCalls[0]!;return this.complete({...base,continuation:1,tools:[tool],allowedToolNames:['probe_read'],messages:[{role:'assistant',content:toolCall.content,toolCalls:toolCall.toolCalls.map((call)=>({id:call.id,name:call.name,arguments:call.arguments}))},{role:'tool',toolCallId:firstCall.id,content:JSON.stringify({ok:true,data:{value:'probe'}})},{role:'user',content:'Call probe_read again with value second.'}]});}):undefined;const multiple=await attempt('multipleReadOnlyTools',()=>this.complete({...base,tools:twoTools,allowedToolNames:['probe_read','probe_read_second'],messages:[{role:'user',content:'Call both read tools once.'}]}));const invalidBody={model:this.model,messages:[],tools:[{type:'function',function:{name:'invalid',strict:true,parameters:{type:'object',properties:{},additionalProperties:false}}}],stream:false};const invalid=await fetch(`${this.endpoint}/chat/completions`,{method:'POST',headers:this.requestHeaders(),redirect:'error',body:JSON.stringify(invalidBody)}).then(async(response)=>({status:response.status,body:await response.text()})).catch((error)=>({status:0,body:error instanceof Error?error.message:String(error)}));const streaming=await fetch(`${this.endpoint}/chat/completions`,{method:'POST',headers:this.requestHeaders(),redirect:'error',body:JSON.stringify({model:this.model,messages:[{role:'user',content:'Return one token.'}],stream:true})}).then((response)=>({supported:response.ok,contentType:response.headers.get('content-type'),status:response.status})).catch((error)=>({supported:false,error:error instanceof Error?error.message:String(error)}));return{adapterVersion:this.id,endpoint:this.endpoint,model:this.model,basicResponse:basic!==undefined,toolCall:(toolCall?.toolCalls.length??0)>0,sequentialTools:sequential!==undefined,multipleReadOnlyTools:(multiple?.toolCalls.length??0)>=2,strictSchema:toolCall!==undefined,reasoningEfforts:{[reasoningEffort]:basic!==undefined},exposedReasoning:[basic,toolCall,sequential,multiple].some((result)=>result?.exposedReasoning!==undefined),usageFields:{promptTokens:basic?.usage.inputTokens!==undefined,completionTokens:basic?.usage.outputTokens!==undefined,cachedTokens:basic?.usage.cachedTokens!==undefined},providerRequestIds:[basic,toolCall,sequential,multiple].some((result)=>Boolean(result?.providerRequestId)),timeoutBehavior:'120-second abort with two deterministic retries',invalidRequest:{rejected:invalid.status>=400,status:invalid.status,raw:invalid.body},streaming,contextLimit:'provider_reported_or_configured',errors}; }
 }
-

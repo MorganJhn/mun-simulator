@@ -10,8 +10,8 @@
  * unchanged.
  */
 import { InternalInvariantError } from '../errors.js';
-import { HarnessDatabase } from '../../../persistence/src/index.js';
-import { TOOL_NAMES, type DelegateView, type InvocationReason, type ParticipationWindowKind, type RunView, type ToolCallInput, type ToolResult } from '../../../contracts/src/index.js';
+import { HarnessDatabase, SqliteDocumentRepository } from '../../../persistence/src/index.js';
+import { TOOL_NAMES, type DelegateView, type InvocationReason, type ParticipationWindowKind, type RunView, type ToolCallInput, type ToolName, type ToolResult } from '../../../contracts/src/index.js';
 import { toolsFor, validateToolBatch, toolError } from '../../../domain/src/tools.js';
 import type { ProviderCallResult } from '../../../providers/src/index.js';
 import { assertActive, toExecutionError } from '../execution.js';
@@ -24,6 +24,11 @@ import type { TraceLifecycleService } from './trace-lifecycle.js';
 import { assistantMessage, toolMessage, type ActivityLinks, type ProviderInvocationService } from './provider-invocation.js';
 import type { MemoryWriteService, PendingMemoryWrite } from './memory-writes.js';
 import type { PromptContextBuilder } from './prompt-context.js';
+import { DocumentService } from '../document-service.js';
+import { positionPaperReplaceOperations } from '../../../domain/src/document-operations.js';
+import { semanticPreparationConcerns, validatePreparationCompletion } from '../preparation-orchestration.js';
+import { delegationHasRight, toolsAllowedForDelegation } from '../../../domain/src/scenario-policy.js';
+import { activeHarnessExtensionRegistry } from '../../../extensions/src/registry.js';
 
 export type ToolLoopResult = ProviderCallResult & { modelContinuations: number; sourceReads: number; memoryWrites: PendingMemoryWrite[]; budgetExhausted?: boolean };
 
@@ -67,7 +72,10 @@ export class ToolLoopService {
     const phase = reason.startsWith('preparation') ? 'preparation' : 'conference';
     const session = this.store.activeSessionInfo(run.id, delegate.id, phase);
     const scenarioAllowedTools = new Set(this.store.scenario(run.id).allowedTools ?? TOOL_NAMES);
-    const baseTools = toolsFor(reason, pointsEnabled).filter((tool) => scenarioAllowedTools.has(tool));
+    const scenario = this.store.scenario(run.id);
+    const extensionTools = (activeHarnessExtensionRegistry()?.catalog().tools ?? []).filter((tool) => !tool.id.startsWith('core.tool.') && tool.invocationReasons.includes(reason)).map((tool) => tool.name as ToolName);
+    let baseTools = toolsAllowedForDelegation(scenario, delegate, [...toolsFor(reason, pointsEnabled).filter((tool) => scenarioAllowedTools.has(tool)), ...extensionTools]);
+    if (run.phase === 'substantive_voting' && reason === 'procedural_vote' && delegationHasRight(scenario, delegate, 'substantive_vote') && !baseTools.includes('cast_vote')) baseTools = [...baseTools, 'cast_vote'];
     if (!baseTools.length) throw new InternalInvariantError(`Scenario ${run.config.scenarioId} disables every tool for ${reason}.`, 'tool_unavailable');
     const allowedTools = reason === 'preparation_research' && sourceReadsStart >= run.config.limits.sourceReads ? baseTools.filter((tool) => tool !== 'search_sources' && tool !== 'read_source') : baseTools;
     const messages = this.prompts.buildPrompt(run, delegate, reason, opportunityId, session, allowedTools);
@@ -94,11 +102,138 @@ export class ToolLoopService {
       if (!validation.ok) throw Object.assign(new Error(validation.error.message), { code: validation.error.code });
       for (const call of result.toolCalls) executed.add(call.id);
       const resultData = validation.data as { readOnly: boolean; terminal: boolean };
-      if (resultData.terminal) { const content = JSON.stringify(validation); for (const call of result.toolCalls) { storeToolMessage(this.store, run.id, delegate.id, phase, call.id, content, links); messages.push(toolMessage(call.id, content)); const terminalNode = this.trace.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${call.id}:${continuation}`); if (terminalNode && ctx) this.trace.completeNode(ctx, terminalNode, 'completed', { terminal: true }); } return { ...result, modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites }; }
-      const mutation = result.toolCalls.find((call) => call.name === 'write_research_bank' || call.name === 'write_conference_notes');
+      if (resultData.terminal) {
+        const extensionCall = result.toolCalls.length === 1 && !TOOL_NAMES.includes(result.toolCalls[0]!.name as ToolName) ? result.toolCalls[0]! : undefined;
+        if (extensionCall) {
+          const invocationId = this.provider.invocationId(run, links, continuation);
+          this.trace.toolEvent(run, links, invocationId, extensionCall.id, extensionCall.name, extensionCall.arguments, 'tool.call_started', 'running');
+          const toolResult = await this.provider.executeExtensionTool(run, delegate, reason, extensionCall as ToolCallInput, ctx?.signal ?? new AbortController().signal);
+          this.trace.toolEvent(run, links, invocationId, extensionCall.id, extensionCall.name, extensionCall.arguments, toolResult.ok ? 'tool.call_completed' : 'tool.call_failed', toolResult.ok ? 'completed' : toolResult.error.code);
+          this.store.updateToolCallResult(run.id, extensionCall.id, JSON.stringify(toolResult), invocationId);
+          const content = JSON.stringify(toolResult);
+          storeToolMessage(this.store, run.id, delegate.id, phase, extensionCall.id, content, links);
+          messages.push(toolMessage(extensionCall.id, content));
+          const terminalNode = this.trace.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${extensionCall.id}:${continuation}`);
+          if (terminalNode && ctx) this.trace.completeNode(ctx, terminalNode, toolResult.ok ? 'completed' : 'failed', { terminal: true });
+          if (!toolResult.ok && toolResult.error.retryable && localContinuation + 1 < maxContinuations) { correctionUsed = true; continue; }
+          if (!toolResult.ok) return { ...this.safeResolution(reason, opportunityId), modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites: [] };
+          return { ...result, modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites };
+        }
+        if (phase === 'preparation' && result.toolCalls[0]?.name === 'end_preparation') {
+          const storedResearch = this.store.readMemory('research', run.id, delegate.id);
+          const storedNotebook = this.store.readMemory('notebook', run.id, delegate.id);
+          const researchWrites = memoryWrites.filter((write) => write.kind === 'research');
+          const notebookWrites = memoryWrites.filter((write) => write.kind === 'notebook');
+          const research = researchWrites.at(-1) ?? storedResearch;
+          const notebook = notebookWrites.at(-1) ?? storedNotebook;
+          const documentService = new DocumentService(this.store, new SqliteDocumentRepository(this.store.db));
+          const paper = documentService.listVisible(run.id, delegate.id, true).find((document) => document.documentType === 'position_paper' && document.ownerDelegateId === delegate.id);
+          const paperRevision = paper ? documentService.getRevision(run.id, paper.id, paper.currentRevision) : undefined;
+          const stagedPaper = ctx?.stagedEffects.documentCreates?.find((document) => document.documentType === 'position_paper' && document.ownerDelegateId === delegate.id);
+          const paperContent = stagedPaper?.content ?? paperRevision?.content;
+          const semanticConcerns = semanticPreparationConcerns({
+            research: research.content,
+            notes: notebook.content,
+            positionPaper: paperContent ? {
+              title: paperContent.title,
+              topic: paperContent.topic,
+              clauses: [...paperContent.preambulatoryClauses.map((clause) => clause.text), ...paperContent.operativeClauses.map((clause) => clause.text)],
+            } : null,
+          });
+          const completion = validatePreparationCompletion({
+            researchRevision: storedResearch.revision + researchWrites.length,
+            researchCodePoints: research.codePoints,
+            positionPaperRevision: stagedPaper ? 0 : paper?.currentRevision ?? null,
+            positionPaperClauseCount: (paperContent?.preambulatoryClauses.length ?? 0) + (paperContent?.operativeClauses.length ?? 0),
+            notebookRevision: storedNotebook.revision + notebookWrites.length,
+            notebookCodePoints: notebook.codePoints,
+            sourceReads,
+            semanticConcerns,
+          });
+          if (!completion.ready) {
+            for (const finding of completion.findings) this.store.preparation.recordFinding({ runId: run.id, delegateId: delegate.id, ...finding });
+            const summary = this.store.preparation.overview(run.id).delegates.find((item) => item.delegateId === delegate.id);
+            const exhausted = summary !== undefined && summary.generatedTokensUsed >= summary.generatedTokenBudget;
+            this.store.preparation.setDelegateStatus(run.id, delegate.id, exhausted ? 'incomplete_budget_exhausted' : 'validation_flagged', 'final_readiness');
+            const correction = toolError('invalid_arguments', `Preparation is incomplete: ${completion.findings.map((finding) => finding.message).join(' ')}`, !exhausted);
+            const content = JSON.stringify(correction);
+            for (const call of result.toolCalls) { this.store.updateToolCallResult(run.id, call.id, content, links.invocationId!); storeToolMessage(this.store, run.id, delegate.id, phase, call.id, content, links); messages.push(toolMessage(call.id, content)); }
+            if (!exhausted && localContinuation + 1 < maxContinuations) { correctionUsed = true; continue; }
+            return { ...result, modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites, budgetExhausted: true };
+          }
+          this.store.preparation.setDelegateStatus(run.id, delegate.id, 'coverage_met', 'final_readiness');
+        }
+        const content = JSON.stringify(validation); for (const call of result.toolCalls) { storeToolMessage(this.store, run.id, delegate.id, phase, call.id, content, links); messages.push(toolMessage(call.id, content)); const terminalNode = this.trace.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${call.id}:${continuation}`); if (terminalNode && ctx) this.trace.completeNode(ctx, terminalNode, 'completed', { terminal: true }); } return { ...result, modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites };
+      }
+      const mutation = result.toolCalls.find((call) => call.name === 'write_research_bank' || call.name === 'write_conference_notes' || call.name === 'write_position_paper' || call.name === 'set_draft_resolution_role');
       if (mutation) {
         const mutationInvocationId = this.provider.invocationId(run, links, continuation);
         this.trace.toolEvent(run, links, mutationInvocationId, mutation.id, mutation.name, mutation.arguments, 'tool.call_started', 'running');
+        if (mutation.name === 'write_position_paper') {
+          let toolResult: ToolResult;
+          try {
+            if (!ctx) throw new Error('Position-paper writes require an active preparation attempt.');
+            const service = new DocumentService(this.store, new SqliteDocumentRepository(this.store.db));
+            const existing = service.listVisible(run.id, delegate.id, true).find((document) => document.documentType === 'position_paper' && document.ownerDelegateId === delegate.id);
+            const expectedRevision = Number(mutation.arguments.expected_revision);
+            const title = String(mutation.arguments.title ?? '').trim();
+            const topic = String(mutation.arguments.topic ?? '').trim();
+            const clauses = [
+              ...(mutation.arguments.preambulatory_clauses as string[]).map((text) => ({ section: 'preambulatory' as const, text: String(text).trim() })),
+              ...(mutation.arguments.operative_clauses as string[]).map((text) => ({ section: 'operative' as const, text: String(text).trim() })),
+            ];
+            if (ctx.stagedEffects.documentCreates?.some((document) => document.ownerDelegateId === delegate.id && document.documentType === 'position_paper')) throw Object.assign(new Error('Only one position-paper write is accepted per preparation round.'), { code: 'duplicate_mutation' });
+            if (!existing) {
+              if (expectedRevision !== 0) throw Object.assign(new Error('The position paper has not been created; expected_revision must be 0.'), { code: 'revision_conflict' });
+              const content = {
+                title, topic,
+                preambulatoryClauses: clauses.filter((clause) => clause.section === 'preambulatory').map((clause, index) => ({ id: `pp_${delegate.id}_p_${index + 1}`, kind: 'preambulatory' as const, orderKey: String(index + 1).padStart(6, '0'), text: clause.text, revision: 0, subclauses: [] })),
+                operativeClauses: clauses.filter((clause) => clause.section === 'operative').map((clause, index) => ({ id: `pp_${delegate.id}_o_${index + 1}`, kind: 'operative' as const, orderKey: String(index + 1).padStart(6, '0'), text: clause.text, revision: 0, subclauses: [] })),
+              };
+              const proposal = service.createDocument({ runId: run.id, delegateId: delegate.id, documentType: 'position_paper', title, topic, context: 'preparation', content });
+              ctx.stagedEffects.documentCreates = [...(ctx.stagedEffects.documentCreates ?? []), ...(proposal.effects.documentCreates ?? [])];
+              ctx.stagedEvents.push(...proposal.events);
+              toolResult = { ok: true, data: { staged: true, documentId: proposal.effects.documentCreates?.[0]?.id, revision: 0 } };
+            } else {
+              if (expectedRevision !== existing.currentRevision) throw Object.assign(new Error(`The position paper is at revision ${existing.currentRevision}.`), { code: 'revision_conflict' });
+              const current = service.getRevision(run.id, existing.id, existing.currentRevision);
+              if (!current) throw new Error('The current position-paper revision is unavailable.');
+              const operations = positionPaperReplaceOperations(current.content, { title, topic, clauses }, existing.id, existing.currentRevision);
+              if (!operations.length) toolResult = { ok: true, data: { staged: false, documentId: existing.id, revision: existing.currentRevision, unchanged: true } };
+              else {
+                const proposal = service.settleAndStageDocumentOperations({ runId: run.id, delegateId: delegate.id, documentId: existing.id, opportunityId, rationale: 'Agent preparation position-paper revision', operations, context: 'preparation', controllerType: 'delegate', attemptId: links.attemptId, activityId: links.activityId, invocationId: mutationInvocationId });
+                for (const key of ['documentOperationResults','documentRevisionCreates','documentConflictChanges','documentLockChanges','documentStatusChanges'] as const) {
+                  const values = proposal.effects[key];
+                  if (values?.length) (ctx.stagedEffects[key] as unknown[]) = [...((ctx.stagedEffects[key] as unknown[] | undefined) ?? []), ...values];
+                }
+                ctx.stagedEvents.push(...proposal.events);
+                toolResult = { ok: true, data: { staged: true, documentId: existing.id, revision: existing.currentRevision + 1 } };
+              }
+            }
+          } catch (error) {
+            toolResult = toolError(String((error as { code?: string }).code ?? 'invalid_arguments') as 'invalid_arguments', error instanceof Error ? error.message : String(error), true);
+          }
+          this.store.updateToolCallResult(run.id, mutation.id, JSON.stringify(toolResult), mutationInvocationId);
+          const contentResult = JSON.stringify(toolResult); messages.push(toolMessage(mutation.id, contentResult)); storeToolMessage(this.store, run.id, delegate.id, phase, mutation.id, contentResult, links);
+          if (!toolResult.ok) { if (correctionUsed) return { ...this.safeResolution(reason, opportunityId), modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites: [] }; correctionUsed = true; continue; }
+          continue;
+        }
+        if (mutation.name === 'set_draft_resolution_role') {
+          let toolResult: ToolResult;
+          try {
+            if (!ctx) throw new Error('Draft-resolution role changes require an active resolution attempt.');
+            const proposed = new DocumentService(this.store, new SqliteDocumentRepository(this.store.db)).setRoles({ runId: run.id, documentId: String(mutation.arguments.draft_resolution_id), delegateId: delegate.id, role: String(mutation.arguments.role) as 'sponsor'|'signatory', action: String(mutation.arguments.action) as 'add'|'remove' });
+            ctx.stagedEffects.documentRoleChanges = [...(ctx.stagedEffects.documentRoleChanges ?? []), ...(proposed.effects.documentRoleChanges ?? [])];
+            ctx.stagedEvents.push(...proposed.events);
+            toolResult = { ok: true, data: { documentId: String(mutation.arguments.draft_resolution_id), role: mutation.arguments.role, action: mutation.arguments.action } };
+          } catch (error) {
+            toolResult = toolError('procedure_invalid', error instanceof Error ? error.message : String(error), true);
+          }
+          this.store.updateToolCallResult(run.id, mutation.id, JSON.stringify(toolResult), mutationInvocationId);
+          const contentResult = JSON.stringify(toolResult); messages.push(toolMessage(mutation.id, contentResult)); storeToolMessage(this.store, run.id, delegate.id, phase, mutation.id, contentResult, links);
+          if (!toolResult.ok) { if (correctionUsed) return { ...this.safeResolution(reason, opportunityId), modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites: [] }; correctionUsed = true; continue; }
+          continue;
+        }
         const { toolResult, kind, revision, content, codePoints } = this.memory.evaluateMutation(run, delegate.id, phase, mutation, memoryWrites);
         this.trace.toolEvent(run, links, mutationInvocationId, mutation.id, mutation.name, mutation.arguments, toolResult.ok ? 'tool.call_completed' : 'tool.call_failed', toolResult.ok ? 'completed' : String(toolResult.error?.code));
         const mutationNode = this.trace.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${mutation.id}:${continuation}`);
@@ -109,6 +244,25 @@ export class ToolLoopService {
         assertActive(ctx?.signal);
         memoryWrites.push({ kind, delegateId: delegate.id, content, codePoints }); ctx?.stagedWrites.push({ kind, delegateId: delegate.id, content, codePoints });
         this.memory.artifactEvent(run, links, mutationInvocationId, 'artifact.write_staged', kind, delegate.id, { revision, codePoints }); if (kind === 'research') return { ...result, modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites }; continue;
+      }
+      const extensionCalls = result.toolCalls.filter((call) => !TOOL_NAMES.includes(call.name as ToolName));
+      if (extensionCalls.length) {
+        let failed = false;
+        for (const call of extensionCalls) {
+          assertActive(ctx?.signal);
+          const invocationId = this.provider.invocationId(run, links, continuation);
+          this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, 'tool.call_started', 'running');
+          const toolResult = await this.provider.executeExtensionTool(run, delegate, reason, call as ToolCallInput, ctx?.signal ?? new AbortController().signal);
+          this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, toolResult.ok ? 'tool.call_completed' : 'tool.call_failed', toolResult.ok ? 'completed' : toolResult.error.code);
+          this.store.updateToolCallResult(run.id, call.id, JSON.stringify(toolResult), invocationId);
+          const content = JSON.stringify(toolResult);
+          messages.push(toolMessage(call.id, content));
+          storeToolMessage(this.store, run.id, delegate.id, phase, call.id, content, links);
+          failed ||= !toolResult.ok;
+        }
+        if (failed && correctionUsed) return { ...this.safeResolution(reason, opportunityId), modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites: [] };
+        if (failed) correctionUsed = true;
+        continue;
       }
       if (!resultData.readOnly) return { ...result, modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites };
       const readBatch = result.toolCalls.filter((call) => conferenceReadTools.has(call.name)).length;

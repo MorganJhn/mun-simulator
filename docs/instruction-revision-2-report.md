@@ -12,7 +12,7 @@ authorization, control-semantics, or trace changes (scope guard §22).
 
 ## 2. Final SHA
 
-`FINAL_SHA` (filled after the gate commit)
+`4586dc4`
 
 ## 3. Files changed, grouped by revision
 

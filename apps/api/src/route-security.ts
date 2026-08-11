@@ -94,6 +94,10 @@ export const ROUTE_SECURITY: Record<string, RouteSecurity> = {
   'GET /api/v2/runs/:runId/activities/:activityId': 'operator',
   'GET /api/v2/runs/:runId/activities/:activityId/trace': 'operator',
   'GET /api/v2/runs/:runId/steps/:stepId': 'operator',
+  // §revision 2.0 D: direct historical navigation (step anchor lookup) —
+  // operator-only; the committee-public record stays read-only-surface
+  // limited to the classified routes below.
+  'GET /api/v2/runs/:runId/stream-anchor': 'operator',
 
   // ---- run record surfaces ----
   // §post-remediation Revision A: committee-public record routes (GET-only,

@@ -569,6 +569,36 @@ export class SqliteStreamMomentRepository implements StreamMomentRepository {
     const row = this.stmt(`SELECT 1 FROM stream_moments WHERE run_id=? AND projector_name=? AND projection_generation=COALESCE((SELECT active_generation FROM stream_projection_state WHERE run_id=stream_moments.run_id AND projector_name=stream_moments.projector_name),0)${filter} AND (first_stream_seq>? OR (first_stream_seq=? AND id>?)) ORDER BY first_stream_seq,id LIMIT 1`).get(runId, projectorName, after.firstStreamSeq, after.firstStreamSeq, after.id);
     return row !== undefined;
   }
+  /** §revision 2.0 D: fetch one moment by its (run, id) under the ACTIVE
+   * generation — used to materialize the anchor of a historical page. */
+  momentAt(runId: string, cursor: MomentCursor, projectorName = 'committee-stream-v1'): StreamMoment | undefined {
+    const row = this.db.prepare("SELECT * FROM stream_moments WHERE id=? AND run_id=? AND projector_name=? AND projection_generation=COALESCE((SELECT active_generation FROM stream_projection_state WHERE run_id=stream_moments.run_id AND projector_name=stream_moments.projector_name),0)").get(cursor.id, runId, projectorName) as Record<string, unknown> | undefined;
+    return row ? this.mapRow(row) : undefined;
+  }
+  /** §revision 2.0 D: persisted step→moment lookup — the FIRST stream moment
+   * of the committed step. The step_boundary moment sorts at the step's
+   * first event, so it IS the step's first moment; the join on the step id
+   * resolves the seq without scanning all moments or parsing metadata. */
+  anchorForStep(runId: string, stepSeq: number, projectorName = 'committee-stream-v1'): MomentCursor | undefined {
+    const row = this.db.prepare(`
+      SELECT m.first_stream_seq AS firstStreamSeq, m.id AS id
+      FROM stream_moments m
+      JOIN resolution_steps s ON s.id = m.committed_step_id
+      WHERE m.run_id=? AND m.projector_name=? AND m.projection_generation=COALESCE((SELECT active_generation FROM stream_projection_state WHERE run_id=m.run_id AND projector_name=m.projector_name),0)
+        AND m.kind='step_boundary' AND s.step_seq=?
+      ORDER BY m.first_stream_seq, m.id LIMIT 1
+    `).get(runId, projectorName, stepSeq) as { firstStreamSeq: number; id: string } | undefined;
+    return row !== undefined ? { firstStreamSeq: row.firstStreamSeq, id: row.id } : undefined;
+  }
+  /** §revision 2.0 D: the historical ANCHOR page — the page whose NEWEST
+   * moment is `anchor`: the `limit-1` moments immediately before it plus the
+   * anchor itself. The before-set of an immutable cursor never shifts, so
+   * the page is stable even while newer moments append. */
+  listEndingAt(runId: string, anchor: MomentCursor, limit: number, publicOnly = false, projectorName = 'committee-stream-v1'): StreamMoment[] {
+    const before = this.listBefore(runId, anchor, Math.max(0, limit - 1), publicOnly, projectorName);
+    const anchorMoment = this.momentAt(runId, anchor, projectorName);
+    return anchorMoment !== undefined ? [...before, anchorMoment] : before;
+  }
   countForRun(runId: string, publicOnly = false, projectorName = 'committee-stream-v1'): number {
     const filter = publicOnly ? " AND visibility IN ('public','system')" : '';
     return (this.stmt(`SELECT COUNT(*) AS n FROM stream_moments WHERE run_id=? AND projector_name=? AND projection_generation=COALESCE((SELECT active_generation FROM stream_projection_state WHERE run_id=stream_moments.run_id AND projector_name=stream_moments.projector_name),0)${filter}`).get(runId, projectorName) as { n: number }).n;

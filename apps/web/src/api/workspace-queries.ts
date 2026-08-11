@@ -13,6 +13,7 @@ import type {
   ResolutionStep,
   RunControlView,
   StepDetail,
+  StreamAnchorResponse,
   StreamMoment,
   StreamSnapshot,
   ToolCallRecord,
@@ -20,9 +21,22 @@ import type {
 } from '../types.js';
 import { queryClient } from '../query.js';
 import { apiRequest } from './client.js';
-import { workspaceKeys, STREAM_PAGE_SIZE, MAX_RETAINED_OLDER_PAGES } from './query-keys.js';
+import { workspaceKeys, workspaceFamily, STREAM_PAGE_SIZE, MAX_RETAINED_OLDER_PAGES, MAX_HISTORICAL_WINDOW_PAGES } from './query-keys.js';
 import { toolReasoningRowsFromTrace } from '../view-models/proceedings.js';
-import { appendOlderPage, atRetentionCap, emptyStreamWindow, nextBeforeCursor, type LoadedStreamWindow } from '../view-models/stream-window.js';
+import {
+  appendOlderPage,
+  atRetentionCap,
+  emptyStreamWindow,
+  historicalAnchorPage,
+  historicalNextNewerCursor,
+  historicalNextOlderCursor,
+  historicalPageRefs,
+  nextBeforeCursor,
+  pushHistoricalNewer,
+  pushHistoricalOlder,
+  type HistoricalStreamWindow,
+  type LoadedStreamWindow,
+} from '../view-models/stream-window.js';
 import type { MomentReasoningRow, MomentToolRow } from '../committeeMoments.model.js';
 
 /** Re-exported for compatibility: the constant lives in query-keys.ts so the
@@ -56,11 +70,15 @@ export function useWorkspaceStream(runId: string | undefined) {
   });
 }
 
+export type StreamWindowMode = 'live' | 'historical';
+
 export type PagedStreamView = {
-  /** All loaded moments, oldest first (older pages + the live latest page). */
+  /** Rendered moments: the live window (live tail + loaded older pages) in
+   * live mode; the bounded historical viewport in historical mode. */
   moments: StreamMoment[];
   latestStreamSeq: number;
   total: number;
+  /** Live mode only: whether the live window has more history to load. */
   hasEarlier: boolean;
   /** §post-remediation Revision B: true when MAX_RETAINED_OLDER_PAGES older
    * pages are loaded AND more history exists — the UI must replace the
@@ -69,6 +87,30 @@ export type PagedStreamView = {
   historyCapReached: boolean;
   loadingEarlier: boolean;
   loadEarlier: () => void;
+  // ---- §revision 2.0 D: historical navigation mode ----
+  mode: StreamWindowMode;
+  /** The committed step the historical viewport is anchored at. */
+  historicalAnchorStep: number | null;
+  /** Anchor resolution in flight (a rewind target is being located). */
+  historicalLoading: boolean;
+  /** A stable error when the anchor could not be resolved (never a silent
+   * timeout). */
+  historicalError: string | null;
+  /** Historical paging in flight. */
+  loadingHistoricalPage: boolean;
+  /** Historical mode: whether older/newer history exists around the window. */
+  hasHistoricalEarlier: boolean;
+  hasHistoricalLater: boolean;
+  /** Select a committed step: direct anchor lookup → bounded historical
+   * window. Always enters historical mode (the live window stays cached for
+   * Return live). */
+  jumpToStep: (step: number) => void;
+  /** Re-issue the last failed anchor resolution. */
+  historicalRetry: () => void;
+  loadHistoricalEarlier: () => void;
+  loadHistoricalNewer: () => void;
+  /** Discard the historical viewport and restore the live window. */
+  returnLive: () => void;
 };
 
 /** §corrective S3: one source of truth for the paged stream. The page DATA
@@ -119,22 +161,40 @@ export function usePagedWorkspaceStream(runId: string | undefined): PagedStreamV
   // instead of a silently missing page).
   const [window, setWindow] = useState<LoadedStreamWindow>(() => emptyStreamWindow());
   const [loadingEarlier, setLoadingEarlier] = useState(false);
+  // §revision 2.0 D: the historical navigation window. Mode is exclusive:
+  // in historical mode the live older-page observers are detached and only
+  // the bounded historical viewport is rendered. The live window stays
+  // cached for instant Return live.
+  const [mode, setMode] = useState<StreamWindowMode>('live');
+  const [historical, setHistorical] = useState<HistoricalStreamWindow | null>(null);
+  const [historicalLoading, setHistoricalLoading] = useState(false);
+  const [historicalError, setHistoricalError] = useState<string | null>(null);
+  const [loadingHistoricalPage, setLoadingHistoricalPage] = useState(false);
+  /** The step the last anchor attempt targeted (kept on failure so the
+   * stable error can offer Retry). */
+  const [pendingAnchorStep, setPendingAnchorStep] = useState<number | null>(null);
 
-  // Drop the loaded-page list when the run changes (the old run's page
-  // caches stay keyed under the old runId and are untouched).
+  // Drop all window state when the run changes (the old run's page caches
+  // stay keyed under the old runId and are untouched).
   useEffect(() => {
     setWindow(emptyStreamWindow());
     setLoadingEarlier(false);
+    setMode('live');
+    setHistorical(null);
+    setHistoricalError(null);
+    setLoadingHistoricalPage(false);
   }, [runId]);
 
-  // Observe every loaded page from the query cache: the App-level SSE patch
-  // updates these entries in place, and the rendered rows follow.
+  // Observe every loaded LIVE page from the query cache: the App-level SSE
+  // patch updates these entries in place, and the rendered rows follow.
   // §post-remediation Revision B: loaded pages are IMMUTABLE snapshots —
   // never auto-refetched on observer mount/focus (each load would duplicate
   // the before= request). SSE patches and explicit command invalidations
   // still refresh them.
-  const pageQueries = useQueries({
-    queries: window.olderPages.map((page) => ({
+  // §revision 2.0 D: in historical mode the live older pages are NOT
+  // observed — only the bounded historical viewport is active.
+  const livePageQueries = useQueries({
+    queries: mode === 'live' ? window.olderPages.map((page) => ({
       queryKey: workspaceKeys.streamPage(runId ?? '', page.cursor, STREAM_PAGE_SIZE),
       queryFn: () => apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?before=${encodeURIComponent(page.cursor)}&limit=${STREAM_PAGE_SIZE}`),
       enabled: Boolean(runId),
@@ -142,7 +202,26 @@ export function usePagedWorkspaceStream(runId: string | undefined): PagedStreamV
       refetchOnMount: false,
       refetchOnReconnect: false,
       refetchOnWindowFocus: false,
-    })),
+    })) : [],
+  });
+
+  // The historical viewport pages. The ANCHOR ref is fetched through the
+  // stream-anchor endpoint (whose page ENDS at the anchor); earlier/newer
+  // refs through the keyset before=/after= cursors. Separate query family:
+  // SSE patches and signal invalidations never touch these keys, so the
+  // viewport stays stable until the user pages or returns live (§8).
+  const historicalQueries = useQueries({
+    queries: mode === 'historical' && historical !== null ? historicalPageRefs(historical).map((page, index) => ({
+      queryKey: workspaceKeys.historicalStreamPage(runId ?? '', page.cursor, STREAM_PAGE_SIZE),
+      queryFn: index === 0 && page.cursor === historical.anchorCursor
+        ? () => apiRequest<StreamAnchorResponse>(`/api/v2/runs/${runId}/stream-anchor?stepSeq=${historical.anchorStep}&limit=${STREAM_PAGE_SIZE}`).then((response) => response.page)
+        : () => apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?before=${encodeURIComponent(page.cursor)}&limit=${STREAM_PAGE_SIZE}`),
+      enabled: Boolean(runId),
+      staleTime: Infinity,
+      refetchOnMount: false,
+      refetchOnReconnect: false,
+      refetchOnWindowFocus: false,
+    })) : [],
   });
 
   // §post-remediation Revision B: the next `before` cursor comes from the
@@ -164,37 +243,154 @@ export function usePagedWorkspaceStream(runId: string | undefined): PagedStreamV
         queryFn: () => apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?before=${encodeURIComponent(nextBefore)}&limit=${STREAM_PAGE_SIZE}`),
       })
       .then((snapshot) => {
-        setWindow((current) => appendOlderPage(current, nextBefore, snapshot.olderCursor, MAX_RETAINED_OLDER_PAGES));
+        setWindow((current) => appendOlderPage(current, nextBefore, snapshot, MAX_RETAINED_OLDER_PAGES));
       })
       .finally(() => setLoadingEarlier(false));
   }, [runId, loadingEarlier, nextBefore, window]);
 
+  // §revision 2.0 D: enter the historical viewport at a committed step.
+  // Direct anchor lookup (persisted, one request) — never a page walk.
+  const jumpToStep = useCallback((step: number) => {
+    if (!runId) return;
+    setHistoricalLoading(true);
+    setHistoricalError(null);
+    setHistorical(null);
+    setPendingAnchorStep(step);
+    void queryClient
+      .fetchQuery({
+        queryKey: workspaceKeys.streamAnchor(runId, step),
+        queryFn: () => apiRequest<StreamAnchorResponse>(`/api/v2/runs/${runId}/stream-anchor?stepSeq=${step}&limit=${STREAM_PAGE_SIZE}`),
+        staleTime: Infinity,
+      })
+      .then((response) => {
+        // Materialize the anchor page into the historical cache so the
+        // observer below renders it (the anchor endpoint's page ENDS at
+        // the anchor — it is not reachable through before=/after=).
+        queryClient.setQueryData(workspaceKeys.historicalStreamPage(runId, response.cursor, STREAM_PAGE_SIZE), response.page);
+        setHistorical(historicalAnchorPage(response.stepSeq, response.cursor, response.page));
+        setMode('historical');
+      })
+      .catch(() => {
+        setHistoricalError(`Step ${step} could not be located in the stream record. Try again or rewind to a different step.`);
+      })
+      .finally(() => setHistoricalLoading(false));
+  }, [runId]);
+
+  const historicalRetry = useCallback(() => {
+    if (historicalError !== null && pendingAnchorStep !== null) {
+      jumpToStep(pendingAnchorStep);
+    }
+  }, [historicalError, pendingAnchorStep, jumpToStep]);
+
+  // §revision 2.0 D: bounded earlier/newer movement inside the historical
+  // viewport. Each page is fetched by cursor and appended to its edge;
+  // the OPPOSITE edge is evicted once the window cap would be exceeded
+  // (the UI is explicitly operating a bounded historical viewport).
+  const loadHistoricalEarlier = useCallback(() => {
+    if (!runId || historical === null || loadingHistoricalPage) return;
+    const cursor = historicalNextOlderCursor(historical);
+    if (cursor === null) return;
+    setLoadingHistoricalPage(true);
+    void queryClient
+      .fetchQuery({
+        queryKey: workspaceKeys.historicalStreamPage(runId, cursor, STREAM_PAGE_SIZE),
+        queryFn: () => apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?before=${encodeURIComponent(cursor)}&limit=${STREAM_PAGE_SIZE}`),
+      })
+      .then((snapshot) => {
+        setHistorical((current) => current === null ? current : pushHistoricalOlder(current, cursor, snapshot, MAX_HISTORICAL_WINDOW_PAGES));
+      })
+      .finally(() => setLoadingHistoricalPage(false));
+  }, [runId, historical, loadingHistoricalPage]);
+
+  const loadHistoricalNewer = useCallback(() => {
+    if (!runId || historical === null || loadingHistoricalPage) return;
+    const cursor = historicalNextNewerCursor(historical);
+    if (cursor === null) return;
+    setLoadingHistoricalPage(true);
+    void queryClient
+      .fetchQuery({
+        queryKey: workspaceKeys.historicalStreamPage(runId, cursor, STREAM_PAGE_SIZE),
+        queryFn: () => apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?after=${encodeURIComponent(cursor)}&limit=${STREAM_PAGE_SIZE}`),
+      })
+      .then((snapshot) => {
+        setHistorical((current) => current === null ? current : pushHistoricalNewer(current, cursor, snapshot, MAX_HISTORICAL_WINDOW_PAGES));
+      })
+      .finally(() => setLoadingHistoricalPage(false));
+  }, [runId, historical, loadingHistoricalPage]);
+
+  const returnLive = useCallback(() => {
+    if (!runId) return;
+    // Discard the historical viewport: its pages are immutable snapshots
+    // and must not linger in the active cache (bounded memory).
+    queryClient.removeQueries({ queryKey: workspaceFamily(runId, 'historical-stream-page') });
+    queryClient.removeQueries({ queryKey: workspaceFamily(runId, 'stream-anchor') });
+    setHistorical(null);
+    setHistoricalError(null);
+    setHistoricalLoading(false);
+    setLoadingHistoricalPage(false);
+    setPendingAnchorStep(null);
+    setMode('live');
+    // Revalidate the live edge (the SSE patch usually has it fresh; the
+    // revalidation covers a reconnect gap).
+    void queryClient.invalidateQueries({ queryKey: workspaceKeys.stream(runId) });
+  }, [runId]);
+
   // `useQueries` returns a new result array on every caller render. Preserve
-  // the page-data array when its members did not change, or an inspector-only
-  // state update would rebuild every stream moment and all proceedings rows.
-  const pageDataNow = pageQueries.map((query) => query.data).filter((data): data is StreamSnapshot => data !== undefined);
-  const stablePageDataRef = useRef<StreamSnapshot[]>([]);
-  const previousPageData = stablePageDataRef.current ?? [];
+  // the page-data arrays when their members did not change, or an
+  // inspector-only state update would rebuild every stream moment and all
+  // proceedings rows.
+  const livePageDataNow = livePageQueries.map((query) => query.data).filter((data): data is StreamSnapshot => data !== undefined);
+  const stableLivePageDataRef = useRef<StreamSnapshot[]>([]);
+  const previousLivePageData = stableLivePageDataRef.current ?? [];
   if (
-    previousPageData.length !== pageDataNow.length
-    || pageDataNow.some((page, index) => previousPageData[index] !== page)
+    previousLivePageData.length !== livePageDataNow.length
+    || livePageDataNow.some((page, index) => previousLivePageData[index] !== page)
   ) {
-    stablePageDataRef.current = pageDataNow;
+    stableLivePageDataRef.current = livePageDataNow;
   }
-  const stablePageData = stablePageDataRef.current;
+  const stableLivePageData = stableLivePageDataRef.current;
+
+  const historicalPageDataNow = historicalQueries.map((query) => query.data).filter((data): data is StreamSnapshot => data !== undefined);
+  const stableHistoricalPageDataRef = useRef<StreamSnapshot[]>([]);
+  const previousHistoricalPageData = stableHistoricalPageDataRef.current ?? [];
+  if (
+    previousHistoricalPageData.length !== historicalPageDataNow.length
+    || historicalPageDataNow.some((page, index) => previousHistoricalPageData[index] !== page)
+  ) {
+    stableHistoricalPageDataRef.current = historicalPageDataNow;
+  }
+  const stableHistoricalPageData = stableHistoricalPageDataRef.current;
+
   const moments = useMemo(
-    () => mergeStreamPages(stablePageData, live.data),
-    [stablePageData, live.data],
+    () => mode === 'historical'
+      ? mergeStreamPages(stableHistoricalPageData, undefined)
+      : mergeStreamPages(stableLivePageData, live.data),
+    [mode, stableHistoricalPageData, stableLivePageData, live.data],
   );
+
+  const hasHistoricalEarlier = historical !== null && historicalNextOlderCursor(historical) !== null;
+  const hasHistoricalLater = historical !== null && historicalNextNewerCursor(historical) !== null;
 
   return {
     moments,
     latestStreamSeq: live.data?.latestStreamSeq ?? 0,
-    total: live.data?.total ?? 0,
+    total: mode === 'historical' ? (historicalPageDataNow[historicalPageDataNow.length - 1]?.total ?? live.data?.total ?? 0) : live.data?.total ?? 0,
     hasEarlier,
     historyCapReached,
     loadingEarlier,
     loadEarlier,
+    mode,
+    historicalAnchorStep: historical?.anchorStep ?? null,
+    historicalLoading,
+    historicalError,
+    loadingHistoricalPage,
+    hasHistoricalEarlier,
+    hasHistoricalLater,
+    jumpToStep,
+    historicalRetry,
+    loadHistoricalEarlier,
+    loadHistoricalNewer,
+    returnLive,
   };
 }
 

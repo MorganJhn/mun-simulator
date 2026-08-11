@@ -286,41 +286,34 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   // for terminal runs (committed steps are contiguous 1..stepSeq by
   // integrity) — no run-wide steps fetch; the loaded-page numbers cover the
   // live edge.
+  // §revision 2.0 D: the rewind picker offers EVERY committed step. Direct
+  // anchor retrieval makes every committed step retrievable (the persisted
+  // step→moment lookup resolves any step ≤ stepSeq), so the picker never
+  // advertises an unretrievable target — for live AND terminal runs.
   const stepNumbers = useMemo(() => {
     const numbers = new Set(stepsVm.map((stepVm) => stepVm.step));
-    if (run?.status === 'completed' || run?.status === 'failed') {
-      for (let step = 1; step <= (run.stepSeq ?? 0); step += 1) numbers.add(step);
-    }
+    const committed = run?.stepSeq ?? 0;
+    for (let step = 1; step <= committed; step += 1) numbers.add(step);
     return [...numbers].sort((a, b) => a - b);
-  }, [stepsVm, run?.status, run?.stepSeq]);
+  }, [stepsVm, run?.stepSeq]);
   const liveActivityFor = useCallback(
     (delegateId: string) => liveActivities.find((item) => item.delegateId === delegateId) ?? undefined,
     [liveActivities],
   );
 
-  // §remediation S2: a rewind to a step outside the loaded pages keeps
-  // loading earlier pages until the target section exists (or the stream is
-  // fully loaded). The surface flashes the section once it renders.
+  // §revision 2.0 D: a rewind/jump selection resolves DIRECTLY — the anchor
+  // endpoint locates the committed step in the persisted stream record and
+  // the bounded historical viewport renders it. The old 350ms
+  // `loadEarlier()` retry loop is gone: it dead-ended at the retention cap
+  // (the picker advertised steps the capped loader could never reach).
+  // The stream flashes the section once the historical window renders it.
   useEffect(() => {
     if (!jumpRequest) return;
-    if (stepsVm.some((stepVm) => stepVm.step === jumpRequest.step)) return;
-    // Nothing further to load (stream still resolving or fully loaded): the
-    // effect re-runs when the page set grows, so this is not a dead end.
-    if (!pagedStream.hasEarlier) return;
-    let attempts = 0;
-    const interval = window.setInterval(() => {
-      attempts += 1;
-      if (stepsVm.some((stepVm) => stepVm.step === jumpRequest.step) || attempts > 20) {
-        window.clearInterval(interval);
-        return;
-      }
-      pagedStream.loadEarlier();
-    }, 350);
-    return () => window.clearInterval(interval);
-    // The effect re-arms on every page growth (stepsVm) and on the live-edge
-    // total (hasEarlier), so the closure always sees current data.
+    pagedStream.jumpToStep(jumpRequest.step);
+    // Re-arm only when a NEW jump is selected (the nonce changes); the
+    // anchor fetch + window render happen inside the hook.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [jumpRequest, stepsVm, pagedStream.hasEarlier]);
+  }, [jumpRequest?.nonce]);
 
   const terminal = run?.status === 'completed' || run?.status === 'failed';
   const live = run?.status === 'running' || run?.status === 'paused';
@@ -771,6 +764,18 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
             historyCapReached={pagedStream.historyCapReached}
             loadingEarlier={pagedStream.loadingEarlier}
             onLoadEarlier={pagedStream.loadEarlier}
+            // §revision 2.0 D: direct historical navigation.
+            mode={pagedStream.mode}
+            historicalAnchorStep={pagedStream.historicalAnchorStep}
+            historicalLoading={pagedStream.historicalLoading}
+            historicalError={pagedStream.historicalError}
+            hasHistoricalEarlier={pagedStream.hasHistoricalEarlier}
+            hasHistoricalLater={pagedStream.hasHistoricalLater}
+            loadingHistoricalPage={pagedStream.loadingHistoricalPage}
+            onLoadHistoricalEarlier={pagedStream.loadHistoricalEarlier}
+            onLoadHistoricalNewer={pagedStream.loadHistoricalNewer}
+            onHistoricalRetry={pagedStream.historicalRetry}
+            onReturnLiveFromHistorical={pagedStream.returnLive}
             onPreviewActivity={previewActivity}
             sessionsActive={selection.kind === 'sessions'}
             onOpenSessions={() => {

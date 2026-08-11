@@ -8,10 +8,17 @@ import { resolve } from 'node:path';
 // so the built UI authenticates as the operator exactly like the dev e2e
 // server does. preview.proxy is required: server.proxy does not carry over
 // to preview.
+// §revision 2.0 E: this is a TEST build — VITE_E2E=1 marks it as such so the
+// scaled paging e2e (stream-paging.spec.ts) can shrink budgets via
+// localStorage. The real production build (vite.config.ts) never defines
+// VITE_E2E and therefore ignores paging overrides entirely.
 export default defineConfig({
   root: resolve(import.meta.dirname),
   plugins: [react()],
-  define: { 'import.meta.env.VITE_OPERATOR_TOKEN': JSON.stringify('e2e-operator-token') },
+  define: {
+    'import.meta.env.VITE_OPERATOR_TOKEN': JSON.stringify('e2e-operator-token'),
+    'import.meta.env.VITE_E2E': JSON.stringify('1'),
+  },
   build: { outDir: 'dist', emptyOutDir: true },
   preview: {
     host: '127.0.0.1',

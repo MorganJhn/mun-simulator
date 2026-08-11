@@ -10,14 +10,36 @@
  * override via localStorage (`munStreamPageSize`, `munMaxRetainedOlderPages`)
  * so the e2e can cross the retention cap with a scaled-down budget; the
  * production default stays 200 moments / 12 older pages. The values are read
- * once at module load (before any page fetch). */
+ * once at module load (before any page fetch).
+ *
+ * §revision 2.0 E: production paging budgets are NOT user-scalable. The
+ * override is honored ONLY in test builds (vitest MODE=test, or the e2e
+ * build with VITE_E2E=1), and even there it is CLAMPED DOWNWARD — a browser
+ * can shrink the budget, never raise it. Production ignores localStorage
+ * paging overrides entirely, so the bounded-runtime invariant cannot be
+ * defeated through browser storage. */
+export function resolveScaledConstant(raw: string | null, fallback: number, allowScaling: boolean): number {
+  if (!allowScaling) return fallback;
+  if (raw === null) return fallback;
+  const requested = Number(raw);
+  if (!Number.isFinite(requested) || requested <= 0) return fallback;
+  // Clamp DOWNWARD only: tests may scale limits down, never up.
+  return Math.min(fallback, Math.floor(requested));
+}
+
+/** True only in test builds: vitest MODE is 'test'; the e2e dev/preview
+ * server defines VITE_E2E=1 (apps/web/vite.e2e.config.ts / vite.prod.config.ts).
+ * Production (vite.config.ts plain builds) is never test mode. */
+const allowScaledPaging = (() => {
+  if (typeof import.meta === 'undefined') return false;
+  const env = (import.meta as { env?: Record<string, string | undefined> }).env;
+  return env?.MODE === 'test' || env?.VITE_E2E === '1';
+})();
+
 function scaledConstant(name: string, fallback: number): number {
   try {
     if (typeof localStorage === 'undefined') return fallback;
-    const raw = localStorage.getItem(name);
-    if (raw === null) return fallback;
-    const value = Number(raw);
-    return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
+    return resolveScaledConstant(localStorage.getItem(name), fallback, allowScaledPaging);
   } catch {
     return fallback;
   }
@@ -31,6 +53,12 @@ export const STREAM_PAGE_SIZE = scaledConstant('munStreamPageSize', 200);
  * ever evicted, so the loaded window is always contiguous with the live
  * edge. */
 export const MAX_RETAINED_OLDER_PAGES = scaledConstant('munMaxRetainedOlderPages', 12);
+
+/** §revision 2.0 D: the HISTORICAL navigation window cap (total pages:
+ * anchor + older + newer). Fixed — never localStorage-overridable: the
+ * historical viewport must stay bounded regardless of test seams, and deep
+ * history is reached by direct anchoring, not by accumulating pages. */
+export const MAX_HISTORICAL_WINDOW_PAGES = 5;
 
 export const runKeys = {
   all: ['runs'] as const,
@@ -71,6 +99,17 @@ export const workspaceKeys = {
    * the live tail grows while older pages stay anchored, and offsets would
    * shift underneath already-loaded pages. */
   streamPage: (runId: string, cursor: string, limit: number) => ['workspace', runId, 'stream-page', cursor, limit] as const,
+
+  /** §revision 2.0 D: the direct historical anchor — one committed step
+   * resolved to its first stream moment (persisted lookup; the response
+   * also carries the bounded anchor page ending at that moment). */
+  streamAnchor: (runId: string, stepSeq: number) => ['workspace', runId, 'stream-anchor', stepSeq] as const,
+
+  /** §revision 2.0 D: one page of the HISTORICAL window. A separate family
+   * from `stream-page` so live SSE patches and live signal invalidations
+   * never mutate the historical viewport — historical pages are immutable
+   * snapshots that only change through explicit earlier/newer paging. */
+  historicalStreamPage: (runId: string, cursor: string, limit: number) => ['workspace', runId, 'historical-stream-page', cursor, limit] as const,
 
   /** Provider call records (Diagnostics · Calls tab only). */
   calls: (runId: string) => ['workspace', runId, 'calls'] as const,

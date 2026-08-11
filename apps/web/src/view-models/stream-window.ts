@@ -17,6 +17,10 @@ export interface StreamPageRef {
   /** The older cursor this page advertises: null means the record is
    * drained — nothing further exists before this page. */
   olderCursor: string | null;
+  /** §revision 2.0 D: the newer cursor this page advertises (for the
+   * historical window's Load-newer movement). Null when the record has
+   * nothing newer than this page. */
+  newerCursor: string | null;
 }
 
 export interface LoadedStreamWindow {
@@ -55,8 +59,103 @@ export function nextBeforeCursor(window: LoadedStreamWindow, liveOlderCursor: st
 /** Append a newly fetched page. NEVER evicts: when the cap is reached the
  * append is refused, so the window is always contiguous. Duplicate cursors
  * are no-ops. */
-export function appendOlderPage(window: LoadedStreamWindow, cursor: string, olderCursor: string | null, maxOlderPages: number): LoadedStreamWindow {
+export function appendOlderPage(window: LoadedStreamWindow, cursor: string, snapshot: { olderCursor: string | null; newerCursor: string | null }, maxOlderPages: number): LoadedStreamWindow {
   if (window.olderPages.some((page) => page.cursor === cursor)) return window;
   if (window.olderPages.length >= maxOlderPages) return window;
-  return { olderPages: [...window.olderPages, { cursor, olderCursor }] };
+  return { olderPages: [...window.olderPages, { cursor, olderCursor: snapshot.olderCursor, newerCursor: snapshot.newerCursor }] };
+}
+
+// ---------------------------------------------------------------------------
+// §revision 2.0 D: the HISTORICAL navigation window — a bounded viewport
+// around a requested committed step, independent of the live-adjacent
+// retention cap. The window is anchored at the step's first stream moment;
+// pages move earlier/newer ONLY by explicit user action and NEVER walk the
+// full run. Own cap: MAX_HISTORICAL_WINDOW_PAGES total (anchor + older +
+// newer). When the cap is exceeded by paging, the OPPOSITE edge is evicted
+// — acceptable because the UI is explicitly operating a bounded historical
+// viewport (§7), never pretending the path to the live edge is loaded.
+// ---------------------------------------------------------------------------
+
+export interface HistoricalStreamWindow {
+  /** The committed step this window is anchored at. */
+  anchorStep: number;
+  /** The opaque anchor cursor (the step's first stream moment). */
+  anchorCursor: string;
+  /** Pages strictly older than the anchor page, ordered OLDEST first. */
+  olderPages: StreamPageRef[];
+  /** The page ending at the anchor (its newest moment is the step's first
+   * stream moment). */
+  anchorPage: StreamPageRef;
+  /** Pages strictly newer than the anchor page, ordered oldest first. */
+  newerPages: StreamPageRef[];
+}
+
+/** The historical page ref for the snapshot served as the anchor. */
+export function historicalAnchorPage(anchorStep: number, anchorCursor: string, snapshot: { olderCursor: string | null; newerCursor: string | null }): HistoricalStreamWindow {
+  return {
+    anchorStep,
+    anchorCursor,
+    olderPages: [],
+    anchorPage: { cursor: anchorCursor, olderCursor: snapshot.olderCursor, newerCursor: snapshot.newerCursor },
+    newerPages: [],
+  };
+}
+
+/** All page refs in render order (oldest → newest). */
+export function historicalPageRefs(window: HistoricalStreamWindow): StreamPageRef[] {
+  return [...window.olderPages, window.anchorPage, ...window.newerPages];
+}
+
+/** The page counts stay within the historical cap. */
+export function historicalWindowSize(window: HistoricalStreamWindow): number {
+  return window.olderPages.length + 1 + window.newerPages.length;
+}
+
+/** Load-earlier in the historical viewport: prepend a page strictly older
+ * than the current oldest; evict the NEWEST page (the opposite edge) once
+ * the cap would be exceeded. Refused when the oldest page's olderCursor is
+ * null (drained) or the cursor is already loaded. */
+export function pushHistoricalOlder(window: HistoricalStreamWindow, cursor: string, snapshot: { olderCursor: string | null; newerCursor: string | null }, maxPages: number): HistoricalStreamWindow {
+  if (window.olderPages.some((page) => page.cursor === cursor) || window.anchorPage.cursor === cursor || window.newerPages.some((page) => page.cursor === cursor)) return window;
+  const olderPages = [{ cursor, olderCursor: snapshot.olderCursor, newerCursor: snapshot.newerCursor }, ...window.olderPages];
+  let newerPages = window.newerPages;
+  if (olderPages.length + 1 + newerPages.length > maxPages) {
+    if (newerPages.length > 0) {
+      newerPages = newerPages.slice(0, newerPages.length - 1);
+    } else {
+      // No opposite edge to evict: refuse the append (the viewport stays
+      // within its cap rather than growing without bound).
+      return window;
+    }
+  }
+  return { ...window, olderPages, newerPages };
+}
+
+/** Load-newer in the historical viewport: append a page strictly newer than
+ * the current newest; evict the OLDEST page (the opposite edge) once the cap
+ * would be exceeded. Refused when the newest page's newerCursor is null. */
+export function pushHistoricalNewer(window: HistoricalStreamWindow, cursor: string, snapshot: { olderCursor: string | null; newerCursor: string | null }, maxPages: number): HistoricalStreamWindow {
+  if (window.olderPages.some((page) => page.cursor === cursor) || window.anchorPage.cursor === cursor || window.newerPages.some((page) => page.cursor === cursor)) return window;
+  let olderPages = window.olderPages;
+  const newerPages = [...window.newerPages, { cursor, olderCursor: snapshot.olderCursor, newerCursor: snapshot.newerCursor }];
+  if (olderPages.length + 1 + newerPages.length > maxPages) {
+    if (olderPages.length > 0) {
+      olderPages = olderPages.slice(1);
+    } else {
+      return window;
+    }
+  }
+  return { ...window, olderPages, newerPages };
+}
+
+/** The next `before` cursor in the historical viewport (null = drained). */
+export function historicalNextOlderCursor(window: HistoricalStreamWindow): string | null {
+  const oldest = window.olderPages[0] ?? window.anchorPage;
+  return oldest.olderCursor;
+}
+
+/** The next `after` cursor in the historical viewport (null = drained). */
+export function historicalNextNewerCursor(window: HistoricalStreamWindow): string | null {
+  const newest = window.newerPages[window.newerPages.length - 1] ?? window.anchorPage;
+  return newest.newerCursor;
 }

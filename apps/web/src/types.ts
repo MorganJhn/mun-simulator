@@ -250,6 +250,8 @@ export type { StreamMoment } from '../../../packages/contracts/src/index.js';
  * contracts response type (responses.ts StreamSnapshotResponse),
  * re-exported. */
 export type { StreamSnapshotResponse as StreamSnapshot } from '../../../packages/contracts/src/index.js';
+/** §revision 2.0 D: direct historical navigation response (anchor + page). */
+export type { StreamAnchorResponse } from '../../../packages/contracts/src/index.js';
 
 /** §corrective F1: GET /api/v2/runs/:runId/stream-updates — canonical
  * contracts types (responses.ts), re-exported. */

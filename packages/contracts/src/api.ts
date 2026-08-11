@@ -28,6 +28,12 @@ export const StreamUpdatesQuerySchema = Type.Object({
   limit: Type.Optional(Type.String({ pattern: '^[0-9]+$' })),
   view: Type.Optional(Type.Union([Type.Literal('omniscient'), Type.Literal('public')])),
 }, { additionalProperties: false });
+/** §revision 2.0 D: direct historical navigation query — stepSeq selects
+ * the committed step to anchor on; limit caps the returned page. */
+export const StreamAnchorQuerySchema = Type.Object({
+  stepSeq: Type.String({ pattern: '^[1-9][0-9]*$' }),
+  limit: Type.Optional(Type.String({ pattern: '^[0-9]+$' })),
+}, { additionalProperties: false });
 export const LiveQuerySchema = Type.Object({
   after: Type.Optional(Type.String({ pattern: '^[0-9]+$' })),
   ticket: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),

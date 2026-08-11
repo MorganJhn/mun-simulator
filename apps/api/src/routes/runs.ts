@@ -50,7 +50,13 @@ export function registerRunsRoutes(server: FastifyInstance, app: HarnessApplicat
       for(const key of Object.keys(body))if(key!=='audience')return reply.code(400).send({error:{code:'invalid_request',message:`Unknown export body field '${key}'.`,request_id:request.id,details:{}}});
       const selected=(body as {audience?:unknown}).audience;
       if(selected!==undefined&&selected!=='public'&&selected!=='operator_audit')return reply.code(400).send({error:{code:'invalid_request',message:'Export audience must be public or operator_audit.',request_id:request.id,details:{}}});
-      audience=selected as 'public'|'operator_audit';
+      // §revision 2.0 F: the effective audience is canonicalized HERE — a
+      // missing field keeps the default ('operator_audit') and is NEVER
+      // passed downstream as undefined. Idempotency hashing therefore sees
+      // the same canonical request for the no-body / {} / explicit
+      // operator_audit forms, and a changed audience under one key is a
+      // genuine conflict.
+      if (selected !== undefined) audience = selected;
     }
     return app.executeCommand(runId,key,'export',audience);});
   // §post-remediation Revision A: the export LIST is public_record-class —
@@ -80,7 +86,9 @@ export function registerRunsRoutes(server: FastifyInstance, app: HarnessApplicat
       for(const key of Object.keys(body))if(key!=='audience')return reply.code(400).send({error:{code:'invalid_request',message:`Unknown ticket body field '${key}'.`,request_id:request.id,details:{}}});
       const selected=(body as {audience?:unknown}).audience;
       if(selected!==undefined&&selected!=='operator'&&selected!=='public')return reply.code(400).send({error:{code:'invalid_request',message:'Ticket audience must be operator or public.',request_id:request.id,details:{}}});
-      audience=selected as 'operator'|'public';
+      // §revision 2.0 F: canonicalize here — a missing field keeps the
+      // default; undefined never flows into the mint.
+      if (selected !== undefined) audience = selected;
     }
     const minted=mintTicket(runId,audience);if(minted===null)return reply403(request,reply);return minted;});
 }

@@ -66,6 +66,17 @@ export const StreamSnapshotResponseSchema = Type.Object({
   hasEarlier: Type.Boolean(),
 }, { additionalProperties: false });
 
+/** §revision 2.0 D: direct historical navigation — a committed step resolved
+ * to its first stream moment. `cursor` is opaque (the client never decodes
+ * cursor internals); `page` ends at the anchor and carries the continuation
+ * cursors for bounded earlier/newer movement. */
+export const StreamAnchorResponseSchema = Type.Object({
+  runId: OpaqueId(),
+  stepSeq: Type.Integer({ minimum: 1 }),
+  cursor: Type.String({ minLength: 1 }),
+  page: StreamSnapshotResponseSchema,
+}, { additionalProperties: false });
+
 export const RuntimeEventSchema = Type.Object({
   id: OpaqueId(),
   runId: OpaqueId(),
@@ -527,6 +538,7 @@ export const ChairCommandResponseSchema = Type.Object({
 // ---------------------------------------------------------------------------
 
 export type StreamSnapshotResponse = Static<typeof StreamSnapshotResponseSchema>;
+export type StreamAnchorResponse = Static<typeof StreamAnchorResponseSchema>;
 export type StreamUpdatesResponse = Static<typeof StreamUpdatesResponseSchema>;
 export type RunControlView = Static<typeof RunControlViewSchema>;
 export type RunListResponse = Static<typeof RunListResponseSchema>;

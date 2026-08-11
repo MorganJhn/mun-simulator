@@ -80,6 +80,17 @@ export interface StreamSnapshotPage {
   total: number;
 }
 
+/** §revision 2.0 D: direct historical navigation — a committed step resolved
+ * to its first stream moment. `cursor` is the OPAQUE anchor (the client
+ * never decodes it); `page` is the bounded page ENDING at the anchor
+ * (continuation cursors page earlier/newer from there). */
+export interface StreamAnchorResult {
+  runId: string;
+  stepSeq: number;
+  cursor: string;
+  page: StreamSnapshotPage;
+}
+
 const cursorOf = (moment: StreamMoment): MomentCursor => ({ firstStreamSeq: moment.firstStreamSeq, id: moment.id });
 
 /**
@@ -419,6 +430,34 @@ export class HarnessApplication {
       : null;
     const total = repo.countForRun(runId, committeeRecordOnly);
     return { runId, moments, latestStreamSeq: latest, olderCursor, newerCursor, hasEarlier: olderCursor !== null, total };
+  }
+
+  /** §revision 2.0 D: direct historical navigation — resolve a committed
+   * step to its first stream moment via the persisted step→moment lookup
+   * (no moment scan, no sequential page walk) and return the bounded page
+   * ENDING at that anchor. Operator surface (the web rewind picker). */
+  streamAnchor(runId: string, stepSeq: number, limit = 200): StreamAnchorResult {
+    this.projector.syncTo(runId, this.spine.latestSeq(runId));
+    const repo = new SqliteStreamMomentRepository(this.store.db);
+    const anchor = repo.anchorForStep(runId, stepSeq);
+    if (anchor === undefined) throw new NotFoundError(`No committed step ${stepSeq} in the stream record.`);
+    const pageLimit = Math.max(1, Math.min(200, limit));
+    const moments = repo.listEndingAt(runId, anchor, pageLimit, false);
+    const oldest = moments[0];
+    const newest = moments[moments.length - 1];
+    const olderCursor = oldest !== undefined && repo.hasBefore(runId, cursorOf(oldest), false)
+      ? encodeMomentCursor(cursorOf(oldest))
+      : null;
+    const newerCursor = newest !== undefined && repo.hasAfter(runId, cursorOf(newest), false)
+      ? encodeMomentCursor(cursorOf(newest))
+      : null;
+    const total = repo.countForRun(runId, false);
+    return {
+      runId,
+      stepSeq,
+      cursor: encodeMomentCursor(anchor),
+      page: { runId, moments, latestStreamSeq: this.spine.latestSeq(runId), olderCursor, newerCursor, hasEarlier: olderCursor !== null, total },
+    };
   }
 
   /** §10.2: incremental stream updates paged by the runtime-event sequence. */

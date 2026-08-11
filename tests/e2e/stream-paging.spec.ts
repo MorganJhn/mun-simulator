@@ -211,7 +211,10 @@ test('a loaded older page stays stable while live updates flow (§post-remediati
   const loadEarlier = page.getByRole('button', { name: 'Load earlier events', exact: true });
   await expect(loadEarlier).toBeVisible();
   await loadEarlier.click();
-  await expect.poll(() => beforeRequests.length, { timeout: 15000 }).toBe(1);
+  // ONE DISTINCT page loads. A late SSE-replay signal may legitimately
+  // refetch the same page in place (same cursor), so count DISTINCT
+  // cursors — the loaded page SET must stay exactly one.
+  await expect.poll(() => new Set(beforeRequests).size, { timeout: 15000 }).toBe(1);
   await expect(page.getByRole('button', { name: 'Loading earlier events…', exact: true })).toHaveCount(0, { timeout: 15000 });
   const oldestSection = page.locator('.stream-step-section').first();
   const capturedLabel = await oldestSection.locator('.stream-step__label').first().textContent();
@@ -230,4 +233,60 @@ test('a loaded older page stays stable while live updates flow (§post-remediati
   expect(new Set(beforeRequests).size).toBe(1);
   await expect(oldestSection).toBeVisible();
   await expect(oldestSection.locator('.stream-step__label').first()).toHaveText(capturedLabel ?? '');
+});
+
+test('rewind beyond the retention cap resolves directly and returns live (§post-remediation Revision D)', async ({ page }) => {
+  // Scaled paging budget (page size 5, cap 3 older pages): with 38+
+  // committed steps the loaded window covers only the newest pages — the
+  // rewind target is older than every retained page.
+  await page.addInitScript(() => {
+    localStorage.setItem('munStreamPageSize', '5');
+    localStorage.setItem('munMaxRetainedOlderPages', '3');
+  });
+  const run = await createRun(page, 'rewind-beyond-cap');
+  let stepSeq = 0;
+  for (let attempt = 0; attempt < 90; attempt += 1) {
+    const info = (await apiGet<{ status: string; stepSeq: number }>(page, `/api/v1/runs/${run.id}`));
+    stepSeq = info.stepSeq;
+    if (info.status === 'completed') break;
+    await advance(page, 'run_to_pause', run.id);
+    await page.waitForTimeout(400);
+  }
+  expect(stepSeq).toBeGreaterThanOrEqual(38);
+
+  await openConference(page, run.id);
+  await page.reload();
+  await expect(page.locator('.stream-step').first()).toBeVisible({ timeout: 20000 });
+
+  const beforeRequests: string[] = [];
+  const anchorRequests: string[] = [];
+  page.on('request', (request) => {
+    const url = request.url();
+    if (BEFORE_STREAM.test(url)) beforeRequests.push(url);
+    if (/\/api\/v2\/runs\/[^/]+\/stream-anchor/.test(url)) anchorRequests.push(url);
+  });
+
+  // Load earlier until the cap notice appears: 3 distinct live-window pages.
+  for (let index = 0; index < 3; index += 1) {
+    await page.getByRole('button', { name: 'Load earlier events', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Loading earlier events…', exact: true })).toHaveCount(0, { timeout: 15000 });
+  }
+  await expect(page.getByRole('note', { name: 'Historical window limit reached' })).toBeVisible();
+  expect(new Set(beforeRequests).size).toBe(3);
+
+  // Rewind to a committed step OLDER than every retained page (step 2).
+  await page.getByRole('button', { name: 'Rewind to step' }).click();
+  await page.getByRole('option', { name: 'Step 2', exact: true }).click();
+
+  // The target resolves through a DIRECT historical lookup — never by
+  // walking the capped live-window loader.
+  await expect(page.locator('.stream-step-section[data-step="2"]')).toBeVisible({ timeout: 20000 });
+  expect(anchorRequests.length).toBeGreaterThanOrEqual(1);
+  // Bounded: the historical window adds at most its own cap of pages
+  // (3 live-window + 5 historical), no sequential walk to the target.
+  expect(new Set(beforeRequests).size).toBeLessThanOrEqual(3 + 5);
+
+  // Return live restores the latest state.
+  await page.getByRole('button', { name: 'Return live' }).click();
+  await expect(page.locator(`.stream-step-section[data-step="${stepSeq}"]`).first()).toBeVisible({ timeout: 20000 });
 });

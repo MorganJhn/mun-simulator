@@ -37,13 +37,13 @@ import {
 } from 'lucide-react';
 
 import type { ActiveSession, Delegate, MotionInput, Run, StreamMoment, TraceEvent } from '../../types.js';
+import { useExpandedActivityToolRows, type StreamWindowMode } from '../../api/workspace-queries.js';
 import { compactId, copyText, formatClock, motionLabel } from '../../lib.js';
 import { activityCopy, reasoningCopy, renderMarkdown, toolCopy } from '../../present.js';
 import { parseReasoningTrace } from '../../view-models/reasoningTrace.js';
 import { useNow } from '../../lib/useNow.js';
 import { useMotion } from '../../api/motions-queries.js';
 import { usePresentationQuestions } from '../../api/document-queries.js';
-import { useExpandedActivityToolRows } from '../../api/workspace-queries.js';
 import { visibleRange } from '../../view-models/virtualWindow.js';
 import { momentEvents, momentStepSeq, type ProceedingsPrivateItemVm, type ProceedingsPublicItemVm, type ProceedingsStepVm } from '../../view-models/proceedings.js';
 import { motionWindowState, type MotionWindowState } from '../../view-models/motions.js';
@@ -101,6 +101,26 @@ export type ProceedingsStreamProps = {
   historyCapReached: boolean;
   loadingEarlier: boolean;
   onLoadEarlier: () => void;
+  // ---- §revision 2.0 D: historical navigation mode ----
+  /** 'live': the live window renders (tail + loaded older pages).
+   * 'historical': ONLY the bounded historical viewport renders — live SSE
+   * never mutates it; Return live restores the live window. */
+  mode: StreamWindowMode;
+  /** The committed step the historical viewport is anchored at (null while
+   * the anchor is being resolved or in live mode). */
+  historicalAnchorStep: number | null;
+  /** Anchor resolution in flight — a clear loading state, never a silent
+   * hang. */
+  historicalLoading: boolean;
+  /** A stable error when the anchor could not be resolved (with Retry). */
+  historicalError: string | null;
+  hasHistoricalEarlier: boolean;
+  hasHistoricalLater: boolean;
+  loadingHistoricalPage: boolean;
+  onLoadHistoricalEarlier: () => void;
+  onLoadHistoricalNewer: () => void;
+  onReturnLive: () => void;
+  onHistoricalRetry: () => void;
   sessionsActive?: boolean | undefined;
   onOpenSessions?: (() => void) | undefined;
   onOpenWorkspaceControls?: (() => void) | undefined;
@@ -792,7 +812,7 @@ function QuestionQueueModule({ run, session, delegates }: {
  * container keeps its own scroll, and follow-latest / rewind-jump / roving
  * focus keep their existing semantics. */
 export function ProceedingsStream(props: ProceedingsStreamProps) {
-  const { run, stepsVm, moments, delegates, live, followLatest, density, expandedSteps, selectedActivityId, selectedEventId, session, historicalBanner, onFollowLatest, onSelectActivity, onSelectPublicEvent, onSelectMotion, onSelectDelegate, onSelectStep, jumpRequest, hasEarlier, historyCapReached, loadingEarlier, onLoadEarlier, sessionsActive = false, onOpenSessions, onOpenWorkspaceControls, onPreviewActivity } = props;
+  const { run, stepsVm, moments, delegates, live, followLatest, density, expandedSteps, selectedActivityId, selectedEventId, session, historicalBanner, onFollowLatest, onSelectActivity, onSelectPublicEvent, onSelectMotion, onSelectDelegate, onSelectStep, jumpRequest, hasEarlier, historyCapReached, loadingEarlier, onLoadEarlier, mode, historicalAnchorStep, historicalLoading, historicalError, hasHistoricalEarlier, hasHistoricalLater, loadingHistoricalPage, onLoadHistoricalEarlier, onLoadHistoricalNewer, onReturnLive, onHistoricalRetry, sessionsActive = false, onOpenSessions, onOpenWorkspaceControls, onPreviewActivity } = props;
 
   const regionRef = useRef<HTMLDivElement>(null);
   const preludeRef = useRef<HTMLDivElement>(null);
@@ -1138,7 +1158,9 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
   }, [followLatest, stepsVm.length]);
 
   useEffect(() => {
-    if (!followLatest || !live) return;
+    // §revision 2.0 D: follow-latest only applies to the LIVE window —
+    // the historical viewport never auto-scrolls to the live edge.
+    if (!followLatest || !live || mode !== 'live') return;
     const el = regionRef.current;
     if (!el) return;
     programmaticScrollRef.current = true;
@@ -1148,7 +1170,7 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
     // Re-scroll when measured heights settle (the virtual total changes as
     // rows measure), so follow stays pinned to the true bottom.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [followLatest, flat.length, live, virtualizer.getTotalSize()]);
+  }, [followLatest, flat.length, live, mode, virtualizer.getTotalSize()]);
 
   useEffect(() => {
     if (!jumpRequest) return;
@@ -1733,7 +1755,46 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
         onKeyDown={handleListKeyDown}
       >
         <div ref={preludeRef} className="committee-stream__prelude">
-          {hasEarlier && historyCapReached ? (
+          {mode === 'historical' ? (
+            // §revision 2.0 D: the historical viewport toolbar — explicit
+            // bounded navigation around the anchor step, with a stable
+            // loading/error state and a Return-live escape.
+            historicalLoading ? (
+              <div className="committee-stream__paging" role="status" aria-label="Locating historical step">
+                <p className="committee-stream__limit-note">Locating the historical step…</p>
+              </div>
+            ) : historicalError !== null ? (
+              <div className="committee-stream__paging committee-stream__paging--capped" role="alert" aria-label="Historical step unavailable">
+                <p className="committee-stream__limit-note">{historicalError}</p>
+                <button type="button" className="btn btn--ghost btn--sm committee-stream__older" onClick={onHistoricalRetry}>Retry</button>
+              </div>
+            ) : (
+              <div className="committee-stream__paging committee-stream__paging--historical">
+                <span className="committee-stream__historical-label">Step {historicalAnchorStep ?? '—'} · historical</span>
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--sm committee-stream__older"
+                  onClick={onLoadHistoricalEarlier}
+                  disabled={!hasHistoricalEarlier || loadingHistoricalPage}
+                  aria-busy={loadingHistoricalPage}
+                >
+                  {loadingHistoricalPage ? 'Loading historical page…' : 'Load earlier'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--sm committee-stream__older"
+                  onClick={onLoadHistoricalNewer}
+                  disabled={!hasHistoricalLater || loadingHistoricalPage}
+                >
+                  Load newer
+                </button>
+                <button type="button" className="btn btn--ghost btn--sm committee-stream__return" onClick={onReturnLive}>
+                  Return live
+                </button>
+              </div>
+            )
+          ) : null}
+          {mode === 'live' && hasEarlier && historyCapReached ? (
             // §post-remediation Revision B: the retention cap is EXPLICIT —
             // the loaded window is contiguous with the live edge, and the
             // omitted range is represented by this notice instead of a
@@ -1743,7 +1804,7 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
               <p className="committee-stream__limit-note">Historical window limit reached — use rewind or jump to inspect earlier steps.</p>
             </div>
           ) : null}
-          {hasEarlier && !historyCapReached ? (
+          {mode === 'live' && hasEarlier && !historyCapReached ? (
             <div className="committee-stream__paging">
               <button
                 type="button"
@@ -1777,7 +1838,7 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
         )}
         <div style={{ height: bottomSpacer }} aria-hidden="true" data-virtual-spacer="bottom" />
       </div>
-      {live && !followLatest ? (
+      {mode === 'live' && live && !followLatest ? (
         <div className="committee-stream__float">
           <Tip label={unseenCount > 0 ? `${unseenCount} new entries` : 'Jump to the latest entry'}>
             <button type="button" className="btn btn--sm committee-stream__jump" onClick={jumpToLatest}>

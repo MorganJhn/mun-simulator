@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { ActiveSession, Delegate, Run, StreamMoment, ViewCursor } from '../../types.js';
+import type { StreamWindowMode } from '../../api/workspace-queries.js';
 import type { ProceedingsStepVm } from '../../view-models/proceedings.js';
 import { SessionBar } from './SessionBar.js';
 import { ProceedingsStream, type StreamDisplayMode } from './ProceedingsStream.js';
@@ -34,6 +35,18 @@ export type ProceedingsSurfaceProps = {
   historyCapReached: boolean;
   loadingEarlier: boolean;
   onLoadEarlier: () => void;
+  // ---- §revision 2.0 D: historical navigation mode ----
+  mode: StreamWindowMode;
+  historicalAnchorStep: number | null;
+  historicalLoading: boolean;
+  historicalError: string | null;
+  hasHistoricalEarlier: boolean;
+  hasHistoricalLater: boolean;
+  loadingHistoricalPage: boolean;
+  onLoadHistoricalEarlier: () => void;
+  onLoadHistoricalNewer: () => void;
+  onHistoricalRetry: () => void;
+  onReturnLiveFromHistorical: () => void;
   onPreviewActivity?: ((activityId: string) => void) | undefined;
   sessionsActive?: boolean | undefined;
   onOpenSessions?: (() => void) | undefined;
@@ -99,6 +112,17 @@ function ProceedingsSurfaceInner(props: ProceedingsSurfaceProps) {
         historyCapReached={props.historyCapReached}
         loadingEarlier={props.loadingEarlier}
         onLoadEarlier={props.onLoadEarlier}
+        mode={props.mode}
+        historicalAnchorStep={props.historicalAnchorStep}
+        historicalLoading={props.historicalLoading}
+        historicalError={props.historicalError}
+        hasHistoricalEarlier={props.hasHistoricalEarlier}
+        hasHistoricalLater={props.hasHistoricalLater}
+        loadingHistoricalPage={props.loadingHistoricalPage}
+        onLoadHistoricalEarlier={props.onLoadHistoricalEarlier}
+        onLoadHistoricalNewer={props.onLoadHistoricalNewer}
+        onReturnLive={props.onReturnLiveFromHistorical}
+        onHistoricalRetry={props.onHistoricalRetry}
         sessionsActive={props.sessionsActive}
         onOpenSessions={props.onOpenSessions}
         onOpenWorkspaceControls={props.onOpenWorkspaceControls}
@@ -123,6 +147,14 @@ export const ProceedingsSurface = memo(ProceedingsSurfaceInner, (previous, next)
   && previous.jumpRequest === next.jumpRequest
   && previous.hasEarlier === next.hasEarlier
   && previous.loadingEarlier === next.loadingEarlier
+  && previous.historyCapReached === next.historyCapReached
+  && previous.mode === next.mode
+  && previous.historicalAnchorStep === next.historicalAnchorStep
+  && previous.historicalLoading === next.historicalLoading
+  && previous.historicalError === next.historicalError
+  && previous.hasHistoricalEarlier === next.hasHistoricalEarlier
+  && previous.hasHistoricalLater === next.hasHistoricalLater
+  && previous.loadingHistoricalPage === next.loadingHistoricalPage
   && previous.sessionsActive === next.sessionsActive
   && (previous.onOpenSessions ?? null) === (next.onOpenSessions ?? null)
   && (previous.onOpenWorkspaceControls ?? null) === (next.onOpenWorkspaceControls ?? null)

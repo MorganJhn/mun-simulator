@@ -7,6 +7,13 @@ content.
 
 Exports carry an audience: `public`, `operator_audit`, or `delegate_private`.
 
+The HTTP export endpoint (`POST /api/v1/runs/:runId/exports`) resolves the
+effective audience **once, at the boundary** — a missing field means
+`operator_audit`. The no-body form, `{}`, and
+`{"audience":"operator_audit"}` are canonicalized to the same command, so
+they replay under one `Idempotency-Key` without conflict. `undefined` never
+represents an audience downstream (revision 2.0 F).
+
 ## Audiences
 
 ### public

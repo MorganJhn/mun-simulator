@@ -16,8 +16,15 @@ import {
   appendOlderPage,
   atRetentionCap,
   emptyStreamWindow,
+  historicalAnchorPage,
+  historicalNextNewerCursor,
+  historicalNextOlderCursor,
+  historicalPageRefs,
+  historicalWindowSize,
   nextBeforeCursor,
   oldestLoadedPage,
+  pushHistoricalNewer,
+  pushHistoricalOlder,
   type LoadedStreamWindow,
 } from '../../apps/web/src/view-models/stream-window.js';
 
@@ -42,7 +49,7 @@ describe('stream window retention (§post-remediation Revision B)', () => {
     expect(nextBeforeCursor(window, 'cursor-0')).toBe('cursor-0');
     for (let index = 0; index < 15; index += 1) {
       const ref = chain[index]!;
-      window = appendOlderPage(window, ref.cursor, ref.olderCursor, 15);
+      window = appendOlderPage(window, ref.cursor, { olderCursor: ref.olderCursor, newerCursor: null }, 15);
     }
     // All 15 pages retained — the cap REFUSES, it never evicts.
     expect(window.olderPages).toHaveLength(15);
@@ -62,14 +69,14 @@ describe('stream window retention (§post-remediation Revision B)', () => {
     let window: LoadedStreamWindow = emptyStreamWindow();
     const chain = syntheticChain(16, 'cursor-16');
     for (let index = 0; index < 12; index += 1) {
-      window = appendOlderPage(window, chain[index]!.cursor, chain[index]!.olderCursor, 12);
+      window = appendOlderPage(window, chain[index]!.cursor, { olderCursor: chain[index]!.olderCursor, newerCursor: null }, 12);
     }
     // Cap reached with more history available.
     expect(atRetentionCap(window, 12)).toBe(true);
     expect(window.olderPages).toHaveLength(12);
     // The 13th load is REFUSED — nothing is evicted, nothing new is added.
     const before = window.olderPages;
-    const after = appendOlderPage(window, 'cursor-12', 'cursor-13', 12);
+    const after = appendOlderPage(window, 'cursor-12', { olderCursor: 'cursor-13', newerCursor: null }, 12);
     expect(after.olderPages).toHaveLength(12);
     expect(after.olderPages).toEqual(before);
     expect(nextBeforeCursor(after, 'live')).toBe('cursor-12');
@@ -79,7 +86,7 @@ describe('stream window retention (§post-remediation Revision B)', () => {
     let window: LoadedStreamWindow = emptyStreamWindow();
     const chain = syntheticChain(12, null);
     for (let index = 0; index < 12; index += 1) {
-      window = appendOlderPage(window, chain[index]!.cursor, chain[index]!.olderCursor, 12);
+      window = appendOlderPage(window, chain[index]!.cursor, { olderCursor: chain[index]!.olderCursor, newerCursor: null }, 12);
     }
     // Cap reached, but the record is DRAINED — the load-earlier affordance
     // simply disappears (no notice needed).
@@ -92,12 +99,79 @@ describe('stream window retention (§post-remediation Revision B)', () => {
 
   it('duplicate cursors are no-ops and the live-edge fallback applies only before the first page', () => {
     let window: LoadedStreamWindow = emptyStreamWindow();
-    window = appendOlderPage(window, 'c1', 'c2', 12);
-    window = appendOlderPage(window, 'c1', 'c2', 12);
+    window = appendOlderPage(window, 'c1', { olderCursor: 'c2', newerCursor: null }, 12);
+    window = appendOlderPage(window, 'c1', { olderCursor: 'c2', newerCursor: null }, 12);
     expect(window.olderPages).toHaveLength(1);
     // Before any page loads, the live edge's olderCursor is the fallback.
     expect(nextBeforeCursor(emptyStreamWindow(), 'live-cursor')).toBe('live-cursor');
     // Once one page is loaded, its olderCursor is authoritative.
     expect(nextBeforeCursor(window, 'live-cursor')).toBe('c2');
+  });
+});
+
+describe('historical stream window (§revision 2.0 D)', () => {
+  const SNAP = (olderCursor: string | null, newerCursor: string | null) => ({ olderCursor, newerCursor });
+
+  it('the anchor window starts at the requested step with an empty page set around it', () => {
+    const window = historicalAnchorPage(42, 'anchor-cursor', SNAP('older-1', 'newer-1'));
+    expect(window.anchorStep).toBe(42);
+    expect(window.anchorCursor).toBe('anchor-cursor');
+    expect(window.anchorPage).toEqual({ cursor: 'anchor-cursor', olderCursor: 'older-1', newerCursor: 'newer-1' });
+    expect(window.olderPages).toHaveLength(0);
+    expect(window.newerPages).toHaveLength(0);
+    expect(historicalPageRefs(window)).toEqual([window.anchorPage]);
+    expect(historicalNextOlderCursor(window)).toBe('older-1');
+    expect(historicalNextNewerCursor(window)).toBe('newer-1');
+  });
+
+  it('paging older/newer stays within the historical cap; with no opposite edge the append is refused', () => {
+    let window = historicalAnchorPage(1, 'anchor', SNAP('o1', 'n1'));
+    // Four older pages: anchor + 4 = 5 (the cap).
+    for (let index = 1; index <= 4; index += 1) {
+      window = pushHistoricalOlder(window, `o${index}`, SNAP(index === 4 ? null : `o${index + 1}`, null), 5);
+    }
+    expect(historicalWindowSize(window)).toBe(5);
+    // A fifth older page with NO newer pages to evict is REFUSED.
+    const before = window;
+    window = pushHistoricalOlder(window, 'o5', SNAP(null, null), 5);
+    expect(window).toEqual(before);
+    // Drained older edge: the next older cursor is null.
+    expect(historicalNextOlderCursor(window)).toBeNull();
+  });
+
+  it('paging one edge evicts the OPPOSITE edge once the cap is exceeded (bounded historical viewport)', () => {
+    let window = historicalAnchorPage(1, 'anchor', SNAP('o1', 'n1'));
+    window = pushHistoricalNewer(window, 'n1', SNAP(null, 'n2'), 5);
+    window = pushHistoricalNewer(window, 'n2', SNAP(null, null), 5);
+    expect(historicalWindowSize(window)).toBe(3); // anchor + n1 + n2
+    // Three older pages now: total 6 > 5 → the NEWEST page (n2) is evicted.
+    window = pushHistoricalOlder(window, 'o1', SNAP('o2', null), 5);
+    window = pushHistoricalOlder(window, 'o2', SNAP('o3', null), 5);
+    window = pushHistoricalOlder(window, 'o3', SNAP('o4', null), 5);
+    expect(historicalWindowSize(window)).toBe(5);
+    expect(window.newerPages.map((page) => page.cursor)).toEqual(['n1']);
+    expect(window.olderPages.map((page) => page.cursor)).toEqual(['o3', 'o2', 'o1']);
+    // Render order is contiguous oldest → newest.
+    expect(historicalPageRefs(window).map((page) => page.cursor)).toEqual(['o3', 'o2', 'o1', 'anchor', 'n1']);
+    // The opposite direction evicts the oldest page.
+    window = pushHistoricalNewer(window, 'n3', SNAP(null, null), 5);
+    expect(historicalWindowSize(window)).toBe(5);
+    expect(window.olderPages.map((page) => page.cursor)).toEqual(['o2', 'o1']);
+  });
+
+  it('duplicate cursors are no-ops in the historical viewport', () => {
+    let window = historicalAnchorPage(1, 'anchor', SNAP('o1', null));
+    window = pushHistoricalOlder(window, 'o1', SNAP(null, 'anchor'), 5);
+    expect(historicalWindowSize(window)).toBe(2);
+    const before = window;
+    window = pushHistoricalOlder(window, 'o1', SNAP(null, 'anchor'), 5);
+    window = pushHistoricalNewer(window, 'anchor', SNAP(null, null), 5);
+    expect(window).toEqual(before);
+  });
+
+  it('drained newer edge reports no next newer cursor', () => {
+    const window = historicalAnchorPage(1, 'anchor', SNAP(null, null));
+    expect(historicalNextOlderCursor(window)).toBeNull();
+    expect(historicalNextNewerCursor(window)).toBeNull();
   });
 });

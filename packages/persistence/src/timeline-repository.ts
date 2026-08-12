@@ -292,7 +292,48 @@ export class TimelineRepository {
       SELECT 'notebook' AS kind,delegate_id AS delegateId,revision,ROW_NUMBER() OVER(PARTITION BY delegate_id ORDER BY revision DESC) AS position FROM notebook_revisions WHERE run_id=?
     ) WHERE position=1 ORDER BY delegateId,kind`).all(runId, runId) as Array<Record<string, unknown>>;
     const policy = this.db.prepare('SELECT draft_resolution_creation_closed AS draftResolutionCreationClosed,deadline_step_id AS deadlineStepId FROM run_document_policy_state WHERE run_id=? AND branch_id=?').get(runId, branchId) as Record<string, unknown> | undefined;
-    return { documents, roles, memories, documentPolicy: policy ?? { draftResolutionCreationClosed: 0, deadlineStepId: null } };
+    // §timeline-064 Task 1 (§3.2): the checkpoint captures the visible
+    // speaking aggregate AT THIS TIMELINE POINT — every delegate, including
+    // zeros. Immutable evidence; rollback seeds the fork branch from it.
+    const delegateStats = (this.db.prepare(`SELECT d.id AS delegateId, COALESCE(s.speaking_count,0) AS speakingCount
+      FROM run_delegates d LEFT JOIN delegate_branch_stats s ON s.run_id=d.run_id AND s.branch_id=? AND s.delegate_id=d.id
+      WHERE d.run_id=? ORDER BY d.roster_position`).all(branchId, runId) as Array<{ delegateId: string; speakingCount: number }>);
+    return { documents, roles, memories, documentPolicy: policy ?? { draftResolutionCreationClosed: 0, deadlineStepId: null }, delegateStats };
+  }
+
+  /** §timeline-064 Task 1 (§3.3): reconstruct the speaking aggregate visible
+   * at a checkpoint for LEGACY checkpoints created before the delegateStats
+   * artifact existed. Aggregates speakingCountIncrements from immutable
+   * committed step effects on the checkpoint-visible lineage — never from
+   * current delegate_branch_stats, never from a run-global roster mirror. */
+  speakingStatsAtCheckpoint(runId: string, branchId: string, checkpointStepSeq: number): Array<{ delegateId: string; speakingCount: number }> {
+    // Visible lineage anchored at the checkpoint's branch: ancestor chain
+    // root→checkpoint-branch with fork cutoffs (same CTE as visibleLineageOf).
+    const chain = this.db.prepare(`
+      WITH RECURSIVE chain(branch_id, parent_branch_id, fork_checkpoint_id, run_step_seq, depth) AS (
+        SELECT ?, b.parent_branch_id, b.fork_checkpoint_id, ?, 0
+        FROM run_timeline_branches b WHERE b.id = ?
+        UNION ALL
+        SELECT b.id, b.parent_branch_id, b.fork_checkpoint_id, c.run_step_seq, c.depth + 1
+        FROM run_timeline_branches b JOIN chain c ON b.id = c.parent_branch_id
+      )
+      SELECT c.branch_id AS branchId, COALESCE(f.step_seq, c.run_step_seq) AS throughStepSeq
+      FROM (SELECT branch_id, run_step_seq, LAG(fork_checkpoint_id) OVER (ORDER BY depth) AS child_fork_id FROM chain) c
+      LEFT JOIN run_phase_checkpoints f ON f.id = c.child_fork_id
+    `).all(branchId, checkpointStepSeq, branchId) as Array<{ branchId: string; throughStepSeq: number }>;
+    // Aggregate increments from step effects, capped at the checkpoint seq.
+    const rows: Array<{ delegateId: string; n: number }> = [];
+    for (const entry of chain) {
+      const cap = Math.min(Number(entry.throughStepSeq), checkpointStepSeq);
+      const counts = this.db.prepare(`SELECT value AS delegateId, COUNT(*) AS n
+        FROM resolution_steps s, json_each(json_extract(s.effects_json,'$.speakingCountIncrements')) 
+        WHERE s.run_id=? AND s.branch_id=? AND s.step_seq<=? GROUP BY value`).all(runId, entry.branchId, cap) as Array<{ delegateId: string; n: number }>;
+      for (const count of counts) rows.push(count);
+    }
+    const totals = new Map<string, number>();
+    for (const row of rows) totals.set(row.delegateId, (totals.get(row.delegateId) ?? 0) + Number(row.n));
+    return (this.db.prepare('SELECT id AS delegateId FROM run_delegates WHERE run_id=? ORDER BY roster_position').all(runId) as Array<{ delegateId: string }>)
+      .map((d) => ({ delegateId: d.delegateId, speakingCount: totals.get(d.delegateId) ?? 0 }));
   }
 
   checkpoint(id: string): PhaseCheckpointView | undefined {
@@ -419,13 +460,14 @@ export class TimelineRepository {
   }
 
   /** §25: the rollback artifact invalidation lives here — persistence owns
-   * the storage semantics; the application names the intent. */
-  invalidateRolledBackBranch(runId: string, branchId: string, rollbackNow: string): { sessionCount: number } {
+   * the storage semantics; the application names the intent. Returns
+   * nothing: §timeline-064 Task 1 (§3.5) — no historical committee-session
+   * count is derived here; the checkpoint state's sessionCount is
+   * authoritative. */
+  invalidateRolledBackBranch(runId: string, branchId: string, rollbackNow: string): void {
     this.db.prepare("UPDATE agent_sessions SET status='archived' WHERE run_id=? AND branch_id<>?").run(runId, branchId);
     this.db.prepare("UPDATE committee_sessions SET status='abandoned',closed_step_id=NULL,completed_at=? WHERE run_id=? AND branch_id<>? AND status IN ('opening','active','closing')").run(rollbackNow, runId, branchId);
     this.db.prepare("UPDATE run_scheduled_session_instances SET status='abandoned',completed_at=? WHERE run_id=? AND branch_id<>? AND status='open'").run(rollbackNow, runId, branchId);
-    const sessionCount = (this.db.prepare('SELECT COUNT(*) AS n FROM committee_sessions WHERE run_id=?').get(runId) as { n: number }).n;
-    return { sessionCount };
   }
 
   /** Withdraw documents that are not part of the restored checkpoint head. */

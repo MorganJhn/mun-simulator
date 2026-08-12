@@ -121,26 +121,25 @@ export class TimelineCommandService {
       // §25: the invalidation statements live in the timeline repository
       // (persistence owns storage); the application names the intent.
       const rollbackNow = new Date().toISOString();
-      const { sessionCount } = this.store.timelines.invalidateRolledBackBranch(runId, branch.id, rollbackNow);
+      this.store.timelines.invalidateRolledBackBranch(runId, branch.id, rollbackNow);
       this.store.timelines.activateBranch(runId, branch.id, checkpoint.id);
       const state = structuredClone(checkpoint.state) as unknown as ProceduralState;
       state.activeSession = null;
       state.scheduledSession = null;
       state.holdReason = 'session_complete';
       state.scheduleCursor = checkpoint.kind === 'preparation' ? 0 : this.checkpointOrdinal(checkpoint);
-      // §9: committee_sessions ids come from the DURABLE identity sequence
-      // (never from this counter) — rolled-back-branch rows are preserved,
-      // and the sequence guarantees fresh ids cannot collide with them.
-      // sessionCount remains a presentation/completion statistic, repaired
-      // here to match the committed rows after a rollback.
-      state.sessionCount = sessionCount;
+      // §timeline-064 Task 1 (§3.5): the checkpoint's state.sessionCount is
+      // authoritative — it is preserved from the cloned checkpoint state and
+      // NEVER recomputed from historical committee-session row counts, which
+      // would leak abandoned-branch sessions into the new branch's
+      // completion policy. Rolled-back-branch rows stay for audit only.
       this.updateRun(runId, state, 'session_hold', 'paused');
       return this.requiredRun(runId);
     });
   }
 
   private restoreArtifactHeads(runId: string, branchId: string, checkpoint: PhaseCheckpointView): void {
-    const artifacts = checkpoint.manifest.artifactHeads as { documents?: Array<Record<string, unknown>>; roles?: Array<Record<string, unknown>>; memories?: Array<Record<string, unknown>>; documentPolicy?: Record<string, unknown> } | undefined;
+    const artifacts = checkpoint.manifest.artifactHeads as { documents?: Array<Record<string, unknown>>; roles?: Array<Record<string, unknown>>; memories?: Array<Record<string, unknown>>; documentPolicy?: Record<string, unknown>; delegateStats?: Array<{ delegateId: string; speakingCount: number }> } | undefined;
     if (!artifacts) return;
     const documents = artifacts.documents ?? [];
     const documentIds = documents.map((item) => String(item.id));
@@ -152,15 +151,18 @@ export class TimelineCommandService {
     }
     const policy = artifacts.documentPolicy;
     this.store.timelines.restoreDocumentPolicy(runId, branchId, Number(policy?.draftResolutionCreationClosed ?? 0), (policy?.deadlineStepId as string | null) ?? null);
-    // §timeline-062 (§6.3): the fork branch's speaking counts are seeded
-    // from the checkpoint state — the visible count at the fork point —
-    // and its own increments accumulate on top. Branch A's rows are
-    // preserved untouched (audit); abandoned-future speech never lands on B.
-    const checkpointCounts = (checkpoint.state as { speakingCounts?: Record<string, number> } | null)?.speakingCounts;
-    if (checkpointCounts) {
-      for (const [delegateId, count] of Object.entries(checkpointCounts)) {
-        if (count > 0) this.store.timelines.seedSpeakingStats(runId, branchId, delegateId, count);
-      }
+    // §timeline-064 Task 1 (§3.2/§3.4): the fork branch's speaking counts
+    // are seeded from the checkpoint artifact's captured delegateStats —
+    // EVERY delegate, including zeros, exactly as visible at the fork
+    // point. Legacy checkpoints (no delegateStats) fall back to
+    // reconstruction from immutable step effects (§3.3). Branch A's rows
+    // are preserved untouched (audit); abandoned-future speech never lands
+    // on B. Never sums parent+child aggregates.
+    const artifactStats = artifacts.delegateStats as Array<{ delegateId: string; speakingCount: number }> | undefined;
+    const checkpointStats = artifactStats
+      ?? this.store.timelines.speakingStatsAtCheckpoint(runId, branchId, checkpoint.stepSeq);
+    for (const stat of checkpointStats) {
+      this.store.timelines.seedSpeakingStats(runId, branchId, stat.delegateId, stat.speakingCount);
     }
   }
 

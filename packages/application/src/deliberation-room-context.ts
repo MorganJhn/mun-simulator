@@ -85,6 +85,9 @@ export interface RoomPlanContext {
   openConflicts: Map<string, DocumentConflict[]>;
   /** Run-wide document count — id fabrication must not collide with unlinked heads (§audit PERF-03). */
   documentCount: number;
+  /** §9: per-create durable identity reservation (injected by the engine);
+   * absent in pure unit contexts, which fall back to count-derived ids. */
+  reserveDocumentOrdinal?: () => number;
   opportunities: OpportunityRow[];
   /** Committed scheduler decisions for the current cycle (ordinal base). */
   decisionsThisCycle: number;
@@ -383,6 +386,7 @@ export function buildRoomPlanContext(
     documentRevisions,
     openConflicts,
     documentCount: snapshot.documentCount,
+    reserveDocumentOrdinal: () => store.identities.reserve(run.id, 'committee_document'),
     opportunities,
     decisionsThisCycle,
     wakesThisCycle,

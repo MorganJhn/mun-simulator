@@ -295,7 +295,7 @@ describe('negative contracts (§18.8)', () => {
     expect(terminal).toMatchObject({ ok: true });
   });
 
-  it('visibility: a private event is excluded from the committee public-record projection and delivered on the operator-audit live edge', async () => {
+  it('visibility: a private event stays out of the PUBLIC event repository and is delivered on the operator-audit live edge', async () => {
     const { app, run, store } = await basicRun('neg-visibility');
     const server = buildServer(app);
     try {
@@ -309,11 +309,11 @@ describe('negative contracts (§18.8)', () => {
         { runId: run.id, eventType: 'test.synthetic', authority: 'observational', visibility: 'delegate_private', channel: 'technical', summary: 'hidden', payload: { seq: privateSeq } },
       ]);
 
-      // The committee public-record stream (app-level projection, the same
-      // buildLiveUpdate filter the SSE edge applies): the private sequence
-      // never appears — there is no anonymous public HTTP view.
-      const committeeUpdates = app.streamUpdates(run.id, tail, 10, 'committee_public_record');
-      expect(committeeUpdates.updates.map((update) => update.streamSeq)).toEqual([publicSeq]);
+      // §14: the app-level stream projection is operator-audit only — the
+      // full sequence list is contiguous (event-level visibility semantics
+      // remain for committed transcripts).
+      const operatorUpdates = app.streamUpdates(run.id, tail, 10, 'operator_audit');
+      expect(operatorUpdates.updates.map((update) => update.streamSeq)).toEqual([publicSeq, privateSeq].sort((a, b) => a - b));
 
       // Operator-audit live edge (operator stream ticket): both sequences
       // are delivered contiguously.

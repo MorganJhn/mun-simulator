@@ -267,15 +267,10 @@ describe('committee documents (§Phase-3)', () => {
     const working = app.documents.createDocument({ runId: run.id, delegateId: owner.id, documentType: 'working_paper', title: 'Joint working paper', topic: 'Verification', context: 'preparation' });
     commitDirect(store, run.id, 'document.created', 'document.created', working.events, working.effects);
 
-    // Operator sees everything; the committee public-record projection sees
-    // only public-scope documents.
+    // §14: operator sees everything; there is no spectator projection.
     const operatorView = app.documents.listVisible(run.id, null, true);
     expect(operatorView).toHaveLength(2);
-    // §audit PRIV-01: the committee public-record projection carries only
-    // public-scope documents; the committee-scope working paper is
-    // participants/operator data.
-    const committeeRecord = app.listDocuments(run.id, 'committee_public_record');
-    expect(committeeRecord).toEqual([]);
+    expect(app.listDocuments(run.id, 'operator_audit').map((document) => document.documentType).sort()).toEqual(['position_paper', 'working_paper']);
     // The owner sees their private paper; a non-owner delegate does not.
     expect(app.documents.listVisible(run.id, owner.id, false).map((document) => document.documentType).sort()).toEqual(['position_paper', 'working_paper']);
     expect(app.documents.listVisible(run.id, other.id, false).map((document) => document.documentType)).toEqual(['working_paper']);

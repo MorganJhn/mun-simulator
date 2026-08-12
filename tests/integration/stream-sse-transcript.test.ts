@@ -13,7 +13,7 @@
  *     numeric adjacency is required (interleaved public/system/private
  *     events; the public frames are a strictly ascending subsequence with
  *     gaps). The SSE edge is operator-audit only, so the filtered view is
- *     asserted at the app level via `streamUpdates(…, 'committee_public_record')`.
+ *     asserted at the app level via `streamUpdates(…, 'operator_audit')` (§14).
  *
  * §18.3 — client-model equivalence through the web client's own reducer:
  * `LiveEnvelopeSink` (apps/web/src/api/live-envelope-sink.ts), the
@@ -255,37 +255,19 @@ describe('SSE transcript (§18.2)', () => {
     }
   });
 
-  it('the committee public-record stream emits a strictly ascending, non-contiguous subsequence', async () => {
+  it('§14: the operator-audit stream is one timeline — every sequence is delivered contiguously', async () => {
     const { apiApp, run, server } = await setup();
     try {
       const tail = apiApp.spine.latestSeq(run.id);
-      // Interleave: visible (public/system), hidden (private), visible, ...
-      // every visible frame is separated from the next by a hidden event,
-      // so no numeric adjacency can hold.
+      // Interleave public/system/delegate_private events: the operator
+      // projection is the FULL timeline (the committee-record subset is
+      // removed), so every sequence appears contiguously.
       const pattern: Array<'public' | 'system' | 'delegate_private'> = ['public', 'delegate_private', 'system', 'delegate_private', 'public', 'delegate_private', 'system', 'delegate_private', 'public', 'delegate_private', 'system', 'delegate_private', 'public', 'delegate_private'];
-      const hiddenIds = new Set<number>();
-      apiApp.spine.emitMany(pattern.map((visibility, index) => {
-        const seq = tail + 1 + index;
-        if (visibility === 'delegate_private') hiddenIds.add(seq);
-        return synthetic(run.id, seq, visibility);
-      }));
-      const visibleCount = pattern.filter((visibility) => visibility !== 'delegate_private').length;
+      apiApp.spine.emitMany(pattern.map((visibility, index) => synthetic(run.id, tail + 1 + index, visibility)));
 
-      // The SSE edge is operator-audit only; the filtered committee
-      // public-record stream is asserted at the app level (the same
-      // buildLiveUpdate filter the SSE edge applies for that audience).
-      const updates = apiApp.streamUpdates(run.id, tail, pattern.length, 'committee_public_record');
+      const updates = apiApp.streamUpdates(run.id, tail, pattern.length, 'operator_audit');
       const ids = updates.updates.map((update) => update.streamSeq);
-      expect(ids).toHaveLength(visibleCount);
-      // Ordering holds — the public frames are a strictly ascending
-      // subsequence of the full stream.
-      for (let index = 1; index < ids.length; index += 1) expect(ids[index]!).toBeGreaterThan(ids[index - 1]!);
-      // No numeric adjacency is required: every visible frame is followed by
-      // a hidden one, so consecutive frame ids always differ by > 1.
-      for (let index = 1; index < ids.length; index += 1) expect(ids[index]! - ids[index - 1]!).toBeGreaterThan(1);
-      // Hidden (delegate-private) sequences never surface in the committee
-      // public-record stream.
-      for (const id of hiddenIds) expect(ids).not.toContain(id);
+      expect(ids).toEqual(Array.from({ length: pattern.length }, (_, index) => tail + 1 + index));
     } finally {
       await server.close();
     }

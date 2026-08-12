@@ -233,21 +233,11 @@ describe('stream-viewer live-path equivalence', () => {
         return all;
       };
       const fullMoments = walkAll('operator_audit');
-      const recordMoments = walkAll('committee_public_record');
-      // (a) The operator-audit HTTP stream carries exactly the operator-audit
-      // projection — every moment, final revision, same durable positions.
+      // §14: the operator-audit projection is the ONLY timeline — the
+      // committee public-record subset is removed. The HTTP stream and the
+      // paged projection agree on every moment and its final revision.
       expect(fullMoments.length).toBeGreaterThan(0);
       expect(new Map(fullMoments.map((m) => [m.id, momentKey(m)]))).toEqual(streamMoments);
-      // (b) The committee public-record projection is the public/system
-      // subset of the operator timeline, in the same (first_stream_seq, id)
-      // order.
-      const sortKey = (m: StreamMoment): string => `${String(m.firstStreamSeq).padStart(10, '0')}|${m.id}`;
-      const fullSorted = [...fullMoments].sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
-      const recordSorted = [...recordMoments].sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
-      expect(recordSorted.length).toBeGreaterThan(0);
-      expect(recordSorted.map((m) => m.id)).toEqual(
-        fullSorted.filter((m) => m.visibility === 'public' || m.visibility === 'system').map((m) => m.id),
-      );
     } finally {
       await server?.close();
       viewer.app.close(); viewer.store.close();

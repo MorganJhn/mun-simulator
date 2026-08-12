@@ -332,7 +332,9 @@ function settleOneTurn(input: SettleTurnInput): void {
     const roomId = roomIdFor(run.id, stepSeq, activeRooms.length + createdThisStep + 1);
     const paper = createAction.kind === 'document_workspace' && workingPaperCreationAllowedInCycle(session.finalCycle)
       ? {
-          id: `doc_${run.id}_${String(context.documentCount + createdThisStep + 1).padStart(6, '0')}`,
+          // §9: durable identity — the engine injects a reservation; the
+          // count fallback exists only for pure unit contexts.
+          id: `doc_${run.id}_${String(context.reserveDocumentOrdinal ? context.reserveDocumentOrdinal() : context.documentCount + createdThisStep + 1).padStart(6, '0')}`,
           title: createAction.title,
           topic: createAction.purpose,
           content: { title: createAction.title, topic: createAction.purpose, preambulatoryClauses: [], operativeClauses: [] },

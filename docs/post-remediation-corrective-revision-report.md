@@ -1,5 +1,15 @@
 # Post-Remediation Corrective Revision Report
 
+> **Superseded (§14, 2026-08-12)**: the entire public-record/spectator HTTP
+> contract described below (Revision A) is REMOVED. The operator console is
+> the only application: no spectator principal, no `public_record` route
+> class, no public tickets/exports, no anonymous read surface. The removed
+> surfaces are now operator-class (transcript, roster, stream, stream-
+> updates, live, motions, documents, exports); `/api/v2/runs/:runId/public-record`
+> is gone; the export audience dimension is retired (operator_audit only);
+> stream tickets are operator-audience only. This report remains as
+> historical record of the earlier revision.
+
 **Date:** 2026-08-10
 **Baseline SHA:** `7182f18` (fix: correctness, public-surface removal, control, and scale remediation, Phases A–I)
 **Final SHA:** `b3a8cd4`

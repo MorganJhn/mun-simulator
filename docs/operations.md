@@ -39,18 +39,11 @@ the position-paper workflow (`/delegates/:id/position-paper`).
 
 - **Operators:** `MUN_OPERATOR_TOKEN` (default `e2e-operator-token` in e2e)
   authenticates operator surfaces via `Authorization: Bearer`. There is no
-  view-selection header — operator surfaces serve the full audit
-  projection, and internal read projections (`operator_audit`,
-  `committee_public_record`, `delegate_private`) are never a user-selectable
-  application mode.
-- **Spectator (public-record routes only):** routes explicitly classified
-  `public_record` in `apps/api/src/route-security.ts` resolve an anonymous
-  caller to a limited spectator principal. The spectator has no operator
-  scope, no delegate grants, no mutation authority, no diagnostics, and no
-  private documents — it reads exactly the committee-public projection
-  (public transcript, public stream, public-scope documents, motions,
-  roster, public exports, run metadata subset). Anonymous requests to any
-  other route are rejected (`principal_required`).
+  view-selection header and no spectator mode (§14): the operator console
+  is the only application, and anonymous requests to every run surface are
+  rejected (`principal_required`). Event-level visibility
+  (public/system/delegate_private) remains domain semantics for
+  transcripts, exports, and agent context — never a user-selectable mode.
 - **Principals:** `MUN_PRINCIPAL_TOKENS` maps a token to a principal, carried
   by the same `Authorization: Bearer` header. `X-MUN-Delegate` binds a
   principal to a specific delegation, and every represented-delegate

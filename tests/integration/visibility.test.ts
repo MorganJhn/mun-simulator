@@ -80,37 +80,32 @@ describe('visibility enforcement and run isolation (§12)', () => {
     await server.close();
   });
 
-  it('operator requests see the full record; anonymous callers see only the committee public record', async () => {
+  it('§14: operator requests see the full record; anonymous callers are rejected everywhere', async () => {
     const { app, runA, server, base } = await setup();
-    // Internal projection: the committee public record carries only
-    // public/system moments.
-    const snapshot = app.streamSnapshot(runA.id, { limit: 500 }, 'committee_public_record');
+    // The operator-audit projection carries the full activity timeline.
+    const snapshot = app.streamSnapshot(runA.id, { limit: 500 }, 'operator_audit');
     expect(snapshot.moments.length).toBeGreaterThan(0);
-    expect(snapshot.moments.every((moment) => moment.visibility === 'public' || moment.visibility === 'system')).toBe(true);
-    // The public event repository rows are exactly the public subset.
+    // The public event repository rows are exactly the public subset
+    // (event-level visibility remains domain semantics).
     const publicRows = app.store.events(runA.id, 'public');
     expect(publicRows.length).toBeGreaterThan(0);
     expect(publicRows.every((row) => row.visibility === 'public')).toBe(true);
-    // The operator reads the full event record; the transcript route serves
-    // the public-only projection for every principal.
+    // The operator reads the full event record and the transcript.
     const events = await get(base, `/api/v1/runs/${runA.id}/events`, true);
     expect(events.status).toBe(200);
     expect((events.body as unknown[]).length).toBeGreaterThan(0);
     const transcript = await get(base, `/api/v1/runs/${runA.id}/transcript`, true);
     expect(transcript.status).toBe(200);
-    expect((transcript.body as Array<{ visibility?: string }>).every((row) => row.visibility === undefined || row.visibility === 'public')).toBe(true);
-    // Public-record routes accept anonymous callers (spectator principal)
-    // and serve ONLY the committee-public projection.
-    const anonymousTranscript = await get(base, `/api/v1/runs/${runA.id}/transcript`);
-    expect(anonymousTranscript.status).toBe(200);
-    expect((anonymousTranscript.body as Array<{ visibility?: string }>).every((row) => row.visibility === undefined || row.visibility === 'public')).toBe(true);
-    const anonymousStream = await get(base, `/api/v2/runs/${runA.id}/stream?limit=500`);
-    expect(anonymousStream.status).toBe(200);
-    expect((anonymousStream.body as { moments: Array<{ visibility: string }> }).moments.every((moment) => moment.visibility === 'public' || moment.visibility === 'system')).toBe(true);
-    // The FULL operator event record and the live edge still reject
-    // anonymous callers outright.
+    // §14: EVERY read surface rejects anonymous callers — the spectator
+    // mode and its public-record routes are removed.
     for (const path of [
       `/api/v1/runs/${runA.id}/events`,
+      `/api/v1/runs/${runA.id}/transcript`,
+      `/api/v1/runs/${runA.id}/delegates`,
+      `/api/v2/runs/${runA.id}/stream?limit=500`,
+      `/api/v2/runs/${runA.id}/stream-updates`,
+      `/api/v2/runs/${runA.id}/motions`,
+      `/api/v2/runs/${runA.id}/documents`,
       `/api/v2/runs/${runA.id}/live`,
     ]) {
       const denied = await get(base, path);
@@ -147,18 +142,24 @@ describe('visibility enforcement and run isolation (§12)', () => {
     await server.close();
   });
 
-  it('unauthenticated requests are rejected everywhere except public_record routes', async () => {
+  it('§14: unauthenticated requests are rejected EVERYWHERE — no public-record exception', async () => {
     const { runA, server, base } = await setup();
     // Operator-class run record surfaces: 403 from the operator gate.
     const operatorPaths = [
       `/api/v1/runs/${runA.id}/events`,
       `/api/v1/runs/${runA.id}/invocations`,
       `/api/v1/runs/${runA.id}/state`,
+      `/api/v1/runs/${runA.id}/transcript`,
+      `/api/v1/runs/${runA.id}/delegates`,
+      `/api/v1/runs/${runA.id}/exports`,
+      `/api/v2/runs/${runA.id}/documents`,
+      `/api/v2/runs/${runA.id}/motions`,
+      `/api/v2/runs/${runA.id}/stream`,
     ];
     for (const path of operatorPaths) {
       const denied = await get(base, path);
       expect(denied.status, path).toBe(403);
-      expect((denied.body as { error?: { code?: string } }).error?.code, path).toBe('visibility_forbidden');
+      expect(['principal_required', 'visibility_forbidden'], path).toContain((denied.body as { error?: { code?: string } }).error?.code);
     }
     // The live stream and delegate-class substreams reject with
     // principal_required — there is no anonymous fallback.
@@ -170,19 +171,6 @@ describe('visibility enforcement and run isolation (§12)', () => {
       expect(denied.status, path).toBe(403);
       expect((denied.body as { error?: { code?: string } }).error?.code, path).toBe('principal_required');
     }
-    // Public-record routes resolve anonymous callers to the spectator
-    // principal: they are READABLE (never 403/500) and serve only the
-    // committee-public projection.
-    for (const path of [
-      `/api/v1/runs/${runA.id}/transcript`,
-      `/api/v1/runs/${runA.id}/delegates`,
-      `/api/v2/runs/${runA.id}/documents`,
-      `/api/v2/runs/${runA.id}/motions`,
-    ]) {
-      const response = await get(base, path);
-      expect(response.status, path).not.toBe(403);
-      expect(response.status, path).not.toBe(500);
-    }
     await server.close();
   });
 
@@ -191,20 +179,14 @@ describe('visibility enforcement and run isolation (§12)', () => {
     const omni = await get(base, `/api/v2/runs/${runA.id}/stream?limit=500`, true);
     expect(omni.status).toBe(200);
     const omniMoments = (omni.body as { moments: Array<{ visibility: string; id?: string }> }).moments;
-    const publicSnapshot = app.streamSnapshot(runA.id, { limit: 500 }, 'committee_public_record');
-    const publicMoments = publicSnapshot.moments;
-    // The operator stream carries public/system/omniscient activity moments;
-    // delegate-private content never materializes.
+    // §14: the operator stream is ONE timeline — the committee-public
+    // subset projection is removed; every consumer reads this timeline.
     expect(omniMoments.every((moment) => moment.visibility === 'public' || moment.visibility === 'system' || moment.visibility === 'omniscient')).toBe(true);
-    // The committee public record is exactly the public/system subset of the
-    // same projection — read-time filtering, no second timeline.
-    expect(publicMoments.every((moment) => moment.visibility === 'public' || moment.visibility === 'system')).toBe(true);
-    expect(omniMoments.length).toBeGreaterThan(publicMoments.length);
-    const omniIds = new Set(omniMoments.map((moment) => moment.id ?? ''));
-    expect(publicMoments.every((moment) => omniIds.has(moment.id ?? ''))).toBe(true);
-    // Private content is stored on the runtime spine but never projected.
-    const privateEvents = app.spine.store.list(runA.id, 0, 10000).filter((row) => row.visibility === 'delegate_private' || row.visibility === 'omniscient');
+    // Private content is stored on the runtime spine but never projected
+    // into the activity timeline (event-level visibility semantics remain).
+    const privateEvents = app.spine.store.list(runA.id, 0, 10000).filter((row) => row.visibility === 'delegate_private');
     expect(privateEvents.length).toBeGreaterThan(0);
+    expect(omniMoments.every((moment) => moment.visibility !== 'delegate_private')).toBe(true);
     await server.close();
   });
 });

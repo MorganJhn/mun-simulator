@@ -18,30 +18,22 @@
  *
  * Anything else is unauthenticated: `resolvePrincipal` returns `null`.
  *
- * Committee-public records are a first-class BACKEND contract: routes
- * explicitly classified `public_record` resolve an anonymous caller to the
- * limited `spectator` principal (see `spectatorPrincipal`). The spectator
- * is a backend authorization concept — never a user-selectable application
- * mode — with no operator privileges, no delegate grants, no mutation
- * authority, and no access to diagnostics/private documents. Every other
- * guard continues to reject anonymous callers.
- *
- * There is no user-selectable view. Read projections are expressed with
- * `ProjectionAudience` — `operator_audit` for the operator console,
- * `committee_public_record` for public-record routes/exports, and
+ * §14: there is no public/spectator application mode — no anonymous
+ * surface beyond the operator health probe, no spectator principal, no
+ * user-selectable view. Read projections are expressed with
+ * `ProjectionAudience` — `operator_audit` for the operator console and
  * `delegate_private` for delegate-scoped read models — never a request
- * mode.
+ * mode. Event-level visibility (public/system/delegate_private) remains
+ * domain semantics for transcripts, exports, and agent context.
  */
 
 /** Internal projection audiences — never user-selectable request modes.
  *
  * - `operator_audit`: the full operator record.
- * - `committee_public_record`: public/system-visible committee facts only
- *   (transcript generation, export projections, privacy verification).
  * - `delegate_private`: a delegate's own private projection (reserved for
  *   future delegate-scoped read models).
  */
-export type ProjectionAudience = 'operator_audit' | 'committee_public_record' | 'delegate_private';
+export type ProjectionAudience = 'operator_audit' | 'delegate_private';
 
 /** Fine-grained permissions a principal may hold for one delegate. */
 export type DelegatePermission = 'read_private' | 'submit_action' | 'send_note' | 'edit_position_paper';
@@ -56,21 +48,14 @@ export interface DelegateGrant {
 }
 
 export interface RequestPrincipal {
-  kind: 'operator' | 'delegate' | 'spectator';
+  kind: 'operator' | 'delegate';
   principalId: string | null;
   /** '*' for the operator; otherwise the runs the principal has grants in. */
   runScopes: '*' | string[];
   delegateGrants: DelegateGrant[];
 }
 
-/** The limited principal behind anonymous callers on `public_record`-class
- * routes (§post-remediation Revision A). Synthesized at the HTTP layer only
- * for routes explicitly classified as committee-public reads; it carries no
- * operator scope, no grants, and no mutation authority. It is never stored
- * and never accepted by `requireAuthenticated`/`requireOperator`. */
-export function spectatorPrincipal(): RequestPrincipal {
-  return { kind: 'spectator', principalId: null, runScopes: [], delegateGrants: [] };
-}
+
 
 /** Stable error codes for authorization failures (§5.6). */
 export type AuthorizationErrorCode = 'visibility_forbidden' | 'delegate_control_forbidden' | 'run_access_forbidden' | 'principal_required';
@@ -136,11 +121,9 @@ export function resolvePrincipal(
 
 /** Require ANY authenticated principal (operator or delegate). Delegates
  * are only admitted to explicitly delegate-scoped APIs; operator routes use
- * `requireOperator`/`requireOperatorGlobal`. The spectator principal is
- * never authenticated — it exists only on public_record routes, which never
- * call this guard. */
+ * `requireOperator`/`requireOperatorGlobal`. */
 export function requireAuthenticated(principal: RequestPrincipal | null): void {
-  if (principal === null || principal.kind === 'spectator') {
+  if (principal === null) {
     throw authError('principal_required', 'Authentication is required for this action.');
   }
 }

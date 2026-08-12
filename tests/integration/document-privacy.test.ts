@@ -133,9 +133,9 @@ describe('PRIV-01: read surfaces honor the scope matrix', () => {
       const doc = app.documents.createDocument({ runId: run.id, delegateId, documentType, title, topic: title, context: 'preparation' });
       commitDirect(store, run.id, 'document.created', 'document.created', doc.events, doc.effects);
     }
-    // Committee public-record projection: only the public-scope resolution.
-    const committeeRecord = app.listDocuments(run.id, 'committee_public_record');
-    expect(committeeRecord.map((document) => document.documentType)).toEqual(['draft_resolution']);
+    // §14: the operator projection lists everything; the delegate surface
+    // enforces scope (committee + public, never another delegate's private).
+    expect(app.listDocuments(run.id, 'operator_audit')).toHaveLength(3);
     // Roster delegate: committee + public, not another delegate's private paper.
     const otherView = app.documents.listVisible(run.id, other.id, false);
     expect(otherView.map((document) => document.documentType).sort()).toEqual(['draft_resolution', 'working_paper']);
@@ -153,7 +153,8 @@ describe('PRIV-01: read surfaces honor the scope matrix', () => {
     const doc = app.documents.createDocument({ runId: run.id, delegateId: delegate.id, documentType: 'working_paper', title: 'Internal', topic: 'Internal', context: 'preparation' });
     commitDirect(store, run.id, 'document.created', 'document.created', doc.events, doc.effects);
     const documentId = doc.effects.documentCreates![0]!.id;
-    expect(() => app.getDocument(run.id, documentId, 'committee_public_record')).toThrow('not public');
+    // §14: no spectator projection — the operator reads the committee-scope
+    // paper; delegates without the right scope never do.
     const viaOperator = app.getDocument(run.id, documentId, 'operator_audit');
     expect(viaOperator?.documentType).toBe('working_paper');
     expect(viaOperator?.visibilityScope).toBe('committee');

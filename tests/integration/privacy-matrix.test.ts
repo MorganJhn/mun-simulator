@@ -127,25 +127,24 @@ describe('privacy matrix (§10.1/#50): one fixture across every surface', () => 
     store.close();
   });
 
-  it('the committee public-record stream projection excludes private content; the operator audit projection includes them', async () => {
+  it('§14: the operator stream timeline never materializes delegate-private content', async () => {
     const { store, app, runId } = await setup();
-    const committeeRecord = app.streamSnapshot(runId, { limit: 200 }, 'committee_public_record');
-    const publicJson = JSON.stringify(committeeRecord.moments);
-    expect(publicJson).not.toContain('A private position');
-    expect(publicJson).not.toContain('room_b_invite');
-    expect(publicJson).not.toContain('Sensitive direct message');
     const operatorAudit = app.streamSnapshot(runId, { limit: 200 }, 'operator_audit');
-    expect((operatorAudit.moments as unknown[]).length).toBeGreaterThanOrEqual((committeeRecord.moments as unknown[]).length);
+    const json = JSON.stringify(operatorAudit.moments);
+    expect(json).not.toContain('Sensitive direct message');
+    // The private content lives in the delegate surfaces only.
+    const aNotes = app.listDirectNotes(runId) as Array<{ subject: string }>;
+    expect(aNotes.some((note) => note.subject === 'Direct note')).toBe(true);
     store.close();
   });
 
-  it('rooms: the committee public-record lobby hides the invite-only room; the operator lobby lists it', async () => {
-    const { store, app, runId } = await setup();
+  it('rooms: the invite-only room is hidden from delegates who are not members; the operator lobby lists it', async () => {
+    const { store, app, runId, delegateB } = await setup();
     const { SubstreamService } = await import('../../packages/application/src/substream-service.js');
     const service = new SubstreamService(app.store);
-    const committeeLobby = service.listSubstreams(runId, 'committee_public_record');
-    expect(committeeLobby.rooms.map((room) => room.id)).toContain('room_open');
-    expect(committeeLobby.rooms.map((room) => room.id)).not.toContain('room_b_invite');
+    const delegateLobby = service.listSubstreams(runId, 'delegate_private');
+    expect(delegateLobby.rooms.map((room) => room.id)).toContain('room_open');
+    expect(delegateLobby.rooms.map((room) => room.id)).not.toContain('room_b_invite');
     const operatorLobby = service.listSubstreams(runId, 'operator_audit');
     expect(operatorLobby.rooms.map((room) => room.id).sort()).toEqual(['room_b_invite', 'room_open']);
     store.close();

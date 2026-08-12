@@ -162,23 +162,42 @@ describe('API route-security matrix (§9)', () => {
     await server.close();
   });
 
-  it('public_record-class routes are GET-only and accept anonymous and operator principals', async () => {
+  it('§14: the public_record class is removed — no anonymous read surface exists', async () => {
+    const { server } = await boot();
+    expect(Object.values(ROUTE_SECURITY)).not.toContain('public_record');
+    // The routes that WERE spectator surfaces are now operator-class.
+    for (const key of [
+      'GET /api/v1/runs/:runId/transcript',
+      'GET /api/v1/runs/:runId/delegates',
+      'GET /api/v2/runs/:runId/stream',
+      'GET /api/v2/runs/:runId/stream-updates',
+      'GET /api/v2/runs/:runId/live',
+      'GET /api/v2/runs/:runId/motions',
+      'GET /api/v2/runs/:runId/documents',
+      'GET /api/v1/runs/:runId/exports',
+    ]) {
+      expect(ROUTE_SECURITY[key], key).toBe('operator');
+    }
+    // The removed /public-record metadata route has no registration.
+    const routes = parseRouteTable(server.printRoutes());
+    expect(routes.some((route) => route.path.endsWith('/public-record'))).toBe(false);
+    await server.close();
+  });
+
+  it('operator-class routes reject anonymous requests and accept the operator token (spot check on the former public_record surfaces)', async () => {
     const { server } = await boot();
     const routes = parseRouteTable(server.printRoutes());
-    const publicRecordRoutes = routes.filter((route) => ROUTE_SECURITY[`${route.method} ${route.path}`] === 'public_record' && !SSE_PATHS.has(route.path));
-    expect(publicRecordRoutes.length).toBeGreaterThan(0);
-    // A mutation route classified public_record fails the matrix — the
-    // class is committee-public READS only.
-    for (const route of publicRecordRoutes) {
-      expect(route.method, `${route.method} ${route.path} must be GET`).toBe('GET');
-    }
-    for (const route of publicRecordRoutes) {
+    const operatorReads = routes.filter((route) => route.method === 'GET' && ROUTE_SECURITY[`${route.method} ${route.path}`] === 'operator' && !SSE_PATHS.has(route.path));
+    expect(operatorReads.length).toBeGreaterThan(0);
+    // A mutation route classified operator is any-method but every surface
+    // rejects anonymous callers.
+    for (const route of operatorReads.slice(0, 6)) {
       const url = concreteUrl(route.path);
-      // Anonymous is ACCEPTED (resolved to the spectator principal): the
-      // handler may 200/400/404, never 403 (gated) or 500 (crash).
+      // Anonymous is REJECTED: 403 from the principal gate, or 400 when
+      // Fastify schema validation runs first. Never 2xx (data served) or
+      // 500 — §14: there is no anonymous read surface.
       const anonymous = await server.inject({ method: 'GET', url, headers: { 'idempotency-key': 'matrix-key' } });
-      expect(anonymous.statusCode, `${route.method} ${url} anonymous`).not.toBe(403);
-      expect(anonymous.statusCode, `${route.method} ${url} anonymous`).not.toBe(500);
+      expect([403, 400], `${route.method} ${url} anonymous`).toContain(anonymous.statusCode);
       // The operator principal keeps access to the same surface.
       const authenticated = await server.inject({ method: 'GET', url, headers: { 'idempotency-key': 'matrix-key', authorization: `Bearer ${OPERATOR_TOKEN}` } });
       expect(authenticated.statusCode, `${route.method} ${url} authenticated`).not.toBe(403);

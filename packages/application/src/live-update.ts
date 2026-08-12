@@ -113,9 +113,10 @@ export function buildLiveUpdate(
   momentOf: (id: string) => StreamMoment | undefined,
   audience: ProjectionAudience,
 ): LiveUpdateEnvelope | null {
-  if (audience === 'committee_public_record' && event.visibility !== 'public' && event.visibility !== 'system') return null;
-  const committeeRecordOnly = audience === 'committee_public_record';
-  const visible = (moment: StreamMoment): boolean => !committeeRecordOnly || moment.visibility === 'public' || moment.visibility === 'system';
+  // §14: the committee-public spectator projection is removed — every
+  // consumer reads the full operator-audit record (event-level visibility
+  // remains domain semantics for transcripts/exports).
+  const visible = (moment: StreamMoment): boolean => true;
   const created = delta.created !== undefined ? momentOf(delta.created) : undefined;
   const updated = delta.updated !== undefined ? momentOf(delta.updated) : undefined;
   let momentDelta: LiveUpdateEnvelope['momentDelta'];

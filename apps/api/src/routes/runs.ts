@@ -6,7 +6,7 @@ import { toHttpError } from '../../../../packages/application/src/errors.js';
 import { JOURNEY_BODY_SCHEMA, parseTimelineGuard } from '../timeline-guard.js';
 
 export function registerRunsRoutes(server: FastifyInstance, app: HarnessApplication, ctx: RouteContext) {
-  const { idempotencyKey, reply403, guardOperator, guardOperatorGlobal, guardPublicRecord, mintTicket } = ctx;
+  const { idempotencyKey, reply403, guardOperator, guardOperatorGlobal, mintTicket } = ctx;
 
   // Phase A: run creation is an operator operation regardless of
   // provider/mock mode — the gate runs BEFORE idempotency reservation.
@@ -34,10 +34,10 @@ export function registerRunsRoutes(server: FastifyInstance, app: HarnessApplicat
   // visibility filter is domain semantics, and the payload is identical
   // for every principal (operators never see more here than the public
   // record contains).
-  server.get('/api/v1/runs/:runId/transcript',{schema:{params:RunIdParamsSchema,response:{403:ErrorResponseSchema}}},async(request)=>{const runId=(request.params as {runId:string}).runId;guardPublicRecord(request);return app.store.events(runId,'public');});
+  server.get('/api/v1/runs/:runId/transcript',{schema:{params:RunIdParamsSchema,response:{403:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;return app.store.events(runId,'public');});
   // §post-remediation Revision A: the roster is committee-public record —
   // id/country/roster_position/speaking_count facts, no private state.
-  server.get('/api/v1/runs/:runId/delegates',{schema:{params:RunIdParamsSchema,response:{403:ErrorResponseSchema}}},async(request)=>{const runId=(request.params as {runId:string}).runId;guardPublicRecord(request);return app.store.delegates(runId);});
+  server.get('/api/v1/runs/:runId/delegates',{schema:{params:RunIdParamsSchema,response:{403:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;return app.store.delegates(runId);});
   server.get('/api/v1/runs/:runId/preparation',{schema:{params:RunIdParamsSchema,response:{403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;return app.preparationOverview(runId);});
   server.get('/api/v1/runs/:runId/preparation/feed',{schema:{params:RunIdParamsSchema,querystring:{type:'object',properties:{delegateIds:{type:'string'},after:{type:'string'},limit:{type:'string'}},required:['delegateIds'],additionalProperties:false},response:{400:ErrorResponseSchema,403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;const query=request.query as {delegateIds:string;after?:string;limit?:string};const delegateIds=query.delegateIds.split(',').map((value)=>value.trim()).filter(Boolean);if(!delegateIds.length)return reply.code(400).send({error:{code:'invalid_request',message:'Select at least one delegate feed.',request_id:request.id,details:{}}});return app.preparationFeed(runId,delegateIds,Number(query.after??0),Number(query.limit??200));});
   server.post('/api/v1/runs/:runId/preparation/commands',{schema:{params:RunIdParamsSchema,body:{type:'object',properties:{commandId:{type:'string',minLength:1},action:{enum:['pause','continue','nudge','extend_budget','accept_incomplete','return_for_revision','approve_review']},delegateIds:{type:'array',items:{type:'string'},uniqueItems:true},task:{enum:['research_foundation','position_paper','conference_notes','final_readiness']},text:{type:'string',maxLength:4000},generatedTokens:{type:'integer',minimum:1},expectedStepSeq:{type:'integer',minimum:0},expectedPhase:{type:'string'}},required:['commandId','action','expectedStepSeq','expectedPhase'],additionalProperties:false},response:{400:ErrorResponseSchema,403:ErrorResponseSchema,404:ErrorResponseSchema,409:ErrorResponseSchema}}},async(request,reply)=>{const key=idempotencyKey(request,reply);if(!key)return;const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;const body=request.body as Parameters<typeof app.preparationCommand>[1];if(body.commandId!==key)return reply.code(400).send({error:{code:'idempotency_conflict',message:'The body command ID must match the Idempotency-Key header.',request_id:request.id,details:{}}});try{return app.preparationCommand(runId,body);}catch(error){const view=toHttpError(error);reply.raw.statusCode=view.status;return reply.send({error:{code:view.code,message:view.message,request_id:request.id,details:view.details}});}});
@@ -54,56 +54,24 @@ export function registerRunsRoutes(server: FastifyInstance, app: HarnessApplicat
   // counts/invariants only; deep integrity stays an explicit verifier.
   server.get('/api/v2/runs/:runId/health',{schema:{params:RunIdParamsSchema,response:{200:HealthResponseSchema,403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;return app.fastHealth(runId);});
   // §post-remediation Revision A: export generation stays operator-only
-  // (mutating); the operator chooses the projection — public (committee
-  // public record) or operator_audit. The audience participates in the
-  // idempotent command hash. The body is OPTIONAL and validated manually:
-  // Fastify validates missing/text-plain bodies against body schemas with
-  // 400s, and bodiless mints must keep working.
-  server.post('/api/v1/runs/:runId/exports',{schema:{params:RunIdParamsSchema,response:{400:ErrorResponseSchema,403:ErrorResponseSchema}}},async(request,reply)=>{const key=idempotencyKey(request,reply);if(!key)return;const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;const body=request.body;let audience:'public'|'operator_audit'='operator_audit';
+  // §14: operator exports only — the audience dimension is gone (the
+  // public-record export was a spectator surface); every export is
+  // operator_audit. The body is accepted for compatibility but the
+  // public audience option is retired.
+  server.post('/api/v1/runs/:runId/exports',{schema:{params:RunIdParamsSchema,response:{400:ErrorResponseSchema,403:ErrorResponseSchema}}},async(request,reply)=>{const key=idempotencyKey(request,reply);if(!key)return;const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;
+    const body=request.body as {audience?:unknown}|undefined;
     if(body!==undefined&&body!==null){
       if(typeof body!=='object'||Array.isArray(body))return reply.code(400).send({error:{code:'invalid_request',message:'The export body must be an object.',request_id:request.id,details:{}}});
       for(const key of Object.keys(body))if(key!=='audience')return reply.code(400).send({error:{code:'invalid_request',message:`Unknown export body field '${key}'.`,request_id:request.id,details:{}}});
-      const selected=(body as {audience?:unknown}).audience;
-      if(selected!==undefined&&selected!=='public'&&selected!=='operator_audit')return reply.code(400).send({error:{code:'invalid_request',message:'Export audience must be public or operator_audit.',request_id:request.id,details:{}}});
-      // §revision 2.0 F: the effective audience is canonicalized HERE — a
-      // missing field keeps the default ('operator_audit') and is NEVER
-      // passed downstream as undefined. Idempotency hashing therefore sees
-      // the same canonical request for the no-body / {} / explicit
-      // operator_audit forms, and a changed audience under one key is a
-      // genuine conflict.
-      if (selected !== undefined) audience = selected;
+      if(body.audience!==undefined&&body.audience!=='operator_audit')return reply.code(400).send({error:{code:'invalid_request',message:'The public export audience is retired; exports are operator_audit only.',request_id:request.id,details:{}}});
     }
-    return app.executeCommand(runId,key,'export',audience);});
-  // §post-remediation Revision A: the export LIST is public_record-class —
-  // the spectator sees ONLY audience='public' rows (the authoritative
-  // column), the operator sees every export.
-  server.get('/api/v1/runs/:runId/exports',{schema:{params:RunIdParamsSchema,response:{200:ExportsListResponseSchema,403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request)=>{const runId=(request.params as {runId:string}).runId;const principal=guardPublicRecord(request);return app.listExports(runId,principal.kind==='operator'?undefined:'public');});
-  server.get('/api/v1/runs/:runId/exports/*',{schema:{params:ExportParamsSchema,response:{403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;const artifact=(request.params as {runId:string;'*':string})['*'];const principal=guardPublicRecord(request);
-    // §post-remediation Revision A: non-operator callers may download ONLY
-    // public-record artifacts — the audience column is authoritative. A
-    // non-public artifact is 404 (mirrors the documents projection: absent
-    // from the committee-public record), never partially served.
-    if(principal.kind!=='operator'){
-      const publicPaths=new Set(app.listExports(runId,'public').map((row)=>row.path));
-      if(!publicPaths.has(artifact))return reply.code(404).send({error:{code:'not_found',message:'Export not found in the committee public record.',request_id:request.id,details:{}}});
-    }
-    return reply.type('application/octet-stream').send(app.readExport(runId,artifact));});
-  // §post-remediation Revision A: minting stays operator-only (the operator
-  // distributes tickets out-of-band). The optional body selects the
-  // audience — `operator` (default; full record for the operator console)
-  // or `public` (committee-public projection for non-operator consumers).
-  // The audience is bound into the signed ticket body; a public ticket can
-  // never unlock the operator stream. The body is validated manually so a
-  // bodiless mint (the operator console's request) keeps working.
-  server.post('/api/v1/runs/:runId/stream-ticket',{schema:{params:RunIdParamsSchema,response:{200:{type:'object',properties:{ticket:{type:'string'},expiresAt:{type:'string'},audience:{enum:['operator','public']}},required:['ticket','expiresAt','audience'],additionalProperties:false},400:ErrorResponseSchema,403:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;const body=request.body;let audience:'operator'|'public'='operator';
-    if(body!==undefined&&body!==null){
-      if(typeof body!=='object'||Array.isArray(body))return reply.code(400).send({error:{code:'invalid_request',message:'The ticket body must be an object.',request_id:request.id,details:{}}});
-      for(const key of Object.keys(body))if(key!=='audience')return reply.code(400).send({error:{code:'invalid_request',message:`Unknown ticket body field '${key}'.`,request_id:request.id,details:{}}});
-      const selected=(body as {audience?:unknown}).audience;
-      if(selected!==undefined&&selected!=='operator'&&selected!=='public')return reply.code(400).send({error:{code:'invalid_request',message:'Ticket audience must be operator or public.',request_id:request.id,details:{}}});
-      // §revision 2.0 F: canonicalize here — a missing field keeps the
-      // default; undefined never flows into the mint.
-      if (selected !== undefined) audience = selected;
-    }
-    const minted=mintTicket(runId,audience);if(minted===null)return reply403(request,reply);return minted;});
+    return app.executeCommand(runId,key,'export');});
+  // §14: operator-only export listing (the spectator audience filter is
+  // removed).
+  server.get('/api/v1/runs/:runId/exports',{schema:{params:RunIdParamsSchema,response:{200:ExportsListResponseSchema,403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;return app.listExports(runId);});
+  // §14: operator-only export download (the spectator filter is removed).
+  server.get('/api/v1/runs/:runId/exports/*',{schema:{params:ExportParamsSchema,response:{403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;const artifact=(request.params as {runId:string;'*':string})['*'];if(!guardOperator(request,reply,runId))return;return reply.type('application/octet-stream').send(app.readExport(runId,artifact));});
+  // §14: operator-only stream tickets — the public audience is retired.
+  server.post('/api/v1/runs/:runId/stream-ticket',{schema:{params:RunIdParamsSchema,response:{200:{type:'object',properties:{ticket:{type:'string'},expiresAt:{type:'string'}},required:['ticket','expiresAt'],additionalProperties:false},403:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;
+    const minted=mintTicket(runId);if(minted===null)return reply403(request,reply);return minted;});
 }

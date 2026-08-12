@@ -517,25 +517,24 @@ export class HarnessApplication {
     // emits a technical notice and advances the stream — read latest after.
     this.projector.syncTo(runId, this.spine.latestSeq(runId));
     const latest = this.spine.latestSeq(runId);
-    const committeeRecordOnly = audience === 'committee_public_record';
     const repo = new SqliteStreamMomentRepository(this.store.db);
     const limit = Math.max(1, Math.min(200, options.limit));
     let moments: StreamMoment[];
-    if (options.before !== undefined) moments = repo.listBefore(runId, options.before, limit, committeeRecordOnly);
-    else if (options.after !== undefined) moments = repo.listAfter(runId, options.after, limit, committeeRecordOnly);
-    else moments = repo.listTail(runId, limit, committeeRecordOnly);
+    if (options.before !== undefined) moments = repo.listBefore(runId, options.before, limit, false);
+    else if (options.after !== undefined) moments = repo.listAfter(runId, options.after, limit, false);
+    else moments = repo.listTail(runId, limit, false);
     // Both continuation cursors are computed for every page: the page can be
     // entered from either side (before/after), so it must advertise the way
     // out in both directions.
     const oldest = moments[0];
     const newest = moments[moments.length - 1];
-    const olderCursor = oldest !== undefined && repo.hasBefore(runId, cursorOf(oldest), committeeRecordOnly)
+    const olderCursor = oldest !== undefined && repo.hasBefore(runId, cursorOf(oldest), false)
       ? encodeMomentCursor(cursorOf(oldest))
       : null;
-    const newerCursor = newest !== undefined && repo.hasAfter(runId, cursorOf(newest), committeeRecordOnly)
+    const newerCursor = newest !== undefined && repo.hasAfter(runId, cursorOf(newest), false)
       ? encodeMomentCursor(cursorOf(newest))
       : null;
-    const total = repo.countForRun(runId, committeeRecordOnly);
+    const total = repo.countForRun(runId, false);
     return { runId, moments, latestStreamSeq: latest, olderCursor, newerCursor, hasEarlier: olderCursor !== null, total };
   }
 

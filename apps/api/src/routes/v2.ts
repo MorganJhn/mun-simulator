@@ -10,35 +10,30 @@ import type { RouteContext } from './context.js';
 import { NotFoundError, toHttpError } from '../../../../packages/application/src/errors.js';
 
 export function registerV2Routes(server: FastifyInstance, app: HarnessApplication, ctx: RouteContext) {
-  const { idempotencyKey, guardOperator, guardAuthenticated, guardPublicRecord, principalFrom, live, substreams, representedDelegate, substreamCommand, IdParamsSchema, ControlActionSchema, ActivityParamsSchema, StepParamsSchema } = ctx;
+  const { idempotencyKey, guardOperator, guardAuthenticated, principalFrom, live, substreams, representedDelegate, substreamCommand, IdParamsSchema, ControlActionSchema, ActivityParamsSchema, StepParamsSchema } = ctx;
 
   // §corrective F2: full-state snapshot with STABLE keyset pagination.
   // `before`/`after` are opaque moment cursors (never numeric offsets — the
   // live tail grows while older pages are retained, and offsets would shift
   // underneath loaded pages). `limit` caps the page (default 100, max 200).
-  server.get('/api/v2/runs/:runId/stream',{schema:{params:IdParamsSchema,querystring:StreamQuerySchema,response:{200:StreamSnapshotResponseSchema,400:ErrorResponseSchema,403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request)=>{const runId=(request.params as {runId:string}).runId;
-    // §post-remediation Revision A: public_record-class — non-operator
-    // principals (including anonymous spectators) read the committee-public
-    // projection; the operator console keeps the full record.
-    const principal=guardPublicRecord(request);
-    const audience: 'operator_audit' | 'committee_public_record' = principal.kind==='operator'?'operator_audit':'committee_public_record';
+  // §14: operator-only — the spectator/public projection is removed.
+  server.get('/api/v2/runs/:runId/stream',{schema:{params:IdParamsSchema,querystring:StreamQuerySchema,response:{200:StreamSnapshotResponseSchema,400:ErrorResponseSchema,403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;
+    const audience: 'operator_audit' = 'operator_audit';
     const query=request.query as {before?:string;after?:string;limit?:string};const limit=Math.min(200,Math.max(1,Number(query.limit??100)));if(query.before!==undefined)return app.streamSnapshot(runId,{limit,before:decodeMomentCursor(query.before)},audience);if(query.after!==undefined)return app.streamSnapshot(runId,{limit,after:decodeMomentCursor(query.after)},audience);return app.streamSnapshot(runId,{limit},audience);});
   // §revision 2.0 D: direct historical navigation — resolve a committed
   // step to its first stream moment (persisted lookup, no page walking).
   // Operator-only: the web rewind picker's deep-history path.
   server.get('/api/v2/runs/:runId/stream-anchor',{schema:{params:IdParamsSchema,querystring:StreamAnchorQuerySchema,response:{200:StreamAnchorResponseSchema,400:ErrorResponseSchema,403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;return app.streamAnchor(runId,Number((request.query as {stepSeq:string}).stepSeq));});
   // §Phase-2: generic motion views — typed payloads, not database rows.
-  // §post-remediation Revision A: motions are committee-public procedural
-  // facts (proposer, type, payload, ruling) — public_record-class.
-  server.get('/api/v2/runs/:runId/motions',{schema:{params:IdParamsSchema,response:{200:MotionsListResponseSchema,403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request)=>{const runId=(request.params as {runId:string}).runId;guardPublicRecord(request);return app.store.listMotions(runId);});
-  server.get('/api/v2/runs/:runId/motions/:motionId',{schema:{params:MotionIdParamsSchema,response:{403:ErrorResponseSchema}}},async(request)=>{const params=request.params as {runId:string;motionId:string};guardPublicRecord(request);const motion=app.store.get(params.runId,params.motionId);if(!motion)throw new NotFoundError(`Motion ${params.motionId} not found`);return motion;});
-  // §Phase-3: committee document reads — the public-record class serves
-  // public-scope documents only (committee_public_record projection);
-  // private/committee scope is operator-audit only.
-  server.get('/api/v2/runs/:runId/documents',{schema:{params:IdParamsSchema,response:{200:DocumentsListResponseSchema,403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request)=>{const runId=(request.params as {runId:string}).runId;const principal=guardPublicRecord(request);return app.listDocuments(runId,principal.kind==='operator'?'operator_audit':'committee_public_record');});
-  server.get('/api/v2/runs/:runId/documents/:documentId',{schema:{params:DocumentIdParamsSchema,response:{403:ErrorResponseSchema}}},async(request)=>{const params=request.params as {runId:string;documentId:string};const principal=guardPublicRecord(request);const document=app.getDocument(params.runId,params.documentId,principal.kind==='operator'?'operator_audit':'committee_public_record');if(!document)throw new NotFoundError(`Document ${params.documentId} not found`);return document;});
-  server.get('/api/v2/runs/:runId/documents/:documentId/revisions',{schema:{params:DocumentIdParamsSchema,response:{403:ErrorResponseSchema}}},async(request)=>{const params=request.params as {runId:string;documentId:string};const principal=guardPublicRecord(request);return app.listDocumentRevisions(params.runId,params.documentId,principal.kind==='operator'?'operator_audit':'committee_public_record');});
-  server.get('/api/v2/runs/:runId/documents/:documentId/revisions/:revision',{schema:{params:DocumentRevisionParamsSchema,response:{403:ErrorResponseSchema}}},async(request)=>{const params=request.params as {runId:string;documentId:string;revision:number};const principal=guardPublicRecord(request);const revision=app.getDocumentRevision(params.runId,params.documentId,params.revision,principal.kind==='operator'?'operator_audit':'committee_public_record');if(!revision)throw new NotFoundError(`Revision ${params.revision} not found`);return revision;});
+  // §14: operator-only (the spectator projection is removed).
+  server.get('/api/v2/runs/:runId/motions',{schema:{params:IdParamsSchema,response:{200:MotionsListResponseSchema,403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;return app.store.listMotions(runId);});
+  server.get('/api/v2/runs/:runId/motions/:motionId',{schema:{params:MotionIdParamsSchema,response:{403:ErrorResponseSchema}}},async(request,reply)=>{const params=request.params as {runId:string;motionId:string};if(!guardOperator(request,reply,params.runId))return;const motion=app.store.get(params.runId,params.motionId);if(!motion)throw new NotFoundError(`Motion ${params.motionId} not found`);return motion;});
+  // §Phase-3: committee document reads — §14: operator-only, full
+  // operator-audit projection (the spectator projection is removed).
+  server.get('/api/v2/runs/:runId/documents',{schema:{params:IdParamsSchema,response:{200:DocumentsListResponseSchema,403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;if(!guardOperator(request,reply,runId))return;return app.listDocuments(runId,'operator_audit');});
+  server.get('/api/v2/runs/:runId/documents/:documentId',{schema:{params:DocumentIdParamsSchema,response:{403:ErrorResponseSchema}}},async(request,reply)=>{const params=request.params as {runId:string;documentId:string};if(!guardOperator(request,reply,params.runId))return;const document=app.getDocument(params.runId,params.documentId,'operator_audit');if(!document)throw new NotFoundError(`Document ${params.documentId} not found`);return document;});
+  server.get('/api/v2/runs/:runId/documents/:documentId/revisions',{schema:{params:DocumentIdParamsSchema,response:{403:ErrorResponseSchema}}},async(request,reply)=>{const params=request.params as {runId:string;documentId:string};if(!guardOperator(request,reply,params.runId))return;return app.listDocumentRevisions(params.runId,params.documentId,'operator_audit');});
+  server.get('/api/v2/runs/:runId/documents/:documentId/revisions/:revision',{schema:{params:DocumentRevisionParamsSchema,response:{403:ErrorResponseSchema}}},async(request,reply)=>{const params=request.params as {runId:string;documentId:string;revision:number};if(!guardOperator(request,reply,params.runId))return;const revision=app.getDocumentRevision(params.runId,params.documentId,params.revision,'operator_audit');if(!revision)throw new NotFoundError(`Revision ${params.revision} not found`);return revision;});
   server.get('/api/v2/runs/:runId/documents/:documentId/contributions',{schema:{params:DocumentIdParamsSchema,response:{200:DocumentContributionListSchema,403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request,reply)=>{const params=request.params as {runId:string;documentId:string};if(!guardOperator(request,reply,params.runId))return;return app.documentContributions(params.runId,params.documentId);});
   // §Phase-6: draft-resolution presentation reads — the question lifecycle
   // for one presentation session, and the presentation history for a
@@ -47,18 +42,14 @@ export function registerV2Routes(server: FastifyInstance, app: HarnessApplicatio
   server.get('/api/v2/runs/:runId/documents/:documentId/presentations',{schema:{params:DocumentIdParamsSchema,response:{403:ErrorResponseSchema}}},async(request,reply)=>{const params=request.params as {runId:string;documentId:string};if(!guardOperator(request,reply,params.runId))return;return app.presentationHistory(params.runId,params.documentId,'operator_audit');});
   // §10.2: incremental updates paged by runtime-event sequence — the only
   // incremental cursor. Never mixes materialized-row state with the cursor.
-  server.get('/api/v2/runs/:runId/stream-updates',{schema:{params:IdParamsSchema,querystring:StreamUpdatesQuerySchema,response:{200:StreamUpdatesResponseSchema,400:ErrorResponseSchema,403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request)=>{const runId=(request.params as {runId:string}).runId;
-    // §post-remediation Revision A: public_record-class like the snapshot
-    // and the SSE edge — non-operator principals see the committee-public
-    // projection.
-    const principal=guardPublicRecord(request);
-    const audience: 'operator_audit' | 'committee_public_record' = principal.kind==='operator'?'operator_audit':'committee_public_record';
+  server.get('/api/v2/runs/:runId/stream-updates',{schema:{params:IdParamsSchema,querystring:StreamUpdatesQuerySchema,response:{200:StreamUpdatesResponseSchema,400:ErrorResponseSchema,403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;
+    // §14: operator-only — the spectator projection is removed.
+    if(!guardOperator(request,reply,runId))return;
+    const audience: 'operator_audit' = 'operator_audit';
     const query=request.query as {after?:string;limit?:string};const after=query.after!==undefined&&Number.isFinite(Number(query.after))?Math.max(0,Number(query.after)):0;const limit=Math.min(200,Math.max(1,Number(query.limit??100)));return app.streamUpdates(runId,after,limit,audience);});
+  // §14: operator-only SSE edge — no public tickets (the ticket query
+  // parameter is removed from LiveQuerySchema).
   server.get('/api/v2/runs/:runId/live',{schema:{params:IdParamsSchema,querystring:LiveQuerySchema}},live);
-  // §post-remediation Revision A: committee-public run metadata — the
-  // subset that needs no operator/private authorization. The full run view
-  // (which carries provider configuration) stays operator-only.
-  server.get('/api/v2/runs/:runId/public-record',{schema:{params:IdParamsSchema,response:{200:{type:'object',properties:{id:{type:'string'},status:{type:'string'},phase:{type:'string'},stepSeq:{type:'integer'},createdAt:{type:'string'},updatedAt:{type:'string'}},required:['id','status','phase','stepSeq','createdAt','updatedAt'],additionalProperties:false},403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request)=>{const runId=(request.params as {runId:string}).runId;guardPublicRecord(request);const run=app.getRun(runId);return {id:run.id,status:run.status,phase:run.phase,stepSeq:run.stepSeq,createdAt:run.createdAt,updatedAt:run.updatedAt};});
   server.get('/api/v2/runs/:runId/activities/:activityId',{schema:{params:ActivityParamsSchema,response:{403:ErrorResponseSchema}}},async(request, reply)=>{const params=request.params as {runId:string;activityId:string};if(!guardOperator(request,reply,params.runId))return;return app.activityDetail(params.runId,params.activityId);});
   server.get('/api/v2/runs/:runId/activities/:activityId/trace',{schema:{params:ActivityParamsSchema,response:{403:ErrorResponseSchema}}},async(request, reply)=>{const params=request.params as {runId:string;activityId:string};if(!guardOperator(request,reply,params.runId))return;return app.activityTrace(params.runId,params.activityId);});
   server.get('/api/v2/runs/:runId/steps/:stepId',{schema:{params:StepParamsSchema,response:{403:ErrorResponseSchema}}},async(request, reply)=>{const params=request.params as {runId:string;stepId:string};if(!guardOperator(request,reply,params.runId))return;return app.stepDetail(params.runId,params.stepId);});

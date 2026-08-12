@@ -23,7 +23,7 @@ Baseline commit: `ecd57c7`. Rule: every defect gets a regression test first; sec
 | 11 | Rollback artifact semantics audit | done — truthful abandoned statuses + session lineage (see report) |
 | 12 | Canonical journey command contract | done — parseTimelineGuard, one schema, one parser (see report) |
 | 13 | Declarative settings completion | done — settings_store is the ONE backend; dedicated credential routes/tables retired (see report) |
-| 14 | Remove public view completely | todo |
+| 14 | Remove public view completely | done — spectator/public-record mode removed end-to-end (see report) |
 | 15 | Remove stale scenario default | todo |
 | 16 | Control semantics audit | partial — automation holds use durable commands only (see report) |
 | 17 | Provider error metadata | §17 core done (http-error.ts + migration 054) |
@@ -151,6 +151,46 @@ participate in the same protocol. Tests: 8 classification unit cases.
 - chair commands: opens/closes/adjourns session / rejects stale expectations / computes capabilities from committed state only / records canonical request hash
 
 ## Notes
+
+## §14 report — public/spectator view removed end-to-end
+
+**The invariant**: the operator console is the only application; anonymous
+callers can read NOTHING (only `/health` is public). Event-level visibility
+(public/system/delegate_private) remains domain semantics for transcripts,
+exports, and agent context.
+
+**Removed**:
+- `spectatorPrincipal` + `RequestPrincipal.kind 'spectator'`; `ProjectionAudience`
+  loses `committee_public_record`; `requireAuthenticated` spectator branch.
+- `guardPublicRecord` (server + context); the `public_record` route-security
+  class; route entries reclassified operator (transcript, delegates, stream,
+  stream-updates, live, motions, documents, exports); the
+  `/api/v2/runs/:runId/public-record` metadata route is DELETED (404).
+- Public live tickets: `mintTicket`/`verifyTicket` keep ONLY the operator
+  audience (EventSource cannot send headers — the operator console's SSE
+  edge still exchanges its bearer for a short-lived signed ticket).
+- Export audience dimension: the `public` export audience is retired
+  (400 on the old body); listing/downloads are operator-only.
+- `view: omniscient|public` query params removed from the stream schemas;
+  `buildLiveUpdate`/`streamSnapshot` committee-record filters removed
+  (the moment-repo committee filter capability remains internal).
+- Docs: operations.md spectator paragraph removed; the Revision-A report
+  gets a superseded note (no rewrite).
+
+**Tests**: `public-record.test.ts` REWRITTEN as the §14 negative suite
+(anonymous 403 on every former spectator surface, 404 on /public-record,
+retired export audience 400, delegate principal has no spectator
+equivalence); visibility/privacy-matrix/stream-sse-transcript/negative-
+contracts/stream-viewer-equivalence/route-security-matrix/committee-
+documents/document-privacy updated to the operator-only world (privacy
+properties preserved through delegate surfaces). Also fixed a §9 gap the
+rewritten tests exposed: unmoderated-caucus working-paper ids were still
+count-derived (`context.documentCount + createdThisStep + 1`) — the engine
+now injects `reserveDocumentOrdinal` into the room context (sequence
+reservation; count fallback only in pure unit contexts).
+
+**Sweep**: 61/67 in the §14 suites (the 6 remaining all pre-existing);
+unit suite unchanged (19 pre-existing / 526).
 
 ## §13 report — settings_store is the ONE settings backend
 

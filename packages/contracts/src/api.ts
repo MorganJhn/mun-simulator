@@ -21,12 +21,10 @@ export const StreamQuerySchema = Type.Object({
   before: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
   after: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
   limit: Type.Optional(Type.String({ pattern: '^[0-9]+$' })),
-  view: Type.Optional(Type.Union([Type.Literal('omniscient'), Type.Literal('public')])),
 }, { additionalProperties: false });
 export const StreamUpdatesQuerySchema = Type.Object({
   after: Type.Optional(Type.String({ pattern: '^[0-9]+$' })),
   limit: Type.Optional(Type.String({ pattern: '^[0-9]+$' })),
-  view: Type.Optional(Type.Union([Type.Literal('omniscient'), Type.Literal('public')])),
 }, { additionalProperties: false });
 /** §revision 2.0 D: direct historical navigation query — stepSeq selects
  * the committed step to anchor on; limit caps the returned page. */
@@ -37,7 +35,6 @@ export const StreamAnchorQuerySchema = Type.Object({
 export const LiveQuerySchema = Type.Object({
   after: Type.Optional(Type.String({ pattern: '^[0-9]+$' })),
   ticket: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
-  view: Type.Optional(Type.Union([Type.Literal('omniscient'), Type.Literal('public')])),
 }, { additionalProperties: false });
 export const ProviderParamsSchema = Type.Object({ providerId: OpaqueId() }, { additionalProperties: false });
 /** §settings credential: the operator-configured server-held API key. The

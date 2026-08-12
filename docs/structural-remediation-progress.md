@@ -25,7 +25,7 @@ Baseline commit: `ecd57c7`. Rule: every defect gets a regression test first; sec
 | 13 | Declarative settings completion | done — settings_store is the ONE backend; dedicated credential routes/tables retired (see report) |
 | 14 | Remove public view completely | done — spectator/public-record mode removed end-to-end (see report) |
 | 15 | Remove stale scenario default | done — scenarioId mandatory at the application boundary (see report) |
-| 16 | Control semantics audit | partial — automation holds use durable commands only (see report) |
+| 16 | Control semantics audit | done — recovery control action renamed resume → recover; caller audit + tests (see report) |
 | 17 | Provider error metadata | §17 core done (http-error.ts + migration 054) |
 | 18 | Session/document status semantics | todo (with 11) |
 | 19 | Active session history normalization | todo (with 7) |
@@ -151,6 +151,31 @@ participate in the same protocol. Tests: 8 classification unit cases.
 - chair commands: opens/closes/adjourns session / rejects stale expectations / computes capabilities from committed state only / records canonical request hash
 
 ## Notes
+
+## §16 report — control semantics audit: `resume` → `recover`
+
+- The recovery control action was RENAMED from `resume` to `recover`
+  (domain `ControlAction`, `ControlService`, `executeCommand`, v2 control
+  schema, `CommandSchema`, CLI `run:recover`, `HarnessApplication.recoverRun`).
+  Compatibility permitted: the surface is internal and no external consumer
+  depended on the old verb; the web app now issues `recover`.
+- Caller audit (play_next / start_auto / continue_deferred / recover):
+  - `play_next` — only `advance_one_step` (executeCommand) — one-step execution. ✓
+  - `start_auto` — approve_review, return_for_revision, create-run default,
+    `run_to_pause` — execution starts, never recovery. ✓
+  - `continue_deferred` — internal deferred-wake only, not on the API schema. ✓
+  - `recover` — RecoveryService only; recovery NEVER starts execution
+    (sets desiredState paused; the operator must issue play_next/start_auto). ✓
+- Historical event types (`control.resume_requested`) are left as-is —
+  events are immutable domain history; only the control verb changed.
+- The `approve_review → resume → stays paused` class of bug is now
+  impossible by construction: `recover` cannot start execution and the
+  preparation-review transitions go through `start_auto` (named methods).
+- Tests: resume/recovery/control-plane/control-mode/command-retry
+  (16 passed; the 4 failures are the pre-existing baseline set),
+  cli-convergence + remediation-regressions 24/24 green.
+- Walkthrough entries 008/014 kept verbatim with a Superseded note
+  pointing at the rename.
 
 ## §15 report — no hidden production scenario default
 

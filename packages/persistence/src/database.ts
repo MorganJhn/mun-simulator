@@ -93,6 +93,7 @@ export class SqliteDatabaseKernel {
     55: '055_add_identity_sequences.sql',
     56: '056_add_agent_session_lineage.sql',
     57: '057_add_committee_session_lineage.sql',
+    58: '058_add_delegate_execution_control.sql',
   };
 
   private applyMigrations(): void {

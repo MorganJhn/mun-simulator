@@ -29,6 +29,7 @@ import { MotionRepository } from './motion-repository.js';
 import { ExportRowSource, type ExportRow } from './export-row-source.js';
 import { IntegrityVerifier } from './integrity-verifier.js';
 import { IdentityRepository } from './identity-repository.js';
+import { DelegateExecutionControlRepository } from './delegate-execution-control-repository.js';
 import { SqliteConferenceOperationsRepository, type ConferenceOperationsRepository, type CrisisUpdateRow } from './conference-operations-repository.js';
 import { DocumentTemplateRepository } from './document-template-repository.js';
 import { TimelineRepository, type NewPhaseCheckpoint, type PhaseCheckpointView, type ScheduledSessionInstanceView, type TimelineBranchView } from './timeline-repository.js';
@@ -74,6 +75,8 @@ export class HarnessDatabase {
   readonly timelines: TimelineRepository;
   readonly preparation: PreparationRepository;
   readonly identities: IdentityRepository;
+  /** §6: durable per-delegate execution control (pause/resume). */
+  readonly delegateExecutionControl: DelegateExecutionControlRepository;
 
   constructor(path: string) {
     this.kernel = new SqliteDatabaseKernel(path);
@@ -81,6 +84,7 @@ export class HarnessDatabase {
     this.documentTemplates = new DocumentTemplateRepository(db);
     this.timelines = new TimelineRepository(db);
     this.identities = new IdentityRepository(db);
+    this.delegateExecutionControl = new DelegateExecutionControlRepository(db);
     this.preparation = new PreparationRepository(db);
     this.memory = new MemoryRepository(db);
     this.control = new ControlRepository(db);

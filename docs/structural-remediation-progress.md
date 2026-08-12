@@ -15,7 +15,7 @@ Baseline commit: `ecd57c7`. Rule: every defect gets a regression test first; sec
 |---|---------|--------|
 | 4  | Typed failure settlement policy | §4 core done (settlement-policy.ts + tests); merged with 17/20 below |
 | 5  | Unified provider retry engine | done — shared retryLoop (see report) |
-| 6  | Durable per-delegate pause | todo |
+| 6  | Durable per-delegate pause | done — delegate_execution_control (migration 058), registry removed (see report) |
 | 7  | Generalized tool-batch executor | done — one executeBatch + canonical classifyTool (see report) |
 | 8  | Explicit staged execution state | done — StagedExecutionState (see report) |
 | 9  | Durable identity allocation | done — run_identity_sequences (migration 055) + IdentityRepository (see report) |
@@ -151,6 +151,39 @@ participate in the same protocol. Tests: 8 classification unit cases.
 - chair commands: opens/closes/adjourns session / rejects stale expectations / computes capabilities from committed state only / records canonical request hash
 
 ## Notes
+
+## §6 report — durable per-delegate pause/cancellation
+
+**The invariant**: pause is durable cross-process state; the executing worker's
+AbortController is LOCAL. The process-local `preparationPauseRegistry` is
+REMOVED (deleted file — no fallback second source of truth).
+
+- `migrations/058_add_delegate_execution_control.sql` —
+  `delegate_execution_control(run_id, delegate_id, desired_state,
+  control_revision, reason, updated_at)`.
+- `DelegateExecutionControlRepository` (`store.delegateExecutionControl`):
+  `command()` upserts with per-delegate revision+1 (transactional);
+  `observe()` returns the durable state (missing row = running/0).
+- The preparation command path: pause → durable command + parked status +
+  queued intervention; continue → durable command ('running', revision+1).
+- The engine captures `observe()` at opportunity start: a durably paused
+  delegate SKIPS before its opportunity starts (no provider call); a local
+  AbortController + 200ms watcher abort the in-flight provider call only
+  when a NEWER pause revision appears — stale pauses can never cancel a
+  later opportunity after Continue; the settlement classifies as operator
+  pause (skip + status paused), never a provider incident.
+- Worker takeover and application restart lose nothing (state is durable).
+
+**Tests** (`tests/integration/delegate-pause-durable.test.ts`, 5 scenarios
+covering the 9 required behaviors): in-process mid-flight abort (no provider
+incident, B/C unaffected in the same round); pause commanded via a SECOND
+store on the same file (cross-process channel) observed and honored; worker
+takeover + paused-at-start skip (provider never called); restart preserves
+paused state; Continue bumps the revision and the later opportunity runs to
+completion (stale pause inert).
+
+**Sweep**: mock-run 12/12, remediation-regressions 12/12, cli-convergence 4/4,
+unit suite unchanged (19 pre-existing / 526 passed).
 
 ## §11 report — rollback artifact semantics audit
 

@@ -23,7 +23,6 @@ import { RunCoordinator, type AdvanceOptions } from './coordinator.js';
 import { SubstreamService } from './substream-service.js';
 import { RunLifecycleService, type CreateRunInput } from './run-lifecycle.js';
 import { ProviderConfigurationService, type ProviderProbeInput, type SettingView } from './provider-configuration.js';
-import { preparationPauseRegistry } from './preparation-pause-registry.js';
 import { createCoreExtensionRegistry, setActiveHarnessExtensionRegistry, type HarnessExtensionRegistry } from '../../extensions/src/index.js';
 import type { ExtensionCatalog } from '../../contracts/src/extensions.js';
 import { ExportService } from './export-service.js';
@@ -363,13 +362,18 @@ export class HarnessApplication {
     for (const delegate of selected) {
       const commandId = `${input.commandId}:${delegate.id}`;
       if (input.action === 'pause') {
-        // §pause: abort the in-flight opportunity immediately (the engine
-        // composes this per-delegate signal into the provider call), then
-        // park the delegate so later rounds skip it.
-        preparationPauseRegistry.abort(runId, delegate.id);
+        // §6: the DURABLE delegate_execution_control row is authoritative —
+        // the executing worker (same or another process) observes the newer
+        // pause revision and aborts its local provider opportunity. The
+        // delegate is also parked so later rounds skip it.
+        this.store.delegateExecutionControl.command(runId, delegate.id, 'paused', 'operator_pause');
         this.store.preparation.setDelegateStatus(runId, delegate.id, 'paused', null);
         this.store.preparation.queueIntervention({ runId, delegateId: delegate.id, kind: 'pause', commandId });
       } else if (input.action === 'continue') {
+        // §6: Continue bumps the control revision with desired_state
+        // 'running' — a stale pause revision can never cancel the delegate's
+        // next opportunity.
+        this.store.delegateExecutionControl.command(runId, delegate.id, 'running', 'operator_continue');
         const current = this.preparationOverview(runId).delegates.find((item) => item.delegateId === delegate.id);
         if (!['ready', 'accepted_incomplete'].includes(current?.status ?? '')) this.store.preparation.setDelegateStatus(runId, delegate.id, 'working', current?.currentTask ?? null);
         this.store.preparation.queueIntervention({ runId, delegateId: delegate.id, kind: 'continue', commandId });

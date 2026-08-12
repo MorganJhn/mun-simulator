@@ -23,7 +23,6 @@ import { toolsFor } from '../../domain/src/tools.js';
 import { compactionBrief } from '../../domain/src/context.js';
 import type { ResolutionPlan } from '../../domain/src/resolution-plan.js';
 import { ScheduledSessionService } from './scheduled-session-service.js';
-import { preparationPauseRegistry } from './preparation-pause-registry.js';
 import { delegationHasRight } from '../../domain/src/scenario-policy.js';
 
 type State = ProceduralState;
@@ -316,10 +315,26 @@ export class SimulationEngine {
         this.executor.completeActivity(this.attempt!,activity,{type:'terminal_action',summary:'Preparation allowance exhausted.'});
         return {delegate,reason,continuation,finalization,sourceReads};
       }
-      // §pause: the operator's pause aborts this delegate's in-flight
-      // opportunity immediately; the loop signal composes the attempt
-      // signal with the per-delegate pause signal.
-      const pauseSignal=preparationPauseRegistry.register(run.id,delegate.id);
+      // §6: the pause signal is LOCAL to the executing worker; the DURABLE
+      // delegate_execution_control row is authoritative. The worker captures
+      // the control revision at opportunity start and a watcher aborts the
+      // local controller only when a NEWER pause revision appears — a stale
+      // pause can never cancel a later opportunity after Continue, and a
+      // pause commanded in another process is observed through the same
+      // durable channel. A delegate already durably paused skips before its
+      // opportunity starts.
+      const observedControl = this.store.delegateExecutionControl.observe(run.id, delegate.id);
+      if (observedControl.desiredState === 'paused') {
+        this.executor.skipActivity(this.attempt!,activity,'actor_unavailable');
+        this.store.preparation.setDelegateStatus(run.id,delegate.id,'paused',null);
+        return {delegate,reason,continuation,finalization,sourceReads,skipped:true};
+      }
+      const pauseController = new AbortController();
+      const pauseWatcher = setInterval(() => {
+        const current = this.store.delegateExecutionControl.observe(run.id, delegate.id);
+        if (current.controlRevision > observedControl.controlRevision && current.desiredState === 'paused') pauseController.abort();
+      }, 200);
+      const pauseSignal = pauseController.signal;
       try{
         const result=await this.executor.runToolLoop(this.attempt!,run,delegate,reason,`opp_prepare_${run.stepSeq+1}_${delegate.id}`,continuation,sourceReads,finalization,false,pauseSignal);
         return {delegate,result,reason,continuation,finalization,sourceReads};
@@ -352,7 +367,7 @@ export class SimulationEngine {
         this.store.preparation.setDelegateStatus(run.id,delegate.id,park?'blocked_provider':'validation_flagged',null);
         return {delegate,reason,continuation,finalization,sourceReads,failure,failureKind:incidentKind};
       }finally{
-        preparationPauseRegistry.release(run.id,delegate.id);
+        clearInterval(pauseWatcher);
       }
     });
     if(cancelled)return this.cancelledResult(run);

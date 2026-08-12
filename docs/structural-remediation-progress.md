@@ -24,7 +24,7 @@ Baseline commit: `ecd57c7`. Rule: every defect gets a regression test first; sec
 | 12 | Canonical journey command contract | done — parseTimelineGuard, one schema, one parser (see report) |
 | 13 | Declarative settings completion | done — settings_store is the ONE backend; dedicated credential routes/tables retired (see report) |
 | 14 | Remove public view completely | done — spectator/public-record mode removed end-to-end (see report) |
-| 15 | Remove stale scenario default | todo |
+| 15 | Remove stale scenario default | done — scenarioId mandatory at the application boundary (see report) |
 | 16 | Control semantics audit | partial — automation holds use durable commands only (see report) |
 | 17 | Provider error metadata | §17 core done (http-error.ts + migration 054) |
 | 18 | Session/document status semantics | todo (with 11) |
@@ -151,6 +151,22 @@ participate in the same protocol. Tests: 8 classification unit cases.
 - chair commands: opens/closes/adjourns session / rejects stale expectations / computes capabilities from committed state only / records canonical request hash
 
 ## Notes
+
+## §15 report — no hidden production scenario default
+
+- `CreateRunInput.scenarioId` is REQUIRED; `input.scenarioId ?? 'paros-2024'`
+  removed from `RunLifecycleService.createRun` — a missing id is rejected at
+  the application boundary with a clear 400.
+- `loadScenario` turns a missing/deleted scenario directory into a clear
+  404 (`scenario_not_found`), never a raw fs error.
+- The HTTP create-run schema already required `scenarioId`; the route body
+  annotation now matches. The UI always submits an explicit scenario id
+  from the scenario list.
+- Tests (api.test.ts §15): missing scenario → 400; deleted scenario →
+  404 with the id named; `createRun({} as never)` rejects with
+  'scenarioId is required'; an explicit id creates 201.
+- `paros-2024` appears nowhere in production code as a default (only
+  fixture tests).
 
 ## §14 report — public/spectator view removed end-to-end
 

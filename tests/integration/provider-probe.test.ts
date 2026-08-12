@@ -36,6 +36,6 @@ describe('capability probe',()=>{
   it('rejects a cached provider probe that does not support the requested reasoning effort',async()=>{
     const root=mkdtempSync(join(tmpdir(),'mun-probe-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports'));const configHash=createHash('sha256').update(JSON.stringify({providerId:'opencode-go-v1',mode:'provider',mockProfile:'happy_path',endpoint:'https://opencode.ai/zen/go/v1',model:'test-model',reasoningEffort:'high',credentialSource:'opencode_go',timeoutSeconds:120})).digest('hex');
     store.db.prepare('INSERT INTO provider_capability_probes(id,provider_id,model,config_hash,endpoint_origin,capability_json,raw_json,created_at) VALUES(?,?,?,?,?,?,?,?)').run('probe_unsupported','opencode-go-v1','test-model',configHash,'https://opencode.ai',JSON.stringify({reasoningEfforts:{high:false}}),'{}',new Date().toISOString());
-    await expect(app.createRun({mode:'provider',model:'test-model',reasoningEffort:'high'})).rejects.toMatchObject({code:'provider_capability_error'});store.close();
+    await expect(app.createRun({scenarioId:'smoke-paros',mode:'provider',model:'test-model',reasoningEffort:'high'})).rejects.toMatchObject({code:'provider_capability_error'});store.close();
   });
 });

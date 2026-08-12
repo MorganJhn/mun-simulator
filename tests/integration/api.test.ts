@@ -103,6 +103,25 @@ describe('HTTP API',()=>{
       if(previousSearxng===undefined)delete process.env.SEARXNG_BASE_URL;else process.env.SEARXNG_BASE_URL=previousSearxng;
     }
   });
+  it('§15: requires an explicit scenarioId at the API and application boundaries; deleted scenarios are a clear 404',async()=>{
+    const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports'));const server=buildServer(app);
+    try{
+      // HTTP schema: missing scenarioId is a 400 before any store write.
+      const missing=await server.inject({method:'POST',url:'/api/v1/runs',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`,'idempotency-key':'scenario-missing'},payload:{mode:'mock'}});
+      expect(missing.statusCode).toBe(400);
+      // Deleted scenario: a clear 404, never a raw fs error or a default.
+      const deleted=await server.inject({method:'POST',url:'/api/v1/runs',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`,'idempotency-key':'scenario-deleted'},payload:{scenarioId:'paros-2024-deleted'}});
+      expect(deleted.statusCode).toBe(404);
+      expect(deleted.json().error?.message).toContain('paros-2024-deleted');
+      // Application boundary: no hidden default.
+      await expect(app.createRun({} as never)).rejects.toThrow('scenarioId is required');
+      // An explicit scenario id works.
+      const ok=await server.inject({method:'POST',url:'/api/v1/runs',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`,'idempotency-key':'scenario-explicit'},payload:{scenarioId:'smoke-paros',mode:'mock'}});
+      expect(ok.statusCode).toBe(201);
+    } finally {
+      await server.close();store.close();
+    }
+  });
   it('stores and clears the operator-configured provider credential without ever echoing it',async()=>{
     const previous=process.env.OPENCODE_GO_API_KEY;delete process.env.OPENCODE_GO_API_KEY;
     try{

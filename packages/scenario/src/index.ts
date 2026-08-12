@@ -51,9 +51,14 @@ export function invalidateScenarioCache(root: string, scenarioId?: string): void
 export function loadScenario(root: string, scenarioId: string): Scenario {
   // §13.1: strict slug — no separators, traversal, drives, or UNC/encoded forms.
   if (!/^[a-z0-9][a-z0-9-]{0,127}$/.test(scenarioId)) throw new Error(`Unsafe scenario ID: ${scenarioId}`);
-  // §13.2: resolve against the real root and verify realpath containment.
+  // §15: a missing/deleted scenario is a CLEAR 404, never a raw fs error.
   const rootReal = realpathSync(root);
-  const dirReal = realpathSync(resolve(rootReal, scenarioId));
+  let dirReal: string;
+  try {
+    dirReal = realpathSync(resolve(rootReal, scenarioId));
+  } catch {
+    throw Object.assign(new Error(`Scenario not found: ${scenarioId}`), { code: 'scenario_not_found', statusCode: 404 });
+  }
   const rel = relative(rootReal, dirReal);
   if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw new Error('Unsafe scenario path');
   // §audit PERF-18: reuse the cached parse when the tree is unchanged.

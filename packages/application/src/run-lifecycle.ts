@@ -29,7 +29,7 @@ import { DelegateControlService } from './delegate-control-service.js';
 
 type ProviderOverride = Partial<RunConfig['provider']> & { /** §audit SEC-01: explicit credential for credentialSource 'explicit_dev' only. Never persisted. */ apiKey?: string };
 type LimitOverride = Partial<RunConfig['limits']>;
-export type CreateRunInput = { scenarioId?: string; seed?: string; mode?: 'mock'|'provider'; mockProfile?: MockProfile; model?: string; reasoningEffort?: string; provider?:ProviderOverride; limits?:LimitOverride; messaging?:RunConfig['messaging']; diplomacy?:RunConfig['diplomacy']; documentTemplateIds?:Partial<Record<'position_paper'|'working_paper'|'draft_resolution',string>>; /** §Phase-4: deterministic mock scripting for API/CLI runs. */ mockScripting?: RunConfig['mockScripting'] };
+export type CreateRunInput = { scenarioId: string; seed?: string; mode?: 'mock'|'provider'; mockProfile?: MockProfile; model?: string; reasoningEffort?: string; provider?:ProviderOverride; limits?:LimitOverride; messaging?:RunConfig['messaging']; diplomacy?:RunConfig['diplomacy']; documentTemplateIds?:Partial<Record<'position_paper'|'working_paper'|'draft_resolution',string>>; /** §Phase-4: deterministic mock scripting for API/CLI runs. */ mockScripting?: RunConfig['mockScripting'] };
 
 export interface RunLifecycleOptions {
   engineFactory?: (config: RunConfig) => SimulationEngine;
@@ -81,7 +81,12 @@ export class RunLifecycleService {
     else this.coordinator.ensureRunning(runId);
   }
 
-  async createRun(input: CreateRunInput, commandId?: string, lease?: CreateReservationLease): Promise<RunView> { const scenarioId=input.scenarioId??'paros-2024';const scenario=loadScenario(this.scenarioRoot,scenarioId);const mode=input.mode??'mock';const mockProfile=input.mockProfile??'happy_path';const provider=input.provider??{};const defaults=this.providerConfig.runtimeSettings().provider;const limits={...scenario.runDefaults.limits,...(input.limits??{})};const messaging={...scenario.runDefaults.messaging,...(input.messaging??{})};const diplomacy={...scenario.runDefaults.diplomacy,...(input.diplomacy??{})};const documentTemplateIds={...scenario.runDefaults.documentTemplateIds,...(input.documentTemplateIds??{})};const scripted=input.mockScripting?.motionByRosterPosition??{};const mockScripting=input.mockScripting?{motionByRosterPosition:Object.fromEntries(Object.entries(scripted).map(([key,value])=>[Number(key),value]))}:undefined;
+  async createRun(input: CreateRunInput, commandId?: string, lease?: CreateReservationLease): Promise<RunView> {
+    // §15: scenarioId is MANDATORY — no hidden production scenario default.
+    if (typeof input.scenarioId !== 'string' || input.scenarioId.trim() === '') {
+      throw Object.assign(new Error('A scenarioId is required to create a run.'), { code: 'invalid_request', statusCode: 400 });
+    }
+    const scenarioId=input.scenarioId;const scenario=loadScenario(this.scenarioRoot,scenarioId);const mode=input.mode??'mock';const mockProfile=input.mockProfile??'happy_path';const provider=input.provider??{};const defaults=this.providerConfig.runtimeSettings().provider;const limits={...scenario.runDefaults.limits,...(input.limits??{})};const messaging={...scenario.runDefaults.messaging,...(input.messaging??{})};const diplomacy={...scenario.runDefaults.diplomacy,...(input.diplomacy??{})};const documentTemplateIds={...scenario.runDefaults.documentTemplateIds,...(input.documentTemplateIds??{})};const scripted=input.mockScripting?.motionByRosterPosition??{};const mockScripting=input.mockScripting?{motionByRosterPosition:Object.fromEntries(Object.entries(scripted).map(([key,value])=>[Number(key),value]))}:undefined;
     this.providerConfig.validateScenarioExtensions(scenario);
     // §corrective S6: a persistent run NEVER consumes a raw API key — the
     // key cannot be persisted (restart-safe runs reconstruct the engine by

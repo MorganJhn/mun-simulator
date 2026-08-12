@@ -44,6 +44,16 @@ export function visibleLineageOf(db: Sqlite, runId: string): VisibleLineageEntry
   `).all(runId) as VisibleLineageEntry[];
 }
 
+/**
+ * v2 Task 10: explicit branch-ownership classification. "Legacy global" is
+ * an EXPLICIT opt-in for pre-branch data — new branch-sensitive writes must
+ * never default to it.
+ */
+export type BranchOwnership =
+  | { kind: 'branch'; branchId: string }
+  | { kind: 'step'; committedStepId: string }
+  | { kind: 'legacy_global' };
+
 /** SQL predicate (on a resolution_steps alias) selecting steps on the visible lineage. */
 export function visibleLineagePredicate(alias: string, lineage: VisibleLineageEntry[]): { sql: string; params: Array<string | number> } {
   const clauses = lineage.map((entry) => `(${alias}.branch_id = ? AND ${alias}.step_seq <= ?)`);
@@ -51,9 +61,11 @@ export function visibleLineagePredicate(alias: string, lineage: VisibleLineageEn
 }
 
 /** JOIN clause + params linking a row's step-id link column to its owning
- * step, plus the visible-lineage predicate on that step. `nullOk` keeps
- * rows whose step link is NULL (human-action effects) visible. */
-export function visibleStepIdJoin(alias: string, rowAlias: string, column: string, lineage: VisibleLineageEntry[], nullOk = true): { join: string; on: string; params: Array<string | number> } {
+ * step, plus the visible-lineage predicate on that step. FAILS CLOSED by
+ * default: rows whose step link is NULL are only visible when a legacy
+ * callsite explicitly opts in (nullOk=true) with a comment naming the
+ * legacy table/data reason. */
+export function visibleStepIdJoin(alias: string, rowAlias: string, column: string, lineage: VisibleLineageEntry[], nullOk = false): { join: string; on: string; params: Array<string | number> } {
   const pred = visibleLineagePredicate(alias, lineage);
   const nullClause = nullOk ? ` OR ${rowAlias}.${column} IS NULL` : '';
   return {
@@ -64,7 +76,7 @@ export function visibleStepIdJoin(alias: string, rowAlias: string, column: strin
 }
 
 /** Same for a run-global step-seq link column (committed_step_seq, created_step_seq, ...). */
-export function visibleStepSeqJoin(alias: string, rowAlias: string, column: string, lineage: VisibleLineageEntry[], nullOk = true): { join: string; on: string; params: Array<string | number> } {
+export function visibleStepSeqJoin(alias: string, rowAlias: string, column: string, lineage: VisibleLineageEntry[], nullOk = false): { join: string; on: string; params: Array<string | number> } {
   const pred = visibleLineagePredicate(alias, lineage);
   const nullClause = nullOk ? ` OR ${rowAlias}.${column} IS NULL` : '';
   return {

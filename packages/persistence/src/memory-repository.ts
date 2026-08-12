@@ -84,9 +84,12 @@ export class MemoryRepository {
     const lineage = visibleLineageOf(this.db, runId);
     if (lineage.length === 0) return this.readMemoryLegacy(table, runId, delegateId, stepSeq);
     const pred = visibleLineagePredicate('s', lineage);
+    // v2 Task 10 (§12): the NULL (bootstrap) disjunct must be OUTER —
+    // `step<=? AND (step IS NULL OR lineage)` made NULL-step bootstrap
+    // revisions invisible at every step, including the step-0 bootstrap read.
     const row = this.db.prepare(`SELECT r.revision,r.content,r.code_points FROM ${table} r
       LEFT JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.committed_step_seq
-      WHERE r.run_id=? AND r.delegate_id=? AND r.committed_step_seq<=? AND (r.committed_step_seq IS NULL OR ${pred.sql})
+      WHERE r.run_id=? AND r.delegate_id=? AND (r.committed_step_seq IS NULL OR (r.committed_step_seq<=? AND ${pred.sql}))
       ORDER BY r.revision DESC LIMIT 1`).get(runId,delegateId,stepSeq,...pred.params) as {revision:number;content:string;code_points:number}|undefined;
     if (!row) return { revision: 0, content: '', codePoints: 0 };
     return { revision:row.revision,content:row.content,codePoints:row.code_points };

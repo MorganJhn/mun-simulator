@@ -90,6 +90,7 @@ const MIGRATIONS = [
   '065_branch_owned_document_heads.sql',
   '066_active_lineage_stream_projection.sql',
   '067_document_revision_sequences.sql',
+  '068_document_branch_head_backfill_repair.sql',
 ];
 
 const sha256Hex = (text: string): string => createHash('sha256').update(text).digest('hex');
@@ -362,6 +363,89 @@ describe('schema migrations', () => {
     reopened.close();
   });
 
+  it('v64 database with document fork history upgrades to 068: active branch keeps the mirror state, root and abandoned forks keep only provable state', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-mig-068-'));
+    const dbPath = join(root, 'db.sqlite');
+    const legacy = applyUpTo(dbPath, 64);
+    const now = TS;
+    legacy.prepare('INSERT INTO scenario_snapshots(id,scenario_id,content_json,hash,created_at) VALUES(?,?,?,?,?)').run('snap_068', 'smoke-paros', CONTENT, SNAP_HASH, now);
+    legacy.prepare('INSERT INTO runs(id,scenario_snapshot_id,mode,seed,status,phase,step_seq,config_json,state_json,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run('run_068', 'snap_068', 'mock', 's068', 'paused', 'conference', 5, '{"rosterSize":1}', '{}', null, now, now);
+    for (const [id, pos] of [['del_068_a', 1], ['del_068_b', 2], ['del_068_c', 3]] as Array<[string, number]>) {
+      legacy.prepare('INSERT INTO run_delegates(id,run_id,country,roster_position,speaking_count) VALUES(?,?,?,?,?)').run(id, 'run_068', id, pos, 0);
+    }
+    // Root R (steps 1..2, checkpoint C at step 2), abandoned fork A (3..4,
+    // checkpoint at 4), active fork B (step 5).
+    legacy.prepare("INSERT INTO run_timeline_branches(id,run_id,parent_branch_id,fork_checkpoint_id,ordinal,branch_seed,status,created_at) VALUES(?,?,NULL,NULL,1,?,'inactive',?)").run('run_068_branch_001', 'run_068', 's068', now);
+    legacy.prepare("INSERT INTO run_timeline_branches(id,run_id,parent_branch_id,fork_checkpoint_id,ordinal,branch_seed,status,created_at) VALUES(?,?,?,?,2,?,'inactive',?)").run('run_068_branch_002', 'run_068', 'run_068_branch_001', 'cp_068_r', 's068a', now);
+    legacy.prepare("INSERT INTO run_timeline_branches(id,run_id,parent_branch_id,fork_checkpoint_id,ordinal,branch_seed,status,created_at) VALUES(?,?,?,?,3,?,'active',?)").run('run_068_branch_003', 'run_068', 'run_068_branch_001', 'cp_068_r', 's068b', now);
+    legacy.prepare("UPDATE runs SET active_branch_id='run_068_branch_003' WHERE id='run_068'").run();
+    for (const [id, seq, branch] of [
+      ['run_068_step_000001', 1, 'run_068_branch_001'],
+      ['run_068_step_000002', 2, 'run_068_branch_001'],
+      ['run_068_step_000003', 3, 'run_068_branch_002'],
+      ['run_068_step_000004', 4, 'run_068_branch_002'],
+      ['run_068_step_000005', 5, 'run_068_branch_003'],
+    ] as Array<[string, number, string]>) {
+      legacy.prepare('INSERT INTO resolution_steps(id,run_id,step_seq,type,status,summary,created_at,completed_at,state_before_hash,state_after_hash,branch_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(id, 'run_068', seq, 'prepare_motion', 'committed', 's' + seq, now, now, sha256Canonical({}), sha256Canonical({}), branch);
+    }
+    const docArtifact = (status: string, editMode: string, revision: number, approvedStepId: string | null, symbol: string | null) => ({
+      id: 'doc_068', title: 'Doc', topic: 'T', status, editMode, currentRevision: revision,
+      submittedRevision: revision, submittedContentHash: `h${revision}`, submittedStepId: `run_068_step_${String(revision).padStart(6, '0')}`,
+      reviewedStepId: null, approvedStepId, rejectionCode: null, rejectionSummary: null, assignedSymbol: symbol,
+    });
+    const manifest = (doc: unknown, roles: unknown[]) => JSON.stringify({ artifactHeads: { documents: [doc], roles } });
+    // Root checkpoint C: provable pre-fork state (rev 2, draft, A sponsor).
+    legacy.prepare('INSERT INTO run_phase_checkpoints(id,run_id,branch_id,checkpoint_kind,step_seq,state_json,state_hash,manifest_json,manifest_hash,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
+      .run('cp_068_r', 'run_068', 'run_068_branch_001', 'preparation', 2, '{}', sha256Canonical({}),
+        manifest(docArtifact('draft', 'editable', 2, null, null), [{ documentId: 'doc_068', delegateId: 'del_068_a', role: 'sponsor' }]), sha256Canonical({}), now);
+    // Abandoned fork A: provable future (rev 4, approved, B sponsor + A signatory).
+    legacy.prepare('INSERT INTO run_phase_checkpoints(id,run_id,branch_id,checkpoint_kind,step_seq,state_json,state_hash,manifest_json,manifest_hash,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
+      .run('cp_068_a', 'run_068', 'run_068_branch_002', 'preparation', 4, '{}', sha256Canonical({}),
+        manifest(docArtifact('approved', 'frozen', 4, 'run_068_step_000004', 'A-4'), [
+          { documentId: 'doc_068', delegateId: 'del_068_b', role: 'sponsor' },
+          { documentId: 'doc_068', delegateId: 'del_068_a', role: 'signatory' },
+        ]), sha256Canonical({}), now);
+    // Legacy mirror reflects the ACTIVE fork B: submitted, rev 5.
+    legacy.prepare('INSERT INTO committee_documents(id,run_id,document_type,status,edit_mode,title,topic,owner_delegate_id,primary_room_id,created_by_delegate_id,created_step_id,current_revision,submitted_revision,submitted_content_hash,submitted_step_id,reviewed_step_id,approved_step_id,rejection_code,rejection_summary,visibility_scope,workflow_kind,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run('doc_068', 'run_068', 'draft_resolution', 'submitted', 'frozen', 'Doc', 'T', 'del_068_c', null, 'del_068_c', 'run_068_step_000001', 5, 5, 'h5', 'run_068_step_000005', null, null, null, null, 'committee', 'standard', now, now);
+    for (let revision = 1; revision <= 5; revision += 1) {
+      legacy.prepare('INSERT INTO committee_document_revisions(id,document_id,revision,parent_revision,content_json,content_hash,settlement_cycle,committed_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)')
+        .run(`doc_068_r${String(revision).padStart(8, '0')}`, 'doc_068', revision, revision - 1, '{"clauses":[]}', `h${revision}`, null, `run_068_step_${String(revision).padStart(6, '0')}`, now);
+    }
+    // Mirror roles = B's distinct set (C sponsor, B signatory).
+    legacy.prepare('INSERT INTO committee_document_roles(document_id,delegate_id,role,created_at) VALUES(?,?,?,?)').run('doc_068', 'del_068_c', 'sponsor', now);
+    legacy.prepare('INSERT INTO committee_document_roles(document_id,delegate_id,role,created_at) VALUES(?,?,?,?)').run('doc_068', 'del_068_b', 'signatory', now);
+    legacy.close();
+
+    const store = new HarnessDatabase(dbPath);
+    // Active branch B keeps the LIVE mirror state (065/068 must not regress it).
+    const headB = store.db.prepare('SELECT status, edit_mode AS editMode, current_revision AS revision, submitted_revision AS submitted, approved_step_id AS approved FROM committee_document_branch_heads WHERE run_id=? AND branch_id=? AND document_id=?').get('run_068', 'run_068_branch_003', 'doc_068') as { status: string; editMode: string; revision: number; submitted: number; approved: string | null };
+    expect(headB).toMatchObject({ status: 'submitted', editMode: 'frozen', revision: 5, submitted: 5, approved: null });
+    // Root R: provable pre-fork state only — draft/rev 2, NOT B's submission.
+    const headR = store.db.prepare('SELECT status, edit_mode AS editMode, current_revision AS revision, approved_step_id AS approved FROM committee_document_branch_heads WHERE run_id=? AND branch_id=? AND document_id=?').get('run_068', 'run_068_branch_001', 'doc_068') as { status: string; editMode: string; revision: number; approved: string | null };
+    expect(headR).toMatchObject({ status: 'draft', editMode: 'editable', revision: 2, approved: null });
+    // Abandoned fork A: provable A state — approved/rev 4.
+    const headA = store.db.prepare('SELECT status, current_revision AS revision, assigned_symbol AS symbol FROM committee_document_branch_heads WHERE run_id=? AND branch_id=? AND document_id=?').get('run_068', 'run_068_branch_002', 'doc_068') as { status: string; revision: number; symbol: string | null };
+    expect(headA).toMatchObject({ status: 'approved', revision: 4, symbol: 'A-4' });
+    // Roles: B = mirror set, R = manifest set, A = manifest set.
+    const roles = (branchId: string) => (store.db.prepare('SELECT delegate_id AS d, role FROM committee_document_branch_roles WHERE run_id=? AND branch_id=? AND document_id=? ORDER BY role, delegate_id').all('run_068', branchId, 'doc_068') as Array<{ d: string; role: string }>).map((r) => `${r.role}:${r.d}`);
+    expect(roles('run_068_branch_003')).toEqual(['signatory:del_068_b', 'sponsor:del_068_c']);
+    expect(roles('run_068_branch_001')).toEqual(['sponsor:del_068_a']);
+    expect(roles('run_068_branch_002')).toEqual(['signatory:del_068_a', 'sponsor:del_068_b']);
+    // Root never absorbed B's revision/status and the mirror was not rewritten.
+    expect(store.db.prepare('SELECT status FROM committee_documents WHERE id=?').get('doc_068')).toMatchObject({ status: 'submitted' });
+    // Reopen idempotence: no new head/role rows, same state.
+    store.close();
+    const reopened = new HarnessDatabase(dbPath);
+    expect(reopened.db.prepare('SELECT COUNT(*) AS n FROM committee_document_branch_heads WHERE run_id=?').get('run_068')).toMatchObject({ n: 3 });
+    expect(reopened.db.prepare('SELECT COUNT(*) AS n FROM committee_document_branch_roles WHERE run_id=?').get('run_068')).toMatchObject({ n: 5 });
+    const headB2 = reopened.db.prepare('SELECT status, current_revision AS revision FROM committee_document_branch_heads WHERE run_id=? AND branch_id=? AND document_id=?').get('run_068', 'run_068_branch_003', 'doc_068') as { status: string; revision: number };
+    expect(headB2).toMatchObject({ status: 'submitted', revision: 5 });
+    const fk = reopened.db.prepare('PRAGMA foreign_key_check').all() as unknown[];
+    expect(fk).toEqual([]);
+    reopened.close();
+  });
+
 describe('legacy motion backfill repair (§remediation Part VI)', () => {
   /** runs + legacy motions on a pre-21 schema (migration 21's JS backfill
    * has not run yet). */
@@ -424,7 +508,7 @@ describe('legacy motion backfill repair (§remediation Part VI)', () => {
     expect(rows.find((row) => row.id === motionB)?.created_at).toBe('2025-06-01T00:00:00.000Z');
     expect(rows.find((row) => row.id === 'mot_native_0000000005_000001')?.created_at).toBe('2026-02-02T00:00:00.000Z');
     expect(store.db.pragma('foreign_key_check')).toHaveLength(0);
-    expect(store.schemaVersion()).toBe(67);
+    expect(store.schemaVersion()).toBe(68);
     store.close();
   });
 });

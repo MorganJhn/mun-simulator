@@ -62,10 +62,13 @@ describe('provider HTTP failure taxonomy (§corrective S7)', () => {
     }
   });
 
+  // §5: transport failures now retry to the base budget (3 attempts with
+  // the real exponential backoff), so this test needs room beyond the
+  // default 5s timeout.
   it('maps a transport failure (connection refused) to provider_transport', async () => {
     const adapter = new OpenCodeGoAdapter('key', 'http://127.0.0.1:1/v1', 'test-model');
     await expect(adapter.complete(baseInput())).rejects.toMatchObject({ code: 'provider_transport' });
-  });
+  }, 15_000);
 
   it('maps a per-request timeout to provider_timeout (504 analog)', async () => {
     // A server that never answers; the per-request AbortSignal.timeout fires.
@@ -78,5 +81,5 @@ describe('provider HTTP failure taxonomy (§corrective S7)', () => {
     } finally {
       await close(server);
     }
-  });
+  }, 15_000);
 });

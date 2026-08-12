@@ -551,17 +551,20 @@ export class SimulationEngine {
   /** §15: assert the transition, then commit the reducer's decision. */
   private applyCommit(run:RunView,state:State,decision:StepDecision):CommitResult{
     decision = this.scheduledSessions.decorate(run, state, decision);
-    if (this.attempt && (Object.keys(this.attempt.stagedEffects).length > 0 || this.attempt.stagedEvents.length > 0)) {
-      const base=decision.effects??{};const staged=this.attempt.stagedEffects;
+    // §8: the attempt's staged state contributes its document effects (and
+    // trace events) to the commit; the staged view is the ONLY channel —
+    // no call site reaches into raw CommitEffects arrays anymore.
+    if (this.attempt && (this.attempt.staged.hasEffects() || this.attempt.stagedEvents.length > 0)) {
+      const base=decision.effects??{};const staged=this.attempt.staged;
       decision = { ...decision, events: [...decision.events, ...this.attempt.stagedEvents], effects: {
         ...base,
-        documentCreates:[...(base.documentCreates??[]),...(staged.documentCreates??[])],
-        documentOperationResults:[...(base.documentOperationResults??[]),...(staged.documentOperationResults??[])],
-        documentRevisionCreates:[...(base.documentRevisionCreates??[]),...(staged.documentRevisionCreates??[])],
-        documentConflictChanges:[...(base.documentConflictChanges??[]),...(staged.documentConflictChanges??[])],
-        documentLockChanges:[...(base.documentLockChanges??[]),...(staged.documentLockChanges??[])],
-        documentStatusChanges:[...(base.documentStatusChanges??[]),...(staged.documentStatusChanges??[])],
-        documentRoleChanges: [...(base.documentRoleChanges ?? []), ...(staged.documentRoleChanges ?? [])].sort((a,b) => `${a.delegateId}:${a.documentId}:${a.role}:${a.action}`.localeCompare(`${b.delegateId}:${b.documentId}:${b.role}:${b.action}`)),
+        documentCreates:[...(base.documentCreates??[]),...staged.documentCreates],
+        documentOperationResults:[...(base.documentOperationResults??[]),...staged.documentOperationResults],
+        documentRevisionCreates:[...(base.documentRevisionCreates??[]),...staged.documentRevisionCreates],
+        documentConflictChanges:[...(base.documentConflictChanges??[]),...staged.documentConflictChanges],
+        documentLockChanges:[...(base.documentLockChanges??[]),...staged.documentLockChanges],
+        documentStatusChanges:[...(base.documentStatusChanges??[]),...staged.documentStatusChanges],
+        documentRoleChanges: [...(base.documentRoleChanges ?? []), ...staged.documentRoleChanges].sort((a,b) => `${a.delegateId}:${a.documentId}:${a.role}:${a.action}`.localeCompare(`${b.delegateId}:${b.documentId}:${b.role}:${b.action}`)),
       } };
     }
     if(run.phase!=='preparation'&&run.phase!=='conference_reset'&&run.phase!=='note_passing'&&decision.phase!=='run_complete'){

@@ -13,6 +13,7 @@ import { normalizeText, codePointLength } from '../../../domain/src/text.js';
 import { toolError } from '../../../domain/src/tools.js';
 import type { RuntimeEventService } from '../runtime-event-service.js';
 import type { ActivityLinks } from './provider-invocation.js';
+import type { StagedExecutionState } from './staged-state.js';
 
 export type PendingMemoryWrite = { kind: 'research' | 'notebook'; delegateId: string; content: string; codePoints: number };
 
@@ -41,7 +42,9 @@ export class MemoryWriteService {
   }
 
   /** §12.6: revision checks, mutation limits, and content bounds for a
-   * memory mutation (extracted from the runToolLoopInner mutation branch).
+   * memory mutation. The revision calculation is owned by the STAGED VIEW
+   * (§8): the effective current revision is the committed revision plus
+   * the delegate's earlier successful staged writes in this attempt.
    * Returns the tool result plus the values the loop uses for events and
    * messages. The loop keeps the signal-gated staged push at its original
    * position so record-write ordering is byte-for-byte unchanged. */
@@ -50,11 +53,12 @@ export class MemoryWriteService {
     delegateId: string,
     phase: 'preparation' | 'conference',
     mutation: ProviderToolCall,
-    memoryWrites: PendingMemoryWrite[],
+    staged: StagedExecutionState | undefined,
+    fallbackWrites: PendingMemoryWrite[],
   ): { toolResult: ToolResult; kind: 'research' | 'notebook'; revision: number; content: string; codePoints: number } {
     const kind = mutation.name === 'write_research_bank' ? 'research' : 'notebook';
     const stored = this.store.readMemory(kind, run.id, delegateId);
-    const priorWrites = memoryWrites.filter((write) => write.kind === kind);
+    const priorWrites = (staged?.memoryWritesFor(delegateId) ?? fallbackWrites).filter((write) => write.kind === kind);
     const current = { ...stored, revision: stored.revision + priorWrites.length };
     const content = normalizeText(String(mutation.arguments.content ?? ''));
     const codePoints = codePointLength(content);

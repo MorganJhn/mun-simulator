@@ -10,7 +10,7 @@
  * unchanged.
  */
 import { InternalInvariantError } from '../errors.js';
-import { HarnessDatabase, SqliteDocumentRepository } from '../../../persistence/src/index.js';
+import { HarnessDatabase } from '../../../persistence/src/index.js';
 import { TOOL_NAMES, type DelegateView, type InvocationReason, type ParticipationWindowKind, type RunView, type ToolCallInput, type ToolName, type ToolResult } from '../../../contracts/src/index.js';
 import { toolsFor, validateToolBatch, toolError } from '../../../domain/src/tools.js';
 import type { ProviderCallResult, ProviderMessage } from '../../../providers/src/index.js';
@@ -23,8 +23,10 @@ import type { ActivityLifecycleService } from './activity-lifecycle.js';
 import type { TraceLifecycleService } from './trace-lifecycle.js';
 import { assistantMessage, toolMessage, type ActivityLinks, type ProviderInvocationService } from './provider-invocation.js';
 import type { MemoryWriteService, PendingMemoryWrite } from './memory-writes.js';
+import type { StagedExecutionState } from './staged-state.js';
 import type { PromptContextBuilder } from './prompt-context.js';
 import { DocumentService } from '../document-service.js';
+import { SqliteDocumentRepository } from '../../../persistence/src/index.js';
 import { positionPaperReplaceOperations } from '../../../domain/src/document-operations.js';
 import { semanticPreparationConcerns, validatePreparationCompletion } from '../preparation-orchestration.js';
 import { delegationHasRight, toolsAllowedForDelegation } from '../../../domain/src/scenario-policy.js';
@@ -124,16 +126,18 @@ export class ToolLoopService {
           return { ...result, modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites };
         }
         if (phase === 'preparation' && result.toolCalls[0]?.name === 'end_preparation') {
+
           const storedResearch = this.store.readMemory('research', run.id, delegate.id);
           const storedNotebook = this.store.readMemory('notebook', run.id, delegate.id);
-          const researchWrites = memoryWrites.filter((write) => write.kind === 'research');
-          const notebookWrites = memoryWrites.filter((write) => write.kind === 'notebook');
+          const delegateWrites = ctx?.staged.memoryWritesFor(delegate.id) ?? memoryWrites;
+          const researchWrites = delegateWrites.filter((write) => write.kind === 'research');
+          const notebookWrites = delegateWrites.filter((write) => write.kind === 'notebook');
           const research = researchWrites.at(-1) ?? storedResearch;
           const notebook = notebookWrites.at(-1) ?? storedNotebook;
           const documentService = new DocumentService(this.store, new SqliteDocumentRepository(this.store.db));
           const paper = documentService.listVisible(run.id, delegate.id, true).find((document) => document.documentType === 'position_paper' && document.ownerDelegateId === delegate.id);
           const paperRevision = paper ? documentService.getRevision(run.id, paper.id, paper.currentRevision) : undefined;
-          const stagedPaper = ctx?.stagedEffects.documentCreates?.find((document) => document.documentType === 'position_paper' && document.ownerDelegateId === delegate.id);
+          const stagedPaper = ctx?.staged.stagedPaperFor(delegate.id);
           const paperContent = stagedPaper?.content ?? paperRevision?.content;
           const semanticConcerns = semanticPreparationConcerns({
             research: research.content,
@@ -216,13 +220,13 @@ export class ToolLoopService {
               ...(mutation.arguments.preambulatory_clauses as string[]).map((text) => ({ section: 'preambulatory' as const, text: String(text).trim() })),
               ...(mutation.arguments.operative_clauses as string[]).map((text) => ({ section: 'operative' as const, text: String(text).trim() })),
             ];
-            // §one paper write per round: the guard covers BOTH a staged
-            // create and a staged revision update (a second update is
-            // otherwise staged invisibly — expected_revision still matches
-            // the committed revision — and the duplicate revision create
-            // hard-fails the attempt commit).
-            const stagedPaperRevisions = new Set((ctx.stagedEffects.documentRevisionCreates ?? []).map((revision) => String((revision as { documentId?: unknown }).documentId ?? '')));
-            if (ctx.stagedEffects.documentCreates?.some((document) => document.ownerDelegateId === delegate.id && document.documentType === 'position_paper') || (existing !== undefined && stagedPaperRevisions.has(existing.id))) throw Object.assign(new Error('Only one position-paper write is accepted per preparation round.'), { code: 'duplicate_mutation' });
+            // §one paper write per round: the domain constraint is
+            // evaluated against the STAGED VIEW (a staged create counts
+            // directly; a staged revision of the delegate's existing paper
+            // counts too — expected_revision still matches the committed
+            // revision, so the invisible second update would otherwise
+            // hard-fail the attempt commit).
+            if (ctx.staged.hasPositionPaperWrite(delegate.id) || (existing !== undefined && ctx.staged.hasStagedRevisionFor(existing.id))) throw Object.assign(new Error('Only one position-paper write is accepted per preparation round.'), { code: 'duplicate_mutation' });
             if (!existing) {
               if (expectedRevision !== 0) throw Object.assign(new Error('The position paper has not been created; expected_revision must be 0.'), { code: 'revision_conflict' });
               const content = {
@@ -233,9 +237,11 @@ export class ToolLoopService {
               // §ordinal-reservation: parallel writers in the same attempt
               // would otherwise all derive ordinal 1 from the committed
               // doc count (unchanged until the step commits) and collide
-              // on committee_documents.id at commit.
-              const proposal = service.createDocument({ runId: run.id, delegateId: delegate.id, documentType: 'position_paper', title, topic, context: 'preparation', content, stagedOrdinalOffset: ctx.stagedEffects.documentCreates?.length ?? 0 });
-              ctx.stagedEffects.documentCreates = [...(ctx.stagedEffects.documentCreates ?? []), ...(proposal.effects.documentCreates ?? [])];
+              // on committee_documents.id at commit. The staged view hands
+              // out the offset (§9 replaces this source with a durable
+              // identity sequence).
+              const proposal = service.createDocument({ runId: run.id, delegateId: delegate.id, documentType: 'position_paper', title, topic, context: 'preparation', content, stagedOrdinalOffset: ctx.staged.stagedDocumentCreateCount() });
+              ctx.staged.applyDocumentCreate(proposal.effects);
               ctx.stagedEvents.push(...proposal.events);
               toolResult = { ok: true, data: { staged: true, documentId: proposal.effects.documentCreates?.[0]?.id, revision: 0 } };
             } else {
@@ -246,10 +252,7 @@ export class ToolLoopService {
               if (!operations.length) toolResult = { ok: true, data: { staged: false, documentId: existing.id, revision: existing.currentRevision, unchanged: true } };
               else {
                 const proposal = service.settleAndStageDocumentOperations({ runId: run.id, delegateId: delegate.id, documentId: existing.id, opportunityId, rationale: 'Agent preparation position-paper revision', operations, context: 'preparation', controllerType: 'delegate', attemptId: links.attemptId, activityId: links.activityId, invocationId: mutationInvocationId });
-                for (const key of ['documentOperationResults','documentRevisionCreates','documentConflictChanges','documentLockChanges','documentStatusChanges'] as const) {
-                  const values = proposal.effects[key];
-                  if (values?.length) (ctx.stagedEffects[key] as unknown[]) = [...((ctx.stagedEffects[key] as unknown[] | undefined) ?? []), ...values];
-                }
+                ctx.staged.applyDocumentRevision(proposal.effects);
                 ctx.stagedEvents.push(...proposal.events);
                 toolResult = { ok: true, data: { staged: true, documentId: existing.id, revision: existing.currentRevision + 1 } };
               }
@@ -267,7 +270,7 @@ export class ToolLoopService {
           try {
             if (!ctx) throw new Error('Draft-resolution role changes require an active resolution attempt.');
             const proposed = new DocumentService(this.store, new SqliteDocumentRepository(this.store.db)).setRoles({ runId: run.id, documentId: String(mutation.arguments.draft_resolution_id), delegateId: delegate.id, role: String(mutation.arguments.role) as 'sponsor'|'signatory', action: String(mutation.arguments.action) as 'add'|'remove' });
-            ctx.stagedEffects.documentRoleChanges = [...(ctx.stagedEffects.documentRoleChanges ?? []), ...(proposed.effects.documentRoleChanges ?? [])];
+            ctx.staged.applyRoleChange(proposed.effects);
             ctx.stagedEvents.push(...proposed.events);
             toolResult = { ok: true, data: { documentId: String(mutation.arguments.draft_resolution_id), role: mutation.arguments.role, action: mutation.arguments.action } };
           } catch (error) {
@@ -278,7 +281,7 @@ export class ToolLoopService {
           if (!toolResult.ok) { if (correctionUsed) return { ...this.safeResolution(reason, opportunityId), modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites: [] }; correctionUsed = true; batchHadFailure = true; }
           continue;
         }
-        const { toolResult, kind, revision, content, codePoints } = this.memory.evaluateMutation(run, delegate.id, phase, mutation, memoryWrites);
+        const { toolResult, kind, revision, content, codePoints } = this.memory.evaluateMutation(run, delegate.id, phase, mutation, ctx?.staged, memoryWrites);
         this.trace.toolEvent(run, links, mutationInvocationId, mutation.id, mutation.name, mutation.arguments, toolResult.ok ? 'tool.call_completed' : 'tool.call_failed', toolResult.ok ? 'completed' : String(toolResult.error?.code));
         const mutationNode = this.trace.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${mutation.id}:${continuation}`);
         if (mutationNode && ctx) { this.trace.node(ctx, links.activityId, mutationNode, this.trace.takeOrdinal(ctx, links.activityId, mutationNode), 'artifact_write', toolResult.ok ? 'completed' : 'failed', 'memory write', { kind, revision, codePoints, ok: toolResult.ok }); }
@@ -286,7 +289,7 @@ export class ToolLoopService {
         if (!toolResult.ok) { if (correctionUsed || toolResult.error.retryable === false) return { ...this.safeResolution(reason, opportunityId), modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites: [] }; this.provider.providerEvent(run, links, ctx, mutationInvocationId, 'provider.retry_scheduled', { reason: 'mutation_correction' }); correctionUsed = true; batchHadFailure = true; continue; }
         // §5.6: the attempt signal gates staging a memory mutation.
         assertActive(ctx?.signal);
-        memoryWrites.push({ kind, delegateId: delegate.id, content, codePoints }); ctx?.stagedWrites.push({ kind, delegateId: delegate.id, content, codePoints });
+        memoryWrites.push({ kind, delegateId: delegate.id, content, codePoints }); ctx?.staged.applyMemoryWrite({ kind, delegateId: delegate.id, content, codePoints });
         this.memory.artifactEvent(run, links, mutationInvocationId, 'artifact.write_staged', kind, delegate.id, { revision, codePoints });
         if (kind === 'research') stagedResearch = true;
         }

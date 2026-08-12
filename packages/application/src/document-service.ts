@@ -336,7 +336,11 @@ export class DocumentService {
 
     const effects: CommitEffects = { documentOperationResults: staged };
     if (settlement.createsRevision) {
-      const revision = document.currentRevision + 1;
+      // v2 Task 1: the revision identity is reserved from the durable
+      // document sequence (never branchHead.currentRevision + 1 — the
+      // abandoned-future numbering must not be reused); the parent encodes
+      // branch ancestry (the active branch head's revision).
+      const revision = this.documents.reserveDocumentRevision(input.documentId);
       const nextRevision: PendingDocumentRevision = {
         id: `${input.documentId}_r${String(revision).padStart(8, '0')}`,
         documentId: input.documentId,

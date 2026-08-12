@@ -760,6 +760,24 @@ export class SqliteStreamMomentRepository implements StreamMomentRepository {
 export class SqliteDocumentRepository implements DocumentRepository, DocumentOperationRepository {
   constructor(private readonly db: Sqlite) {}
 
+  /** v2 Task 1 (§3): reserve the next durable revision number for a
+   * document. The sequence row is bootstrapped from persisted revision
+   * history only when absent (INSERT OR IGNORE); the reservation itself is
+   * an atomic UPDATE..RETURNING — never MAX(revision)+1 inline, never
+   * derived from a branch head. Both statements run in ONE transaction.
+   * A reservation may be lost when the attempt fails; it is never reused. */
+  reserveDocumentRevision(documentId: string): number {
+    return this.db.transaction(() => {
+      this.db.prepare(`INSERT OR IGNORE INTO document_revision_sequences(document_id, next_revision)
+        SELECT ?, COALESCE((SELECT MAX(revision) + 1 FROM committee_document_revisions WHERE document_id=?), 0)`)
+        .run(documentId, documentId);
+      const row = this.db.prepare('UPDATE document_revision_sequences SET next_revision = next_revision + 1 WHERE document_id=? RETURNING next_revision - 1 AS revision')
+        .get(documentId) as { revision: number } | undefined;
+      if (row === undefined) throw new Error(`No document ${documentId} for revision reservation.`);
+      return row.revision;
+    })();
+  }
+
   /** §timeline-062 (§6.5): document existence is branch-owned — a document
    * is visible iff its creation step lies on the run's visible lineage.
    * Documents created only in abandoned future never appear on the active

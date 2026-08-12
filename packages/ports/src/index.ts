@@ -256,6 +256,10 @@ export interface DocumentVisibilityQuery {
 export interface DocumentRepository {
   get(runId: string, documentId: string): CommitteeDocumentView | undefined;
 
+  /** v2 Task 1: reserve the next durable revision number for a document —
+   * globally unique and monotonic per document, independent of branch heads. */
+  reserveDocumentRevision(documentId: string): number;
+
   currentRevision(runId: string, documentId: string): CommitteeDocumentRevisionView;
 
   /** Documents the viewer may see, newest first. */

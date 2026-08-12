@@ -31,7 +31,7 @@ function openStore(): HarnessDatabase { return new HarnessDatabase(':memory:'); 
 function makeRun(store: HarnessDatabase, id = `run_unit_${Math.random().toString(36).slice(2)}`): string {
   const snapshotId = `snap_${id}`;
   store.db.prepare('INSERT INTO scenario_snapshots VALUES (?,?,?,?,?)').run(snapshotId, 'smoke-paros', '{}', 'x'.repeat(64), new Date().toISOString());
-  store.db.prepare("INSERT INTO runs VALUES (?,?,?,?,?,?,0,'{}','{}',NULL,?,?,NULL)").run(id, snapshotId, 'mock', 'seed', 'paused', 'preparation', new Date().toISOString(), new Date().toISOString());
+  store.db.prepare("INSERT INTO runs(id,scenario_snapshot_id,mode,seed,status,phase,step_seq,config_json,state_json,error,failure_json,created_at,updated_at,active_branch_id,active_checkpoint_id) VALUES (?,?,?,?,?,?,0,'{}','{}',NULL,NULL,?,?,NULL,NULL)").run(id, snapshotId, 'mock', 'seed', 'paused', 'preparation', new Date().toISOString(), new Date().toISOString());
   store.db.prepare('INSERT OR IGNORE INTO run_stream_sequences(run_id,next_stream_seq) VALUES(?,0)').run(id);
   return id;
 }
@@ -107,9 +107,13 @@ describe('migrations', () => {
   it('applies all migration versions on a fresh database', () => {
     const store = openStore();
     const versions = (store.db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>).map((row) => row.version);
-    expect(versions).toEqual(Array.from({ length: 54 }, (_, index) => index + 1));
-    for (const table of ['runtime_events', 'run_stream_sequences', 'step_attempts', 'activities', 'activity_trace_nodes', 'run_control', 'stream_moments', 'stream_projection_state', 'document_templates', 'run_timeline_branches', 'preparation_delegate_states', 'preparation_stream_segments', 'provider_credentials', 'web_search_credentials']) {
+    expect(versions).toEqual(Array.from({ length: 60 }, (_, index) => index + 1));
+    for (const table of ['runtime_events', 'run_stream_sequences', 'step_attempts', 'activities', 'activity_trace_nodes', 'run_control', 'stream_moments', 'stream_projection_state', 'document_templates', 'run_timeline_branches', 'preparation_delegate_states', 'preparation_stream_segments', 'settings_store', 'run_identity_sequences', 'delegate_execution_control', 'agent_session_history_repairs']) {
       expect(store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)).toBeDefined();
+    }
+    // §13: the legacy credential tables were consolidated into settings_store.
+    for (const table of ['provider_credentials', 'web_search_credentials']) {
+      expect(store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)).toBeUndefined();
     }
   });
   it('upgrades an existing version-4 database without touching legacy data', () => {
@@ -119,10 +123,16 @@ describe('migrations', () => {
     const runId = makeRun(first);
     makeStep(first, runId);
     first.close();
-    // Rewind to schema version 4 by dropping the new tables and columns.
+    // Rewind to schema version 4 by dropping every post-v4 table (the v4
+    // table set is captured from migrations 001-004) and reverting the
+    // post-v4 columns on the tables that survive.
+    const v4Tables = new Set(['schema_migrations','scenario_snapshots','runs','run_delegates','resolution_steps','trace_events','procedural_snapshots','agent_sessions','research_revisions','notebook_revisions','invocations','motions','ballots','votes','random_draws','application_commands','command_leases','exports','provider_messages','context_telemetry','tool_calls','source_documents','source_chunks','source_accesses','provider_capability_probes','create_run_requests']);
     const rewind = new HarnessDatabase(path);
-    for (const table of ['stream_projection_state', 'stream_moments', 'run_control', 'activity_trace_nodes', 'activities', 'step_attempts', 'run_stream_sequences', 'runtime_events', 'participation_windows', 'delegate_action_submissions', 'delegate_suggestions', 'delegate_control_assignments', 'delegate_messages', 'delegate_message_deliveries', 'chair_commands']) {
-      rewind.db.prepare(`DROP TABLE IF EXISTS ${table}`).run();
+    const currentTables = (rewind.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>).map((row) => row.name);
+    for (const table of currentTables) {
+      if (table.startsWith('sqlite_')) continue;
+      if (table.startsWith('source_chunks_fts')) { rewind.db.prepare('DROP TABLE IF EXISTS source_chunks_fts').run(); continue; }
+      if (!v4Tables.has(table)) rewind.db.prepare(`DROP TABLE IF EXISTS ${table}`).run();
     }
     for (const column of ['step_attempt_id', 'activity_id']) rewind.db.prepare(`ALTER TABLE invocations DROP COLUMN ${column}`).run();
     for (const table of ['provider_messages', 'tool_calls', 'context_telemetry', 'source_accesses']) {
@@ -135,6 +145,8 @@ describe('migrations', () => {
     rewind.db.prepare('ALTER TABLE context_telemetry DROP COLUMN count_method').run();
     rewind.db.prepare("ALTER TABLE invocations ADD COLUMN stage TEXT NOT NULL DEFAULT 'staged'").run();
     rewind.db.prepare("ALTER TABLE runs DROP COLUMN failure_json").run();
+    rewind.db.prepare("ALTER TABLE runs DROP COLUMN active_branch_id").run();
+    rewind.db.prepare("ALTER TABLE runs DROP COLUMN active_checkpoint_id").run();
     rewind.db.prepare('ALTER TABLE provider_messages ADD COLUMN staged INTEGER NOT NULL DEFAULT 0').run();
     rewind.db.prepare('ALTER TABLE context_telemetry ADD COLUMN staged INTEGER NOT NULL DEFAULT 0').run();
     rewind.db.prepare('ALTER TABLE application_commands DROP COLUMN failure_json').run();
@@ -142,7 +154,10 @@ describe('migrations', () => {
     // restored to their v4 shape so the migrations reapply cleanly.
     for (const column of ['status', 'lease_expires_at', 'completed_at', 'failure_json']) rewind.db.prepare(`ALTER TABLE create_run_requests DROP COLUMN ${column}`).run();
     for (const column of ['audience', 'authorized_delegate_id', 'snapshot_step_seq']) rewind.db.prepare(`ALTER TABLE exports DROP COLUMN ${column}`).run();
-    for (const column of ['attempt_id', 'first_stream_seq', 'last_stream_seq', 'phase_before', 'phase_after', 'state_before_hash', 'state_after_hash', 'effects_json']) {
+    // The 048-era indexes reference the columns being reverted — SQLite
+    // refuses to drop indexed columns, so the indexes go first.
+    for (const index of ['resolution_steps_branch_sequence', 'resolution_steps_scheduled_session']) rewind.db.prepare(`DROP INDEX IF EXISTS ${index}`).run();
+    for (const column of ['attempt_id', 'first_stream_seq', 'last_stream_seq', 'phase_before', 'phase_after', 'state_before_hash', 'state_after_hash', 'effects_json', 'branch_id', 'branch_step_seq', 'scheduled_session_instance_id']) {
       rewind.db.prepare(`ALTER TABLE resolution_steps DROP COLUMN ${column}`).run();
     }
     rewind.db.prepare('DELETE FROM schema_migrations WHERE version>4').run();
@@ -150,7 +165,7 @@ describe('migrations', () => {
     // Reopen: migrations 5-12 must reapply over the legacy data.
     const upgraded = new HarnessDatabase(path);
     const versions = (upgraded.db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>).map((row) => row.version);
-    expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46]);
+    expect(versions).toEqual(Array.from({ length: 60 }, (_, index) => index + 1));
     expect(upgraded.db.prepare('SELECT step_seq FROM resolution_steps WHERE id=?').get(`${runId}_step_000001`)).toMatchObject({ step_seq: 1 });
     upgraded.close();
   });

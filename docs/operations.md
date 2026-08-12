@@ -101,11 +101,18 @@ are rejected even if it still runs.
 
 ## Recovering a run
 
-Use the control endpoint or the web workspace's Resume action. Recovery
+Use the control endpoint or the web workspace's Recover action — the
+control verb is `recover` (structural remediation §16: the legacy `resume`
+name was retired; there is no `resume` control action anymore). Recovery
 abandons any attempt whose worker no longer holds a live lease, preserves its
 records as `record_state = 'abandoned'`, and leaves the run paused at the
 newest committed snapshot. The run then continues from that snapshot with a
 fresh attempt. Recovery never deletes records and never resets worker epochs.
+
+**Recovery never starts execution.** After a recovery the run is paused; the
+operator explicitly issues `play_next` (one step) or `start_auto` (run to a
+boundary) to execute. The preparation-review transitions (`approve_review`,
+`return_for_revision`) internally use `start_auto`, never recovery.
 
 ## Inspecting abandoned attempts
 
@@ -128,9 +135,14 @@ are idempotent and versioned by `projection_version`.
 ## Verifying integrity
 
 `pnpm tsx apps/cli/src/index.ts db integrity <run-id>` checks foreign keys,
-quick checks, committed step continuity, and snapshot hashes. The web
-Diagnostics page runs the same checks. A run whose committed steps or
-snapshots changed fails the check.
+quick checks, committed step continuity, snapshot hashes, and — since
+structural remediation §19 — that no committed session history needed
+materialization repair (`sessionHistoryNeedsNoRepair`). Repaired committed
+history (legacy malformed transcripts or an impossible committed invariant
+violation) is never silently hidden: each repaired message is recorded in
+`agent_session_history_repairs` and listed by
+`diagnostics.sessionHistoryRepairs(runId)`. The web Diagnostics page runs
+the same checks.
 
 ## Remote binding restrictions
 

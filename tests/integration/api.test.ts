@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { buildServer } from '../../apps/api/src/server.js';
+import { createCoreExtensionRegistry } from '../../packages/extensions/src/index.js';
 
 const OPERATOR_TOKEN = 'api-test-operator-token';
 process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;
@@ -121,6 +122,35 @@ describe('HTTP API',()=>{
     } finally {
       await server.close();store.close();
     }
+  });
+  it('§22: a newly registered synthetic setting works end-to-end through the generic routes with zero service-specific code',async()=>{
+    const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));
+    const extensions=createCoreExtensionRegistry();
+    extensions.registerSetting({id:'synthetic.answer',title:'Synthetic answer',description:'§22 synthetic setting',version:'1.0.0',apiVersion:1,kind:'string',section:'synthetic',secret:false,minLength:1,maxLength:32});
+    extensions.registerSetting({id:'synthetic.token',title:'Synthetic token',description:'§22 synthetic secret',version:'1.0.0',apiVersion:1,kind:'secret',section:'synthetic',secret:true,minLength:4,maxLength:64});
+    const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports'),undefined,{extensions});const server=buildServer(app);
+    // Unknown ids stay rejected (the registry is the single source of truth).
+    const unknown=await server.inject({method:'PUT',url:'/api/v1/settings/values/synthetic.nope',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{value:'x'}});
+    expect(unknown.statusCode).toBe(400);
+    // Plain value round-trips through the generic value route.
+    const put=await server.inject({method:'PUT',url:'/api/v1/settings/values/synthetic.answer',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{value:'42'}});
+    expect([200, 204]).toContain(put.statusCode);
+    const listed=await server.inject({method:'GET',url:'/api/v1/settings',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
+    const found=listed.json().settings.find((item: {id:string})=>item.id==='synthetic.answer');
+    expect(found).toMatchObject({id:'synthetic.answer',source:'settings',configured:true,secret:false,value:'42'});
+    // The secret variant reports presence only — never the value.
+    await server.inject({method:'PUT',url:'/api/v1/settings/values/synthetic.token',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{value:'sk-synthetic-secret'}});
+    const listed2=await server.inject({method:'GET',url:'/api/v1/settings',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
+    const token=listed2.json().settings.find((item: {id:string})=>item.id==='synthetic.token');
+    expect(token).toMatchObject({source:'settings',configured:true,secret:true});
+    expect(token.value).toBeUndefined();
+    expect(JSON.stringify(listed2.json())).not.toContain('sk-synthetic-secret');
+    // Clear is symmetric.
+    const cleared=await server.inject({method:'DELETE',url:'/api/v1/settings/values/synthetic.answer',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
+    expect([200, 204]).toContain(cleared.statusCode);
+    const after=await server.inject({method:'GET',url:'/api/v1/settings',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
+    expect(after.json().settings.find((item: {id:string})=>item.id==='synthetic.answer')).toMatchObject({configured:false});
+    await server.close();store.close();
   });
   it('stores and clears the operator-configured provider credential without ever echoing it',async()=>{
     const previous=process.env.OPENCODE_GO_API_KEY;delete process.env.OPENCODE_GO_API_KEY;

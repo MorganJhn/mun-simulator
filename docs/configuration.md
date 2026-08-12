@@ -23,9 +23,11 @@ result in `runs.config_json`. A later environment change never alters a run.
 
 Settings are a first-class extension feature: every item the Settings page
 renders is a registered `SettingManifest` (extension registry). Values are
-stored server-side in the generic `settings_store` (migration 053; the model
-provider key stays in `provider_credentials`, migration 051) and written
-through the generic routes `PUT/DELETE /api/v1/settings/values/:settingId`.
+stored server-side in the generic `settings_store` (migration 053; migration
+059 consolidated the legacy `provider_credentials`/`web_search_credentials`
+tables into it and dropped them) and written through the generic routes
+`PUT/DELETE /api/v1/settings/values/:settingId` — there are no dedicated
+credential routes or service-specific settings code.
 Secret values are never echoed to the browser or exports — the settings view
 reports presence/source/updated-at only. Environment variables always win
 over stored values. Adding a new config is a single manifest registration. |
@@ -76,3 +78,51 @@ probe with the selected endpoint, model, and reasoning effort.
 Set environment credentials and API host values before starting the API; restart
 the API after a change to its environment variables. A key saved from the
 Settings page needs no restart.
+
+
+## Architectural invariants (structural remediation)
+
+- **Durable delegate cancellation**: per-delegate execution control lives in
+  `delegate_execution_control` (migration 058), not in a process-local
+  registry. The engine captures the control revision at opportunity start;
+  a durable pause skips the delegate before its opportunity, and a pause
+  watcher aborts the in-flight call only on a NEWER revision — a stale
+  pause can never cancel a later opportunity after Continue. Cross-process
+  workers observe the same table.
+- **Failure settlement**: preparation failures are classified by a typed
+  policy (`preparationFailureDisposition` + `preparationParkDecision` +
+  `preparationCircuitDecision`). Auth/capability rejections park a delegate
+  immediately; transient provider failures increment a consecutive count
+  and park only at 3; deterministic 4xx rejections park (retrying cannot
+  fix a refused request); non-provider failures propagate loudly. The
+  round-local circuit opens on any configuration failure, on ≥3 failures
+  across ≥2 delegates, or on a majority of still-pending delegates, and a
+  clean round re-arms it. HTTP statuses come from structured
+  `ProviderHttpError` metadata — never from regex against `Error.message`.
+- **Provider retry policy**: one `retryLoop` handles complete and streaming
+  calls; the effective attempt budget is computed before the loop
+  (transient-400 class = base + 2; provider_configuration/deterministic
+  4xx throw on attempt 1); one Retry-After-clamped backoff; deadline and
+  cancellation aware.
+- **Staged tool-batch transaction**: a provider batch's messages, tool
+  calls, document operations, memory writes, and source accesses are
+  staged against the owning attempt and become committed/abandoned as one
+  transaction with the step. `StagedExecutionState` is the single view of
+  pending mutations.
+- **Branch-scoped conversation lineage**: `agent_sessions` and
+  `committee_sessions` are branch-owned (migrations 056/057). Rollback
+  marks old-branch sessions `archived`/`abandoned` — it never deletes them
+  and never rewrites them as normally completed. Active prompt
+  materialization uses only the active branch.
+- **ID allocation**: document and session ids come from durable
+  run-scoped sequences (`run_identity_sequences`, migration 055) reserved
+  inside the committing transaction — never from mutable counters or
+  committed-row counts. Gaps from unused reservations are harmless.
+- **No hidden scenario default**: `scenarioId` is mandatory at the
+  application boundary; a missing or deleted scenario is a clear 400/404.
+- **Truthful statuses**: rollback invalidated artifacts are `abandoned` or
+  `withdrawn` — persistent history never lies (`closed`/`complete`) merely
+  to satisfy an index.
+- **Control verbs**: `recover` = recovery (never starts execution);
+  `start_auto`/`play_next` = execution. There is no `resume` control
+  action.

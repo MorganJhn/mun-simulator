@@ -1,16 +1,17 @@
 /**
- * §F2 stream-ticket regression (Phase A; revised post-remediation
- * Revision A): audience-bound stream tickets.
+ * §F2 stream-ticket regression (Phase A; revised §14): operator-only
+ * stream tickets.
  *
- * There is no public application mode and no anonymous live stream — the
- * live edge requires an operator principal or a signed ticket. Tickets are
- * scoped to run + expiry + audience: the ticket body is
- * `<runId>.<exp>.<audience>` (3 dot-parts; a legacy 2-part body is an
- * operator ticket). `audience='operator'` tickets carry the full record;
- * `audience='public'` tickets carry ONLY the committee-public projection
- * (omniscient/private content is never delivered). Tampered, expired,
- * wrong-run, and forged-audience tickets are hard 403s — the stream never
- * silently downgrades.
+ * The public/spectator mode was REMOVED (§14) — there is no public
+ * audience, no anonymous live stream, and no user-selectable view. The
+ * live edge requires an operator principal or a signed OPERATOR ticket.
+ * Tickets are scoped to run + expiry + audience='operator': the ticket
+ * body is `<runId>.<exp>.operator` (3 dot-parts; a legacy 2-part body is
+ * also an operator ticket). The mint response carries no audience/view
+ * fields — the audience is always operator, and a request that asks for a
+ * 'public' audience is NOT silently honored (the ticket stays
+ * operator-scoped). Tampered, expired, and wrong-run tickets are hard
+ * 403s — the stream never silently downgrades.
  */
 import { expect, test } from 'vitest';
 import { createHmac } from 'node:crypto';
@@ -43,8 +44,9 @@ test('stream tickets: operator-only mint, operator or ticket live access, tamper
   const port = (server.server.address() as { port: number }).port;
   const base = `http://127.0.0.1:${port}`;
   try {
-    // 1. Mint is operator-only and carries no view field (there is no
-    //    user-selectable view); the default audience is 'operator'.
+    // 1. Mint is operator-only and carries no audience or view field —
+    //    the ticket IS the operator audience; there is no user-selectable
+    //    mode left after §14.
     const denied = await fetch(`${base}/api/v1/runs/${run.id}/stream-ticket`, { method: 'POST' });
     expect(denied.status).toBe(403);
     const granted = await fetch(`${base}/api/v1/runs/${run.id}/stream-ticket`, { method: 'POST', headers: { Authorization: 'Bearer scratch-operator-token' } });
@@ -52,9 +54,8 @@ test('stream tickets: operator-only mint, operator or ticket live access, tamper
     expect(granted.status).toBe(200);
     const minted = (await granted.json()) as { ticket: string; expiresAt: string; audience?: unknown; view?: unknown };
     expect(minted.expiresAt).toBeTruthy();
-    // No view field — the ticket carries an audience, never a UI mode.
     expect(minted.view).toBeUndefined();
-    expect(minted.audience).toBe('operator');
+    expect(minted.audience).toBeUndefined();
     const ticket = minted.ticket;
     // The ticket is `<signed-body>.<signature>`; the BODY encodes
     // `<runId>.<exp>.<audience>` (3 dot-parts when decoded).
@@ -120,23 +121,20 @@ test('stream tickets: operator-only mint, operator or ticket live access, tamper
     const ticketIds = await readStream(`${base}/api/v2/runs/${run.id}/live?ticket=${encodeURIComponent(ticket)}`, expected);
     expect(ticketIds).toContain(expected); // and to the operator-ticket bearer.
 
-    // 2b. A PUBLIC ticket (minted with audience='public', body 3-part with
-    //     '.public') opens the committee-public projection ONLY: the
-    //     omniscient probe is filtered out, so the stream never delivers
-    //     that sequence. The audience is bound into the signed body.
-    const publicMint = await fetch(`${base}/api/v1/runs/${run.id}/stream-ticket`, {
+    // 2b. §14: a request that ASKS for a 'public' audience is not silently
+    //     honored — there is no public audience left; the minted ticket is
+    //     still an operator ticket (body 3-part with '.operator'), and the
+    //     omniscient probe is delivered through it.
+    const publicAsk = await fetch(`${base}/api/v1/runs/${run.id}/stream-ticket`, {
       method: 'POST', headers: { Authorization: 'Bearer scratch-operator-token', 'Content-Type': 'application/json' }, body: JSON.stringify({ audience: 'public' }),
     });
-    expect(publicMint.status).toBe(200);
-    const publicMinted = (await publicMint.json()) as { ticket: string; audience?: unknown };
-    expect(publicMinted.audience).toBe('public');
+    expect(publicAsk.status).toBe(200);
+    const publicMinted = (await publicAsk.json()) as { ticket: string; audience?: unknown };
+    expect(publicMinted.audience).toBeUndefined();
     const publicBody = Buffer.from(publicMinted.ticket.split('.')[0]!, 'base64url').toString('utf8');
-    expect(publicBody.split('.')[2]).toBe('public');
-    // Drain a short public stream: it must complete without the probe
-    // sequence (the probe is omniscient, never committee-public). The
-    // reader returns whatever ids arrived before the abort.
-    const publicIds = await readStream(`${base}/api/v2/runs/${run.id}/live?ticket=${encodeURIComponent(publicMinted.ticket)}`, 1);
-    expect(publicIds).not.toContain(expected);
+    expect(publicBody.split('.')[2]).toBe('operator');
+    const publicIds = await readStream(`${base}/api/v2/runs/${run.id}/live?ticket=${encodeURIComponent(publicMinted.ticket)}`, expected);
+    expect(publicIds).toContain(expected);
 
     // 3. Tampered, expired, and wrong-run tickets are hard 403s — the
     //    stream never silently downgrades.

@@ -192,7 +192,8 @@ describe('hard-stop compaction fencing (§5)', () => {
     expect(activities.map((row) => row.step_attempt_id).sort()).toEqual([attempts[0]!.id, attempts[1]!.id].sort());
     // The run is not failed; the session was compacted.
     expect(appWithEngine.getRun(run.id).status).toBe('paused');
-    expect(store.activeSessionInfo(run.id, delegates[0]!.id, 'conference')).toMatchObject({ id: `ses_${delegates[0]!.id}_conference_2` });
+    // §10: session ids embed the timeline branch.
+expect(store.activeSessionInfo(run.id, delegates[0]!.id, 'conference')).toMatchObject({ id: `ses_${store.timelines.activeBranch(run.id)!.id}_${delegates[0]!.id}_conference_2` });
     store.close();
   });
 

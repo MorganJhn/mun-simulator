@@ -19,7 +19,7 @@ Baseline commit: `ecd57c7`. Rule: every defect gets a regression test first; sec
 | 7  | Generalized tool-batch executor | done — one executeBatch + canonical classifyTool (see report) |
 | 8  | Explicit staged execution state | done — StagedExecutionState (see report) |
 | 9  | Durable identity allocation | done — run_identity_sequences (migration 055) + IdentityRepository (see report) |
-| 10 | Branch-scoped agent-session lineage | todo |
+| 10 | Branch-scoped agent-session lineage | done — branch_id + branch-scoped uniqueness (see report) |
 | 11 | Rollback artifact semantics audit | todo |
 | 12 | Canonical journey command contract | todo |
 | 13 | Declarative settings completion | todo |
@@ -151,6 +151,21 @@ participate in the same protocol. Tests: 8 classification unit cases.
 - chair commands: opens/closes/adjourns session / rejects stale expectations / computes capabilities from committed state only / records canonical request hash
 
 ## Notes
+
+## §10 report — branch-scoped agent session lineage
+
+**The invariant**: conversation history belongs to a timeline branch; rollback
+never deletes it to make the fresh branch executable.
+
+**What changed**:
+- `migrations/056_add_agent_session_lineage.sql` — `agent_sessions` rebuilt (046 pattern) with NOT NULL `branch_id` + `UNIQUE(run_id, branch_id, delegate_id, phase, generation)` + lineage/active-lookup indexes; every existing row backfilled to the run's current active branch (post-048 every run has exactly one).
+- Session ids embed the branch: `ses_<branchId>_<delegateId>_<phase>_<generation>` — generations reused on a fresh branch can never collide on the PK; `pmsg_brief_*`/`pmsg_session_brief_*` ids also branch-scoped.
+- `activeSessionInfo`/`activeSession` are ACTIVE-LINEAGE aware: the store resolves `timelines.activeBranch` and filters; old-branch sessions are history, never prompt materialization.
+- Step committer session effects (`startConferenceSessions`, `compactSessions`, `startFreshConferenceSessions`, `cursorAdvances`, `archivePreparationSessions`) bind to `stepOwnership(runId).branchId` — the SAME lineage the committed step belongs to.
+- `TimelineCommandService.rollback`: the destructive DELETE block (agent_sessions + provider_messages + context_telemetry) is REMOVED; old-branch sessions are marked `archived` (lineage-historical, not `complete`, not deleted).
+- Preparation bootstrap (`RunRepository.createRun`) opens prep sessions on the root branch.
+
+**Tests**: new `tests/integration/agent-session-lineage.test.ts` covers all nine required behaviors (branch A session/messages/telemetry preserved across rollback; branch B opens fresh gen-1 sessions with no unique collision; active materialization branch-scoped; diagnostics retrieve branch A history). Updated the two id-shape assertions (resume compaction, commit-fencing compaction, delegate-tools source_access) to the branch-scoped shape. mock-run 12/12, staged-mutations 4/4, commit-fencing 10/10, agent-session-lineage 1/1. Unit suite: 526 passed / 19 known pre-existing — no regressions.
 
 ## §9 report — durable identity allocation
 

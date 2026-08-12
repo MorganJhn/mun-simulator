@@ -136,9 +136,25 @@ export class HarnessDatabase {
   saveMemory(kind: 'research' | 'notebook', runId: string, delegateId: string, content: string, codePoints: number, stepSeq: number): number  { return this.memory.saveMemory(kind, runId, delegateId, content, codePoints, stepSeq); }
   readMemory(kind: 'research' | 'notebook', runId: string, delegateId: string): { revision:number; content:string; codePoints:number }  { return this.memory.readMemory(kind, runId, delegateId); }
   readMemoryAtStep(kind: 'research' | 'notebook', runId: string, delegateId: string, stepSeq: number): { revision:number; content:string; codePoints:number }  { return this.memory.readMemoryAtStep(kind, runId, delegateId, stepSeq); }
-  addSession(runId: string, delegateId: string, phase: 'preparation' | 'conference', generation: number): void  { return this.memory.addSession(runId, delegateId, phase, generation); }
-  activeSessionInfo(runId:string,delegateId:string,phase:'preparation'|'conference'):{id:string;cursor:number;history:Array<{role:'system'|'user'|'assistant'|'tool';content:string;toolCalls?:Array<{id:string;name:string;arguments:Record<string,unknown>}>;toolCallId?:string}>}|undefined { return this.memory.activeSessionInfo(runId, delegateId, phase); }
-  activeSession(runId:string,delegateId:string,phase:'preparation'|'conference'):{cursor:number;history:Array<{role:'system'|'user'|'assistant'|'tool';content:string;toolCalls?:Array<{id:string;name:string;arguments:Record<string,unknown>}>;toolCallId?:string}>}|undefined { return this.memory.activeSession(runId, delegateId, phase); }
+  addSession(runId: string, delegateId: string, phase: 'preparation' | 'conference', generation: number): void {
+    // §10: sessions are branch-scoped — resolve the run's current lineage.
+    const branch = this.timelines.activeBranch(runId);
+    if (!branch) throw new Error('Cannot open an agent session without an active timeline branch.');
+    return this.memory.addSession(runId, delegateId, phase, generation, branch.id);
+  }
+  activeSessionInfo(runId:string,delegateId:string,phase:'preparation'|'conference'):{id:string;cursor:number;history:Array<{role:'system'|'user'|'assistant'|'tool';content:string;toolCalls?:Array<{id:string;name:string;arguments:Record<string,unknown>}>;toolCallId?:string}>}|undefined {
+    // §10: the ACTIVE branch's sessions only — old-branch lineage is
+    // preserved but never materializes into prompts.
+    const branch = this.timelines.activeBranch(runId);
+    if (!branch) return undefined;
+    return this.memory.activeSessionInfo(runId, delegateId, phase, branch.id);
+  }
+  activeSession(runId:string,delegateId:string,phase:'preparation'|'conference'):{cursor:number;history:Array<{role:'system'|'user'|'assistant'|'tool';content:string;toolCalls?:Array<{id:string;name:string;arguments:Record<string,unknown>}>;toolCallId?:string}>}|undefined {
+    // §10: active-lineage selection only.
+    const branch = this.timelines.activeBranch(runId);
+    if (!branch) return undefined;
+    return this.memory.activeSession(runId, delegateId, phase, branch.id);
+  }
   advanceSessionCursor(runId:string,delegateId:string,publicSeq:number):void { return this.memory.advanceSessionCursor(runId, delegateId, publicSeq); }
   sessionState(sessionId: string): Record<string, unknown> | null  { return this.memory.sessionState(sessionId); }
   sessionRow(id: string): { id: string; runId: string; kind: string; status: string; stage: string; topic: string; totalSeconds: number; remainingSeconds: number; originType: string; originRefId: string | null; suspendedPhase: string; returnPhase: string; config: Record<string, unknown>; finalState: Record<string, unknown> | null; openedStepId: string | null; closedStepId: string | null; createdAt: string; completedAt: string | null } | undefined  { return this.memory.sessionRow(id); }

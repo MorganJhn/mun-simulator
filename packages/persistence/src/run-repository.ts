@@ -68,7 +68,13 @@ export class RunRepository {
         }
       }
       // Preparation sessions (§15.1).
-      for (const delegate of this.delegates(input.id)) this.memory.addSession(input.id, delegate.id, 'preparation', 1);
+      for (const delegate of this.delegates(input.id)) {
+        // §10: preparation sessions belong to the root lineage — the root
+        // branch is created earlier in this same transaction.
+        const rootBranch = this.timelines.activeBranch(input.id);
+        if (!rootBranch) throw new Error('The root timeline branch is unavailable during run bootstrap.');
+        this.memory.addSession(input.id, delegate.id, 'preparation', 1, rootBranch.id);
+      }
       // Initial procedural snapshot at step 0 (§15.1).
       this.db.prepare('INSERT INTO procedural_snapshots VALUES(?,?,?,?,?)').run(input.id, 0, JSON.stringify(input.state), sha256Canonical(input.state), timestamp);
       const run = this.getRun(input.id)!;

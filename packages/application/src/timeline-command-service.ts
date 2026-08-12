@@ -112,20 +112,14 @@ export class TimelineCommandService {
       const seed = createHash('sha256').update(`${run.seed}:${checkpoint.id}:${ordinal}`).digest('hex').slice(0, 32);
       const branch = this.store.timelines.createBranch({ runId, parentBranchId: parent.id, forkCheckpointId: checkpoint.id, seed });
       this.restoreArtifactHeads(runId, branch.id, checkpoint);
-      // §rollback-artifacts: agent sessions are generation-scoped, not
-      // branch-scoped — the reset step reuses generation numbers, so the
-      // rolled-back timeline's conference sessions (and their provider
-      // message + telemetry history) must be removed with the branch, or
-      // the next conference_reset collides on the
-      // (run_id, delegate_id, phase, generation) unique key — and old
-      // lineage would otherwise leak into the fresh timeline.
-      const staleSessions = (this.store.db.prepare("SELECT id FROM agent_sessions WHERE run_id=? AND phase='conference'").all(runId) as Array<{ id: string }>).map((row) => row.id);
-      if (staleSessions.length > 0) {
-        const placeholders = staleSessions.map(() => '?').join(',');
-        this.store.db.prepare(`DELETE FROM provider_messages WHERE session_id IN (${placeholders})`).run(...staleSessions);
-        this.store.db.prepare(`DELETE FROM context_telemetry WHERE session_id IN (${placeholders})`).run(...staleSessions);
-        this.store.db.prepare(`DELETE FROM agent_sessions WHERE id IN (${placeholders})`).run(...staleSessions);
-      }
+      // §10: agent sessions are BRANCH-scoped — session ids embed the
+      // branch, and uniqueness is (run_id, branch_id, delegate_id, phase,
+      // generation), so the fresh branch's sessions can never collide with
+      // preserved history. Old-branch sessions are marked archived (a
+      // lineage-historical status — NOT deleted), and activeSessionInfo
+      // selects by the run's current branch, so old lineage never
+      // materializes into prompts while remaining inspectable.
+      this.store.db.prepare("UPDATE agent_sessions SET status='archived' WHERE run_id=? AND branch_id<>?").run(runId, branch.id);
       // §rollback-sessions: the one_open_session_per_run partial unique
       // index forbids a second open committee session — the rolled-back
       // branch's open session (and its scheduled instance) is CLOSED so

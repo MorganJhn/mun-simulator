@@ -12,7 +12,9 @@ import { leasedAdvance } from '../../packages/test-support/src/index.js';
 describe('delegate tool isolation',()=>{
   it('writes only its own notebook and does not reveal private transcript data',async()=>{
     const root=mkdtempSync(join(tmpdir(),'mun-tools-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports'));const run=await app.createRun({scenarioId:'smoke-paros'});const [china,france]=store.delegates(run.id);const own=new DelegateToolExecutor(store,run.id,china!.id);const other=new DelegateToolExecutor(store,run.id,france!.id);
-    expect(own.writeConferenceNotes({content:'Private China note',expectedRevision:0},1)).toMatchObject({ok:true});expect(other.readConferenceNotes()).toMatchObject({ok:true,data:{content:''}});expect(own.searchSources({query:'Outer',maxResults:3})).toMatchObject({ok:true});expect(store.db.prepare('SELECT session_id FROM source_accesses WHERE run_id=?').get(run.id)).toMatchObject({session_id:`ses_${china!.id}_preparation_1`});expect(own.readTranscript({anchorEventId:'missing',maxEvents:1})).toMatchObject({ok:false,error:{code:'anchor_not_visible'}});store.close();
+    expect(own.writeConferenceNotes({content:'Private China note',expectedRevision:0},1)).toMatchObject({ok:true});expect(other.readConferenceNotes()).toMatchObject({ok:true,data:{content:''}});expect(own.searchSources({query:'Outer',maxResults:3})).toMatchObject({ok:true});// §10: session ids embed the timeline branch.
+const prepBranch = store.timelines.activeBranch(run.id)!.id;
+expect(store.db.prepare('SELECT session_id FROM source_accesses WHERE run_id=?').get(run.id)).toMatchObject({session_id:`ses_${prepBranch}_${china!.id}_preparation_1`});expect(own.readTranscript({anchorEventId:'missing',maxEvents:1})).toMatchObject({ok:false,error:{code:'anchor_not_visible'}});store.close();
   });
 });
 

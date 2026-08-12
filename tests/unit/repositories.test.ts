@@ -271,21 +271,21 @@ describe('SqliteTraceRepository', () => {
 });
 
 describe('SqliteRunControlRepository', () => {
-  it('stores, replaces, and clears operator-configured credentials', () => {
+  it('stores, replaces, and clears operator-configured credentials through the ONE settings backend', () => {
     const store = openStore();
-    expect(store.providerCredential('opencode-go-v1')).toBeUndefined();
+    expect(store.setting('provider.opencode-go-v1.api-key')).toBeUndefined();
     expect(store.setting('websearch.exa.api-key')).toBeUndefined();
-    store.saveProviderCredential('opencode-go-v1', 'sk-model-1', '2026-01-01T00:00:00.000Z');
+    store.setSetting('provider.opencode-go-v1.api-key', 'sk-model-1', '2026-01-01T00:00:00.000Z');
     store.setSetting('websearch.exa.api-key', 'sk-exa-1', '2026-01-01T00:00:00.000Z');
-    expect(store.providerCredential('opencode-go-v1')).toEqual({ apiKey: 'sk-model-1', updatedAt: '2026-01-01T00:00:00.000Z' });
+    expect(store.setting('provider.opencode-go-v1.api-key')).toEqual({ value: 'sk-model-1', updatedAt: '2026-01-01T00:00:00.000Z' });
     expect(store.setting('websearch.exa.api-key')).toEqual({ value: 'sk-exa-1', updatedAt: '2026-01-01T00:00:00.000Z' });
     store.setSetting('websearch.exa.api-key', 'sk-exa-2', '2026-01-02T00:00:00.000Z');
     expect(store.setting('websearch.exa.api-key')!.value).toBe('sk-exa-2');
     store.clearSetting('websearch.exa.api-key');
     expect(store.setting('websearch.exa.api-key')).toBeUndefined();
-    expect(store.providerCredential('opencode-go-v1')!.apiKey).toBe('sk-model-1');
-    store.clearProviderCredential('opencode-go-v1');
-    expect(store.providerCredential('opencode-go-v1')).toBeUndefined();
+    expect(store.setting('provider.opencode-go-v1.api-key')!.value).toBe('sk-model-1');
+    store.clearSetting('provider.opencode-go-v1.api-key');
+    expect(store.setting('provider.opencode-go-v1.api-key')).toBeUndefined();
   });
   it('ensures defaults and increments the control revision', () => {
     const store = openStore();

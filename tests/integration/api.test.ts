@@ -49,16 +49,18 @@ describe('HTTP API',()=>{
       const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports'));const server=buildServer(app);
       const settings=await server.inject({method:'GET',url:'/api/v1/settings',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
       expect(settings.json().webSearch).toMatchObject({exa:false});
-      const empty=await server.inject({method:'PUT',url:'/api/v1/settings/web-search-credential',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{provider:'exa',apiKey:'   '}});
+      // §13: the dedicated credential routes are retired — every key goes
+      // through the generic settings value route.
+      const empty=await server.inject({method:'PUT',url:'/api/v1/settings/values/websearch.exa.api-key',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{value:'   '}});
       expect(empty.statusCode).toBe(400);
-      const badProvider=await server.inject({method:'PUT',url:'/api/v1/settings/web-search-credential',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{provider:'searxng',apiKey:'sk-x'}});
-      expect(badProvider.statusCode).toBe(400);
-      const put=await server.inject({method:'PUT',url:'/api/v1/settings/web-search-credential',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{provider:'exa',apiKey:'sk-web-search-secret-54321'}});
+      const unknown=await server.inject({method:'PUT',url:'/api/v1/settings/values/websearch.searxng.api-key',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{value:'sk-x'}});
+      expect(unknown.statusCode).toBe(400);
+      const put=await server.inject({method:'PUT',url:'/api/v1/settings/values/websearch.exa.api-key',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{value:'sk-web-search-secret-54321'}});
       expect(put.statusCode).toBe(200);expect(put.body).not.toContain('sk-web-search-secret-54321');
       const after=await server.inject({method:'GET',url:'/api/v1/settings',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
       expect(after.json().webSearch).toMatchObject({exa:true});
       expect(after.body).not.toContain('sk-web-search-secret-54321');
-      const del=await server.inject({method:'DELETE',url:'/api/v1/settings/web-search-credential?provider=exa',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
+      const del=await server.inject({method:'DELETE',url:'/api/v1/settings/values/websearch.exa.api-key',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
       expect(del.statusCode).toBe(204);
       const final=await server.inject({method:'GET',url:'/api/v1/settings',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
       expect(final.json().webSearch).toMatchObject({exa:false});
@@ -107,14 +109,14 @@ describe('HTTP API',()=>{
       const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports'));const server=buildServer(app);
       const settings=await server.inject({method:'GET',url:'/api/v1/settings',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
       expect(settings.json().provider).toMatchObject({credentialOrigin:'none',apiKeyConfigured:false});
-      const empty=await server.inject({method:'PUT',url:'/api/v1/settings/provider-credential',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{apiKey:'   '}});
+      const empty=await server.inject({method:'PUT',url:'/api/v1/settings/values/provider.opencode-go-v1.api-key',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{value:'   '}});
       expect(empty.statusCode).toBe(400);
-      const put=await server.inject({method:'PUT',url:'/api/v1/settings/provider-credential',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{apiKey:'sk-test-secret-12345'}});
+      const put=await server.inject({method:'PUT',url:'/api/v1/settings/values/provider.opencode-go-v1.api-key',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{value:'sk-test-secret-12345'}});
       expect(put.statusCode).toBe(200);expect(put.body).not.toContain('sk-test-secret-12345');
       const after=await server.inject({method:'GET',url:'/api/v1/settings',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
       expect(after.json().provider).toMatchObject({credentialOrigin:'settings',apiKeyConfigured:true,credentialUpdatedAt:expect.any(String)});
       expect(after.body).not.toContain('sk-test-secret-12345');
-      const del=await server.inject({method:'DELETE',url:'/api/v1/settings/provider-credential',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
+      const del=await server.inject({method:'DELETE',url:'/api/v1/settings/values/provider.opencode-go-v1.api-key',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
       expect(del.statusCode).toBe(204);
       const final=await server.inject({method:'GET',url:'/api/v1/settings',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
       expect(final.json().provider).toMatchObject({credentialOrigin:'none',apiKeyConfigured:false});

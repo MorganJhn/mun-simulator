@@ -240,15 +240,9 @@ export class HarnessApplication {
   runtimeSettings(): {provider:{id:'opencode-go-v1';apiKeyConfigured:boolean;credentialOrigin:'environment'|'settings'|'none';credentialUpdatedAt?:string;endpoint:string;model:string;reasoningEffort:string;timeoutSeconds:number;opportunityTimeoutSeconds:number;concurrency:number};webSearch:{exa:boolean;tavily:boolean;brave:boolean;serper:boolean;firecrawl:boolean;searxng:boolean};settings:SettingView[];runtime:{host:string;port:number}} {
     return this.providerConfig.runtimeSettings();
   }
-  /** §settings credential: store the operator-configured server-held API key. */
-  setProviderApiKey(apiKey: string): void { return this.providerConfig.setProviderApiKey(apiKey); }
-  clearProviderApiKey(): void { return this.providerConfig.clearProviderApiKey(); }
-  /** §web-search credential: store/clear the operator-configured
-   * server-held web-search provider key (Settings page). */
-  setWebSearchApiKey(providerId: string, apiKey: string): void { return this.providerConfig.setWebSearchApiKey(providerId, apiKey); }
-  clearWebSearchApiKey(providerId: string): void { return this.providerConfig.clearWebSearchApiKey(providerId); }
   /** §settings (first-class): generic value routes over registered
-   * SettingManifests. */
+   * SettingManifests — §13: the dedicated credential methods are retired
+   * with their tables; every key is a settings_store row. */
   setSettingValue(settingId: string, value: string): void { return this.providerConfig.setSettingValue(settingId, value); }
   clearSettingValue(settingId: string): void { return this.providerConfig.clearSettingValue(settingId); }
   extensionCatalog(): ExtensionCatalog { return this.extensions.catalog(); }

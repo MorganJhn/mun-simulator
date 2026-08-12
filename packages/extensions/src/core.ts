@@ -93,7 +93,7 @@ export function registerCoreExtensions(registry: HarnessExtensionRegistry): Harn
   registry.registerSetting(webSearchSetting('serper', 'Serper', 'SERPER_API_KEY'));
   registry.registerSetting(webSearchSetting('firecrawl', 'Firecrawl', 'FIRECRAWL_API_KEY'));
   registry.registerSetting({ id: 'websearch.searxng.base-url', title: 'SearXNG base URL', description: 'Base URL of a self-hosted SearXNG instance (keyless).', kind: 'string', section: 'websearch', envKey: 'SEARXNG_BASE_URL', secret: false, minLength: 1, maxLength: 2048, version, apiVersion });
-  registry.registerSetting({ id: 'provider.opencode-go-v1.api-key', title: 'Model provider API key', description: 'Server-held key for OpenCode Go provider runs and probes. Stored in the dedicated provider credential table; only its presence, source, and updated-at are reported.', kind: 'secret', section: 'provider', envKey: 'OPENCODE_GO_API_KEY', secret: true, minLength: 1, maxLength: 4096, version, apiVersion });
+  registry.registerSetting({ id: 'provider.opencode-go-v1.api-key', title: 'Model provider API key', description: 'Server-held key for OpenCode Go provider runs and probes. Stored in settings (never echoed); only its presence, source, and updated-at are reported.', kind: 'secret', section: 'provider', envKey: 'OPENCODE_GO_API_KEY', secret: true, minLength: 1, maxLength: 4096, version, apiVersion });
 
   registry.registerTool({
     id: 'web.search',

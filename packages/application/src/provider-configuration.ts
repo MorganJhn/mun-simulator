@@ -81,41 +81,16 @@ export class ProviderConfigurationService {
   private effectiveServerCredential(): string | undefined {
     const environmentKey = process.env.OPENCODE_GO_API_KEY?.trim() || undefined;
     if (environmentKey) return environmentKey;
-    return this.store.providerCredential('opencode-go-v1')?.apiKey;
+    // §13: the operator-managed key is a settings_store row like any other.
+    return this.store.setting('provider.opencode-go-v1.api-key')?.value;
   }
 
-  /** §settings credential: store (or replace) the operator-configured
-   * server-held API key. The secret is persisted locally and never returned
-   * by any route; only its presence, source, and updated-at are reported. */
-  setProviderApiKey(apiKey: string): void {
-    const normalized = apiKey.trim();
-    if (normalized === '') {
-      throw Object.assign(new Error('The provider API key cannot be empty.'), { code: 'invalid_request' });
-    }
-    if (normalized.length > 4096) {
-      throw Object.assign(new Error('The provider API key is too long (maximum 4096 characters).'), { code: 'invalid_request' });
-    }
-    this.store.saveProviderCredential('opencode-go-v1', normalized, new Date().toISOString());
-  }
-
-  clearProviderApiKey(): void {
-    this.store.clearProviderCredential('opencode-go-v1');
-  }
-
-  /** §settings: the generic operator-facing settings service. Storage is
-   * the settings_store (migration 053) except for the model-provider key,
-   * which stays in its dedicated provider_credentials table (migration
-   * 051, origin-policy integration). The manifest registry supplies the
-   * definitions; routes and the Settings page are fully generic. */
-  private settingBackend(settingId: string): 'provider_credentials' | 'settings_store' {
-    return settingId === 'provider.opencode-go-v1.api-key' ? 'provider_credentials' : 'settings_store';
-  }
-
+  /** §13: settings_store is the ONE settings backend — every registered
+   * setting (including the model-provider key and web-search keys) is a
+   * row there; the dedicated credential tables and routes are retired.
+   * The manifest registry supplies the definitions; routes and the
+   * Settings page are fully generic. */
   private storedSetting(settingId: string): { value: string; updatedAt: string } | undefined {
-    if (this.settingBackend(settingId) === 'provider_credentials') {
-      const row = this.store.providerCredential('opencode-go-v1');
-      return row ? { value: row.apiKey, updatedAt: row.updatedAt } : undefined;
-    }
     return this.store.setting(settingId);
   }
 
@@ -168,37 +143,12 @@ export class ProviderConfigurationService {
     if (definition.kind === 'boolean' && normalized !== 'true' && normalized !== 'false') {
       throw Object.assign(new Error(`The ${definition.title.toLowerCase()} must be true or false.`), { code: 'invalid_request' });
     }
-    if (this.settingBackend(settingId) === 'provider_credentials') {
-      this.store.saveProviderCredential('opencode-go-v1', normalized, new Date().toISOString());
-      return;
-    }
     this.store.setSetting(settingId, normalized, new Date().toISOString());
   }
 
   clearSettingValue(settingId: string): void {
     if (!this.extensions.setting(settingId)) return;
-    if (this.settingBackend(settingId) === 'provider_credentials') {
-      this.store.clearProviderCredential('opencode-go-v1');
-      return;
-    }
     this.store.clearSetting(settingId);
-  }
-
-  /** §web-search credential (compat path): the generic setting id for a
-   * web-search provider key. Kept so the dedicated routes and any older
-   * clients keep working; the Settings page uses the generic routes. */
-  setWebSearchApiKey(providerId: string, apiKey: string): void {
-    const normalizedProvider = providerId.trim();
-    if (!WEB_SEARCH_PROVIDER_IDS.includes(normalizedProvider as WebSearchProviderId) || normalizedProvider === 'searxng') {
-      throw Object.assign(new Error(`Unsupported web search provider: ${providerId}.`), { code: 'invalid_request' });
-    }
-    this.setSettingValue(`websearch.${normalizedProvider}.api-key`, apiKey);
-  }
-
-  clearWebSearchApiKey(providerId: string): void {
-    const normalizedProvider = providerId.trim();
-    if (!WEB_SEARCH_PROVIDER_IDS.includes(normalizedProvider as WebSearchProviderId)) return;
-    this.clearSettingValue(`websearch.${normalizedProvider}.api-key`);
   }
 
   /** Per-provider key presence for the settings view: environment variable
@@ -220,9 +170,9 @@ export class ProviderConfigurationService {
   runtimeSettings(): {provider:{id:'opencode-go-v1';apiKeyConfigured:boolean;credentialOrigin:'environment'|'settings'|'none';credentialUpdatedAt?:string;endpoint:string;model:string;reasoningEffort:string;timeoutSeconds:number;opportunityTimeoutSeconds:number;concurrency:number};webSearch:{exa:boolean;tavily:boolean;brave:boolean;serper:boolean;firecrawl:boolean;searxng:boolean};settings:SettingView[];runtime:{host:string;port:number}} {
     const configuredConcurrency=Number(process.env.MUN_PROVIDER_CONCURRENCY??5);const concurrency=Number.isInteger(configuredConcurrency)&&configuredConcurrency>=1&&configuredConcurrency<=50?configuredConcurrency:5;const configuredPort=Number(process.env.MUN_PORT??4310);const port=Number.isInteger(configuredPort)&&configuredPort>=1&&configuredPort<=65535?configuredPort:4310;
     const environmentKey = process.env.OPENCODE_GO_API_KEY?.trim() || undefined;
-    const stored = this.store.providerCredential('opencode-go-v1');
+    const stored = this.store.setting('provider.opencode-go-v1.api-key');
     const credentialOrigin: 'environment'|'settings'|'none' = environmentKey ? 'environment' : stored ? 'settings' : 'none';
-    const apiKey = environmentKey ?? stored?.apiKey;
+    const apiKey = environmentKey ?? stored?.value;
     const endpoint=this.validateEndpointSyntax();
     const provider={id:'opencode-go-v1' as const,apiKeyConfigured:Boolean(apiKey)&&isApprovedCredentialOrigin(endpoint),credentialOrigin,endpoint,model:'deepseek-v4-flash',reasoningEffort:'high',timeoutSeconds:120,opportunityTimeoutSeconds:480,concurrency};
     return {provider:stored?{...provider,credentialUpdatedAt:stored.updatedAt}:provider,webSearch:this.webSearchKeyConfigured(),settings:this.settingViews(),runtime:{host:process.env.MUN_HOST??'127.0.0.1',port}};

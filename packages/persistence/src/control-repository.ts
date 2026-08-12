@@ -123,27 +123,10 @@ export class ControlRepository {
 
   saveProviderProbe(id: string, providerId: string, model: string, configHash: string, endpointOrigin: string, capabilityJson: string, createdAt: string): void { this.db.prepare('INSERT OR REPLACE INTO provider_capability_probes(id,provider_id,model,config_hash,endpoint_origin,capability_json,raw_json,created_at) VALUES(?,?,?,?,?,?,?,?)').run(id,providerId,model,configHash,endpointOrigin,capabilityJson,capabilityJson,createdAt); }
 
-  /** §settings credential (migration 051): the operator-configured
-   * server-held provider secret. The application layer consults the
-   * environment first and this store as the restart-safe fallback. */
-  providerCredential(providerId: string): { apiKey: string; updatedAt: string } | undefined {
-    const row = this.db.prepare('SELECT api_key AS apiKey, updated_at AS updatedAt FROM provider_credentials WHERE provider_id=?').get(providerId) as { apiKey: string; updatedAt: string } | undefined;
-    return row ?? undefined;
-  }
-
-  saveProviderCredential(providerId: string, apiKey: string, nowIso: string): void {
-    this.db.prepare(`INSERT INTO provider_credentials(provider_id,api_key,created_at,updated_at) VALUES(?,?,?,?)
-      ON CONFLICT(provider_id) DO UPDATE SET api_key=excluded.api_key, updated_at=excluded.updated_at`).run(providerId, apiKey, nowIso, nowIso);
-  }
-
-  clearProviderCredential(providerId: string): void {
-    this.db.prepare('DELETE FROM provider_credentials WHERE provider_id=?').run(providerId);
-  }
-
   /** §settings (migration 053): generic key/value rows backing every
-   * registered SettingManifest whose id is not bound to a specialized
-   * backend. Values are server-held; secret rows are never read by any
-   * route. */
+   * registered SettingManifest — §13: settings_store is the ONE settings
+   * backend (the dedicated credential tables and routes are retired).
+   * Values are server-held; secret rows are never read by any route. */
   setting(settingId: string): { value: string; updatedAt: string } | undefined {
     const row = this.db.prepare('SELECT value, updated_at AS updatedAt FROM settings_store WHERE setting_id=?').get(settingId) as { value: string; updatedAt: string } | undefined;
     return row ?? undefined;
@@ -156,23 +139,6 @@ export class ControlRepository {
 
   clearSetting(settingId: string): void {
     this.db.prepare('DELETE FROM settings_store WHERE setting_id=?').run(settingId);
-  }
-
-  /** §web-search credential (migration 052): operator-configured
-   * server-held web-search provider secret. Consulted after the matching
-   * environment variable; the application layer owns that precedence. */
-  webSearchCredential(providerId: string): { apiKey: string; updatedAt: string } | undefined {
-    const row = this.db.prepare('SELECT api_key AS apiKey, updated_at AS updatedAt FROM web_search_credentials WHERE provider_id=?').get(providerId) as { apiKey: string; updatedAt: string } | undefined;
-    return row ?? undefined;
-  }
-
-  saveWebSearchCredential(providerId: string, apiKey: string, nowIso: string): void {
-    this.db.prepare(`INSERT INTO web_search_credentials(provider_id,api_key,created_at,updated_at) VALUES(?,?,?,?)
-      ON CONFLICT(provider_id) DO UPDATE SET api_key=excluded.api_key, updated_at=excluded.updated_at`).run(providerId, apiKey, nowIso, nowIso);
-  }
-
-  clearWebSearchCredential(providerId: string): void {
-    this.db.prepare('DELETE FROM web_search_credentials WHERE provider_id=?').run(providerId);
   }
 
   controlRevision(runId: string): number | undefined {

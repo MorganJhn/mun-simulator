@@ -22,7 +22,7 @@ Baseline commit: `ecd57c7`. Rule: every defect gets a regression test first; sec
 | 10 | Branch-scoped agent-session lineage | done — branch_id + branch-scoped uniqueness (see report) |
 | 11 | Rollback artifact semantics audit | done — truthful abandoned statuses + session lineage (see report) |
 | 12 | Canonical journey command contract | done — parseTimelineGuard, one schema, one parser (see report) |
-| 13 | Declarative settings completion | todo |
+| 13 | Declarative settings completion | done — settings_store is the ONE backend; dedicated credential routes/tables retired (see report) |
 | 14 | Remove public view completely | todo |
 | 15 | Remove stale scenario default | todo |
 | 16 | Control semantics audit | partial — automation holds use durable commands only (see report) |
@@ -151,6 +151,36 @@ participate in the same protocol. Tests: 8 classification unit cases.
 - chair commands: opens/closes/adjourns session / rejects stale expectations / computes capabilities from committed state only / records canonical request hash
 
 ## Notes
+
+## §13 report — settings_store is the ONE settings backend
+
+**The invariant**: every operator-facing config is a registered SettingManifest
+backed by settings_store; env wins over stored; secrets never echoed. The
+dedicated credential control plane is gone.
+
+- `migrations/059_unify_settings_storage.sql` — copies `provider_credentials`
+  and `web_search_credentials` 1:1 into settings_store under the canonical
+  ids (`provider.opencode-go-v1.api-key`, `websearch.<id>.api-key`), then
+  drops both legacy tables (forward-only; existing keys survive).
+- `settingBackend()` removed — `storedSetting` reads settings_store only;
+  `effectiveServerCredential` (origin-policy server key) and
+  `runtimeSettings().provider.credentialOrigin` resolve the same row.
+- Dedicated application methods (`setProviderApiKey`, `clearProviderApiKey`,
+  `setWebSearchApiKey`, `clearWebSearchApiKey`) and the store/control-
+  repository credential methods removed.
+- Dedicated routes `PUT/DELETE /api/v1/settings/provider-credential` and
+  `/api/v1/settings/web-search-credential` removed (route-security entries
+  and contract schemas too) — the generic
+  `PUT/DELETE /api/v1/settings/values/:settingId` routes are the ONLY
+  settings surface.
+- Web-search client and the Settings page already resolved through the
+  generic setting ids — no UI change required.
+
+**Tests**: api.test.ts credential tests rewritten against the generic value
+routes (empty/unknown 400, set→view presence without echoing, clear→204);
+repositories.test.ts credential test rewritten for the unified backend.
+Unit suite unchanged (19 pre-existing / 526 passed); api.test 10/11 (the
+failing one pre-existing).
 
 ## §12 report — canonical Journey command contract
 

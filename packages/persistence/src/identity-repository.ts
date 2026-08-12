@@ -7,7 +7,7 @@
  */
 import type { Database } from 'better-sqlite3';
 
-export const IDENTITY_NAMESPACES = ['committee_document', 'committee_session'] as const;
+export const IDENTITY_NAMESPACES = ['committee_document', 'committee_session', 'deliberation_room', 'draft_resolution_question'] as const;
 export type IdentityNamespace = (typeof IDENTITY_NAMESPACES)[number];
 
 export class IdentityRepository {
@@ -21,13 +21,15 @@ export class IdentityRepository {
   }
 
   /** Reserve the next ordinal for the namespace — atomic and idempotent
-   * per (run, namespace). */
+   * per (run, namespace). INSERT OR IGNORE + UPDATE..RETURNING inside one
+   * transaction: never a SELECT-next-then-UPDATE (the §8.2 anti-pattern). */
   reserve(runId: string, namespace: IdentityNamespace): number {
-    this.db.prepare('INSERT OR IGNORE INTO run_identity_sequences(run_id,namespace,next_ordinal) VALUES(?,?,1)').run(runId, namespace);
-    this.db.prepare('UPDATE run_identity_sequences SET next_ordinal = next_ordinal + 1 WHERE run_id=? AND namespace=?').run(runId, namespace);
-    const row = this.db.prepare('SELECT next_ordinal AS nextOrdinal FROM run_identity_sequences WHERE run_id=? AND namespace=?').get(runId, namespace) as { nextOrdinal: number } | undefined;
+    const row = this.db.transaction(() => {
+      this.db.prepare('INSERT OR IGNORE INTO run_identity_sequences(run_id,namespace,next_ordinal) VALUES(?,?,1)').run(runId, namespace);
+      return this.db.prepare('UPDATE run_identity_sequences SET next_ordinal = next_ordinal + 1 WHERE run_id=? AND namespace=? RETURNING next_ordinal - 1 AS ordinal').get(runId, namespace) as { ordinal: number } | undefined;
+    })();
     if (!row) throw new Error('Identity sequence unavailable.');
-    return row.nextOrdinal - 1;
+    return row.ordinal;
   }
 
   /** Current next ordinal (diagnostics/tests). */

@@ -253,6 +253,9 @@ export class SimulationEngine {
         completion: scenario.procedure.completion,
         cotwEmptyFloor: scenario.procedure.cotwEmptyFloor,
         visibleEventIds: new Set(this.store.publicEventIdsThrough(run.id, this.store.latestPublicSeq(run.id))),
+        // §9: durable question identity — reserved per question at reduce
+        // time (rollback→fork never re-derives an abandoned id).
+        reserveQuestionOrdinal: () => this.store.identities.reserve(run.id, 'draft_resolution_question'),
         ...(this.plan ? { plan: this.plan } : {}),
         ...(this.roomContext ? { rooms: this.roomContext } : {}),
         ...(session.kind === 'draft_resolution_presentation' ? { documentContent: this.documents.currentRevision(run.id, (session).draftResolutionId).content } : {}),

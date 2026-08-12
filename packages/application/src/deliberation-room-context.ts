@@ -88,6 +88,9 @@ export interface RoomPlanContext {
   /** §9: per-create durable identity reservation (injected by the engine);
    * absent in pure unit contexts, which fall back to count-derived ids. */
   reserveDocumentOrdinal?: () => number;
+  /** §9: per-create durable ROOM identity reservation (injected by the
+   * engine); absent in pure unit contexts, which fall back to counts. */
+  reserveRoomOrdinal?: () => number;
   opportunities: OpportunityRow[];
   /** Committed scheduler decisions for the current cycle (ordinal base). */
   decisionsThisCycle: number;
@@ -387,6 +390,7 @@ export function buildRoomPlanContext(
     openConflicts,
     documentCount: snapshot.documentCount,
     reserveDocumentOrdinal: () => store.identities.reserve(run.id, 'committee_document'),
+    reserveRoomOrdinal: () => store.identities.reserve(run.id, 'deliberation_room'),
     opportunities,
     decisionsThisCycle,
     wakesThisCycle,

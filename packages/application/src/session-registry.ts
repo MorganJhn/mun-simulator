@@ -56,6 +56,10 @@ export interface SessionReduceContext {
    * activity triggerRefs) and the committed room facts. */
   plan?: ResolutionPlan;
   rooms?: RoomPlanContext;
+  /** §9: per-question durable identity reservation (injected by the engine);
+   * absent in pure unit contexts, which fall back to session.questionCount.
+   * Rollback→fork must not re-derive the same question id from replay state. */
+  reserveQuestionOrdinal?: () => number;
 }
 
 export interface SessionReduceInput<

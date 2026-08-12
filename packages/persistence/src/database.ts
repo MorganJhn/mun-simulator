@@ -98,6 +98,7 @@ export class SqliteDatabaseKernel {
     60: '060_add_session_history_repairs.sql',
    61: '061_timeline_snapshots_and_branch_heads.sql',
     62: '062_delegate_branch_stats.sql',
+    63: '063_seed_identity_sequences.sql',
   };
 
   private applyMigrations(): void {

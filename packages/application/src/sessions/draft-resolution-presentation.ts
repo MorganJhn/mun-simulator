@@ -150,7 +150,7 @@ export interface PendingDraftQuestion {
 /** One outcome → a pending question (null when the delegate asked nothing
  * valid). Validation: the ask references THIS document; clause_id must
  * exist in the frozen content. */
-function questionFromOutcome(session: DraftResolutionPresentationSession, delegate: DelegateView, outcome: ActivityOutcome, content: ResolutionDocumentContent | undefined, runId: string, stepSeq: number): PendingDraftQuestion | null {
+function questionFromOutcome(session: DraftResolutionPresentationSession, delegate: DelegateView, outcome: ActivityOutcome, content: ResolutionDocumentContent | undefined, runId: string, stepSeq: number, reserveOrdinal?: () => number): PendingDraftQuestion | null {
   const tool = outcome.terminalAction;
   if (outcome.diagnostics.safeOutcome === true || !tool || tool.name !== 'ask_draft_resolution_question') return null;
   if (String(tool.arguments.draft_resolution_id ?? '') !== session.draftResolutionId) return null;
@@ -159,7 +159,12 @@ function questionFromOutcome(session: DraftResolutionPresentationSession, delega
   const text = String(tool.arguments.text ?? '').trim();
   if (!text) return null;
   const requesterOrdinal = delegate.rosterPosition;
-  const id = `q_${runId}_ses_${String(session.questionCount + 1).padStart(3, '0')}_r${String(requesterOrdinal).padStart(2, '0')}_s${String(stepSeq).padStart(8, '0')}`;
+  // §9: durable identity — the engine injects a reservation; the
+  // questionCount fallback exists only for pure unit contexts.
+  // Rollback→fork must not re-derive the same question id from replay
+  // state (the id also embeds stepSeq, which restarts after a fork).
+  const questionOrdinal = reserveOrdinal ? reserveOrdinal() : session.questionCount + 1;
+  const id = `q_${runId}_ses_${String(questionOrdinal).padStart(3, '0')}_r${String(requesterOrdinal).padStart(2, '0')}_s${String(stepSeq).padStart(8, '0')}`;
   return {
     id,
     runId,
@@ -187,7 +192,7 @@ function deduplicateQuestions(questions: PendingDraftQuestion[]): PendingDraftQu
   return out;
 }
 
-function reduceQuestionWindow(run: RunView, state: ProceduralState, session: DraftResolutionPresentationSession, delegates: DelegateView[], outcomes: ActivityOutcome[], content: ResolutionDocumentContent | undefined): StepDecision {
+function reduceQuestionWindow(run: RunView, state: ProceduralState, session: DraftResolutionPresentationSession, delegates: DelegateView[], outcomes: ActivityOutcome[], content: ResolutionDocumentContent | undefined, reserveOrdinal?: () => number): StepDecision {
   const active = state.activeSession as DraftResolutionPresentationSession;
   // §remediation 11: outcomes resolve through the ACTOR, not the array
   // index — the planner invokes only non-sponsors, so index mapping would
@@ -197,7 +202,7 @@ function reduceQuestionWindow(run: RunView, state: ProceduralState, session: Dra
   const questions = deduplicateQuestions(outcomes.flatMap((outcome) => {
     const delegate = delegates.find((item) => item.id === outcome.actorId);
     if (!delegate || !questioners.some((item) => item.id === delegate.id)) return [];
-    const question = questionFromOutcome(session, delegate, outcome, content, run.id, run.stepSeq + 1);
+    const question = questionFromOutcome(session, delegate, outcome, content, run.id, run.stepSeq + 1, reserveOrdinal);
     return question ? [question] : [];
   }));
   const createEffects: CommitEffects = questions.length ? { draftQuestions: questions } : {};
@@ -315,7 +320,7 @@ export const presentationSessionHandler: SessionHandler<DraftResolutionPresentat
       case 'presentation':
         return reducePresentation(run, state, session, roster, outcomes[0]!, context.documentContent);
       case 'question_window':
-        return reduceQuestionWindow(run, state, session, roster, outcomes, context.documentContent);
+        return reduceQuestionWindow(run, state, session, roster, outcomes, context.documentContent, context.reserveQuestionOrdinal);
       case 'question_recognition': {
         state.activeSession!.stage = 'question_response';
         return update(state, session, 'presentation.question_ready', 'presentation.question_ready', []);

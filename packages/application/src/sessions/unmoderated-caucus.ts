@@ -329,7 +329,11 @@ function settleOneTurn(input: SettleTurnInput): void {
     if (memberIds.length + 1 < context.limits.minimumRoomMembers) { consume('declined', null); return; }
     const presence = context.presence.get(delegate.id);
     if (presence && presence.activeRoomId !== null) { consume('declined', null); return; }
-    const roomId = roomIdFor(run.id, stepSeq, activeRooms.length + createdThisStep + 1);
+    // §9: durable identity — the engine injects a reservation; the
+    // count fallback exists only for pure unit contexts. Rollback→fork
+    // must not re-derive the same ordinal from replay state.
+    const roomOrdinal = context.reserveRoomOrdinal ? context.reserveRoomOrdinal() : activeRooms.length + createdThisStep + 1;
+    const roomId = roomIdFor(run.id, stepSeq, roomOrdinal);
     const paper = createAction.kind === 'document_workspace' && workingPaperCreationAllowedInCycle(session.finalCycle)
       ? {
           // §9: durable identity — the engine injects a reservation; the

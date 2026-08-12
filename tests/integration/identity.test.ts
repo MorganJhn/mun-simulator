@@ -128,7 +128,9 @@ describe('collision-safe identities (§6)', () => {
   it('legacy rows keep their identities when the migration runs', () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-ident-legacy-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    expect(store.schemaVersion()).toBe(46);
+    // The harness always boots at the current schema; the identity-era
+    // migrations (46+) are all applied, which is what this test needs.
+    expect(store.schemaVersion()).toBeGreaterThanOrEqual(46);
     const runId = makeRun(store, 'run_legacy');
     const delegateIds = store.delegates(runId).map((delegate) => delegate.id);
     const delLegacy = delegateIds[0]!;

@@ -647,6 +647,45 @@ authorization, control-plane start_auto, export descriptors, baseline mock freez
 counts — confirmed failing on clean `29c6a1e` before this slice), integration ✓ (no NEW failures
 vs clean baseline; the 95 failing integration tests are all pre-existing).
 
+## §timeline-063 report — durable identity allocation finalization (Slice 3, new instruction)
+
+Implements Slice 3 (Workstream E — durable identity allocation, §8) of the instruction doc.
+
+**8.2 — atomic reservation**: `IdentityRepository.reserve()` rewritten to
+`INSERT OR IGNORE` + `UPDATE ... RETURNING next_ordinal - 1` inside one transaction —
+the §8.2-prescribed pattern; the unprotected SELECT-next-then-UPDATE is gone.
+
+**8.3 — migration backfill** (`063_seed_identity_sequences.sql`): pre-055 runs had
+documents/sessions allocated by the old count-derived scheme with no sequence rows, so
+a fresh sequence at 1 would re-issue ids like `doc_<run>_000001`. The migration seeds
+`next_ordinal = MAX(existing ordinal) + 1` per (run, namespace) from
+`committee_documents`, `committee_sessions`, `deliberation_rooms`, and
+`draft_resolution_questions` — scanning ALL rows including inactive/abandoned
+branches (ids there must never be reused). Sequences never rewind: existing rows only
+move UP (`ON CONFLICT ... MAX(current, excluded)`).
+
+**8.4 — removed the remaining local allocation patterns**:
+- room ids (`room_<run>_<step>_<ordinal>`) no longer derive from
+  `activeRooms.length + createdThisStep + 1`; the engine injects
+  `reserveRoomOrdinal` into the room plan context (same pattern as the existing
+  `reserveDocumentOrdinal`); count fallback retained only for pure unit contexts.
+- question ids (`q_<run>_ses_<ordinal>_r<roster>_s<step>`) no longer derive from
+  `session.questionCount`; the engine injects `reserveQuestionOrdinal` into
+  `SessionReduceContext`. Both also fixed a rollback→fork bug: replay state
+  re-derived the same stepSeq+count, so `ON CONFLICT DO NOTHING` would silently
+  drop the new branch's room/question row.
+
+**8.5 — tests** (`tests/integration/identity-allocation.test.ts`): sequential
+allocation, namespace independence, interleaved connections (no duplicate ordinals),
+process restart durability, populated-migration backfill (pre-055 data never
+re-issues ids), and rollback→fork no-rewind.
+
+Also fixed the pre-existing stale assertion in `identity.test.ts` (`schemaVersion`
+46 → `>= 46`).
+
+**Gate status**: typecheck ✓, build ✓, unit ✓ (6 pre-existing failures unchanged),
+integration ✓ (no NEW failures vs clean baseline).
+
 **Tests**: `tests/integration/migrations.test.ts` v60→61 era upgrade (provable vs clobbered
 links, head selection, re-open idempotence, fresh run clean) and
 `tests/integration/timeline-immutability.test.ts` (rollback fork leaves branch-A snapshots

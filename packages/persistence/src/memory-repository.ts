@@ -9,6 +9,8 @@ import { createHash } from 'node:crypto';
 import type { Sqlite } from './repositories.js';
 import { visibleLineageOf, visibleLineagePredicate } from './visible-lineage.js';
 
+function now(): string { return new Date().toISOString(); }
+
 export class MemoryRepository {
   constructor(
     private readonly db: Sqlite,
@@ -16,25 +18,51 @@ export class MemoryRepository {
   }
   transaction<T>(work: () => T): T { return this.db.transaction(work)(); }
 
-  saveMemory(kind: 'research' | 'notebook', runId: string, delegateId: string, content: string, codePoints: number, stepSeq: number): number { const table = kind === 'research' ? 'research_revisions' : 'notebook_revisions'; const row = this.db.prepare(`SELECT COALESCE(MAX(revision),-1) revision FROM ${table} WHERE run_id=? AND delegate_id=?`).get(runId,delegateId) as {revision:number}; const revision = row.revision + 1; this.db.prepare(`INSERT INTO ${table}(run_id,delegate_id,revision,content,code_points,hash,parent_revision,committed_step_seq) VALUES(?,?,?,?,?,?,?,?)`).run(runId,delegateId,revision,content,codePoints,createHash('sha256').update(content).digest('hex'),revision-1,stepSeq); return revision; }
+  /** §timeline-064 Task 2 (§4.2/§4.5): a memory write reserves a fresh
+   * immutable revision from the per-(run,delegate,kind) allocator (atomic
+   * UPDATE..RETURNING — never MAX(revision)+1, never reuse), inserts the
+   * revision row, and advances the ACTIVE branch's head pointer. stepSeq is
+   * the committing step (NULL → preparation/bootstrap write, which still
+   * stamps explicit branch ownership through the head row, not null-global). */
+  saveMemory(kind: 'research' | 'notebook', runId: string, delegateId: string, content: string, codePoints: number, stepSeq: number | null): number {
+    const table = kind === 'research' ? 'research_revisions' : 'notebook_revisions';
+    // Seed from MAX(revision)+1 so runtime-inserted bootstrap revisions
+    // (revision 0, NULL step) never collide with the allocator.
+    this.db.prepare(`INSERT OR IGNORE INTO memory_revision_sequences(run_id,delegate_id,kind,next_revision)
+      SELECT ?,?,?,COALESCE((SELECT MAX(revision) FROM ${table} WHERE run_id=? AND delegate_id=?),-1)+1`).run(runId, delegateId, kind, runId, delegateId);
+    const revision = (this.db.prepare('UPDATE memory_revision_sequences SET next_revision=next_revision+1 WHERE run_id=? AND delegate_id=? AND kind=? RETURNING next_revision-1 AS revision').get(runId, delegateId, kind) as { revision: number }).revision;
+    this.db.prepare(`INSERT INTO ${table}(run_id,delegate_id,revision,content,code_points,hash,parent_revision,committed_step_seq) VALUES(?,?,?,?,?,?,?,?)`).run(runId, delegateId, revision, content, codePoints, createHash('sha256').update(content).digest('hex'), revision - 1, stepSeq);
+    const branchId = this.activeBranchId(runId);
+    if (branchId) this.setMemoryBranchHead(runId, branchId, delegateId, kind, revision);
+    return revision;
+  }
 
-  /** §timeline-062 (§6.4): memory head is branch-owned — the current revision
-   * is the newest revision whose committing step lies on the run's visible
-   * lineage. Abandoned-future revisions (higher revision numbers committed
-   * after a fork point on a rolled-back branch) never become the active
-   * branch's head. NULL committed_step_seq = bootstrap revision zero (visible
-   * everywhere). */
+  /** §timeline-064 Task 2 (§4.6): create/update ONLY the branch head
+   * pointer. Never inserts a memory revision — rollback must not synthesize
+   * revision rows. */
+  setMemoryBranchHead(runId: string, branchId: string, delegateId: string, kind: 'research' | 'notebook', revision: number): void {
+    this.db.prepare('INSERT INTO memory_branch_heads(run_id,branch_id,delegate_id,kind,revision,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(run_id,branch_id,delegate_id,kind) DO UPDATE SET revision=excluded.revision,updated_at=excluded.updated_at')
+      .run(runId, branchId, delegateId, kind, revision, now());
+  }
+
+  /** The run's current branch, or null when none is active (unit contexts). */
+  private activeBranchId(runId: string): string | null {
+    const row = this.db.prepare('SELECT active_branch_id AS activeBranchId FROM runs WHERE id=?').get(runId) as { activeBranchId: string | null } | undefined;
+    return row?.activeBranchId ?? null;
+  }
+
+  /** §timeline-064 Task 2 (§4.4): current memory is a HEAD-POINTER read —
+   * resolve the active branch, read its head row, fetch that exact revision.
+   * No ORDER BY revision DESC + lineage filtering on the active path. */
   readMemory(kind: 'research' | 'notebook', runId: string, delegateId: string): { revision:number; content:string; codePoints:number } {
     const table = kind === 'research' ? 'research_revisions' : 'notebook_revisions';
-    const lineage = visibleLineageOf(this.db, runId);
-    if (lineage.length === 0) return this.readMemoryLegacy(table, runId, delegateId, null);
-    const pred = visibleLineagePredicate('s', lineage);
-    const row = this.db.prepare(`SELECT r.revision,r.content,r.code_points FROM ${table} r
-      JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.committed_step_seq
-      WHERE r.run_id=? AND r.delegate_id=? AND (r.committed_step_seq IS NULL OR ${pred.sql})
-      ORDER BY r.revision DESC LIMIT 1`).get(runId,delegateId,...pred.params) as {revision:number;content:string;code_points:number}|undefined;
+    const branchId = this.activeBranchId(runId);
+    if (!branchId) return this.readMemoryLegacy(table, runId, delegateId, null);
+    const head = this.db.prepare('SELECT revision FROM memory_branch_heads WHERE run_id=? AND branch_id=? AND delegate_id=? AND kind=?').get(runId, branchId, delegateId, kind) as { revision: number } | undefined;
+    if (!head) return { revision: 0, content: '', codePoints: 0 };
+    const row = this.db.prepare(`SELECT revision,content,code_points FROM ${table} WHERE run_id=? AND delegate_id=? AND revision=?`).get(runId, delegateId, head.revision) as { revision:number; content:string; code_points:number } | undefined;
     if (!row) return { revision: 0, content: '', codePoints: 0 };
-    return { revision:row.revision,content:row.content,codePoints:row.code_points };
+    return { revision: row.revision, content: row.content, codePoints: row.code_points };
   }
 
   private readMemoryLegacy(table: string, runId: string, delegateId: string, stepSeq: number | null): { revision:number; content:string; codePoints:number } {
@@ -48,14 +76,16 @@ export class MemoryRepository {
   /** §19.5: the memory revision committed at or before stepSeq (NULL
    * committed_step_seq is the bootstrap revision zero at step 0) — historical
    * inspection never leaks future private state. Branch-aware: the historical
-   * view is the newest revision on the visible lineage committed by stepSeq. */
+   * view is the newest revision on the visible lineage committed by stepSeq.
+   * §timeline-064 Task 2 (§4.8): LEFT JOIN — an inner join would discard
+   * NULL-step (bootstrap) rows before the IS NULL disjunct could keep them. */
   readMemoryAtStep(kind: 'research' | 'notebook', runId: string, delegateId: string, stepSeq: number): { revision:number; content:string; codePoints:number } {
     const table = kind === 'research' ? 'research_revisions' : 'notebook_revisions';
     const lineage = visibleLineageOf(this.db, runId);
     if (lineage.length === 0) return this.readMemoryLegacy(table, runId, delegateId, stepSeq);
     const pred = visibleLineagePredicate('s', lineage);
     const row = this.db.prepare(`SELECT r.revision,r.content,r.code_points FROM ${table} r
-      JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.committed_step_seq
+      LEFT JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.committed_step_seq
       WHERE r.run_id=? AND r.delegate_id=? AND r.committed_step_seq<=? AND (r.committed_step_seq IS NULL OR ${pred.sql})
       ORDER BY r.revision DESC LIMIT 1`).get(runId,delegateId,stepSeq,...pred.params) as {revision:number;content:string;code_points:number}|undefined;
     if (!row) return { revision: 0, content: '', codePoints: 0 };

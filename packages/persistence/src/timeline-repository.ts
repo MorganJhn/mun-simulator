@@ -286,11 +286,12 @@ export class TimelineRepository {
       FROM committee_documents WHERE run_id=? ORDER BY id`).all(runId) as Array<Record<string, unknown>>;
     const roles = this.db.prepare(`SELECT r.document_id AS documentId,r.delegate_id AS delegateId,r.role
       FROM committee_document_roles r JOIN committee_documents d ON d.id=r.document_id WHERE d.run_id=? ORDER BY r.document_id,r.delegate_id,r.role`).all(runId) as Array<Record<string, unknown>>;
-    const memories = this.db.prepare(`SELECT kind,delegateId,revision FROM (
-      SELECT 'research' AS kind,delegate_id AS delegateId,revision,ROW_NUMBER() OVER(PARTITION BY delegate_id ORDER BY revision DESC) AS position FROM research_revisions WHERE run_id=?
-      UNION ALL
-      SELECT 'notebook' AS kind,delegate_id AS delegateId,revision,ROW_NUMBER() OVER(PARTITION BY delegate_id ORDER BY revision DESC) AS position FROM notebook_revisions WHERE run_id=?
-    ) WHERE position=1 ORDER BY delegateId,kind`).all(runId, runId) as Array<Record<string, unknown>>;
+    // §timeline-064 Task 2 (§4.3): the checkpoint's memory heads are the
+    // newest revisions VISIBLE ON THIS BRANCH's lineage — never the
+    // run-global newest, which can be an abandoned-future revision after a
+    // prior fork. NULL committed_step_seq (bootstrap) rows are explicit
+    // global facts and qualify on every branch.
+    const memories = this.branchVisibleMemoryHeads(runId, branchId);
     const policy = this.db.prepare('SELECT draft_resolution_creation_closed AS draftResolutionCreationClosed,deadline_step_id AS deadlineStepId FROM run_document_policy_state WHERE run_id=? AND branch_id=?').get(runId, branchId) as Record<string, unknown> | undefined;
     // §timeline-064 Task 1 (§3.2): the checkpoint captures the visible
     // speaking aggregate AT THIS TIMELINE POINT — every delegate, including
@@ -334,6 +335,43 @@ export class TimelineRepository {
     for (const row of rows) totals.set(row.delegateId, (totals.get(row.delegateId) ?? 0) + Number(row.n));
     return (this.db.prepare('SELECT id AS delegateId FROM run_delegates WHERE run_id=? ORDER BY roster_position').all(runId) as Array<{ delegateId: string }>)
       .map((d) => ({ delegateId: d.delegateId, speakingCount: totals.get(d.delegateId) ?? 0 }));
+  }
+
+  /** §timeline-064 Task 2 (§4.3): newest revision per (delegate, kind)
+   * visible on branchId's lineage — branch ancestry with fork cutoffs,
+   * plus explicitly-global bootstrap rows (NULL committed_step_seq). */
+  private branchVisibleMemoryHeads(runId: string, branchId: string): Array<Record<string, unknown>> {
+    const chain = this.db.prepare(`
+      WITH RECURSIVE chain(branch_id, parent_branch_id, fork_checkpoint_id, run_step_seq, depth) AS (
+        SELECT ?, b.parent_branch_id, b.fork_checkpoint_id, ?, 0
+        FROM run_timeline_branches b WHERE b.id = ?
+        UNION ALL
+        SELECT b.id, b.parent_branch_id, b.fork_checkpoint_id, c.run_step_seq, c.depth + 1
+        FROM run_timeline_branches b JOIN chain c ON b.id = c.parent_branch_id
+      )
+      SELECT c.branch_id AS branchId, COALESCE(f.step_seq, c.run_step_seq) AS throughStepSeq
+      FROM (SELECT branch_id, run_step_seq, LAG(fork_checkpoint_id) OVER (ORDER BY depth) AS child_fork_id FROM chain) c
+      LEFT JOIN run_phase_checkpoints f ON f.id = c.child_fork_id
+    `).all(branchId, (this.db.prepare('SELECT step_seq AS stepSeq FROM runs WHERE id=?').get(runId) as { stepSeq: number }).stepSeq, branchId) as Array<{ branchId: string; throughStepSeq: number }>;
+    const rows: Array<{ kind: string; delegateId: string; revision: number }> = [];
+    for (const entry of chain) {
+      rows.push(...(this.db.prepare(`SELECT 'research' AS kind,delegate_id AS delegateId,revision FROM research_revisions r
+        LEFT JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.committed_step_seq
+        WHERE r.run_id=? AND r.delegate_id IS NOT NULL AND (r.committed_step_seq IS NULL OR (s.branch_id=? AND s.step_seq<=?))
+        ORDER BY r.revision DESC LIMIT 1`).all(runId, entry.branchId, entry.throughStepSeq) as Array<{ kind: string; delegateId: string; revision: number }>));
+      rows.push(...(this.db.prepare(`SELECT 'notebook' AS kind,delegate_id AS delegateId,revision FROM notebook_revisions r
+        LEFT JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.committed_step_seq
+        WHERE r.run_id=? AND r.delegate_id IS NOT NULL AND (r.committed_step_seq IS NULL OR (s.branch_id=? AND s.step_seq<=?))
+        ORDER BY r.revision DESC LIMIT 1`).all(runId, entry.branchId, entry.throughStepSeq) as Array<{ kind: string; delegateId: string; revision: number }>));
+    }
+    // Per delegate+kind: the max revision across all visible lineage entries.
+    const best = new Map<string, { kind: string; delegateId: string; revision: number }>();
+    for (const row of rows) {
+      const key = `${row.kind}:${row.delegateId}`;
+      const current = best.get(key);
+      if (!current || row.revision > current.revision) best.set(key, row);
+    }
+    return [...best.values()].sort((a, b) => a.delegateId.localeCompare(b.delegateId) || a.kind.localeCompare(b.kind));
   }
 
   checkpoint(id: string): PhaseCheckpointView | undefined {
@@ -523,14 +561,6 @@ export class TimelineRepository {
 
   nextBranchOrdinal(runId: string): number {
     return Number((this.db.prepare('SELECT COALESCE(MAX(ordinal),0)+1 AS n FROM run_timeline_branches WHERE run_id=?').get(runId) as { n: number }).n);
-  }
-
-  restoreMemoryHead(runId: string, delegateId: string, kind: 'research' | 'notebook', targetRevision: number, checkpointStepSeq: number): void {
-    const table = kind === 'research' ? 'research_revisions' : 'notebook_revisions';
-    const current = this.db.prepare(`SELECT revision FROM ${table} WHERE run_id=? AND delegate_id=? ORDER BY revision DESC LIMIT 1`).get(runId, delegateId) as { revision: number } | undefined;
-    if (!current || current.revision === targetRevision) return;
-    const target = this.db.prepare(`SELECT content,code_points AS codePoints,hash FROM ${table} WHERE run_id=? AND delegate_id=? AND revision=?`).get(runId, delegateId, targetRevision) as { content: string; codePoints: number; hash: string } | undefined;
-    if (target) this.db.prepare(`INSERT INTO ${table}(run_id,delegate_id,revision,content,code_points,hash,parent_revision,committed_step_seq) VALUES(?,?,?,?,?,?,?,?)`).run(runId, delegateId, current.revision + 1, target.content, target.codePoints, target.hash, current.revision, checkpointStepSeq);
   }
 
   restoreDocumentPolicy(runId: string, branchId: string, draftResolutionCreationClosed: number, deadlineStepId: string | null): void {

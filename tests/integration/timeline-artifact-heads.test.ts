@@ -197,4 +197,89 @@ describe('§timeline-064 Task 1: rollback restores checkpoint aggregates exactly
     expect(countsA.get(delegateB.id) ?? 0).toBe(4);
     store.close();
   });
+
+  it('Scenario B: memory heads are branch-owned pointers — rollback never synthesizes a revision, branch B edits to a fresh revision', async () => {
+    const { store, app, runId } = await setup('artifact-memory-b');
+    const delegateA = store.delegates(runId)[0]!;
+    const branchA = store.timelines.activeBranch(runId)!;
+
+    // Rev 0..2 before the checkpoint ("C" is rev 2) — each write committed
+    // with a step row (real flow: tool-executor writes during the step).
+    for (const [text, seq] of [['A', 1], ['B', 2], ['C', 3]] as const) {
+      store.saveMemory('notebook', runId, delegateA.id, text, 1, seq);
+      commitEffects(store, runId, 'memory.saved', [], {});
+    }
+    let guard = 0;
+    while ((store.db.prepare("SELECT COUNT(*) AS n FROM run_phase_checkpoints WHERE run_id=? AND checkpoint_kind='preparation'").get(runId) as { n: number }).n === 0) {
+      await app.advanceOneStep(runId);
+      if (++guard > 40) throw new Error('Preparation checkpoint never appeared.');
+    }
+    const checkpoint = store.db.prepare("SELECT id,step_seq AS stepSeq FROM run_phase_checkpoints WHERE run_id=? AND checkpoint_kind='preparation' ORDER BY created_at DESC LIMIT 1").get(runId) as { id: string; stepSeq: number };
+    const checkpointStep = checkpoint.stepSeq;
+
+    // Branch A future: rev 3 = "D", rev 4 = "E".
+    store.saveMemory('notebook', runId, delegateA.id, 'D', 1, checkpointStep + 1);
+    store.saveMemory('notebook', runId, delegateA.id, 'E', 1, checkpointStep + 2);
+    const revisionRowsBefore = (store.db.prepare('SELECT COUNT(*) AS n FROM notebook_revisions WHERE run_id=?').get(runId) as { n: number }).n;
+    expect(store.readMemory('notebook', runId, delegateA.id).content).toBe('E');
+
+    // Rollback C -> branch B.
+    store.db.prepare("UPDATE runs SET status='paused' WHERE id=?").run(runId);
+    const current = app.getRun(runId);
+    const scheduledInstance = (store.state(runId) as { scheduledSession?: { instanceId: string | null } | null }).scheduledSession?.instanceId ?? null;
+    app.rollbackJourney(runId, checkpoint.id, {
+      expectedStepSeq: current.stepSeq,
+      expectedPhase: current.phase,
+      expectedActiveBranchId: branchA.id,
+      expectedScheduledSessionInstanceId: scheduledInstance,
+    });
+    const branchB = store.timelines.activeBranch(runId)!;
+    expect(branchB.id).not.toBe(branchA.id);
+
+    // Branch B points at rev 2 = "C"; branch A still points at rev 4 = "E".
+    expect(store.readMemory('notebook', runId, delegateA.id).content).toBe('C');
+    expect(store.readMemory('notebook', runId, delegateA.id).revision).toBe(2);
+    const headA = store.db.prepare('SELECT revision FROM memory_branch_heads WHERE run_id=? AND branch_id=? AND delegate_id=? AND kind=?').get(runId, branchA.id, delegateA.id, 'notebook') as { revision: number };
+    expect(headA.revision).toBe(4);
+    // Rollback inserted NO revision rows.
+    expect((store.db.prepare('SELECT COUNT(*) AS n FROM notebook_revisions WHERE run_id=?').get(runId) as { n: number }).n).toBe(revisionRowsBefore);
+
+    // Branch B's next edit allocates a fresh revision > 4, only B's head moves.
+    const rev = store.saveMemory('notebook', runId, delegateA.id, 'F', 1, 0);
+    expect(rev).toBeGreaterThan(4);
+    expect(store.readMemory('notebook', runId, delegateA.id).content).toBe('F');
+    const headB = store.db.prepare('SELECT revision FROM memory_branch_heads WHERE run_id=? AND branch_id=? AND delegate_id=? AND kind=?').get(runId, branchB.id, delegateA.id, 'notebook') as { revision: number };
+    expect(headB.revision).toBe(rev);
+    // Branch A remains at rev 4.
+    const headA2 = store.db.prepare('SELECT revision FROM memory_branch_heads WHERE run_id=? AND branch_id=? AND delegate_id=? AND kind=?').get(runId, branchA.id, delegateA.id, 'notebook') as { revision: number };
+    expect(headA2.revision).toBe(4);
+    store.close();
+  });
+
+  it('two-connection memory revision allocation never collides', async () => {
+    const { store, app, runId } = await setup('artifact-memory-alloc');
+    const delegateA = store.delegates(runId)[0]!;
+    store.saveMemory('notebook', runId, delegateA.id, 'seed', 1, 1);
+    const root = store.db.name;
+    store.close();
+    // Two separate connections to the SAME on-disk file.
+    const storeA = new HarnessDatabase(root);
+    const storeB = new HarnessDatabase(root);
+    const seen = new Set<number>();
+    let last = 0;
+    for (let i = 0; i < 8; i += 1) {
+      const r = i % 2 === 0 ? storeA.saveMemory('notebook', runId, delegateA.id, `N${i}`, 1, 0) : storeB.saveMemory('notebook', runId, delegateA.id, `N${i}`, 1, 0);
+      expect(seen.has(r)).toBe(false);
+      seen.add(r);
+      expect(r).toBeGreaterThan(last);
+      last = r;
+    }
+    // Close A, reopen C: the next allocation stays above all prior.
+    storeA.close();
+    const storeC = new HarnessDatabase(root);
+    const next = storeC.saveMemory('notebook', runId, delegateA.id, 'LAST', 1, 0);
+    expect(next).toBeGreaterThan(last);
+    storeB.close();
+    storeC.close();
+  });
 });

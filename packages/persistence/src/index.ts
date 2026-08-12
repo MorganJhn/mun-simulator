@@ -137,7 +137,7 @@ export class HarnessDatabase {
   latestPublicEvents(runId: string, limit: number): TraceEvent[]  { return this.eventRepository.latestPublicEvents(runId, limit); }
   publicEventIdsThrough(runId: string, sequence: number): string[]  { return this.eventRepository.publicEventIdsThrough(runId, sequence); }
   events(runId: string, visibility?: Visibility): TraceEvent[]  { return this.eventRepository.events(runId, visibility); }
-  saveMemory(kind: 'research' | 'notebook', runId: string, delegateId: string, content: string, codePoints: number, stepSeq: number): number  { return this.memory.saveMemory(kind, runId, delegateId, content, codePoints, stepSeq); }
+  saveMemory(kind: 'research' | 'notebook', runId: string, delegateId: string, content: string, codePoints: number, stepSeq: number | null): number  { return this.memory.saveMemory(kind, runId, delegateId, content, codePoints, stepSeq); }
   readMemory(kind: 'research' | 'notebook', runId: string, delegateId: string): { revision:number; content:string; codePoints:number }  { return this.memory.readMemory(kind, runId, delegateId); }
   readMemoryAtStep(kind: 'research' | 'notebook', runId: string, delegateId: string, stepSeq: number): { revision:number; content:string; codePoints:number }  { return this.memory.readMemoryAtStep(kind, runId, delegateId, stepSeq); }
   addSession(runId: string, delegateId: string, phase: 'preparation' | 'conference', generation: number): void {

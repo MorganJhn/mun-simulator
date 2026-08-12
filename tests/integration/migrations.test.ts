@@ -86,6 +86,7 @@ const MIGRATIONS = [
   '061_timeline_snapshots_and_branch_heads.sql',
   '062_delegate_branch_stats.sql',
   '063_seed_identity_sequences.sql',
+  '064_branch_owned_memory_heads.sql',
 ];
 
 const sha256Hex = (text: string): string => createHash('sha256').update(text).digest('hex');
@@ -294,6 +295,70 @@ describe('schema migrations', () => {
     reopened.close();
   });
 
+  it('v63 database with fork history upgrades to 064: memory heads follow branch lineage, active head below run-global MAX', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-mig-064-'));
+    const dbPath = join(root, 'db.sqlite');
+    const legacy = applyUpTo(dbPath, 63);
+    const now = TS;
+    legacy.prepare('INSERT INTO scenario_snapshots(id,scenario_id,content_json,hash,created_at) VALUES(?,?,?,?,?)').run('snap_064', 'smoke-paros', CONTENT, SNAP_HASH, now);
+    legacy.prepare('INSERT INTO runs(id,scenario_snapshot_id,mode,seed,status,phase,step_seq,config_json,state_json,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run('run_064', 'snap_064', 'mock', 's064', 'paused', 'conference', 5, '{"rosterSize":1}', '{}', null, now, now);
+    legacy.prepare('INSERT INTO run_delegates(id,run_id,country,roster_position,speaking_count) VALUES(?,?,?,?,?)').run('del_064', 'run_064', 'USA', 1, 0);
+    // Root branch R: steps 1..2 (checkpoint C at step 2).
+    legacy.prepare("INSERT INTO run_timeline_branches(id,run_id,parent_branch_id,fork_checkpoint_id,ordinal,branch_seed,status,created_at) VALUES(?,?,NULL,NULL,1,?,'inactive',?)").run('run_064_branch_001', 'run_064', 's064', now);
+    legacy.prepare('INSERT INTO run_phase_checkpoints(id,run_id,branch_id,checkpoint_kind,step_seq,state_json,state_hash,manifest_json,manifest_hash,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
+      .run('cp_064', 'run_064', 'run_064_branch_001', 'preparation', 2, '{}', sha256Canonical({}), '{}', sha256Canonical({}), now);
+    // Abandoned-future branch A forked at C: steps 3..4.
+    legacy.prepare("INSERT INTO run_timeline_branches(id,run_id,parent_branch_id,fork_checkpoint_id,ordinal,branch_seed,status,created_at) VALUES(?,?,?,?,2,?,'inactive',?)").run('run_064_branch_002', 'run_064', 'run_064_branch_001', 'cp_064', 's064a', now);
+    // Active branch B forked at C: step 5.
+    legacy.prepare("INSERT INTO run_timeline_branches(id,run_id,parent_branch_id,fork_checkpoint_id,ordinal,branch_seed,status,created_at) VALUES(?,?,?,?,3,?,'active',?)").run('run_064_branch_003', 'run_064', 'run_064_branch_001', 'cp_064', 's064b', now);
+    legacy.prepare("UPDATE runs SET active_branch_id='run_064_branch_003' WHERE id='run_064'").run();
+    const steps: Array<[string, number, string]> = [
+      ['run_064_step_000001', 1, 'run_064_branch_001'],
+      ['run_064_step_000002', 2, 'run_064_branch_001'],
+      ['run_064_step_000003', 3, 'run_064_branch_002'],
+      ['run_064_step_000004', 4, 'run_064_branch_002'],
+      ['run_064_step_000005', 5, 'run_064_branch_003'],
+    ];
+    for (const [id, seq, branch] of steps) {
+      legacy.prepare('INSERT INTO resolution_steps(id,run_id,step_seq,type,status,summary,created_at,completed_at,state_before_hash,state_after_hash,branch_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(id, 'run_064', seq, 'prepare_motion', 'committed', 's' + seq, now, now, sha256Canonical({}), sha256Canonical({}), branch);
+    }
+    // Memory revisions: 1..2 before C on R, 3..4 abandoned-future on A, 5 on B.
+    const revisions: Array<[number, number | null, string]> = [
+      [1, 1, 'PRE_C_1'],
+      [2, 2, 'PRE_C_2'],
+      [3, 3, 'FUTURE_A_3'],
+      [4, 4, 'FUTURE_A_4'],
+      [5, 5, 'ACTIVE_B_5'],
+    ];
+    for (const [rev, step, content] of revisions) {
+      legacy.prepare('INSERT INTO notebook_revisions(run_id,delegate_id,revision,content,code_points,hash,parent_revision,committed_step_seq) VALUES(?,?,?,?,?,?,?,?)').run('run_064', 'del_064', rev, content, content.length, sha256Hex(content), rev - 1, step);
+    }
+    legacy.close();
+
+    const store = new HarnessDatabase(dbPath);
+    // Root head: newest pre-fork revision (2), NOT run-global MAX (5).
+    const rootHead = store.db.prepare('SELECT revision FROM memory_branch_heads WHERE run_id=? AND branch_id=? AND delegate_id=? AND kind=?').get('run_064', 'run_064_branch_001', 'del_064', 'notebook') as { revision: number };
+    expect(rootHead.revision).toBe(2);
+    // Abandoned branch A keeps its own future head (4).
+    const futureHead = store.db.prepare('SELECT revision FROM memory_branch_heads WHERE run_id=? AND branch_id=? AND delegate_id=? AND kind=?').get('run_064', 'run_064_branch_002', 'del_064', 'notebook') as { revision: number };
+    expect(futureHead.revision).toBe(4);
+    // Active branch B owns step 5: its head is its own newest revision (5),
+    // while the ROOT head stays at the pre-fork 2 — the run-global MAX (5)
+    // must never leak into the root/ancestor heads.
+    const activeHead = store.db.prepare('SELECT revision FROM memory_branch_heads WHERE run_id=? AND branch_id=? AND delegate_id=? AND kind=?').get('run_064', 'run_064_branch_003', 'del_064', 'notebook') as { revision: number };
+    expect(activeHead.revision).toBe(5);
+    // Sequence never trails persisted ordinals: next revision > 5.
+    const next = (store.db.prepare('SELECT next_revision FROM memory_revision_sequences WHERE run_id=? AND delegate_id=? AND kind=?').get('run_064', 'del_064', 'notebook') as { next_revision: number }).next_revision;
+    expect(next).toBeGreaterThan(5);
+    // Re-open is idempotent: no new head rows, sequence unchanged.
+    store.close();
+    const reopened = new HarnessDatabase(dbPath);
+    expect(reopened.db.prepare('SELECT COUNT(*) AS n FROM memory_branch_heads WHERE run_id=?').get('run_064')).toMatchObject({ n: 3 });
+    const nextAfter = (reopened.db.prepare('SELECT next_revision FROM memory_revision_sequences WHERE run_id=? AND delegate_id=? AND kind=?').get('run_064', 'del_064', 'notebook') as { next_revision: number }).next_revision;
+    expect(nextAfter).toBe(next);
+    reopened.close();
+  });
+
 describe('legacy motion backfill repair (§remediation Part VI)', () => {
   /** runs + legacy motions on a pre-21 schema (migration 21's JS backfill
    * has not run yet). */
@@ -356,7 +421,7 @@ describe('legacy motion backfill repair (§remediation Part VI)', () => {
     expect(rows.find((row) => row.id === motionB)?.created_at).toBe('2025-06-01T00:00:00.000Z');
     expect(rows.find((row) => row.id === 'mot_native_0000000005_000001')?.created_at).toBe('2026-02-02T00:00:00.000Z');
     expect(store.db.pragma('foreign_key_check')).toHaveLength(0);
-    expect(store.schemaVersion()).toBe(63);
+    expect(store.schemaVersion()).toBe(64);
     store.close();
   });
 });

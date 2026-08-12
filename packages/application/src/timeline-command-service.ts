@@ -147,7 +147,9 @@ export class TimelineCommandService {
     const timestamp = new Date().toISOString();
     this.store.timelines.restoreDocumentHeads(runId, documents, artifacts.roles ?? [], timestamp);
     for (const memory of artifacts.memories ?? []) {
-      this.store.timelines.restoreMemoryHead(runId, String(memory.delegateId), memory.kind === 'research' ? 'research' : 'notebook', Number(memory.revision), checkpoint.stepSeq);
+      // §timeline-064 Task 2 (§4.6): a pure branch-head pointer write on the
+      // NEW branch — never a synthetic memory revision row.
+      this.store.memory.setMemoryBranchHead(runId, branchId, String(memory.delegateId), memory.kind === 'research' ? 'research' : 'notebook', Number(memory.revision));
     }
     const policy = artifacts.documentPolicy;
     this.store.timelines.restoreDocumentPolicy(runId, branchId, Number(policy?.draftResolutionCreationClosed ?? 0), (policy?.deadlineStepId as string | null) ?? null);

@@ -27,8 +27,8 @@ Baseline commit: `ecd57c7`. Rule: every defect gets a regression test first; sec
 | 15 | Remove stale scenario default | done — scenarioId mandatory at the application boundary (see report) |
 | 16 | Control semantics audit | done — recovery control action renamed resume → recover; caller audit + tests (see report) |
 | 17 | Provider error metadata | §17 core done (http-error.ts + migration 054) |
-| 18 | Session/document status semantics | todo (with 11) |
-| 19 | Active session history normalization | todo (with 7) |
+| 18 | Session/document status semantics audit | done — rollback statuses truthful (abandoned/withdrawn), accounted in queries/integrity/exports/diagnostics/tests (see report) |
+| 19 | Active session history normalization | done — ledger-tracked repairs, balanced-by-construction test, operator-visible (see report) |
 | 20 | Preparation failure/circuit policy | partial — regex classification removed; prep disposition typed |
 | 21 | Test baseline policy | in progress — integration baseline remediation (see report) |
 | 22 | New test categories | todo |
@@ -151,6 +151,45 @@ participate in the same protocol. Tests: 8 classification unit cases.
 - chair commands: opens/closes/adjourns session / rejects stale expectations / computes capabilities from committed state only / records canonical request hash
 
 ## Notes
+
+## §18 report — truthful rollback status semantics
+
+- Audit: rollback no longer needs `closed`/`complete` lies — §11 gave
+  `committee_sessions` + scheduled instances a truthful `abandoned`
+  status; documents invalidated by rollback are `withdrawn`+frozen
+  (preserved history, not deleted, not completed). No fabricated
+  `closed_step_id` is written.
+- All statuses are accounted for: queries (timeline views pass statuses
+  through; one-open-session index is branch-scoped), integrity checks,
+  exports (session rows carry their real status; config blobs stripped),
+  diagnostics (session traces survive), tests.
+- New `tests/integration/status-semantics.test.ts` (2 scenarios):
+  1. rollback → sessions abandoned with closed_step_id NULL, documents
+     withdrawn+frozen, sessionCount stat == committed row count,
+     run-summary export shows Status: paused, traces survive;
+  2. a fresh branch opens a NEW session while abandoned history is
+     preserved — the index never needed the lies.
+
+## §19 report — history normalization is defensive, visible, and balanced
+
+- `activeSessionInfo` still repairs legacy malformed history at
+  materialization, but it is NOT the primary mechanism: the batch
+  executor writes balanced assistant+tool pairs and commits them
+  atomically (new committed transcripts are balanced by construction —
+  proven by test 1, which materializes every session after a real mock
+  run and asserts zero drops and materialized == committed).
+- Provenance distinction: staged rows from interrupted attempts are never
+  materialized and never counted; a repair against COMMITTED rows is by
+  definition legacy malformed history or an impossible committed
+  invariant violation.
+- Repairs are no longer silent: migration 060 adds an idempotent
+  `agent_session_history_repairs` ledger (session_id + message_id PK);
+  `integrity()` gains a `sessionHistoryNeedsNoRepair` check and
+  `diagnostics.sessionHistoryRepairs(runId)` lists repaired sessions.
+- `tests/integration/history-normalization.test.ts` (3 scenarios):
+  balanced-by-construction, legacy malformed committed rows repaired +
+  counted + surfaced (integrity flips, diagnostics lists), staged rows
+  never counted.
 
 ## §16 report — control semantics audit: `resume` → `recover`
 

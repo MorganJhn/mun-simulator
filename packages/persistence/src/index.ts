@@ -146,7 +146,7 @@ export class HarnessDatabase {
     if (!branch) throw new Error('Cannot open an agent session without an active timeline branch.');
     return this.memory.addSession(runId, delegateId, phase, generation, branch.id);
   }
-  activeSessionInfo(runId:string,delegateId:string,phase:'preparation'|'conference'):{id:string;cursor:number;history:Array<{role:'system'|'user'|'assistant'|'tool';content:string;toolCalls?:Array<{id:string;name:string;arguments:Record<string,unknown>}>;toolCallId?:string}>}|undefined {
+  activeSessionInfo(runId:string,delegateId:string,phase:'preparation'|'conference'):{id:string;cursor:number;history:Array<{role:'system'|'user'|'assistant'|'tool';content:string;toolCalls?:Array<{id:string;name:string;arguments:Record<string,unknown>}>;toolCallId?:string}>;historyRepairs:number}|undefined {
     // §10: the ACTIVE branch's sessions only — old-branch lineage is
     // preserved but never materializes into prompts.
     const branch = this.timelines.activeBranch(runId);

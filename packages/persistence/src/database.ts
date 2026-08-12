@@ -95,6 +95,7 @@ export class SqliteDatabaseKernel {
     57: '057_add_committee_session_lineage.sql',
     58: '058_add_delegate_execution_control.sql',
     59: '059_unify_settings_storage.sql',
+    60: '060_add_session_history_repairs.sql',
   };
 
   private applyMigrations(): void {

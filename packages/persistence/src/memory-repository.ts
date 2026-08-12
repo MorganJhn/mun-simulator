@@ -36,7 +36,7 @@ export class MemoryRepository {
   /** §10: session selection is ACTIVE-LINEAGE aware — the caller passes the
    * run's current branch; sessions preserved on other branches are history,
    * never the active prompt materialization. */
-  activeSessionInfo(runId:string,delegateId:string,phase:'preparation'|'conference',branchId:string):{id:string;cursor:number;history:Array<{role:'system'|'user'|'assistant'|'tool';content:string;toolCalls?:Array<{id:string;name:string;arguments:Record<string,unknown>}>;toolCallId?:string}>}|undefined{const row=this.db.prepare("SELECT id,event_cursor FROM agent_sessions WHERE run_id=? AND branch_id=? AND delegate_id=? AND phase=? AND status='active' ORDER BY generation DESC LIMIT 1").get(runId,branchId,delegateId,phase) as {id:string;event_cursor:number}|undefined;if(!row)return undefined;const rows=this.db.prepare("SELECT role,normalized_content,normalized_payload_json FROM provider_messages WHERE session_id=? AND record_state='committed' ORDER BY created_at,message_order,id").all(row.id) as Array<{role:string;normalized_content:string;normalized_payload_json:string|null}>;const history:Array<{role:'system'|'user'|'assistant'|'tool';content:string;toolCalls?:Array<{id:string;name:string;arguments:Record<string,unknown>}>;toolCallId?:string}>=[];for(const message of rows){if(!['system','user','assistant','tool'].includes(message.role))continue;const item=message.normalized_payload_json?JSON.parse(message.normalized_payload_json) as Record<string,unknown>:{role:message.role,content:message.normalized_content};history.push({role:item.role as 'system'|'user'|'assistant'|'tool',content:String(item.content??''),...(item.toolCalls?{toolCalls:item.toolCalls as Array<{id:string;name:string;arguments:Record<string,unknown>}>}:{}),...(item.toolCallId?{toolCallId:String(item.toolCallId)}:{})});}
+  activeSessionInfo(runId:string,delegateId:string,phase:'preparation'|'conference',branchId:string):{id:string;cursor:number;history:Array<{role:'system'|'user'|'assistant'|'tool';content:string;toolCalls?:Array<{id:string;name:string;arguments:Record<string,unknown>}>;toolCallId?:string}>;historyRepairs:number}|undefined{const row=this.db.prepare("SELECT id,event_cursor FROM agent_sessions WHERE run_id=? AND branch_id=? AND delegate_id=? AND phase=? AND status='active' ORDER BY generation DESC LIMIT 1").get(runId,branchId,delegateId,phase) as {id:string;event_cursor:number}|undefined;if(!row)return undefined;const rows=this.db.prepare("SELECT id,role,normalized_content,normalized_payload_json FROM provider_messages WHERE session_id=? AND record_state='committed' ORDER BY created_at,message_order,id").all(row.id) as Array<{id:string;role:string;normalized_content:string;normalized_payload_json:string|null}>;const history:Array<{role:'system'|'user'|'assistant'|'tool';content:string;toolCalls?:Array<{id:string;name:string;arguments:Record<string,unknown>}>;toolCallId?:string}>=[];const historyMessageIds:string[]=[];for(const message of rows){if(!['system','user','assistant','tool'].includes(message.role))continue;const item=message.normalized_payload_json?JSON.parse(message.normalized_payload_json) as Record<string,unknown>:{role:message.role,content:message.normalized_content};history.push({role:item.role as 'system'|'user'|'assistant'|'tool',content:String(item.content??''),...(item.toolCalls?{toolCalls:item.toolCalls as Array<{id:string;name:string;arguments:Record<string,unknown>}>}:{}),...(item.toolCallId?{toolCallId:String(item.toolCallId)}:{})});historyMessageIds.push(message.id);}
     // §API-contract normalization: the provider gateway requires every
     // assistant tool_calls entry to be answered by a tool message, and
     // every tool message to pair with a preceding tool_calls entry.
@@ -49,13 +49,26 @@ export class MemoryRepository {
     const answeredIds=new Set(history.filter((message)=>message.role==='tool'&&message.toolCallId).map((message)=>message.toolCallId as string));
     const rebuilt:Array<{role:'system'|'user'|'assistant'|'tool';content:string;toolCalls?:Array<{id:string;name:string;arguments:Record<string,unknown>}>;toolCallId?:string}>=[];
     let lastAssistantIds:Set<string>|null=null;
+    let messageIndex=0;
+    // §19: defensive normalization is NOT the primary mechanism — the batch
+    // executor writes balanced assistant+tool pairs and commits them
+    // atomically, so NEW committed history is balanced by construction.
+    // Only staged rows are filtered before this loop; a repair against
+    // COMMITTED rows is therefore legacy malformed history or an impossible
+    // committed invariant violation, and each dropped entry is counted on
+    // the session row (history_repairs) so the operator can see it.
+    let repairs = 0;
+    const repairedMessageIds: string[] = [];
     for(const message of history){
+      const messageId=historyMessageIds[messageIndex]!;messageIndex+=1;
       if(message.role==='assistant'){
         const toolCalls=(message.toolCalls??[]).filter((call)=>answeredIds.has(call.id));
+        const droppedCalls=(message.toolCalls?.length ?? 0) - toolCalls.length;
+        if(droppedCalls>0){repairs += droppedCalls;repairedMessageIds.push(messageId);}
         lastAssistantIds=new Set(toolCalls.map((call)=>call.id));
         rebuilt.push(toolCalls.length?{role:'assistant',content:message.content,toolCalls}:{role:'assistant',content:message.content});
       }else if(message.role==='tool'){
-        if(!lastAssistantIds||!message.toolCallId||!lastAssistantIds.has(message.toolCallId))continue;
+        if(!lastAssistantIds||!message.toolCallId||!lastAssistantIds.has(message.toolCallId)){repairs += 1;repairedMessageIds.push(messageId);continue;}
         lastAssistantIds.delete(message.toolCallId);
         rebuilt.push(message);
       }else{
@@ -63,7 +76,15 @@ export class MemoryRepository {
         rebuilt.push(message);
       }
     }
-    return {id:row.id,cursor:row.event_cursor,history:rebuilt};}
+    if(repairedMessageIds.length>0){
+      // §19: ledger insert is idempotent — the same malformed row is never
+      // double-counted by repeated materializations.
+      const insert=this.db.prepare('INSERT OR IGNORE INTO agent_session_history_repairs(session_id,message_id,repaired_at) VALUES(?,?,?)');
+      const stamp=new Date().toISOString();
+      for(const messageId of repairedMessageIds)insert.run(row.id,messageId,stamp);
+      repairs=(this.db.prepare('SELECT COUNT(*) AS n FROM agent_session_history_repairs WHERE session_id=?').get(row.id) as {n:number}).n;
+    }
+    return {id:row.id,cursor:row.event_cursor,history:rebuilt,historyRepairs:repairs};}
 
   activeSession(runId:string,delegateId:string,phase:'preparation'|'conference',branchId:string):{cursor:number;history:Array<{role:'system'|'user'|'assistant'|'tool';content:string;toolCalls?:Array<{id:string;name:string;arguments:Record<string,unknown>}>;toolCallId?:string}>}|undefined{const session=this.activeSessionInfo(runId,delegateId,phase,branchId);return session&&{cursor:session.cursor,history:session.history};}
 

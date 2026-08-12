@@ -921,6 +921,14 @@ export class SqliteDocumentRepository implements DocumentRepository, DocumentOpe
     return row.n;
   }
 
+  /** v2 Task 8 (§10.5): batch count scoped to ONE attempt — the ordinal is
+   * deterministic per attempt (replay produces the same batch id) and
+   * collision-free across attempts (attempt ids are unique). */
+  countBatchesForAttempt(runId: string, attemptId: string): number {
+    const row = this.db.prepare('SELECT COUNT(DISTINCT batch_id) AS n FROM committee_document_operations WHERE run_id=? AND step_attempt_id=?').get(runId, attemptId) as { n: number };
+    return row.n;
+  }
+
   /** Every revision of a document, oldest first — the ACTIVE branch's
    * revision history (§timeline-062 §6.5: abandoned-future revisions are
    * excluded; the audit projection is `listAll`-style raw queries). */

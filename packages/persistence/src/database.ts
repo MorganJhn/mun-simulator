@@ -104,6 +104,7 @@ export class SqliteDatabaseKernel {
     66: '066_active_lineage_stream_projection.sql',
     67: '067_document_revision_sequences.sql',
     68: '068_document_branch_head_backfill_repair.sql',
+    69: '069_identity_namespace_completion.sql',
   };
 
   private applyMigrations(): void {

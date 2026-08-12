@@ -118,7 +118,7 @@ export class HarnessDatabase {
   timelineBranch(id:string):TimelineBranchView|undefined { return this.timelines.branch(id); }
   timelineLineage(runId:string,branchId:string):TimelineBranchView[] { return this.timelines.lineage(runId,branchId); }
   timelineTopology(runId:string):Array<Record<string,unknown>> { return this.timelines.topology(runId); }
-  createTimelineBranch(input:{runId:string;parentBranchId:string;forkCheckpointId:string;seed:string}):TimelineBranchView { return this.timelines.createBranch(input); }
+  createTimelineBranch(input:{runId:string;parentBranchId:string;forkCheckpointId:string}):TimelineBranchView { return this.timelines.createBranch(input); }
   activateTimelineBranch(runId:string,branchId:string,checkpointId:string|null):void { return this.timelines.activateBranch(runId,branchId,checkpointId); }
   openScheduledSession(input:{runId:string;branchId:string;definitionId:string;ordinal:number;title:string;blockLimit:number;openedStepId?:string|null}):ScheduledSessionInstanceView { return this.timelines.openScheduledSession(input); }
   activeScheduledSession(runId:string,branchId:string):ScheduledSessionInstanceView|undefined { return this.timelines.activeScheduledSession(runId,branchId); }

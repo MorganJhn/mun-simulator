@@ -107,9 +107,9 @@ export class TimelineCommandService {
       if (!checkpoint || checkpoint.runId !== runId) throw new NotFoundError('Checkpoint not found');
       if (this.store.timelines.activeAttemptId(runId)) throw new ConflictError('Rollback cannot begin while a step attempt is active.', 'run_busy');
       const parent = this.store.timelines.branch(checkpoint.branchId)!;
-      const ordinal = this.store.timelines.nextBranchOrdinal(runId);
-      const seed = createHash('sha256').update(`${run.seed}:${checkpoint.id}:${ordinal}`).digest('hex').slice(0, 32);
-      const branch = this.store.timelines.createBranch({ runId, parentBranchId: parent.id, forkCheckpointId: checkpoint.id, seed });
+      // v2 Task 8 (§10.1): createBranch reserves the durable ordinal exactly
+      // once and derives the branch seed from that reservation.
+      const branch = this.store.timelines.createBranch({ runId, parentBranchId: parent.id, forkCheckpointId: checkpoint.id });
       this.restoreArtifactHeads(runId, branch.id, checkpoint);
       // §10: agent sessions are BRANCH-scoped — session ids embed the
       // branch, and uniqueness is (run_id, branch_id, delegate_id, phase,

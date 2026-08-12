@@ -216,8 +216,12 @@ export class DocumentService {
     const run = this.store.getRun(input.runId);
     if (!run) throw new NotFoundError('Run not found');
     const { document, content } = this.load(input.runId, input.documentId);
-    const batchCount = this.documents.countBatches(input.runId);
-    const batchId = `dbat_${input.attemptId ?? 'direct'}_${input.runId}_${String(batchCount + 1).padStart(6, '0')}`;
+    // v2 Task 8 (§10.5): batch identity is ATTEMPT-SCOPED and deterministic —
+    // the ordinal counts batches of THIS attempt, so a replayed attempt
+    // produces the identical batch id and different attempts never collide
+    // (attempt ids are unique per step/epoch/retry).
+    const batchOrdinal = input.attemptId === undefined || input.attemptId === null ? this.documents.countBatches(input.runId) + 1 : this.documents.countBatchesForAttempt(input.runId, input.attemptId) + 1;
+    const batchId = `dbat_${input.attemptId ?? 'direct'}_${input.runId}_${String(batchOrdinal).padStart(6, '0')}`;
 
     // § Phase 3: the backend (not UI) enforces the phase lock.
     const mode = editModeFor({ document, context: input.context, finalCycle: input.finalCycle ?? false, isSponsor: input.isSponsor ?? false });

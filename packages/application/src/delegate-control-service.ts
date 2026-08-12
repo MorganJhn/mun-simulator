@@ -133,8 +133,11 @@ export class DelegateControlService {
         return null;
       }
       if (existing) this.store.setControlAssignmentEnded(existing.id as string, run.stepSeq);
-      const prior = this.controlAssignmentRows(input.runId, input.delegateId).length;
-      const id = `asg_${input.runId}_${input.delegateId}_${run.stepSeq}_t${prior + 1}`;
+      // v2 Task 8 (§10.3): durable ordinal from the delegate_control_assignment
+      // namespace — never controlAssignmentRows().length + 1 (retries and
+      // cross-branch transitions must not reuse or collide).
+      const ordinal = this.store.identities.reserve(input.runId, 'delegate_control_assignment');
+      const id = `asg_${input.runId}_${input.delegateId}_${run.stepSeq}_t${ordinal}`;
       const status: 'scheduled' | 'active' = input.controllerType === 'agent' ? 'scheduled' : 'active';
       try {
         this.store.insertDelegateControlAssignment({ id, runId: input.runId, delegateId: input.delegateId, controllerType: input.controllerType, principalId: input.principalId ?? null, agentProfileId: input.agentProfileId ?? null, activeFromStepSeq: run.stepSeq, activeThroughStepSeq: null, status });
@@ -221,8 +224,14 @@ export class DelegateControlService {
   openWindow(runId: string, kind: ParticipationWindowKind, settlementPolicy: ParticipationWindowSettlementPolicy, sessionId: string | null = null, stepKey?: string | number, requiredDelegateIds: string[] = [], toolOpportunityId?: string, context?: ParticipationWindowContext): { window: ParticipationWindowView; created: boolean } {
     const run = this.store.getRun(runId);
     if (!run) throw Object.assign(new Error('Run not found'), { code: 'not_found' });
+    // v2 Task 8 (§10.2): the step key is REQUIRED — a deterministic
+    // immutable opportunity identity (branch-qualified intended step seq).
+    // The old rows.filter(...).length + 1 fallback derived durable window
+    // ids from mutable collection size and could replay an abandoned
+    // branch's window after rollback.
+    if (stepKey === undefined) throw new Error(`Participation window ${kind} requires a step key.`);
     const rows = this.store.participationWindowRows(runId);
-    const key = stepKey ?? rows.filter((row) => row.kind === kind).length + 1;
+    const key = stepKey;
     const id = windowId(runId, kind, key);
     const existing = rows.find((row) => row.id === id);
     if (existing) return { window: this.windowView(existing, this.store.submissionResponderSets(runId)), created: false };

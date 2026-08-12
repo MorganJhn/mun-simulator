@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto';
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
 import { now } from './database.js';
 import type { Sqlite } from './repositories.js';
+import { IdentityRepository } from './identity-repository.js';
 
 export interface TimelineBranchView {
   id: string;
@@ -105,6 +107,11 @@ export class TimelineRepository {
   constructor(private readonly db: Sqlite) {}
 
   createRootBranch(input: { runId: string; seed: string }): TimelineBranchView {
+    // v2 Task 8 (§10.1): the ROOT consumes the first timeline_branch ordinal
+    // from the namespace — otherwise the sequence (next=1) would hand out a
+    // duplicate of the root's ordinal to the first fork.
+    const ordinal = new IdentityRepository(this.db).reserve(input.runId, 'timeline_branch');
+    if (ordinal !== 1) throw new Error(`Root branch ordinal must be 1, got ${ordinal}.`);
     const id = `${input.runId}_branch_001`;
     const createdAt = now();
     this.db.prepare('INSERT INTO run_timeline_branches(id,run_id,parent_branch_id,fork_checkpoint_id,ordinal,branch_seed,status,created_at) VALUES(?,?,NULL,NULL,1,?,\'active\',?)')
@@ -113,16 +120,25 @@ export class TimelineRepository {
     return this.branch(id)!;
   }
 
-  createBranch(input: { runId: string; parentBranchId: string; forkCheckpointId: string; seed: string }): TimelineBranchView {
+  createBranch(input: { runId: string; parentBranchId: string; forkCheckpointId: string }): TimelineBranchView {
     const parent = this.branch(input.parentBranchId);
     const checkpoint = this.checkpoint(input.forkCheckpointId);
     if (!parent || parent.runId !== input.runId) throw new Error('The parent timeline branch does not belong to this run.');
     if (!checkpoint || checkpoint.runId !== input.runId || checkpoint.branchId !== input.parentBranchId) throw new Error('The fork checkpoint does not belong to the parent timeline branch.');
-    const ordinal = Number((this.db.prepare('SELECT COALESCE(MAX(ordinal),0)+1 AS ordinal FROM run_timeline_branches WHERE run_id=?').get(input.runId) as { ordinal: number }).ordinal);
+    // v2 Task 8 (§10.1): ONE reservation per branch — the durable ordinal
+    // feeds the id, the seed AND the row. Never MAX(ordinal)+1, never a
+    // second allocation inside the caller.
+    const ordinal = new IdentityRepository(this.db).reserve(input.runId, 'timeline_branch');
     const id = `${input.runId}_branch_${String(ordinal).padStart(3, '0')}`;
+    const seed = createHash('sha256').update(`${this.runSeed(input.runId)}:${input.forkCheckpointId}:${ordinal}`).digest('hex').slice(0, 32);
     this.db.prepare('INSERT INTO run_timeline_branches(id,run_id,parent_branch_id,fork_checkpoint_id,ordinal,branch_seed,status,created_at) VALUES(?,?,?,?,?,?,\'inactive\',?)')
-      .run(id, input.runId, input.parentBranchId, input.forkCheckpointId, ordinal, input.seed, now());
+      .run(id, input.runId, input.parentBranchId, input.forkCheckpointId, ordinal, seed, now());
     return this.branch(id)!;
+  }
+
+  private runSeed(runId: string): string {
+    const row = this.db.prepare('SELECT seed FROM runs WHERE id=?').get(runId) as { seed: string } | undefined;
+    return row?.seed ?? '';
   }
 
   activateBranch(runId: string, branchId: string, checkpointId: string | null): void {
@@ -541,10 +557,6 @@ export class TimelineRepository {
   activeAttemptId(runId: string): string | null {
     const row = this.db.prepare('SELECT active_attempt_id AS activeAttemptId FROM run_control WHERE run_id=?').get(runId) as { activeAttemptId: string | null } | undefined;
     return row?.activeAttemptId ?? null;
-  }
-
-  nextBranchOrdinal(runId: string): number {
-    return Number((this.db.prepare('SELECT COALESCE(MAX(ordinal),0)+1 AS n FROM run_timeline_branches WHERE run_id=?').get(runId) as { n: number }).n);
   }
 
   /** Journey view rows (persistence-owned). */

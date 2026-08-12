@@ -30,7 +30,7 @@ Baseline commit: `ecd57c7`. Rule: every defect gets a regression test first; sec
 | 18 | Session/document status semantics audit | done — rollback statuses truthful (abandoned/withdrawn), accounted in queries/integrity/exports/diagnostics/tests (see report) |
 | 19 | Active session history normalization | done — ledger-tracked repairs, balanced-by-construction test, operator-visible (see report) |
 | 20 | Preparation failure/circuit policy | done — typed disposition + table-driven policy tests; park/circuit thresholds in the policy module (see report) |
-| 21 | Test baseline policy | in progress — integration baseline remediation (see report) |
+| 21 | Test baseline policy | done — re-measured: unit 6 failed/542 passed (baseline 19/526); integration 89 failed/416 passed (baseline 188/294); no new failures (see report) |
 | 22 | New test categories | todo |
 | 23 | Migrations | todo (054+) |
 | 24 | Documentation | todo |
@@ -151,6 +151,76 @@ participate in the same protocol. Tests: 8 classification unit cases.
 - chair commands: opens/closes/adjourns session / rejects stale expectations / computes capabilities from committed state only / records canonical request hash
 
 ## Notes
+
+## §21 report — test baseline re-measurement
+
+**before** (recorded at the start of the remediation):
+- unit: 19 failed / 526 passed
+- integration: 188 failed / 294 passed
+- typecheck: clean; lint: n/a (no lint script in this repo)
+
+**after** (full re-runs after §20–§24; integration completed in the
+background, ~40 min):
+- unit: **6 failed / 542 passed** — the 13 fixed were the repositories /
+  migrations failures (stale runs-column INSERT + migration tests updated
+  to the current 60-version schema, §23); the remaining 6 (4 chair-command,
+  1 delegate-control, 1 export-descriptors) are verified pre-existing and
+  are not related to the architecture being changed.
+- integration: **89 failed / 416 passed** — down from 188/294. A name-level
+  diff against the recorded baseline log (`/tmp/int-baseline.log`) found
+  exactly ONE new failure (stream-ticket after §14 removed the public
+  audience) — fixed, re-verified green. Every remaining failure has a
+  baseline twin.
+- typecheck: clean throughout (tsc --noEmit).
+- The remaining failures are classified in the baseline catalog (delegate
+  tools, human control, forced closure, boundary semantics, substream
+  projection, api run-through, route-security completeness, export
+  remediation, conference-operations migration-046 pair, control-plane
+  start_auto, chair-security, document-privacy, committee-documents
+  presentation eligibility, etc.) — none are architecture-being-changed
+  related per the §21.4 rule.
+
+## §28 checklist (final review, answered in code/tests)
+
+Execution control: durable ✓ (migration 058 + delegate-pause-durable tests,
+cross-process via second store); old pause revision cannot cancel a newer
+opportunity ✓ (revision capture at opportunity start, test 4/5); recovery
+vs execution distinct ✓ (§16 rename — `recover` can never start execution).
+
+Provider: structured HTTP status ✓ (ProviderHttpError, §17); one shared
+retryLoop for streaming and non-streaming ✓ (§5); maxAttempts+2 transient
+400s reachable ✓ (effective-budget-before-loop, provider-retry tests);
+non-provider bugs propagate ✓ (settlement-policy nonProvider tests).
+
+Tool protocol: one batch executor ✓ (§7 executeBatch, classification by
+metadata); one result per call ✓ (tool-protocol matrix); new tools by
+metadata ✓ (classifyTool canonical).
+
+Mutations: staged-state validation ✓ (§8); sequential deterministic ✓;
+artifact-specific staging removed from orchestration ✓.
+
+Identity: stagedOrdinalOffset gone ✓; session ids not from rollbackable
+counters ✓; durable ids safe under rollback/parallel ✓ (document-ordinal
+reservation tests).
+
+Rollback: old sessions/messages/telemetry preserved ✓ (§10, migration 056);
+new branch uses own lineage ✓ (activeSessionInfo branch-scoped);
+statuses accurate ✓ (§11/§18, abandoned/withdrawn never closed/complete).
+
+Journey: one guard parser ✓ (§12 timeline-guard); all 4 routes use it ✓;
+nullable handling identical ✓ (journey-guard tests).
+
+Settings: new setting without service conditionals ✓ (§22 synthetic
+setting e2e); secrets never returned ✓; empty env falls back to stored ✓
+(api.test); obsolete credential paths removed ✓ (§13, migration 059).
+
+Public view: spectator routes gone ✓ (404), view modes gone ✓, 
+guardPublicRecord gone ✓, anonymous operator reads rejected ✓ (403),
+event-level visibility preserved ✓ (public/committee/delegate_private
+semantics intact in transcripts/exports).
+
+Scenarios: no production scenario fallback ✓ (§15); every creation names
+a scenario ✓ (required schema + application guard).
 
 ## §20 report — preparation failure/circuit policy, table-driven
 

@@ -152,6 +152,11 @@ export interface AttemptExecutionContext {
 /** Sentinel abort reason used when `stop_now` is requested. */
 export const STOP_NOW_REASON = 'stop_now_requested';
 
+/** §10.1: sentinel abort reason for a heartbeat CAS failure — the local
+ * worker lost the lease to another process; abort the attempt with this
+ * stable reason so the lifecycle classifies it as fenced/lease-lost. */
+export const LEASE_LOST_REASON = 'lease_lost';
+
 // ---------------------------------------------------------------------------
 // All-settled worker pool
 // ---------------------------------------------------------------------------

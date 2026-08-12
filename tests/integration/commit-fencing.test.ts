@@ -78,13 +78,15 @@ describe('commit-time fencing (§4)', () => {
     const epoch = acquire(app, run.id, 'worker-a', 1000);
     store.db.prepare("UPDATE run_control SET lease_expires_at='2000-01-01T00:00:00.000Z' WHERE run_id=?").run(run.id);
     provider.block();
+    // §9.2: the expired lease is detected at ACTIVATION — the attempt never
+    // opens, no provider work starts, and the advance is fenced.
     const advancing = app.advanceOneStep(run.id, { workerOwner: 'worker-a', workerEpoch: epoch }).then((value) => value, (error) => error);
-    const active = await waitForActiveAttempt(app, run.id);
-    expect(active).toBeTruthy();
-    provider.unblock();
     const result = await advancing;
     expect(result).toMatchObject({ outcome: 'fenced' });
     expect(app.getRun(run.id).status).toBe('paused');
+    // No attempt was ever opened for the stale worker.
+    const attempts = store.db.prepare('SELECT COUNT(*) AS n FROM step_attempts WHERE run_id=?').get(run.id) as { n: number };
+    expect(attempts.n).toBe(0);
     store.close();
   });
 
@@ -245,10 +247,12 @@ expect(store.activeSessionInfo(run.id, delegates[0]!.id, 'conference')).toMatchO
     const result = await advancing;
     expect(result).toMatchObject({ outcome: 'fenced' });
     expect(app.getRun(run.id).status).toBe('paused');
+    // §9.2: the compaction retry is blocked at ACTIVATION (worker-a no
+    // longer holds the lease), so only the first attempt row exists — the
+    // stale worker never re-opens.
     const attempts = store.db.prepare('SELECT id,status,worker_owner,worker_epoch,retry_ordinal FROM step_attempts WHERE run_id=? ORDER BY retry_ordinal').all(run.id) as Array<{ id: string; status: string; worker_owner: string; worker_epoch: number; retry_ordinal: number }>;
-    expect(attempts).toHaveLength(2);
+    expect(attempts).toHaveLength(1);
     expect(attempts[0]).toMatchObject({ status: 'failed', worker_owner: 'worker-a', worker_epoch: epoch, retry_ordinal: 1 });
-    expect(attempts[1]).toMatchObject({ status: 'abandoned', worker_owner: 'worker-a', worker_epoch: epoch, retry_ordinal: 2 });
     // The current owner B continues and commits.
     const bEpoch = (app.leases.acquire({ runId: run.id, owner: 'worker-b', ttlMs: 30_000, now: new Date().toISOString() }) as { ok: true; epoch: number }).epoch;
     const next = await app.advanceOneStep(run.id, { workerOwner: 'worker-b', workerEpoch: bEpoch });

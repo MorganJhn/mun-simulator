@@ -116,8 +116,10 @@ describe('remediation regressions (§12.3 matrix)', () => {
     const result = await app.advanceOneStep(run.id, { workerOwner: 'worker-a', workerEpoch: first.epoch });
     expect(result).toMatchObject({ outcome: 'fenced', retainedStepSeq: 0, retainedPhase: 'preparation' });
     expect(app.getRun(run.id).status).toBe('paused');
-    const attempts = store.db.prepare('SELECT status FROM step_attempts WHERE run_id=? ORDER BY started_at DESC LIMIT 1').get(run.id) as { status: string };
-    expect(attempts.status).toBe('abandoned');
+    // §9.2: the takeover is detected at ACTIVATION — A's stale attempt never
+    // opens at all (no attempt row, no provider work).
+    const attempts = store.db.prepare('SELECT COUNT(*) AS n FROM step_attempts WHERE run_id=? AND worker_owner=?').get(run.id, 'worker-a') as { n: number };
+    expect(attempts.n).toBe(0);
     // The current owner (B) can still commit.
     const second = await app.advanceOneStep(run.id, { workerOwner: 'worker-b', workerEpoch: takeover.epoch });
     expect(second).toMatchObject({ outcome: 'committed' });

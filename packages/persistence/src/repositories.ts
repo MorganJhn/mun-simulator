@@ -9,6 +9,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { Statement } from 'better-sqlite3';
 import { visibleLineageOf, visibleLineagePredicate } from './visible-lineage.js';
+import type { HeartbeatResult } from '../../ports/src/index.js';
 import type { RunStatus, RunView } from '../../contracts/src/index.js';
 import type { CommitteeDocumentRevisionView, CommitteeDocumentView } from '../../domain/src/documents.js';
 import type { DocumentConflict } from '../../domain/src/document-operations.js';
@@ -253,10 +254,16 @@ export class SqliteRunControlRepository implements RunControlRepository {
     this.db.prepare('UPDATE run_control SET worker_owner=?,worker_epoch=?,lease_expires_at=?,heartbeat_at=?,control_revision=control_revision+1,updated_at=? WHERE run_id=?')
       .run(owner, epoch, leaseExpiresAt, heartbeatAt, this.clock.now(), runId);
   }
-  heartbeat(runId: string, owner: string, epoch: number, expiresAt: string): boolean {
-    const result = this.db.prepare('UPDATE run_control SET heartbeat_at=?,lease_expires_at=?,updated_at=? WHERE run_id=? AND worker_owner=? AND worker_epoch=?')
-      .run(this.clock.now(), expiresAt, this.clock.now(), runId, owner, epoch);
-    return result.changes === 1;
+  /** §10.1: typed heartbeat result — callers MUST act on failure (abort the
+   * local AbortController, stop scheduling), never ignore it. */
+  heartbeat(runId: string, owner: string, epoch: number, expiresAt: string): HeartbeatResult {
+    const changes = this.db.prepare('UPDATE run_control SET heartbeat_at=?,lease_expires_at=?,updated_at=? WHERE run_id=? AND worker_owner=? AND worker_epoch=?')
+      .run(this.clock.now(), expiresAt, this.clock.now(), runId, owner, epoch).changes;
+    if (changes === 1) return { ok: true, expiresAt };
+    const row = this.db.prepare('SELECT worker_owner,worker_epoch FROM run_control WHERE run_id=?').get(runId) as { worker_owner: string | null; worker_epoch: number } | undefined;
+    if (!row) return { ok: false, reason: 'row_missing' };
+    if (row.worker_owner !== owner) return { ok: false, reason: 'owner_changed' };
+    return { ok: false, reason: 'epoch_changed' };
   }
   clearActiveAttempt(runId: string): void {
     this.db.prepare('UPDATE run_control SET active_attempt_id=NULL,control_revision=control_revision+1,updated_at=? WHERE run_id=?').run(this.clock.now(), runId);
@@ -268,11 +275,27 @@ export class SqliteRunControlRepository implements RunControlRepository {
    * a pause intent accepted between the loop's read and attempt activation
    * must prevent the attempt). The raw/leased test seams pass
    * expectRunning=false and stay governed by the lease + commit fence. */
-  controlPermitsAttemptOpening(runId: string, expectRunning: boolean): boolean {
-    const row = this.db.prepare('SELECT desired_state,stop_requested,pause_after_step FROM run_control WHERE run_id=?').get(runId) as { desired_state: string; stop_requested: number; pause_after_step: number } | undefined;
+  /** Phase B (§11): may a NEW attempt open for this run? Atomic control-row
+   * check used INSIDE the attempt-opening transaction — the durable
+   * stop_requested and pause_after_step flags always block; `expectRunning`
+   * additionally requires desired_state='running' (coordinator path, where
+   * a pause intent accepted between the loop's read and attempt activation
+   * must prevent the attempt). The raw/leased test seams pass
+   * expectRunning=false and stay governed by the lease + commit fence.
+   * §9.2: when an authority is supplied, activation additionally verifies
+   * the worker actually owns the live lease and that no other attempt is
+   * active — a stale worker (expired lease, superseded epoch) must be
+   * rejected HERE, before any provider work starts, not first at commit. */
+  controlPermitsAttemptOpening(runId: string, expectRunning: boolean, authority?: { owner: string; epoch: number }): boolean {
+    const row = this.db.prepare('SELECT desired_state,stop_requested,pause_after_step,worker_owner,worker_epoch,lease_expires_at,active_attempt_id FROM run_control WHERE run_id=?').get(runId) as { desired_state: string; stop_requested: number; pause_after_step: number; worker_owner: string | null; worker_epoch: number; lease_expires_at: string | null; active_attempt_id: string | null } | undefined;
     if (!row) return false;
     if (row.stop_requested !== 0 || row.pause_after_step !== 0) return false;
     if (expectRunning && row.desired_state !== 'running') return false;
+    if (authority) {
+      if (row.worker_owner !== authority.owner || row.worker_epoch !== authority.epoch) return false;
+      if (!row.lease_expires_at || row.lease_expires_at <= this.clock.now()) return false;
+      if (row.active_attempt_id !== null) return false;
+    }
     return true;
   }
 }

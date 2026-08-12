@@ -65,7 +65,9 @@ export interface RunControlRepository {
   /** Worker ownership fields; increments control_revision. */
   setWorker(runId: string, owner: string | null, epoch: number, leaseExpiresAt: string | null, heartbeatAt: string | null): void;
   /** Heartbeat refresh without changing ownership. */
-  heartbeat(runId: string, owner: string, epoch: number, expiresAt: string): boolean;
+  /** §10.1: typed heartbeat result — a failed heartbeat is a CAS loss
+   * (lease taken over by another worker) and MUST abort local work. */
+  heartbeat(runId: string, owner: string, epoch: number, expiresAt: string): HeartbeatResult;
   clearActiveAttempt(runId: string): void;
 }
 
@@ -85,6 +87,12 @@ export interface WorkerLeaseRepository {
   verify(input: { runId: string; owner: string; epoch: number; now: string }): boolean;
   release(runId: string, owner: string, epoch: number): boolean;
 }
+
+/** §10.1: typed heartbeat result — a failed heartbeat is a CAS loss
+ * (lease taken over by another worker) and MUST abort local work. */
+export type HeartbeatResult =
+  | { ok: true; expiresAt: string }
+  | { ok: false; reason: 'owner_changed' | 'epoch_changed' | 'row_missing' };
 
 // ---------------------------------------------------------------------------
 // Step attempts, activities, traces

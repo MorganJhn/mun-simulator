@@ -12,6 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { loadScenario } from '../../scenario/src/index.js';
 import type { HarnessDatabase, CreateReservationLease } from '../../persistence/src/index.js';
 import { SimulationEngine, initialState } from './simulation-engine.js';
+import { LEASE_LOST_REASON } from './execution.js';
 import { DelegationRoutingAdapter, DeterministicMockAdapter } from '../../providers/src/index.js';
 import type { ChairCapabilities, ChairCommandRequest, ChairCommandView, MockProfile, RunConfig, RunView } from '../../contracts/src/index.js';
 import type { ControlAction, RunExecutionMode } from '../../domain/src/run-control.js';
@@ -242,8 +243,14 @@ export class RunLifecycleService {
       const acquired = this.leases.acquire({ runId, owner, ttlMs: 30_000, now: new Date().toISOString() });
       if (!acquired.ok) { this.busy.delete(runId); throw new ConflictError('A worker lease is already held.', 'run_worker_alive'); }
       lease = { owner, epoch: acquired.epoch };
-      opts = { workerOwner: owner, workerEpoch: acquired.epoch, signal: new AbortController().signal };
-      heartbeat = setInterval(() => { this.control.heartbeat(runId, owner, acquired.epoch, new Date(Date.now() + 30_000).toISOString()); }, 5_000);
+      const localSignal = new AbortController();
+      opts = { workerOwner: owner, workerEpoch: acquired.epoch, signal: localSignal.signal };
+      heartbeat = setInterval(() => {
+        // §10.2: never ignore a failed heartbeat — the lease was lost to
+        // another worker; abort the local signal so the attempt stops.
+        const beat = this.control.heartbeat(runId, owner, acquired.epoch, new Date(Date.now() + 30_000).toISOString());
+        if (!beat.ok) { if (heartbeat) clearInterval(heartbeat); if (!localSignal.signal.aborted) localSignal.abort(LEASE_LOST_REASON); }
+      }, 5_000);
     }
     try {
       let levels = 0;

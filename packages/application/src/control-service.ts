@@ -8,7 +8,7 @@
 import { NotFoundError, ValidationError, appError } from './errors.js';
 import { randomUUID } from 'node:crypto';
 import type { HarnessDatabase } from '../../persistence/src/index.js';
-import type { RunControlRepository } from '../../ports/src/index.js';
+import type { RunControlRepository, HeartbeatResult } from '../../ports/src/index.js';
 import type { ControlAction, RunControlView, RunExecutionMode } from '../../domain/src/run-control.js';
 import type { RuntimeEventService } from './runtime-event-service.js';
 import { RecoveryService, RUN_COMPLETED } from './recovery-service.js';
@@ -62,8 +62,10 @@ export class ControlService {
     }
   }
 
-  /** Delegate: refresh the worker lease expiry without changing ownership. */
-  heartbeat(runId: string, owner: string, epoch: number, expiresAt: string): boolean {
+  /** Delegate: refresh the worker lease expiry without changing ownership.
+   * §10.1: typed result — a CAS failure means the lease was lost to another
+   * worker; the caller MUST abort local work. */
+  heartbeat(runId: string, owner: string, epoch: number, expiresAt: string): HeartbeatResult {
     return this.repo.heartbeat(runId, owner, epoch, expiresAt);
   }
 

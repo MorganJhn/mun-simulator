@@ -11,7 +11,7 @@ import type { HarnessDatabase } from '../../persistence/src/index.js';
 import type { WorkerLeaseRepository } from '../../ports/src/index.js';
 import type { RunControlView } from '../../domain/src/run-control.js';
 import type { ControlService } from './control-service.js';
-import { STOP_NOW_REASON } from './execution.js';
+import { LEASE_LOST_REASON, STOP_NOW_REASON } from './execution.js';
 
 export type AdvanceOptions = {
   workerOwner?: string;
@@ -94,7 +94,23 @@ export class RunCoordinator {
     const signal = new AbortController();
     this.signals.set(runId, signal);
     const heartbeat = setInterval(() => {
-      this.control.heartbeat(runId, owner, epoch, new Date(Date.now() + ttlMs).toISOString());
+      // §10.2: a failed heartbeat is a CAS loss (lease taken over by another
+      // worker). Do NOT ignore it: emit one technical.lease_lost event if
+      // still possible, abort the local AbortController with the stable
+      // LEASE_LOST reason, and stop scheduling new work. The attempt
+      // lifecycle classifies the aborted attempt as fenced/lease-lost; the
+      // commit-time durable fence still prevents any mutation.
+      const beat = this.control.heartbeat(runId, owner, epoch, new Date(Date.now() + ttlMs).toISOString());
+      if (!beat.ok) {
+        clearInterval(heartbeat);
+        try {
+          this.control.emit(runId, 'technical.lease_lost', { owner, epoch, reason: beat.reason });
+        } catch {
+          // emitting may itself be impossible (db closed) — abort regardless
+        }
+        if (!signal.signal.aborted) signal.abort(LEASE_LOST_REASON);
+        return;
+      }
       // Phase B (§7): durable-stop poll at heartbeat cadence — a stop_now
       // accepted by ANOTHER process (which cannot abort this process's
       // AbortController) is observed here and aborts the local attempt.

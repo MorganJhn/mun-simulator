@@ -182,8 +182,13 @@ export class SimulationEngine {
         const retryEpoch=opts?.workerEpoch!==undefined?(failedAttempt?.workerEpoch??opts.workerEpoch):this.nextWorkerEpoch(runId,run.stepSeq+1);
         const retryOrdinal=this.store.nextAttemptOrdinal(runId,run.stepSeq+1,retryEpoch);
         const plan=planCompaction(run,delegate,retryEpoch,retryOrdinal);
-        this.attempt=this.executor.openAttempt(run,plan,{...(opts?.workerOwner!==undefined?{workerOwner:opts.workerOwner}:{}),...(opts?.signal!==undefined?{signal:opts.signal}:{}),...(opts?.controlGate!==undefined?{controlGate:opts.controlGate}:{})});
-        this.plan=plan;try{const result=this.compactSession(run,state,delegate);return result;}catch(innerError){const innerFailure=toExecutionError(innerError);if(innerFailure.kind==='fenced'){if(this.attempt)this.executor.abandonAttempt(this.attempt,innerFailure.message);return this.fencedResult(run);}throw innerError;}
+        try{
+          const retryAttempt=this.executor.openAttempt(run,plan,{...(opts?.workerOwner!==undefined?{workerOwner:opts.workerOwner}:{}),...(opts?.signal!==undefined?{signal:opts.signal}:{}),...(opts?.controlGate!==undefined?{controlGate:opts.controlGate}:{})});
+          this.attempt=retryAttempt;this.plan=plan;const result=this.compactSession(run,state,delegate);return result;
+        }catch(innerError){const innerFailure=toExecutionError(innerError);if(innerFailure.kind==='fenced'){// §9.2: the retry may be blocked AT ACTIVATION (lease already taken
+          // over) — nothing was opened, so abandon only an attempt this
+          // retry actually created, never the failed original.
+          if(this.attempt&&this.attempt!==failedAttempt)this.executor.abandonAttempt(this.attempt,innerFailure.message);return this.fencedResult(run);}throw innerError;}
       }}
       throw error;
     }

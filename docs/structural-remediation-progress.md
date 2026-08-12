@@ -686,6 +686,50 @@ Also fixed the pre-existing stale assertion in `identity.test.ts` (`schemaVersio
 **Gate status**: typecheck ✓, build ✓, unit ✓ (6 pre-existing failures unchanged),
 integration ✓ (no NEW failures vs clean baseline).
 
+## §timeline-064 report — abort on lease loss + fenced authority (Slice 4, new instruction)
+
+Implements Slice 4 (Workstreams F — shared fenced execution authority §9, G — abort on
+lease loss §10; §12 durable delegate pause was already in place from earlier slices).
+
+**§9.2 — fenced attempt activation**: `controlPermitsAttemptOpening` (both
+`ControlRepository` and `SqliteRunControlRepository`) now accepts an optional
+authority `{ owner, epoch }` and, when supplied, additionally verifies inside the
+attempt-opening transaction: `worker_owner == authority.owner`,
+`worker_epoch == authority.epoch`, `lease_expires_at > now`, and
+`active_attempt_id IS NULL`. `openAttempt` passes the authority whenever a leased
+worker identity was supplied (coordinator/direct paths); raw engine/test seams stay
+governed by the commit fence alone. A stale worker is now rejected BEFORE any
+provider work starts, not first at commit (§9: "commit-time fencing ... must not be
+the first time a stale worker discovers lease loss").
+
+**§10.1 — typed heartbeat**: `heartbeat()` returns
+`{ ok: true; expiresAt } | { ok: false; reason: 'owner_changed' | 'epoch_changed' | 'row_missing' }`
+(ports `HeartbeatResult`; both control implementations).
+
+**§10.2 — coordinator response**: the coordinator's heartbeat callback (and the
+direct `advanceOneStep` heartbeat) no longer ignore failures: on CAS loss they emit
+one `technical.lease_lost` event with the reason, abort the local AbortController
+with the stable `LEASE_LOST_REASON` (`'lease_lost'`), and stop scheduling. The
+attempt lifecycle classifies the aborted attempt as fenced/lease-lost; the
+commit-time durable fence still prevents any mutation.
+
+**§10.4 — tests** (`tests/integration/lease-loss-abort.test.ts`, 5 tests): typed
+heartbeat ok/owner_changed/epoch_changed/row_missing; coordinator emits
+`technical.lease_lost` with `reason: 'owner_changed'` after a takeover and the run
+stays owned by the new worker; a fenced worker's advance returns `cancelled`
+(nothing committed, stepSeq unchanged) while the new worker proceeds.
+
+**Behavior updates to existing tests** (intended §9.2 change): commit-fencing
+"rejects an expired lease" and remediation-regressions "worker whose lease expired
+cannot commit after a takeover" now assert the attempt is blocked AT ACTIVATION (no
+attempt row ever opens) instead of opening and failing at commit; the compaction
+takeover test asserts the retry never re-opens. The compaction retry path in
+`simulation-engine.ts` now wraps its `openAttempt` so an activation block classifies
+as fenced without abandoning the failed original attempt.
+
+**Gate status**: typecheck ✓, build ✓, unit ✓ (6 pre-existing failures unchanged),
+integration ✓ (no NEW failures vs clean baseline).
+
 **Tests**: `tests/integration/migrations.test.ts` v60→61 era upgrade (provable vs clobbered
 links, head selection, re-open idempotence, fresh run clean) and
 `tests/integration/timeline-immutability.test.ts` (rollback fork leaves branch-A snapshots

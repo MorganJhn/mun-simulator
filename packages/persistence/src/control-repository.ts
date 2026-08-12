@@ -38,12 +38,20 @@ export class ControlRepository {
 
   releaseLease(runId: string, owner: string): void { this.db.prepare('DELETE FROM command_leases WHERE run_id=? AND owner=?').run(runId,owner); }
 
-  /** Phase B (§11): atomic control-row gate for attempt activation. */
-  controlPermitsAttemptOpening(runId: string, expectRunning: boolean): boolean {
-    const row = this.db.prepare('SELECT desired_state,stop_requested,pause_after_step FROM run_control WHERE run_id=?').get(runId) as { desired_state: string; stop_requested: number; pause_after_step: number } | undefined;
+  /** Phase B (§11): atomic control-row gate for attempt activation.
+   * §9.2: with an authority, additionally verify the worker owns the live
+   * lease (owner+epoch+expiry) and no other attempt is active — a stale
+   * worker is rejected before any provider work starts. */
+  controlPermitsAttemptOpening(runId: string, expectRunning: boolean, authority?: { owner: string; epoch: number }): boolean {
+    const row = this.db.prepare('SELECT desired_state,stop_requested,pause_after_step,worker_owner,worker_epoch,lease_expires_at,active_attempt_id FROM run_control WHERE run_id=?').get(runId) as { desired_state: string; stop_requested: number; pause_after_step: number; worker_owner: string | null; worker_epoch: number; lease_expires_at: string | null; active_attempt_id: string | null } | undefined;
     if (!row) return false;
     if (row.stop_requested !== 0 || row.pause_after_step !== 0) return false;
     if (expectRunning && row.desired_state !== 'running') return false;
+    if (authority) {
+      if (row.worker_owner !== authority.owner || row.worker_epoch !== authority.epoch) return false;
+      if (!row.lease_expires_at || row.lease_expires_at <= now()) return false;
+      if (row.active_attempt_id !== null) return false;
+    }
     return true;
   }
 

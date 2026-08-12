@@ -67,7 +67,13 @@ export class AttemptLifecycleService {
       // stop_now or pause_after_step accepted after this point is still
       // caught by the commit fence / loop re-read; one accepted before it
       // blocks activation outright.
-      if (!this.store.controlPermitsAttemptOpening(run.id, opts?.controlGate ?? false)) {
+      // §9.2: when a leased worker identity was passed, activation ALSO
+      // verifies the authority — the worker must still own the live lease
+      // (owner+epoch+expiry) and no other attempt may be active. A stale
+      // worker is rejected here, before any provider work starts. Raw
+      // engine/test seams (no workerOwner) stay governed by the commit
+      // fence alone, as before.
+      if (!this.store.controlPermitsAttemptOpening(run.id, opts?.controlGate ?? false, opts?.workerOwner !== undefined ? { owner: workerOwner, epoch: workerEpoch } : undefined)) {
         throw Object.assign(new Error(`Attempt activation blocked for run ${run.id}: the control row no longer permits execution.`), { code: 'attempt_opening_blocked' });
       }
       // §corrective S1: append the started event FIRST (its streamSeq seeds

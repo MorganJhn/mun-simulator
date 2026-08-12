@@ -312,11 +312,11 @@ describe('SqliteRunControlRepository', () => {
     expect(repo.get(runId)).toMatchObject({ desiredState: 'running', executionMode: 'continuous', pauseAfterStep: true, controlRevision: 1 });
     repo.setWorker(runId, 'w1', 3, '2024-01-01T00:01:00.000Z', '2024-01-01T00:00:00.000Z');
     expect(repo.get(runId)).toMatchObject({ workerOwner: 'w1', workerEpoch: 3, controlRevision: 2 });
-    // §A6: heartbeat is fenced by epoch — a stale owner/epoch pair must not
-    // extend a lease that a newer worker owns.
-    expect(repo.heartbeat(runId, 'wrong', 3, '2024-01-01T00:02:00.000Z')).toBe(false);
-    expect(repo.heartbeat(runId, 'w1', 2, '2024-01-01T00:02:00.000Z')).toBe(false);
-    expect(repo.heartbeat(runId, 'w1', 3, '2024-01-01T00:02:00.000Z')).toBe(true);
+    // §A6/§10.1: heartbeat is fenced by epoch — a stale owner/epoch pair must
+    // not extend a lease that a newer worker owns. Typed result since §10.1.
+    expect(repo.heartbeat(runId, 'wrong', 3, '2024-01-01T00:02:00.000Z')).toEqual({ ok: false, reason: 'owner_changed' });
+    expect(repo.heartbeat(runId, 'w1', 2, '2024-01-01T00:02:00.000Z')).toEqual({ ok: false, reason: 'epoch_changed' });
+    expect(repo.heartbeat(runId, 'w1', 3, '2024-01-01T00:02:00.000Z')).toEqual({ ok: true, expiresAt: '2024-01-01T00:02:00.000Z' });
     const attempt = makeAttempt(store, runId);
     repo.update(runId, { activeAttemptId: attempt.id });
     repo.clearActiveAttempt(runId);

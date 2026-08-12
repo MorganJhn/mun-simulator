@@ -100,6 +100,12 @@ describe('v2 Task 10: memory bootstrap visibility', () => {
     const readAtBoundary = store.readMemoryAtStep('research', runId, delegate.id, (store.db.prepare('SELECT step_seq AS s FROM run_phase_checkpoints WHERE id=?').get(checkpointId) as { s: number }).s);
     expect(readAtBoundary.revision).toBeGreaterThanOrEqual(boot.revision);
     expect(readAtBoundary.revision).toBeLessThanOrEqual(preForkNewest);
+    // v2 Task 12: the integrity verifier covers the new invariants.
+    const integrity = store.integrity(runId);
+    expect(integrity.checks.branchHeadSnapshotsConsistent).toBe(true);
+    expect(integrity.checks.activeLineageHeadsExist).toBe(true);
+    expect(integrity.checks.commandStateEvidenceBranchSafe).toBe(true);
+    expect(integrity.checks.identitySequenceHeadsValid).toBe(true);
     store.close();
   });
 });

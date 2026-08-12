@@ -196,7 +196,42 @@ export class IntegrityVerifier {
   // at their fork seq, so contiguity is count == max-min+1.
   const sequenceGaps=this.db.prepare('SELECT COUNT(*) AS n FROM (SELECT branch_id,COUNT(*) AS c,MAX(branch_step_seq) AS m,MIN(branch_step_seq) AS mn FROM timeline_snapshots WHERE run_id=? GROUP BY branch_id) g WHERE g.c!=g.m-g.mn+1').get(runId) as { n: number };
   const inactiveBranchSnapshotSequencesContiguous=sequenceGaps.n===0;
-  const checks={foreignKeys:fk,quickCheck:quick,continuousSteps,continuousEvents,continuousPublicEvents:continuousPublic,eventsHaveCommittedStep:committed.n===0,cursorsWithinTranscript:cursor.n===0,snapshotHashes,sourceHashes,memoryRevisionHashes,exportHashes,committedAttemptsHaveOnlyTerminalActivities,noCommittedAttemptHasScheduledActivities,activityTypeMatchesResolutionPurpose,runHasScenarioSnapshot:hasScenarioSnapshot.n>0,runHasControlRow:hasControlRow.n>0,runHasStreamSequence:hasStreamSequence.n>0,runHasInitialSnapshot:hasInitialSnapshot.n>0,runHasAllDelegates:hasAllDelegates,runHasPreparationSessions:hasPreparationSessions.n>0,runSourcesComplete,activeAttemptMatchesControl,liveWorkerLeaseIsConsistent,completedRunHasNoRunningControl,failedRunRequiresRecovery,commitLeaseWasValid,attemptStateBeforeHashMatches,committedActivitiesHaveTerminalTraceNodes,globalIdsAreCollisionSafe,retryRowsArePreserved,streamCursorIsMonotonic,projectionVersionMatches,projectionRowsNeverRegress,entityQueriesAreRunScoped,publicProjectionContainsNoPrivateData,scenarioSnapshotHashValid,randomDrawsReproduce,oneActiveControllerPerDelegate,humanOpportunityHasNoActiveWorkerAttempt,publicEventsContainNoPrincipalIdentity,sessionHistoryNeedsNoRepair,committedStepSnapshotsImmutable,branchHeadPointsToOwnLineage,runsStateMatchesActiveBranchHead,stateBeforeMatchesParentSnapshot,stateAfterHashMatchesSnapshot,inactiveBranchSnapshotSequencesContiguous}; return { ok: Object.values(checks).every(Boolean), checks }; }
+  // ── v2 Task 12 checks ────────────────────────────────────────────────────
+  // branchHeadSnapshotsConsistent: a document head must equal the newest
+  // snapshot manifest evidence on its own branch — UNLESS the branch
+  // committed steps after that checkpoint (live mutations legitimately
+  // diverge; only frozen branches must match their manifest exactly).
+  const docHeadMismatch=this.db.prepare(`SELECT COUNT(*) AS n FROM committee_document_branch_heads h
+    JOIN (
+      SELECT c.branch_id, c.manifest_json, c.step_seq, ROW_NUMBER() OVER (PARTITION BY c.branch_id ORDER BY c.step_seq DESC) AS position
+      FROM run_phase_checkpoints c JOIN run_timeline_branches b ON b.id=c.branch_id WHERE c.run_id=?
+    ) cp ON cp.branch_id=h.branch_id AND cp.position=1
+    JOIN json_each(json_extract(cp.manifest_json,'$.artifactHeads.documents')) doc ON doc.value->>'id'=h.document_id
+    WHERE h.run_id=? AND NOT EXISTS (
+      SELECT 1 FROM resolution_steps s WHERE s.run_id=h.run_id AND s.branch_id=h.branch_id AND s.branch_step_seq>cp.step_seq)
+      AND (CAST(doc.value->>'currentRevision' AS INTEGER)!=h.current_revision OR COALESCE(doc.value->>'status',doc.value->>'editMode','') NOT IN ('',h.status))`).get(runId,runId) as { n: number };
+  const branchHeadSnapshotsConsistent=docHeadMismatch.n===0;
+  // activeLineageHeadsExist: every document created on the active lineage
+  // (or with legacy NULL creation — the mirror era) must own a head row on
+  // the run's ACTIVE branch. Missing head = the fail-closed invariant broke.
+  const missingActiveHeads=this.db.prepare(`SELECT COUNT(*) AS n FROM committee_documents d
+    WHERE d.run_id=? AND NOT EXISTS (
+      SELECT 1 FROM committee_document_branch_heads h
+      WHERE h.run_id=d.run_id AND h.branch_id=(SELECT active_branch_id FROM runs WHERE id=d.run_id) AND h.document_id=d.id)`).get(runId) as { n: number };
+  const activeLineageHeadsExist=missingActiveHeads.n===0;
+  // commandStateEvidenceBranchSafe: every command-state row belongs to a
+  // branch of THIS run (explicit check; the FK already guards dangling ids).
+  const crossRunStates=this.db.prepare('SELECT COUNT(*) AS n FROM timeline_command_states c WHERE c.run_id=? AND NOT EXISTS (SELECT 1 FROM run_timeline_branches b WHERE b.id=c.branch_id AND b.run_id=c.run_id)').get(runId) as { n: number };
+  const commandStateEvidenceBranchSafe=crossRunStates.n===0;
+  // identitySequenceHeadsValid: sequence heads never rewind below what the
+  // namespace tables already consumed, and never below 1.
+  const seqViolations=this.db.prepare(`SELECT COUNT(*) AS n FROM run_identity_sequences s
+    WHERE s.run_id=? AND (s.next_ordinal<1 OR
+      (s.namespace='timeline_branch' AND s.next_ordinal<=COALESCE((SELECT MAX(ordinal) FROM run_timeline_branches WHERE run_id=s.run_id),0)) OR
+      (s.namespace='preparation_round' AND s.next_ordinal<=COALESCE((SELECT MAX(ordinal) FROM preparation_rounds WHERE run_id=s.run_id),0)) OR
+      (s.namespace='delegate_control_assignment' AND s.next_ordinal<=(SELECT COUNT(*) FROM delegate_control_assignments WHERE run_id=s.run_id)))`).get(runId) as { n: number };
+  const identitySequenceHeadsValid=seqViolations.n===0;
+  const checks={foreignKeys:fk,quickCheck:quick,continuousSteps,continuousEvents,continuousPublicEvents:continuousPublic,eventsHaveCommittedStep:committed.n===0,cursorsWithinTranscript:cursor.n===0,snapshotHashes,sourceHashes,memoryRevisionHashes,exportHashes,committedAttemptsHaveOnlyTerminalActivities,noCommittedAttemptHasScheduledActivities,activityTypeMatchesResolutionPurpose,runHasScenarioSnapshot:hasScenarioSnapshot.n>0,runHasControlRow:hasControlRow.n>0,runHasStreamSequence:hasStreamSequence.n>0,runHasInitialSnapshot:hasInitialSnapshot.n>0,runHasAllDelegates:hasAllDelegates,runHasPreparationSessions:hasPreparationSessions.n>0,runSourcesComplete,activeAttemptMatchesControl,liveWorkerLeaseIsConsistent,completedRunHasNoRunningControl,failedRunRequiresRecovery,commitLeaseWasValid,attemptStateBeforeHashMatches,committedActivitiesHaveTerminalTraceNodes,globalIdsAreCollisionSafe,retryRowsArePreserved,streamCursorIsMonotonic,projectionVersionMatches,projectionRowsNeverRegress,entityQueriesAreRunScoped,publicProjectionContainsNoPrivateData,scenarioSnapshotHashValid,randomDrawsReproduce,oneActiveControllerPerDelegate,humanOpportunityHasNoActiveWorkerAttempt,publicEventsContainNoPrincipalIdentity,sessionHistoryNeedsNoRepair,committedStepSnapshotsImmutable,branchHeadPointsToOwnLineage,runsStateMatchesActiveBranchHead,stateBeforeMatchesParentSnapshot,stateAfterHashMatchesSnapshot,inactiveBranchSnapshotSequencesContiguous,branchHeadSnapshotsConsistent,activeLineageHeadsExist,commandStateEvidenceBranchSafe,identitySequenceHeadsValid}; return { ok: Object.values(checks).every(Boolean), checks }; }
 
   private verifyExportHashes(runId:string,exports:Array<{path:string;content_hash:string}>,exportRoot:string):boolean{if(!exports.length)return true;const root=resolve(exportRoot);const directory=resolve(root,runId);if(relative(root,directory).startsWith('..')||!existsSync(directory))return false;const actualDirectory=realpathSync(directory);if(relative(realpathSync(root),actualDirectory).startsWith('..'))return false;return exports.every((item)=>{const target=resolve(directory,item.path);if(relative(directory,target).startsWith('..')||!existsSync(target))return false;const actual=realpathSync(target);if(relative(actualDirectory,actual).startsWith('..'))return false;return createHash('sha256').update(readFileSync(actual)).digest('hex')===item.content_hash;});}
 

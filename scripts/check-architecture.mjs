@@ -198,6 +198,93 @@ if (existsSync(join(ROOT, 'packages/engine'))) {
   violations += 1;
 }
 
+// ── v2 Task 11: corrective invariants ─────────────────────────────────────
+// §13.1: no live reads of MUTABLE mirror columns off committee_documents
+// (`d.status`, `d.edit_mode`, `d.current_revision`, ...) and no reads of
+// committee_document_roles outside audit/mirror-sync files.
+// §13.2: no identity derived from MAX(...)+1 / COUNT(*)+1 / `.length + 1`
+// outside the explicit allowlist (bootstrap seeds, per-step in-memory
+// ordinals, attempt-scoped batch ordinals — each sanctioned in code).
+// §13.3: timeline_command_states inserts must carry branch identity.
+// §13.4: new inserts into branch-sensitive tables must not write literal
+// NULL ownership links unless marked legacy/bootstrap.
+const REL = (file) => relative(ROOT, file).replaceAll('\\', '/');
+const MIRROR_AUTHORITY_ALLOW = new Set([
+  'packages/application/src/document-service.ts', // repo-mediated reads only
+  'packages/persistence/src/repositories.ts',     // audit listAll mapper + auditRoleDelegateIds
+  'packages/persistence/src/step-repository.ts',  // mirror WRITES + immutable identity reads
+  'packages/persistence/src/export-registry.ts',  // audit allowlist
+  'packages/persistence/src/database.ts',         // migrations
+]);
+const IDENTITY_PATTERN_ALLOW = new Set([
+  'packages/application/src/resolution-planner.ts',   // per-step in-memory activity ordinals (deterministic by construction)
+  'packages/application/src/document-service.ts',     // attempt-scoped batch ordinals (v2 §10.5)
+  'packages/application/src/sessions/unmoderated-caucus.ts', // capacity COMPARISON, not an identity
+  'packages/application/src/sessions/moderated-caucus.ts',   // within-step event ordinal (deterministic per step)
+  'packages/persistence/src/step-repository.ts',      // MAX only as INSERT OR IGNORE bootstrap seed
+  'packages/persistence/src/memory-repository.ts',    // MAX only as bootstrap seed
+  'packages/persistence/src/identity-repository.ts',  // atomic UPDATE..RETURNING allocator
+]);
+for (const file of collectTsFiles(join(ROOT, 'packages'), [])) {
+  const rel = REL(file);
+  const source = readFileSync(file, 'utf8');
+  // Prose in comments must not trip the pattern checks: strip block
+  // comments and full-line comments before matching.
+  const codeOnly = source.replace(/\/\*[\s\S]*?\*\//g, '').split('\n').filter((line) => !line.trim().startsWith('//')).join('\n');
+  // §13.1 mirror authority: mutable columns read off the mirror alias `d`
+  // in a statement that reads from committee_documents.
+  if (!MIRROR_AUTHORITY_ALLOW.has(rel)) {
+    const mirrorRead = /(?:SELECT|JOIN|WHERE)[\s\S]{0,400}?\bd\.(status|edit_mode|current_revision|assigned_symbol|submitted_revision|submitted_step_id|approved_step_id|reviewed_step_id)\b[\s\S]{0,200}?FROM committee_documents d\b/.test(codeOnly);
+    if (mirrorRead) {
+      console.error(`${rel}: forbidden live read of a mutable mirror column off committee_documents (v2 §13.1 — read the branch head)`);
+      violations += 1;
+    }
+    if (/FROM committee_document_roles/.test(codeOnly)) {
+      console.error(`${rel}: forbidden live read of committee_document_roles (v2 §13.1 — read committee_document_branch_roles; global history is auditRoleDelegateIds)`);
+      violations += 1;
+    }
+  }
+  // §13.2 identity patterns.
+  if (!IDENTITY_PATTERN_ALLOW.has(rel)) {
+    // The MAX+1 pattern is permitted ONLY as the §1.6 bootstrap seed
+    // (INSERT OR IGNORE ... SELECT MAX(revision)+1 when no sequence row
+    // exists). Everything else is prohibited.
+    const maxPlus1 = /COALESCE\(MAX\([^)]*\)\s*,\s*0\)\s*\+\s*1|MAX\([a-z_]+\)\s*\+\s*1/g;
+    for (const match of codeOnly.matchAll(maxPlus1)) {
+      const before = codeOnly.slice(Math.max(0, match.index - 120), match.index);
+      if (/INSERT\s+OR\s+IGNORE/.test(before)) continue;
+      console.error(`${rel}: prohibited identity derivation MAX(...)+1 (v2 §13.2 — use an atomic namespace allocator)`);
+      violations += 1;
+    }
+    if (/\.length\s*\+\s*1/.test(codeOnly)) {
+      console.error(`${rel}: prohibited identity derivation .length + 1 (v2 §13.2)`);
+      violations += 1;
+    }
+    if (/COUNT\(\*\)\s*\+\s*1/.test(codeOnly)) {
+      console.error(`${rel}: prohibited identity derivation COUNT(*)+1 (v2 §13.2)`);
+      violations += 1;
+    }
+  }
+  // §13.3 command-state id must embed branch identity.
+  const csInsert = source.indexOf('INSERT OR IGNORE INTO timeline_command_states');
+  if (csInsert !== -1 && !source.slice(csInsert, csInsert + 400).includes('branchId')) {
+    console.error(`${rel}: timeline_command_states insert lacks branch identity in the id (v2 §13.3 — two branches can collide)`);
+    violations += 1;
+  }
+  // §13.4 literal NULL ownership in new branch-sensitive inserts.
+  for (const table of ['participation_windows', 'step_attempts']) {
+    const re = new RegExp(`INSERT(?: OR IGNORE)? INTO ${table}[^;]{0,400}?NULL`, 'g');
+    for (const match of source.matchAll(re)) {
+      const lineStart = source.lastIndexOf('\n', match.index) + 1;
+      const line = source.slice(lineStart, source.indexOf('\n', match.index));
+      if (!/legacy|bootstrap/.test(line)) {
+        console.error(`${rel}: INSERT INTO ${table} writes literal NULL ownership without a legacy/bootstrap marker (v2 §13.4)`);
+        violations += 1;
+      }
+    }
+  }
+}
+
 if (violations > 0) {
   console.error(`\ncheck-architecture: ${violations} boundary violation(s).`);
   process.exit(1);

@@ -7,7 +7,7 @@
  */
 import type { Database } from 'better-sqlite3';
 
-export const IDENTITY_NAMESPACES = ['committee_document', 'committee_session', 'deliberation_room', 'draft_resolution_question', 'timeline_branch', 'delegate_control_assignment'] as const;
+export const IDENTITY_NAMESPACES = ['committee_document', 'committee_session', 'deliberation_room', 'draft_resolution_question', 'timeline_branch', 'delegate_control_assignment', 'preparation_round'] as const;
 export type IdentityNamespace = (typeof IDENTITY_NAMESPACES)[number];
 
 export class IdentityRepository {

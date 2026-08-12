@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { IdentityRepository } from './identity-repository.js';
 import type {
   PreparationDelegateStatus,
   PreparationFeedPage,
@@ -31,7 +32,9 @@ export class PreparationRepository {
   }
 
   beginRound(runId: string, delegateIds: string[]): { id: string; ordinal: number } {
-    const ordinal = Number((this.db.prepare('SELECT COALESCE(MAX(ordinal),0)+1 AS ordinal FROM preparation_rounds WHERE run_id=?').get(runId) as { ordinal: number }).ordinal);
+    // v2 Task 8 (§10.4): round ordinals come from the durable
+    // preparation_round namespace — never MAX(ordinal)+1 over rows.
+    const ordinal = new IdentityRepository(this.db).reserve(runId, 'preparation_round');
     const id = `pr_${randomUUID().replaceAll('-', '')}`;
     this.db.prepare("INSERT INTO preparation_rounds(id,run_id,ordinal,status,delegate_ids_json,started_at) VALUES(?,?,?,'running',?,?)").run(id, runId, ordinal, JSON.stringify(delegateIds), now());
     return { id, ordinal };

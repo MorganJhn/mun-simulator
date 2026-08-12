@@ -317,7 +317,7 @@ export class SubstreamRepository {
     // column) — the per-document N+1 reads are gone.
     const documentRevisions = documentIds.length === 0
       ? []
-      : this.db.prepare(`SELECT r.* FROM committee_document_revisions r JOIN committee_documents d ON d.id = r.document_id AND d.run_id = ? AND r.document_id IN (${documentIds.map(() => '?').join(',')}) AND r.revision = d.current_revision`).all(runId, ...documentIds) as Array<Record<string, unknown>>;
+      : this.db.prepare(`SELECT r.* FROM committee_document_revisions r JOIN committee_documents d ON d.id = r.document_id AND d.run_id = ? AND r.document_id IN (${documentIds.map(() => '?').join(',')}) AND r.revision = (SELECT h.current_revision FROM committee_document_branch_heads h WHERE h.run_id = d.run_id AND h.document_id = d.id AND h.branch_id = (SELECT active_branch_id FROM runs WHERE id = d.run_id))`).all(runId, ...documentIds) as Array<Record<string, unknown>>;
     const documentCount = (this.db.prepare('SELECT COUNT(*) AS n FROM committee_documents WHERE run_id=?').get(runId) as { n: number }).n;
     return {
       rooms,
@@ -487,8 +487,10 @@ export class SubstreamRepository {
 
   documentHead(runId: string, documentId: string): Record<string, unknown> | undefined {
     const { pred } = this.roomLineage(runId);
-    // §timeline-064 Task 3: head revision from the ACTIVE branch's head row.
-    return this.db.prepare(`SELECT d.id,d.title,d.topic,COALESCE(h.current_revision,d.current_revision) AS current_revision,d.primary_room_id
+    // §timeline-064 Task 3: head revision from the ACTIVE branch's head row
+    // (fail closed — no mirror fallback; every document has a head after
+    // migration 068).
+    return this.db.prepare(`SELECT d.id,d.title,d.topic,h.current_revision,d.primary_room_id
       FROM committee_documents d JOIN resolution_steps s ON s.id=d.created_step_id
       LEFT JOIN committee_document_branch_heads h ON h.run_id=d.run_id AND h.document_id=d.id AND h.branch_id=(SELECT active_branch_id FROM runs WHERE id=d.run_id)
       WHERE d.id=? AND d.run_id=? AND (d.created_step_id IS NULL OR ${pred.sql})`).get(documentId, runId, ...pred.params) as Record<string, unknown> | undefined;

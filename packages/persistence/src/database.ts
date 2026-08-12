@@ -106,6 +106,7 @@ export class SqliteDatabaseKernel {
     68: '068_document_branch_head_backfill_repair.sql',
     69: '069_identity_namespace_completion.sql',
     70: '070_command_state_branch_identity.sql',
+    71: '071_preparation_round_sequence.sql',
   };
 
   private applyMigrations(): void {

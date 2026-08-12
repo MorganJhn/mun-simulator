@@ -20,7 +20,7 @@ Baseline commit: `ecd57c7`. Rule: every defect gets a regression test first; sec
 | 8  | Explicit staged execution state | done — StagedExecutionState (see report) |
 | 9  | Durable identity allocation | done — run_identity_sequences (migration 055) + IdentityRepository (see report) |
 | 10 | Branch-scoped agent-session lineage | done — branch_id + branch-scoped uniqueness (see report) |
-| 11 | Rollback artifact semantics audit | todo |
+| 11 | Rollback artifact semantics audit | done — truthful abandoned statuses + session lineage (see report) |
 | 12 | Canonical journey command contract | todo |
 | 13 | Declarative settings completion | todo |
 | 14 | Remove public view completely | todo |
@@ -151,6 +151,32 @@ participate in the same protocol. Tests: 8 classification unit cases.
 - chair commands: opens/closes/adjourns session / rejects stale expectations / computes capabilities from committed state only / records canonical request hash
 
 ## Notes
+
+## §11 report — rollback artifact semantics audit
+
+**Audit of every `TimelineCommandService.rollback()` mutation** (classification →
+behavior):
+
+| Artifact | Class | Rollback behavior |
+|---|---|---|
+| committee_documents | branch-owned mutable head | heads restored to the checkpoint; post-fork docs marked `withdrawn`+`frozen` (not deleted); revision history preserved |
+| committee_document_roles | branch-owned mutable head | restored from manifest (roles carry no history table) |
+| research/notebook revisions | run-owned immutable history | checkpoint revision COPIED as a new head revision (append-only; never truncated) |
+| run_document_policy_state | branch-owned | per-branch upsert |
+| agent_sessions (+provider_messages, context_telemetry) | branch-owned | §10: archived (never deleted), selected by branch |
+| committee_sessions | branch-owned | **was**: false-normal `closed` with fabricated `closed_step_id` — **now**: `abandoned`, `closed_step_id=NULL` (migration 057 adds branch_id; backfilled from the opening step; one-open-session index is now per (run, branch)) |
+| run_scheduled_session_instances | branch-owned | **was**: false `complete` — **now**: `abandoned` |
+| active attempts | attempt-owned transient | rollback refuses while an attempt is active (`run_busy`) |
+| tool_calls / activities / trace nodes / ballots / draws / exports | run-owned immutable history | untouched |
+
+No "close everything open for this run" statements remain — every mutation
+targets lineage (branch_id) or immutable history.
+
+**Tests**: agent-session-lineage.test.ts extended — mid-session boundary pause,
+rollback, then: open committee session → `abandoned` with NULL closed_step_id
+(no fabricated close), scheduled instance → `abandoned` (never false
+`complete`), branch B opens its own session (per-branch index, no collision).
+mock-run 12/12, unit suite at the pre-existing 19/526.
 
 ## §10 report — branch-scoped agent session lineage
 

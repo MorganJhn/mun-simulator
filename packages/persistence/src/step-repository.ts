@@ -230,7 +230,11 @@ for(const fresh of effects.startFreshConferenceSessions??[]){const active=this.s
 for (const open of effects.sessionOpens ?? []) {
   const session = open.session;
   const originRefId = session.origin.type === 'passed_motion' ? session.origin.motionId : session.origin.type === 'chair_command' ? session.origin.chairCommandId : null;
-  this.stmt('INSERT INTO committee_sessions(id,run_id,session_kind,status,stage,topic,total_seconds,remaining_seconds,origin_type,origin_ref_id,suspended_phase,return_phase,config_json,opened_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(session.id, runId, session.kind, session.status, session.stage, session.topic, session.totalSeconds, session.remainingSeconds, session.origin.type, originRefId, session.suspendedPhase, session.returnPhase, JSON.stringify(session), stepId, timestamp);
+  // §11: the opening step owns the session's lineage — branch_id is the
+  // committed step's branch (stepOwnership inside this transaction).
+  const sessionLineage = this.timelines.stepOwnership(runId).branchId;
+  if (sessionLineage === null) throw new Error('A session open requires an active timeline branch.');
+  this.stmt('INSERT INTO committee_sessions(id,run_id,branch_id,session_kind,status,stage,topic,total_seconds,remaining_seconds,origin_type,origin_ref_id,suspended_phase,return_phase,config_json,opened_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(session.id, runId, sessionLineage, session.kind, session.status, session.stage, session.topic, session.totalSeconds, session.remainingSeconds, session.origin.type, originRefId, session.suspendedPhase, session.returnPhase, JSON.stringify(session), stepId, timestamp);
 }
 for (const update of effects.sessionUpdates ?? []) {
   const changed = this.stmt("UPDATE committee_sessions SET stage=?,remaining_seconds=?,config_json=?,status=COALESCE(?,status) WHERE id=? AND status IN ('opening','active','closing')").run(update.stage, update.remainingSeconds, update.stateJson, update.status ?? null, update.sessionId);

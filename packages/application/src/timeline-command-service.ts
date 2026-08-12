@@ -120,13 +120,16 @@ export class TimelineCommandService {
       // selects by the run's current branch, so old lineage never
       // materializes into prompts while remaining inspectable.
       this.store.db.prepare("UPDATE agent_sessions SET status='archived' WHERE run_id=? AND branch_id<>?").run(runId, branch.id);
-      // §rollback-sessions: the one_open_session_per_run partial unique
-      // index forbids a second open committee session — the rolled-back
-      // branch's open session (and its scheduled instance) is CLOSED so
-      // the new timeline can open its own. History stays intact (read-only).
+      // §11: abandoned-branch artifacts must never be REWRITTEN to look
+      // normally completed. A session the rollback interrupted was not
+      // closed by procedure (no closing step, no final state) and a
+      // scheduled instance it abandoned was not completed — both are marked
+      // `abandoned` (a truthful historical status; the partial unique index
+      // only covers opening/active/closing, so the fresh branch opens its
+      // own session and instance without interference).
       const rollbackNow = new Date().toISOString();
-      this.store.db.prepare("UPDATE committee_sessions SET status='closed',closed_step_id=COALESCE(closed_step_id,opened_step_id),completed_at=? WHERE run_id=? AND status IN ('opening','active','closing')").run(rollbackNow, runId);
-      this.store.db.prepare("UPDATE run_scheduled_session_instances SET status='complete',completed_at=? WHERE run_id=? AND branch_id<>? AND status='open'").run(rollbackNow, runId, branch.id);
+      this.store.db.prepare("UPDATE committee_sessions SET status='abandoned',closed_step_id=NULL,completed_at=? WHERE run_id=? AND branch_id<>? AND status IN ('opening','active','closing')").run(rollbackNow, runId, branch.id);
+      this.store.db.prepare("UPDATE run_scheduled_session_instances SET status='abandoned',completed_at=? WHERE run_id=? AND branch_id<>? AND status='open'").run(rollbackNow, runId, branch.id);
       this.store.timelines.activateBranch(runId, branch.id, checkpoint.id);
       const state = structuredClone(checkpoint.state) as unknown as ProceduralState;
       state.activeSession = null;

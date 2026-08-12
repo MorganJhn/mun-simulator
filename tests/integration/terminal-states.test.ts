@@ -54,7 +54,8 @@ function enterSessionStage(store: HarnessDatabase, runId: string, stage: string,
   const remainingSeconds = overrides.remainingSeconds ?? 240;
   state.activeSession = { id: sessionId, kind: 'moderated_caucus', stage, status: 'active', topic: 'Test', totalSeconds: 300, remainingSeconds, origin: { type: 'scenario_fallback' }, suspendedPhase: 'motion_validation', returnPhase: 'motion_window', openedStepSeq: 1, speakerSeconds: 60, priorSpeakerId: null, currentSpeakerId: overrides.currentSpeakerId ?? null };
   state.sessionCount = 1;
-  store.db.prepare('INSERT INTO committee_sessions(id,run_id,session_kind,status,stage,topic,total_seconds,remaining_seconds,origin_type,origin_ref_id,suspended_phase,return_phase,config_json,opened_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING').run(sessionId, runId, 'moderated_caucus', 'active', stage, 'Test', 300, remainingSeconds, 'scenario_fallback', null, 'motion_validation', 'motion_window', JSON.stringify(state.activeSession), null, new Date().toISOString());
+  const sessionBranch = store.timelines.activeBranch(runId)!.id;
+  store.db.prepare('INSERT INTO committee_sessions(id,run_id,branch_id,session_kind,status,stage,topic,total_seconds,remaining_seconds,origin_type,origin_ref_id,suspended_phase,return_phase,config_json,opened_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING').run(sessionId, runId, sessionBranch, 'moderated_caucus', 'active', stage, 'Test', 300, remainingSeconds, 'scenario_fallback', null, 'motion_validation', 'motion_window', JSON.stringify(state.activeSession), null, new Date().toISOString());
   store.db.prepare("UPDATE runs SET phase='session_execution',state_json=? WHERE id=?").run(JSON.stringify(state), runId);
 }
 

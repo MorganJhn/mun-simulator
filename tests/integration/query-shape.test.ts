@@ -108,8 +108,9 @@ describe('query shape (§52): bounded repository reads', () => {
   it('loadUnmoderatedCycleSnapshot never loads closed or dormant rooms', async () => {
     const { store, runId, stepId } = await boot();
     // The sessions exist so parent_session_id satisfies its FK.
-    store.db.prepare("INSERT INTO committee_sessions(id,run_id,session_kind,status,stage,topic,total_seconds,remaining_seconds,origin_type,suspended_phase,return_phase,config_json,created_at) VALUES('sess_qshape',?,?,?,?,?,?,?,?,'none','none','{}',?)").run(runId, 'unmoderated_caucus', 'closed', 'cycle_open', 'Fixture session', 600, 600, 'motion', new Date().toISOString());
-    store.db.prepare("INSERT INTO committee_sessions(id,run_id,session_kind,status,stage,topic,total_seconds,remaining_seconds,origin_type,suspended_phase,return_phase,config_json,created_at) VALUES('sess_other',?,?,?,?,?,?,?,?,'none','none','{}',?)").run(runId, 'unmoderated_caucus', 'closed', 'cycle_open', 'Other session', 600, 600, 'motion', new Date().toISOString());
+    const shapeBranch = store.timelines.activeBranch(runId)!.id;
+    store.db.prepare("INSERT INTO committee_sessions(id,run_id,branch_id,session_kind,status,stage,topic,total_seconds,remaining_seconds,origin_type,suspended_phase,return_phase,config_json,created_at) VALUES('sess_qshape',?,?,?,?,?,?,?,?,?,'none','none','{}',?)").run(runId, shapeBranch, 'unmoderated_caucus', 'closed', 'cycle_open', 'Fixture session', 600, 600, 'motion', new Date().toISOString());
+    store.db.prepare("INSERT INTO committee_sessions(id,run_id,branch_id,session_kind,status,stage,topic,total_seconds,remaining_seconds,origin_type,suspended_phase,return_phase,config_json,created_at) VALUES('sess_other',?,?,?,?,?,?,?,?,?,'none','none','{}',?)").run(runId, shapeBranch, 'unmoderated_caucus', 'closed', 'cycle_open', 'Other session', 600, 600, 'motion', new Date().toISOString());
     insertRoom(store, runId, stepId, 'room_active', 'active');
     insertRoom(store, runId, stepId, 'room_forming', 'forming');
     insertRoom(store, runId, stepId, 'room_idle', 'idle_for_cycle');

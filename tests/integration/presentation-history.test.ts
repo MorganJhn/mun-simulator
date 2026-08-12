@@ -38,8 +38,9 @@ describe('§17 presentation history association (DOC-03)', () => {
     const sessions = ['ses_a1', 'ses_b1', 'ses_a2'].map((id, index) => {
       const documentId = id.startsWith('ses_a') ? 'doc_a' : 'doc_b';
       const config = { id: `${runId}_${id}`, kind: 'draft_resolution_presentation', stage: 'closing', status: 'completed', topic: 't', totalSeconds: 300, remainingSeconds: 0, origin: { type: 'passed_motion' }, suspendedPhase: 'motion_window', returnPhase: 'motion_window', openedStepSeq: 1, draftResolutionId: documentId, approvedRevision: index + 1, presentingSponsorIds: [], leadSponsorId: delegateA, presentationCompleted: true, questionCount: 0, maxQuestions: 2, selectedQuestionCounts: {}, pendingQuestionIds: [], activeQuestionId: null };
-      store.db.prepare('INSERT INTO committee_sessions(id,run_id,session_kind,status,stage,topic,total_seconds,remaining_seconds,origin_type,origin_ref_id,suspended_phase,return_phase,config_json,opened_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-        .run(config.id, runId, 'draft_resolution_presentation', 'completed', 'closing', 't', 300, 0, 'passed_motion', null, 'motion_window', 'motion_window', JSON.stringify(config), `${runId}_step_000001`, now);
+      const sessionBranch = store.timelines.activeBranch(runId)!.id;
+      store.db.prepare('INSERT INTO committee_sessions(id,run_id,branch_id,session_kind,status,stage,topic,total_seconds,remaining_seconds,origin_type,origin_ref_id,suspended_phase,return_phase,config_json,opened_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+        .run(config.id, runId, sessionBranch, 'draft_resolution_presentation', 'completed', 'closing', 't', 300, 0, 'passed_motion', null, 'motion_window', 'motion_window', JSON.stringify(config), `${runId}_step_000001`, now);
       return { id: config.id, documentId };
     });
 

@@ -39,17 +39,20 @@ describe('§10 agent session lineage', () => {
       if (++openSteps > 40) throw new Error('Conference sessions never opened.');
     }
     // Drive conference activity on branch A until tool messages are
-    // committed, then settle the run at a hold (rollback requires a paused
-    // run). advanceOneStep's automation resolves holds as it goes, so the
-    // message loop exits while the run is still mid-session.
+    // committed and a committee session is OPEN (mid-session) — then pause
+    // the run like a boundary pause so the rollback has genuinely open
+    // artifacts to abandon (an automation session_hold pause has nothing
+    // open — the session closed by procedure).
     let steps = 0;
     for (;;) {
       const committed = (store.db.prepare("SELECT COUNT(*) AS n FROM provider_messages pm JOIN agent_sessions s ON s.id=pm.session_id WHERE s.run_id=? AND s.phase='conference' AND pm.record_state='committed'").get(runId) as { n: number }).n;
-      if (committed > 0) break;
+      const openSession = (store.db.prepare("SELECT COUNT(*) AS n FROM committee_sessions WHERE run_id=? AND status IN ('opening','active','closing')").get(runId) as { n: number }).n;
+      if (committed > 0 && openSession > 0) break;
       if (steps++ > 80) throw new Error('Conference messages never committed on branch A.');
       await app.advanceOneStep(runId);
     }
-    await app.runToPause(runId);
+    // Boundary pause: quiescent but mid-session.
+    store.db.prepare("UPDATE runs SET status='paused' WHERE id=?").run(runId);
 
     const sessionsA = branchSessions(store, runId, branchA.id);
     expect(sessionsA.length).toBeGreaterThan(0);
@@ -62,11 +65,9 @@ describe('§10 agent session lineage', () => {
     const messagesBefore = (store.db.prepare(`SELECT COUNT(*) AS n FROM provider_messages WHERE session_id IN (${conferenceIdsA.map(() => '?').join(',')}) AND record_state='committed'`).get(...conferenceIdsA) as { n: number }).n;
     expect(messagesBefore).toBeGreaterThan(0);
 
-    // 2. Rollback to the preparation checkpoint — the run must be paused.
-    if (app.getRun(runId).status !== 'paused') {
-      await app.runToPause(runId);
-    }
+    // 2. Rollback to the preparation checkpoint — the run is paused.
     const current = app.getRun(runId);
+    expect(current.status).toBe('paused');
     const checkpoint = store.db.prepare("SELECT id FROM run_phase_checkpoints WHERE run_id=? AND checkpoint_kind='preparation' ORDER BY created_at DESC LIMIT 1").get(runId) as { id: string } | undefined;
     expect(checkpoint).toBeDefined();
     const scheduledInstance = (store.state(runId) as { scheduledSession?: { instanceId: string | null } | null }).scheduledSession?.instanceId ?? null;
@@ -87,6 +88,22 @@ describe('§10 agent session lineage', () => {
     for (const session of preserved.filter((s) => s.phase === 'conference')) expect(session.status).toBe('archived');
     const messagesAfter = (store.db.prepare(`SELECT COUNT(*) AS n FROM provider_messages WHERE session_id IN (${conferenceIdsA.map(() => '?').join(',')})`).get(...conferenceIdsA) as { n: number }).n;
     expect(messagesAfter).toBe(messagesBefore);
+
+    // §11: abandoned-branch committee artifacts are marked ABANDONED, never
+    // rewritten as normally closed/completed. The open committee session
+    // (branch A lineage) and its scheduled instance lose no history and
+    // carry no fabricated closing step.
+    const committeeRows = store.db.prepare('SELECT status,closed_step_id,opened_step_id FROM committee_sessions WHERE run_id=?').all(runId) as Array<{ status: string; closed_step_id: string | null; opened_step_id: string | null }>;
+    const abandonedCommittee = committeeRows.filter((row) => row.status === 'abandoned');
+    expect(abandonedCommittee.length).toBeGreaterThan(0);
+    for (const row of abandonedCommittee) expect(row.closed_step_id).toBeNull();
+    const falselyClosed = committeeRows.filter((row) => row.status === 'closed' && row.closed_step_id === null && row.opened_step_id !== null);
+    expect(falselyClosed).toHaveLength(0);
+    const scheduledRows = store.db.prepare('SELECT status FROM run_scheduled_session_instances WHERE run_id=?').all(runId) as Array<{ status: string }>;
+    const abandonedScheduled = scheduledRows.filter((row) => row.status === 'abandoned');
+    expect(abandonedScheduled.length).toBeGreaterThan(0);
+    expect(scheduledRows.some((row) => row.status === 'abandoned')).toBe(true);
+    expect(scheduledRows.every((row) => ['open', 'complete', 'abandoned'].includes(row.status))).toBe(true);
 
     // 6. Branch B re-runs the conference — fresh sessions, generation 1
     // reused WITHOUT a unique collision.

@@ -90,7 +90,7 @@ async function buildScaleRun(): Promise<{ store: HarnessDatabase; app: HarnessAp
   // 1,000 room messages in one open room.
   {
     // §corrective S11: the room belongs to a session (parent_session_id FK).
-    store.db.prepare("INSERT INTO committee_sessions(id,run_id,session_kind,status,stage,topic,total_seconds,remaining_seconds,origin_type,suspended_phase,return_phase,config_json,created_at) VALUES('sess_scale',?,?,?,?,?,?,?,?,'none','none','{}',?)").run(run.id, 'unmoderated_caucus', 'closed', 'cycle_open', 'Scale session', 600, 600, 'motion', now());
+    store.db.prepare("INSERT INTO committee_sessions(id,run_id,branch_id,session_kind,status,stage,topic,total_seconds,remaining_seconds,origin_type,suspended_phase,return_phase,config_json,created_at) VALUES('sess_scale',?,?,?,?,?,?,?,?,?,'none','none','{}',?)").run(run.id, store.timelines.activeBranch(run.id)!.id, 'unmoderated_caucus', 'closed', 'cycle_open', 'Scale session', 600, 600, 'motion', now());
     store.db.prepare(
       "INSERT INTO deliberation_rooms(id,run_id,kind,title,purpose,access,persistence,status,created_by_delegate_id,host_delegate_id,parent_session_id,primary_document_id,max_members,latest_room_seq,turns_used,total_turn_limit,idle_cycles,created_step_seq,closed_step_seq,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,?,0,1,NULL,'committed',?)",
     ).run('room_scale', run.id, 'negotiation', 'Scale room', 'Purpose', 'open', 'persistent', 'active', delegates[0]!.id, delegates[0]!.id, 'sess_scale', null, 4, 10, now());

@@ -92,6 +92,7 @@ export class SqliteDatabaseKernel {
     54: '054_add_provider_incident_details.sql',
     55: '055_add_identity_sequences.sql',
     56: '056_add_agent_session_lineage.sql',
+    57: '057_add_committee_session_lineage.sql',
   };
 
   private applyMigrations(): void {

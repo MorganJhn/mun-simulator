@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ExecutionError } from '../../packages/application/src/execution.js';
-import { preparationFailureDisposition, settlementPolicy } from '../../packages/application/src/execution/settlement-policy.js';
+import { preparationCircuitDecision, preparationFailureDisposition, preparationParkDecision, settlementPolicy } from '../../packages/application/src/execution/settlement-policy.js';
 import { ProviderHttpError, providerFailureCodeForStatus } from '../../packages/providers/src/http-error.js';
 import { toExecutionError } from '../../packages/application/src/execution.js';
 
@@ -97,6 +97,73 @@ describe('preparation failure disposition (§20)', () => {
       expect(d.incidentKind).toBeNull();
       expect(d.affectsCircuit).toBe(false);
     }
+  });
+  // §20 TABLE-DRIVEN policy matrix: every failure kind × its five effects
+  // (increment transient count / park immediately / reset after success /
+  // open a round-level circuit / never affect the circuit).
+  const dispositionMatrix: Array<{ kind: string; status?: number; incidentKind: string | null; transient: boolean; config: boolean; deterministicRejection: boolean; nonProvider: boolean; affectsCircuit: boolean }> = [
+    { kind: 'provider_transport', incidentKind: 'provider_transport', transient: true, config: false, deterministicRejection: false, nonProvider: false, affectsCircuit: true },
+    { kind: 'provider_timeout', incidentKind: 'provider_timeout', transient: true, config: false, deterministicRejection: false, nonProvider: false, affectsCircuit: true },
+    { kind: 'provider_rate_limited', incidentKind: 'provider_rate_limited', transient: true, config: false, deterministicRejection: false, nonProvider: false, affectsCircuit: true },
+    { kind: 'provider_unavailable', incidentKind: 'provider_unavailable', transient: true, config: false, deterministicRejection: false, nonProvider: false, affectsCircuit: true },
+    { kind: 'provider_configuration', incidentKind: 'provider_configuration', transient: false, config: true, deterministicRejection: false, nonProvider: false, affectsCircuit: true },
+    { kind: 'provider_request_rejected', status: 400, incidentKind: 'provider_request_rejected', transient: true, config: false, deterministicRejection: false, nonProvider: false, affectsCircuit: true },
+    { kind: 'provider_request_rejected', status: 401, incidentKind: 'provider_configuration', transient: false, config: true, deterministicRejection: false, nonProvider: false, affectsCircuit: true },
+    { kind: 'provider_request_rejected', status: 403, incidentKind: 'provider_configuration', transient: false, config: true, deterministicRejection: false, nonProvider: false, affectsCircuit: true },
+    { kind: 'provider_request_rejected', status: 408, incidentKind: 'provider_request_rejected', transient: false, config: false, deterministicRejection: true, nonProvider: false, affectsCircuit: true },
+    { kind: 'provider_request_rejected', status: 422, incidentKind: 'provider_request_rejected', transient: false, config: false, deterministicRejection: true, nonProvider: false, affectsCircuit: true },
+    { kind: 'provider_request_rejected', status: 500, incidentKind: 'provider_request_rejected', transient: false, config: false, deterministicRejection: true, nonProvider: false, affectsCircuit: true },
+    { kind: 'provider_request_rejected', incidentKind: 'provider_request_rejected', transient: false, config: false, deterministicRejection: true, nonProvider: false, affectsCircuit: true },
+    { kind: 'validation_failure', incidentKind: null, transient: false, config: false, deterministicRejection: false, nonProvider: true, affectsCircuit: false },
+    { kind: 'fenced', incidentKind: null, transient: false, config: false, deterministicRejection: false, nonProvider: true, affectsCircuit: false },
+    { kind: 'hold_required', incidentKind: null, transient: false, config: false, deterministicRejection: false, nonProvider: true, affectsCircuit: false },
+    { kind: 'context_hard_stop', incidentKind: null, transient: false, config: false, deterministicRejection: false, nonProvider: true, affectsCircuit: false },
+    { kind: 'activity_failure', incidentKind: null, transient: false, config: false, deterministicRejection: false, nonProvider: true, affectsCircuit: false },
+    { kind: 'terminal_run_failure', incidentKind: null, transient: false, config: false, deterministicRejection: false, nonProvider: true, affectsCircuit: false },
+    { kind: 'cancelled', incidentKind: null, transient: false, config: false, deterministicRejection: false, nonProvider: true, affectsCircuit: false },
+    { kind: 'lease_lost', incidentKind: null, transient: false, config: false, deterministicRejection: false, nonProvider: true, affectsCircuit: false },
+  ];
+  it('policy matrix: every failure kind has exactly the documented effects', () => {
+    for (const row of dispositionMatrix) {
+      const d = preparationFailureDisposition(failure(row.kind as never, 'boom', row.status !== undefined ? { status: row.status } : undefined));
+      expect(d, `${row.kind}${row.status !== undefined ? ` ${row.status}` : ''}`).toMatchObject({
+        incidentKind: row.incidentKind, transient: row.transient, config: row.config, deterministicRejection: row.deterministicRejection, nonProvider: row.nonProvider, affectsCircuit: row.affectsCircuit,
+      });
+    }
+  });
+  it('park decision: config/deterministic park immediately; transients park only at 3 consecutive', () => {
+    const config = preparationFailureDisposition(failure('provider_configuration'));
+    const deterministic = preparationFailureDisposition(failure('provider_request_rejected', 'x', { status: 422 }));
+    const transient = preparationFailureDisposition(failure('provider_transport'));
+    expect(preparationParkDecision(config, 1)).toBe(true);
+    expect(preparationParkDecision(deterministic, 1)).toBe(true);
+    expect(preparationParkDecision(transient, 1)).toBe(false);
+    expect(preparationParkDecision(transient, 2)).toBe(false);
+    expect(preparationParkDecision(transient, 3)).toBe(true);
+    expect(preparationParkDecision(transient, 4)).toBe(true);
+    expect(() => preparationParkDecision(preparationFailureDisposition(failure('validation_failure')), 1)).toThrow();
+  });
+  it('circuit decision: config opens; meltdown opens; majority-of-pending opens; a clean round re-arms', () => {
+    const t = (delegateId: string) => ({ kind: 'provider_transport', delegateId });
+    const c = (delegateId: string) => ({ kind: 'provider_configuration', delegateId });
+    // A clean round never opens the circuit.
+    expect(preparationCircuitDecision([], 5)).toBe(false);
+    // A single transient failure never opens it either.
+    expect(preparationCircuitDecision([t('a')], 5)).toBe(false);
+    // Any config failure opens immediately.
+    expect(preparationCircuitDecision([c('a')], 5)).toBe(true);
+    // ≥3 failures across ≥2 delegates (infrastructure meltdown) opens.
+    expect(preparationCircuitDecision([t('a'), t('a'), t('b')], 5)).toBe(true);
+    // A delegate fails at most once per round, so ≥3 failures always span
+    // ≥3 distinct delegates — the "3 on one delegate" input is impossible.
+    // Majority of still-pending delegates (ceil): 2 failures with 2 or 3
+    // pending opens; 2 with 4 pending opens (half, rounding up); 2 with 5
+    // pending stays below the majority.
+    expect(preparationCircuitDecision([t('a'), t('b')], 2)).toBe(true);
+    expect(preparationCircuitDecision([t('a'), t('b')], 3)).toBe(true);
+    expect(preparationCircuitDecision([t('a'), t('b')], 4)).toBe(true);
+    expect(preparationCircuitDecision([t('a'), t('b')], 5)).toBe(false);
+    expect(preparationCircuitDecision([t('a'), t('b')], 0)).toBe(false);
   });
 });
 

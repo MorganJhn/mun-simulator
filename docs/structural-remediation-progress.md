@@ -29,7 +29,7 @@ Baseline commit: `ecd57c7`. Rule: every defect gets a regression test first; sec
 | 17 | Provider error metadata | §17 core done (http-error.ts + migration 054) |
 | 18 | Session/document status semantics audit | done — rollback statuses truthful (abandoned/withdrawn), accounted in queries/integrity/exports/diagnostics/tests (see report) |
 | 19 | Active session history normalization | done — ledger-tracked repairs, balanced-by-construction test, operator-visible (see report) |
-| 20 | Preparation failure/circuit policy | partial — regex classification removed; prep disposition typed |
+| 20 | Preparation failure/circuit policy | done — typed disposition + table-driven policy tests; park/circuit thresholds in the policy module (see report) |
 | 21 | Test baseline policy | in progress — integration baseline remediation (see report) |
 | 22 | New test categories | todo |
 | 23 | Migrations | todo (054+) |
@@ -151,6 +151,32 @@ participate in the same protocol. Tests: 8 classification unit cases.
 - chair commands: opens/closes/adjourns session / rejects stale expectations / computes capabilities from committed state only / records canonical request hash
 
 ## Notes
+
+## §20 report — preparation failure/circuit policy, table-driven
+
+- The disposition already used typed provider HTTP metadata (no regex on
+  error messages): 401/403 → configuration, 400 → gateway-transient,
+  other 4xx → deterministic rejection. Now fully table-tested.
+- Engine thresholds extracted from simulation-engine into the policy
+  module as pure helpers the engine calls:
+  - `preparationParkDecision(disposition, consecutiveFailures)` — config /
+    deterministic rejections park immediately; transient noise parks only
+    at 3 consecutive failures (a single transient failure never kills a
+    delegate for the rest of preparation).
+  - `preparationCircuitDecision(roundFailures, pendingCount)` — round-local:
+    any config failure opens; ≥3 failures across ≥2 delegates opens;
+    majority (ceil) of still-pending delegates opens; a clean round
+    re-arms.
+- Tests (settlement-policy.test.ts, 29 total): a 20-row disposition
+  MATRIX covering every failure kind × its five documented effects, park
+  thresholds, and the circuit table (config / meltdown / majority /
+  clean-round re-arm / impossible inputs documented).
+
+## §21 report (measurement pending) — baseline policy
+
+- Full-suite re-measurement started after §20; numbers to be recorded
+  here once the run completes (integration exceeds 30 min, so it runs in
+  the background; unit suite re-measured directly).
 
 ## §18 report — truthful rollback status semantics
 

@@ -119,3 +119,30 @@ export function preparationFailureDisposition(failure: ExecutionError): Preparat
       return { incidentKind: null, transient: false, config: false, deterministicRejection: false, nonProvider: true, affectsCircuit: false };
   }
 }
+
+// ---------------------------------------------------------------------------
+// §20 engine thresholds — pure, table-testable decision helpers.
+// ---------------------------------------------------------------------------
+
+/** Whether a delegate is parked after this round's failure: an auth/config
+ * rejection or deterministic 4xx parks immediately; transient noise parks
+ * only after 3 CONSECUTIVE failures — a single transient failure must never
+ * permanently block a delegate. */
+export function preparationParkDecision(disposition: PreparationFailureDisposition, consecutiveFailures: number): boolean {
+  if (disposition.nonProvider) throw new Error('Non-provider failures must propagate, never park.');
+  return disposition.config || disposition.deterministicRejection || consecutiveFailures >= 3;
+}
+
+/** Round-local circuit decision. The circuit is round-scoped: a clean round
+ * re-arms it, and only THIS round's failures can open it. Opens on:
+ *  - any provider_configuration failure (retrying cannot fix auth/capability
+ *    mismatches — the operator must intervene);
+ *  - ≥3 failures spread across ≥2 delegates (infrastructure meltdown);
+ *  - majority failure when delegates are still pending (threshold scales
+ *    with the remaining work so a small roster cannot be silently throttled). */
+export function preparationCircuitDecision(roundFailures: Array<{ kind: string; delegateId: string }>, pendingCount: number): boolean {
+  if (roundFailures.length === 0) return false;
+  const configFailure = roundFailures.some((f) => f.kind === 'provider_configuration');
+  const affected = new Set(roundFailures.map((f) => f.delegateId)).size;
+  return configFailure || (roundFailures.length >= 3 && affected >= 2) || (roundFailures.length >= 2 && pendingCount > 0 && roundFailures.length >= Math.ceil(pendingCount / 2));
+}

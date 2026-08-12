@@ -3,7 +3,7 @@ import type { ProviderToolCall, ProviderAdapter } from '../../providers/src/inde
 import { ActivityExecutor, isDeferredAnswer, type AttemptContext, type DeferredAnswer } from './activity-executor.js';
 import type { ToolLoopResult } from './execution/tool-loop.js';
 import { settleActivities, toExecutionError, STOP_NOW_REASON, type ActivitySettlement } from './execution.js';
-import { preparationFailureDisposition, settlementPolicy } from './execution/settlement-policy.js';
+import { preparationCircuitDecision, preparationFailureDisposition, preparationParkDecision, settlementPolicy } from './execution/settlement-policy.js';
 import { StepCommitter, type CommitResult, type ProceduralState } from './step-committer.js';
 import { reduceBallot, reduceMotionValidation, reduceMotionWindow, reducePreparation, reduceReset, type StepDecision } from './resolution-reducer.js';
 import { planCompaction, planNextStep } from './resolution-planner.js';
@@ -358,12 +358,13 @@ export class SimulationEngine {
           runId: run.id, delegateId: delegate.id, invocationId: null, failureKind: incidentKind, retryCount: run.config.provider.maxAttempts ?? 3, retryable: !disposition.config && !disposition.deterministicRejection, message: failure.message,
           details: { normalizedKind: failure.kind, originalCode: failure.code ?? null, httpStatus: failure.http?.status ?? null, fallbackUsed: false, responseSnippet: failure.http?.responseSnippet ?? null },
         });
-        // §recovery: park the delegate only after 3 consecutive failures (or
-        // an auth/config rejection or deterministic 4xx) — a single transient
-        // failure must never kill a delegate for the rest of preparation.
+        // §recovery (§20): park the delegate only after 3 consecutive failures
+        // (or an auth/config rejection or deterministic 4xx) — a single
+        // transient failure must never kill a delegate for the rest of
+        // preparation. The threshold lives in the typed policy, not inline.
         this.store.preparation.recordDelegateFailure(run.id,delegate.id);
         const failureCount=this.store.preparation.overview(run.id).delegates.find((item)=>item.delegateId===delegate.id)?.failureCount??1;
-        const park=disposition.config||disposition.deterministicRejection||failureCount>=3;
+        const park=preparationParkDecision(disposition,failureCount);
         this.store.preparation.setDelegateStatus(run.id,delegate.id,park?'blocked_provider':'validation_flagged',null);
         return {delegate,reason,continuation,finalization,sourceReads,failure,failureKind:incidentKind};
       }finally{
@@ -389,12 +390,10 @@ export class SimulationEngine {
     // failures can (re)open the circuit. Stale incidents must never pause a
     // resumed run again.
     const roundFailures=answers.filter((answer)=>answer.failure!==undefined);
-    const affected=new Set(roundFailures.map((answer)=>answer.delegate.id)).size;
-    const configFailure=roundFailures.some((answer)=>answer.failureKind==='provider_configuration');
     if (roundFailures.length === 0) this.store.preparation.setProviderState(run.id, 'closed', null);
-    const circuitOpen=configFailure||(roundFailures.length>=3&&affected>=2)||(roundFailures.length>=2&&pending.length>0&&roundFailures.length>=Math.ceil(pending.length/2));
+    const circuitOpen=preparationCircuitDecision(roundFailures.map((answer)=>({kind:answer.failureKind??'provider_transport',delegateId:answer.delegate.id})),pending.length);
     if(circuitOpen){
-      const reason=configFailure?'Provider configuration or capability mismatch.':'Provider infrastructure failures crossed the preparation safety threshold.';
+      const reason=roundFailures.some((answer)=>answer.failureKind==='provider_configuration')?'Provider configuration or capability mismatch.':'Provider infrastructure failures crossed the preparation safety threshold.';
       this.store.preparation.setProviderState(run.id,'open',reason);
       events.push(event('system','preparation.provider_paused',reason));
       return this.applyCommit(run,state,{type:'preparation.provider_paused',summary:reason,phase:'preparation',status:'paused',events,effects});

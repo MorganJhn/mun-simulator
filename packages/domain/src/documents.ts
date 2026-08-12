@@ -55,6 +55,28 @@ export interface ResolutionDocumentContent {
   operativeClauses: ResolutionClause[];
 }
 
+export interface DocumentBranchHeadView {
+  runId: string;
+  branchId: string;
+  documentId: string;
+  status: CommitteeDocumentStatus;
+  editMode: DocumentEditMode;
+  /** Resolved from the head revision's immutable content (branch-correct —
+   * title/topic are branch state carried by the head's revision pointer). */
+  title: string;
+  topic: string;
+  currentRevision: number;
+  submittedRevision: number | null;
+  submittedContentHash: string | null;
+  submittedStepId: string | null;
+  reviewedStepId: string | null;
+  approvedStepId: string | null;
+  rejectionCode: string | null;
+  rejectionSummary: string | null;
+  assignedSymbol: string | null;
+  updatedAt: string;
+}
+
 export interface CommitteeDocumentView {
   id: string;
   runId: string;

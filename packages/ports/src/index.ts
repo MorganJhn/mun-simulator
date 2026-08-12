@@ -6,7 +6,7 @@
  * ProviderPort / Clock / IdGenerator.
  */
 import type { MotionInput, MotionType, MotionView, RunStatus, RunView } from '../../contracts/src/index.js';
-import type { CommitteeDocumentRevisionView, CommitteeDocumentView } from '../../domain/src/documents.js';
+import type { DocumentBranchHeadView, CommitteeDocumentRevisionView, CommitteeDocumentView } from '../../domain/src/documents.js';
 import type { DocumentConflict } from '../../domain/src/document-operations.js';
 import type { PendingDocumentOperationResult, ProposedStepCommit } from '../../domain/src/resolution-outcome.js';
 import type { RunControlView, RunDesiredState, RunExecutionMode } from '../../domain/src/run-control.js';
@@ -259,6 +259,16 @@ export interface DocumentRepository {
   /** v2 Task 1: reserve the next durable revision number for a document —
    * globally unique and monotonic per document, independent of branch heads. */
   reserveDocumentRevision(documentId: string): number;
+
+  /** v2 Task 2: ONE authoritative live document-head API. Presence is proven
+   * by the head row's own identity column (a LEFT JOIN yields NULL, not
+   * undefined). Returns undefined when no provable head exists on the branch
+   * — callers must fail closed, never fall back to the legacy mirror. */
+  activeDocumentHead(runId: string, documentId: string): DocumentBranchHeadView | undefined;
+
+  documentHeadOnBranch(runId: string, branchId: string, documentId: string): DocumentBranchHeadView | undefined;
+
+  activeDocumentRoleDelegateIds(runId: string, documentId: string, role: 'sponsor' | 'signatory'): string[];
 
   currentRevision(runId: string, documentId: string): CommitteeDocumentRevisionView;
 

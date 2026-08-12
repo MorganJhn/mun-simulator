@@ -11,7 +11,7 @@ import type { Statement } from 'better-sqlite3';
 import { visibleLineageOf, visibleLineagePredicate } from './visible-lineage.js';
 import type { HeartbeatResult } from '../../ports/src/index.js';
 import type { RunStatus, RunView } from '../../contracts/src/index.js';
-import type { CommitteeDocumentRevisionView, CommitteeDocumentView } from '../../domain/src/documents.js';
+import type { DocumentBranchHeadView, CommitteeDocumentRevisionView, CommitteeDocumentView } from '../../domain/src/documents.js';
 import type { DocumentConflict } from '../../domain/src/document-operations.js';
 import type { DocumentContributionView } from '../../domain/src/document-templates.js';
 import type { PendingDocumentOperationResult } from '../../domain/src/resolution-outcome.js';
@@ -776,6 +776,63 @@ export class SqliteDocumentRepository implements DocumentRepository, DocumentOpe
       if (row === undefined) throw new Error(`No document ${documentId} for revision reservation.`);
       return row.revision;
     })();
+  }
+
+  /** v2 Task 2: ONE authoritative live document-head read. Presence is
+   * proven by the head row's own identity column (a LEFT JOIN yields NULL,
+   * not undefined). Title/topic resolve from the head revision's immutable
+   * content, so they are branch-correct without duplicating content state. */
+  private headOnBranch(runId: string, branchId: string, documentId: string): DocumentBranchHeadView | undefined {
+    const row = this.db.prepare(`SELECT h.run_id AS run_id, h.branch_id AS branch_id, h.document_id AS h_document_id,
+        h.status AS status, h.edit_mode AS edit_mode, h.assigned_symbol AS assigned_symbol,
+        h.current_revision AS current_revision, h.submitted_revision AS submitted_revision,
+        h.submitted_content_hash AS submitted_content_hash, h.submitted_step_id AS submitted_step_id,
+        h.reviewed_step_id AS reviewed_step_id, h.approved_step_id AS approved_step_id,
+        h.rejection_code AS rejection_code, h.rejection_summary AS rejection_summary, h.updated_at AS updated_at,
+        r.content_json AS content_json
+      FROM committee_document_branch_heads h
+      LEFT JOIN committee_document_revisions r ON r.document_id = h.document_id AND r.revision = h.current_revision
+      WHERE h.run_id=? AND h.branch_id=? AND h.document_id=?`).get(runId, branchId, documentId) as Record<string, unknown> | undefined;
+    if (row === undefined || row.h_document_id === null || row.h_document_id === undefined) return undefined;
+    const content = JSON.parse(String(row.content_json ?? '{}')) as { title?: string; topic?: string };
+    return {
+      runId: String(row.run_id),
+      branchId: String(row.branch_id),
+      documentId: String(row.h_document_id),
+      status: String(row.status) as DocumentBranchHeadView['status'],
+      editMode: String(row.edit_mode) as DocumentBranchHeadView['editMode'],
+      title: content.title ?? '',
+      topic: content.topic ?? '',
+      currentRevision: Number(row.current_revision),
+      submittedRevision: row.submitted_revision === null ? null : Number(row.submitted_revision),
+      submittedContentHash: row.submitted_content_hash === null ? null : String(row.submitted_content_hash),
+      submittedStepId: row.submitted_step_id === null ? null : String(row.submitted_step_id),
+      reviewedStepId: row.reviewed_step_id === null ? null : String(row.reviewed_step_id),
+      approvedStepId: row.approved_step_id === null ? null : String(row.approved_step_id),
+      rejectionCode: row.rejection_code === null ? null : String(row.rejection_code),
+      rejectionSummary: row.rejection_summary === null ? null : String(row.rejection_summary),
+      assignedSymbol: row.assigned_symbol === null ? null : String(row.assigned_symbol),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  activeDocumentHead(runId: string, documentId: string): DocumentBranchHeadView | undefined {
+    const active = this.db.prepare('SELECT active_branch_id AS branchId FROM runs WHERE id=?').get(runId) as { branchId: string } | undefined;
+    if (active === undefined) return undefined;
+    return this.headOnBranch(runId, active.branchId, documentId);
+  }
+
+  documentHeadOnBranch(runId: string, branchId: string, documentId: string): DocumentBranchHeadView | undefined {
+    return this.headOnBranch(runId, branchId, documentId);
+  }
+
+  activeDocumentRoleDelegateIds(runId: string, documentId: string, role: 'sponsor' | 'signatory'): string[] {
+    const rows = this.db.prepare(`SELECT r.delegate_id AS delegateId
+      FROM committee_document_branch_roles r
+      JOIN runs u ON u.id = r.run_id AND u.active_branch_id = r.branch_id
+      WHERE r.run_id=? AND r.document_id=? AND r.role=?
+      ORDER BY r.created_at, r.delegate_id`).all(runId, documentId, role) as Array<{ delegateId: string }>;
+    return rows.map((row) => row.delegateId);
   }
 
   /** §timeline-062 (§6.5): document existence is branch-owned — a document

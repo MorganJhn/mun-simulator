@@ -369,14 +369,9 @@ describe('client-model equivalence through LiveEnvelopeSink (§18.3)', () => {
       const resumedB = openStream(base, run.id, { after: sinkB.reconnectCursor - overlap, ticket });
       await waitForCount(resumedB.frames, totalCount - prefixCount + overlap);
       const resumedCount = await waitStable(resumedB.frames, totalCount - prefixCount + overlap);
-      if (resumedB.frames.at(-1)?.id !== streamA.frames.at(-1)?.id) {
-        const extra = apiApp.store.db.prepare('SELECT event_type,channel,summary FROM runtime_events WHERE run_id=? AND stream_seq=?').get(run.id, resumedB.frames.at(-1)!.id) as { event_type: string; channel: string; summary: string } | undefined;
-        console.log('DBG-EXTRA', JSON.stringify({ id: resumedB.frames.at(-1)?.id, lastA: streamA.frames.at(-1)?.id, extra }));
-      }
       resumedB.abort();
       await resumedB.closed;
       expect(resumedCount).toBe(totalCount - prefixCount + overlap);
-      console.log('DBG-SSE', JSON.stringify({ totalCount, prefixCount, overlap, resumedCount, tail, first: resumedB.frames[0]?.id, last: resumedB.frames.at(-1)?.id, lastA: streamA.frames.at(-1)?.id }));
 
       // Feed everything in order; the replayed overlap is dropped by the
       // sink's receive watermark, so the applied model covers every event.

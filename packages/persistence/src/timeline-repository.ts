@@ -221,8 +221,13 @@ export class TimelineRepository {
   /** Immutable record of a Journey-command state mutation at the run step it
    * acted on. Same-state repeats at the same step dedupe (content-derived id). */
   insertCommandState(runId: string, branchId: string, branchStepSeq: number, stateJson: string, hash: string, timestamp: string): void {
+    // v2 Task 9: the id embeds the BRANCH — two branches at the same step
+    // with the same state hash must not collide (INSERT OR IGNORE would
+    // silently drop one branch's evidence). The branch-aware unique key
+    // (run_id, branch_id, branch_step_seq, hash) defines the idempotency
+    // domain: same branch/step/hash dedupes, cross-branch never does.
     this.db.prepare('INSERT OR IGNORE INTO timeline_command_states(id,run_id,branch_id,branch_step_seq,state_json,hash,created_at) VALUES(?,?,?,?,?,?,?)')
-      .run(`${runId}_cs_${branchStepSeq}_${hash.slice(0, 16)}`, runId, branchId, branchStepSeq, stateJson, hash, timestamp);
+      .run(`${runId}_cs_${branchId}_${branchStepSeq}_${hash.slice(0, 16)}`, runId, branchId, branchStepSeq, stateJson, hash, timestamp);
   }
 
   /** The latest command state at a branch step (last command wins). */

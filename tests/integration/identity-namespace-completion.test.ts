@@ -103,4 +103,35 @@ describe('v2 Task 8: durable identity namespaces', () => {
     expect(store.db.prepare('SELECT COUNT(*) AS n FROM participation_windows WHERE run_id=?').get(runId)).toMatchObject({ n: 1 });
     store.close();
   });
+
+  it('v2 Task 9: command-state evidence is branch-safe — equal state on two branches persists twice', async () => {
+    const { store, app, runId } = await setup('cs-branch-safe');
+    const checkpointId = await firstCheckpoint(app, store, runId);
+    const rootBranch = store.timelines.activeBranch(runId)!;
+    rollback(app, store, runId, checkpointId);
+    const branchB = store.timelines.activeBranch(runId)!;
+    rollback(app, store, runId, checkpointId);
+    const branchC = store.timelines.activeBranch(runId)!;
+    expect(branchB.id).not.toBe(branchC.id);
+
+    // The SAME state/hash at the SAME branch step on B and C: both rows must
+    // exist and be independently queryable (INSERT OR IGNORE must never drop
+    // one branch's evidence).
+    const stateJson = JSON.stringify({ marker: 'same-state', branch: 'x' });
+    const hash = createHash('sha256').update(stateJson).digest('hex');
+    store.timelines.insertCommandState(runId, branchB.id, 5, stateJson, hash, '2026-01-01T00:00:00.000Z');
+    store.timelines.insertCommandState(runId, branchC.id, 5, stateJson, hash, '2026-01-01T00:00:00.000Z');
+    const rows = store.db.prepare('SELECT branch_id AS branchId, hash FROM timeline_command_states WHERE run_id=? AND branch_step_seq=5 ORDER BY branch_id').all(runId) as Array<{ branchId: string; hash: string }>;
+    expect(rows).toHaveLength(2);
+    expect(rows.map((row) => row.branchId)).toEqual([branchB.id, branchC.id]);
+    expect(rows.every((row) => row.hash === hash)).toBe(true);
+    // Same branch/step/hash again: deduplicates (the idempotency domain).
+    store.timelines.insertCommandState(runId, branchB.id, 5, stateJson, hash, '2026-01-01T00:00:00.000Z');
+    expect(store.db.prepare('SELECT COUNT(*) AS n FROM timeline_command_states WHERE run_id=? AND branch_id=? AND branch_step_seq=5').get(runId, branchB.id) as { n: number }).toMatchObject({ n: 1 });
+    // Independent reads.
+    expect(store.timelines.commandStateAt(runId, branchB.id, 5)?.hash).toBe(hash);
+    expect(store.timelines.commandStateAt(runId, branchC.id, 5)?.hash).toBe(hash);
+    void rootBranch;
+    store.close();
+  });
 });

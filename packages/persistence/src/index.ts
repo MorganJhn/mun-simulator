@@ -171,6 +171,8 @@ export class HarnessDatabase {
   nextAttemptEpoch(runId: string, intendedStepSeq: number): number  { return this.attempts.nextAttemptEpoch(runId, intendedStepSeq); }
   fastHealth(runId: string): { ok: boolean; checks: Record<string, boolean> }  { return this.integrityVerifier.fastHealth(runId); }
   integrity(runId: string, exportRoot?:string): { ok: boolean; checks: Record<string, boolean> }  { return this.integrityVerifier.integrity(runId, exportRoot); }
+  /** §19/§25: sessions whose committed history needed materialization repair. */
+  sessionHistoryRepairs(runId:string):Array<{sessionId:string;delegateId:string;phase:string;branchId:string;repairs:number}>{return this.db.prepare('SELECT s.id AS sessionId,s.delegate_id AS delegateId,s.phase,s.branch_id AS branchId,COUNT(hr.message_id) AS repairs FROM agent_sessions s JOIN agent_session_history_repairs hr ON hr.session_id=s.id WHERE s.run_id=? GROUP BY s.id ORDER BY repairs DESC').all(runId) as Array<{sessionId:string;delegateId:string;phase:string;branchId:string;repairs:number}>;}
   acquireLease(runId: string, owner: string, ttlSeconds = 30): boolean  { return this.control.acquireLease(runId, owner, ttlSeconds); }
   releaseLease(runId: string, owner: string): void  { return this.control.releaseLease(runId, owner); }
   getCommand(commandId: string): unknown | undefined  { return this.control.getCommand(commandId); }

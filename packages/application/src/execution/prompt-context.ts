@@ -50,9 +50,7 @@ export class PromptContextBuilder {
       const nextBranch = lineage[index + 1];
       const forkCheckpoint = nextBranch?.forkCheckpointId ? this.store.timelines.checkpoint(nextBranch.forkCheckpointId) : undefined;
       const visibleThroughStep = forkCheckpoint?.stepSeq ?? run.stepSeq;
-      summaries.push(...this.store.db.prepare(`SELECT s.facts_json AS facts,s.narrative_status AS narrativeStatus,s.narrative,c.checkpoint_kind AS checkpointKind,c.step_seq AS stepSeq
-        FROM run_phase_summaries s JOIN run_phase_checkpoints c ON c.id=s.checkpoint_id
-        WHERE s.run_id=? AND s.branch_id=? AND c.step_seq<=? ORDER BY c.step_seq`).all(run.id, lineage[index]!.id, visibleThroughStep) as typeof summaries);
+      summaries.push(...this.store.timelines.phaseSummariesThrough(run.id, lineage[index]!.id, visibleThroughStep));
     }
     return summaries.sort((left, right) => left.stepSeq - right.stepSeq).slice(-4).map((item) => ({
       checkpointKind: item.checkpointKind,

@@ -149,8 +149,8 @@ export class DocumentService {
     if (!run) throw new NotFoundError('Run not found');
     if (input.documentType === 'draft_resolution') {
       const branchId = run.activeBranchId;
-      const closed = branchId ? this.store.db.prepare('SELECT draft_resolution_creation_closed AS closed FROM run_document_policy_state WHERE run_id=? AND branch_id=?').get(input.runId, branchId) as { closed: number } | undefined : undefined;
-      if (closed?.closed === 1) throw new ValidationError('The draft-resolution deadline has passed; new draft resolutions are closed.', 'document_not_editable');
+      const closed = branchId ? this.store.timelines.documentPolicyState(input.runId, branchId).draftResolutionCreationClosed : 0;
+      if (closed === 1) throw new ValidationError('The draft-resolution deadline has passed; new draft resolutions are closed.', 'document_not_editable');
       const active = this.documents.listAll(input.runId).filter((item) => item.documentType === 'draft_resolution' && !['rejected','withdrawn','superseded'].includes(item.status)).length;
       const cap = this.store.scenario(input.runId).draftResolutionPolicy.maxActiveDraftResolutions;
       if (active >= cap) throw new ValidationError(`The committee already has ${cap} active draft resolutions. Blocs must merge or withdraw a draft before creating another.`, 'draft_resolution_cap_reached');

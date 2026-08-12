@@ -31,9 +31,9 @@ Baseline commit: `ecd57c7`. Rule: every defect gets a regression test first; sec
 | 19 | Active session history normalization | done — ledger-tracked repairs, balanced-by-construction test, operator-visible (see report) |
 | 20 | Preparation failure/circuit policy | done — typed disposition + table-driven policy tests; park/circuit thresholds in the policy module (see report) |
 | 21 | Test baseline policy | done — re-measured: unit 6 failed/542 passed (baseline 19/526); integration 89 failed/416 passed (baseline 188/294); no new failures (see report) |
-| 22 | New test categories | todo |
-| 23 | Migrations | todo (054+) |
-| 24 | Documentation | todo |
+| 22 | New test categories | done — synthetic settings e2e; every other category covered by §5–§20 files (see report) |
+| 23 | Migrations | done — 055–060 forward-only; upgrade-from-v4 + fresh-bootstrap tests green (see report) |
+| 24 | Documentation | done — operations/configuration updated + architectural invariants (see report) |
 
 ## Integration baseline remediation (2026-08-12)
 
@@ -151,6 +151,46 @@ participate in the same protocol. Tests: 8 classification unit cases.
 - chair commands: opens/closes/adjourns session / rejects stale expectations / computes capabilities from committed state only / records canonical request hash
 
 ## Notes
+
+## §22–§24 report
+
+**§22 new test categories** — all ten are covered by dedicated suites from
+the earlier sections; the one gap (a synthetic setting working end-to-end
+with no service-specific code) is now an api.test.ts case: registering a
+SettingManifest through the extension registry makes the generic
+`/api/v1/settings/values/:settingId` routes store, list (masked for
+secrets), and clear it — unknown ids stay 400, the value never leaks.
+
+**§23 migrations** — 055 (identity sequences), 056 (agent-session
+lineage), 057 (committee-session lineage), 058 (delegate execution
+control), 059 (settings consolidation), 060 (history-repair ledger) are
+forward-only and follow the migration-046 rebuild pattern. Migration tests
+now verify: fresh bootstrap applies all 60 versions with the current table
+set; an existing version-4 database upgrades through all 60 migrations
+with legacy rows readable (the rewind restores the exact v4 shape
+dynamically and replays over real legacy data); constraints/indexes are
+exercised by the replay. These fixes removed 13 pre-existing unit
+failures (repositories.test.ts was 11/15 failing).
+
+**§24 documentation** — operations.md: `recover` verb semantics
+(recovery never starts execution), §19 integrity check; configuration.md:
+settings consolidation (§13) + a new "Architectural invariants" section
+(durable delegate cancellation, failure settlement, provider retry
+policy, staged tool-batch transaction, branch-scoped lineage, ID
+allocation, no hidden scenario default, truthful statuses, control
+verbs). Walkthrough entries 008/014 carry Superseded notes; no history
+was rewritten.
+
+**§25 code quality** — check:architecture is now OK (278 files, 0
+violations): the five raw-SQL-in-application sites (document-service,
+prompt-context, scheduled-session-service, timeline-command-service,
+diagnostics-query) were moved into persistence-owned methods on the
+timeline repository / HarnessDatabase. The engine, tool-loop, and
+provider-configuration were not made more monolithic — policy lives in
+settlement-policy.ts, retries in one retryLoop, control in
+delegate-execution-control-repository, batches in the §7 executor,
+staged state in execution/staged-state.ts, identities in
+identity-repository.ts.
 
 ## §21 report — test baseline re-measurement
 

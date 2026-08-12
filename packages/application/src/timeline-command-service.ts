@@ -23,8 +23,8 @@ export class TimelineCommandService {
     const run = this.requiredRun(runId);
     const scenario = this.store.scenario(runId);
     const branches = this.store.timelines.topology(runId);
-    const checkpoints = this.store.db.prepare('SELECT id,branch_id AS branchId,checkpoint_kind AS kind,scheduled_session_instance_id AS scheduledSessionInstanceId,step_seq AS stepSeq,created_at AS createdAt FROM run_phase_checkpoints WHERE run_id=? ORDER BY step_seq,created_at').all(runId);
-    const sessions = this.store.db.prepare('SELECT id,branch_id AS branchId,definition_id AS definitionId,ordinal,title,status,block_limit AS blockLimit,blocks_completed AS blocksCompleted,created_at AS createdAt,completed_at AS completedAt FROM run_scheduled_session_instances WHERE run_id=? ORDER BY created_at,ordinal').all(runId);
+    const checkpoints = this.store.timelines.journeyCheckpoints(runId);
+    const sessions = this.store.timelines.journeySessions(runId);
     const state = this.store.state(runId) as ProceduralState;
     const completedOrdinals = new Set((sessions as Array<{ branchId: string; ordinal: number; status: string }>).filter((item) => item.branchId === run.activeBranchId && item.status === 'complete').map((item) => item.ordinal));
     const future = run.phase === 'run_complete' ? [] : scenario.conferenceSchedule.sessions.map((definition, index) => ({ definitionId: definition.id, ordinal: index + 1, title: definition.title, objectives: definition.objectives, blockLimit: definition.blockLimit, milestones: definition.milestones })).filter((item) => !completedOrdinals.has(item.ordinal) && item.ordinal > (state.scheduleCursor ?? 0));
@@ -35,10 +35,10 @@ export class TimelineCommandService {
     this.requiredRun(runId);
     const checkpoint = this.store.timelines.checkpoint(nodeId);
     if (checkpoint?.runId === runId) {
-      const summary = this.store.db.prepare('SELECT facts_json AS facts,narrative_status AS narrativeStatus,narrative,failure_reason AS failureReason,evidence_json AS evidence FROM run_phase_summaries WHERE checkpoint_id=?').get(nodeId) as { facts: string; narrativeStatus: string; narrative: string | null; failureReason: string | null; evidence: string } | undefined;
-      const milestones = checkpoint.scheduledSessionInstanceId ? this.store.db.prepare('SELECT milestone_id AS milestoneId,status,facts_json AS facts,enforced_action AS enforcedAction FROM run_milestone_outcomes WHERE scheduled_session_instance_id=? ORDER BY created_at').all(checkpoint.scheduledSessionInstanceId).map((row) => ({ ...(row as Record<string, unknown>), facts: JSON.parse(String((row as Record<string, unknown>).facts)) })) : [];
-      const substantiveBallots = checkpoint.scheduledSessionInstanceId ? this.store.db.prepare('SELECT id,document_id AS documentId,yes_count AS yesCount,no_count AS noCount,abstain_count AS abstainCount,present_and_voting AS presentAndVoting,passed,created_at AS createdAt FROM substantive_ballots WHERE scheduled_session_instance_id=? ORDER BY created_at,id').all(checkpoint.scheduledSessionInstanceId) : [];
-      const metrics = this.store.db.prepare('SELECT delegate_id AS delegateId,metrics_json AS metrics FROM run_delegate_phase_metrics WHERE checkpoint_id=?').all(nodeId).map((row) => ({ ...(row as Record<string, unknown>), metrics: JSON.parse(String((row as Record<string, unknown>).metrics)) }));
+      const summary = this.store.timelines.checkpointSummary(nodeId);
+      const milestones = checkpoint.scheduledSessionInstanceId ? this.store.timelines.checkpointMilestones(checkpoint.scheduledSessionInstanceId) : [];
+      const substantiveBallots = checkpoint.scheduledSessionInstanceId ? this.store.timelines.checkpointBallots(checkpoint.scheduledSessionInstanceId) : [];
+      const metrics = this.store.timelines.checkpointDelegateMetrics(nodeId);
       return { kind: 'checkpoint', checkpoint, summary: summary ? { ...summary, facts: JSON.parse(summary.facts), evidence: JSON.parse(summary.evidence) } : null, milestones, substantiveBallots, delegateMetrics: metrics };
     }
     const session = this.store.timelines.scheduledSession(nodeId);
@@ -88,8 +88,8 @@ export class TimelineCommandService {
       const unique = [...new Set(documentIds)];
       if (unique.length === 0) throw new ValidationError('Select at least one eligible draft resolution.', 'invalid_request');
       for (const id of unique) {
-        const document = this.store.db.prepare("SELECT status,document_type FROM committee_documents WHERE id=? AND run_id=?").get(id, runId) as { status: string; document_type: string } | undefined;
-        if (!document || document.document_type !== 'draft_resolution' || document.status !== 'approved') throw new ValidationError(`Draft resolution ${id} is not eligible for substantive voting.`, 'invalid_request');
+        const document = this.store.timelines.documentEligibility(runId, id);
+        if (!document || document.documentType !== 'draft_resolution' || document.status !== 'approved') throw new ValidationError(`Draft resolution ${id} is not eligible for substantive voting.`, 'invalid_request');
       }
       state.votingSlate = unique;
       state.votingCursor = 0;
@@ -105,10 +105,9 @@ export class TimelineCommandService {
       if (run.phase !== 'session_hold' && run.status !== 'paused') throw new ConflictError('Rollback requires a quiescent paused run.', 'run_not_quiescent');
       const checkpoint = this.store.timelines.checkpoint(checkpointId);
       if (!checkpoint || checkpoint.runId !== runId) throw new NotFoundError('Checkpoint not found');
-      const control = this.store.db.prepare('SELECT active_attempt_id AS activeAttemptId FROM run_control WHERE run_id=?').get(runId) as { activeAttemptId: string | null } | undefined;
-      if (control?.activeAttemptId) throw new ConflictError('Rollback cannot begin while a step attempt is active.', 'run_busy');
+      if (this.store.timelines.activeAttemptId(runId)) throw new ConflictError('Rollback cannot begin while a step attempt is active.', 'run_busy');
       const parent = this.store.timelines.branch(checkpoint.branchId)!;
-      const ordinal = Number((this.store.db.prepare('SELECT COALESCE(MAX(ordinal),0)+1 AS n FROM run_timeline_branches WHERE run_id=?').get(runId) as { n: number }).n);
+      const ordinal = this.store.timelines.nextBranchOrdinal(runId);
       const seed = createHash('sha256').update(`${run.seed}:${checkpoint.id}:${ordinal}`).digest('hex').slice(0, 32);
       const branch = this.store.timelines.createBranch({ runId, parentBranchId: parent.id, forkCheckpointId: checkpoint.id, seed });
       this.restoreArtifactHeads(runId, branch.id, checkpoint);
@@ -119,17 +118,10 @@ export class TimelineCommandService {
       // lineage-historical status — NOT deleted), and activeSessionInfo
       // selects by the run's current branch, so old lineage never
       // materializes into prompts while remaining inspectable.
-      this.store.db.prepare("UPDATE agent_sessions SET status='archived' WHERE run_id=? AND branch_id<>?").run(runId, branch.id);
-      // §11: abandoned-branch artifacts must never be REWRITTEN to look
-      // normally completed. A session the rollback interrupted was not
-      // closed by procedure (no closing step, no final state) and a
-      // scheduled instance it abandoned was not completed — both are marked
-      // `abandoned` (a truthful historical status; the partial unique index
-      // only covers opening/active/closing, so the fresh branch opens its
-      // own session and instance without interference).
+      // §25: the invalidation statements live in the timeline repository
+      // (persistence owns storage); the application names the intent.
       const rollbackNow = new Date().toISOString();
-      this.store.db.prepare("UPDATE committee_sessions SET status='abandoned',closed_step_id=NULL,completed_at=? WHERE run_id=? AND branch_id<>? AND status IN ('opening','active','closing')").run(rollbackNow, runId, branch.id);
-      this.store.db.prepare("UPDATE run_scheduled_session_instances SET status='abandoned',completed_at=? WHERE run_id=? AND branch_id<>? AND status='open'").run(rollbackNow, runId, branch.id);
+      const { sessionCount } = this.store.timelines.invalidateRolledBackBranch(runId, branch.id, rollbackNow);
       this.store.timelines.activateBranch(runId, branch.id, checkpoint.id);
       const state = structuredClone(checkpoint.state) as unknown as ProceduralState;
       state.activeSession = null;
@@ -141,7 +133,7 @@ export class TimelineCommandService {
       // and the sequence guarantees fresh ids cannot collide with them.
       // sessionCount remains a presentation/completion statistic, repaired
       // here to match the committed rows after a rollback.
-      state.sessionCount = Number((this.store.db.prepare('SELECT COUNT(*) AS n FROM committee_sessions WHERE run_id=?').get(runId) as { n: number }).n);
+      state.sessionCount = sessionCount;
       this.updateRun(runId, state, 'session_hold', 'paused');
       return this.requiredRun(runId);
     });
@@ -152,25 +144,14 @@ export class TimelineCommandService {
     if (!artifacts) return;
     const documents = artifacts.documents ?? [];
     const documentIds = documents.map((item) => String(item.id));
-    if (documentIds.length === 0) this.store.db.prepare("UPDATE committee_documents SET status='withdrawn',edit_mode='frozen' WHERE run_id=?").run(runId);
-    else this.store.db.prepare(`UPDATE committee_documents SET status='withdrawn',edit_mode='frozen' WHERE run_id=? AND id NOT IN (${documentIds.map(() => '?').join(',')})`).run(runId, ...documentIds);
-    const restoreDocument = this.store.db.prepare(`UPDATE committee_documents SET status=?,edit_mode=?,title=?,topic=?,current_revision=?,submitted_revision=?,submitted_content_hash=?,submitted_step_id=?,reviewed_step_id=?,approved_step_id=?,rejection_code=?,rejection_summary=?,assigned_symbol=?,updated_at=? WHERE id=? AND run_id=?`);
+    this.store.timelines.withdrawDocumentsExcept(runId, documentIds);
     const timestamp = new Date().toISOString();
-    for (const document of documents) restoreDocument.run(document.status, document.editMode, document.title, document.topic, document.currentRevision, document.submittedRevision ?? null, document.submittedContentHash ?? null, document.submittedStepId ?? null, document.reviewedStepId ?? null, document.approvedStepId ?? null, document.rejectionCode ?? null, document.rejectionSummary ?? null, document.assignedSymbol ?? null, timestamp, document.id, runId);
-    this.store.db.prepare('DELETE FROM committee_document_roles WHERE document_id IN (SELECT id FROM committee_documents WHERE run_id=?)').run(runId);
-    const restoreRole = this.store.db.prepare('INSERT INTO committee_document_roles(document_id,delegate_id,role,created_at) VALUES(?,?,?,?)');
-    for (const role of artifacts.roles ?? []) restoreRole.run(role.documentId, role.delegateId, role.role, timestamp);
+    this.store.timelines.restoreDocumentHeads(runId, documents, artifacts.roles ?? [], timestamp);
     for (const memory of artifacts.memories ?? []) {
-      const table = memory.kind === 'research' ? 'research_revisions' : 'notebook_revisions';
-      const delegateId = String(memory.delegateId);
-      const targetRevision = Number(memory.revision);
-      const current = this.store.db.prepare(`SELECT revision FROM ${table} WHERE run_id=? AND delegate_id=? ORDER BY revision DESC LIMIT 1`).get(runId, delegateId) as { revision: number } | undefined;
-      if (!current || current.revision === targetRevision) continue;
-      const target = this.store.db.prepare(`SELECT content,code_points AS codePoints,hash FROM ${table} WHERE run_id=? AND delegate_id=? AND revision=?`).get(runId, delegateId, targetRevision) as { content: string; codePoints: number; hash: string } | undefined;
-      if (target) this.store.db.prepare(`INSERT INTO ${table}(run_id,delegate_id,revision,content,code_points,hash,parent_revision,committed_step_seq) VALUES(?,?,?,?,?,?,?,?)`).run(runId, delegateId, current.revision + 1, target.content, target.codePoints, target.hash, current.revision, checkpoint.stepSeq);
+      this.store.timelines.restoreMemoryHead(runId, String(memory.delegateId), memory.kind === 'research' ? 'research' : 'notebook', Number(memory.revision), checkpoint.stepSeq);
     }
     const policy = artifacts.documentPolicy;
-    if (Number(policy?.draftResolutionCreationClosed ?? 0) === 1) this.store.db.prepare('INSERT INTO run_document_policy_state(run_id,branch_id,draft_resolution_creation_closed,deadline_step_id) VALUES(?,?,1,?)').run(runId, branchId, policy?.deadlineStepId ?? null);
+    this.store.timelines.restoreDocumentPolicy(runId, branchId, Number(policy?.draftResolutionCreationClosed ?? 0), (policy?.deadlineStepId as string | null) ?? null);
   }
 
   private checkpointOrdinal(checkpoint: PhaseCheckpointView): number {
@@ -194,7 +175,6 @@ export class TimelineCommandService {
   private updateRun(runId: string, state: ProceduralState, phase: ProceduralPhase, status: RunView['status']): void {
     const run = this.requiredRun(runId);
     const timestamp = new Date().toISOString();
-    this.store.db.prepare('UPDATE runs SET state_json=?,phase=?,status=?,updated_at=? WHERE id=?').run(JSON.stringify(state), phase, status, timestamp, runId);
     // §remediation: the journey commands (continue/complete/rollback) mutate
     // the procedural state outside a resolution step. Refresh the snapshot
     // at the run's current step so the integrity invariant "snapshot at
@@ -202,7 +182,7 @@ export class TimelineCommandService {
     // attempt (its state_before_hash is taken from the live post-command
     // state). For rollback the run keeps its head step_seq while the state
     // is restored, so refreshing the head snapshot is also correct.
-    this.store.db.prepare('INSERT INTO procedural_snapshots(run_id,step_seq,state_json,hash,created_at) VALUES(?,?,?,?,?) ON CONFLICT(run_id,step_seq) DO UPDATE SET state_json=excluded.state_json,hash=excluded.hash,created_at=excluded.created_at').run(runId, run.stepSeq, JSON.stringify(state), sha256Canonical(state), timestamp);
+    this.store.timelines.updateRunState(runId, JSON.stringify(state), sha256Canonical(state), phase, status, run.stepSeq, timestamp);
   }
 
   private requiredRun(runId: string): RunView {

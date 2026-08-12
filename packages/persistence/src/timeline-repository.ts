@@ -240,6 +240,133 @@ export class TimelineRepository {
     return { branchId: branch.id, branchStepSeq: Number(sequence.seq), scheduledSessionInstanceId: session?.id ?? null };
   }
 
+  /** §25: persistence-owned session metrics (milestones/summaries) — the
+   * application layer never reaches raw SQL. */
+  sessionMetrics(runId: string, branchId: string, sessionId: string): {
+    workingPapers: number; draftResolutions: number; approvedDraftResolutions: number;
+    presentations: number; ballots: number; committedSteps: number; speeches: number;
+  } {
+    const documentCounts = this.db.prepare(`SELECT
+      COALESCE(SUM(CASE WHEN document_type='working_paper' AND status NOT IN ('rejected','withdrawn','superseded') THEN 1 ELSE 0 END),0) AS workingPapers,
+      COALESCE(SUM(CASE WHEN document_type='draft_resolution' AND status NOT IN ('rejected','withdrawn','superseded') THEN 1 ELSE 0 END),0) AS draftResolutions,
+      COALESCE(SUM(CASE WHEN document_type='draft_resolution' AND status='approved' THEN 1 ELSE 0 END),0) AS approvedDraftResolutions
+      FROM committee_documents WHERE run_id=?`).get(runId) as { workingPapers: number; draftResolutions: number; approvedDraftResolutions: number };
+    const presentations = (this.db.prepare(`SELECT COUNT(*) AS count FROM committee_sessions cs JOIN resolution_steps s ON s.id=cs.opened_step_id
+      WHERE cs.run_id=? AND cs.session_kind='draft_resolution_presentation' AND s.scheduled_session_instance_id=?`).get(runId, sessionId) as { count: number }).count;
+    const ballots = (this.db.prepare('SELECT COUNT(*) AS count FROM substantive_ballots WHERE run_id=? AND branch_id=? AND scheduled_session_instance_id=?').get(runId, branchId, sessionId) as { count: number }).count;
+    const stepsRow = this.db.prepare(`SELECT COUNT(*) AS steps, COALESCE(SUM(CASE WHEN e.type='speech.delivered' THEN 1 ELSE 0 END),0) AS speeches FROM resolution_steps s LEFT JOIN trace_events e ON e.step_id=s.id WHERE s.run_id=? AND s.scheduled_session_instance_id=?`).get(runId, sessionId) as { steps: number; speeches: number };
+    return {
+      workingPapers: Number(documentCounts.workingPapers),
+      draftResolutions: Number(documentCounts.draftResolutions),
+      approvedDraftResolutions: Number(documentCounts.approvedDraftResolutions),
+      presentations: Number(presentations),
+      ballots: Number(ballots),
+      committedSteps: Number(stepsRow.steps),
+      speeches: Number(stepsRow.speeches),
+    };
+  }
+
+  /** Per-delegate speeches within a scheduled session. */
+  delegateSpeeches(runId: string, sessionId: string, delegateId: string): number {
+    const row = this.db.prepare(`SELECT COALESCE(SUM(CASE WHEN e.type='speech.delivered' THEN 1 ELSE 0 END),0) AS speeches FROM trace_events e JOIN resolution_steps s ON s.id=e.step_id WHERE s.run_id=? AND s.scheduled_session_instance_id=? AND e.actor_id=?`).get(runId, sessionId, delegateId) as { speeches: number };
+    return Number(row.speeches);
+  }
+
+  /** Phase summaries visible through a step (prompt lineage context). */
+  phaseSummariesThrough(runId: string, branchId: string, stepSeq: number): Array<{ facts: string; narrativeStatus: string; narrative: string | null; checkpointKind: string; stepSeq: number }> {
+    return this.db.prepare(`SELECT s.facts_json AS facts,s.narrative_status AS narrativeStatus,s.narrative,c.checkpoint_kind AS checkpointKind,c.step_seq AS stepSeq
+      FROM run_phase_summaries s JOIN run_phase_checkpoints c ON c.id=s.checkpoint_id
+      WHERE s.run_id=? AND s.branch_id=? AND c.step_seq<=? ORDER BY c.step_seq`).all(runId, branchId, stepSeq) as Array<{ facts: string; narrativeStatus: string; narrative: string | null; checkpointKind: string; stepSeq: number }>;
+  }
+
+  /** Document-policy state for a branch (draft-resolution deadline). */
+  documentPolicyState(runId: string, branchId: string): { draftResolutionCreationClosed: number; deadlineStepId: string | null } {
+    const policy = this.db.prepare('SELECT draft_resolution_creation_closed AS draftResolutionCreationClosed,deadline_step_id AS deadlineStepId FROM run_document_policy_state WHERE run_id=? AND branch_id=?').get(runId, branchId) as Record<string, unknown> | undefined;
+    return policy ? { draftResolutionCreationClosed: Number(policy.draftResolutionCreationClosed ?? 0), deadlineStepId: (policy.deadlineStepId as string | null) ?? null } : { draftResolutionCreationClosed: 0, deadlineStepId: null };
+  }
+
+  /** §25: the rollback artifact invalidation lives here — persistence owns
+   * the storage semantics; the application names the intent. */
+  invalidateRolledBackBranch(runId: string, branchId: string, rollbackNow: string): { sessionCount: number } {
+    this.db.prepare("UPDATE agent_sessions SET status='archived' WHERE run_id=? AND branch_id<>?").run(runId, branchId);
+    this.db.prepare("UPDATE committee_sessions SET status='abandoned',closed_step_id=NULL,completed_at=? WHERE run_id=? AND branch_id<>? AND status IN ('opening','active','closing')").run(rollbackNow, runId, branchId);
+    this.db.prepare("UPDATE run_scheduled_session_instances SET status='abandoned',completed_at=? WHERE run_id=? AND branch_id<>? AND status='open'").run(rollbackNow, runId, branchId);
+    const sessionCount = (this.db.prepare('SELECT COUNT(*) AS n FROM committee_sessions WHERE run_id=?').get(runId) as { n: number }).n;
+    return { sessionCount };
+  }
+
+  /** Withdraw documents that are not part of the restored checkpoint head. */
+  withdrawDocumentsExcept(runId: string, documentIds: string[]): void {
+    if (documentIds.length === 0) this.db.prepare("UPDATE committee_documents SET status='withdrawn',edit_mode='frozen' WHERE run_id=?").run(runId);
+    else this.db.prepare(`UPDATE committee_documents SET status='withdrawn',edit_mode='frozen' WHERE run_id=? AND id NOT IN (${documentIds.map(() => '?').join(',')})`).run(runId, ...documentIds);
+  }
+
+  /** Restore the checkpoint's document heads + roles after a rollback. */
+  restoreDocumentHeads(runId: string, documents: Array<Record<string, unknown>>, roles: Array<Record<string, unknown>>, timestamp: string): void {
+    const restoreDocument = this.db.prepare(`UPDATE committee_documents SET status=?,edit_mode=?,title=?,topic=?,current_revision=?,submitted_revision=?,submitted_content_hash=?,submitted_step_id=?,reviewed_step_id=?,approved_step_id=?,rejection_code=?,rejection_summary=?,assigned_symbol=?,updated_at=? WHERE id=? AND run_id=?`);
+    for (const document of documents) restoreDocument.run(document.status, document.editMode, document.title, document.topic, document.currentRevision, document.submittedRevision ?? null, document.submittedContentHash ?? null, document.submittedStepId ?? null, document.reviewedStepId ?? null, document.approvedStepId ?? null, document.rejectionCode ?? null, document.rejectionSummary ?? null, document.assignedSymbol ?? null, timestamp, document.id, runId);
+    this.db.prepare('DELETE FROM committee_document_roles WHERE document_id IN (SELECT id FROM committee_documents WHERE run_id=?)').run(runId);
+    const restoreRole = this.db.prepare('INSERT INTO committee_document_roles(document_id,delegate_id,role,created_at) VALUES(?,?,?,?)');
+    for (const role of roles) restoreRole.run(role.documentId, role.delegateId, role.role, timestamp);
+  }
+
+  /** Journey view rows (persistence-owned). */
+  journeyCheckpoints(runId: string): Array<Record<string, unknown>> {
+    return this.db.prepare('SELECT id,branch_id AS branchId,checkpoint_kind AS kind,scheduled_session_instance_id AS scheduledSessionInstanceId,step_seq AS stepSeq,created_at AS createdAt FROM run_phase_checkpoints WHERE run_id=? ORDER BY step_seq,created_at').all(runId) as Array<Record<string, unknown>>;
+  }
+
+  journeySessions(runId: string): Array<Record<string, unknown>> {
+    return this.db.prepare('SELECT id,branch_id AS branchId,definition_id AS definitionId,ordinal,title,status,block_limit AS blockLimit,blocks_completed AS blocksCompleted,created_at AS createdAt,completed_at AS completedAt FROM run_scheduled_session_instances WHERE run_id=? ORDER BY created_at,ordinal').all(runId) as Array<Record<string, unknown>>;
+  }
+
+  checkpointSummary(checkpointId: string): { facts: string; narrativeStatus: string; narrative: string | null; failureReason: string | null; evidence: string } | undefined {
+    return this.db.prepare('SELECT facts_json AS facts,narrative_status AS narrativeStatus,narrative,failure_reason AS failureReason,evidence_json AS evidence FROM run_phase_summaries WHERE checkpoint_id=?').get(checkpointId) as { facts: string; narrativeStatus: string; narrative: string | null; failureReason: string | null; evidence: string } | undefined;
+  }
+
+  checkpointMilestones(scheduledSessionInstanceId: string): Array<Record<string, unknown>> {
+    return this.db.prepare('SELECT milestone_id AS milestoneId,status,facts_json AS facts,enforced_action AS enforcedAction FROM run_milestone_outcomes WHERE scheduled_session_instance_id=? ORDER BY created_at').all(scheduledSessionInstanceId).map((row) => ({ ...(row as Record<string, unknown>), facts: JSON.parse(String((row as Record<string, unknown>).facts)) }));
+  }
+
+  checkpointBallots(scheduledSessionInstanceId: string): Array<Record<string, unknown>> {
+    return this.db.prepare('SELECT id,document_id AS documentId,yes_count AS yesCount,no_count AS noCount,abstain_count AS abstainCount,present_and_voting AS presentAndVoting,passed,created_at AS createdAt FROM substantive_ballots WHERE scheduled_session_instance_id=? ORDER BY created_at,id').all(scheduledSessionInstanceId) as Array<Record<string, unknown>>;
+  }
+
+  checkpointDelegateMetrics(checkpointId: string): Array<Record<string, unknown>> {
+    return this.db.prepare('SELECT delegate_id AS delegateId,metrics_json AS metrics FROM run_delegate_phase_metrics WHERE checkpoint_id=?').all(checkpointId).map((row) => ({ ...(row as Record<string, unknown>), metrics: JSON.parse(String((row as Record<string, unknown>).metrics)) }));
+  }
+
+  /** §25: remaining persistence-owned helpers used by the journey service. */
+  documentEligibility(runId: string, id: string): { status: string; documentType: string } | undefined {
+    const row = this.db.prepare('SELECT status,document_type AS documentType FROM committee_documents WHERE id=? AND run_id=?').get(id, runId) as { status: string; documentType: string } | undefined;
+    return row;
+  }
+
+  activeAttemptId(runId: string): string | null {
+    const row = this.db.prepare('SELECT active_attempt_id AS activeAttemptId FROM run_control WHERE run_id=?').get(runId) as { activeAttemptId: string | null } | undefined;
+    return row?.activeAttemptId ?? null;
+  }
+
+  nextBranchOrdinal(runId: string): number {
+    return Number((this.db.prepare('SELECT COALESCE(MAX(ordinal),0)+1 AS n FROM run_timeline_branches WHERE run_id=?').get(runId) as { n: number }).n);
+  }
+
+  restoreMemoryHead(runId: string, delegateId: string, kind: 'research' | 'notebook', targetRevision: number, checkpointStepSeq: number): void {
+    const table = kind === 'research' ? 'research_revisions' : 'notebook_revisions';
+    const current = this.db.prepare(`SELECT revision FROM ${table} WHERE run_id=? AND delegate_id=? ORDER BY revision DESC LIMIT 1`).get(runId, delegateId) as { revision: number } | undefined;
+    if (!current || current.revision === targetRevision) return;
+    const target = this.db.prepare(`SELECT content,code_points AS codePoints,hash FROM ${table} WHERE run_id=? AND delegate_id=? AND revision=?`).get(runId, delegateId, targetRevision) as { content: string; codePoints: number; hash: string } | undefined;
+    if (target) this.db.prepare(`INSERT INTO ${table}(run_id,delegate_id,revision,content,code_points,hash,parent_revision,committed_step_seq) VALUES(?,?,?,?,?,?,?,?)`).run(runId, delegateId, current.revision + 1, target.content, target.codePoints, target.hash, current.revision, checkpointStepSeq);
+  }
+
+  restoreDocumentPolicy(runId: string, branchId: string, draftResolutionCreationClosed: number, deadlineStepId: string | null): void {
+    if (draftResolutionCreationClosed === 1) this.db.prepare('INSERT INTO run_document_policy_state(run_id,branch_id,draft_resolution_creation_closed,deadline_step_id) VALUES(?,?,1,?)').run(runId, branchId, deadlineStepId);
+  }
+
+  updateRunState(runId: string, stateJson: string, stateHash: string, phase: string, status: string, stepSeq: number, timestamp: string): void {
+    this.db.prepare('UPDATE runs SET state_json=?,phase=?,status=?,updated_at=? WHERE id=?').run(stateJson, phase, status, timestamp, runId);
+    this.db.prepare('INSERT INTO procedural_snapshots(run_id,step_seq,state_json,hash,created_at) VALUES(?,?,?,?,?) ON CONFLICT(run_id,step_seq) DO UPDATE SET state_json=excluded.state_json,hash=excluded.hash,created_at=excluded.created_at').run(runId, stepSeq, stateJson, stateHash, timestamp);
+  }
+
   topology(runId: string): Array<Record<string, unknown>> {
     return this.db.prepare(`
       SELECT b.id,b.parent_branch_id,b.fork_checkpoint_id,b.ordinal,b.status,b.created_at,

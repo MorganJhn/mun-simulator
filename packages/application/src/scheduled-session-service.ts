@@ -75,7 +75,7 @@ export class ScheduledSessionService {
     state.holdReason = needsSlate ? 'awaiting_voting_slate' : 'session_complete';
     state.votingSessionInstanceId = needsSlate ? scheduled.instanceId : null;
     state.scheduledSession = null;
-    const facts = this.summaryFacts(run.id, scheduled.instanceId, definition, scheduled.blocksCompleted);
+    const facts = this.summaryFacts(run.id, scheduled.instanceId, branchId, definition, scheduled.blocksCompleted);
     const stateRecord = structuredClone(state) as unknown as Record<string, unknown>;
     const effects: CommitEffects = {
       ...(decision.effects ?? {}),
@@ -113,15 +113,11 @@ export class ScheduledSessionService {
   }
 
   private evaluateMilestone(runId: string, branchId: string, sessionId: string, milestone: ScheduleMilestoneDefinition): { status: 'met' | 'partially_met' | 'missed'; facts: Record<string, unknown> } {
-    const documentCounts = this.store.db.prepare(`SELECT
-      COALESCE(SUM(CASE WHEN document_type='working_paper' AND status NOT IN ('rejected','withdrawn','superseded') THEN 1 ELSE 0 END),0) AS workingPapers,
-      COALESCE(SUM(CASE WHEN document_type='draft_resolution' AND status NOT IN ('rejected','withdrawn','superseded') THEN 1 ELSE 0 END),0) AS draftResolutions,
-      COALESCE(SUM(CASE WHEN document_type='draft_resolution' AND status='approved' THEN 1 ELSE 0 END),0) AS approvedDraftResolutions
-      FROM committee_documents WHERE run_id=?`).get(runId) as { workingPapers: number; draftResolutions: number; approvedDraftResolutions: number };
+    const metrics = this.store.timelines.sessionMetrics(runId, branchId, sessionId);
     const counts = {
-      workingPapers: Number(documentCounts.workingPapers),
-      draftResolutions: Number(documentCounts.draftResolutions),
-      approvedDraftResolutions: Number(documentCounts.approvedDraftResolutions),
+      workingPapers: metrics.workingPapers,
+      draftResolutions: metrics.draftResolutions,
+      approvedDraftResolutions: metrics.approvedDraftResolutions,
     };
     if (milestone.kind === 'working_paper_expected') return { status: counts.workingPapers > 0 ? 'met' : 'missed', facts: counts };
     if (milestone.kind === 'draft_resolution_expected') return { status: counts.draftResolutions > 0 ? 'met' : 'missed', facts: counts };
@@ -131,29 +127,26 @@ export class ScheduledSessionService {
       return { status: workProducts === 0 ? 'missed' : counts.draftResolutions > cap ? 'partially_met' : 'met', facts: { ...counts, activeDraftResolutionCap: cap } };
     }
     if (milestone.kind === 'draft_resolution_presentation_expected') {
-      const row = this.store.db.prepare(`SELECT COUNT(*) AS count FROM committee_sessions cs JOIN resolution_steps s ON s.id=cs.opened_step_id
-        WHERE cs.run_id=? AND cs.session_kind='draft_resolution_presentation' AND s.scheduled_session_instance_id=?`).get(runId, sessionId) as { count: number };
-      const presentations = Number(row.count);
+      const presentations = metrics.presentations;
       return { status: presentations > 0 ? 'met' : 'missed', facts: { ...counts, presentations } };
     }
     if (milestone.kind === 'substantive_vote_expected') {
-      const row = this.store.db.prepare('SELECT COUNT(*) AS count FROM substantive_ballots WHERE run_id=? AND branch_id=? AND scheduled_session_instance_id=?').get(runId, branchId, sessionId) as { count: number };
-      const ballots = Number(row.count);
+      const ballots = metrics.ballots;
       return { status: ballots > 0 ? 'met' : 'missed', facts: { ...counts, ballots } };
     }
     if (milestone.kind === 'draft_resolution_deadline') return { status: 'met', facts: counts };
     return { status: 'partially_met', facts: { ...counts, evaluation: 'manual_review_required' } };
   }
 
-  private summaryFacts(runId: string, sessionId: string, definition: ScheduledSessionDefinition, blocksCompleted: number): Record<string, unknown> {
-    const row = this.store.db.prepare(`SELECT COUNT(*) AS steps, COALESCE(SUM(CASE WHEN e.type='speech.delivered' THEN 1 ELSE 0 END),0) AS speeches FROM resolution_steps s LEFT JOIN trace_events e ON e.step_id=s.id WHERE s.run_id=? AND s.scheduled_session_instance_id=?`).get(runId, sessionId) as { steps: number; speeches: number };
-    return { title: definition.title, objectives: definition.objectives, blocksCompleted, committedSteps: Number(row.steps), speeches: Number(row.speeches) };
+  private summaryFacts(runId: string, sessionId: string, branchId: string, definition: ScheduledSessionDefinition, blocksCompleted: number): Record<string, unknown> {
+    const metrics = this.store.timelines.sessionMetrics(runId, branchId, sessionId);
+    return { title: definition.title, objectives: definition.objectives, blocksCompleted, committedSteps: metrics.committedSteps, speeches: metrics.speeches };
   }
 
   private delegateMetrics(runId: string, sessionId: string): Array<{ delegateId: string; metrics: Record<string, unknown> }> {
     return this.store.delegates(runId).map((delegate) => {
-      const row = this.store.db.prepare(`SELECT COALESCE(SUM(CASE WHEN e.type='speech.delivered' THEN 1 ELSE 0 END),0) AS speeches FROM trace_events e JOIN resolution_steps s ON s.id=e.step_id WHERE s.run_id=? AND s.scheduled_session_instance_id=? AND e.actor_id=?`).get(runId, sessionId, delegate.id) as { speeches: number };
-      return { delegateId: delegate.id, metrics: { speeches: Number(row.speeches), country: delegate.country } };
+      const speeches = this.store.timelines.delegateSpeeches(runId, sessionId, delegate.id);
+      return { delegateId: delegate.id, metrics: { speeches, country: delegate.country } };
     });
   }
 

@@ -562,3 +562,50 @@ from entity counts, mutable procedural counters, or caller-supplied offsets.
   no branch history deletion, no in-memory cross-process control, no tool-loop if-chains
   per mutation, no catch-all transport fallback, no setting-id conditionals in generic
   services, no silent scenario default.
+
+## §timeline-061 report — immutable branch snapshots + branch heads (Slice 1, new instruction)
+
+Implements Slice 1 (lineage foundation) of `mun-simulator-complete-structural-remediation-instruction.md`.
+
+**Problem**: `procedural_snapshots` was keyed `(run_id, step_seq)` and UPSERTed — rollback and
+Journey commands rewrote snapshot rows of already committed steps, so a committed step's
+"state after" was not an immutable historical fact.
+
+**Change** (migration 061, forward-only):
+- `timeline_snapshots` — immutable per-step snapshots keyed `(branch_id, branch_step_seq)`,
+  with `committed_step_id` + `parent_snapshot_id` chain. Written ONLY at run bootstrap (root)
+  and step commit. The `UNIQUE(branch_id, branch_step_seq)` constraint makes overwrite-style
+  rewrites impossible.
+- `timeline_branch_heads` — one row per branch: `head_step_id` + `head_snapshot_id`. Rollback
+  creates a branch-owned immutable FORK copy of the checkpoint snapshot at the run's current
+  step seq, so `branch_step_seq == run.stepSeq` holds on every branch.
+- `timeline_command_states` — immutable rows recording Journey-command state mutations
+  (continue/complete/rollback/voting slate) at the step they acted on. The next attempt's
+  state-before evidence resolves against them instead of rewriting the previous snapshot.
+- `resolution_steps.state_before_snapshot_id / state_after_snapshot_id` — set only where the
+  evidence is provable (legacy rows whose snapshots were overwritten by the old model stay
+  NULL and are skipped by integrity, never falsely linked).
+- Legacy `procedural_snapshots` retired: no writes; rows preserved for audit. Step ownership
+  (`stepOwnership`) now anchors on the branch head snapshot instead of `MAX(branch_step_seq)`
+  over resolution_steps.
+
+**Integrity checks added** (all verified green on fresh + migrated + rollback-forked runs):
+`committedStepSnapshotsImmutable`, `branchHeadPointsToOwnLineage`,
+`runsStateMatchesActiveBranchHead`, `stateBeforeMatchesParentSnapshot`,
+`stateAfterHashMatchesSnapshot`, `inactiveBranchSnapshotSequencesContiguous`.
+
+**Tests**: `tests/integration/migrations.test.ts` v60→61 era upgrade (provable vs clobbered
+links, head selection, re-open idempotence, fresh run clean) and
+`tests/integration/timeline-immutability.test.ts` (rollback fork leaves branch-A snapshots
+byte-identical, branch B owns fork + step snapshots, legacy table never written again,
+integrity ok). Migration version lists updated (46 → 61).
+
+**Measured**: typecheck ✓ · build ✓ · check:architecture ✓ · scenario:validate ✓ ·
+mock:smoke + stream:verify + db check ✓ (all checks true) · unit 542 passed / 6 failed
+(all pre-existing: chair-command review-gate, delegate-control, export-descriptor registry)
+· integration failures unchanged from baseline (recovery/others verified pre-existing by
+stash comparison).
+
+**Remaining Slice 1 debt**: lineage types exist (`packages/domain/src/lineage.ts`) but
+branch-sensitive repository readers (memories/documents/rooms/stats) are still run-scoped —
+that is Slice 2.

@@ -125,7 +125,19 @@ export class StepRepository {
       }
       // §audit PERF-08: no history_json folding — provider_messages rows are the
       // canonical session history (materialized by activeSessionInfo).
-      const hash = sha256Canonical(next.state); this.stmt('INSERT INTO procedural_snapshots VALUES(?,?,?,?,?)').run(runId,stepSeq,JSON.stringify(next.state),hash,timestamp); if(attemptRow){this.stmt("UPDATE invocations SET status='committed', step_seq=? WHERE run_id=? AND status='validated' AND step_attempt_id=?").run(stepSeq,runId,next.attempt.id);this.stmt("UPDATE provider_messages SET record_state='committed' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,next.attempt.id);this.stmt("UPDATE context_telemetry SET record_state='committed' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,next.attempt.id);this.stmt("UPDATE tool_calls SET record_state='committed' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,next.attempt.id);this.stmt("UPDATE source_accesses SET record_state='committed' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,next.attempt.id);}else{this.stmt("UPDATE invocations SET status='committed', step_seq=? WHERE run_id=? AND status='validated'").run(stepSeq,runId);this.stmt("UPDATE provider_messages SET record_state='committed' WHERE run_id=? AND record_state='staged'").run(runId);this.stmt("UPDATE context_telemetry SET record_state='committed' WHERE run_id=? AND record_state='staged'").run(runId);} this.stmt('UPDATE runs SET status=?,phase=?,step_seq=?,state_json=?,updated_at=? WHERE id=?').run(next.status ?? run.status,next.phase,stepSeq,JSON.stringify(next.state),timestamp,runId);
+      const hash = sha256Canonical(next.state);
+      // §timeline-061: immutable branch-owned snapshot + head advance. The
+      // branch_step_seq comes from stepOwnership (the same value written to
+      // the resolution_steps row); the UNIQUE(branch_id, branch_step_seq)
+      // constraint makes any divergence from the run step sequence fail
+      // loud. Legacy procedural_snapshots is never written.
+      const branchId = ownership.branchId ?? run.activeBranchId;
+      if (!branchId) throw new Error('A committed step requires an active timeline branch.');
+      const head = this.stmt('SELECT head_snapshot_id AS id FROM timeline_branch_heads WHERE run_id=? AND branch_id=?').get(runId, branchId) as { id: string } | undefined;
+      const parentSnapshotId = head?.id ?? `${runId}_snap_root`;
+      const snapshotId = `${stepId}_snap`;
+      this.stmt('INSERT INTO timeline_snapshots(id,run_id,branch_id,branch_step_seq,committed_step_id,parent_snapshot_id,state_json,hash,created_at) VALUES(?,?,?,?,?,?,?,?,?)').run(snapshotId, runId, branchId, ownership.branchStepSeq ?? stepSeq, stepId, parentSnapshotId, JSON.stringify(next.state), hash, timestamp);
+      this.stmt('INSERT INTO timeline_branch_heads(run_id,branch_id,head_step_id,head_snapshot_id,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(run_id,branch_id) DO UPDATE SET head_step_id=excluded.head_step_id,head_snapshot_id=excluded.head_snapshot_id,updated_at=excluded.updated_at').run(runId, branchId, stepId, snapshotId, timestamp); if(attemptRow){this.stmt("UPDATE invocations SET status='committed', step_seq=? WHERE run_id=? AND status='validated' AND step_attempt_id=?").run(stepSeq,runId,next.attempt.id);this.stmt("UPDATE provider_messages SET record_state='committed' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,next.attempt.id);this.stmt("UPDATE context_telemetry SET record_state='committed' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,next.attempt.id);this.stmt("UPDATE tool_calls SET record_state='committed' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,next.attempt.id);this.stmt("UPDATE source_accesses SET record_state='committed' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,next.attempt.id);}else{this.stmt("UPDATE invocations SET status='committed', step_seq=? WHERE run_id=? AND status='validated'").run(stepSeq,runId);this.stmt("UPDATE provider_messages SET record_state='committed' WHERE run_id=? AND record_state='staged'").run(runId);this.stmt("UPDATE context_telemetry SET record_state='committed' WHERE run_id=? AND record_state='staged'").run(runId);} this.stmt('UPDATE runs SET status=?,phase=?,step_seq=?,state_json=?,updated_at=? WHERE id=?').run(next.status ?? run.status,next.phase,stepSeq,JSON.stringify(next.state),timestamp,runId);
       // Authoritative runtime events, appended in the SAME transaction as the
       // committed step (revision directive §9.7, §4.8).
       const spine = new SqliteRuntimeEventStore(this.db);
@@ -147,7 +159,7 @@ export class StepRepository {
         this.stmt("UPDATE step_attempts SET status='committed',finished_at=?,last_stream_seq=?,commit_worker_owner=?,commit_worker_epoch=?,commit_lease_expires_at=?,committed_at=? WHERE id=?").run(timestamp, lastSeq, attemptRow.worker_owner, attemptRow.worker_epoch, evidence.lease_expires_at, timestamp, next.attempt.id);
         this.stmt("UPDATE activities SET committed_step_id=? WHERE step_attempt_id=? AND status IN ('completed','failed','skipped')").run(stepId, next.attempt.id);
         this.stmt('UPDATE run_control SET active_attempt_id=NULL WHERE run_id=? AND active_attempt_id=?').run(runId, next.attempt.id);
-      this.stmt('UPDATE resolution_steps SET first_stream_seq=?,last_stream_seq=?,phase_before=?,phase_after=?,state_before_hash=?,state_after_hash=?,effects_json=? WHERE id=?').run(firstSeq, lastSeq, run.phase, next.phase, stateBeforeHash, hash, JSON.stringify(effects), stepId);
+      this.stmt('UPDATE resolution_steps SET first_stream_seq=?,last_stream_seq=?,phase_before=?,phase_after=?,state_before_hash=?,state_after_hash=?,state_before_snapshot_id=?,state_after_snapshot_id=?,effects_json=? WHERE id=?').run(firstSeq, lastSeq, run.phase, next.phase, stateBeforeHash, hash, parentSnapshotId, snapshotId, JSON.stringify(effects), stepId);
       if (next.status !== undefined && next.status !== run.status) {
         spine.append({ runId, eventType: 'run.status_changed', authority: 'observational', visibility: 'system', channel: 'control', status: next.status, summary: `Run status changed from ${run.status} to ${next.status}.`, payload: { from: run.status, to: next.status } });
       }
@@ -364,7 +376,20 @@ for (const change of effects.documentStatusChanges ?? []) {
 
   lastStepType(runId: string): string | undefined { return (this.db.prepare('SELECT type FROM resolution_steps WHERE run_id=? ORDER BY step_seq DESC LIMIT 1').get(runId) as { type: string } | undefined)?.type; }
 
-  stateAtStep(runId: string, stepSeq: number): Record<string, unknown> { const row = this.db.prepare('SELECT state_json FROM procedural_snapshots WHERE run_id=? AND step_seq=?').get(runId, stepSeq) as { state_json: string } | undefined; if (!row) throw new Error('State snapshot not found'); return JSON.parse(row.state_json) as Record<string, unknown>; }
+  /** §timeline-061: reads resolve through the ACTIVE branch — the latest
+   * command state at the current step (Journey-command mutations), otherwise
+   * the immutable snapshot at that branch step. */
+  stateAtStep(runId: string, stepSeq: number): Record<string, unknown> {
+    const run = this.db.prepare('SELECT active_branch_id AS branchId,step_seq AS stepSeq FROM runs WHERE id=?').get(runId) as { branchId: string | null; stepSeq: number } | undefined;
+    if (!run?.branchId) throw new Error('Run not found');
+    if (stepSeq === run.stepSeq) {
+      const command = this.stmt('SELECT state_json AS stateJson FROM timeline_command_states WHERE run_id=? AND branch_id=? AND branch_step_seq=? ORDER BY rowid DESC LIMIT 1').get(runId, run.branchId, stepSeq) as { stateJson: string } | undefined;
+      if (command) return JSON.parse(command.stateJson) as Record<string, unknown>;
+    }
+    const snapshot = this.stmt('SELECT state_json FROM timeline_snapshots WHERE run_id=? AND branch_id=? AND branch_step_seq=?').get(runId, run.branchId, stepSeq) as { state_json: string } | undefined;
+    if (!snapshot) throw new Error('State snapshot not found');
+    return JSON.parse(snapshot.state_json) as Record<string, unknown>;
+  }
 
   listSteps(runId: string): unknown[] { return this.db.prepare('SELECT id,step_seq AS stepSeq,type,status,summary,created_at AS createdAt,completed_at AS completedAt FROM resolution_steps WHERE run_id=? ORDER BY step_seq').all(runId); }
 

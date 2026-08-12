@@ -103,8 +103,12 @@ describe('transactional run bootstrap (§15)', () => {
     for (const key of ['runHasScenarioSnapshot', 'runHasControlRow', 'runHasStreamSequence', 'runHasInitialSnapshot', 'runHasAllDelegates', 'runHasPreparationSessions', 'runSourcesComplete']) {
       expect(checks[key], key).toBe(true);
     }
-    // Deleting the initial snapshot trips the detector.
-    store.db.prepare('DELETE FROM procedural_snapshots WHERE run_id=? AND step_seq=0').run(run.id);
+    // Deleting the initial snapshot trips the detector. The branch head
+    // references the root snapshot, so foreign keys are suspended for the
+    // tamper (mirrors what a broken legacy database could contain).
+    store.db.pragma('foreign_keys = OFF');
+    store.db.prepare('DELETE FROM timeline_snapshots WHERE run_id=? AND branch_step_seq=0').run(run.id);
+    store.db.pragma('foreign_keys = ON');
     expect(store.integrity(run.id)).toMatchObject({ ok: false, checks: { runHasInitialSnapshot: false } });
   });
 });

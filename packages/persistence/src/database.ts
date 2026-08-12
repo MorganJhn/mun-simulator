@@ -96,6 +96,7 @@ export class SqliteDatabaseKernel {
     58: '058_add_delegate_execution_control.sql',
     59: '059_unify_settings_storage.sql',
     60: '060_add_session_history_repairs.sql',
+    61: '061_timeline_snapshots_and_branch_heads.sql',
   };
 
   private applyMigrations(): void {

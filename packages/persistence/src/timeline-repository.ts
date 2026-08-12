@@ -131,6 +131,88 @@ export class TimelineRepository {
     this.db.prepare("UPDATE run_timeline_branches SET status='inactive' WHERE run_id=? AND status='active'").run(runId);
     this.db.prepare("UPDATE run_timeline_branches SET status='active' WHERE id=?").run(branchId);
     this.db.prepare('UPDATE runs SET active_branch_id=?,active_checkpoint_id=?,updated_at=? WHERE id=?').run(branchId, checkpointId, now(), runId);
+    // §timeline-061: the new branch gets a branch-owned head immediately.
+    // The head snapshot is an immutable FORK COPY of the checkpoint's
+    // branch snapshot (or the run root when the checkpoint has no
+    // snapshot) — historical rows are never modified. The fork sits at the
+    // run's CURRENT step seq (rollback does not rewind the run-global step
+    // counter), so branch_step_seq == run.stepSeq holds on every branch and
+    // the next committed step continues the sequence without collisions.
+    const checkpoint = checkpointId ? this.checkpoint(checkpointId) : undefined;
+    const source = checkpoint ? this.snapshotAt(runId, checkpoint.branchId, checkpoint.stepSeq) ?? this.snapshot(`${runId}_snap_root`) : this.snapshot(`${runId}_snap_root`);
+    if (!source) throw new Error(`Cannot activate branch ${branchId}: no fork snapshot is available.`);
+    const run = this.db.prepare('SELECT step_seq AS stepSeq FROM runs WHERE id=?').get(runId) as { stepSeq: number } | undefined;
+    const forkSeq = run?.stepSeq ?? source.branchStepSeq;
+    const forkId = `${branchId}_snap_fork`;
+    this.db.prepare('INSERT INTO timeline_snapshots(id,run_id,branch_id,branch_step_seq,committed_step_id,parent_snapshot_id,state_json,hash,created_at) VALUES(?,?,?,?,NULL,?,?,?,?)')
+      .run(forkId, runId, branchId, forkSeq, source.id, JSON.stringify(source.state), source.hash, now());
+    this.upsertBranchHead(runId, branchId, { headStepId: source.committedStepId, headSnapshotId: forkId });
+  }
+
+  /** §timeline-061: immutable snapshot row. */
+  snapshot(id: string): { id: string; runId: string; branchId: string; branchStepSeq: number; committedStepId: string | null; parentSnapshotId: string | null; state: Record<string, unknown>; hash: string; createdAt: string } | undefined {
+    const row = this.db.prepare('SELECT * FROM timeline_snapshots WHERE id=?').get(id) as Record<string, unknown> | undefined;
+    if (!row) return undefined;
+    return {
+      id: String(row.id),
+      runId: String(row.run_id),
+      branchId: String(row.branch_id),
+      branchStepSeq: Number(row.branch_step_seq),
+      committedStepId: row.committed_step_id === null ? null : String(row.committed_step_id),
+      parentSnapshotId: row.parent_snapshot_id === null ? null : String(row.parent_snapshot_id),
+      state: JSON.parse(String(row.state_json)) as Record<string, unknown>,
+      hash: String(row.hash),
+      createdAt: String(row.created_at),
+    };
+  }
+
+  snapshotAt(runId: string, branchId: string, branchStepSeq: number): ReturnType<TimelineRepository['snapshot']> {
+    const row = this.db.prepare('SELECT id FROM timeline_snapshots WHERE run_id=? AND branch_id=? AND branch_step_seq=?').get(runId, branchId, branchStepSeq) as { id: string } | undefined;
+    return row ? this.snapshot(row.id) : undefined;
+  }
+
+  /** Root snapshot at branch_step_seq 0 (run bootstrap). */
+  insertRootSnapshot(runId: string, branchId: string, stateJson: string, hash: string): string {
+    const id = `${runId}_snap_root`;
+    this.db.prepare('INSERT INTO timeline_snapshots(id,run_id,branch_id,branch_step_seq,committed_step_id,parent_snapshot_id,state_json,hash,created_at) VALUES(?,?,?,0,NULL,NULL,?,?,?)').run(id, runId, branchId, stateJson, hash, now());
+    return id;
+  }
+
+  /** Immutable snapshot for one committed step. */
+  insertStepSnapshot(input: { runId: string; branchId: string; branchStepSeq: number; committedStepId: string; parentSnapshotId: string; stateJson: string; hash: string; createdAt: string }): string {
+    const id = `${input.committedStepId}_snap`;
+    this.db.prepare('INSERT INTO timeline_snapshots(id,run_id,branch_id,branch_step_seq,committed_step_id,parent_snapshot_id,state_json,hash,created_at) VALUES(?,?,?,?,?,?,?,?,?)')
+      .run(id, input.runId, input.branchId, input.branchStepSeq, input.committedStepId, input.parentSnapshotId, input.stateJson, input.hash, input.createdAt);
+    return id;
+  }
+
+  branchHead(runId: string, branchId: string): { headStepId: string | null; headSnapshotId: string; updatedAt: string } | undefined {
+    const row = this.db.prepare('SELECT head_step_id AS headStepId,head_snapshot_id AS headSnapshotId,updated_at AS updatedAt FROM timeline_branch_heads WHERE run_id=? AND branch_id=?').get(runId, branchId) as Record<string, unknown> | undefined;
+    if (!row) return undefined;
+    return {
+      headStepId: row.headStepId === null ? null : String(row.headStepId),
+      headSnapshotId: String(row.headSnapshotId),
+      updatedAt: String(row.updatedAt),
+    };
+  }
+
+  /** Advance/replace the branch head pointer. */
+  upsertBranchHead(runId: string, branchId: string, input: { headStepId: string | null; headSnapshotId: string }): void {
+    this.db.prepare('INSERT INTO timeline_branch_heads(run_id,branch_id,head_step_id,head_snapshot_id,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(run_id,branch_id) DO UPDATE SET head_step_id=excluded.head_step_id,head_snapshot_id=excluded.head_snapshot_id,updated_at=excluded.updated_at')
+      .run(runId, branchId, input.headStepId, input.headSnapshotId, now());
+  }
+
+  /** Immutable record of a Journey-command state mutation at the run step it
+   * acted on. Same-state repeats at the same step dedupe (content-derived id). */
+  insertCommandState(runId: string, branchId: string, branchStepSeq: number, stateJson: string, hash: string, timestamp: string): void {
+    this.db.prepare('INSERT OR IGNORE INTO timeline_command_states(id,run_id,branch_id,branch_step_seq,state_json,hash,created_at) VALUES(?,?,?,?,?,?,?)')
+      .run(`${runId}_cs_${branchStepSeq}_${hash.slice(0, 16)}`, runId, branchId, branchStepSeq, stateJson, hash, timestamp);
+  }
+
+  /** The latest command state at a branch step (last command wins). */
+  commandStateAt(runId: string, branchId: string, branchStepSeq: number): { stateJson: string; hash: string } | undefined {
+    const row = this.db.prepare('SELECT state_json AS stateJson,hash FROM timeline_command_states WHERE run_id=? AND branch_id=? AND branch_step_seq=? ORDER BY rowid DESC LIMIT 1').get(runId, branchId, branchStepSeq) as { stateJson: string; hash: string } | undefined;
+    return row;
   }
 
   branch(id: string): TimelineBranchView | undefined {
@@ -235,9 +317,15 @@ export class TimelineRepository {
   stepOwnership(runId: string): { branchId: string | null; branchStepSeq: number | null; scheduledSessionInstanceId: string | null } {
     const branch = this.activeBranch(runId);
     if (!branch) return { branchId: null, branchStepSeq: null, scheduledSessionInstanceId: null };
-    const sequence = this.db.prepare('SELECT COALESCE(MAX(branch_step_seq),0)+1 AS seq FROM resolution_steps WHERE run_id=? AND branch_id=?').get(runId, branch.id) as { seq: number };
+    // §timeline-061: the branch HEAD snapshot is the sequence anchor — for
+    // a forked branch the head is the fork snapshot at the checkpoint seq,
+    // so the next committed step continues the parent's sequence instead of
+    // restarting at 1 (which would collide with the fork snapshot and break
+    // the branch_step_seq == run step_seq invariant).
+    const head = this.branchHead(runId, branch.id);
+    const headSeq = head ? this.snapshot(head.headSnapshotId)?.branchStepSeq ?? 0 : 0;
     const session = this.activeScheduledSession(runId, branch.id);
-    return { branchId: branch.id, branchStepSeq: Number(sequence.seq), scheduledSessionInstanceId: session?.id ?? null };
+    return { branchId: branch.id, branchStepSeq: headSeq + 1, scheduledSessionInstanceId: session?.id ?? null };
   }
 
   /** §25: persistence-owned session metrics (milestones/summaries) — the
@@ -362,9 +450,17 @@ export class TimelineRepository {
     if (draftResolutionCreationClosed === 1) this.db.prepare('INSERT INTO run_document_policy_state(run_id,branch_id,draft_resolution_creation_closed,deadline_step_id) VALUES(?,?,1,?)').run(runId, branchId, deadlineStepId);
   }
 
+  /** §timeline-061: Journey-command state mutations (continue/complete/
+   * rollback/voting slate) are recorded as immutable command-state rows —
+   * never a rewrite of a committed step's snapshot. The next committed step
+   * inserts a fresh immutable snapshot; its attempt's state-before evidence
+   * resolves against the command state at the previous step. */
   updateRunState(runId: string, stateJson: string, stateHash: string, phase: string, status: string, stepSeq: number, timestamp: string): void {
+    const run = this.db.prepare('SELECT active_branch_id AS branchId FROM runs WHERE id=?').get(runId) as { branchId: string | null } | undefined;
+    if (!run?.branchId) throw new Error(`Run ${runId} has no active branch.`);
+    if (!this.branchHead(runId, run.branchId)) throw new Error(`Run ${runId} branch ${run.branchId} has no branch head.`);
+    this.insertCommandState(runId, run.branchId, stepSeq, stateJson, stateHash, timestamp);
     this.db.prepare('UPDATE runs SET state_json=?,phase=?,status=?,updated_at=? WHERE id=?').run(stateJson, phase, status, timestamp, runId);
-    this.db.prepare('INSERT INTO procedural_snapshots(run_id,step_seq,state_json,hash,created_at) VALUES(?,?,?,?,?) ON CONFLICT(run_id,step_seq) DO UPDATE SET state_json=excluded.state_json,hash=excluded.hash,created_at=excluded.created_at').run(runId, stepSeq, stateJson, stateHash, timestamp);
   }
 
   topology(runId: string): Array<Record<string, unknown>> {

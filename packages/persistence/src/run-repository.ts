@@ -75,8 +75,12 @@ export class RunRepository {
         if (!rootBranch) throw new Error('The root timeline branch is unavailable during run bootstrap.');
         this.memory.addSession(input.id, delegate.id, 'preparation', 1, rootBranch.id);
       }
-      // Initial procedural snapshot at step 0 (§15.1).
-      this.db.prepare('INSERT INTO procedural_snapshots VALUES(?,?,?,?,?)').run(input.id, 0, JSON.stringify(input.state), sha256Canonical(input.state), timestamp);
+      // §timeline-061: the root snapshot is an immutable branch-owned row;
+      // the branch head points at it until the first committed step.
+      const rootBranch = this.timelines.activeBranch(input.id);
+      if (!rootBranch) throw new Error('The root timeline branch is unavailable during run bootstrap.');
+      this.timelines.insertRootSnapshot(input.id, rootBranch.id, JSON.stringify(input.state), sha256Canonical(input.state));
+      this.timelines.upsertBranchHead(input.id, rootBranch.id, { headStepId: null, headSnapshotId: `${input.id}_snap_root` });
       const run = this.getRun(input.id)!;
       // §14.5/§15.1: the idempotency record completes in the SAME
       // transaction. §corrective F0: the completion is a CAS on the

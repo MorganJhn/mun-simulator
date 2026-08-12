@@ -38,15 +38,27 @@ async function completeBounded(app: HarnessApplication, runId: string): Promise<
 
 function stateHashOfNormalized(store: HarnessDatabase, runId: string, runHash: string): string | null {
   const last = store.db
-    .prepare('SELECT state_json FROM procedural_snapshots WHERE run_id=? ORDER BY step_seq DESC LIMIT 1')
-    .get(runId) as { state_json: string } | undefined;
+    .prepare(`SELECT state_json FROM (
+        SELECT state_json, branch_step_seq AS seq, 0 AS priority FROM timeline_snapshots
+        WHERE run_id=? AND branch_id=(SELECT active_branch_id FROM runs WHERE id=?)
+        UNION ALL
+        SELECT state_json, branch_step_seq AS seq, 1 AS priority FROM timeline_command_states
+        WHERE run_id=? AND branch_id=(SELECT active_branch_id FROM runs WHERE id=?)
+      ) ORDER BY priority DESC, seq DESC LIMIT 1`)
+    .get(runId, runId, runId, runId) as { state_json: string } | undefined;
   return last ? createHash('sha256').update(JSON.stringify(JSON.parse(last.state_json)).split(runId).join('RUN_ID').split(runHash).join('RUN_HASH')).digest('hex') : null;
 }
 
 function stateHashOf(store: HarnessDatabase, runId: string): string | null {
   const last = store.db
-    .prepare('SELECT state_json FROM procedural_snapshots WHERE run_id=? ORDER BY step_seq DESC LIMIT 1')
-    .get(runId) as { state_json: string } | undefined;
+    .prepare(`SELECT state_json FROM (
+        SELECT state_json, branch_step_seq AS seq, 0 AS priority FROM timeline_snapshots
+        WHERE run_id=? AND branch_id=(SELECT active_branch_id FROM runs WHERE id=?)
+        UNION ALL
+        SELECT state_json, branch_step_seq AS seq, 1 AS priority FROM timeline_command_states
+        WHERE run_id=? AND branch_id=(SELECT active_branch_id FROM runs WHERE id=?)
+      ) ORDER BY priority DESC, seq DESC LIMIT 1`)
+    .get(runId, runId, runId, runId) as { state_json: string } | undefined;
   return last ? createHash('sha256').update(JSON.stringify(JSON.parse(last.state_json))).digest('hex') : null;
 }
 

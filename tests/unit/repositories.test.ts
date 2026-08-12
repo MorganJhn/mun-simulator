@@ -107,7 +107,7 @@ describe('migrations', () => {
   it('applies all migration versions on a fresh database', () => {
     const store = openStore();
     const versions = (store.db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>).map((row) => row.version);
-    expect(versions).toEqual(Array.from({ length: 60 }, (_, index) => index + 1));
+    expect(versions).toEqual(Array.from({ length: 61 }, (_, index) => index + 1));
     for (const table of ['runtime_events', 'run_stream_sequences', 'step_attempts', 'activities', 'activity_trace_nodes', 'run_control', 'stream_moments', 'stream_projection_state', 'document_templates', 'run_timeline_branches', 'preparation_delegate_states', 'preparation_stream_segments', 'settings_store', 'run_identity_sequences', 'delegate_execution_control', 'agent_session_history_repairs']) {
       expect(store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)).toBeDefined();
     }
@@ -157,7 +157,7 @@ describe('migrations', () => {
     // The 048-era indexes reference the columns being reverted — SQLite
     // refuses to drop indexed columns, so the indexes go first.
     for (const index of ['resolution_steps_branch_sequence', 'resolution_steps_scheduled_session']) rewind.db.prepare(`DROP INDEX IF EXISTS ${index}`).run();
-    for (const column of ['attempt_id', 'first_stream_seq', 'last_stream_seq', 'phase_before', 'phase_after', 'state_before_hash', 'state_after_hash', 'effects_json', 'branch_id', 'branch_step_seq', 'scheduled_session_instance_id']) {
+    for (const column of ['attempt_id', 'first_stream_seq', 'last_stream_seq', 'phase_before', 'phase_after', 'state_before_hash', 'state_after_hash', 'effects_json', 'branch_id', 'branch_step_seq', 'scheduled_session_instance_id', 'state_before_snapshot_id', 'state_after_snapshot_id']) {
       rewind.db.prepare(`ALTER TABLE resolution_steps DROP COLUMN ${column}`).run();
     }
     rewind.db.prepare('DELETE FROM schema_migrations WHERE version>4').run();
@@ -165,7 +165,7 @@ describe('migrations', () => {
     // Reopen: migrations 5-12 must reapply over the legacy data.
     const upgraded = new HarnessDatabase(path);
     const versions = (upgraded.db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>).map((row) => row.version);
-    expect(versions).toEqual(Array.from({ length: 60 }, (_, index) => index + 1));
+    expect(versions).toEqual(Array.from({ length: 61 }, (_, index) => index + 1));
     expect(upgraded.db.prepare('SELECT step_seq FROM resolution_steps WHERE id=?').get(`${runId}_step_000001`)).toMatchObject({ step_seq: 1 });
     upgraded.close();
   });

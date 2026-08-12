@@ -60,7 +60,7 @@ export interface ExportTableDescriptor {
 export const EXPORT_TABLES = {
   resolutionSteps: { table: 'resolution_steps', recordType: 'step', orderBy: ['step_seq', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
   traceEvents: { table: 'trace_events', recordType: 'event', orderBy: ['event_seq', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
-  proceduralSnapshots: { table: 'procedural_snapshots', recordType: 'state_snapshot', orderBy: ['step_seq'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
+  proceduralSnapshots: { table: 'timeline_snapshots', recordType: 'state_snapshot', orderBy: ['branch_id', 'branch_step_seq', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
   sessions: { table: 'agent_sessions', recordType: 'session', orderBy: ['generation', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
   motions: { table: 'motions', recordType: 'motion', orderBy: ['created_step_seq', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },
   committeeSessions: { table: 'committee_sessions', recordType: 'committee_session', orderBy: ['created_at', 'id'], scope: { type: 'direct_run_id', runIdColumn: 'run_id' } },

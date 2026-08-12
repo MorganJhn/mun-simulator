@@ -69,6 +69,21 @@ const MIGRATIONS = [
   '044_projection_rebuild_lease.sql',
   '045_conference_operations.sql',
   '046_repair_conference_operations_fks.sql',
+  '047_add_document_templates.sql',
+  '048_add_run_timelines.sql',
+  '049_add_document_deadlines_and_substantive_votes.sql',
+  '050_add_preparation_observatory.sql',
+  '051_add_provider_credentials.sql',
+  '052_add_web_search_credentials.sql',
+  '053_add_settings_store.sql',
+  '054_add_provider_incident_details.sql',
+  '055_add_identity_sequences.sql',
+  '056_add_agent_session_lineage.sql',
+  '057_add_committee_session_lineage.sql',
+  '058_add_delegate_execution_control.sql',
+  '059_unify_settings_storage.sql',
+  '060_add_session_history_repairs.sql',
+  '061_timeline_snapshots_and_branch_heads.sql',
 ];
 
 const sha256Hex = (text: string): string => createHash('sha256').update(text).digest('hex');
@@ -206,6 +221,77 @@ describe('schema migrations', () => {
     store.close();
   });
 
+  it('pre-timeline database (v60) upgrades to 61 with immutable branch snapshots and heads', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-mig-061-'));
+    const dbPath = join(root, 'db.sqlite');
+    const legacy = applyUpTo(dbPath, 60);
+    const now = TS;
+    legacy.prepare('INSERT INTO scenario_snapshots(id,scenario_id,content_json,hash,created_at) VALUES(?,?,?,?,?)').run('snap_061', 'smoke-paros', CONTENT, SNAP_HASH, now);
+    legacy.prepare('INSERT INTO runs(id,scenario_snapshot_id,mode,seed,status,phase,step_seq,config_json,state_json,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run('run_061', 'snap_061', 'mock', 's061', 'paused', 'conference', 3, '{"rosterSize":1}', '{}', null, now, now);
+    // A real v60-era database already ran 048, so the root branch exists.
+    legacy.prepare("INSERT INTO run_timeline_branches(id,run_id,parent_branch_id,fork_checkpoint_id,ordinal,branch_seed,status,created_at) VALUES(?,?,NULL,NULL,1,?,'active',?)").run('run_061_branch_001', 'run_061', 's061', now);
+    legacy.prepare("UPDATE runs SET active_branch_id='run_061_branch_001' WHERE id='run_061'").run();
+    legacy.prepare('INSERT INTO run_delegates(id,run_id,country,roster_position,speaking_count) VALUES(?,?,?,?,?)').run('del_061', 'run_061', 'USA', 1, 0);
+    // Two provable steps plus one whose legacy snapshot was overwritten by
+    // the old rollback model (hash differs from the step's committed state).
+    const steps: Array<[string, number, string, string]> = [
+      ['run_061_step_000001', 1, sha256Canonical({}), sha256Canonical({ phase: 'a' })],
+      ['run_061_step_000002', 2, sha256Canonical({ phase: 'a' }), sha256Canonical({ phase: 'b' })],
+      ['run_061_step_000003', 3, sha256Canonical({ phase: 'b' }), sha256Canonical({ phase: 'c' })],
+    ];
+    for (const [id, seq, before, after] of steps) {
+      legacy.prepare('INSERT INTO resolution_steps(id,run_id,step_seq,type,status,summary,created_at,completed_at,state_before_hash,state_after_hash) VALUES(?,?,?,?,?,?,?,?,?,?)').run(id, 'run_061', seq, 'prepare_motion', 'committed', 's' + seq, now, now, before, after);
+    }
+    legacy.prepare('INSERT INTO procedural_snapshots(run_id,step_seq,state_json,hash,created_at) VALUES(?,?,?,?,?)').run('run_061', 0, '{}', sha256Canonical({}), now);
+    legacy.prepare('INSERT INTO procedural_snapshots(run_id,step_seq,state_json,hash,created_at) VALUES(?,?,?,?,?)').run('run_061', 1, '{"phase":"a"}', sha256Canonical({ phase: 'a' }), now);
+    legacy.prepare('INSERT INTO procedural_snapshots(run_id,step_seq,state_json,hash,created_at) VALUES(?,?,?,?,?)').run('run_061', 2, '{"phase":"b"}', sha256Canonical({ phase: 'b' }), now);
+    legacy.prepare('INSERT INTO procedural_snapshots(run_id,step_seq,state_json,hash,created_at) VALUES(?,?,?,?,?)').run('run_061', 3, '{"phase":"clobbered"}', sha256Canonical({ phase: 'clobbered' }), now);
+    legacy.close();
+
+    const store = new HarnessDatabase(dbPath);
+    // 048 backfilled the synthetic root branch; 061 assigned branch
+    // ownership to the steps and backfilled one snapshot per step plus root.
+    const branch = store.db.prepare("SELECT id FROM run_timeline_branches WHERE run_id='run_061' AND status='active'").get() as { id: string };
+    const snapshots = store.db.prepare('SELECT branch_step_seq AS seq,committed_step_id AS step FROM timeline_snapshots WHERE run_id=? ORDER BY branch_step_seq').all('run_061') as Array<{ seq: number; step: string | null }>;
+    expect(snapshots).toEqual([
+      { seq: 0, step: null },
+      { seq: 1, step: 'run_061_step_000001' },
+      { seq: 2, step: 'run_061_step_000002' },
+      { seq: 3, step: 'run_061_step_000003' },
+    ]);
+    // Head points at the newest snapshot on the active branch.
+    const head = store.db.prepare('SELECT head_snapshot_id AS sid,head_step_id AS step FROM timeline_branch_heads WHERE run_id=? AND branch_id=?').get('run_061', branch.id) as { sid: string; step: string | null };
+    expect(head).toMatchObject({ sid: 'run_061_step_000003_snap', step: 'run_061_step_000003' });
+    // Provable before/after links are set; the clobbered step-3 after-link
+    // stays NULL (never falsely linked).
+    const step1 = store.db.prepare('SELECT state_before_snapshot_id AS before,state_after_snapshot_id AS after FROM resolution_steps WHERE id=?').get('run_061_step_000001') as { before: string | null; after: string | null };
+    expect(step1).toMatchObject({ before: 'run_061_snap_root', after: 'run_061_step_000001_snap' });
+    const step3 = store.db.prepare('SELECT state_before_snapshot_id AS before,state_after_snapshot_id AS after FROM resolution_steps WHERE id=?').get('run_061_step_000003') as { before: string | null; after: string | null };
+    expect(step3).toMatchObject({ before: 'run_061_step_000002_snap', after: null });
+    // Legacy rows survive untouched; the migration is re-open safe.
+    expect(store.db.prepare('SELECT COUNT(*) AS n FROM procedural_snapshots WHERE run_id=?').get('run_061')).toMatchObject({ n: 4 });
+    store.close();
+    const reopened = new HarnessDatabase(dbPath);
+    expect(reopened.db.prepare('SELECT COUNT(*) AS n FROM timeline_snapshots WHERE run_id=?').get('run_061')).toMatchObject({ n: 4 });
+    // A fresh run on the upgraded store completes with a clean integrity
+    // report, including the §timeline-061 checks.
+    const app = new HarnessApplication(reopened, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
+    const run = await app.createRun({ scenarioId: 'smoke-paros', mockProfile: 'happy_path', seed: 'mig-061' });
+    let done = await app.runToPause(run.id);
+    while (done.status !== 'completed') done = await app.runToPause(run.id);
+    const integrity = app.integrity(run.id);
+    expect(integrity.checks).toMatchObject({
+      committedStepSnapshotsImmutable: true,
+      branchHeadPointsToOwnLineage: true,
+      runsStateMatchesActiveBranchHead: true,
+      stateBeforeMatchesParentSnapshot: true,
+      stateAfterHashMatchesSnapshot: true,
+      inactiveBranchSnapshotSequencesContiguous: true,
+    });
+    expect(integrity.ok).toBe(true);
+    reopened.close();
+  });
+
 describe('legacy motion backfill repair (§remediation Part VI)', () => {
   /** runs + legacy motions on a pre-21 schema (migration 21's JS backfill
    * has not run yet). */
@@ -268,7 +354,7 @@ describe('legacy motion backfill repair (§remediation Part VI)', () => {
     expect(rows.find((row) => row.id === motionB)?.created_at).toBe('2025-06-01T00:00:00.000Z');
     expect(rows.find((row) => row.id === 'mot_native_0000000005_000001')?.created_at).toBe('2026-02-02T00:00:00.000Z');
     expect(store.db.pragma('foreign_key_check')).toHaveLength(0);
-    expect(store.schemaVersion()).toBe(46);
+    expect(store.schemaVersion()).toBe(61);
     store.close();
   });
 });

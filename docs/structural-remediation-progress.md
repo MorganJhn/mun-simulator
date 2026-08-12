@@ -16,8 +16,8 @@ Baseline commit: `ecd57c7`. Rule: every defect gets a regression test first; sec
 | 4  | Typed failure settlement policy | §4 core done (settlement-policy.ts + tests); merged with 17/20 below |
 | 5  | Unified provider retry engine | done — shared retryLoop (see report) |
 | 6  | Durable per-delegate pause | todo |
-| 7  | Generalized tool-batch executor | todo |
-| 8  | Explicit staged execution state | todo |
+| 7  | Generalized tool-batch executor | done — one executeBatch + canonical classifyTool (see report) |
+| 8  | Explicit staged execution state | done — StagedExecutionState (see report) |
 | 9  | Durable identity allocation | todo |
 | 10 | Branch-scoped agent-session lineage | todo |
 | 11 | Rollback artifact semantics audit | todo |
@@ -110,6 +110,30 @@ few systemic causes; all were fixed at the ROOT, not per-test:
   (recovery, extended budget, single-attempt rejection).
 - §S7 taxonomy test updated: 401 now maps to provider_configuration (the
   §17 classification) instead of the stale provider_request_rejected.
+
+### §8 explicit staged execution state + §7 generalized batch executor (committed 0b67b4c / pending)
+
+§8: `StagedExecutionState` is the ONE object mutation services ask for the effective
+current state (committed + earlier successful staged mutations in this attempt):
+currentMemoryRevision, memoryWritesFor, latestMemoryWrite, stagedPaperFor,
+hasPositionPaperWrite, hasStagedRevisionFor, stagedDocumentCreateCount, apply*
+methods, effects() for the commit merge. AttemptContext.stagedWrites/stagedEffects
+replaced by `staged`; the commit merge and abandoned-artifact emission read it.
+The position-paper duplicate rule is a domain constraint over the staged view; the
+ordinal offset comes from stagedDocumentCreateCount (§9 replaces the source).
+Tests: 12 unit + 4 integration (create-then-create, revision-then-revision,
+failed-first-does-not-advance, reset-between-attempts).
+
+§7: `classifyTool` is the ONE canonical classification (core read/write sets +
+invocation-registry terminal sets + extension manifest sideEffect) shared by
+validateToolBatch and the executor. The tool loop's five special-case branches
+(terminal / mutations+read siblings+extension siblings / extension-only /
+read-only / plain return) collapsed into ONE `executeBatch` that walks calls in
+PROVIDER order, answers every call with exactly one tool message, enforces the
+§transcript invariant (N calls → N results, asserted internally), and returns
+flags the loop maps to its control flow (correction retry, research terminal,
+terminal outcomes). Extension tools (read/write/external/terminal sideEffects)
+participate in the same protocol. Tests: 8 classification unit cases.
 
 ## Baseline unit failures (18)
 

@@ -12,7 +12,7 @@
 import { InternalInvariantError } from '../errors.js';
 import { HarnessDatabase } from '../../../persistence/src/index.js';
 import { TOOL_NAMES, type DelegateView, type InvocationReason, type ParticipationWindowKind, type RunView, type ToolCallInput, type ToolName, type ToolResult } from '../../../contracts/src/index.js';
-import { toolsFor, validateToolBatch, toolError } from '../../../domain/src/tools.js';
+import { classifyTool, toolsFor, validateToolBatch, toolError } from '../../../domain/src/tools.js';
 import type { ProviderCallResult, ProviderMessage } from '../../../providers/src/index.js';
 import { assertActive, toExecutionError } from '../execution.js';
 import { remainingMs, OpportunityDeadlineExceededError } from '../../../domain/src/cancellation.js';
@@ -107,118 +107,155 @@ export class ToolLoopService {
       const validation = validateToolBatch(result.toolCalls as ToolCallInput[], reason, continuation, executed, available);
       if (!validation.ok) throw Object.assign(new Error(validation.error.message), { code: validation.error.code });
       for (const call of result.toolCalls) executed.add(call.id);
-      const resultData = validation.data as { readOnly: boolean; terminal: boolean };
-      if (resultData.terminal) {
-        const extensionCall = result.toolCalls.length === 1 && !TOOL_NAMES.includes(result.toolCalls[0]!.name as ToolName) ? result.toolCalls[0]! : undefined;
-        if (extensionCall) {
-          const invocationId = this.provider.invocationId(run, links, continuation);
-          this.trace.toolEvent(run, links, invocationId, extensionCall.id, extensionCall.name, extensionCall.arguments, 'tool.call_started', 'running');
-          const toolResult = await this.provider.executeExtensionTool(run, delegate, reason, extensionCall as ToolCallInput, ctx?.signal ?? new AbortController().signal);
-          this.trace.toolEvent(run, links, invocationId, extensionCall.id, extensionCall.name, extensionCall.arguments, toolResult.ok ? 'tool.call_completed' : 'tool.call_failed', toolResult.ok ? 'completed' : toolResult.error.code);
-          this.store.updateToolCallResult(run.id, extensionCall.id, JSON.stringify(toolResult), invocationId);
-          const content = JSON.stringify(toolResult);
-          storeToolMessage(this.store, run.id, delegate.id, phase, extensionCall.id, content, links);
-          messages.push(toolMessage(extensionCall.id, content));
-          const terminalNode = this.trace.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${extensionCall.id}:${continuation}`);
-          if (terminalNode && ctx) this.trace.completeNode(ctx, terminalNode, toolResult.ok ? 'completed' : 'failed', { terminal: true });
-          if (!toolResult.ok && toolResult.error.retryable && localContinuation + 1 < maxContinuations) { correctionUsed = true; continue; }
-          if (!toolResult.ok) return { ...this.safeResolution(reason, opportunityId), modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites: [] };
-          return { ...result, modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites };
-        }
-        if (phase === 'preparation' && result.toolCalls[0]?.name === 'end_preparation') {
-
-          const storedResearch = this.store.readMemory('research', run.id, delegate.id);
-          const storedNotebook = this.store.readMemory('notebook', run.id, delegate.id);
-          const delegateWrites = ctx?.staged.memoryWritesFor(delegate.id) ?? memoryWrites;
-          const researchWrites = delegateWrites.filter((write) => write.kind === 'research');
-          const notebookWrites = delegateWrites.filter((write) => write.kind === 'notebook');
-          const research = researchWrites.at(-1) ?? storedResearch;
-          const notebook = notebookWrites.at(-1) ?? storedNotebook;
-          const documentService = new DocumentService(this.store, new SqliteDocumentRepository(this.store.db));
-          const paper = documentService.listVisible(run.id, delegate.id, true).find((document) => document.documentType === 'position_paper' && document.ownerDelegateId === delegate.id);
-          const paperRevision = paper ? documentService.getRevision(run.id, paper.id, paper.currentRevision) : undefined;
-          const stagedPaper = ctx?.staged.stagedPaperFor(delegate.id);
-          const paperContent = stagedPaper?.content ?? paperRevision?.content;
-          const semanticConcerns = semanticPreparationConcerns({
-            research: research.content,
-            notes: notebook.content,
-            positionPaper: paperContent ? {
-              title: paperContent.title,
-              topic: paperContent.topic,
-              clauses: [...paperContent.preambulatoryClauses.map((clause) => clause.text), ...paperContent.operativeClauses.map((clause) => clause.text)],
-            } : null,
-          });
-          const completion = validatePreparationCompletion({
-            researchRevision: storedResearch.revision + researchWrites.length,
-            researchCodePoints: research.codePoints,
-            positionPaperRevision: stagedPaper ? 0 : paper?.currentRevision ?? null,
-            positionPaperClauseCount: (paperContent?.preambulatoryClauses.length ?? 0) + (paperContent?.operativeClauses.length ?? 0),
-            notebookRevision: storedNotebook.revision + notebookWrites.length,
-            notebookCodePoints: notebook.codePoints,
-            sourceReads,
-            semanticConcerns,
-          });
-          if (!completion.ready) {
-            for (const finding of completion.findings) this.store.preparation.recordFinding({ runId: run.id, delegateId: delegate.id, ...finding });
-            const summary = this.store.preparation.overview(run.id).delegates.find((item) => item.delegateId === delegate.id);
-            const exhausted = summary !== undefined && summary.generatedTokensUsed >= summary.generatedTokenBudget;
-            this.store.preparation.setDelegateStatus(run.id, delegate.id, exhausted ? 'incomplete_budget_exhausted' : 'validation_flagged', 'final_readiness');
-            const correction = toolError('invalid_arguments', `Preparation is incomplete: ${completion.findings.map((finding) => finding.message).join(' ')}`, !exhausted);
-            const content = JSON.stringify(correction);
-            for (const call of result.toolCalls) { this.store.updateToolCallResult(run.id, call.id, content, links.invocationId!); storeToolMessage(this.store, run.id, delegate.id, phase, call.id, content, links); messages.push(toolMessage(call.id, content)); }
-            if (!exhausted && localContinuation + 1 < maxContinuations) { correctionUsed = true; continue; }
-            return { ...result, modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites, budgetExhausted: true };
-          }
-          this.store.preparation.setDelegateStatus(run.id, delegate.id, 'coverage_met', 'final_readiness');
-        }
-        const content = JSON.stringify(validation); for (const call of result.toolCalls) { storeToolMessage(this.store, run.id, delegate.id, phase, call.id, content, links); messages.push(toolMessage(call.id, content)); const terminalNode = this.trace.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${call.id}:${continuation}`); if (terminalNode && ctx) this.trace.completeNode(ctx, terminalNode, 'completed', { terminal: true }); } return { ...result, modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites };
+      // §7: ONE batch executor for every assistant tool_calls batch. It
+      // classifies each call from canonical metadata (classifyTool — never
+      // a hand-maintained name list), executes calls in PROVIDER order with
+      // the correct side-effect semantics, answers every call with exactly
+      // one tool message, and returns flags the loop maps to its control
+      // flow (correction retry, research terminal, terminal outcomes).
+      const batch = await this.executeBatch({
+        run, delegate, phase, reason, opportunityId, continuation, links, ctx, messages,
+        calls: result.toolCalls, sourceReads, conferenceReads, correctionUsed, localContinuation, maxContinuations, memoryWrites, validation,
+      });
+      sourceReads = batch.sourceReads;
+      conferenceReads = batch.conferenceReads;
+      // §transcript invariant: N provider calls in the assistant message
+      // must produce exactly N tool results before the loop continues —
+      // never rely on the next provider rejection to detect a malformed
+      // history.
+      if (batch.answered.length !== result.toolCalls.length) throw new InternalInvariantError(`The batch executor answered ${batch.answered.length} of ${result.toolCalls.length} calls.`, 'unanswered_tool_call');
+      if (batch.terminal) {
+        if (batch.terminalState === 'safe') return { ...batch.safeResolution!, modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites: [] };
+        if (batch.terminalState === 'retry') { correctionUsed = true; continue; }
+        if (batch.terminalState === 'budget_exhausted') return { ...result, modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites, budgetExhausted: true };
+        // 'valid': the terminal call was answered; the round reducer executes it.
+        return { ...result, modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites };
       }
-      const mutations = result.toolCalls.filter((call) => call.name === 'write_research_bank' || call.name === 'write_conference_notes' || call.name === 'write_position_paper' || call.name === 'set_draft_resolution_role');
-      if (mutations.length) {
-        // §API-contract: sibling calls in a mixed batch must be answered
-        // with tool messages too, or the next provider call is rejected
-        // (deterministic 400). Read-only siblings execute here; extension
-        // siblings execute inline below.
-        const siblingCalls = result.toolCalls.filter((call) => !mutations.includes(call));
-        if (siblingCalls.length) {
-          const readSiblings = siblingCalls.filter((call) => TOOL_NAMES.includes(call.name as ToolName));
-          if (readSiblings.length) { const readOutcome = this.executeReadCalls({ run, delegate, phase, continuation, links, ctx, messages, calls: readSiblings, conferenceReadsSoFar: conferenceReads }); sourceReads += readOutcome.sourceReads; conferenceReads += readOutcome.conferenceReads; }
-          for (const call of siblingCalls) {
-            if (TOOL_NAMES.includes(call.name as ToolName)) continue;
-            assertActive(ctx?.signal);
-            const siblingInvocationId = this.provider.invocationId(run, links, continuation);
-            this.trace.toolEvent(run, links, siblingInvocationId, call.id, call.name, call.arguments, 'tool.call_started', 'running');
-            const siblingResult = await this.provider.executeExtensionTool(run, delegate, reason, call as ToolCallInput, ctx?.signal ?? new AbortController().signal);
-            this.trace.toolEvent(run, links, siblingInvocationId, call.id, call.name, call.arguments, siblingResult.ok ? 'tool.call_completed' : 'tool.call_failed', siblingResult.ok ? 'completed' : siblingResult.error.code);
-            this.store.updateToolCallResult(run.id, call.id, JSON.stringify(siblingResult), siblingInvocationId);
-            const siblingContent = JSON.stringify(siblingResult);
-            messages.push(toolMessage(call.id, siblingContent));
-            storeToolMessage(this.store, run.id, delegate.id, phase, call.id, siblingContent, links);
-          }
-        }
-        // §parallel mutations: a batch may carry several writes — they are
-        // applied sequentially in batch order, and every call is answered
-        // with its own tool message (API-contract). Per-call guards
-        // (revision conflicts, per-delegate paper limits, distinct-update
-        // limits) apply against the staged view, so a conflicting sibling
-        // fails with a targeted error instead of rejecting the whole batch.
-        let stagedResearch = false;
-        let batchHadFailure = false;
-        for (const mutation of mutations) {
+      // §research terminal: staging the research bank fixes the round's
+      // content — but only after EVERY call of the batch was answered, and
+      // not when a sibling failed (the model must get the retry).
+      if (batch.researchStaged && !batch.retryRequired) return { ...result, modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites };
+      if (batch.retryRequired) {
+        if (correctionUsed) return { ...this.safeResolution(reason, opportunityId), modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites: [] };
+        correctionUsed = true;
+      }
+      continue;
+    }
+    return { ...this.safeResolution(reason, opportunityId), modelContinuations: maxContinuations, sourceReads: sourceReads - sourceReadsStart, memoryWrites: [], budgetExhausted: true };
+  }
+
+  /** §7: the batch executor. Classifies every call from canonical metadata
+   * and executes in provider order. Returns the answered call ids (the
+   * transcript invariant is asserted by the caller), the flags the loop
+   * needs, and the mutated counters. */
+  private async executeBatch(input: {
+    run: RunView; delegate: DelegateView; phase: 'preparation' | 'conference'; reason: InvocationReason; opportunityId: string;
+    continuation: number; links: ActivityLinks; ctx: AttemptContext | undefined; messages: ProviderMessage[];
+    calls: Array<{ id: string; name: string; arguments: Record<string, unknown> }>;
+    sourceReads: number; conferenceReads: number; correctionUsed: boolean; localContinuation: number; maxContinuations: number;
+    memoryWrites: PendingMemoryWrite[];
+    validation: ToolResult;
+  }): Promise<{
+    answered: string[];
+    terminal: boolean;
+    terminalState: 'valid' | 'retry' | 'safe' | 'budget_exhausted';
+    safeResolution?: ProviderCallResult | undefined;
+    retryRequired: boolean;
+    researchStaged: boolean;
+    sourceReads: number;
+    conferenceReads: number;
+  }> {
+    const { run, delegate, phase, reason, opportunityId, continuation, links, ctx, messages, calls, sourceReads, conferenceReads, correctionUsed, localContinuation, maxContinuations, memoryWrites, validation } = input;
+    const outcome = { answered: [] as string[], terminal: false, terminalState: 'valid' as 'valid' | 'retry' | 'safe' | 'budget_exhausted', retryRequired: false, researchStaged: false, sourceReads, conferenceReads, safeResolution: undefined as ProviderCallResult | undefined };
+    // §read budget: one precheck per batch — when the batch's reads would
+    // exceed the eight-read allowance, every read call is answered with a
+    // targeted budget_exhausted result and the non-read calls still run.
+    const readClassCalls = calls.filter((call) => classifyTool(call.name) === 'read');
+    const hasCoreWrites = calls.some((call) => classifyTool(call.name) === 'write' && TOOL_NAMES.includes(call.name as ToolName));
+    const hasExtensions = calls.some((call) => classifyTool(call.name) === 'external' || (classifyTool(call.name) === 'write' && !TOOL_NAMES.includes(call.name as ToolName)));
+    const readBudgetExhausted = phase === 'conference' && conferenceReads + readClassCalls.length > 8;
+    if (readBudgetExhausted) {
+      const budgetInvocationId = this.provider.invocationId(run, links, continuation);
+      const toolResult = toolError('budget_exhausted', 'The available reading time for this opportunity has ended.', true);
+      for (const call of readClassCalls) {
+        this.store.updateToolCallResult(run.id, call.id, JSON.stringify(toolResult), budgetInvocationId);
+        const content = JSON.stringify(toolResult);
+        messages.push(toolMessage(call.id, content));
+        storeToolMessage(this.store, run.id, delegate.id, phase, call.id, content, links);
+        outcome.answered.push(call.id);
+      }
+      this.provider.providerEvent(run, links, ctx, budgetInvocationId, 'provider.retry_scheduled', { reason: 'budget_exhausted' });
+      // §7: the batch-level retry semantics match the legacy branches — a
+      // pure-read or extension-mixed batch retries; a mutation-mixed batch
+      // still runs its mutations and continues without a retry flag.
+      if (hasExtensions || !hasCoreWrites) outcome.retryRequired = true;
+    }
+    for (const call of calls) {
+      if (outcome.answered.includes(call.id)) continue;
+      // §5.6/§7: the attempt signal gates every tool execution.
+      assertActive(ctx?.signal);
+      const klass = classifyTool(call.name);
+      if (klass === 'read') {
+        const invocationId = this.provider.invocationId(run, links, continuation);
+        this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, 'tool.call_started', 'running');
+        const toolResult = this.provider.executeReadOnlyTool(run, delegate, call as ToolCallInput, links);
+        this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, toolResult.ok ? 'tool.call_completed' : 'tool.call_failed', toolResult.ok ? 'completed' : String(toolResult.error?.code));
+        const readKind = call.name === 'search_sources' || call.name === 'read_source' ? 'source' : call.name === 'read_research_bank' ? 'research' : call.name === 'read_conference_notes' ? 'notebook' : call.name === 'read_direct_notes' ? 'direct_notes' : call.name === 'read_transcript' ? 'transcript' : 'procedural_state';
+        this.memory.artifactEvent(run, links, invocationId, 'artifact.read', readKind, delegate.id, { toolName: call.name, ok: toolResult.ok });
+        const readNode = this.trace.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${call.id}:${continuation}`);
+        if (readNode && ctx) { this.trace.node(ctx, links.activityId, readNode, this.trace.takeOrdinal(ctx, links.activityId, readNode), 'artifact_read', toolResult.ok ? 'completed' : 'failed', readKind, { toolName: call.name, ok: toolResult.ok }); }
+        this.store.updateToolCallResult(run.id, call.id, JSON.stringify(toolResult), invocationId);
+        const content = JSON.stringify(toolResult);
+        messages.push(toolMessage(call.id, content));
+        storeToolMessage(this.store, run.id, delegate.id, phase, call.id, content, links);
+        if (call.name === 'search_sources' || call.name === 'read_source') outcome.sourceReads += 1;
+        outcome.conferenceReads += 1;
+        outcome.answered.push(call.id);
+        continue;
+      }
+      if (klass === 'external') {
+        const invocationId = this.provider.invocationId(run, links, continuation);
+        this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, 'tool.call_started', 'running');
+        const toolResult = await this.provider.executeExtensionTool(run, delegate, reason, call as ToolCallInput, ctx?.signal ?? new AbortController().signal);
+        this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, toolResult.ok ? 'tool.call_completed' : 'tool.call_failed', toolResult.ok ? 'completed' : toolResult.error.code);
+        this.store.updateToolCallResult(run.id, call.id, JSON.stringify(toolResult), invocationId);
+        const content = JSON.stringify(toolResult);
+        messages.push(toolMessage(call.id, content));
+        storeToolMessage(this.store, run.id, delegate.id, phase, call.id, content, links);
+        outcome.answered.push(call.id);
+        if (!toolResult.ok) outcome.retryRequired = true;
+        continue;
+      }
+      if (klass === 'write' && !TOOL_NAMES.includes(call.name as ToolName)) {
+        // §7: extension writes participate in the SAME batch protocol —
+        // never a separate extension branch.
+        const invocationId = this.provider.invocationId(run, links, continuation);
+        this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, 'tool.call_started', 'running');
+        const toolResult = await this.provider.executeExtensionTool(run, delegate, reason, call as ToolCallInput, ctx?.signal ?? new AbortController().signal);
+        this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, toolResult.ok ? 'tool.call_completed' : 'tool.call_failed', toolResult.ok ? 'completed' : toolResult.error.code);
+        this.store.updateToolCallResult(run.id, call.id, JSON.stringify(toolResult), invocationId);
+        const content = JSON.stringify(toolResult);
+        messages.push(toolMessage(call.id, content));
+        storeToolMessage(this.store, run.id, delegate.id, phase, call.id, content, links);
+        outcome.answered.push(call.id);
+        if (!toolResult.ok) outcome.retryRequired = true;
+        continue;
+      }
+      if (klass === 'write') {
         const mutationInvocationId = this.provider.invocationId(run, links, continuation);
-        this.trace.toolEvent(run, links, mutationInvocationId, mutation.id, mutation.name, mutation.arguments, 'tool.call_started', 'running');
-        if (mutation.name === 'write_position_paper') {
+        this.trace.toolEvent(run, links, mutationInvocationId, call.id, call.name, call.arguments, 'tool.call_started', 'running');
+        if (call.name === 'write_position_paper') {
           let toolResult: ToolResult;
           try {
             if (!ctx) throw new Error('Position-paper writes require an active preparation attempt.');
             const service = new DocumentService(this.store, new SqliteDocumentRepository(this.store.db));
             const existing = service.listVisible(run.id, delegate.id, true).find((document) => document.documentType === 'position_paper' && document.ownerDelegateId === delegate.id);
-            const expectedRevision = Number(mutation.arguments.expected_revision);
-            const title = String(mutation.arguments.title ?? '').trim();
-            const topic = String(mutation.arguments.topic ?? '').trim();
+            const expectedRevision = Number(call.arguments.expected_revision);
+            const title = String(call.arguments.title ?? '').trim();
+            const topic = String(call.arguments.topic ?? '').trim();
             const clauses = [
-              ...(mutation.arguments.preambulatory_clauses as string[]).map((text) => ({ section: 'preambulatory' as const, text: String(text).trim() })),
-              ...(mutation.arguments.operative_clauses as string[]).map((text) => ({ section: 'operative' as const, text: String(text).trim() })),
+              ...(call.arguments.preambulatory_clauses as string[]).map((text) => ({ section: 'preambulatory' as const, text: String(text).trim() })),
+              ...(call.arguments.operative_clauses as string[]).map((text) => ({ section: 'operative' as const, text: String(text).trim() })),
             ];
             // §one paper write per round: the domain constraint is
             // evaluated against the STAGED VIEW (a staged create counts
@@ -260,117 +297,134 @@ export class ToolLoopService {
           } catch (error) {
             toolResult = toolError(String((error as { code?: string }).code ?? 'invalid_arguments') as 'invalid_arguments', error instanceof Error ? error.message : String(error), true);
           }
-          this.store.updateToolCallResult(run.id, mutation.id, JSON.stringify(toolResult), mutationInvocationId);
-          const contentResult = JSON.stringify(toolResult); messages.push(toolMessage(mutation.id, contentResult)); storeToolMessage(this.store, run.id, delegate.id, phase, mutation.id, contentResult, links);
-          if (!toolResult.ok) { if (correctionUsed) return { ...this.safeResolution(reason, opportunityId), modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites: [] }; correctionUsed = true; batchHadFailure = true; }
+          this.store.updateToolCallResult(run.id, call.id, JSON.stringify(toolResult), mutationInvocationId);
+          const contentResult = JSON.stringify(toolResult); messages.push(toolMessage(call.id, contentResult)); storeToolMessage(this.store, run.id, delegate.id, phase, call.id, contentResult, links);
+          outcome.answered.push(call.id);
+          if (!toolResult.ok) {
+            // §7: a per-call write conflict fails THAT call; the batch keeps
+            // running so every sibling still gets its result. A second
+            // failure (or a non-retryable one) abandons the batch with the
+            // safe resolution, exactly like the legacy branches.
+            if (correctionUsed || toolResult.error.retryable === false) { outcome.terminal = true; outcome.terminalState = 'safe'; outcome.safeResolution = this.safeResolution(reason, opportunityId); return outcome; }
+            this.provider.providerEvent(run, links, ctx, mutationInvocationId, 'provider.retry_scheduled', { reason: 'mutation_correction' });
+            outcome.retryRequired = true;
+          }
           continue;
         }
-        if (mutation.name === 'set_draft_resolution_role') {
+        if (call.name === 'set_draft_resolution_role') {
           let toolResult: ToolResult;
           try {
             if (!ctx) throw new Error('Draft-resolution role changes require an active resolution attempt.');
-            const proposed = new DocumentService(this.store, new SqliteDocumentRepository(this.store.db)).setRoles({ runId: run.id, documentId: String(mutation.arguments.draft_resolution_id), delegateId: delegate.id, role: String(mutation.arguments.role) as 'sponsor'|'signatory', action: String(mutation.arguments.action) as 'add'|'remove' });
+            const proposed = new DocumentService(this.store, new SqliteDocumentRepository(this.store.db)).setRoles({ runId: run.id, documentId: String(call.arguments.draft_resolution_id), delegateId: delegate.id, role: String(call.arguments.role) as 'sponsor'|'signatory', action: String(call.arguments.action) as 'add'|'remove' });
             ctx.staged.applyRoleChange(proposed.effects);
             ctx.stagedEvents.push(...proposed.events);
-            toolResult = { ok: true, data: { documentId: String(mutation.arguments.draft_resolution_id), role: mutation.arguments.role, action: mutation.arguments.action } };
+            toolResult = { ok: true, data: { documentId: String(call.arguments.draft_resolution_id), role: call.arguments.role, action: call.arguments.action } };
           } catch (error) {
             toolResult = toolError('procedure_invalid', error instanceof Error ? error.message : String(error), true);
           }
-          this.store.updateToolCallResult(run.id, mutation.id, JSON.stringify(toolResult), mutationInvocationId);
-          const contentResult = JSON.stringify(toolResult); messages.push(toolMessage(mutation.id, contentResult)); storeToolMessage(this.store, run.id, delegate.id, phase, mutation.id, contentResult, links);
-          if (!toolResult.ok) { if (correctionUsed) return { ...this.safeResolution(reason, opportunityId), modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites: [] }; correctionUsed = true; batchHadFailure = true; }
+          this.store.updateToolCallResult(run.id, call.id, JSON.stringify(toolResult), mutationInvocationId);
+          const contentResult = JSON.stringify(toolResult); messages.push(toolMessage(call.id, contentResult)); storeToolMessage(this.store, run.id, delegate.id, phase, call.id, contentResult, links);
+          outcome.answered.push(call.id);
+          if (!toolResult.ok) {
+            if (correctionUsed || toolResult.error.retryable === false) { outcome.terminal = true; outcome.terminalState = 'safe'; outcome.safeResolution = this.safeResolution(reason, opportunityId); return outcome; }
+            this.provider.providerEvent(run, links, ctx, mutationInvocationId, 'provider.retry_scheduled', { reason: 'mutation_correction' });
+            outcome.retryRequired = true;
+          }
           continue;
         }
-        const { toolResult, kind, revision, content, codePoints } = this.memory.evaluateMutation(run, delegate.id, phase, mutation, ctx?.staged, memoryWrites);
-        this.trace.toolEvent(run, links, mutationInvocationId, mutation.id, mutation.name, mutation.arguments, toolResult.ok ? 'tool.call_completed' : 'tool.call_failed', toolResult.ok ? 'completed' : String(toolResult.error?.code));
-        const mutationNode = this.trace.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${mutation.id}:${continuation}`);
+        const { toolResult, kind, revision, content, codePoints } = this.memory.evaluateMutation(run, delegate.id, phase, call, ctx?.staged, memoryWrites);
+        this.trace.toolEvent(run, links, mutationInvocationId, call.id, call.name, call.arguments, toolResult.ok ? 'tool.call_completed' : 'tool.call_failed', toolResult.ok ? 'completed' : String(toolResult.error?.code));
+        const mutationNode = this.trace.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${call.id}:${continuation}`);
         if (mutationNode && ctx) { this.trace.node(ctx, links.activityId, mutationNode, this.trace.takeOrdinal(ctx, links.activityId, mutationNode), 'artifact_write', toolResult.ok ? 'completed' : 'failed', 'memory write', { kind, revision, codePoints, ok: toolResult.ok }); }
-        this.store.updateToolCallResult(run.id, mutation.id, JSON.stringify(toolResult), mutationInvocationId); const contentResult = JSON.stringify(toolResult); messages.push(toolMessage(mutation.id, contentResult)); const sessionInfo = this.store.activeSessionInfo(run.id, delegate.id, phase); this.store.saveProviderMessage(`pmsg_tool_${mutationInvocationId}_${mutation.id}`, run.id, sessionInfo?.id ?? null, mutationInvocationId, 1, 'tool', contentResult, JSON.stringify(toolMessage(mutation.id, contentResult)), null, null, links.attemptId, links.activityId, 'staged', new Date().toISOString());
-        if (!toolResult.ok) { if (correctionUsed || toolResult.error.retryable === false) return { ...this.safeResolution(reason, opportunityId), modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites: [] }; this.provider.providerEvent(run, links, ctx, mutationInvocationId, 'provider.retry_scheduled', { reason: 'mutation_correction' }); correctionUsed = true; batchHadFailure = true; continue; }
+        this.store.updateToolCallResult(run.id, call.id, JSON.stringify(toolResult), mutationInvocationId); const contentResult = JSON.stringify(toolResult); messages.push(toolMessage(call.id, contentResult)); const sessionInfo = this.store.activeSessionInfo(run.id, delegate.id, phase); this.store.saveProviderMessage(`pmsg_tool_${mutationInvocationId}_${call.id}`, run.id, sessionInfo?.id ?? null, mutationInvocationId, 1, 'tool', contentResult, JSON.stringify(toolMessage(call.id, contentResult)), null, null, links.attemptId, links.activityId, 'staged', new Date().toISOString());
+        outcome.answered.push(call.id);
+        if (!toolResult.ok) {
+          if (correctionUsed || toolResult.error.retryable === false) { outcome.terminal = true; outcome.terminalState = 'safe'; outcome.safeResolution = this.safeResolution(reason, opportunityId); return outcome; }
+          this.provider.providerEvent(run, links, ctx, mutationInvocationId, 'provider.retry_scheduled', { reason: 'mutation_correction' });
+          outcome.retryRequired = true;
+          continue;
+        }
         // §5.6: the attempt signal gates staging a memory mutation.
         assertActive(ctx?.signal);
         memoryWrites.push({ kind, delegateId: delegate.id, content, codePoints }); ctx?.staged.applyMemoryWrite({ kind, delegateId: delegate.id, content, codePoints });
         this.memory.artifactEvent(run, links, mutationInvocationId, 'artifact.write_staged', kind, delegate.id, { revision, codePoints });
-        if (kind === 'research') stagedResearch = true;
-        }
-        // §research terminal: staging the research bank fixes the round's
-        // content — but only after EVERY call of the batch was answered,
-        // and not when a sibling failed (the model must get the retry).
-        if (stagedResearch && !batchHadFailure) return { ...result, modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites };
+        if (kind === 'research') outcome.researchStaged = true;
         continue;
       }
-      const extensionCalls = result.toolCalls.filter((call) => !TOOL_NAMES.includes(call.name as ToolName));
-      if (extensionCalls.length) {
-        let failed = false;
-        // §API-contract: read-only siblings in a mixed batch must also be
-        // answered with tool messages before the next provider call.
-        const readSiblings = result.toolCalls.filter((call) => !extensionCalls.includes(call));
-        if (readSiblings.length) { const readOutcome = this.executeReadCalls({ run, delegate, phase, continuation, links, ctx, messages, calls: readSiblings, conferenceReadsSoFar: conferenceReads }); sourceReads += readOutcome.sourceReads; conferenceReads += readOutcome.conferenceReads; if (readOutcome.budgetExhausted) failed = true; }
-        for (const call of extensionCalls) {
-          assertActive(ctx?.signal);
-          const invocationId = this.provider.invocationId(run, links, continuation);
-          this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, 'tool.call_started', 'running');
-          const toolResult = await this.provider.executeExtensionTool(run, delegate, reason, call as ToolCallInput, ctx?.signal ?? new AbortController().signal);
-          this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, toolResult.ok ? 'tool.call_completed' : 'tool.call_failed', toolResult.ok ? 'completed' : toolResult.error.code);
-          this.store.updateToolCallResult(run.id, call.id, JSON.stringify(toolResult), invocationId);
-          const content = JSON.stringify(toolResult);
-          messages.push(toolMessage(call.id, content));
-          storeToolMessage(this.store, run.id, delegate.id, phase, call.id, content, links);
-          failed ||= !toolResult.ok;
-        }
-        if (failed && correctionUsed) return { ...this.safeResolution(reason, opportunityId), modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites: [] };
-        if (failed) correctionUsed = true;
-        continue;
+      // §7: terminal action. A terminal call stands alone (validated), so
+      // this is the last call of the batch.
+      outcome.terminal = true;
+      if (!TOOL_NAMES.includes(call.name as ToolName)) {
+        // §7: extension terminal tools participate in the SAME batch
+        // protocol as the core terminal tools.
+        const invocationId = this.provider.invocationId(run, links, continuation);
+        this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, 'tool.call_started', 'running');
+        const toolResult = await this.provider.executeExtensionTool(run, delegate, reason, call as ToolCallInput, ctx?.signal ?? new AbortController().signal);
+        this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, toolResult.ok ? 'tool.call_completed' : 'tool.call_failed', toolResult.ok ? 'completed' : toolResult.error.code);
+        this.store.updateToolCallResult(run.id, call.id, JSON.stringify(toolResult), invocationId);
+        const content = JSON.stringify(toolResult);
+        storeToolMessage(this.store, run.id, delegate.id, phase, call.id, content, links);
+        messages.push(toolMessage(call.id, content));
+        const terminalNode = this.trace.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${call.id}:${continuation}`);
+        if (terminalNode && ctx) this.trace.completeNode(ctx, terminalNode, toolResult.ok ? 'completed' : 'failed', { terminal: true });
+        outcome.answered.push(call.id);
+        if (!toolResult.ok && toolResult.error.retryable && localContinuation + 1 < maxContinuations) { outcome.terminalState = 'retry'; return outcome; }
+        if (!toolResult.ok) { outcome.terminalState = 'safe'; outcome.safeResolution = this.safeResolution(reason, opportunityId); return outcome; }
+        outcome.terminalState = 'valid';
+        return outcome;
       }
-      if (!resultData.readOnly) return { ...result, modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites };
-      const readOutcome = this.executeReadCalls({ run, delegate, phase, continuation, links, ctx, messages, calls: result.toolCalls, conferenceReadsSoFar: conferenceReads });
-      sourceReads += readOutcome.sourceReads;
-      conferenceReads += readOutcome.conferenceReads;
-      if (readOutcome.budgetExhausted) { if (correctionUsed) return { ...this.safeResolution(reason, opportunityId), modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites: [] }; correctionUsed = true; continue; }
+      if (phase === 'preparation' && call.name === 'end_preparation') {
+        const storedResearch = this.store.readMemory('research', run.id, delegate.id);
+        const storedNotebook = this.store.readMemory('notebook', run.id, delegate.id);
+        const delegateWrites = ctx?.staged.memoryWritesFor(delegate.id) ?? memoryWrites;
+        const researchWrites = delegateWrites.filter((write) => write.kind === 'research');
+        const notebookWrites = delegateWrites.filter((write) => write.kind === 'notebook');
+        const research = researchWrites.at(-1) ?? storedResearch;
+        const notebook = notebookWrites.at(-1) ?? storedNotebook;
+        const documentService = new DocumentService(this.store, new SqliteDocumentRepository(this.store.db));
+        const paper = documentService.listVisible(run.id, delegate.id, true).find((document) => document.documentType === 'position_paper' && document.ownerDelegateId === delegate.id);
+        const paperRevision = paper ? documentService.getRevision(run.id, paper.id, paper.currentRevision) : undefined;
+        const stagedPaper = ctx?.staged.stagedPaperFor(delegate.id);
+        const paperContent = stagedPaper?.content ?? paperRevision?.content;
+        const semanticConcerns = semanticPreparationConcerns({
+          research: research.content,
+          notes: notebook.content,
+          positionPaper: paperContent ? {
+            title: paperContent.title,
+            topic: paperContent.topic,
+            clauses: [...paperContent.preambulatoryClauses.map((clause) => clause.text), ...paperContent.operativeClauses.map((clause) => clause.text)],
+          } : null,
+        });
+        const completion = validatePreparationCompletion({
+          researchRevision: storedResearch.revision + researchWrites.length,
+          researchCodePoints: research.codePoints,
+          positionPaperRevision: stagedPaper ? 0 : paper?.currentRevision ?? null,
+          positionPaperClauseCount: (paperContent?.preambulatoryClauses.length ?? 0) + (paperContent?.operativeClauses.length ?? 0),
+          notebookRevision: storedNotebook.revision + notebookWrites.length,
+          notebookCodePoints: notebook.codePoints,
+          sourceReads: outcome.sourceReads,
+          semanticConcerns,
+        });
+        if (!completion.ready) {
+          for (const finding of completion.findings) this.store.preparation.recordFinding({ runId: run.id, delegateId: delegate.id, ...finding });
+          const summary = this.store.preparation.overview(run.id).delegates.find((item) => item.delegateId === delegate.id);
+          const exhausted = summary !== undefined && summary.generatedTokensUsed >= summary.generatedTokenBudget;
+          this.store.preparation.setDelegateStatus(run.id, delegate.id, exhausted ? 'incomplete_budget_exhausted' : 'validation_flagged', 'final_readiness');
+          const correction = toolError('invalid_arguments', `Preparation is incomplete: ${completion.findings.map((finding) => finding.message).join(' ')}`, !exhausted);
+          const content = JSON.stringify(correction);
+          for (const batchCall of calls) { this.store.updateToolCallResult(run.id, batchCall.id, content, links.invocationId!); storeToolMessage(this.store, run.id, delegate.id, phase, batchCall.id, content, links); messages.push(toolMessage(batchCall.id, content)); }
+          outcome.answered.push(...calls.map((batchCall) => batchCall.id));
+          outcome.terminalState = exhausted ? 'budget_exhausted' : 'retry';
+          return outcome;
+        }
+        this.store.preparation.setDelegateStatus(run.id, delegate.id, 'coverage_met', 'final_readiness');
+      }
+      const content = JSON.stringify(validation); for (const batchCall of calls) { storeToolMessage(this.store, run.id, delegate.id, phase, batchCall.id, content, links); messages.push(toolMessage(batchCall.id, content)); const terminalNode = this.trace.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${batchCall.id}:${continuation}`); if (terminalNode && ctx) this.trace.completeNode(ctx, terminalNode, 'completed', { terminal: true }); }
+      outcome.answered.push(...calls.map((batchCall) => batchCall.id));
+      outcome.terminalState = 'valid';
+      return outcome;
     }
-    return { ...this.safeResolution(reason, opportunityId), modelContinuations: maxContinuations, sourceReads: sourceReads - sourceReadsStart, memoryWrites: [], budgetExhausted: true };
-  }
-
-  /** §API-contract: every assistant tool_calls entry must be answered by
-   * exactly one tool message before the next provider call — the gateway
-   * rejects an unbalanced sequence with a deterministic 400
-   * ("insufficient tool messages following tool_calls"). Mixed batches
-   * (read-only tools alongside an extension or a mutation) must therefore
-   * execute the read-only siblings too. Executes the given read-only
-   * calls, pushes their tool results, and returns the read-budget /
-   * source-read accounting for the caller's counters. */
-  private executeReadCalls(input: { run: RunView; delegate: DelegateView; phase: 'preparation' | 'conference'; continuation: number; links: ActivityLinks; ctx: AttemptContext | undefined; messages: ProviderMessage[]; calls: Array<{ id: string; name: string; arguments: Record<string, unknown> }>; conferenceReadsSoFar: number }): { budgetExhausted: boolean; sourceReads: number; conferenceReads: number } {
-    const { run, delegate, phase, continuation, links, ctx, messages, calls, conferenceReadsSoFar } = input;
-    if (!calls.length) return { budgetExhausted: false, sourceReads: 0, conferenceReads: 0 };
-    const readBatch = calls.filter((call) => conferenceReadTools.has(call.name)).length;
-    if (phase === 'conference' && conferenceReadsSoFar + readBatch > 8) {
-      const toolResult = toolError('budget_exhausted', 'The available reading time for this opportunity has ended.', true);
-      const budgetInvocationId = this.provider.invocationId(run, links, continuation);
-      for (const call of calls) this.store.updateToolCallResult(run.id, call.id, JSON.stringify(toolResult), budgetInvocationId);
-      const content = JSON.stringify(toolResult);
-      for (const call of calls) { messages.push(toolMessage(call.id, content)); storeToolMessage(this.store, run.id, delegate.id, phase, call.id, content, links); }
-      this.provider.providerEvent(run, links, ctx, budgetInvocationId, 'provider.retry_scheduled', { reason: 'budget_exhausted' });
-      return { budgetExhausted: true, sourceReads: 0, conferenceReads: 0 };
-    }
-    let sourceReads = 0;
-    for (const call of calls) {
-      // §5.6: the attempt signal gates each tool execution.
-      assertActive(ctx?.signal);
-      const invocationId = this.provider.invocationId(run, links, continuation);
-      this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, 'tool.call_started', 'running');
-      const toolResult = this.provider.executeReadOnlyTool(run, delegate, call as ToolCallInput, links);
-      this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, toolResult.ok ? 'tool.call_completed' : 'tool.call_failed', toolResult.ok ? 'completed' : String(toolResult.error?.code));
-      const readKind = call.name === 'search_sources' || call.name === 'read_source' ? 'source' : call.name === 'read_research_bank' ? 'research' : call.name === 'read_conference_notes' ? 'notebook' : call.name === 'read_direct_notes' ? 'direct_notes' : call.name === 'read_transcript' ? 'transcript' : 'procedural_state';
-      this.memory.artifactEvent(run, links, invocationId, 'artifact.read', readKind, delegate.id, { toolName: call.name, ok: toolResult.ok });
-      const readNode = this.trace.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${call.id}:${continuation}`);
-      if (readNode && ctx) { this.trace.node(ctx, links.activityId, readNode, this.trace.takeOrdinal(ctx, links.activityId, readNode), 'artifact_read', toolResult.ok ? 'completed' : 'failed', readKind, { toolName: call.name, ok: toolResult.ok }); }
-      this.store.updateToolCallResult(run.id, call.id, JSON.stringify(toolResult), invocationId);
-      const content = JSON.stringify(toolResult);
-      messages.push(toolMessage(call.id, content));
-      storeToolMessage(this.store, run.id, delegate.id, phase, call.id, content, links);
-      if (call.name === 'search_sources' || call.name === 'read_source') sourceReads += 1;
-    }
-    return { budgetExhausted: false, sourceReads, conferenceReads: readBatch };
+    return outcome;
   }
 
   safeResolution(reason: InvocationReason, opportunityId: string): ProviderCallResult {

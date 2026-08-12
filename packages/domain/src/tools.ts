@@ -7,15 +7,29 @@ import { INVOCATIONS, toolsFor } from './invocation-registry.js';
 import { activeHarnessExtensionRegistry } from '../../extensions/src/registry.js';
 export { toolsFor };
 const reads = new Set<ToolName>(['search_sources','read_source','read_research_bank','read_conference_notes','read_direct_notes','read_transcript','inspect_current_state']);
+const writes = new Set<ToolName>(['write_research_bank','write_conference_notes','write_position_paper','set_draft_resolution_role']);
 const terminal = new Set<ToolName>(Object.values(INVOCATIONS).flatMap((spec) => [...spec.terminalTools]));
+
+/** §7: the ONE canonical tool classification. Core tools classify from the
+ * read/write sets and the invocation registry's terminal sets; extension
+ * tools classify from their manifest `sideEffect` — never a hand-maintained
+ * name list in the executor. Any other core tool is treated as a terminal
+ * action (they are all actions by construction). */
+export type ToolClass = 'read' | 'write' | 'external' | 'terminal';
+export function classifyTool(name: string): ToolClass {
+  const extension = activeHarnessExtensionRegistry()?.toolByName(name);
+  if (extension) return extension.manifest.sideEffect;
+  if (reads.has(name as ToolName)) return 'read';
+  if (writes.has(name as ToolName)) return 'write';
+  return 'terminal';
+}
 
 export function toolError(code: Extract<ToolResult,{ok:false}>['error']['code'], message: string, retryable = true): ToolResult { return { ok:false,error:{code,message,retryable} }; }
 export function validateToolBatch(calls: ToolCallInput[], reason: InvocationReason, continuation: number, previouslyExecuted: Set<string>, availableTools:ToolName[]=toolsFor(reason)): ToolResult {
   if (!calls.length) return toolError('invalid_arguments','Please use an available conference tool.',true);
-  const extensions = activeHarnessExtensionRegistry();
-  const registrationFor = (name: string) => extensions?.toolByName(name);
-  const isTerminal = (name: ToolName) => terminal.has(name) || registrationFor(name)?.manifest.sideEffect === 'terminal';
-  const isRead = (name: ToolName) => reads.has(name) || registrationFor(name)?.manifest.sideEffect === 'read';
+  const registrationFor = (name: string) => activeHarnessExtensionRegistry()?.toolByName(name);
+  const isTerminal = (name: ToolName) => classifyTool(name) === 'terminal';
+  const isRead = (name: ToolName) => classifyTool(name) === 'read';
   if (calls.some((call) => !TOOL_NAMES.includes(call.name) && !registrationFor(call.name))) return toolError('tool_unavailable','The Chair cannot receive that action at this time.',true);
   if (calls.some((call) => previouslyExecuted.has(call.id))) return toolError('duplicate_tool_call','This action has already received a ruling.',false);
   if (calls.some((call) => !availableTools.includes(call.name))) return toolError('tool_unavailable','That action is not available during this opportunity.',true);

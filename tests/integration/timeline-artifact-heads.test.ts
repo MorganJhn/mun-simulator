@@ -282,4 +282,99 @@ describe('§timeline-064 Task 1: rollback restores checkpoint aggregates exactly
     storeB.close();
     storeC.close();
   });
+
+  it('Scenario C: document heads and roles are branch-owned — rollback seeds the new branch only', async () => {
+    const { store, app, runId } = await setup('artifact-doc-heads');
+    const delegateA = store.delegates(runId)[0]!;
+    const delegateB = store.delegates(runId)[1]!;
+
+    // Commit two speech steps first (proven scenario progression), then
+    // advance until a preparation checkpoint exists (no docs yet).
+    speechStep(store, runId, delegateA.id, 'PRE_A', 1);
+    speechStep(store, runId, delegateB.id, 'PRE_B', 1);
+    let guard = 0;
+    while ((store.db.prepare("SELECT COUNT(*) AS n FROM run_phase_checkpoints WHERE run_id=? AND checkpoint_kind='preparation'").get(runId) as { n: number }).n === 0) {
+      if (++guard > 40) throw new Error('Preparation checkpoint never appeared.');
+      await app.advanceOneStep(runId);
+    }
+    const checkpoint = store.db.prepare("SELECT id FROM run_phase_checkpoints WHERE run_id=? AND checkpoint_kind='preparation' ORDER BY created_at DESC LIMIT 1").get(runId) as { id: string } | undefined;
+    expect(checkpoint).toBeDefined();
+    if (!checkpoint) return;
+    const checkpointBranch = store.db.prepare('SELECT branch_id AS branchId FROM run_phase_checkpoints WHERE id=?').get(checkpoint.id) as { branchId: string };
+
+    // Branch A future: draft → submitted; roles change in the same step
+    // (role checks run against the pre-transition draft state).
+    const docId = `${runId}_doc_draft_000001`;
+    commitEffects(store, runId, 'speech.delivered', [], {
+      documentCreates: [{
+        id: docId, runId, documentType: 'draft_resolution', status: 'draft', editMode: 'editable',
+        title: 'Doc X', topic: 'T', ownerDelegateId: delegateA.id, primaryRoomId: null,
+        createdByDelegateId: delegateA.id, visibilityScope: 'committee', workflowKind: 'standard',
+        content: { clauses: [] },
+      }],
+      documentRoleChanges: [
+        { action: 'add', documentId: docId, delegateId: delegateA.id, role: 'sponsor' },
+        { action: 'add', documentId: docId, delegateId: delegateB.id, role: 'signatory' },
+      ],
+    });
+    commitEffects(store, runId, 'speech.delivered', [], {
+      documentStatusChanges: [{ documentId: docId, status: 'submitted', editMode: 'frozen' }],
+      documentRoleChanges: [
+        { action: 'remove', documentId: docId, delegateId: delegateA.id, role: 'sponsor' },
+        { action: 'remove', documentId: docId, delegateId: delegateB.id, role: 'signatory' },
+        { action: 'add', documentId: docId, delegateId: delegateB.id, role: 'sponsor' },
+      ],
+    });
+    commitEffects(store, runId, 'speech.delivered', [], {
+      documentStatusChanges: [{ documentId: docId, status: 'approved', editMode: 'frozen' }],
+    });
+
+    // Rollback to the preparation checkpoint -> branch B.
+    const current = app.getRun(runId);
+    const scheduledInstance = (store.state(runId) as { scheduledSession?: { instanceId: string | null } | null }).scheduledSession?.instanceId ?? null;
+    store.db.prepare("UPDATE runs SET status='paused' WHERE id=?").run(runId);
+    app.rollbackJourney(runId, checkpoint.id, {
+      expectedStepSeq: current.stepSeq,
+      expectedPhase: current.phase,
+      expectedActiveBranchId: store.timelines.activeBranch(runId)!.id,
+      expectedScheduledSessionInstanceId: scheduledInstance,
+    });
+    const branchB = store.timelines.activeBranch(runId)!;
+    expect(branchB.id).not.toBe(checkpointBranch.branchId);
+
+    // §5.4: a document created only after the checkpoint on branch A has NO
+    // head row on branch B — rollback never fabricates branch B state.
+    const headB = store.db.prepare('SELECT 1 FROM committee_document_branch_heads WHERE run_id=? AND branch_id=? AND document_id=?').get(runId, branchB.id, docId);
+    expect(headB).toBeUndefined();
+
+    // Branch A keeps its future head: approved + B sponsor. No rollback
+    // DELETE/UPDATE touched it.
+    const headA = store.db.prepare('SELECT status FROM committee_document_branch_heads WHERE run_id=? AND branch_id=? AND document_id=?').get(runId, checkpointBranch.branchId, docId) as { status: string } | undefined;
+    expect(headA).toBeDefined();
+    if (!headA) return;
+    expect(headA.status).toBe('approved');
+    const rolesA = store.db.prepare('SELECT delegate_id,role FROM committee_document_branch_roles WHERE run_id=? AND branch_id=? AND document_id=?').all(runId, checkpointBranch.branchId, docId) as Array<{ delegate_id: string; role: string }>;
+    expect(rolesA.some((r) => r.delegate_id === delegateB.id && r.role === 'sponsor')).toBe(true);
+    expect(rolesA.some((r) => r.delegate_id === delegateA.id && r.role === 'sponsor')).toBe(false);
+
+    // Branch B creates its own document: only B's head row is written.
+    const docB = `${runId}_doc_draft_000002`;
+    commitEffects(store, runId, 'speech.delivered', [], {
+      documentCreates: [{
+        id: docB, runId, documentType: 'draft_resolution', status: 'draft', editMode: 'editable',
+        title: 'Doc B', topic: 'T', ownerDelegateId: delegateB.id, primaryRoomId: null,
+        createdByDelegateId: delegateB.id, visibilityScope: 'committee', workflowKind: 'standard',
+        content: { clauses: [] },
+      }],
+    });
+    const headB2 = store.db.prepare('SELECT 1 FROM committee_document_branch_heads WHERE run_id=? AND branch_id=? AND document_id=?').get(runId, branchB.id, docB);
+    expect(headB2).toBeDefined();
+    const headA2 = store.db.prepare('SELECT 1 FROM committee_document_branch_heads WHERE run_id=? AND branch_id=? AND document_id=?').get(runId, checkpointBranch.branchId, docB);
+    expect(headA2).toBeUndefined();
+
+    // Active read reports the branch head, not the mirror.
+    const view = new SqliteDocumentRepository(store.db).get(runId, docB);
+    expect(view?.status).toBe('draft');
+    store.close();
+  });
 });

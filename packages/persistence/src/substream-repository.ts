@@ -478,12 +478,18 @@ export class SubstreamRepository {
 
   documentHead(runId: string, documentId: string): Record<string, unknown> | undefined {
     const { pred } = this.roomLineage(runId);
-    return this.db.prepare(`SELECT d.id,d.title,d.topic,d.current_revision,d.primary_room_id FROM committee_documents d JOIN resolution_steps s ON s.id=d.created_step_id WHERE d.id=? AND d.run_id=? AND (d.created_step_id IS NULL OR ${pred.sql})`).get(documentId, runId, ...pred.params) as Record<string, unknown> | undefined;
+    // §timeline-064 Task 3: head revision from the ACTIVE branch's head row.
+    return this.db.prepare(`SELECT d.id,d.title,d.topic,COALESCE(h.current_revision,d.current_revision) AS current_revision,d.primary_room_id
+      FROM committee_documents d JOIN resolution_steps s ON s.id=d.created_step_id
+      LEFT JOIN committee_document_branch_heads h ON h.run_id=d.run_id AND h.document_id=d.id AND h.branch_id=(SELECT active_branch_id FROM runs WHERE id=d.run_id)
+      WHERE d.id=? AND d.run_id=? AND (d.created_step_id IS NULL OR ${pred.sql})`).get(documentId, runId, ...pred.params) as Record<string, unknown> | undefined;
   }
 
   documentsForRun(runId: string): Array<Record<string, unknown>> {
     const { pred } = this.roomLineage(runId);
-    return this.db.prepare(`SELECT d.* FROM committee_documents d JOIN resolution_steps s ON s.id=d.created_step_id WHERE d.run_id=? AND (d.created_step_id IS NULL OR ${pred.sql}) ORDER BY d.id`).all(runId, ...pred.params) as Array<Record<string, unknown>>;
+    return this.db.prepare(`SELECT d.*, h.current_revision AS h_current_revision FROM committee_documents d JOIN resolution_steps s ON s.id=d.created_step_id
+      LEFT JOIN committee_document_branch_heads h ON h.run_id=d.run_id AND h.document_id=d.id AND h.branch_id=(SELECT active_branch_id FROM runs WHERE id=d.run_id)
+      WHERE d.run_id=? AND (d.created_step_id IS NULL OR ${pred.sql}) ORDER BY d.id`).all(runId, ...pred.params) as Array<Record<string, unknown>>;
   }
 
   /** Phase G (§47): verification reads — document revisions for a run,

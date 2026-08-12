@@ -142,10 +142,13 @@ export class TimelineCommandService {
     const artifacts = checkpoint.manifest.artifactHeads as { documents?: Array<Record<string, unknown>>; roles?: Array<Record<string, unknown>>; memories?: Array<Record<string, unknown>>; documentPolicy?: Record<string, unknown>; delegateStats?: Array<{ delegateId: string; speakingCount: number }> } | undefined;
     if (!artifacts) return;
     const documents = artifacts.documents ?? [];
-    const documentIds = documents.map((item) => String(item.id));
-    this.store.timelines.withdrawDocumentsExcept(runId, documentIds);
     const timestamp = new Date().toISOString();
-    this.store.timelines.restoreDocumentHeads(runId, documents, artifacts.roles ?? [], timestamp);
+    // §timeline-064 Task 3 (§5.7): rollback seeds the NEW branch's document
+    // heads and roles from the checkpoint artifact — branch A's head/role
+    // rows are NEVER rewritten or deleted. (Legacy withdraw/restore semantics
+    // that mutated the run-global committee_documents row are gone.)
+    this.store.timelines.seedDocumentBranchHeadsFromCheckpoint(runId, branchId, documents, timestamp);
+    this.store.timelines.seedDocumentBranchRolesFromCheckpoint(runId, branchId, artifacts.roles ?? [], timestamp);
     for (const memory of artifacts.memories ?? []) {
       // §timeline-064 Task 2 (§4.6): a pure branch-head pointer write on the
       // NEW branch — never a synthetic memory revision row.

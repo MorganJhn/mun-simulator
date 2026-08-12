@@ -305,6 +305,12 @@ for (const consumption of effects.submissionConsumptions ?? []) {
   /** §audit PERF-07: writeDocumentEffects — effect-family writer, extracted from the
    * commitStep transaction body; statements are precompiled via stmt(). */
   private writeDocumentEffects(effects: CommitEffects, runId: string, stepId: string, timestamp: string, roomRuntimeInputs: NewRuntimeEvent[]): void {
+// §timeline-064 Task 3: every mutable document write ALSO lands on the
+// committing branch's head (committee_document_branch_heads) — the legacy
+// committee_documents columns are kept as a non-authoritative active-branch
+// compatibility mirror. Reads for live semantics use the branch head.
+const docBranch = this.timelines.stepOwnership(runId).branchId;
+if (docBranch === null) throw new Error('A document effect requires an active timeline branch.');
 // §Phase-3: collaborative document effects — applied atomically in the
 // SAME transaction as the committed step; every row is repository-
 // mediated and attempt-scoped (staged rows abandon on cancellation).
@@ -313,6 +319,8 @@ for (const create of effects.documentCreates ?? []) {
     .run(create.id, create.runId, create.documentType, create.status, create.editMode, create.title, create.topic, create.ownerDelegateId, create.primaryRoomId, create.createdByDelegateId, stepId, create.visibilityScope, create.workflowKind, timestamp, timestamp);
   this.stmt('INSERT INTO committee_document_revisions(id,document_id,revision,parent_revision,content_json,content_hash,settlement_cycle,committed_step_id,created_at) VALUES(?,?,0,NULL,?,?,NULL,?,?)')
     .run(`${create.id}_r${String(0).padStart(8, '0')}`, create.id, JSON.stringify(create.content), sha256Canonical(create.content), stepId, timestamp);
+  this.stmt('INSERT INTO committee_document_branch_heads(run_id,branch_id,document_id,status,edit_mode,title,topic,current_revision,submitted_revision,submitted_content_hash,submitted_step_id,reviewed_step_id,approved_step_id,rejection_code,rejection_summary,assigned_symbol,updated_at) VALUES(?,?,?,?,?,?,?,0,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,?)')
+    .run(create.runId, docBranch, create.id, create.status, create.editMode, create.title, create.topic, timestamp);
 }
 for (const revision of effects.documentRevisionCreates ?? []) {
   const current = this.stmt('SELECT current_revision FROM committee_documents WHERE id=?').get(revision.documentId) as { current_revision: number } | undefined;
@@ -321,6 +329,7 @@ for (const revision of effects.documentRevisionCreates ?? []) {
   this.stmt('INSERT INTO committee_document_revisions(id,document_id,revision,parent_revision,content_json,content_hash,settlement_cycle,committed_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)')
     .run(revision.id, revision.documentId, revision.revision, revision.parentRevision, JSON.stringify(revision.content), revision.contentHash, revision.settlementCycle, stepId, timestamp);
   this.stmt('UPDATE committee_documents SET current_revision=?,updated_at=? WHERE id=?').run(revision.revision, timestamp, revision.documentId);
+  this.stmt('UPDATE committee_document_branch_heads SET current_revision=?,updated_at=? WHERE run_id=? AND branch_id=? AND document_id=?').run(revision.revision, timestamp, runId, docBranch, revision.documentId);
 }
 for (const row of effects.documentOperationResults ?? []) {
   // Room-scoped document operations emit substream runtime events so
@@ -354,15 +363,17 @@ for (const role of effects.documentRoleChanges ?? []) {
     if (!document || document.run_id !== runId) throw new Error(`Document ${role.documentId} is unavailable.`);
     if (document.document_type !== 'draft_resolution' || document.edit_mode === 'frozen' || document.status === 'submitted' || document.status === 'approved') throw new Error(`Document ${role.documentId} cannot accept role changes.`);
     const opposite = role.role === 'sponsor' ? 'signatory' : 'sponsor';
-    const oppositeRow = this.stmt('SELECT 1 FROM committee_document_roles WHERE document_id=? AND delegate_id=? AND role=?').get(role.documentId, role.delegateId, opposite);
+    const oppositeRow = this.stmt('SELECT 1 FROM committee_document_branch_roles WHERE run_id=? AND branch_id=? AND document_id=? AND delegate_id=? AND role=?').get(runId, docBranch, role.documentId, role.delegateId, opposite);
     if (oppositeRow) throw new Error(`A delegation cannot be both sponsor and signatory on ${role.documentId}.`);
     if (role.role === 'sponsor') {
-      const another = this.stmt("SELECT r.document_id FROM committee_document_roles r JOIN committee_documents d ON d.id=r.document_id WHERE d.run_id=? AND r.delegate_id=? AND r.role='sponsor' AND r.document_id<>? AND d.document_type='draft_resolution' AND d.status NOT IN ('rejected','withdrawn','superseded') LIMIT 1").get(runId, role.delegateId, role.documentId);
+      const another = this.stmt("SELECT r.document_id FROM committee_document_branch_roles r JOIN committee_documents d ON d.id=r.document_id WHERE r.run_id=? AND r.branch_id=? AND r.delegate_id=? AND r.role='sponsor' AND r.document_id<>? AND d.document_type='draft_resolution' AND d.status NOT IN ('rejected','withdrawn','superseded') LIMIT 1").get(runId, docBranch, role.delegateId, role.documentId);
       if (another) throw new Error('A delegation may sponsor only one active draft resolution.');
     }
     this.stmt('INSERT OR IGNORE INTO committee_document_roles(document_id,delegate_id,role,created_at) VALUES(?,?,?,?)').run(role.documentId, role.delegateId, role.role, timestamp);
+    this.stmt('INSERT OR IGNORE INTO committee_document_branch_roles(run_id,branch_id,document_id,delegate_id,role,created_at) VALUES(?,?,?,?,?,?)').run(runId, docBranch, role.documentId, role.delegateId, role.role, timestamp);
   } else {
     this.stmt('DELETE FROM committee_document_roles WHERE document_id=? AND delegate_id=? AND role=?').run(role.documentId, role.delegateId, role.role);
+    this.stmt('DELETE FROM committee_document_branch_roles WHERE run_id=? AND branch_id=? AND document_id=? AND delegate_id=? AND role=?').run(runId, docBranch, role.documentId, role.delegateId, role.role);
   }
 }
 for (const change of effects.documentStatusChanges ?? []) {
@@ -377,6 +388,8 @@ for (const change of effects.documentStatusChanges ?? []) {
   }
   this.stmt('UPDATE committee_documents SET status=?,edit_mode=?,submitted_revision=COALESCE(?,submitted_revision),submitted_content_hash=COALESCE(?,submitted_content_hash),submitted_step_id=COALESCE(?,submitted_step_id),reviewed_step_id=COALESCE(?,reviewed_step_id),approved_step_id=COALESCE(?,approved_step_id),rejection_code=?,rejection_summary=?,updated_at=? WHERE id=?')
     .run(change.status, change.editMode, change.submittedRevision, change.submittedContentHash, change.status === 'submitted' ? stepId : null, change.status === 'rejected' ? stepId : null, change.status === 'approved' ? stepId : null, change.rejectionCode, change.rejectionSummary, timestamp, change.documentId);
+  this.stmt('UPDATE committee_document_branch_heads SET status=?,edit_mode=?,assigned_symbol=COALESCE(?,assigned_symbol),submitted_revision=COALESCE(?,submitted_revision),submitted_content_hash=COALESCE(?,submitted_content_hash),submitted_step_id=COALESCE(?,submitted_step_id),reviewed_step_id=COALESCE(?,reviewed_step_id),approved_step_id=COALESCE(?,approved_step_id),rejection_code=?,rejection_summary=?,updated_at=? WHERE run_id=? AND branch_id=? AND document_id=?')
+    .run(change.status, change.editMode, change.assignedSymbol, change.submittedRevision, change.submittedContentHash, change.status === 'submitted' ? stepId : null, change.status === 'rejected' ? stepId : null, change.status === 'approved' ? stepId : null, change.rejectionCode, change.rejectionSummary, timestamp, runId, docBranch, change.documentId);
 }
   }
 

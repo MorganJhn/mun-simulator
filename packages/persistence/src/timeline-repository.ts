@@ -279,13 +279,16 @@ export class TimelineRepository {
   }
 
   private artifactHeads(runId: string, branchId: string): Record<string, unknown> {
-    const documents = this.db.prepare(`SELECT id,status,edit_mode AS editMode,title,topic,current_revision AS currentRevision,
-      submitted_revision AS submittedRevision,submitted_content_hash AS submittedContentHash,submitted_step_id AS submittedStepId,
-      reviewed_step_id AS reviewedStepId,approved_step_id AS approvedStepId,rejection_code AS rejectionCode,
-      rejection_summary AS rejectionSummary,assigned_symbol AS assignedSymbol
-      FROM committee_documents WHERE run_id=? ORDER BY id`).all(runId) as Array<Record<string, unknown>>;
+    // §timeline-064 Task 3 (§5.7): checkpoint evidence comes from the
+    // branch's own head/role rows — never the run-global mirror columns
+    // (which carry the CURRENT active branch's state after a fork).
+    const documents = this.db.prepare(`SELECT h.document_id AS id,h.status,h.edit_mode AS editMode,h.title,h.topic,h.current_revision AS currentRevision,
+      h.submitted_revision AS submittedRevision,h.submitted_content_hash AS submittedContentHash,h.submitted_step_id AS submittedStepId,
+      h.reviewed_step_id AS reviewedStepId,h.approved_step_id AS approvedStepId,h.rejection_code AS rejectionCode,
+      h.rejection_summary AS rejectionSummary,h.assigned_symbol AS assignedSymbol
+      FROM committee_document_branch_heads h WHERE h.run_id=? AND h.branch_id=? ORDER BY h.document_id`).all(runId, branchId) as Array<Record<string, unknown>>;
     const roles = this.db.prepare(`SELECT r.document_id AS documentId,r.delegate_id AS delegateId,r.role
-      FROM committee_document_roles r JOIN committee_documents d ON d.id=r.document_id WHERE d.run_id=? ORDER BY r.document_id,r.delegate_id,r.role`).all(runId) as Array<Record<string, unknown>>;
+      FROM committee_document_branch_roles r WHERE r.run_id=? AND r.branch_id=? ORDER BY r.document_id,r.delegate_id,r.role`).all(runId, branchId) as Array<Record<string, unknown>>;
     // §timeline-064 Task 2 (§4.3): the checkpoint's memory heads are the
     // newest revisions VISIBLE ON THIS BRANCH's lineage — never the
     // run-global newest, which can be an abandoned-future revision after a
@@ -508,19 +511,40 @@ export class TimelineRepository {
     this.db.prepare("UPDATE run_scheduled_session_instances SET status='abandoned',completed_at=? WHERE run_id=? AND branch_id<>? AND status='open'").run(rollbackNow, runId, branchId);
   }
 
-  /** Withdraw documents that are not part of the restored checkpoint head. */
-  withdrawDocumentsExcept(runId: string, documentIds: string[]): void {
-    if (documentIds.length === 0) this.db.prepare("UPDATE committee_documents SET status='withdrawn',edit_mode='frozen' WHERE run_id=?").run(runId);
-    else this.db.prepare(`UPDATE committee_documents SET status='withdrawn',edit_mode='frozen' WHERE run_id=? AND id NOT IN (${documentIds.map(() => '?').join(',')})`).run(runId, ...documentIds);
+  /** §timeline-064 Task 3 (§5.7): seed the NEW branch's document heads from
+   * checkpoint artifact evidence. Only rows on branchId are written; the
+   * checkpoint branch's rows are untouched. */
+  seedDocumentBranchHeadsFromCheckpoint(runId: string, branchId: string, documents: Array<Record<string, unknown>>, timestamp: string): void {
+    const insert = this.db.prepare(`INSERT INTO committee_document_branch_heads(run_id,branch_id,document_id,status,edit_mode,title,topic,current_revision,submitted_revision,submitted_content_hash,submitted_step_id,reviewed_step_id,approved_step_id,rejection_code,rejection_summary,assigned_symbol,updated_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(run_id,branch_id,document_id) DO UPDATE SET status=excluded.status,edit_mode=excluded.edit_mode,title=excluded.title,topic=excluded.topic,current_revision=excluded.current_revision,submitted_revision=excluded.submitted_revision,submitted_content_hash=excluded.submitted_content_hash,submitted_step_id=excluded.submitted_step_id,reviewed_step_id=excluded.reviewed_step_id,approved_step_id=excluded.approved_step_id,rejection_code=excluded.rejection_code,rejection_summary=excluded.rejection_summary,assigned_symbol=excluded.assigned_symbol,updated_at=excluded.updated_at`);
+    for (const document of documents) {
+      insert.run(runId, branchId, document.id, document.status, document.editMode, document.title, document.topic, document.currentRevision,
+        document.submittedRevision ?? null, document.submittedContentHash ?? null, document.submittedStepId ?? null, document.reviewedStepId ?? null,
+        document.approvedStepId ?? null, document.rejectionCode ?? null, document.rejectionSummary ?? null, document.assignedSymbol ?? null, timestamp);
+    }
   }
 
-  /** Restore the checkpoint's document heads + roles after a rollback. */
-  restoreDocumentHeads(runId: string, documents: Array<Record<string, unknown>>, roles: Array<Record<string, unknown>>, timestamp: string): void {
-    const restoreDocument = this.db.prepare(`UPDATE committee_documents SET status=?,edit_mode=?,title=?,topic=?,current_revision=?,submitted_revision=?,submitted_content_hash=?,submitted_step_id=?,reviewed_step_id=?,approved_step_id=?,rejection_code=?,rejection_summary=?,assigned_symbol=?,updated_at=? WHERE id=? AND run_id=?`);
-    for (const document of documents) restoreDocument.run(document.status, document.editMode, document.title, document.topic, document.currentRevision, document.submittedRevision ?? null, document.submittedContentHash ?? null, document.submittedStepId ?? null, document.reviewedStepId ?? null, document.approvedStepId ?? null, document.rejectionCode ?? null, document.rejectionSummary ?? null, document.assignedSymbol ?? null, timestamp, document.id, runId);
-    this.db.prepare('DELETE FROM committee_document_roles WHERE document_id IN (SELECT id FROM committee_documents WHERE run_id=?)').run(runId);
-    const restoreRole = this.db.prepare('INSERT INTO committee_document_roles(document_id,delegate_id,role,created_at) VALUES(?,?,?,?)');
-    for (const role of roles) restoreRole.run(role.documentId, role.delegateId, role.role, timestamp);
+  /** §timeline-064 Task 3 (§5.7): seed the NEW branch's document roles from
+   * checkpoint artifact evidence. Branch A's roles are never deleted. */
+  seedDocumentBranchRolesFromCheckpoint(runId: string, branchId: string, roles: Array<Record<string, unknown>>, timestamp: string): void {
+    const insert = this.db.prepare('INSERT OR IGNORE INTO committee_document_branch_roles(run_id,branch_id,document_id,delegate_id,role,created_at) VALUES(?,?,?,?,?,?)');
+    for (const role of roles) {
+      insert.run(runId, branchId, role.documentId, role.delegateId, role.role, timestamp);
+    }
+  }
+
+  restoreDocumentPolicy(runId: string, branchId: string, draftResolutionCreationClosed: number, deadlineStepId: string | null): void {
+    if (draftResolutionCreationClosed === 1) this.db.prepare('INSERT INTO run_document_policy_state(run_id,branch_id,draft_resolution_creation_closed,deadline_step_id) VALUES(?,?,1,?)').run(runId, branchId, deadlineStepId);
+  }
+
+  activeAttemptId(runId: string): string | null {
+    const row = this.db.prepare('SELECT active_attempt_id AS activeAttemptId FROM run_control WHERE run_id=?').get(runId) as { activeAttemptId: string | null } | undefined;
+    return row?.activeAttemptId ?? null;
+  }
+
+  nextBranchOrdinal(runId: string): number {
+    return Number((this.db.prepare('SELECT COALESCE(MAX(ordinal),0)+1 AS n FROM run_timeline_branches WHERE run_id=?').get(runId) as { n: number }).n);
   }
 
   /** Journey view rows (persistence-owned). */
@@ -552,19 +576,6 @@ export class TimelineRepository {
   documentEligibility(runId: string, id: string): { status: string; documentType: string } | undefined {
     const row = this.db.prepare('SELECT status,document_type AS documentType FROM committee_documents WHERE id=? AND run_id=?').get(id, runId) as { status: string; documentType: string } | undefined;
     return row;
-  }
-
-  activeAttemptId(runId: string): string | null {
-    const row = this.db.prepare('SELECT active_attempt_id AS activeAttemptId FROM run_control WHERE run_id=?').get(runId) as { activeAttemptId: string | null } | undefined;
-    return row?.activeAttemptId ?? null;
-  }
-
-  nextBranchOrdinal(runId: string): number {
-    return Number((this.db.prepare('SELECT COALESCE(MAX(ordinal),0)+1 AS n FROM run_timeline_branches WHERE run_id=?').get(runId) as { n: number }).n);
-  }
-
-  restoreDocumentPolicy(runId: string, branchId: string, draftResolutionCreationClosed: number, deadlineStepId: string | null): void {
-    if (draftResolutionCreationClosed === 1) this.db.prepare('INSERT INTO run_document_policy_state(run_id,branch_id,draft_resolution_creation_closed,deadline_step_id) VALUES(?,?,1,?)').run(runId, branchId, deadlineStepId);
   }
 
   /** §timeline-061: Journey-command state mutations (continue/complete/

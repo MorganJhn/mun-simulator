@@ -574,7 +574,10 @@ export class TimelineRepository {
 
   /** §25: remaining persistence-owned helpers used by the journey service. */
   documentEligibility(runId: string, id: string): { status: string; documentType: string } | undefined {
-    const row = this.db.prepare('SELECT status,document_type AS documentType FROM committee_documents WHERE id=? AND run_id=?').get(id, runId) as { status: string; documentType: string } | undefined;
+    // v2 Task 4 (§6.4): voting-slate eligibility resolves the ACTIVE BRANCH
+    // HEAD status; document_type is immutable identity. Abandoned-future
+    // approvals are never eligible on the active branch.
+    const row = this.db.prepare('SELECT h.status AS status, d.document_type AS documentType FROM committee_documents d JOIN committee_document_branch_heads h ON h.run_id=d.run_id AND h.document_id=d.id AND h.branch_id=(SELECT active_branch_id FROM runs WHERE id=d.run_id) WHERE d.id=? AND d.run_id=?').get(id, runId) as { status: string; documentType: string } | undefined;
     return row;
   }
 

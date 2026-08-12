@@ -174,4 +174,82 @@ describe('v2 Task 2: authoritative active document-head API', () => {
     expect(repo.activeDocumentHead(runId, docId)!.currentRevision).toBe(7);
     store.close();
   });
+
+  it('v2 Task 4: live eligibility/caps/roles read the active branch, never the abandoned future', async () => {
+    const { store, app, runId } = await setup('t4-read-authority');
+    const delegates = store.delegates(runId);
+    const delegateA = delegates[0]!;
+    const repo = new SqliteDocumentRepository(store.db);
+
+    // Docs exist at the checkpoint (inherited by rollback).
+    const xId = `${runId}_doc_draft_000001`;
+    createDoc(store, runId, xId, delegateA.id);
+    createDoc(store, runId, `${runId}_doc_draft_000002`, delegateA.id);
+    createDoc(store, runId, `${runId}_doc_draft_000003`, delegateA.id);
+    speechStep(store, runId, delegateA.id, 'PRE', 2);
+
+    let guard = 0;
+    while ((store.db.prepare("SELECT COUNT(*) AS n FROM run_phase_checkpoints WHERE run_id=? AND checkpoint_kind='preparation'").get(runId) as { n: number }).n === 0) {
+      if (++guard > 40) throw new Error('Preparation checkpoint never appeared.');
+      await app.advanceOneStep(runId);
+    }
+    const checkpoint = store.db.prepare("SELECT id FROM run_phase_checkpoints WHERE run_id=? AND checkpoint_kind='preparation' ORDER BY created_at DESC LIMIT 1").get(runId) as { id: string } | undefined;
+    expect(checkpoint).toBeDefined();
+    if (!checkpoint) return;
+
+    // Branch A future: X approved + symbol assigned; two more active drafts.
+    commitEffects(store, runId, 'speech.delivered', [], {
+      documentStatusChanges: [{ documentId: xId, status: 'submitted', editMode: 'frozen' }],
+    });
+    commitEffects(store, runId, 'speech.delivered', [], {
+      documentStatusChanges: [{ documentId: xId, status: 'approved', editMode: 'frozen', assignedSymbol: 'A-7' }],
+    });
+    createDoc(store, runId, `${runId}_doc_draft_000004`, delegateA.id);
+    createDoc(store, runId, `${runId}_doc_draft_000005`, delegateA.id);
+    const branchA = store.timelines.activeBranch(runId)!;
+
+    // Rollback to C -> branch B.
+    const current = app.getRun(runId);
+    const scheduledInstance = (store.state(runId) as { scheduledSession?: { instanceId: string | null } | null }).scheduledSession?.instanceId ?? null;
+    store.db.prepare("UPDATE runs SET status='paused' WHERE id=?").run(runId);
+    app.rollbackJourney(runId, checkpoint.id, {
+      expectedStepSeq: current.stepSeq,
+      expectedPhase: current.phase,
+      expectedActiveBranchId: branchA.id,
+      expectedScheduledSessionInstanceId: scheduledInstance,
+    });
+    const branchB = store.timelines.activeBranch(runId)!;
+    expect(branchB.id).not.toBe(branchA.id);
+    speechStep(store, runId, delegateA.id, 'POST_B', 1);
+
+    // §6.2: approved-eligibility comes from B heads — X is NOT approved on B.
+    expect(repo.listApprovedDraftResolutionIds(runId)).toEqual([]);
+    // §6.4: voting-slate eligibility resolves the B head.
+    expect(store.timelines.documentEligibility(runId, xId)).toEqual({ status: 'draft', documentType: 'draft_resolution' });
+    // §6.1: the live view carries B's head state — never A's symbol.
+    const liveX = repo.get(runId, xId)!;
+    expect(liveX.status).toBe('draft');
+    expect(liveX.assignedSymbol).toBeNull();
+    expect(liveX.approvedStepId).toBeNull();
+    // §6.3: live roles = B roles (none yet on X); audit API still shows the
+    // abandoned-future role set from the mirror.
+    expect(repo.roleDelegateIds(runId, xId, 'sponsor')).toEqual([]);
+    commitEffects(store, runId, 'speech.delivered', [], {
+      documentRoleChanges: [{ action: 'add', documentId: xId, delegateId: delegateA.id, role: 'sponsor' }],
+    });
+    expect(repo.roleDelegateIds(runId, xId, 'sponsor')).toEqual([delegateA.id]);
+    // §6.5: the active draft cap counts only ACTIVE-LINEAGE drafts with
+    // non-terminal heads — the abandoned A drafts are invisible.
+    const activeDrafts = repo.listVisible({ runId, viewerDelegateId: null, operator: true })
+      .filter((item) => item.documentType === 'draft_resolution' && !['rejected', 'withdrawn', 'superseded'].includes(item.status))
+      .map((item) => item.id);
+    expect(activeDrafts).toContain(xId);
+    expect(activeDrafts).not.toContain(`${runId}_doc_draft_000004`);
+    expect(activeDrafts).not.toContain(`${runId}_doc_draft_000005`);
+    // A's head state is preserved, not rewritten.
+    const headA = store.db.prepare('SELECT status, assigned_symbol AS symbol FROM committee_document_branch_heads WHERE run_id=? AND branch_id=? AND document_id=?').get(runId, branchA.id, xId) as { status: string; symbol: string | null };
+    expect(headA.status).toBe('approved');
+    expect(headA.symbol).toBe('A-7');
+    store.close();
+  });
 });

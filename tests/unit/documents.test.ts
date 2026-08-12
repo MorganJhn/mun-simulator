@@ -54,6 +54,10 @@ function documentView(overrides: Partial<CommitteeDocumentView> = {}): Committee
     workflowKind: 'standard',
     rejectionCode: null,
     rejectionSummary: null,
+    assignedSymbol: null,
+    submittedStepId: null,
+    reviewedStepId: null,
+    approvedStepId: null,
     ...overrides,
   };
 }

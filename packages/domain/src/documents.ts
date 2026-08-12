@@ -96,6 +96,11 @@ export interface CommitteeDocumentView {
   workflowKind: DocumentWorkflowKind;
   rejectionCode: string | null;
   rejectionSummary: string | null;
+  /** v2 Task 4: mutable branch fields ride the active branch head. */
+  assignedSymbol: string | null;
+  submittedStepId: string | null;
+  reviewedStepId: string | null;
+  approvedStepId: string | null;
 }
 
 export interface CommitteeDocumentRevisionView {

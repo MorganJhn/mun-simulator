@@ -845,13 +845,13 @@ export class SqliteDocumentRepository implements DocumentRepository, DocumentOpe
   get(runId: string, documentId: string): CommitteeDocumentView | undefined {
     const lineage = visibleLineageOf(this.db, runId);
     if (lineage.length === 0) {
-      const row = this.db.prepare(`SELECT d.*, s.step_seq AS created_step_seq, h.status AS h_status, h.edit_mode AS h_edit_mode, h.current_revision AS h_current_revision, h.submitted_revision AS h_submitted_revision, h.submitted_content_hash AS h_submitted_content_hash, h.rejection_code AS h_rejection_code, h.rejection_summary AS h_rejection_summary, h.updated_at AS h_updated_at
+      const row = this.db.prepare(`SELECT d.*, s.step_seq AS created_step_seq, h.document_id AS h_document_id, h.status AS h_status, h.edit_mode AS h_edit_mode, h.current_revision AS h_current_revision, h.submitted_revision AS h_submitted_revision, h.submitted_content_hash AS h_submitted_content_hash, h.submitted_step_id AS h_submitted_step_id, h.reviewed_step_id AS h_reviewed_step_id, h.approved_step_id AS h_approved_step_id, h.rejection_code AS h_rejection_code, h.rejection_summary AS h_rejection_summary, h.assigned_symbol AS h_assigned_symbol, h.updated_at AS h_updated_at
         FROM committee_documents d LEFT JOIN resolution_steps s ON s.id = d.created_step_id LEFT JOIN committee_document_branch_heads h ON h.run_id=d.run_id AND h.document_id=d.id AND h.branch_id=(SELECT active_branch_id FROM runs WHERE id=d.run_id)
         WHERE d.run_id=? AND d.id=?`).get(runId, documentId) as Record<string, unknown> | undefined;
       return row ? rowToDocumentView(row) : undefined;
     }
     const pred = visibleLineagePredicate('s', lineage);
-    const row = this.db.prepare(`SELECT d.*, s.step_seq AS created_step_seq, h.status AS h_status, h.edit_mode AS h_edit_mode, h.current_revision AS h_current_revision, h.submitted_revision AS h_submitted_revision, h.submitted_content_hash AS h_submitted_content_hash, h.rejection_code AS h_rejection_code, h.rejection_summary AS h_rejection_summary, h.updated_at AS h_updated_at
+    const row = this.db.prepare(`SELECT d.*, s.step_seq AS created_step_seq, h.document_id AS h_document_id, h.status AS h_status, h.edit_mode AS h_edit_mode, h.current_revision AS h_current_revision, h.submitted_revision AS h_submitted_revision, h.submitted_content_hash AS h_submitted_content_hash, h.submitted_step_id AS h_submitted_step_id, h.reviewed_step_id AS h_reviewed_step_id, h.approved_step_id AS h_approved_step_id, h.rejection_code AS h_rejection_code, h.rejection_summary AS h_rejection_summary, h.assigned_symbol AS h_assigned_symbol, h.updated_at AS h_updated_at
       FROM committee_documents d JOIN resolution_steps s ON s.id = d.created_step_id LEFT JOIN committee_document_branch_heads h ON h.run_id=d.run_id AND h.document_id=d.id AND h.branch_id=(SELECT active_branch_id FROM runs WHERE id=d.run_id)
       WHERE d.run_id=? AND d.id=? AND (d.created_step_id IS NULL OR ${pred.sql})`).get(runId, documentId, ...pred.params) as Record<string, unknown> | undefined;
     return row ? rowToDocumentView(row) : undefined;
@@ -874,7 +874,7 @@ export class SqliteDocumentRepository implements DocumentRepository, DocumentOpe
     const lineage = visibleLineageOf(this.db, input.runId);
     const pred = lineage.length === 0 ? null : visibleLineagePredicate('s', lineage);
     const headJoin = `LEFT JOIN committee_document_branch_heads h ON h.run_id=d.run_id AND h.document_id=d.id AND h.branch_id=(SELECT active_branch_id FROM runs WHERE id=d.run_id)`;
-    const headCols = `, h.status AS h_status, h.edit_mode AS h_edit_mode, h.current_revision AS h_current_revision, h.submitted_revision AS h_submitted_revision, h.submitted_content_hash AS h_submitted_content_hash, h.rejection_code AS h_rejection_code, h.rejection_summary AS h_rejection_summary, h.updated_at AS h_updated_at`;
+    const headCols = `, h.document_id AS h_document_id, h.status AS h_status, h.edit_mode AS h_edit_mode, h.current_revision AS h_current_revision, h.submitted_revision AS h_submitted_revision, h.submitted_content_hash AS h_submitted_content_hash, h.submitted_step_id AS h_submitted_step_id, h.reviewed_step_id AS h_reviewed_step_id, h.approved_step_id AS h_approved_step_id, h.rejection_code AS h_rejection_code, h.rejection_summary AS h_rejection_summary, h.assigned_symbol AS h_assigned_symbol, h.updated_at AS h_updated_at`;
     const base = pred
       ? { sql: `SELECT d.*, s.step_seq AS created_step_seq${headCols} FROM committee_documents d JOIN resolution_steps s ON s.id = d.created_step_id ${headJoin} WHERE d.run_id=? AND (d.created_step_id IS NULL OR ${pred.sql}) ORDER BY d.created_at, d.id`, params: pred.params }
       : { sql: `SELECT d.*, s.step_seq AS created_step_seq${headCols} FROM committee_documents d LEFT JOIN resolution_steps s ON s.id = d.created_step_id ${headJoin} WHERE d.run_id=? ORDER BY d.created_at, d.id`, params: [] as Array<string | number> };
@@ -892,10 +892,11 @@ export class SqliteDocumentRepository implements DocumentRepository, DocumentOpe
 
   /** Audit projection: every document of the run, all branches (§timeline-062
    * §6.7 — audit/history views inspect all branches; never overload the
-   * active projection with hidden filtering). */
+   * active projection with hidden filtering). The legacy mirror columns are
+   * the correct AUDIT read here (v2 §19 classification: audit/history). */
   listAll(runId: string): CommitteeDocumentView[] {
     const rows = this.db.prepare('SELECT d.*, s.step_seq AS created_step_seq FROM committee_documents d LEFT JOIN resolution_steps s ON s.id = d.created_step_id WHERE d.run_id=? ORDER BY d.created_at, d.id').all(runId) as Array<Record<string, unknown>>;
-    return rows.map(rowToDocumentView);
+    return rows.map(rowToAuditDocumentView);
   }
 
   insertOperations(input: PendingDocumentOperationResult[]): void {
@@ -966,13 +967,25 @@ export class SqliteDocumentRepository implements DocumentRepository, DocumentOpe
   listOpenConflicts(runId: string, documentId: string): DocumentConflict[];
   listOpenConflicts(runId: string, documentIds: string[]): DocumentConflict[];
   listOpenConflicts(runId: string, documentIdOrIds: string | string[]): DocumentConflict[] {
+    // v2 Task 4 (§6.7): committee_document_conflicts are BRANCH-SENSITIVE —
+    // each conflict is opened/resolved by committed steps (opened_step_id /
+    // resolved_step_id). Live reads scope to the ACTIVE LINEAGE: a conflict
+    // opened only in abandoned future must never raise the settlement cycle
+    // or block the active branch. Legacy NULL-attributed conflicts (pre
+    // branch stamping) stay globally visible as compatibility.
+    // committee_document_locks: AUDIT-ONLY (export allowlist) — no live
+    // mutation eligibility reads them, so no branch scoping is required.
+    const lineage = visibleLineageOf(this.db, runId);
+    const scopeClause = lineage.length === 0
+      ? ''
+      : `AND (c.opened_step_id IS NULL OR EXISTS (SELECT 1 FROM resolution_steps s WHERE s.id = c.opened_step_id AND ${visibleLineagePredicate('s', lineage).sql}))`;
     if (Array.isArray(documentIdOrIds)) {
       if (documentIdOrIds.length === 0) return [];
       const placeholders = documentIdOrIds.map(() => '?').join(',');
-      const rows = this.db.prepare(`SELECT * FROM committee_document_conflicts WHERE run_id=? AND document_id IN (${placeholders}) AND status IN ('open','awaiting_sponsor_resolution') ORDER BY cycle`).all(runId, ...documentIdOrIds) as Array<Record<string, unknown>>;
+      const rows = this.db.prepare(`SELECT c.* FROM committee_document_conflicts c WHERE c.run_id=? AND c.document_id IN (${placeholders}) AND c.status IN ('open','awaiting_sponsor_resolution') ${scopeClause} ORDER BY c.cycle`).all(runId, ...documentIdOrIds, ...(lineage.length === 0 ? [] : visibleLineagePredicate('s', lineage).params)) as Array<Record<string, unknown>>;
       return rows.map(rowToConflict);
     }
-    const rows = this.db.prepare("SELECT * FROM committee_document_conflicts WHERE run_id=? AND document_id=? AND status IN ('open','awaiting_sponsor_resolution') ORDER BY cycle").all(runId, documentIdOrIds) as Array<Record<string, unknown>>;
+    const rows = this.db.prepare(`SELECT c.* FROM committee_document_conflicts c WHERE c.run_id=? AND c.document_id=? AND c.status IN ('open','awaiting_sponsor_resolution') ${scopeClause} ORDER BY c.cycle`).all(runId, documentIdOrIds, ...(lineage.length === 0 ? [] : visibleLineagePredicate('s', lineage).params)) as Array<Record<string, unknown>>;
     return rows.map(rowToConflict);
   }
 
@@ -987,21 +1000,52 @@ export class SqliteDocumentRepository implements DocumentRepository, DocumentOpe
   }
 
   listApprovedDraftResolutionIds(runId: string): string[] {
+    // v2 Task 4 (§6.2): eligibility reads ACTIVE BRANCH HEADS, never the
+    // mirror. Existence is active-lineage-valid: the creation step must lie
+    // on the visible lineage (or be a legacy NULL-attributed creation).
+    const lineage = visibleLineageOf(this.db, runId);
+    const pred = lineage.length === 0 ? null : visibleLineagePredicate('s', lineage);
+    const lineageClause = pred ? `AND (d.created_step_id IS NULL OR ${pred.sql})` : '';
     const rows = this.db.prepare(`
-      SELECT id FROM committee_documents
-      WHERE run_id = ?
-        AND document_type = 'draft_resolution'
-        AND status = 'approved'
-        AND edit_mode = 'frozen'
-        AND submitted_revision IS NOT NULL
-        AND submitted_content_hash IS NOT NULL
-        AND approved_step_id IS NOT NULL
-      ORDER BY id
-    `).all(runId) as Array<{ id: string }>;
+      SELECT d.id
+      FROM committee_documents d
+      JOIN committee_document_branch_heads h
+        ON h.run_id = d.run_id
+       AND h.document_id = d.id
+       AND h.branch_id = (SELECT active_branch_id FROM runs WHERE id = d.run_id)
+      LEFT JOIN resolution_steps s ON s.id = d.created_step_id
+      WHERE d.run_id = ?
+        AND d.document_type = 'draft_resolution'
+        AND h.status = 'approved'
+        AND h.edit_mode = 'frozen'
+        AND h.submitted_revision IS NOT NULL
+        AND h.submitted_content_hash IS NOT NULL
+        AND h.approved_step_id IS NOT NULL
+        ${lineageClause}
+      ORDER BY d.id
+    `).all(runId, ...(pred ? pred.params : [])) as Array<{ id: string }>;
     return rows.map((row) => row.id);
   }
 
   roleDelegateIds(runId: string, documentId: string, role: 'sponsor' | 'signatory'): string[] {
+    // v2 Task 4 (§6.3): live role queries read ACTIVE BRANCH ROLES; the
+    // legacy committee_document_roles table is a compatibility mirror and
+    // an audit-only history. Global role history lives in
+    // auditRoleDelegateIds.
+    const rows = this.db.prepare(`
+      SELECT r.delegate_id AS delegate_id
+      FROM committee_document_branch_roles r
+      JOIN run_delegates delegates ON delegates.id = r.delegate_id AND delegates.run_id = r.run_id
+      JOIN runs u ON u.id = r.run_id AND u.active_branch_id = r.branch_id
+      WHERE r.run_id = ? AND r.document_id = ? AND r.role = ?
+      ORDER BY delegates.roster_position, r.delegate_id
+    `).all(runId, documentId, role) as Array<{ delegate_id: string }>;
+    return rows.map((row) => row.delegate_id);
+  }
+
+  /** v2 Task 4 (§6.3): AUDIT-ONLY global role history across every branch —
+   * never used for live mutation eligibility. */
+  auditRoleDelegateIds(runId: string, documentId: string, role: 'sponsor' | 'signatory'): string[] {
     const rows = this.db.prepare(`
       SELECT roles.delegate_id
       FROM committee_document_roles roles
@@ -1031,27 +1075,69 @@ function expectedTargetRevisionOf(operation: { type: string; expectedClauseRevis
  * head onto the identity row — status/edit_mode/current_revision/… are
  * BRANCH state; the legacy committee_documents columns are a compatibility
  * mirror. */
-function rowToDocumentView(row: Record<string, unknown>): CommitteeDocumentView {
-  const head = row.h_status === undefined ? null : row;
+function rowToAuditDocumentView(row: Record<string, unknown>): CommitteeDocumentView {
+  // AUDIT-ONLY (v2 §19: audit/history): every branch, best-effort head
+  // overlay, legacy mirror fallback — never used for live mutation/eligibility.
+  const head = row.h_document_id === null || row.h_document_id === undefined ? null : row;
+  const pick = <T>(hKey: string, mKey: string): T => (head ? (head[hKey] as T) : (row[mKey] as T));
   return {
     id: String(row.id),
     runId: String(row.run_id),
     documentType: String(row.document_type) as CommitteeDocumentView['documentType'],
-    status: String(head ? head.h_status : row.status) as CommitteeDocumentView['status'],
-    editMode: String(head ? head.h_edit_mode : row.edit_mode) as CommitteeDocumentView['editMode'],
+    status: String(pick('h_status', 'status')) as CommitteeDocumentView['status'],
+    editMode: String(pick('h_edit_mode', 'edit_mode')) as CommitteeDocumentView['editMode'],
     ownerDelegateId: row.owner_delegate_id === null ? null : String(row.owner_delegate_id),
     primaryRoomId: row.primary_room_id === null ? null : String(row.primary_room_id),
-    currentRevision: Number(head ? head.h_current_revision : row.current_revision),
-    submittedRevision: (head ? head.h_submitted_revision : row.submitted_revision) === null ? null : Number(head ? head.h_submitted_revision : row.submitted_revision),
-    submittedContentHash: (head ? head.h_submitted_content_hash : row.submitted_content_hash) === null ? null : String(head ? head.h_submitted_content_hash : row.submitted_content_hash),
+    currentRevision: Number(pick('h_current_revision', 'current_revision')),
+    submittedRevision: pick('h_submitted_revision', 'submitted_revision') === null ? null : Number(pick('h_submitted_revision', 'submitted_revision')),
+    submittedContentHash: pick('h_submitted_content_hash', 'submitted_content_hash') === null ? null : String(pick('h_submitted_content_hash', 'submitted_content_hash')),
     createdByDelegateId: String(row.created_by_delegate_id),
     createdStepSeq: Number(row.created_step_seq),
     createdAt: String(row.created_at),
-    updatedAt: String(head ? head.h_updated_at : row.updated_at),
+    updatedAt: String(pick('h_updated_at', 'updated_at')),
     visibilityScope: String(row.visibility_scope) as CommitteeDocumentView['visibilityScope'],
     workflowKind: String(row.workflow_kind) as CommitteeDocumentView['workflowKind'],
-    rejectionCode: (head ? head.h_rejection_code : row.rejection_code) === null ? null : String(head ? head.h_rejection_code : row.rejection_code),
-    rejectionSummary: (head ? head.h_rejection_summary : row.rejection_summary) === null ? null : String(head ? head.h_rejection_summary : row.rejection_summary),
+    rejectionCode: pick('h_rejection_code', 'rejection_code') === null ? null : String(pick('h_rejection_code', 'rejection_code')),
+    rejectionSummary: pick('h_rejection_summary', 'rejection_summary') === null ? null : String(pick('h_rejection_summary', 'rejection_summary')),
+    assignedSymbol: pick('h_assigned_symbol', 'assigned_symbol') === null ? null : String(pick('h_assigned_symbol', 'assigned_symbol')),
+    submittedStepId: pick('h_submitted_step_id', 'submitted_step_id') === null ? null : String(pick('h_submitted_step_id', 'submitted_step_id')),
+    reviewedStepId: pick('h_reviewed_step_id', 'reviewed_step_id') === null ? null : String(pick('h_reviewed_step_id', 'reviewed_step_id')),
+    approvedStepId: pick('h_approved_step_id', 'approved_step_id') === null ? null : String(pick('h_approved_step_id', 'approved_step_id')),
+  };
+}
+
+function rowToDocumentView(row: Record<string, unknown>): CommitteeDocumentView {
+  // v2 Task 4: presence is proven by the head row's OWN identity column (a
+  // LEFT JOIN yields NULL, not undefined). A document with no provable
+  // active-branch head is NOT served as live state — the legacy mirror
+  // columns are a compatibility cache and never become the live view.
+  const head = row.h_document_id === null || row.h_document_id === undefined ? null : row;
+  if (head === null) throw new Error(`Document ${String(row.id)} has no branch head on the active branch; live read refused.`);
+  return {
+    id: String(row.id),
+    runId: String(row.run_id),
+    documentType: String(row.document_type) as CommitteeDocumentView['documentType'],
+    status: String(head.h_status) as CommitteeDocumentView['status'],
+    editMode: String(head.h_edit_mode) as CommitteeDocumentView['editMode'],
+    ownerDelegateId: row.owner_delegate_id === null ? null : String(row.owner_delegate_id),
+    primaryRoomId: row.primary_room_id === null ? null : String(row.primary_room_id),
+    currentRevision: Number(head.h_current_revision),
+    submittedRevision: head.h_submitted_revision === null ? null : Number(head.h_submitted_revision),
+    submittedContentHash: head.h_submitted_content_hash === null ? null : String(head.h_submitted_content_hash),
+    createdByDelegateId: String(row.created_by_delegate_id),
+    createdStepSeq: Number(row.created_step_seq),
+    createdAt: String(row.created_at),
+    updatedAt: String(head.h_updated_at),
+    visibilityScope: String(row.visibility_scope) as CommitteeDocumentView['visibilityScope'],
+    workflowKind: String(row.workflow_kind) as CommitteeDocumentView['workflowKind'],
+    rejectionCode: head.h_rejection_code === null ? null : String(head.h_rejection_code),
+    rejectionSummary: head.h_rejection_summary === null ? null : String(head.h_rejection_summary),
+    // v2 Task 4: the remaining mutable branch fields ride the head too —
+    // never the mirror.
+    assignedSymbol: head.h_assigned_symbol === null ? null : String(head.h_assigned_symbol),
+    submittedStepId: head.h_submitted_step_id === null ? null : String(head.h_submitted_step_id),
+    reviewedStepId: head.h_reviewed_step_id === null ? null : String(head.h_reviewed_step_id),
+    approvedStepId: head.h_approved_step_id === null ? null : String(head.h_approved_step_id),
   };
 }
 

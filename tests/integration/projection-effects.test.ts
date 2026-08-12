@@ -88,10 +88,12 @@ describe('projection effects (§9.4) + StreamQueryService (§9.5)', () => {
     app.projector.syncTo(run.id, app.spine.latestSeq(run.id));
 
     const page = app.streamQuery.updates(run.id, 0, 100);
-    expect(page.length).toBeGreaterThan(0);
-    expect(page[0]!.streamSeq).toBe(1);
-    expect(page[page.length - 1]!.streamSeq).toBeLessThanOrEqual(100);
-    for (const update of page) {
+    expect(page.kind).toBe('updates');
+    if (page.kind !== 'updates') return;
+    expect(page.updates.length).toBeGreaterThan(0);
+    expect(page.updates[0]!.streamSeq).toBe(1);
+    expect(page.updates[page.updates.length - 1]!.streamSeq).toBeLessThanOrEqual(100);
+    for (const update of page.updates) {
       expect(update.effectKind).toMatch(/^(none|created|updated)$/);
       if (update.effectKind === 'none') {
         expect(update.moment).toBeUndefined();
@@ -104,8 +106,10 @@ describe('projection effects (§9.4) + StreamQueryService (§9.5)', () => {
     }
 
     // Paging continues contiguously past the first page.
-    const next = app.streamQuery.updates(run.id, page[page.length - 1]!.streamSeq, 100);
-    expect(next[0]!.streamSeq).toBe(page[page.length - 1]!.streamSeq + 1);
+    const next = app.streamQuery.updates(run.id, page.updates[page.updates.length - 1]!.streamSeq, 100);
+    expect(next.kind).toBe('updates');
+    if (next.kind !== 'updates') return;
+    expect(next.updates[0]!.streamSeq).toBe(page.updates[page.updates.length - 1]!.streamSeq + 1);
     app.store.close();
   });
 

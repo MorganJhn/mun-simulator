@@ -13,6 +13,8 @@
  * chunks behind the active generation and flip atomically.
  */
 import { HarnessDatabase, SqliteProjectionEffectRepository, SqliteStreamMomentRepository, DeterministicIdGenerator } from '../../persistence/src/index.js';
+import { createHash } from 'node:crypto';
+import { visibleLineageOf } from '../../persistence/src/visible-lineage.js';
 import type { RuntimeEvent } from '../../domain/src/runtime-event.js';
 import type { StreamMoment, StreamMomentHierarchyLevel, StreamMomentStatus } from '../../domain/src/stream-moment.js';
 import type { RuntimeEventService } from './runtime-event-service.js';
@@ -71,6 +73,45 @@ export class CommitteeStreamProjector {
     return this.moments.getProjectionState(runId, PROJECTOR_NAME)?.projectionGeneration ?? 0;
   }
 
+  /** §timeline-064 Task 4 (§6.4): the run's active lineage as visible-lineage
+   * entries (branch chain root→active with fork cutoffs). */
+  private activeLineage(runId: string): Array<{ branchId: string; throughStepSeq: number }> {
+    return visibleLineageOf(this.store.db, runId);
+  }
+
+  /** §timeline-064 Task 4 (§6.4): deterministic fingerprint of the active
+   * lineage — a rollback/branch switch changes it, so a stored projection
+   * built for another lineage is stale even at the same projector version.
+   * The ACTIVE leaf's throughStepSeq tracks run.step_seq and advances on
+   * every commit; it is excluded (leaf identity is carried instead), so
+   * ordinary step commits never fingerprint as a lineage change. Ancestor
+   * fork cutoffs are fixed at fork time and stay in the hash. */
+  lineageHash(runId: string): string {
+    // visibleLineageOf is ordered active→root: the leaf (whose
+    // throughStepSeq tracks run.step_seq and advances on every commit) is
+    // the FIRST entry. Fingerprint = leaf identity + ancestor fork cutoffs,
+    // so ordinary step commits never look like a lineage change.
+    const [leaf, ...ancestors] = this.activeLineage(runId);
+    const structural = leaf === undefined ? [] : [{ branchId: leaf.branchId }, ...ancestors];
+    return createHash('sha256').update(JSON.stringify(structural)).digest('hex');
+  }
+
+  /** §timeline-064 Task 4 (§6.5): an event is active-lineage-visible iff it
+   * is global/legacy OR its branch belongs to the visible lineage AND (for
+   * committed events) its step is within that branch's fork cutoff. */
+  private eventVisible(event: RuntimeEvent, lineage: Array<{ branchId: string; throughStepSeq: number }>): boolean {
+    if (event.timelineScope !== 'branch') return true;
+    if (event.branchId === undefined) return true;
+    const entry = lineage.find((item) => item.branchId === event.branchId);
+    if (entry === undefined) return false;
+    if (event.committedStepId === undefined) return true;
+    const stepSeq = this.stepSeqOfStep(event.runId, event.committedStepId);
+    if (stepSeq === undefined || stepSeq === null) return true;
+    // A parent-branch event committed after the child fork point is not
+    // active-lineage-visible (§6.5 — honor ancestor fork cutoffs).
+    return stepSeq <= entry.throughStepSeq;
+  }
+
   /** §10.5: every moment write carries the active generation — live writes
    * after a rebuild inherit the generation the rebuild allocated. */
   private write(moment: StreamMoment): void {
@@ -95,6 +136,15 @@ export class CommitteeStreamProjector {
     if (state && state.projectionVersion !== PROJECTION_VERSION) {
       this.rebuild(runId);
     }
+    // §timeline-064 Task 4 (§6.4): a stored projection built for a DIFFERENT
+    // active lineage (rollback/branch switch) is stale even at the same
+    // projector version — rebuild before serving. A missing lineage record
+    // ('' — pre-066 projection) is recorded, not rebuilt.
+    const lineageHash = this.lineageHash(runId);
+    const state2 = this.moments.getProjectionState(runId, PROJECTOR_NAME);
+    if (state2 && state2.lineageHash !== '' && state2.lineageHash !== lineageHash) {
+      this.rebuild(runId);
+    }
     // §9.3: a shadow rebuild owns the projection until its flip — normal
     // catch-up must not interleave with the next generation's chunks.
     if (this.moments.isRebuilding(runId, PROJECTOR_NAME)
@@ -106,6 +156,11 @@ export class CommitteeStreamProjector {
     if (this.moments.isRebuilding(runId, PROJECTOR_NAME)) {
       return { applied: 0, lastStreamSeq: this.latestProjectedSeq(runId), complete: false };
     }
+    // §timeline-064 Task 4 (§6.4): stamp the current active lineage on the
+    // projection state once the catch-up is done — the next rollback/branch
+    // switch can then be detected by hash comparison (no-op when unchanged).
+    const lineage = this.activeLineage(runId);
+    this.moments.setProjectionLineage(runId, PROJECTOR_NAME, lineage[0]?.branchId ?? null, this.lineageHash(runId));
     const deadlineMs = options?.maxMs !== undefined ? Date.now() + options.maxMs : undefined;
     let applied = 0;
     let cursor = this.latestProjectedSeq(runId);
@@ -117,10 +172,16 @@ export class CommitteeStreamProjector {
         : Math.min(PROJECTION_BATCH_SIZE, options.maxEvents - applied);
       const events = this.spine.store.list(runId, cursor, Math.min(remainingBudget, upto - cursor));
       if (events.length === 0) break;
+      const lineage = this.activeLineage(runId);
       this.store.transaction(() => {
         for (const event of events) {
           if (options?.maxEvents !== undefined && applied >= options.maxEvents) break;
-          this.apply(event);
+          // §timeline-064 Task 4 (§6.5): abandoned-branch events never touch
+          // the active generation, but the scan cursor advances past them —
+          // a page of only-invisible events must not wedge the projector.
+          if (this.eventVisible(event, lineage)) {
+            this.apply(event);
+          }
           this.moments.setProjectionState(runId, PROJECTOR_NAME, PROJECTION_VERSION, event.streamSeq);
           applied += 1;
         }
@@ -142,6 +203,9 @@ export class CommitteeStreamProjector {
     // rebuild folds every event up to its snapshot, and any event past it is
     // picked up by the next syncTo/applyForSse from the advanced offset.
     if (this.moments.isRebuilding(event.runId, PROJECTOR_NAME)) return {};
+    // §timeline-064 Task 4 (§6.5): abandoned-branch events are never applied
+    // to the active generation, even on the live edge.
+    if (!this.eventVisible(event, this.activeLineage(event.runId))) return {};
 
     const projected = this.latestProjectedSeq(event.runId);
 
@@ -223,9 +287,14 @@ export class CommitteeStreamProjector {
         }
         const events = this.spine.store.list(runId, cursor, Math.min(PROJECTION_BATCH_SIZE, tail - cursor));
         if (events.length === 0) break;
+        const lineage = this.activeLineage(runId);
         this.store.transaction(() => {
           for (const event of events) {
-            this.apply(event);
+            // §timeline-064 Task 4 (§6.5): a clean generation contains only
+            // active-lineage-visible events (global + visible branch).
+            if (this.eventVisible(event, lineage)) {
+              this.apply(event);
+            }
             applied += 1;
           }
           this.flushEffects();
@@ -239,7 +308,7 @@ export class CommitteeStreamProjector {
     }
     // §9.3: the atomic flip — the next generation becomes the readable one,
     // the rebuilt tail anchors the offset, the lease releases. One UPDATE.
-    const flipped = this.store.transaction(() => this.moments.flipProjection(runId, PROJECTOR_NAME, PROJECTION_VERSION, lastAppliedSeq, owner));
+    const flipped = this.store.transaction(() => this.moments.flipProjection(runId, PROJECTOR_NAME, PROJECTION_VERSION, lastAppliedSeq, owner, this.activeLineage(runId)[0]?.branchId ?? null, this.lineageHash(runId)));
     if (!flipped) {
       // The lease vanished mid-build (competing release) — nothing to do.
       return { appliedEvents: 0, lastStreamSeq: this.spine.latestSeq(runId), projectionVersion: PROJECTION_VERSION, alreadyInProgress: true };

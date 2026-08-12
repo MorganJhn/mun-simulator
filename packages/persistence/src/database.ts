@@ -101,6 +101,7 @@ export class SqliteDatabaseKernel {
     63: '063_seed_identity_sequences.sql',
     64: '064_branch_owned_memory_heads.sql',
     65: '065_branch_owned_document_heads.sql',
+    66: '066_active_lineage_stream_projection.sql',
   };
 
   private applyMigrations(): void {

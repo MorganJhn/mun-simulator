@@ -14,7 +14,14 @@ export class AttemptRepository {
   }
   transaction<T>(work: () => T): T { return this.db.transaction(work)(); }
 
-  insertAttempt(id: string, runId: string, retryOfAttemptId: string | null, intendedStepSeq: number, phaseBefore: string, resolutionType: string, status: string, workerOwner: string, workerEpoch: number, firstStreamSeq: number, lastStreamSeq: number | null, startedAt: string, finishedAt: string | null, failureJson: string | null, stateBeforeHash: string | null = null, retryOrdinal: number = 1): void { this.db.prepare('INSERT INTO step_attempts(id,run_id,retry_of_attempt_id,intended_step_seq,phase_before,resolution_type,status,worker_owner,worker_epoch,first_stream_seq,last_stream_seq,started_at,finished_at,failure_json,state_before_hash,retry_ordinal) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id,runId,retryOfAttemptId,intendedStepSeq,phaseBefore,resolutionType,status,workerOwner,workerEpoch,firstStreamSeq,lastStreamSeq,startedAt,finishedAt,failureJson,stateBeforeHash,retryOrdinal); }
+  insertAttempt(id: string, runId: string, retryOfAttemptId: string | null, intendedStepSeq: number, phaseBefore: string, resolutionType: string, status: string, workerOwner: string, workerEpoch: number, firstStreamSeq: number, lastStreamSeq: number | null, startedAt: string, finishedAt: string | null, failureJson: string | null, stateBeforeHash: string | null = null, retryOrdinal: number = 1): void {
+    // §timeline-064 Task 4 (§6.1): attempts open on the run's ACTIVE branch —
+    // new attempts must never carry a null branch. The branch id resolves
+    // inside the same insert so every caller (engine + test seams) is covered.
+    const branch = this.db.prepare('SELECT active_branch_id AS branchId FROM runs WHERE id=?').get(runId) as { branchId: string | null } | undefined;
+    const branchId = branch?.branchId ?? null;
+    this.db.prepare('INSERT INTO step_attempts(id,run_id,retry_of_attempt_id,intended_step_seq,phase_before,resolution_type,status,worker_owner,worker_epoch,first_stream_seq,last_stream_seq,started_at,finished_at,failure_json,state_before_hash,retry_ordinal,branch_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id,runId,retryOfAttemptId,intendedStepSeq,phaseBefore,resolutionType,status,workerOwner,workerEpoch,firstStreamSeq,lastStreamSeq,startedAt,finishedAt,failureJson,stateBeforeHash,retryOrdinal,branchId);
+  }
 
   attemptRow(runId: string, attemptId: string): Record<string, unknown> | undefined { return this.db.prepare('SELECT * FROM step_attempts WHERE run_id=? AND id=?').get(runId, attemptId) as Record<string, unknown> | undefined; }
 

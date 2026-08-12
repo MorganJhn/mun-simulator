@@ -117,18 +117,39 @@ export class SqliteRuntimeEventStore implements RuntimeEventStore {
     return this.db.transaction(() => {
       const allocate = this.db.prepare('UPDATE run_stream_sequences SET next_stream_seq=next_stream_seq+1 WHERE run_id=? RETURNING next_stream_seq');
       const insert = this.db.prepare(
-        'INSERT INTO runtime_events(id,run_id,stream_seq,event_type,authority,visibility,channel,scope,scope_id,room_seq,step_attempt_id,committed_step_id,activity_id,invocation_id,trace_node_id,actor_id,domain_event_id,status,summary,payload_json,occurred_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        'INSERT INTO runtime_events(id,run_id,stream_seq,event_type,authority,visibility,channel,scope,scope_id,room_seq,timeline_scope,branch_id,step_attempt_id,committed_step_id,activity_id,invocation_id,trace_node_id,actor_id,domain_event_id,status,summary,payload_json,occurred_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
       );
+      const branchOfStep = this.db.prepare('SELECT branch_id AS branchId FROM resolution_steps WHERE id=?');
+      const branchOfAttempt = this.db.prepare('SELECT branch_id AS branchId FROM step_attempts WHERE id=?');
       const occurredAt = this.clock.now();
       return inputs.map((input) => {
         const allocated = allocate.get(input.runId) as { next_stream_seq: number } | undefined;
         if (!allocated) throw new Error(`No stream sequence row for run ${input.runId}; call ensureRun first.`);
         const streamSeq = allocated.next_stream_seq;
+        // §timeline-064 Task 4 (§6.2/§6.3): resolve explicit timeline scope.
+        // 'branch' ⇒ branchId required; 'global' ⇒ branchId forbidden; absent
+        // ⇒ deterministic derivation (step branch → attempt branch → global).
+        let timelineScope = input.timelineScope;
+        let branchId = input.branchId;
+        if (timelineScope === undefined) {
+          if (input.committedStepId !== undefined) {
+            const stepBranch = branchOfStep.get(input.committedStepId) as { branchId: string } | undefined;
+            if (stepBranch !== undefined) { timelineScope = 'branch'; branchId = stepBranch.branchId; }
+          } else if (input.stepAttemptId !== undefined) {
+            const attemptBranch = branchOfAttempt.get(input.stepAttemptId) as { branchId: string } | undefined;
+            if (attemptBranch !== undefined) { timelineScope = 'branch'; branchId = attemptBranch.branchId; }
+          }
+        }
+        if (timelineScope === undefined) timelineScope = 'global';
+        if (timelineScope === 'branch' && branchId === undefined) throw new Error(`Branch-scoped runtime event ${input.eventType} requires branchId.`);
+        if (timelineScope === 'global' && branchId !== undefined) throw new Error(`Global runtime event ${input.eventType} cannot carry branchId.`);
         // exactOptionalPropertyTypes: strip the optional scope fields before
         // the spread so an explicit `undefined` never violates the type.
         const { scope: inputScope, scopeId: inputScopeId, roomSeq: inputRoomSeq, ...rest } = input;
         const event: RuntimeEvent = {
           ...rest,
+          timelineScope,
+          ...(branchId === undefined ? {} : { branchId }),
           id: this.ids.runtimeEventId(input.runId, streamSeq),
           streamSeq,
           occurredAt,
@@ -139,6 +160,7 @@ export class SqliteRuntimeEventStore implements RuntimeEventStore {
         insert.run(
           event.id, event.runId, event.streamSeq, event.eventType, event.authority, event.visibility, event.channel,
           event.scope ?? 'committee', event.scopeId ?? null, event.roomSeq ?? null,
+          event.timelineScope, event.branchId ?? null,
           event.stepAttemptId ?? null, event.committedStepId ?? null, event.activityId ?? null, event.invocationId ?? null,
           event.traceNodeId ?? null, event.actorId ?? null, event.domainEventId ?? null, event.status ?? null,
           event.summary ?? null, JSON.stringify(event.payload), event.occurredAt,
@@ -160,7 +182,7 @@ export class SqliteRuntimeEventStore implements RuntimeEventStore {
       const value = row[name] as string | null;
       return value === null ? {} : { [name.replace(/(_[a-z])/g, (m) => m[1]!.toUpperCase())]: value };
     };
-    return {
+    const base: RuntimeEvent = {
       id: row.id as string,
       runId: row.run_id as string,
       streamSeq: row.stream_seq as number,
@@ -168,6 +190,8 @@ export class SqliteRuntimeEventStore implements RuntimeEventStore {
       authority: row.authority as RuntimeEvent['authority'],
       visibility: row.visibility as RuntimeEvent['visibility'],
       channel: row.channel as RuntimeEvent['channel'],
+      ...(row.timeline_scope === 'legacy' || row.timeline_scope === undefined ? {} : { timelineScope: row.timeline_scope as 'global' | 'branch' }),
+      ...(row.branch_id === null || row.branch_id === undefined ? {} : { branchId: row.branch_id as string }),
       ...optionalFields('step_attempt_id'),
       ...optionalFields('committed_step_id'),
       ...optionalFields('activity_id'),
@@ -183,6 +207,7 @@ export class SqliteRuntimeEventStore implements RuntimeEventStore {
       payload: JSON.parse(row.payload_json as string) as Record<string, unknown>,
       occurredAt: row.occurred_at as string,
     };
+    return base;
   }
 }
 
@@ -336,8 +361,10 @@ export class SqliteWorkerLeaseRepository implements WorkerLeaseRepository {
 export class SqliteStepAttemptRepository implements StepAttemptRepository {
   constructor(private readonly db: Sqlite) {}
   insert(attempt: StepAttemptRow): void {
-    this.db.prepare('INSERT INTO step_attempts(id,run_id,retry_of_attempt_id,intended_step_seq,phase_before,resolution_type,status,worker_owner,worker_epoch,first_stream_seq,last_stream_seq,started_at,finished_at,failure_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-      .run(attempt.id, attempt.runId, attempt.retryOfAttemptId, attempt.intendedStepSeq, attempt.phaseBefore, attempt.resolutionType, attempt.status, attempt.workerOwner, attempt.workerEpoch, attempt.firstStreamSeq, attempt.lastStreamSeq, attempt.startedAt, attempt.finishedAt, attempt.failureJson);
+    // §timeline-064 Task 4 (§6.1): attempts open on the run's active branch.
+    const branch = this.db.prepare('SELECT active_branch_id AS branchId FROM runs WHERE id=?').get(attempt.runId) as { branchId: string | null } | undefined;
+    this.db.prepare('INSERT INTO step_attempts(id,run_id,retry_of_attempt_id,intended_step_seq,phase_before,resolution_type,status,worker_owner,worker_epoch,first_stream_seq,last_stream_seq,started_at,finished_at,failure_json,branch_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(attempt.id, attempt.runId, attempt.retryOfAttemptId, attempt.intendedStepSeq, attempt.phaseBefore, attempt.resolutionType, attempt.status, attempt.workerOwner, attempt.workerEpoch, attempt.firstStreamSeq, attempt.lastStreamSeq, attempt.startedAt, attempt.finishedAt, attempt.failureJson, branch?.branchId ?? null);
   }
   get(attemptId: string): StepAttemptRow | undefined {
     const row = this.db.prepare('SELECT * FROM step_attempts WHERE id=?').get(attemptId) as Record<string, unknown> | undefined;
@@ -631,9 +658,9 @@ export class SqliteStreamMomentRepository implements StreamMomentRepository {
   deleteForRun(runId: string, projectorName = 'committee-stream-v1'): void {
     this.db.prepare('DELETE FROM stream_moments WHERE run_id=? AND projector_name=?').run(runId, projectorName);
   }
-  getProjectionState(runId: string, projectorName: string): { projectionVersion: number; lastStreamSeq: number; projectionGeneration: number; activeGeneration: number; rebuildInProgress: boolean; rebuildOwner: string | null; rebuildLeaseExpiresAt: string | null } | undefined {
-    const row = this.db.prepare('SELECT projection_version,last_stream_seq,projection_generation,active_generation,rebuild_in_progress,rebuild_owner,rebuild_lease_expires_at FROM stream_projection_state WHERE run_id=? AND projector_name=?').get(runId, projectorName) as { projection_version: number; last_stream_seq: number; projection_generation: number; active_generation: number; rebuild_in_progress: number; rebuild_owner: string | null; rebuild_lease_expires_at: string | null } | undefined;
-    return row ? { projectionVersion: row.projection_version, lastStreamSeq: row.last_stream_seq, projectionGeneration: row.projection_generation, activeGeneration: row.active_generation, rebuildInProgress: row.rebuild_in_progress === 1, rebuildOwner: row.rebuild_owner, rebuildLeaseExpiresAt: row.rebuild_lease_expires_at } : undefined;
+  getProjectionState(runId: string, projectorName: string): { projectionVersion: number; lastStreamSeq: number; projectionGeneration: number; activeGeneration: number; rebuildInProgress: boolean; rebuildOwner: string | null; rebuildLeaseExpiresAt: string | null; activeBranchId: string | null; lineageHash: string } | undefined {
+    const row = this.db.prepare('SELECT projection_version,last_stream_seq,projection_generation,active_generation,rebuild_in_progress,rebuild_owner,rebuild_lease_expires_at,active_branch_id,lineage_hash FROM stream_projection_state WHERE run_id=? AND projector_name=?').get(runId, projectorName) as { projection_version: number; last_stream_seq: number; projection_generation: number; active_generation: number; rebuild_in_progress: number; rebuild_owner: string | null; rebuild_lease_expires_at: string | null; active_branch_id: string | null; lineage_hash: string } | undefined;
+    return row ? { projectionVersion: row.projection_version, lastStreamSeq: row.last_stream_seq, projectionGeneration: row.projection_generation, activeGeneration: row.active_generation, rebuildInProgress: row.rebuild_in_progress === 1, rebuildOwner: row.rebuild_owner, rebuildLeaseExpiresAt: row.rebuild_lease_expires_at, activeBranchId: row.active_branch_id, lineageHash: row.lineage_hash } : undefined;
   }
   /** §10.7: transactionally claim the per-run rebuild lease AND allocate the
    * next projection generation in one statement; false if another rebuild
@@ -678,13 +705,21 @@ export class SqliteStreamMomentRepository implements StreamMomentRepository {
     this.db.prepare('INSERT INTO stream_projection_state(run_id,projector_name,projection_version,last_stream_seq,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(run_id,projector_name) DO UPDATE SET projection_version=excluded.projection_version,last_stream_seq=excluded.last_stream_seq,updated_at=excluded.updated_at')
       .run(runId, projectorName, projectionVersion, lastStreamSeq, new Date().toISOString());
   }
+
+  /** §timeline-064 Task 4 (§6.4): stamp the active lineage (branch + hash)
+   * on the projection state. No-op when unchanged, so ordinary syncs never
+   * write. */
+  setProjectionLineage(runId: string, projectorName: string, activeBranchId: string | null, lineageHash: string): void {
+    this.db.prepare('UPDATE stream_projection_state SET active_branch_id=?, lineage_hash=? WHERE run_id=? AND projector_name=? AND (active_branch_id IS NOT ? OR lineage_hash IS NOT ?)')
+      .run(activeBranchId, lineageHash, runId, projectorName, activeBranchId, lineageHash);
+  }
   /** §9.3: the shadow-rebuild FLIP — one atomic statement makes the next
    * generation the readable one: active_generation := projection_generation
    * (already bumped by the claim), version/tail anchored, lease released.
    * Refused (false) if the lease is not held. */
-  flipProjection(runId: string, projectorName: string, projectionVersion: number, lastStreamSeq: number, owner: string): boolean {
-    const flipped = this.db.prepare('UPDATE stream_projection_state SET active_generation=projection_generation,projection_version=?,last_stream_seq=?,rebuild_in_progress=0,rebuild_owner=NULL,rebuild_lease_expires_at=NULL,updated_at=? WHERE run_id=? AND projector_name=? AND rebuild_in_progress=1 AND rebuild_owner=?')
-      .run(projectionVersion, lastStreamSeq, new Date().toISOString(), runId, projectorName, owner);
+  flipProjection(runId: string, projectorName: string, projectionVersion: number, lastStreamSeq: number, owner: string, activeBranchId: string | null, lineageHash: string): boolean {
+    const flipped = this.db.prepare('UPDATE stream_projection_state SET active_generation=projection_generation,projection_version=?,last_stream_seq=?,active_branch_id=?,lineage_hash=?,rebuild_in_progress=0,rebuild_owner=NULL,rebuild_lease_expires_at=NULL,updated_at=? WHERE run_id=? AND projector_name=? AND rebuild_in_progress=1 AND rebuild_owner=?')
+      .run(projectionVersion, lastStreamSeq, activeBranchId, lineageHash, new Date().toISOString(), runId, projectorName, owner);
     return flipped.changes > 0;
   }
   /** §9.3: bounded cleanup of superseded generations (called after the flip,

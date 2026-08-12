@@ -31,6 +31,13 @@ export interface RuntimeEventBase {
   scopeId?: string;
   /** §Phase-4: monotonic within one room; allocated at append time. */
   roomSeq?: number;
+  /** §timeline-064 Task 4 (§6.2): explicit timeline scope. 'branch' events
+   * belong to exactly one timeline branch (branchId required); 'global'
+   * events are cross-timeline operational notices. Absent at append time is
+   * derived deterministically: committed_step_id → its step's branch,
+   * else step_attempt_id → the attempt's branch, else 'global'. */
+  timelineScope?: 'global' | 'branch';
+  branchId?: string;
   stepAttemptId?: string;
   committedStepId?: string;
   activityId?: string;

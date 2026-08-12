@@ -340,8 +340,22 @@ describe('client-model equivalence through LiveEnvelopeSink (§18.3)', () => {
         await apiApp.executeCommand(run.id, `s3-ph2-${index}`, 'advance_one_step');
       }
       await waitForCount(streamA.frames, prefixCount + 6);
-      const totalCount = await waitStable(streamA.frames, prefixCount + 6);
-      expect(totalCount).toBeGreaterThan(prefixCount + 6);
+      await waitStable(streamA.frames, prefixCount + 6);
+      // Quiesce the DURABLE tail (two stable readings) AND let A catch up to
+      // it before abort: a trailing control event landing after A's abort
+      // would legitimately reach the reconnected client but not A, and the
+      // convergence arithmetic below would be off by one (B > A is not a
+      // leak — it is a run that had not finished emitting). The final count
+      // is measured AFTER quiescence so it reflects the true tail.
+      let previousSeq = -1;
+      for (let index = 0; index < 200; index += 1) {
+        const nowSeq = apiApp.spine.latestSeq(run.id);
+        if (nowSeq === previousSeq && streamA.frames.at(-1)?.id === nowSeq) break;
+        previousSeq = nowSeq;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      expect(streamA.frames.at(-1)?.id).toBe(apiApp.spine.latestSeq(run.id));
+      const totalCount = streamA.frames.length;
       streamA.abort();
       await streamA.closed;
 
@@ -355,9 +369,14 @@ describe('client-model equivalence through LiveEnvelopeSink (§18.3)', () => {
       const resumedB = openStream(base, run.id, { after: sinkB.reconnectCursor - overlap, ticket });
       await waitForCount(resumedB.frames, totalCount - prefixCount + overlap);
       const resumedCount = await waitStable(resumedB.frames, totalCount - prefixCount + overlap);
+      if (resumedB.frames.at(-1)?.id !== streamA.frames.at(-1)?.id) {
+        const extra = apiApp.store.db.prepare('SELECT event_type,channel,summary FROM runtime_events WHERE run_id=? AND stream_seq=?').get(run.id, resumedB.frames.at(-1)!.id) as { event_type: string; channel: string; summary: string } | undefined;
+        console.log('DBG-EXTRA', JSON.stringify({ id: resumedB.frames.at(-1)?.id, lastA: streamA.frames.at(-1)?.id, extra }));
+      }
       resumedB.abort();
       await resumedB.closed;
       expect(resumedCount).toBe(totalCount - prefixCount + overlap);
+      console.log('DBG-SSE', JSON.stringify({ totalCount, prefixCount, overlap, resumedCount, tail, first: resumedB.frames[0]?.id, last: resumedB.frames.at(-1)?.id, lastA: streamA.frames.at(-1)?.id }));
 
       // Feed everything in order; the replayed overlap is dropped by the
       // sink's receive watermark, so the applied model covers every event.

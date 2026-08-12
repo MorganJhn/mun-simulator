@@ -264,7 +264,30 @@ export class HarnessApplication {
   journeyNode(runId:string,nodeId:string):Record<string,unknown>{return this.timeline.node(runId,nodeId);}
   continueJourney(runId:string,guard:TimelineGuard):RunView{return this.timeline.continue(runId,guard);}
   completeJourney(runId:string,guard:TimelineGuard):RunView{return this.timeline.complete(runId,guard);}
-  rollbackJourney(runId:string,checkpointId:string,guard:TimelineGuard):RunView{return this.timeline.rollback(runId,checkpointId,guard);}
+  rollbackJourney(runId:string,checkpointId:string,guard:TimelineGuard):RunView{
+    // §timeline-064 Task 4 (§6.8): capture the pre-rollback branch for the
+    // continuity notice; the post-rollback view carries the new active branch.
+    const oldBranchId = this.store.timelines.activeBranch(runId)?.id ?? null;
+    const view = this.timeline.rollback(runId,checkpointId,guard);
+    const newBranchId = this.store.timelines.activeBranch(runId)?.id ?? null;
+    const projectionGeneration = this.streamQuery?.generation(runId) ?? 0;
+    try {
+      this.spine.emit({
+        runId,
+        eventType: 'technical.branch_switched',
+        authority: 'observational',
+        visibility: 'system',
+        channel: 'technical',
+        timelineScope: 'global',
+        status: 'completed',
+        summary: `Active lineage switched from ${oldBranchId ?? 'none'} to ${newBranchId ?? 'none'}.`,
+        payload: { oldBranchId, newBranchId, checkpointId, projectionGeneration },
+      });
+    } catch {
+      // The continuity notice is best-effort; rollback itself already succeeded.
+    }
+    return view;
+  }
   selectVotingSlate(runId:string,documentIds:string[],guard:TimelineGuard):RunView{return this.timeline.selectVotingSlate(runId,documentIds,guard);}
   listScenarios():ReturnType<DiagnosticsQueryService['listScenarios']>{return this.diagnostics.listScenarios();}
   getScenarioDraft(scenarioId:string):ScenarioEditorDraft{return this.diagnostics.getScenarioDraft(scenarioId);}

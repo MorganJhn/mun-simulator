@@ -17,6 +17,9 @@ export interface MomentSnapshotPage {
   moments: StreamMoment[];
   hasBefore: boolean;
   hasAfter: boolean;
+  /** §timeline-064 Task 4 (§6.7): the active projection generation — a
+   * client holding an older generation must resnapshot. */
+  generation: number;
 }
 
 export interface MomentUpdate {
@@ -27,6 +30,13 @@ export interface MomentUpdate {
   moment: StreamMoment | undefined;
   delta: MomentDelta;
 }
+
+/** §timeline-064 Task 4 (§6.7): an incremental update request that carries a
+ * STALE projection generation cannot represent deletion of moments that
+ * disappeared on rollback — the client must resnapshot. */
+export type StreamUpdatesResult =
+  | { kind: 'updates'; generation: number; updates: MomentUpdate[] }
+  | { kind: 'reset_required'; generation: number };
 
 export class StreamQueryService {
   private readonly moments: SqliteStreamMomentRepository;
@@ -67,6 +77,7 @@ export class StreamQueryService {
         moments,
         hasBefore: this.moments.hasBefore(runId, options.before, options.publicOnly),
         hasAfter: last === undefined ? false : this.moments.hasAfter(runId, { firstStreamSeq: last.firstStreamSeq, id: last.id }, options.publicOnly),
+        generation: this.generation(runId),
       };
     }
     if (options.after !== undefined) {
@@ -75,6 +86,7 @@ export class StreamQueryService {
         moments,
         hasBefore: this.moments.hasBefore(runId, { firstStreamSeq: moments[0]?.firstStreamSeq ?? options.after.firstStreamSeq, id: moments[0]?.id ?? options.after.id }, options.publicOnly),
         hasAfter: this.moments.hasAfter(runId, options.after, options.publicOnly),
+        generation: this.generation(runId),
       };
     }
     const moments = this.moments.listTail(runId, limit, options.publicOnly);
@@ -83,6 +95,7 @@ export class StreamQueryService {
       moments,
       hasBefore: moments.length > 0 && this.moments.hasBefore(runId, { firstStreamSeq: moments[0]!.firstStreamSeq, id: moments[0]!.id }, options.publicOnly),
       hasAfter: last === undefined ? false : this.moments.hasAfter(runId, { firstStreamSeq: last.firstStreamSeq, id: last.id }, options.publicOnly),
+      generation: this.generation(runId),
     };
   }
 
@@ -100,21 +113,38 @@ export class StreamQueryService {
   }
 
   /** §9.4: the deterministic update list after a stream sequence, with the
-   * current revision of each affected moment attached. */
-  updates(runId: string, afterStreamSeq: number, limit = 500): MomentUpdate[] {
+   * current revision of each affected moment attached.
+   * §timeline-064 Task 4 (§6.7): a request carrying a stale client
+   * generation gets reset_required — the client must resnapshot instead of
+   * continuing an old-generation cursor against the new active lineage. */
+  updates(runId: string, afterStreamSeq: number, limit = 500, clientGeneration?: number): StreamUpdatesResult {
+    const generation = this.generation(runId);
+    if (clientGeneration !== undefined && clientGeneration !== generation) {
+      return { kind: 'reset_required', generation };
+    }
     const rows = this.effects.listAfter(runId, PROJECTOR_NAME, PROJECTION_VERSION, Math.max(0, Math.floor(afterStreamSeq)), Math.min(Math.max(1, Math.floor(limit)), 1000));
-    return rows.map((row) => {
-      const delta: MomentDelta = {};
-      if (row.momentId !== null) {
-        if (row.effectKind === 'created') delta.created = row.momentId;
-        if (row.effectKind === 'updated') delta.updated = row.momentId;
-      }
-      return {
-        streamSeq: row.streamSeq,
-        effectKind: row.effectKind,
-        moment: row.momentId === null ? undefined : this.projector.moment(row.momentId),
-        delta,
-      };
-    });
+    return {
+      kind: 'updates',
+      generation,
+      updates: rows.map((row) => {
+        const delta: MomentDelta = {};
+        if (row.momentId !== null) {
+          if (row.effectKind === 'created') delta.created = row.momentId;
+          if (row.effectKind === 'updated') delta.updated = row.momentId;
+        }
+        return {
+          streamSeq: row.streamSeq,
+          effectKind: row.effectKind,
+          moment: row.momentId === null ? undefined : this.projector.moment(row.momentId),
+          delta,
+        };
+      }),
+    };
+  }
+
+  /** §timeline-064 Task 4 (§6.7): the active projection generation — exposed
+   * in snapshot/update responses so clients can detect lineage changes. */
+  generation(runId: string): number {
+    return this.moments.getProjectionState(runId, PROJECTOR_NAME)?.activeGeneration ?? 0;
   }
 }

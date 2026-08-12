@@ -14,7 +14,7 @@ Baseline commit: `ecd57c7`. Rule: every defect gets a regression test first; sec
 | # | Section | Status |
 |---|---------|--------|
 | 4  | Typed failure settlement policy | §4 core done (settlement-policy.ts + tests); merged with 17/20 below |
-| 5  | Unified provider retry engine | todo |
+| 5  | Unified provider retry engine | done — shared retryLoop (see report) |
 | 6  | Durable per-delegate pause | todo |
 | 7  | Generalized tool-batch executor | todo |
 | 8  | Explicit staged execution state | todo |
@@ -88,6 +88,28 @@ few systemic causes; all were fixed at the ROOT, not per-test:
   attempt-terminalization, controller-transition, commit-fencing, cross-process-delivery,
   cli-convergence, snapshot-consistency, position-paper, presentation-history, etc.
 - Full-suite count still to be re-measured (per-file deltas above; estimate ≈120 failed / ≈680 passed).
+
+### §5 unified provider retry engine (committed)
+
+- ONE `retryLoop` shared by `complete()` and `streamingComplete()` — the old
+  separate loops advertised a "+2 bonus" for 400s that the loop bound could
+  never reach (maxAttempts=3 → 400s maxed at 3 attempts).
+- Effective budget computed BEFORE the loop: transient-400 class = base + 2
+  (maxAttempts 3 → 5 attempts), every other retryable class = base;
+  provider_configuration and deterministic provider_request_rejected throw on
+  their FIRST attempt (exactly one request).
+- ONE backoff: Retry-After (clamped 60s) → 400-class ramp ((n+1)×4s) →
+  exponential ramp (2^n×1s capped 8s), always clamped to the remaining
+  deadline and aborted on cancellation. Per-request timeout is now a
+  disposable controller (timer cleared in `finally` — no leak across retries).
+- Deterministic tests (tests/unit/provider-retry.test.ts, 14 cases, mocked
+  fetch + fake timers): 400×5 extended budget, 400→success, 401/403/422 →
+  exactly 1 attempt, 429→success, repeated 500 → 3 attempts, retry-after
+  honored + clamped, expired deadline → 0 requests, cancellation during
+  backoff, transport → provider_transport at base budget, streaming parity
+  (recovery, extended budget, single-attempt rejection).
+- §S7 taxonomy test updated: 401 now maps to provider_configuration (the
+  §17 classification) instead of the stale provider_request_rejected.
 
 ## Baseline unit failures (18)
 

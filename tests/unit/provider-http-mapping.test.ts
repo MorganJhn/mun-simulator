@@ -39,7 +39,7 @@ async function close(server: Server): Promise<void> {
 }
 
 describe('provider HTTP failure taxonomy (§corrective S7)', () => {
-  it('maps an HTTP 4xx rejection to provider_request_rejected without retrying', async () => {
+  it('maps an HTTP 4xx rejection to the deterministic taxonomy without retrying', async () => {
     const { server, port } = await serverWith(401);
     try {
       let requests = 0;
@@ -50,7 +50,9 @@ describe('provider HTTP failure taxonomy (§corrective S7)', () => {
         return original(input, init);
       });
       try {
-        await expect(adapter.complete(baseInput())).rejects.toMatchObject({ code: 'provider_request_rejected' });
+        // §17: 401/403 classify as provider_configuration (not the generic
+        // provider_request_rejected) — either way they never retry.
+        await expect(adapter.complete(baseInput())).rejects.toMatchObject({ code: 'provider_configuration' });
         expect(requests).toBe(1); // 4xx is NOT retried.
       } finally {
         globalThis.fetch = original;

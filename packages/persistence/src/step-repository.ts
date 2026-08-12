@@ -323,9 +323,14 @@ for (const create of effects.documentCreates ?? []) {
     .run(create.runId, docBranch, create.id, create.status, create.editMode, create.title, create.topic, timestamp);
 }
 for (const revision of effects.documentRevisionCreates ?? []) {
-  const current = this.stmt('SELECT current_revision FROM committee_documents WHERE id=?').get(revision.documentId) as { current_revision: number } | undefined;
-  if (!current) throw new Error(`Document ${revision.documentId} does not exist.`);
-  if (revision.revision !== current.current_revision + 1) throw new Error(`Document ${revision.documentId} is at revision ${current.current_revision}; cannot commit revision ${revision.revision}.`);
+  // v2 Task 3: the revision precondition reads the ACTIVE BRANCH HEAD, never
+  // the legacy mirror. parentRevision must equal the branch head revision
+  // (ancestry); the revision identity itself is globally allocated and may
+  // skip — the UNIQUE (document_id, revision) constraint enforces identity.
+  const head = this.stmt('SELECT current_revision FROM committee_document_branch_heads WHERE run_id=? AND branch_id=? AND document_id=?')
+    .get(runId, docBranch, revision.documentId) as { current_revision: number } | undefined;
+  if (!head) throw new Error(`Document ${revision.documentId} has no branch head on the active branch.`);
+  if (revision.parentRevision !== head.current_revision) throw new Error(`Document ${revision.documentId} is at revision ${head.current_revision} on this branch; cannot commit revision ${revision.revision} with parent ${revision.parentRevision}.`);
   this.stmt('INSERT INTO committee_document_revisions(id,document_id,revision,parent_revision,content_json,content_hash,settlement_cycle,committed_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)')
     .run(revision.id, revision.documentId, revision.revision, revision.parentRevision, JSON.stringify(revision.content), revision.contentHash, revision.settlementCycle, stepId, timestamp);
   this.stmt('UPDATE committee_documents SET current_revision=?,updated_at=? WHERE id=?').run(revision.revision, timestamp, revision.documentId);
@@ -359,16 +364,26 @@ for (const lock of effects.documentLockChanges ?? []) {
 }
 for (const role of effects.documentRoleChanges ?? []) {
   if (role.action === 'add') {
-    const document = this.stmt('SELECT run_id,document_type,status,edit_mode FROM committee_documents WHERE id=?').get(role.documentId) as { run_id: string; document_type: string; status: string; edit_mode: string } | undefined;
-    if (!document || document.run_id !== runId) throw new Error(`Document ${role.documentId} is unavailable.`);
-    if (document.document_type !== 'draft_resolution' || document.edit_mode === 'frozen' || document.status === 'submitted' || document.status === 'approved') throw new Error(`Document ${role.documentId} cannot accept role changes.`);
+    // v2 Task 3: the edit gate reads the ACTIVE BRANCH HEAD, never the
+    // legacy mirror; document_type is immutable identity from the shared row.
+    const identity = this.stmt('SELECT document_type FROM committee_documents WHERE id=?').get(role.documentId) as { document_type: string } | undefined;
+    const head = this.stmt('SELECT status,edit_mode FROM committee_document_branch_heads WHERE run_id=? AND branch_id=? AND document_id=?')
+      .get(runId, docBranch, role.documentId) as { status: string; edit_mode: string } | undefined;
+    if (!identity || !head) throw new Error(`Document ${role.documentId} is unavailable on the active branch.`);
+    if (identity.document_type !== 'draft_resolution' || head.edit_mode === 'frozen' || head.status === 'submitted' || head.status === 'approved') throw new Error(`Document ${role.documentId} cannot accept role changes.`);
     const opposite = role.role === 'sponsor' ? 'signatory' : 'sponsor';
     const oppositeRow = this.stmt('SELECT 1 FROM committee_document_branch_roles WHERE run_id=? AND branch_id=? AND document_id=? AND delegate_id=? AND role=?').get(runId, docBranch, role.documentId, role.delegateId, opposite);
     if (oppositeRow) throw new Error(`A delegation cannot be both sponsor and signatory on ${role.documentId}.`);
     if (role.role === 'sponsor') {
-      const another = this.stmt("SELECT r.document_id FROM committee_document_branch_roles r JOIN committee_documents d ON d.id=r.document_id WHERE r.run_id=? AND r.branch_id=? AND r.delegate_id=? AND r.role='sponsor' AND r.document_id<>? AND d.document_type='draft_resolution' AND d.status NOT IN ('rejected','withdrawn','superseded') LIMIT 1").get(runId, docBranch, role.delegateId, role.documentId);
+      // v2 Task 3: sponsor exclusivity counts only docs with a non-terminal
+      // ACTIVE BRANCH HEAD — an abandoned-future approval must never block
+      // a sponsor assignment on the active branch.
+      const another = this.stmt("SELECT r.document_id FROM committee_document_branch_roles r JOIN committee_document_branch_heads h ON h.run_id=r.run_id AND h.branch_id=r.branch_id AND h.document_id=r.document_id WHERE r.run_id=? AND r.branch_id=? AND r.delegate_id=? AND r.role='sponsor' AND r.document_id<>? AND h.status NOT IN ('rejected','withdrawn','superseded') LIMIT 1").get(runId, docBranch, role.delegateId, role.documentId);
       if (another) throw new Error('A delegation may sponsor only one active draft resolution.');
     }
+    // v2 Task 3: mirror role writes are a COMPATIBILITY-ONLY cache — the
+    // authoritative branch-role rows above were validated and written first;
+    // this mirror is never consulted to decide mutation legality.
     this.stmt('INSERT OR IGNORE INTO committee_document_roles(document_id,delegate_id,role,created_at) VALUES(?,?,?,?)').run(role.documentId, role.delegateId, role.role, timestamp);
     this.stmt('INSERT OR IGNORE INTO committee_document_branch_roles(run_id,branch_id,document_id,delegate_id,role,created_at) VALUES(?,?,?,?,?,?)').run(runId, docBranch, role.documentId, role.delegateId, role.role, timestamp);
   } else {
@@ -377,8 +392,10 @@ for (const role of effects.documentRoleChanges ?? []) {
   }
 }
 for (const change of effects.documentStatusChanges ?? []) {
-  const row = this.stmt('SELECT status FROM committee_documents WHERE id=?').get(change.documentId) as { status: CommitteeDocumentStatus } | undefined;
-  if (!row) throw new Error(`Document ${change.documentId} does not exist.`);
+  // v2 Task 3: the status transition reads the ACTIVE BRANCH HEAD — the
+  // legacy mirror is a compatibility cache and never governs legality.
+  const row = this.stmt('SELECT status FROM committee_document_branch_heads WHERE run_id=? AND branch_id=? AND document_id=?').get(runId, docBranch, change.documentId) as { status: CommitteeDocumentStatus } | undefined;
+  if (!row) throw new Error(`Document ${change.documentId} has no branch head on the active branch.`);
   if (!canTransitionStatus(row.status, change.status)) throw new Error(`Document ${change.documentId} cannot transition from ${row.status} to ${change.status}.`);
   if (change.documentType !== undefined) {
     this.stmt('UPDATE committee_documents SET document_type=?,updated_at=? WHERE id=?').run(change.documentType, timestamp, change.documentId);
@@ -386,6 +403,9 @@ for (const change of effects.documentStatusChanges ?? []) {
   if (change.assignedSymbol !== undefined) {
     this.stmt('UPDATE committee_documents SET assigned_symbol=?,updated_at=? WHERE id=?').run(change.assignedSymbol, timestamp, change.documentId);
   }
+  // v2 Task 3: the mirror UPDATE below is a COMPATIBILITY-ONLY cache — it is
+  // written AFTER authoritative branch-head validation and is never queried
+  // to decide whether the branch mutation is legal.
   this.stmt('UPDATE committee_documents SET status=?,edit_mode=?,submitted_revision=COALESCE(?,submitted_revision),submitted_content_hash=COALESCE(?,submitted_content_hash),submitted_step_id=COALESCE(?,submitted_step_id),reviewed_step_id=COALESCE(?,reviewed_step_id),approved_step_id=COALESCE(?,approved_step_id),rejection_code=?,rejection_summary=?,updated_at=? WHERE id=?')
     .run(change.status, change.editMode, change.submittedRevision, change.submittedContentHash, change.status === 'submitted' ? stepId : null, change.status === 'rejected' ? stepId : null, change.status === 'approved' ? stepId : null, change.rejectionCode, change.rejectionSummary, timestamp, change.documentId);
   this.stmt('UPDATE committee_document_branch_heads SET status=?,edit_mode=?,assigned_symbol=COALESCE(?,assigned_symbol),submitted_revision=COALESCE(?,submitted_revision),submitted_content_hash=COALESCE(?,submitted_content_hash),submitted_step_id=COALESCE(?,submitted_step_id),reviewed_step_id=COALESCE(?,reviewed_step_id),approved_step_id=COALESCE(?,approved_step_id),rejection_code=?,rejection_summary=?,updated_at=? WHERE run_id=? AND branch_id=? AND document_id=?')

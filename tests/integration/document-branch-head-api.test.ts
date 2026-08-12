@@ -144,6 +144,34 @@ describe('v2 Task 2: authoritative active document-head API', () => {
     const rolesA = store.db.prepare('SELECT delegate_id AS delegateId, role FROM committee_document_branch_roles WHERE run_id=? AND branch_id=? AND document_id=? ORDER BY role, delegate_id').all(runId, branchA.id, docId) as Array<{ delegateId: string; role: string }>;
     expect(rolesA.map((row) => `${row.role}:${row.delegateId}`)).toContain(`sponsor:${delegateB.id}`);
     expect(rolesA.map((row) => `${row.role}:${row.delegateId}`)).toContain(`signatory:${delegateA.id}`);
+
+    // v2 Task 3: mutation preconditions read the ACTIVE BRANCH HEAD, never
+    // the mirror. The mirror still shows branch A's approved future, but
+    // branch-B commits validate against B's head (revision 0) — a skipped
+    // identity is legal (parent must equal the head), and a parent taken
+    // from branch A's future is rejected.
+    const mirrorRev = store.db.prepare('SELECT current_revision AS r FROM committee_documents WHERE id=?').get(docId) as { r: number };
+    expect(mirrorRev.r).toBe(0); // no revisions were committed in this scenario
+    commitEffects(store, runId, 'speech.delivered', [], {
+      documentRevisionCreates: [{
+        id: `${docId}_r${String(1).padStart(8, '0')}`, documentId: docId, revision: 1, parentRevision: 0,
+        content: { clauses: [{ text: 'B rev 1' }] }, contentHash: 'h1', settlementCycle: null,
+      }],
+    });
+    // Identity may skip ahead of head+1; the parent is what encodes ancestry.
+    commitEffects(store, runId, 'speech.delivered', [], {
+      documentRevisionCreates: [{
+        id: `${docId}_r${String(7).padStart(8, '0')}`, documentId: docId, revision: 7, parentRevision: 1,
+        content: { clauses: [{ text: 'B rev 7' }] }, contentHash: 'h7', settlementCycle: null,
+      }],
+    });
+    expect(() => commitEffects(store, runId, 'speech.delivered', [], {
+      documentRevisionCreates: [{
+        id: `${docId}_r${String(8).padStart(8, '0')}`, documentId: docId, revision: 8, parentRevision: 5,
+        content: { clauses: [{ text: 'phantom parent' }] }, contentHash: 'h8', settlementCycle: null,
+      }],
+    })).toThrow(/parent 5/);
+    expect(repo.activeDocumentHead(runId, docId)!.currentRevision).toBe(7);
     store.close();
   });
 });

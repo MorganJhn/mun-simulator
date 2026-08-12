@@ -12,7 +12,7 @@ import { join, resolve } from 'node:path';
 import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 
-const SCENARIOS = resolve(process.cwd(), 'scenarios');
+const SCENARIOS = resolve(process.cwd(),'tests/fixtures/scenarios');
 
 describe('§corrective S9: bounded blockingStateFor', () => {
   it('reads only current rows: 100k historical submissions + 3k closed windows do not disturb one open window', async () => {

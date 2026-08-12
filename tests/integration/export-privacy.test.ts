@@ -13,7 +13,7 @@ import { join, resolve } from 'node:path';
 import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 
-const SCENARIOS = resolve(process.cwd(), 'scenarios');
+const SCENARIOS = resolve(process.cwd(),'tests/fixtures/scenarios');
 
 const PRINCIPAL = 'principal-secret-42';
 const WORKING_PAPER_MARKER = 'PRIVATE-WORKING-PAPER-MARKER';

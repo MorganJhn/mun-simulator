@@ -55,7 +55,7 @@ describe('runtime-event coverage (§8)', () => {
   it('a successful provider invocation produces start and completion events', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-events-ok-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'events' });
     const engine = new SimulationEngine(store, scriptedProvider());
     await leasedAdvance(store, engine, run.id);
@@ -81,7 +81,7 @@ describe('runtime-event coverage (§8)', () => {
   it('a failed provider invocation produces start and failed events', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-events-fail-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'events-fail' });
     const provider: ProviderAdapter = {
       id: 'failing-events',
@@ -103,7 +103,7 @@ describe('runtime-event coverage (§8)', () => {
   it('cancellation produces provider cancellation', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-events-cancel-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'events-cancel' });
     const gateState: { release: (() => void) | null } = { release: null };
     const gate = new Promise<void>((resolveGate) => { gateState.release = () => resolveGate(); });
@@ -145,7 +145,7 @@ describe('runtime-event coverage (§8)', () => {
   it('a correction schedules a retry before the next invocation attempt', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-events-retry-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'events-retry' });
     let calls = 0;
     const provider: ProviderAdapter = {
@@ -174,7 +174,7 @@ describe('runtime-event coverage (§8)', () => {
   it('tool replay emits replay without overwriting the original tool call', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-events-replay-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'events-replay' });
     const provider: ProviderAdapter = {
       id: 'replay-events',
@@ -203,7 +203,7 @@ describe('runtime-event coverage (§8)', () => {
   it('staged artifact writes emit committed or abandoned terminal events', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-events-artifact-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'events-artifact' });
     let calls = 0;
     const provider: ProviderAdapter = {
@@ -229,7 +229,7 @@ describe('runtime-event coverage (§8)', () => {
     // notebook write and another listener fails -> the whole attempt dies.
     const root2 = mkdtempSync(join(tmpdir(), 'mun-events-artifact-abandon-'));
     const store2 = new HarnessDatabase(join(root2, 'db.sqlite'));
-    const app2 = new HarnessApplication(store2, resolve(process.cwd(), 'scenarios'), join(root2, 'exports'));
+    const app2 = new HarnessApplication(store2, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root2, 'exports'));
     const run2 = await app2.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'events-artifact-abandon' });
     const delegates2 = store2.delegates(run2.id);
     for (const delegate of delegates2) {
@@ -267,7 +267,7 @@ describe('runtime-event coverage (§8)', () => {
   it('step_attempt.commit_started precedes the authoritative commit block', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-events-commit-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'events-commit' });
     await leasedAdvance(store, new SimulationEngine(store, new DeterministicMockAdapter('happy_path')), run.id);
     const rows = events(store, run.id);

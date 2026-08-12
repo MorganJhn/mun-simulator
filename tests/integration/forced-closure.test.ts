@@ -18,7 +18,7 @@ import { SimulationEngine } from '../../packages/application/src/simulation-engi
 import { DeterministicMockAdapter } from '../../packages/providers/src/index.js';
 import type { ProcedureChairCommand, RunView } from '../../packages/contracts/src/index.js';
 
-const SCENARIOS = resolve(process.cwd(), 'scenarios');
+const SCENARIOS = resolve(process.cwd(),'tests/fixtures/scenarios');
 
 interface Fixture {
   store: HarnessDatabase;

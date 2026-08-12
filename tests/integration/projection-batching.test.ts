@@ -30,7 +30,7 @@ const PROJECTION_BATCH_SIZE = 500;
 async function setup() {
   const root = mkdtempSync(join(tmpdir(), 'mun-proj-batch-'));
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
-  const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 60_000 });
+  const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 60_000 });
   // No anti-entropy polling: the projection advances ONLY through the
   // delivery broker's createRun catch-up and the test's explicit syncTo
   // calls, so the batch boundaries stay observable.

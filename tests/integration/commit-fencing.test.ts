@@ -51,7 +51,7 @@ async function setup(gated = false, provider?: ProviderAdapter) {
   const root = mkdtempSync(join(tmpdir(), 'mun-fencing-'));
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
   const inner = provider ?? new GatedProvider(new DeterministicMockAdapter('happy_path'));
-  const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, gated ? { engineFactory: () => new SimulationEngine(store, inner) } : undefined);
+  const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, gated ? { engineFactory: () => new SimulationEngine(store, inner) } : undefined);
   const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'fencing' });
   return { store, app, run, provider: inner as GatedProvider };
 }
@@ -169,7 +169,7 @@ describe('hard-stop compaction fencing (§5)', () => {
   it('compaction inherits the lease owner and epoch with a distinct retry ordinal', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-compaction-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'compaction' });
     const delegates = store.delegates(run.id);
     for (const delegate of delegates) {
@@ -178,7 +178,7 @@ describe('hard-stop compaction fencing (§5)', () => {
     }
     store.db.prepare("UPDATE runs SET phase='motion_window' WHERE id=?").run(run.id);
     const engine = new SimulationEngine(store, new HardStopOnceProvider(new DeterministicMockAdapter('happy_path')));
-    const appWithEngine = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { engineFactory: () => engine });
+    const appWithEngine = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { engineFactory: () => engine });
     const epoch = acquire(appWithEngine, run.id, 'worker-a');
     const result = await appWithEngine.advanceOneStep(run.id, { workerOwner: 'worker-a', workerEpoch: epoch });
     expect(result).toMatchObject({ outcome: 'committed' });
@@ -217,7 +217,7 @@ describe('hard-stop compaction fencing (§5)', () => {
       },
       async probe() { return {}; },
     };
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { engineFactory: () => new SimulationEngine(store, provider) });
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { engineFactory: () => new SimulationEngine(store, provider) });
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'compaction-fence' });
     for (const delegate of store.delegates(run.id)) {
       store.db.prepare("UPDATE agent_sessions SET status='archived' WHERE run_id=? AND delegate_id=?").run(run.id, delegate.id);
@@ -258,7 +258,7 @@ describe('hard-stop compaction fencing (§5)', () => {
   it('does not abandon staged rows belonging to another attempt', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-compaction-other-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'compaction-other' });
     const delegate = store.delegates(run.id)[0]!;
     store.db.prepare("UPDATE agent_sessions SET status='archived' WHERE run_id=?").run(run.id);
@@ -268,7 +268,7 @@ describe('hard-stop compaction fencing (§5)', () => {
     store.db.prepare("INSERT INTO step_attempts(id,run_id,intended_step_seq,phase_before,resolution_type,status,worker_owner,worker_epoch,retry_ordinal,first_stream_seq,started_at) VALUES('sat_other_attempt',?,1,'motion_window','motion_window','running','some-other-worker',42,1,1,?)").run(run.id, new Date().toISOString());
     store.db.prepare("INSERT INTO provider_messages(id,run_id,session_id,invocation_id,message_order,role,normalized_content,raw_request_json,raw_response_json,record_state,created_at,step_attempt_id) VALUES('other-staged',?,NULL,NULL,0,'assistant','other','{}','{}','staged',?,?)").run(run.id, new Date().toISOString(), 'sat_other_attempt');
     const engine = new SimulationEngine(store, new HardStopOnceProvider(new DeterministicMockAdapter('happy_path')));
-    const appWithEngine = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { engineFactory: () => engine });
+    const appWithEngine = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { engineFactory: () => engine });
     const epoch = acquire(appWithEngine, run.id, 'worker-a');
     const result = await appWithEngine.advanceOneStep(run.id, { workerOwner: 'worker-a', workerEpoch: epoch });
     expect(result).toMatchObject({ outcome: 'committed' });

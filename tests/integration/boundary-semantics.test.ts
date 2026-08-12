@@ -16,7 +16,7 @@ import { SimulationEngine } from '../../packages/application/src/simulation-engi
 import { DeterministicMockAdapter } from '../../packages/providers/src/index.js';
 import { leasedAdvance } from '../../packages/test-support/src/index.js';
 
-const SCENARIOS = resolve(process.cwd(), 'scenarios');
+const SCENARIOS = resolve(process.cwd(),'tests/fixtures/scenarios');
 
 describe('§14 boundary semantics per session kind (CTRL-04)', () => {
   it('delegates to the active session handler for every registered kind', async () => {

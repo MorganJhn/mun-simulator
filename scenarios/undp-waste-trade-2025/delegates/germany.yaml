@@ -1,0 +1,28 @@
+id: germany
+country: Germany
+display_name: Germany
+fictional: false
+delegation_type_id: member-state
+stance: >-
+  Germany is among the world's largest exporters of waste for recycling and
+  defends the legal trade in clean, high-quality recyclables as essential to
+  the circular economy. It advocates the EU's 2024 Waste Shipment Regulation
+  as the gold standard: export bans for hazardous and plastic waste to
+  non-OECD countries, pre-export consent, digital tracking, and mandatory
+  audits of receiving facilities. Germany pushes extended producer
+  responsibility, a global fund for waste-management infrastructure, and
+  technology partnerships with importing countries — and insists that
+  enforcement, not prohibition, is the answer to illegal shipments.
+behavior_profile: >-
+  Procedural and detail-oriented: proposes annexes, verification regimes, and
+  phased timelines, and seeks a text that survives scrutiny back home.
+  Coalition-builder who works through the Chair, offers drafting concessions
+  early, and pressures laggards with technical expertise. Comfortable
+  championing EU regulation as a global template but sensitive to charges of
+  green colonialism.
+communication_style: Precise, technical, and coalition-oriented, with a preference for concrete annexes and timelines.
+public_metadata:
+  role_in_trade: "Top-five exporter of plastic waste and e-waste worldwide"
+  eu_wsr_2024: "Principal architect of EU Regulation 2024/1157 on waste shipments"
+  epr_system: "Germany's packaging EPR (VerpackG) collects over 80% of packaging waste"
+  circular_economy: "Hosts the World Circular Economy Forum; national Circular Economy Act in force since 2023"

@@ -158,7 +158,7 @@ export class ProviderInvocationService {
     if (configuredLimits.some((limit) => accruedCost > limit)) return toolError('budget_exhausted', `${registration.manifest.title} exceeded the configured ${registration.manifest.cost.unit} budget.`, false);
     const dependencyId = registration.manifest.providerDependencyId;
     const providerRegistration = dependencyId ? registry?.toolProvider(dependencyId) : undefined;
-    const provider = providerRegistration ? await providerRegistration.factory(scenario.toolPolicy.configurations[dependencyId!] ?? {}) : undefined;
+    const provider = providerRegistration ? await providerRegistration.factory(scenario.toolPolicy.configurations[dependencyId!] ?? {}, { resolveSetting: (settingId) => this.store.setting(settingId)?.value }) : undefined;
     try {
       return await registration.handler({ runId: run.id, delegateId: delegate.id, invocationReason: reason, phase: reason.startsWith('preparation') ? 'preparation' : 'conference', arguments: call.arguments, configuration: scenario.toolPolicy.configurations[registration.manifest.id] ?? {}, signal }, provider);
     } catch (error) {

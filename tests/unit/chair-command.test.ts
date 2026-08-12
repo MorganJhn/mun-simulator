@@ -18,7 +18,7 @@ import { DeterministicMockAdapter } from '../../packages/providers/src/index.js'
 import type { ChairCommandRequest, ProceduralPhase, RunView } from '../../packages/contracts/src/index.js';
 import { sha256Canonical } from '../../packages/domain/src/canonical-json.js';
 
-const SCENARIOS = resolve(process.cwd(), 'scenarios');
+const SCENARIOS = resolve(process.cwd(),'tests/fixtures/scenarios');
 
 async function freshRun(seed = 'chair-unit'): Promise<{ store: HarnessDatabase; app: HarnessApplication; run: RunView }> {
   const root = mkdtempSync(join(tmpdir(), 'mun-chair-'));

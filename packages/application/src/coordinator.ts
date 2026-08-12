@@ -154,6 +154,13 @@ export class RunCoordinator {
           await this.pause(runId, after);
           break;
         }
+        // §hold: a step cannot run at a session boundary until the operator
+        // issues a Journey action (continue/complete/voting-slate/rollback) —
+        // the engine already restored paused; stop the loop.
+        if (typeof result === 'object' && result !== null && (result as { outcome?: string }).outcome === 'paused') {
+          await this.pause(runId, after);
+          break;
+        }
         // stop_now observed mid-step: the abort was checked at the commit
         // point (attempt cancelled, nothing committed). Clear the stop flag
         // and pause on the latest checkpoint.

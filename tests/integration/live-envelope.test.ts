@@ -18,7 +18,7 @@ process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;
 async function setup() {
   const root = mkdtempSync(join(tmpdir(), 'mun-live-env-'));
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
-  const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
+  const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
   const server = buildServer(app);
   await server.listen({ host: '127.0.0.1', port: 0 });
   const base = `http://127.0.0.1:${(server.server.address() as { port: number }).port}`;

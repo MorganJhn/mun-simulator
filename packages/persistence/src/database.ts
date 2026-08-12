@@ -86,6 +86,9 @@ export class SqliteDatabaseKernel {
     48: '048_add_run_timelines.sql',
     49: '049_add_document_deadlines_and_substantive_votes.sql',
     50: '050_add_preparation_observatory.sql',
+    51: '051_add_provider_credentials.sql',
+    52: '052_add_web_search_credentials.sql',
+    53: '053_add_settings_store.sql',
   };
 
   private applyMigrations(): void {

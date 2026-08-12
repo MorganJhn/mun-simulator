@@ -25,7 +25,7 @@ import { buildServer } from '../../apps/api/src/server.js';
 process.env.MUN_OPERATOR_TOKEN = 'stream-anchor-operator-token';
 process.env.MUN_PRINCIPAL_TOKENS = JSON.stringify({ 'anchor-delegate': 'anchor-delegate-secret' });
 
-const SCENARIOS = resolve(process.cwd(), 'scenarios');
+const SCENARIOS = resolve(process.cwd(),'tests/fixtures/scenarios');
 
 type AnchorPage = {
   runId: string;

@@ -11,40 +11,121 @@ process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;
 
 describe('HTTP API',()=>{
   it('creates and advances a run through the shared command layer',async()=>{
-    const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'scenarios'),join(root,'exports'));const server=buildServer(app);
+    const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports'));const server=buildServer(app);
     const created=await server.inject({method:'POST',url:'/api/v1/runs',headers:{'idempotency-key':'api-create','authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{scenarioId:'smoke-paros',mode:'mock'}});expect(created.statusCode).toBe(201);const run=created.json();const listed=await server.inject({method:'GET',url:'/api/v1/runs',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});expect(listed.statusCode).toBe(200);expect(listed.json()).toEqual([expect.objectContaining({id:run.id,config:expect.objectContaining({scenarioId:'smoke-paros'})})]);const fetched=await server.inject({method:'GET',url:`/api/v1/runs/${run.id}`,headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});expect(fetched.statusCode).toBe(200);
     const command=await server.inject({method:'POST',url:`/api/v1/runs/${run.id}/commands`,headers:{'idempotency-key':'api-step','authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{commandId:'api-step',type:'advance_one_step'}});expect(command.statusCode).toBe(200);const context=await server.inject({method:'GET',url:`/api/v1/runs/${run.id}/context`,headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});expect(context.json()).toHaveLength(1);const repeated=await server.inject({method:'POST',url:`/api/v1/runs/${run.id}/commands`,headers:{'idempotency-key':'api-step','authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{commandId:'api-step',type:'advance_one_step'}});expect(repeated.body).toBe(command.body);await server.close();store.close();
   },20_000);
   it('runs and lists provider capability probes through the required routes',async()=>{
-    const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'scenarios'),join(root,'exports'));const server=buildServer(app);
+    const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports'));const server=buildServer(app);
     const probe=await server.inject({method:'POST',url:'/api/v1/providers/deterministic-mock-v1/probes',headers:{'idempotency-key':'probe-key','authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{mode:'mock'}});expect(probe.statusCode).toBe(200);expect(probe.json()).toMatchObject({basicResponse:true,toolCall:true});const listed=await server.inject({method:'GET',url:'/api/v1/providers/probes',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});expect(listed.statusCode).toBe(200);expect(listed.json()).toHaveLength(1);await server.close();store.close();
   });
   it('requires an idempotency key for a mutable command',async()=>{
-    const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'scenarios'),join(root,'exports'));const run=await app.createRun({scenarioId:'smoke-paros'});const server=buildServer(app);
+    const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports'));const run=await app.createRun({scenarioId:'smoke-paros'});const server=buildServer(app);
     const response=await server.inject({method:'POST',url:`/api/v1/runs/${run.id}/commands`,headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{commandId:'without-header',type:'advance_one_step'}});expect(response.statusCode).toBe(400);expect(response.json()).toMatchObject({error:{code:'idempotency_required'}});await server.close();store.close();
   });
   it('returns the created run for a repeated create-request key',async()=>{
-    const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'scenarios'),join(root,'exports'));const server=buildServer(app);const request={method:'POST' as const,url:'/api/v1/runs',headers:{'idempotency-key':'same-create','authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{scenarioId:'smoke-paros',mode:'mock'}};
+    const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports'));const server=buildServer(app);const request={method:'POST' as const,url:'/api/v1/runs',headers:{'idempotency-key':'same-create','authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{scenarioId:'smoke-paros',mode:'mock'}};
     const first=await server.inject(request);const second=await server.inject(request);expect(second.json()).toMatchObject({id:(first.json()).id});expect(store.listRuns()).toHaveLength(1);await server.close();store.close();
   });
   it('validates historical-state query parameters and returns structured errors',async()=>{
-    const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'scenarios'),join(root,'exports'));const run=await app.createRun({scenarioId:'smoke-paros'});const server=buildServer(app);
+    const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports'));const run=await app.createRun({scenarioId:'smoke-paros'});const server=buildServer(app);
     const response=await server.inject({method:'GET',url:`/api/v1/runs/${run.id}/state?stepSeq=0`,headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});expect(response.statusCode).toBe(400);expect(response.json()).toMatchObject({error:{code:'invalid_request',request_id:expect.any(String)}});await server.close();store.close();
   });
   it('lists validated installed scenario summaries',async()=>{
-    const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'scenarios'),join(root,'exports'));const server=buildServer(app);
+    const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports'));const server=buildServer(app);
     const response=await server.inject({method:'GET',url:'/api/v1/scenarios',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});expect(response.statusCode).toBe(200);expect(response.json()).toEqual(expect.arrayContaining([expect.objectContaining({id:'paros-2024',delegates:5}),expect.objectContaining({id:'smoke-paros',delegates:3})]));await server.close();store.close();
   });
   it('returns safe runtime settings without exposing the provider credential',async()=>{
-    const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'scenarios'),join(root,'exports'));const server=buildServer(app);
+    const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports'));const server=buildServer(app);
     const response=await server.inject({method:'GET',url:'/api/v1/settings',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({provider:{id:'opencode-go-v1',endpoint:'https://opencode.ai/zen/go/v1',apiKeyConfigured:expect.any(Boolean),model:'deepseek-v4-flash',reasoningEffort:'high'},runtime:{host:'127.0.0.1',port:4310}});
+    expect(response.json()).toMatchObject({provider:{id:'opencode-go-v1',endpoint:'https://opencode.ai/zen/go/v1',apiKeyConfigured:expect.any(Boolean),model:'deepseek-v4-flash',reasoningEffort:'high'},webSearch:{exa:expect.any(Boolean),tavily:expect.any(Boolean),brave:expect.any(Boolean),serper:expect.any(Boolean),firecrawl:expect.any(Boolean),searxng:expect.any(Boolean)},runtime:{host:'127.0.0.1',port:4310}});
     expect(response.body).not.toContain('OPENCODE_GO_API_KEY');
     await server.close();store.close();
   });
+  it('stores and clears the operator-configured web-search credential without ever echoing it',async()=>{
+    const previous=process.env.EXA_API_KEY;delete process.env.EXA_API_KEY;
+    try{
+      const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports'));const server=buildServer(app);
+      const settings=await server.inject({method:'GET',url:'/api/v1/settings',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
+      expect(settings.json().webSearch).toMatchObject({exa:false});
+      const empty=await server.inject({method:'PUT',url:'/api/v1/settings/web-search-credential',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{provider:'exa',apiKey:'   '}});
+      expect(empty.statusCode).toBe(400);
+      const badProvider=await server.inject({method:'PUT',url:'/api/v1/settings/web-search-credential',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{provider:'searxng',apiKey:'sk-x'}});
+      expect(badProvider.statusCode).toBe(400);
+      const put=await server.inject({method:'PUT',url:'/api/v1/settings/web-search-credential',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{provider:'exa',apiKey:'sk-web-search-secret-54321'}});
+      expect(put.statusCode).toBe(200);expect(put.body).not.toContain('sk-web-search-secret-54321');
+      const after=await server.inject({method:'GET',url:'/api/v1/settings',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
+      expect(after.json().webSearch).toMatchObject({exa:true});
+      expect(after.body).not.toContain('sk-web-search-secret-54321');
+      const del=await server.inject({method:'DELETE',url:'/api/v1/settings/web-search-credential?provider=exa',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
+      expect(del.statusCode).toBe(204);
+      const final=await server.inject({method:'GET',url:'/api/v1/settings',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
+      expect(final.json().webSearch).toMatchObject({exa:false});
+      expect(final.body).not.toContain('sk-web-search-secret-54321');
+      await server.close();store.close();
+    }finally{
+      if(previous===undefined)delete process.env.EXA_API_KEY;else process.env.EXA_API_KEY=previous;
+    }
+  });
+  it('treats registered settings as first-class config through the generic value routes',async()=>{
+    const previousExa=process.env.EXA_API_KEY;delete process.env.EXA_API_KEY;
+    const previousSearxng=process.env.SEARXNG_BASE_URL;delete process.env.SEARXNG_BASE_URL;
+    try{
+      const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports'));const server=buildServer(app);
+      const initial=await server.inject({method:'GET',url:'/api/v1/settings',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
+      const views=initial.json().settings as Array<{id:string;kind:string;secret:boolean;section:string;source:string;configured:boolean}>;
+      expect(views.find((item)=>item.id==='websearch.exa.api-key')).toMatchObject({kind:'secret',secret:true,section:'websearch',source:'none',configured:false});
+      expect(views.find((item)=>item.id==='provider.opencode-go-v1.api-key')).toMatchObject({kind:'secret',secret:true,section:'provider',source:'none'});
+      expect(views.find((item)=>item.id==='websearch.searxng.base-url')).toMatchObject({kind:'string',secret:false});
+      const unknown=await server.inject({method:'PUT',url:'/api/v1/settings/values/not-a-setting',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{value:'x'}});
+      expect(unknown.statusCode).toBe(400);
+      const put=await server.inject({method:'PUT',url:'/api/v1/settings/values/websearch.exa.api-key',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{value:'sk-generic-route-secret'}});
+      expect(put.statusCode).toBe(200);expect(put.body).not.toContain('sk-generic-route-secret');
+      const after=await server.inject({method:'GET',url:'/api/v1/settings',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
+      expect((after.json().settings as Array<{id:string;source:string;configured:boolean;updatedAt?:string}>).find((item)=>item.id==='websearch.exa.api-key')).toMatchObject({source:'settings',configured:true,updatedAt:expect.any(String)});
+      expect(after.body).not.toContain('sk-generic-route-secret');
+      // non-secret setting round-trips its value for the operator view
+      const baseUrl=await server.inject({method:'PUT',url:'/api/v1/settings/values/websearch.searxng.base-url',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{value:'http://localhost:8888'}});
+      expect(baseUrl.statusCode).toBe(200);
+      const withBase=await server.inject({method:'GET',url:'/api/v1/settings',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
+      expect((withBase.json().settings as Array<{id:string;value?:string}>).find((item)=>item.id==='websearch.searxng.base-url')?.value).toBe('http://localhost:8888');
+      const del=await server.inject({method:'DELETE',url:'/api/v1/settings/values/websearch.exa.api-key',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
+      expect(del.statusCode).toBe(204);
+      const final=await server.inject({method:'GET',url:'/api/v1/settings',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
+      expect((final.json().settings as Array<{id:string;configured:boolean}>).find((item)=>item.id==='websearch.exa.api-key')).toMatchObject({configured:false});
+      expect(final.body).not.toContain('sk-generic-route-secret');
+      await server.close();store.close();
+    }finally{
+      if(previousExa===undefined)delete process.env.EXA_API_KEY;else process.env.EXA_API_KEY=previousExa;
+      if(previousSearxng===undefined)delete process.env.SEARXNG_BASE_URL;else process.env.SEARXNG_BASE_URL=previousSearxng;
+    }
+  });
+  it('stores and clears the operator-configured provider credential without ever echoing it',async()=>{
+    const previous=process.env.OPENCODE_GO_API_KEY;delete process.env.OPENCODE_GO_API_KEY;
+    try{
+      const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports'));const server=buildServer(app);
+      const settings=await server.inject({method:'GET',url:'/api/v1/settings',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
+      expect(settings.json().provider).toMatchObject({credentialOrigin:'none',apiKeyConfigured:false});
+      const empty=await server.inject({method:'PUT',url:'/api/v1/settings/provider-credential',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{apiKey:'   '}});
+      expect(empty.statusCode).toBe(400);
+      const put=await server.inject({method:'PUT',url:'/api/v1/settings/provider-credential',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{apiKey:'sk-test-secret-12345'}});
+      expect(put.statusCode).toBe(200);expect(put.body).not.toContain('sk-test-secret-12345');
+      const after=await server.inject({method:'GET',url:'/api/v1/settings',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
+      expect(after.json().provider).toMatchObject({credentialOrigin:'settings',apiKeyConfigured:true,credentialUpdatedAt:expect.any(String)});
+      expect(after.body).not.toContain('sk-test-secret-12345');
+      const del=await server.inject({method:'DELETE',url:'/api/v1/settings/provider-credential',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
+      expect(del.statusCode).toBe(204);
+      const final=await server.inject({method:'GET',url:'/api/v1/settings',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
+      expect(final.json().provider).toMatchObject({credentialOrigin:'none',apiKeyConfigured:false});
+      expect(final.body).not.toContain('sk-test-secret-12345');
+      await server.close();store.close();
+    }finally{
+      if(previous===undefined)delete process.env.OPENCODE_GO_API_KEY;else process.env.OPENCODE_GO_API_KEY=previous;
+    }
+  });
   it('lists committed tool calls as run audit resources',async()=>{
-    const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'scenarios'),join(root,'exports'));const run=await app.createRun({scenarioId:'smoke-paros'});const server=buildServer(app);
+    const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports'));const run=await app.createRun({scenarioId:'smoke-paros'});const server=buildServer(app);
     await app.executeCommand(run.id,'tool-audit-step','advance_one_step');
     const response=await server.inject({method:'GET',url:`/api/v1/runs/${run.id}/tool-calls`,headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
     expect(response.statusCode).toBe(200);

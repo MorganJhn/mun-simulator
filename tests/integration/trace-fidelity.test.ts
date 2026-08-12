@@ -43,7 +43,7 @@ describe('persisted trace fidelity (§9)', () => {
   it('a successful activity has a properly nested trace', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-trace-nest-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'trace' });
     await leasedAdvance(store, new SimulationEngine(store, scriptedProvider()), run.id);
     const rows = traceRows(store, run.id);
@@ -70,7 +70,7 @@ describe('persisted trace fidelity (§9)', () => {
   it('a failed provider call marks the relevant nodes failed', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-trace-fail-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'trace-fail' });
     const provider: ProviderAdapter = {
       id: 'trace-fail',
@@ -90,7 +90,7 @@ describe('persisted trace fidelity (§9)', () => {
   it('a cancelled attempt marks open nodes cancelled', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-trace-cancel-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'trace-cancel' });
     const gateState: { release: (() => void) | null } = { release: null };
     const gate = new Promise<void>((resolveGate) => { gateState.release = () => resolveGate(); });
@@ -127,7 +127,7 @@ describe('persisted trace fidelity (§9)', () => {
   it('an abandoned recovery marks open nodes abandoned', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-trace-abandon-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'trace-abandon' });
     const gate = new Promise<void>(() => { /* the worker dies here and never resolves */ });
     const provider: ProviderAdapter = {
@@ -172,7 +172,7 @@ describe('persisted trace fidelity (§9)', () => {
   it('no synthetic reasoning node is persisted', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-trace-reason-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'trace-reason' });
     await leasedAdvance(store, new SimulationEngine(store, scriptedProvider()), run.id);
     const rows = traceRows(store, run.id);
@@ -184,7 +184,7 @@ describe('persisted trace fidelity (§9)', () => {
   it('no committed activity contains a running trace node', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-trace-terminal-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'trace-terminal' });
     const completed = await leasedAdvance(store, new SimulationEngine(store, scriptedProvider()), run.id);
     expect(completed).toMatchObject({ outcome: 'committed' });
@@ -196,7 +196,7 @@ describe('persisted trace fidelity (§9)', () => {
   it('the frontend renders the persisted hierarchy without flattening', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-trace-frontend-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'trace-frontend' });
     await leasedAdvance(store, new SimulationEngine(store, scriptedProvider()), run.id);
     const nodes = store.db.prepare('SELECT * FROM activity_trace_nodes WHERE run_id=? ORDER BY started_at,id').all(run.id) as Array<Record<string, unknown>>;

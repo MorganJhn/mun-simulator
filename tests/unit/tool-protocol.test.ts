@@ -22,6 +22,12 @@ describe('tool protocol',()=>{
   it('does not apply the conference terminal limit to preparation',()=>{
     expect(validateToolBatch([{id:'1',name:'write_research_bank',arguments:{content:'Research update',expected_revision:0}}],'preparation_research',8,new Set())).toMatchObject({ok:true});
   });
+  it('§parallel mutations: accepts several writes in one preparation batch',()=>{
+    const research={id:'r',name:'write_research_bank' as const,arguments:{content:'Research update',expected_revision:0}};
+    const notes={id:'n',name:'write_conference_notes' as const,arguments:{content:'Notes update',expected_revision:0}};
+    const batch=validateToolBatch([research,notes],'preparation_research',0,new Set());
+    expect(batch).toMatchObject({ok:true,data:{readOnly:false}});
+  });
 });
 
 // §audit WEB-05: the canonical enum arrays (the source of the human

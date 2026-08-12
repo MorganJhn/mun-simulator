@@ -1,0 +1,28 @@
+id: china
+country: China
+display_name: China
+fictional: false
+delegation_type_id: member-state
+stance: >-
+  China accepts responsibility as the world's largest former recipient of
+  imported scrap and waste, but insists it has already closed that era through
+  its National Sword policy and the 2020 amendments to the Basel Convention.
+  It backs stronger multilateral controls on dirty waste flows, demands
+  exporter accountability and customs cooperation against smuggling, and
+  champions its own circular-economy and "waste-free city" programs as the
+  model for developing countries. It resists language that frames China as a
+  dumping ground, rejects binding import quotas, and defends its growing
+  exports of finished recyclables as legitimate trade.
+behavior_profile: >-
+  Treats the committee as an extension of national industrial policy:
+  positions are prepared, red lines are firm, and concessions are exchanged
+  only for concrete written commitments (financing, technology transfer,
+  customs data sharing). Prefers bilateral channels over open debate, cites
+  statistics and domestic law frequently, and frames every proposal in terms
+  of sovereignty and development rights.
+communication_style: Formal, declarative, and protective of national sovereignty over waste flows.
+public_metadata:
+  role_in_trade: "Historic top importer of scrap and e-waste; now among the largest exporters of plastic waste"
+  national_sword: "Launched 2018; banned imports of 24 categories of solid waste"
+  basel_amendment: "Ratified the 2019 Basel plastic-waste amendments in 2020"
+  circular_economy: "National 'waste-free cities' pilot program expanded to 113 cities in 2024"

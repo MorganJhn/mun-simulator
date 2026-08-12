@@ -43,7 +43,7 @@ test.describe('phase 7 procedural chair control', () => {
   test('opens a caucus by Chair order, closes it, and adjourns the committee', async ({ page }) => {
     // The motion-matrix scenario with a no-action mock keeps the floor idle
     // so every procedural change comes from the Chair's orders alone.
-    const run = await createRunForScenario(page, 'motion-matrix', 'chair-e2e', 'no_action');
+    const run = await createRunForScenario(page, 'undp-waste-trade-2025', 'chair-e2e', 'no_action');
     await openConference(page, run.id);
     // The chair's caucus order is only available while the run sits in the
     // motion window with no active session; run_to_pause skips past that
@@ -102,7 +102,7 @@ test.describe('phase 7 procedural chair control', () => {
   });
 
   test('document inspector reflects committed document state', async ({ page }) => {
-    const run = await createRunForScenario(page, 'presentation-2024', 'chair-doc-e2e', 'happy_path');
+    const run = await createRunForScenario(page, 'undp-waste-trade-2025', 'chair-doc-e2e', 'happy_path');
     const seeded = await page.request.post(`/api/v1/e2e/runs/${run.id}/seed-draft-resolution`, { headers: OPERATOR_HEADERS });
     expect(seeded.ok()).toBe(true);
     await openConference(page, run.id);

@@ -15,7 +15,7 @@ import { SimulationEngine } from '../../packages/application/src/simulation-engi
 import { DeterministicMockAdapter } from '../../packages/providers/src/index.js';
 import { leasedAdvance } from '../../packages/test-support/src/index.js';
 
-const SCENARIOS = resolve(process.cwd(), 'scenarios');
+const SCENARIOS = resolve(process.cwd(),'tests/fixtures/scenarios');
 
 /** §corrective S4: tool arguments per window kind (the same payloads the web
  * participation forms build — pinned by the unit schema tests). The payload

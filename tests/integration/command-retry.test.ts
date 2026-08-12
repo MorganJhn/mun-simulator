@@ -25,7 +25,7 @@ class FailingProvider implements ProviderAdapter {
 async function setup(failing = false): Promise<{ store: HarnessDatabase; app: HarnessApplication; runId: string }> {
   const root = mkdtempSync(join(tmpdir(), 'mun-command-retry-'));
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
-  const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, failing ? { engineFactory: () => new SimulationEngine(store, new FailingProvider()) } : undefined);
+  const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, failing ? { engineFactory: () => new SimulationEngine(store, new FailingProvider()) } : undefined);
   const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'retry' });
   return { store, app, runId: run.id };
 }

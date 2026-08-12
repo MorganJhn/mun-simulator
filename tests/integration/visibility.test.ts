@@ -23,7 +23,7 @@ process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;
 async function setup() {
   const root = mkdtempSync(join(tmpdir(), 'mun-vis-'));
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
-  const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
+  const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
   const runA = await app.createRun({ scenarioId: 'smoke-paros', mockProfile: 'happy_path', seed: 'vis-a' });
   const runB = await app.createRun({ scenarioId: 'smoke-paros', mockProfile: 'happy_path', seed: 'vis-b' });
   // Drive run A far enough to produce activities, traces, and private events.

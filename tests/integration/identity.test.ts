@@ -63,7 +63,7 @@ describe('collision-safe identities (§6)', () => {
   it('retrying the same step preserves the abandoned invocation and creates a new one', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-ident-retry-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'retry-ident' });
     const failing = new SimulationEngine(store, new FailingProvider());
     await expect(failing.advance(run.id)).rejects.toThrow();

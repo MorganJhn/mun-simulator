@@ -107,8 +107,8 @@ describe('migrations', () => {
   it('applies all migration versions on a fresh database', () => {
     const store = openStore();
     const versions = (store.db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>).map((row) => row.version);
-    expect(versions).toEqual(Array.from({ length: 50 }, (_, index) => index + 1));
-    for (const table of ['runtime_events', 'run_stream_sequences', 'step_attempts', 'activities', 'activity_trace_nodes', 'run_control', 'stream_moments', 'stream_projection_state', 'document_templates', 'run_timeline_branches', 'preparation_delegate_states', 'preparation_stream_segments']) {
+    expect(versions).toEqual(Array.from({ length: 53 }, (_, index) => index + 1));
+    for (const table of ['runtime_events', 'run_stream_sequences', 'step_attempts', 'activities', 'activity_trace_nodes', 'run_control', 'stream_moments', 'stream_projection_state', 'document_templates', 'run_timeline_branches', 'preparation_delegate_states', 'preparation_stream_segments', 'provider_credentials', 'web_search_credentials']) {
       expect(store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)).toBeDefined();
     }
   });
@@ -271,6 +271,22 @@ describe('SqliteTraceRepository', () => {
 });
 
 describe('SqliteRunControlRepository', () => {
+  it('stores, replaces, and clears operator-configured credentials', () => {
+    const store = openStore();
+    expect(store.providerCredential('opencode-go-v1')).toBeUndefined();
+    expect(store.setting('websearch.exa.api-key')).toBeUndefined();
+    store.saveProviderCredential('opencode-go-v1', 'sk-model-1', '2026-01-01T00:00:00.000Z');
+    store.setSetting('websearch.exa.api-key', 'sk-exa-1', '2026-01-01T00:00:00.000Z');
+    expect(store.providerCredential('opencode-go-v1')).toEqual({ apiKey: 'sk-model-1', updatedAt: '2026-01-01T00:00:00.000Z' });
+    expect(store.setting('websearch.exa.api-key')).toEqual({ value: 'sk-exa-1', updatedAt: '2026-01-01T00:00:00.000Z' });
+    store.setSetting('websearch.exa.api-key', 'sk-exa-2', '2026-01-02T00:00:00.000Z');
+    expect(store.setting('websearch.exa.api-key')!.value).toBe('sk-exa-2');
+    store.clearSetting('websearch.exa.api-key');
+    expect(store.setting('websearch.exa.api-key')).toBeUndefined();
+    expect(store.providerCredential('opencode-go-v1')!.apiKey).toBe('sk-model-1');
+    store.clearProviderCredential('opencode-go-v1');
+    expect(store.providerCredential('opencode-go-v1')).toBeUndefined();
+  });
   it('ensures defaults and increments the control revision', () => {
     const store = openStore();
     const runId = makeRun(store);

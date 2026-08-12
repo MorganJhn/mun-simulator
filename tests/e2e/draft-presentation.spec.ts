@@ -15,7 +15,7 @@ import { apiGet, apiPost, completeRun, openConference, OPERATOR_HEADERS } from '
 async function createPresentationRun(page: import('@playwright/test').Page, seed = 'drp-e2e'): Promise<{ run: { id: string; seed: string }; documentId: string }> {
   const key = `e2e-drp-${Date.now()}`;
   const run = await apiPost<{ id: string; seed: string }>(page, '/api/v1/runs', {
-    scenarioId: 'presentation-2024', seed, mode: 'mock', mockProfile: 'happy_path',
+    scenarioId: 'undp-waste-trade-2025', seed, mode: 'mock', mockProfile: 'happy_path',
   }, { 'Idempotency-Key': key });
   const seeded = await apiPost<{ documentId: string }>(page, `/api/v1/e2e/runs/${run.id}/seed-draft-resolution`);
   const { documentId } = seeded;
@@ -118,7 +118,7 @@ test.describe('phase 6 draft-resolution presentation', () => {
   test('fault profile: duplicate questions collapse and a failed answer is recorded', async ({ page }) => {
     const key = `e2e-drp-fault-${Date.now()}`;
     const run = await apiPost<{ id: string; seed: string }>(page, '/api/v1/runs', {
-      scenarioId: 'presentation-2024', seed: 'drp-e2e-fault', mode: 'mock', mockProfile: 'fault_injection',
+      scenarioId: 'undp-waste-trade-2025', seed: 'drp-e2e-fault', mode: 'mock', mockProfile: 'fault_injection',
     }, { 'Idempotency-Key': key });
     const seeded = await apiPost<{ documentId: string }>(page, `/api/v1/e2e/runs/${run.id}/seed-draft-resolution`);
     const { documentId } = seeded;

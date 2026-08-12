@@ -17,7 +17,7 @@ import type { ProposedDocumentCommit } from '../../packages/application/src/docu
 import type { RunView } from '../../packages/contracts/src/index.js';
 const now = (): string => new Date().toISOString();
 
-const SCENARIOS = resolve(process.cwd(), 'scenarios');
+const SCENARIOS = resolve(process.cwd(),'tests/fixtures/scenarios');
 
 /** Commit a document-service proposal directly through a fenced attempt
  * (the Phase-3 test seam — a committed step requires its owning attempt). */

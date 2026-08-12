@@ -21,7 +21,7 @@ import { SimulationEngine } from '../../packages/application/src/simulation-engi
 import { DeterministicMockAdapter } from '../../packages/providers/src/index.js';
 import type { ParticipationWindowContext, RunView } from '../../packages/contracts/src/index.js';
 
-const SCENARIOS = resolve(process.cwd(), 'scenarios');
+const SCENARIOS = resolve(process.cwd(),'tests/fixtures/scenarios');
 
 async function freshRun(seed: string): Promise<{ store: HarnessDatabase; app: HarnessApplication; engine: SimulationEngine; runId: string; delegateA: string }> {
   const root = mkdtempSync(join(tmpdir(), 'mun-forgery-'));

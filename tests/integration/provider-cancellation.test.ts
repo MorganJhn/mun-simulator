@@ -49,7 +49,7 @@ describe('provider cancellation and deadlines', () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-cancel-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const provider = new SignalGatedProvider(new DeterministicMockAdapter('happy_path'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { engineFactory: () => new SimulationEngine(store, provider) });
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { engineFactory: () => new SimulationEngine(store, provider) });
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'cancel' });
     const started = Date.now();
     app.applyControl(run.id, 'play_next');

@@ -83,6 +83,58 @@
   margin-top: var(--sp-2);
 }
 
+/* ---- Provider credential (settings-stored API key, migration 051) ---- */
+.settings-credential {
+  margin-top: var(--sp-3);
+  padding: var(--sp-3);
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--r-m);
+  background: var(--surface-subtle);
+}
+
+.settings-field--credential {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.settings-field__control--secret input {
+  width: 100%;
+  padding-right: 40px;
+}
+
+.settings-credential__reveal {
+  position: absolute;
+  right: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: var(--r-s);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.settings-credential__reveal:hover {
+  color: var(--text-primary);
+  background: var(--surface);
+}
+
+.settings-credential__actions {
+  display: flex;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+}
+
+.settings-credential__hint {
+  margin-top: var(--sp-2);
+  font-size: var(--fs-label);
+  color: var(--text-muted);
+}
+
 /* ---- Generic scoped field (label + unit suffix + range meta) ----
  * Numeric fields reuse the base .field grammar for input/select styling;
  * this file only adds the unit-suffix control and metadata rows. */

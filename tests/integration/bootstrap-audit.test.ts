@@ -28,7 +28,7 @@ import type { Scenario } from '../../packages/scenario/src/index.js';
 function setup() {
   const root = mkdtempSync(join(tmpdir(), 'mun-audit-'));
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
-  const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+  const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
   return { root, store, app };
 }
 
@@ -84,7 +84,7 @@ describe('transactional run bootstrap (§15)', () => {
       initializeCursorIfAbsent: () => 0,
       cursor: () => 0,
     };
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), broken, { pollIntervalMs: 0 });
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), broken, { pollIntervalMs: 0 });
     const run = await app.createRun({ scenarioId: 'smoke-paros' });
     expect(store.getRun(run.id)).toBeDefined();
     const events = store.db.prepare("SELECT COUNT(*) AS n FROM runtime_events WHERE run_id=? AND event_type='run.status_changed'").get(run.id) as { n: number };
@@ -160,7 +160,7 @@ describe('snapshot-consistent atomic exports (§17)', () => {
     await app.advanceOneStep(run.id);
     // A second connection (another "process") commits step 3.
     const other = new HarnessDatabase(store.db.name);
-    const otherApp = new HarnessApplication(other, resolve(process.cwd(), 'scenarios'), join(resolve(process.cwd(), 'scenarios'), 'other-exports'), undefined, { pollIntervalMs: 0 });
+    const otherApp = new HarnessApplication(other, resolve(process.cwd(),'tests/fixtures/scenarios'), join(resolve(process.cwd(),'tests/fixtures/scenarios'), 'other-exports'), undefined, { pollIntervalMs: 0 });
     otherApp.store.db.prepare("UPDATE runs SET status='running' WHERE id=?").run(run.id);
     await otherApp.advanceOneStep(run.id);
     // Export on the first connection: the newest committed state, consistently.

@@ -29,7 +29,7 @@ import { buildServer } from '../../apps/api/src/server.js';
 process.env.MUN_OPERATOR_TOKEN = 'public-record-operator-token';
 process.env.MUN_PRINCIPAL_TOKENS = JSON.stringify({ 'public-delegate': 'public-delegate-secret' });
 
-const SCENARIOS = resolve(process.cwd(), 'scenarios');
+const SCENARIOS = resolve(process.cwd(),'tests/fixtures/scenarios');
 const PRINCIPAL = 'public-record-principal-7';
 const NOTE_MARKER = 'PUBLIC-RECORD-PRIVATE-NOTE';
 const WP_MARKER = 'PUBLIC-RECORD-PRIVATE-WORKING-PAPER';

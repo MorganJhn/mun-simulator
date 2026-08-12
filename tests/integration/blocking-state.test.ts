@@ -9,7 +9,7 @@ import { DeterministicMockAdapter } from '../../packages/providers/src/index.js'
 import type { MockProfile } from '../../packages/contracts/src/index.js';
 import { leasedAdvance } from '../../packages/test-support/src/index.js';
 
-const SCENARIOS = resolve(process.cwd(), 'scenarios');
+const SCENARIOS = resolve(process.cwd(),'tests/fixtures/scenarios');
 const MOTION_PAYLOAD = { motionType: 'moderated_caucus', topic: 'Security', totalDurationSeconds: 300, speakerTimeSeconds: 60 };
 
 interface Fresh {

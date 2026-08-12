@@ -18,7 +18,7 @@ import { HarnessApplication } from '../../packages/application/src/index.js';
  * (defaults to the scenario's own id so the id/directory identity check in
  * §BENCH-02 passes; callers may pass a different name to test mismatches). */
 function installScenario(root: string, name = 'smoke-paros'): void {
-  cpSync(resolve(process.cwd(), 'scenarios/smoke-paros'), join(root, name), { recursive: true });
+  cpSync(resolve(process.cwd(), 'tests/fixtures/scenarios/smoke-paros'), join(root, name), { recursive: true });
 }
 
 describe('scenario and path isolation (§13)', () => {

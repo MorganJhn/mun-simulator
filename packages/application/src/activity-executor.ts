@@ -227,8 +227,8 @@ export class ActivityExecutor {
     return this.participation.delegateAnswer(ctx, run, delegate, reason, opportunityId, requiredDelegateIds);
   }
 
-  async runToolLoop(ctx: AttemptContext, run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, continuationStart = 0, sourceReadsStart = 0, finalizationStart = 0, pointsEnabled = false): Promise<ToolLoopResult> {
-    return this.toolLoop.runToolLoop(ctx, run, delegate, reason, opportunityId, continuationStart, sourceReadsStart, finalizationStart, pointsEnabled);
+  async runToolLoop(ctx: AttemptContext, run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, continuationStart = 0, sourceReadsStart = 0, finalizationStart = 0, pointsEnabled = false, delegateSignal?: AbortSignal): Promise<ToolLoopResult> {
+    return this.toolLoop.runToolLoop(ctx, run, delegate, reason, opportunityId, continuationStart, sourceReadsStart, finalizationStart, pointsEnabled, delegateSignal);
   }
 
   async runToolLoopInner(run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, continuationStart = 0, sourceReadsStart = 0, finalizationStart = 0, pointsEnabled = false, links: ActivityLinks, ctx?: AttemptContext): Promise<ToolLoopResult> {

@@ -121,7 +121,7 @@ describe('provider credential origin policy (SEC-01)', () => {
   it('rejects provider-mode run creation and probes against unapproved origins before any network I/O', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-sec01-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     try {
       setEnv('OPENCODE_GO_API_KEY', 'secret-key-123');
       await expect(app.createRun({ scenarioId: 'smoke-paros', mode: 'provider', provider: { endpoint: 'https://evil.example/v1' } })).rejects.toMatchObject({ code: 'provider_credential_origin_forbidden' });
@@ -188,7 +188,7 @@ describe('provider credential origin policy (SEC-01)', () => {
   it('mock mode is unaffected: no credential, no allowlist requirement, custom endpoints accepted', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-sec01-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     try {
       setEnv('OPENCODE_GO_API_KEY', 'secret-key-123');
       const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', provider: { endpoint: 'https://any-endpoint.example/v1' } });
@@ -207,7 +207,7 @@ describe('provider route authorization (SEC-01/PRIV-03)', () => {
   it('requires an operator principal for provider probes and probe listings', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-sec01-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const server = buildServer(app);
     try {
       const tokenless = await server.inject({ method: 'POST', url: '/api/v1/provider-probe', headers: { 'idempotency-key': 'p1' }, payload: { mode: 'mock' } });
@@ -232,7 +232,7 @@ describe('provider route authorization (SEC-01/PRIV-03)', () => {
   it('requires an operator principal for provider-backed run creation', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-sec01-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const server = buildServer(app);
     try {
       const tokenless = await server.inject({ method: 'POST', url: '/api/v1/runs', headers: { 'idempotency-key': 'p4' }, payload: { scenarioId: 'smoke-paros', mode: 'provider' } });
@@ -253,7 +253,7 @@ describe('provider route authorization (SEC-01/PRIV-03)', () => {
   it('requires an operator principal for execution control and raw state', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-sec01-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros' });
     const server = buildServer(app);
     try {
@@ -282,7 +282,7 @@ describe('provider route authorization (SEC-01/PRIV-03)', () => {
       const dbPath = join(root, 'db.sqlite');
       setEnv('MUN_CREDENTIAL_PROFILE_dev-local', 'profile-secret-456');
       const store = new HarnessDatabase(dbPath);
-      const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+      const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
       try {
         const run = await app.createRun({
           scenarioId: 'smoke-paros', mode: 'provider',
@@ -299,7 +299,7 @@ describe('provider route authorization (SEC-01/PRIV-03)', () => {
         // call must carry it. (Pre-fix this threw
         // `explicit_dev requires an explicit apiKey` synchronously.)
         const reopened = new HarnessDatabase(dbPath);
-        const app2 = new HarnessApplication(reopened, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+        const app2 = new HarnessApplication(reopened, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
         try {
           await app2.advanceOneStep(run.id).catch(() => undefined); // step outcome irrelevant — the credential IS the contract
           expect(receivedAuth).toBe('Bearer profile-secret-456');
@@ -316,7 +316,7 @@ describe('provider route authorization (SEC-01/PRIV-03)', () => {
     it('a raw API key cannot create a persistent run (probe-only); explicit_dev runs need a profile', async () => {
       const root = mkdtempSync(join(tmpdir(), 'mun-s6-'));
       const store = new HarnessDatabase(join(root, 'db.sqlite'));
-      const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+      const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
       try {
         // Raw key with explicit_dev: rejected — the key cannot be persisted,
         // so a restart-safe run has no way to reconstruct it.
@@ -347,7 +347,7 @@ describe('provider route authorization (SEC-01/PRIV-03)', () => {
       const exportsDir = join(root, 'exports');
       setEnv('MUN_CREDENTIAL_PROFILE_hygiene', 'super-secret-token-987');
       const store = new HarnessDatabase(dbPath);
-      const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), exportsDir);
+      const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), exportsDir);
       try {
         const run = await app.createRun({
           scenarioId: 'smoke-paros', mode: 'provider',
@@ -383,7 +383,7 @@ describe('provider route authorization (SEC-01/PRIV-03)', () => {
     it('a named profile without a configured secret fails with provider_credential_profile_unconfigured before any network I/O', async () => {
       const root = mkdtempSync(join(tmpdir(), 'mun-s6-'));
       const store = new HarnessDatabase(join(root, 'db.sqlite'));
-      const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+      const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
       try {
         await expect(app.createRun({
           scenarioId: 'smoke-paros', mode: 'provider',

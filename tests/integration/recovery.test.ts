@@ -33,7 +33,7 @@ async function setup(gated = false) {
   const root = mkdtempSync(join(tmpdir(), 'mun-recovery-'));
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
   const provider = new GatedProvider(new DeterministicMockAdapter('happy_path'));
-  const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, gated ? { engineFactory: () => new SimulationEngine(store, provider) } : undefined);
+  const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, gated ? { engineFactory: () => new SimulationEngine(store, provider) } : undefined);
   const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'recovery' });
   return { store, app, run, provider };
 }

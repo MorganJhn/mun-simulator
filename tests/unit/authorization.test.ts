@@ -30,13 +30,13 @@ const PRINCIPAL_TOKENS = JSON.stringify({ 'principal-a': 'secret-a', 'principal-
 process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;
 process.env.MUN_PRINCIPAL_TOKENS = PRINCIPAL_TOKENS;
 
-const SCENARIOS = resolve(process.cwd(), 'scenarios');
+const SCENARIOS = resolve(process.cwd(),'tests/fixtures/scenarios');
 
 async function freshRun(seed = 'auth-unit'): Promise<{ store: HarnessDatabase; app: HarnessApplication; runId: string }> {
   const root = mkdtempSync(join(tmpdir(), 'mun-auth-'));
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
   const app = new HarnessApplication(store, SCENARIOS, join(root, 'exports'));
-  const run = await app.createRun({ scenarioId: 'motion-matrix', seed, mode: 'mock', mockProfile: 'no_action' });
+  const run = await app.createRun({ scenarioId: 'undp-waste-trade-2025', seed, mode: 'mock', mockProfile: 'no_action' });
   return { store, app, runId: run.id };
 }
 

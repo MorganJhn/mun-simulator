@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
-import { Check, Radio, RotateCcw, Save, X } from 'lucide-react';
+import { Check, Eye, EyeOff, Radio, RotateCcw, Save, Trash2, X } from 'lucide-react';
 import { DefinitionList, InlineNotice, PageHeader, SectionHeader, StatusIndicator, Tip } from './primitives.js';
-import type { DraftSettings, Limits, ProviderConfig, RuntimeSettings } from '../types.js';
+import type { DraftSettings, Limits, ProviderConfig, RuntimeSettings, SettingView } from '../types.js';
 import type { ModelProviderManifest } from '../../../../packages/contracts/src/extensions.js';
 import { Switch } from './ui/checkbox.js';
 import '../styles/settings.css';
@@ -20,6 +20,10 @@ export type SettingsPageProps = {
   onSave: () => void;
   onReset: () => void;
   onProbe: () => void;
+  /** §settings (first-class): generic save/remove for any registered
+   * SettingManifest; the value never enters App state. */
+  onSaveSettingValue: (settingId: string, value: string) => void;
+  onClearSettingValue: (settingId: string) => void;
 };
 
 /** How long the inline "saved" status stays visible before fading (§13.4). */
@@ -33,6 +37,7 @@ const REASONING_OPTIONS = [
 
 const NAV_SECTIONS = [
   { id: 'provider-settings', label: 'Provider' },
+  { id: 'web-search-settings', label: 'Web search' },
   { id: 'simulation-settings', label: 'Simulation limits' },
   { id: 'runtime-settings', label: 'Runtime' },
 ];
@@ -154,8 +159,84 @@ function ProbeRow({ ok, label }: { ok: boolean; label: string }) {
   );
 }
 
-export function SettingsPage({ settings, modelProviders, draft, dirty, notice, probeResult, pending, onProvider, onLimit, onMessaging, onSave, onReset, onProbe }: SettingsPageProps) {
+/** §settings (first-class): one generic row per registered SettingManifest.
+ * The manifest drives everything — kind (secret/string), source badge,
+ * placeholder, and save/remove. No per-setting code exists in this page;
+ * adding a config is a manifest registration on the server. */
+function SettingRow({ setting, pending, onSave, onClear }: { setting: SettingView; pending: string | undefined; onSave: (settingId: string, value: string) => void; onClear: (settingId: string) => void }) {
+  const [input, setInput] = useState('');
+  const [visible, setVisible] = useState(false);
+  const saving = pending === 'setting';
+  const placeholder = setting.source === 'environment'
+    ? 'Configured via API process environment — value not shown'
+    : setting.source === 'settings'
+      ? 'Configured in settings — value not shown'
+      : `Enter ${setting.title.toLowerCase()}`;
+  return (
+    <div className="settings-credential" aria-label={setting.title}>
+      <div className="settings-credential__heading">
+        <span className="settings-credential__title">{setting.title}</span>
+        {setting.source !== 'none' ? (
+          <span className={`settings-credential__source is-${setting.source}`}>{setting.source === 'environment' ? 'Environment' : 'Settings'}</span>
+        ) : null}
+      </div>
+      <p className="settings-credential__description">{setting.description}</p>
+      <label className="field settings-field settings-field--credential">
+        <span className="settings-field__label">{setting.kind === 'secret' ? 'Secret value' : 'Value'}</span>
+        <span className="settings-field__control settings-field__control--secret">
+          <input
+            type={setting.kind === 'secret' && !visible ? 'password' : 'text'}
+            value={input}
+            autoComplete="off"
+            spellCheck={false}
+            placeholder={placeholder}
+            aria-label={`${setting.title} value`}
+            onChange={(event) => setInput(event.target.value)}
+          />
+          {setting.kind === 'secret' ? (
+            <button type="button" className="settings-credential__reveal" aria-label={visible ? 'Hide value' : 'Show value'} onClick={() => setVisible((current) => !current)}>
+              {visible ? <EyeOff size={15} /> : <Eye size={15} />}
+            </button>
+          ) : null}
+        </span>
+      </label>
+      <div className="settings-credential__actions">
+        <button type="button" className="btn" disabled={input.trim() === '' || saving} onClick={() => { onSave(setting.id, input); setInput(''); setVisible(false); }}>
+          <Save size={14} />{saving ? 'Saving\u2026' : 'Save value'}
+        </button>
+        {setting.source === 'settings' ? (
+          <button type="button" className="btn" disabled={saving} onClick={() => onClear(setting.id)}>
+            <Trash2 size={14} />Remove
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+export function SettingsPage({ settings, modelProviders, draft, dirty, notice, probeResult, pending, onProvider, onLimit, onMessaging, onSave, onReset, onProbe, onSaveSettingValue, onClearSettingValue }: SettingsPageProps) {
   const configured = settings?.provider.apiKeyConfigured;
+
+  // §probe UX: a live probe runs several sequential model calls at the
+  // selected reasoning effort and routinely takes a minute or two — show
+  // elapsed seconds so the pending state never looks stuck.
+  const [probeElapsed, setProbeElapsed] = useState(0);
+  useEffect(() => {
+    if (pending !== 'probe') {
+      setProbeElapsed(0);
+      return;
+    }
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => setProbeElapsed(Math.floor((Date.now() - startedAt) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, [pending]);
+
+  // §settings (first-class): rows are grouped by the manifest's section id
+  // — 'provider' (model provider key) and 'websearch' (search provider
+  // keys + SearXNG base URL).
+  const settingsRows = (section: string) => (settings?.settings ?? []).filter((setting) => setting.section === section);
+  const providerSettings = settingsRows('provider');
+  const webSearchSettings = settingsRows('websearch');
 
   const [activeSection, setActiveSection] = useState<string>(DEFAULT_SECTION_ID);
   const [noticeVisible, setNoticeVisible] = useState(false);
@@ -206,13 +287,13 @@ export function SettingsPage({ settings, modelProviders, draft, dirty, notice, p
 
   const testConnection = (
     <button type="button" className="btn" onClick={onProbe} disabled={pending === 'probe' || !configured}>
-      <Radio size={14} />{pending === 'probe' ? 'Testing\u2026' : 'Test connection'}
+      <Radio size={14} />{pending === 'probe' ? `Testing\u2026 ${probeElapsed}s` : 'Test connection'}
     </button>
   );
 
   // §13.3: while the key is unavailable the button stays disabled with a tooltip.
   const providerTrailing = configured ? testConnection : (
-    <Tip label="Provider key unavailable — provider runs cannot start until the API process receives the required credential.">{testConnection}</Tip>
+    <Tip label="Provider key unavailable — add a key below or set OPENCODE_GO_API_KEY on the API process.">{testConnection}</Tip>
   );
 
   return (
@@ -243,13 +324,17 @@ export function SettingsPage({ settings, modelProviders, draft, dirty, notice, p
 
         <div className="settings-form" aria-label="Settings form">
           <section id="provider-settings" className="settings-section">
-            <SectionHeader title="Provider" detail="Connection and model defaults for provider-backed runs." trailing={providerTrailing} />
+            <SectionHeader title="Provider" detail="Connection and model defaults for provider-backed runs. A live probe runs several model calls and can take a minute or two." trailing={providerTrailing} />
 
             {configured === false ? (
               <InlineNotice tone="warning" title="Provider key unavailable">
-                Provider runs cannot start until the API process receives the required credential.
+                Enter an API key below, or provide OPENCODE_GO_API_KEY to the API process, before starting provider runs.
               </InlineNotice>
             ) : null}
+
+            {providerSettings.map((setting) => (
+              <SettingRow key={setting.id} setting={setting} pending={pending} onSave={onSaveSettingValue} onClear={onClearSettingValue} />
+            ))}
 
             <div className="field-grid settings-provider-grid">
               <SelectField label="Adapter" value={draft.provider.id ?? settings?.provider.id ?? 'opencode-go-v1'} options={modelProviders.map((provider) => ({ value: provider.id, label: provider.title }))} onChange={(value) => onProvider('id', value)} ariaLabel="Model provider adapter" />
@@ -262,6 +347,14 @@ export function SettingsPage({ settings, modelProviders, draft, dirty, notice, p
             </div>
 
             {providerProbe}
+          </section>
+
+          <section id="web-search-settings" className="settings-section">
+            <SectionHeader title="Web search" detail="Server-held keys for the web_search delegate tool. Keys are stored on the API process, never echoed back to this page or exported; the environment variable wins when both are set." />
+
+            {webSearchSettings.map((setting) => (
+              <SettingRow key={setting.id} setting={setting} pending={pending} onSave={onSaveSettingValue} onClear={onClearSettingValue} />
+            ))}
           </section>
 
           <section id="simulation-settings" className="settings-section">
@@ -291,15 +384,16 @@ export function SettingsPage({ settings, modelProviders, draft, dirty, notice, p
               items={[
                 { term: 'API address', detail: settings ? `${settings.runtime.host}:${settings.runtime.port}` : '\u2014', mono: true },
                 { term: 'Provider adapter', detail: settings?.provider.id ?? '\u2014', mono: true },
-                { term: 'Credential status', detail: configured ? 'Environment variable ready' : 'Credential missing in API process' },
+                { term: 'Credential status', detail: configured ? (settings?.provider.credentialOrigin === 'environment' ? 'Environment variable ready' : 'Stored in settings') : 'Credential missing' },
                 { term: 'Endpoint origin', detail: settings?.provider.endpoint ?? '\u2014', mono: true },
+                ...(settings?.provider.credentialOrigin === 'settings' && settings?.provider.credentialUpdatedAt ? [{ term: 'Credential updated', detail: new Date(settings.provider.credentialUpdatedAt).toLocaleString() }] : []),
               ]}
             />
             <div className="settings-runtime__note">
               {configured ? (
                 <StatusIndicator tone="success" label="Provider ready" />
               ) : (
-                <StatusIndicator tone="warning" label="Restart required" detail="The API process needs the required credential before provider runs can start." />
+                <StatusIndicator tone="warning" label="Key required" detail="Save an API key above to enable provider runs." />
               )}
             </div>
           </section>

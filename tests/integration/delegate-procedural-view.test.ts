@@ -21,7 +21,7 @@ import { buildDelegateProceduralView } from '../../packages/application/src/dele
 import type { ProceduralState } from '../../packages/application/src/step-committer.js';
 import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput, type ProviderCallResult, type TokenCountMethod } from '../../packages/providers/src/index.js';
 
-const SCENARIOS = resolve(process.cwd(), 'scenarios');
+const SCENARIOS = resolve(process.cwd(),'tests/fixtures/scenarios');
 
 /** Fenced direct commit of a document proposal, mirroring a phase handler
  * at settlement time (creates a real attempt + worker lease). */

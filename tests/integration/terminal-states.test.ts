@@ -37,7 +37,7 @@ async function leasedAdvance(store: HarnessDatabase, engine: SimulationEngine, r
 async function base(): Promise<{ store: HarnessDatabase; app: HarnessApplication; run: { id: string } }> {
   const root = mkdtempSync(join(tmpdir(), 'mun-terminal-'));
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
-  const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+  const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
   const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'terminal' });
   return { store, app, run };
 }
@@ -138,7 +138,7 @@ describe('terminal-state guarantees (§7)', () => {
   it('compaction displays as a compact_delegate_session activity', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-terminal-compact-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'compact-type' });
     let countCalls = 0;
     const provider: ProviderAdapter = {
@@ -147,7 +147,7 @@ describe('terminal-state guarantees (§7)', () => {
       async complete(input: ProviderCallInput) { return new DeterministicMockAdapter('happy_path').complete(input); },
       async probe() { return {}; },
     };
-    const appWithEngine = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { engineFactory: () => new SimulationEngine(store, provider) });
+    const appWithEngine = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { engineFactory: () => new SimulationEngine(store, provider) });
     for (const delegate of store.delegates(run.id)) {
       store.db.prepare("UPDATE agent_sessions SET status='archived' WHERE run_id=? AND delegate_id=?").run(run.id, delegate.id);
       store.addSession(run.id, delegate.id, 'conference', 1);

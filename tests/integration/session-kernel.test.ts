@@ -23,7 +23,7 @@ import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput,
 async function setup(profile: 'happy_path' | 'no_action' = 'happy_path', seed = 'session-kernel') {
   const root = mkdtempSync(join(tmpdir(), 'mun-session-kernel-'));
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
-  const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+  const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
   const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: profile, seed });
   return { store, app, run, root };
 }
@@ -148,7 +148,7 @@ describe('session kernel (§Phase-1)', () => {
     const speakerBefore = (store.state(run.id).activeSession as { currentSpeakerId: string | null }).currentSpeakerId;
     store.close();
     const reopened = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app2 = new HarnessApplication(reopened, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app2 = new HarnessApplication(reopened, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     expect(app2.getRun(run.id).phase).toBe('session_execution');
     expect((reopened.state(run.id).activeSession as { stage: string }).stage).toBe(stageBefore);
     await app2.advanceOneStep(run.id);
@@ -163,7 +163,7 @@ describe('session kernel (§Phase-1)', () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-window-isolation-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const { provider } = windowedProvider();
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { engineFactory: () => new SimulationEngine(store, provider) });
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { engineFactory: () => new SimulationEngine(store, provider) });
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'window-isolation' });
     // Window 1: three motions; the first passes and opens session 1.
     await advanceUntil(app, run.id, (phase) => phase === 'motion_validation');
@@ -204,7 +204,7 @@ describe('session kernel (§Phase-1)', () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-window-recovery-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const { provider } = windowedProvider();
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { engineFactory: () => new SimulationEngine(store, provider) });
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { engineFactory: () => new SimulationEngine(store, provider) });
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'window-recovery' });
     // Window 1 passes motion A, session 1 closes, window 2 commits its motions.
     await advanceUntil(app, run.id, (phase, state) => phase === 'motion_validation' && state.sessionCount === 1);
@@ -216,7 +216,7 @@ describe('session kernel (§Phase-1)', () => {
     store.close();
     // Reopen the database before validation: only the window-2 ids survive.
     const reopened = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app2 = new HarnessApplication(reopened, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { engineFactory: () => new SimulationEngine(reopened, provider) });
+    const app2 = new HarnessApplication(reopened, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { engineFactory: () => new SimulationEngine(reopened, provider) });
     expect(reopened.state(run.id).motionIds).toEqual(current.map((row) => row.id));
     await app2.advanceOneStep(run.id);
     const after = reopened.state(run.id) as { orderedMotionIds: string[] };
@@ -229,7 +229,7 @@ describe('session kernel (§Phase-1)', () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-window-fallback-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const { provider } = windowedProvider(true);
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { engineFactory: () => new SimulationEngine(store, provider) });
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { engineFactory: () => new SimulationEngine(store, provider) });
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'window-fallback' });
     // Window 1: motion A passes; session 1 opens from it and closes.
     await advanceUntil(app, run.id, (phase, state) => phase === 'motion_window' && state.sessionCount === 1);

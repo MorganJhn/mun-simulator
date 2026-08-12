@@ -84,7 +84,7 @@ class MotionVariantProvider implements ProviderAdapter {
 async function setup(seed = 'generic-motions') {
   const root = mkdtempSync(join(tmpdir(), 'mun-generic-motions-'));
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
-  const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+  const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
   const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed, messaging: { enabled: false, mode: 'round_robin', intervalTurns: 6 } });
   return { store, app, run, root };
 }
@@ -189,7 +189,7 @@ describe('generic motions (§Phase-2)', () => {
   it('§remediation: the motion variant matrix rules every kind through the normal motion-window path', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-motion-matrix-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'motion-matrix', mode: 'mock', mockProfile: 'happy_path', seed: 'matrix', messaging: { enabled: false, mode: 'round_robin', intervalTurns: 6 } });
     const delegates = store.delegates(run.id);
     expect(delegates).toHaveLength(4);
@@ -230,7 +230,7 @@ describe('generic motions (§Phase-2)', () => {
   it('§remediation: persisted motion-order draws carry the shrinking eligible candidate set', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-matrix-draws-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'motion-matrix', mode: 'mock', mockProfile: 'happy_path', seed: 'matrix-draws' });
     // Three equal-priority equal-duration moderated motions form ONE
     // deterministic-draw group; the fourth motion is ruled out, so the
@@ -268,7 +268,7 @@ describe('generic motions (§Phase-2)', () => {
   it('§remediation: an approved presentation passes the document gate and opens its session', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-matrix-approved-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'motion-matrix', mode: 'mock', mockProfile: 'happy_path', seed: 'matrix-approved' });
     const chair = store.delegates(run.id)[0]!;
     // Phase 3 flow: working paper → submitted → approved (frozen, symbol).
@@ -309,7 +309,7 @@ describe('generic motions (§Phase-2)', () => {
   it('§remediation: a scenario-disabled motion kind is ruled motion_not_allowed before capability', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-matrix-disabled-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'matrix-disabled' });
     // smoke-paros permits moderated_caucus ONLY; script an unmoderated motion.
     const provider = new DeterministicMockAdapter('happy_path', {

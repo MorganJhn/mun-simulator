@@ -25,7 +25,7 @@ import { HarnessApplication } from '../../packages/application/src/index.js';
 import { buildDelegateProceduralView } from '../../packages/application/src/delegate-procedural-view.js';
 import type { CommitEffects, ProposedTraceEvent } from '../../packages/domain/src/resolution-outcome.js';
 
-const SCENARIOS = resolve(process.cwd(), 'scenarios');
+const SCENARIOS = resolve(process.cwd(),'tests/fixtures/scenarios');
 const now = (): string => new Date().toISOString();
 
 /** Fenced direct commit mirroring a phase handler at settlement time. */

@@ -19,7 +19,7 @@ import { HarnessDatabase, SqliteWorkerLeaseRepository } from '../../packages/per
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { SubstreamService } from '../../packages/application/src/substream-service.js';
 
-const SCENARIOS = resolve(process.cwd(), 'scenarios');
+const SCENARIOS = resolve(process.cwd(),'tests/fixtures/scenarios');
 const now = (): string => new Date().toISOString();
 
 const TRACE_EVENTS = 6_000;

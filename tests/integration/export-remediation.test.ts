@@ -64,7 +64,7 @@ describe('export convergence (§remediation Part VII)', () => {
   it('exports the full document substrate and reconstructs revision history from trace.jsonl', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-export-doc-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'export-doc' });
     const delegate = store.delegates(run.id)[0]!;
     const documentId = await createCommittedDocument(app, run.id);
@@ -146,7 +146,7 @@ describe('export convergence (§remediation Part VII)', () => {
   it('scopes document child rows through the parent: no cross-run leakage', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-export-isolation-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const first = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'iso-1' });
     const second = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'iso-2' });
     const firstDoc = await createCommittedDocument(app, first.id);
@@ -176,7 +176,7 @@ describe('export convergence (§remediation Part VII)', () => {
   it('exports both committee sessions, both motion windows, all draws, and the legacy records', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-export-procedure-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'export-procedure' });
     let current = app.getRun(run.id);
     while (current.status !== 'completed' && current.status !== 'failed') {
@@ -219,7 +219,7 @@ describe('export convergence (§remediation Part VII)', () => {
     // tie-break — so two exports of one database are byte-identical.
     const root = mkdtempSync(join(tmpdir(), 'mun-export-determinism-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'export-determinism' });
     const delegate = store.delegates(run.id)[0]!;
     const documentId = await createCommittedDocument(app, run.id);
@@ -249,7 +249,7 @@ describe('export convergence (§remediation Part VII)', () => {
   it('streams every row through iterator APIs — the materializing array methods are never called (§16.9)', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-export-stream-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'export-stream' });
     // Committed substrate so every iterator has rows to yield.
     await createCommittedDocument(app, run.id);

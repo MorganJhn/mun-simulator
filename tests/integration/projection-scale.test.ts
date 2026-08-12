@@ -72,7 +72,7 @@ function heartbeatEvents(runId: string, count: number): NewRuntimeEvent[] {
 async function buildProjectionRun(): Promise<{ store: HarnessDatabase; app: HarnessApplication; runId: string; root: string; appendMs: number; base: number; tail: number }> {
   const root = mkdtempSync(join(tmpdir(), 'mun-proj-scale-'));
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
-  const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+  const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
   const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'projection-scale' });
   const eventStore = new SqliteRuntimeEventStore(store.db);
   eventStore.ensureRun(run.id);

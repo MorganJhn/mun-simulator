@@ -72,7 +72,7 @@ describe('attempt terminalization', () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-terminal-cancel-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const provider = new BlockingProvider(new DeterministicMockAdapter('happy_path'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { engineFactory: () => new SimulationEngine(store, provider) });
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { engineFactory: () => new SimulationEngine(store, provider) });
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'terminal-cancel' });
     app.applyControl(run.id, 'play_next');
     const active = await waitForActiveAttempt(app, run.id);
@@ -96,7 +96,7 @@ describe('attempt terminalization', () => {
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const provider = new FailingParallelProvider(new DeterministicMockAdapter('happy_path'));
     const engine = new SimulationEngine(store, provider);
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'terminal-fail' });
     const delegates = store.delegates(run.id).map((delegate) => delegate.id);
     store.db.prepare("UPDATE runs SET phase='motion_window' WHERE id=?").run(run.id);
@@ -119,7 +119,7 @@ describe('attempt terminalization', () => {
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const provider = new FailingParallelProvider(new DeterministicMockAdapter('happy_path'));
     const engine = new SimulationEngine(store, provider);
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'terminal-retry' });
     const delegates = store.delegates(run.id).map((delegate) => delegate.id);
     store.db.prepare("UPDATE runs SET phase='motion_window' WHERE id=?").run(run.id);

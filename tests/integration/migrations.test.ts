@@ -132,7 +132,7 @@ describe('schema migrations', () => {
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const versions = store.db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>;
     expect(versions.map((row) => row.version)).toEqual(MIGRATIONS.map((_, i) => i + 1));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
     const run = await app.createRun({ scenarioId: 'smoke-paros', mockProfile: 'happy_path', seed: 'mig-fresh' });
     let done = await app.runToPause(run.id);
     while (done.status !== 'completed') done = await app.runToPause(run.id);
@@ -197,7 +197,7 @@ describe('schema migrations', () => {
     expect(store.db.prepare("SELECT COUNT(*) AS n FROM source_chunks_fts WHERE chunk_id='chunk_v11'").get()).toMatchObject({ n: 1 });
 
     // The upgraded store is fully functional: a fresh run completes cleanly.
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
     const run = await app.createRun({ scenarioId: 'smoke-paros', mockProfile: 'happy_path', seed: 'mig-up' });
     let done = await app.runToPause(run.id);
     while (done.status !== 'completed') done = await app.runToPause(run.id);

@@ -28,7 +28,7 @@ async function setup() {
   // loop and starve the SSE handler in-process.
   // Slow anti-entropy poll: a 150ms poller re-running projector syncTo
   // during an emit storm turns the test into O(n^2) projection work.
-  const apiApp = new HarnessApplication(apiStore, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 60_000 });
+  const apiApp = new HarnessApplication(apiStore, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 60_000 });
   const run = await apiApp.createRun({ scenarioId: 'smoke-paros', mockProfile: 'happy_path', seed: 'sse-hard' });
   const server = buildServer(apiApp);
   await server.listen({ host: '127.0.0.1', port: 0 });

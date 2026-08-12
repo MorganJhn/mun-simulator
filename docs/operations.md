@@ -81,7 +81,9 @@ the position-paper workflow (`/delegates/:id/position-paper`).
 
 ## Provider setup
 
-Set `OPENCODE_GO_API_KEY` only to enable OpenCode Go. Set
+Set `OPENCODE_GO_API_KEY` only to enable OpenCode Go, or save the key from the
+web **Settings** page (stored server-side, restart-safe; the environment key
+takes precedence when both are present). Set
 `MUN_PROVIDER_ENDPOINT` for a non-default provider endpoint (HTTPS, or HTTP
 only on localhost). Run
 `pnpm tsx apps/cli/src/index.ts provider probe --provider opencode-go` before

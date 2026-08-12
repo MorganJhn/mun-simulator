@@ -4,17 +4,16 @@ import { chunkText, loadScenario } from '../../packages/scenario/src/index.js';
 
 describe('scenario package contract',()=>{
   it('normalizes the required procedure configuration',()=>{
-    const scenario=loadScenario(resolve(process.cwd(),'scenarios'),'paros-2024');
+    const scenario=loadScenario(resolve(process.cwd(),'tests/fixtures/scenarios'),'undp-waste-trade-2025');
     expect(scenario).toMatchObject({
-      id:'paros-2024',
-      name:'PAROS 2024',
-      defaultSeed:'paros-v0',
+      id:'undp-waste-trade-2025',
+      name:'UNDP Global Waste Trade 2025',
+      defaultSeed:'waste-trade-v0',
       delegateProfiles:[
-        {id:'china',country:'China'}, {id:'france',country:'France'},
-        {id:'india',country:'India'}, {id:'russia',country:'Russia'},
-        {id:'united-states',country:'United States'}
+        {id:'china',country:'China'}, {id:'germany',country:'Germany'},
+        {id:'nigeria',country:'Nigeria'}
       ],
-      procedure:{allowPointsOfInformation:false,allowedMotionTypes:['moderated_caucus'],fallbackCaucus:{totalDurationSeconds:300,speakerTimeSeconds:60},precedence:expect.any(Array),configuration:expect.any(Object)}
+      procedure:{allowPointsOfInformation:false,allowedMotionTypes:['moderated_caucus','unmoderated_caucus','present_draft_resolution'],fallbackCaucus:{totalDurationSeconds:300,speakerTimeSeconds:60},precedence:expect.any(Array),configuration:expect.any(Object)}
     });
   });
   it('splits oversized paragraphs within the code-point limit',()=>{

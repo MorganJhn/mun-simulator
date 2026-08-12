@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { HarnessApplication } from '../../../../packages/application/src/index.js';
-import { DocumentTemplateListSchema, DocumentTemplateMutationSchema, DocumentTemplateViewSchema, ErrorResponseSchema, ProviderParamsSchema, ProviderProbeSchema, RuntimeSettingsSchema, type DocumentTemplateMutation } from '../../../../packages/contracts/src/index.js';
+import { DocumentTemplateListSchema, DocumentTemplateMutationSchema, DocumentTemplateViewSchema, ErrorResponseSchema, ProviderCredentialMutationSchema, ProviderParamsSchema, ProviderProbeSchema, RuntimeSettingsSchema, SettingsValueMutationSchema, WebSearchCredentialMutationSchema, type DocumentTemplateMutation } from '../../../../packages/contracts/src/index.js';
 import type { RouteContext } from './context.js';
 import type { ScenarioEditorDraft } from '../../../../packages/scenario/src/index.js';
 import { toHttpError } from '../../../../packages/application/src/errors.js';
@@ -10,6 +10,22 @@ export function registerAdminRoutes(server: FastifyInstance, app: HarnessApplica
 
   server.get('/health',{schema:{response:{200:{type:'object',properties:{ok:{type:'boolean'}},required:['ok'],additionalProperties:false}}}},async()=>({ok:true}));
   server.get('/api/v1/settings',{schema:{response:{200:RuntimeSettingsSchema,403:ErrorResponseSchema}}},async(request,reply)=>{if(!guardOperatorGlobal(request,reply))return;return app.runtimeSettings();});
+  // §settings credential: operator-managed server-held provider key. The
+  // secret goes client→server only — responses never echo it, and the
+  // settings view only reports presence/source/updated-at.
+  server.put('/api/v1/settings/provider-credential',{schema:{body:ProviderCredentialMutationSchema,response:{200:{type:'object',properties:{ok:{type:'boolean'}},required:['ok'],additionalProperties:false},400:ErrorResponseSchema,403:ErrorResponseSchema}}},async(request,reply)=>{if(!guardOperatorGlobal(request,reply))return;try{app.setProviderApiKey((request.body as {apiKey:string}).apiKey);return {ok:true};}catch(error){const view=toHttpError(error);reply.raw.statusCode=view.status;return reply.send({error:{code:view.code,message:view.message,request_id:request.id,details:view.details}});}});
+  server.delete('/api/v1/settings/provider-credential',{schema:{response:{400:ErrorResponseSchema,403:ErrorResponseSchema}}},async(request,reply)=>{if(!guardOperatorGlobal(request,reply))return;app.clearProviderApiKey();reply.raw.statusCode=204;return reply.send();});
+  // §web-search credential: operator-managed server-held web-search
+  // provider key (Settings page → Web search). Same secret rules as the
+  // provider credential: client→server only, never echoed, settings view
+  // reports per-provider presence only.
+  server.put('/api/v1/settings/web-search-credential',{schema:{body:WebSearchCredentialMutationSchema,response:{200:{type:'object',properties:{ok:{type:'boolean'}},required:['ok'],additionalProperties:false},400:ErrorResponseSchema,403:ErrorResponseSchema}}},async(request,reply)=>{if(!guardOperatorGlobal(request,reply))return;try{app.setWebSearchApiKey((request.body as {provider:string;apiKey:string}).provider,(request.body as {provider:string;apiKey:string}).apiKey);return {ok:true};}catch(error){const view=toHttpError(error);reply.raw.statusCode=view.status;return reply.send({error:{code:view.code,message:view.message,request_id:request.id,details:view.details}});}});
+  server.delete('/api/v1/settings/web-search-credential',{schema:{querystring:{type:'object',properties:{provider:{type:'string',enum:['exa','tavily','brave','serper','firecrawl']}},required:['provider'],additionalProperties:false},response:{400:ErrorResponseSchema,403:ErrorResponseSchema}}},async(request,reply)=>{if(!guardOperatorGlobal(request,reply))return;app.clearWebSearchApiKey((request.query as {provider:string}).provider);reply.raw.statusCode=204;return reply.send();});
+  // §settings (first-class): generic value routes. A new config item is a
+  // registered SettingManifest — nothing else changes. Secrets are never
+  // echoed by any response.
+  server.put('/api/v1/settings/values/:settingId',{schema:{body:SettingsValueMutationSchema,response:{200:{type:'object',properties:{ok:{type:'boolean'}},required:['ok'],additionalProperties:false},400:ErrorResponseSchema,403:ErrorResponseSchema}}},async(request,reply)=>{if(!guardOperatorGlobal(request,reply))return;try{app.setSettingValue((request.params as {settingId:string}).settingId,(request.body as {value:string}).value);return {ok:true};}catch(error){const view=toHttpError(error);reply.raw.statusCode=view.status;return reply.send({error:{code:view.code,message:view.message,request_id:request.id,details:view.details}});}});
+  server.delete('/api/v1/settings/values/:settingId',{schema:{response:{400:ErrorResponseSchema,403:ErrorResponseSchema}}},async(request,reply)=>{if(!guardOperatorGlobal(request,reply))return;app.clearSettingValue((request.params as {settingId:string}).settingId);reply.raw.statusCode=204;return reply.send();});
   server.get('/api/v1/extensions/catalog',async(request,reply)=>{if(!guardOperatorGlobal(request,reply))return;return app.extensionCatalog();});
   server.get('/api/v1/scenarios',{schema:{response:{403:ErrorResponseSchema}}},async(request,reply)=>{if(!guardOperatorGlobal(request,reply))return;return app.listScenarios();});
   server.get('/api/v1/scenarios/:scenarioId',async(request,reply)=>{if(!guardOperatorGlobal(request,reply))return;return app.getScenarioDraft((request.params as {scenarioId:string}).scenarioId);});

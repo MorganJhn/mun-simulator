@@ -99,6 +99,12 @@ export type CommitResult =
       attemptId: string;
       retainedStepSeq: number;
       retainedPhase: ProceduralPhase;
+    }
+  | {
+      outcome: 'paused';
+      blockingReason: 'hold_requires_operator_action';
+      retainedStepSeq: number;
+      retainedPhase: ProceduralPhase;
     };
 
 export class StepCommitter {

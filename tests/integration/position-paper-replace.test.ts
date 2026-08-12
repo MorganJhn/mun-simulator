@@ -17,7 +17,7 @@ import { executeFencedSystemCommit } from '../../packages/application/src/fenced
 import { positionPaperReplaceOperations } from '../../packages/domain/src/document-operations.js';
 import type { ResolutionDocumentContent } from '../../packages/domain/src/documents.js';
 
-const SCENARIOS = resolve(process.cwd(), 'scenarios');
+const SCENARIOS = resolve(process.cwd(),'tests/fixtures/scenarios');
 
 async function freshRun(seed: string) {
   const root = mkdtempSync(join(tmpdir(), 'mun-doc-'));

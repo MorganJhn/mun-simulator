@@ -1739,7 +1739,7 @@
 .prep-evidence__note svg { flex: none; margin-top: 1px; }
 .prep-evidence__note p { margin: 0; font-size: 9.5px; line-height: 1.5; }
 
-.prep-spinner { animation: preparation-spin .9s linear infinite; }
+.prep-spinner { animation: preparation-spin .9s linear infinite; transform-box: fill-box; transform-origin: center; }
 
 .prep-inline-actions,
 .prep-review-actions,
@@ -1775,7 +1775,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .prep-spinner { animation: none; }
+  /* Prep spinners are functional status indicators (monitoring), not
+   * decorative animation — they keep spinning even under reduced motion. */
   .prep-inspector__tabs button,
   .prep-document__tabs button,
   .prep-inspector { transition: none; }

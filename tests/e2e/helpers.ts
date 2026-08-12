@@ -107,7 +107,7 @@ export async function createSubstreamRun(page: Page, seed = 'substream-e2e'): Pr
   }
   const key = `e2e-substream-${Date.now()}`;
   const run = await apiPost<{ id: string; seed: string }>(page, '/api/v1/runs', {
-    scenarioId: 'substream-2024', seed, mode: 'mock', mockProfile: 'happy_path', mockScripting: { motionByRosterPosition },
+    scenarioId: 'undp-waste-trade-2025', seed, mode: 'mock', mockProfile: 'happy_path', mockScripting: { motionByRosterPosition },
   }, { 'Idempotency-Key': key });
   // The old `/#workspace?run=` goto is dead: hash routing ignores the query
   // and lands on Runs. The app restores the selected run from sessionStorage

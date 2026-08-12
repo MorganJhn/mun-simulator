@@ -21,7 +21,7 @@ import { sha256Canonical } from '../../packages/domain/src/canonical-json.js';
 async function setup(seed = 'confer-ops'): Promise<{ store: HarnessDatabase; app: HarnessApplication; ops: ConferenceOperationsService; runId: string }> {
   const root = mkdtempSync(join(tmpdir(), 'mun-confops-'));
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
-  const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
+  const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
   const run = await app.createRun({ scenarioId: 'smoke-paros', mockProfile: 'happy_path', seed });
   const ops = new ConferenceOperationsService(store);
   return { store, app, ops, runId: run.id };

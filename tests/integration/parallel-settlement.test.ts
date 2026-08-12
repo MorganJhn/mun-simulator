@@ -47,7 +47,7 @@ async function setup(scenarioId = 'smoke-paros') {
   const root = mkdtempSync(join(tmpdir(), 'mun-parallel-'));
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
   const provider = new ControllableProvider(new DeterministicMockAdapter('happy_path'));
-  const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+  const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
   const run = await app.createRun({ scenarioId, mode: 'mock', mockProfile: 'happy_path', seed: 'parallel' });
   const delegates = store.delegates(run.id).map((delegate) => delegate.id);
   const engine = new SimulationEngine(store, provider);

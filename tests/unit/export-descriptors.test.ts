@@ -96,7 +96,7 @@ describe('export descriptor registry', () => {
   it('a public export omits the private Phase-7 tables while the audit export includes them', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-export-public-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const run = await app.createRun({ scenarioId: 'motion-matrix', seed: 'export-audience', mode: 'mock', mockProfile: 'no_action' });
     // A committed step anchors the direct note.
     const engine = new SimulationEngine(store, new DeterministicMockAdapter('no_action', {}));

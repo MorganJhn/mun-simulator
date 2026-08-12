@@ -19,7 +19,7 @@ import type { ChairCommandRequest, ProceduralPhase, RunView } from '../../packag
 const OPERATOR_TOKEN = 'chair-security-operator-token';
 process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;
 
-const SCENARIOS = resolve(process.cwd(), 'scenarios');
+const SCENARIOS = resolve(process.cwd(),'tests/fixtures/scenarios');
 
 interface Fixture {
   store: HarnessDatabase;

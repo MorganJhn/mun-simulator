@@ -15,7 +15,7 @@ import { join, resolve } from 'node:path';
 import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 
-const SCENARIOS = resolve(process.cwd(), 'scenarios');
+const SCENARIOS = resolve(process.cwd(),'tests/fixtures/scenarios');
 
 /** Prepare-call counter: patches db.prepare for the duration of one call. */
 function counted<T>(store: HarnessDatabase, fn: () => T): { result: T; prepares: number } {

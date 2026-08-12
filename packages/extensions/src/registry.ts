@@ -6,6 +6,7 @@ import type {
   ExtensionToolExecutionResult,
   ModelProviderManifest,
   ProcedurePrimitiveManifest,
+  SettingManifest,
   ToolExtensionManifest,
   ToolProviderManifest,
 } from '../../contracts/src/extensions.js';
@@ -15,7 +16,14 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export type ToolExtensionHandler = (input: ExtensionToolExecutionInput, provider: unknown) => ExtensionToolExecutionResult;
-export type ToolProviderFactory = (configuration: Record<string, unknown>) => unknown | Promise<unknown>;
+/** Context handed to tool-provider factories at invocation time. The
+ * resolveSetting callback supplies server-held operator settings (Settings
+ * page, generic settings_store or a specialized backend) by setting id;
+ * environment variables remain the first source inside the provider. */
+export type ToolProviderFactoryContext = {
+  resolveSetting?: (settingId: string) => string | undefined;
+};
+export type ToolProviderFactory = (configuration: Record<string, unknown>, context?: ToolProviderFactoryContext) => unknown | Promise<unknown>;
 export type ModelProviderFactory = (configuration: { endpoint?: string; model?: string; apiKey?: string }) => ProviderAdapter;
 
 type ToolRegistration = { manifest: ToolExtensionManifest; handler?: ToolExtensionHandler };
@@ -32,6 +40,8 @@ function validateBase(manifest: { id: string; version: string; apiVersion: numbe
   if (!manifest.title.trim()) throw new Error(`Extension ${manifest.id} needs a title.`);
 }
 
+function byId<T extends { id: string }>(values: Iterable<T>): T[] { return [...values].sort((a, b) => a.id.localeCompare(b.id)); }
+
 function addUnique<T extends { id: string }>(map: Map<string, T>, manifest: T): void {
   validateBase(manifest as T & { version: string; apiVersion: number; title: string });
   if (map.has(manifest.id)) throw new Error(`Extension id is already registered: ${manifest.id}`);
@@ -45,6 +55,7 @@ export class HarnessExtensionRegistry {
   private readonly modelProviders = new Map<string, ModelProviderRegistration>();
   private readonly delegationTypes = new Map<string, DelegationTypePresetManifest>();
   private readonly presets = new Map<string, ExtensionPresetManifest>();
+  private readonly settingManifests = new Map<string, SettingManifest>();
 
   registerProcedurePrimitive(manifest: ProcedurePrimitiveManifest): void { addUnique(this.procedures, manifest); }
   registerDelegationTypePreset(manifest: DelegationTypePresetManifest): void { addUnique(this.delegationTypes, manifest); }
@@ -69,6 +80,21 @@ export class HarnessExtensionRegistry {
     this.modelProviders.set(manifest.id, { manifest, factory });
   }
 
+  /** §settings: declarative operator-facing configuration. Storage, routes,
+   * and the Settings-page renderer are all generic — the manifest is the
+   * only per-setting code. */
+  registerSetting(manifest: SettingManifest): void {
+    validateBase(manifest);
+    if (this.settingManifests.has(manifest.id)) throw new Error(`Extension id is already registered: ${manifest.id}`);
+    if (!manifest.section.trim()) throw new Error(`Setting ${manifest.id} needs a section.`);
+    if (manifest.kind === 'select' && (!manifest.options?.length)) throw new Error(`Setting ${manifest.id} of kind select needs options.`);
+    if (manifest.kind !== 'select' && manifest.options?.length) throw new Error(`Setting ${manifest.id} of kind ${manifest.kind} cannot have options.`);
+    this.settingManifests.set(manifest.id, manifest);
+  }
+
+  setting(id: string): SettingManifest | undefined { return this.settingManifests.get(id); }
+  settings(): SettingManifest[] { return byId(this.settingManifests.values()); }
+
   procedure(id: string): ProcedurePrimitiveManifest | undefined { return this.procedures.get(id); }
   tool(id: string): ToolRegistration | undefined { return this.tools.get(id); }
   toolByName(name: string): ToolRegistration | undefined { return [...this.tools.values()].find((entry) => entry.manifest.name === name); }
@@ -77,7 +103,6 @@ export class HarnessExtensionRegistry {
   delegationType(id: string): DelegationTypePresetManifest | undefined { return this.delegationTypes.get(id); }
 
   catalog(): ExtensionCatalog {
-    const byId = <T extends { id: string }>(values: Iterable<T>) => [...values].sort((a, b) => a.id.localeCompare(b.id));
     return {
       apiVersion: HARNESS_EXTENSION_API_VERSION,
       procedurePrimitives: byId(this.procedures.values()),
@@ -85,6 +110,7 @@ export class HarnessExtensionRegistry {
       toolProviders: byId([...this.toolProviders.values()].map((entry) => entry.manifest)),
       modelProviders: byId([...this.modelProviders.values()].map((entry) => entry.manifest)),
       delegationTypePresets: byId(this.delegationTypes.values()),
+      settings: byId(this.settingManifests.values()),
       presets: byId(this.presets.values()),
     };
   }

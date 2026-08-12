@@ -18,7 +18,7 @@ import { leasedAdvance } from '../../packages/test-support/src/index.js';
 import { SimulationEngine } from '../../packages/application/src/simulation-engine.js';
 import { DeterministicMockAdapter } from '../../packages/providers/src/index.js';
 
-const SCENARIOS = resolve(process.cwd(), 'scenarios');
+const SCENARIOS = resolve(process.cwd(),'tests/fixtures/scenarios');
 
 /** Bounded poll for a durable store condition. Real wall-clock cadence is
  * deliberate here: the cross-process test drives the application's own

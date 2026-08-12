@@ -6,7 +6,7 @@ import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { buildServer } from '../../apps/api/src/server.js';
 
-const SCENARIOS = resolve(process.cwd(), 'scenarios');
+const SCENARIOS = resolve(process.cwd(),'tests/fixtures/scenarios');
 const OPERATOR_TOKEN = 'ctrl-operator-token';
 process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;
 

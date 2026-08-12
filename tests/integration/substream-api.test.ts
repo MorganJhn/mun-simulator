@@ -22,7 +22,7 @@ import { buildServer } from '../../apps/api/src/server.js';
 
 const OPERATOR_TOKEN = 'substream-api-test-token';
 process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;
-const SCENARIOS = resolve(process.cwd(), 'scenarios');
+const SCENARIOS = resolve(process.cwd(),'tests/fixtures/scenarios');
 
 /** The scripted substream-2024 mock run recipe shared by the CLI and tests. */
 function substreamScripting(): Record<number, { motionType: 'unmoderated_caucus'; purpose: string; totalDurationSeconds: number }> {

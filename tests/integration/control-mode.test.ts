@@ -21,7 +21,7 @@ process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;
 async function setup() {
   const root = mkdtempSync(join(tmpdir(), 'mun-control-mode-'));
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
-  const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+  const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
   const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'control-mode' });
   const server = buildServer(app);
   await server.listen({ host: '127.0.0.1', port: 0 });

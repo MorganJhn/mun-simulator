@@ -18,7 +18,7 @@ import { leasedAdvance } from '../../packages/test-support/src/index.js';
 import { SimulationEngine } from '../../packages/application/src/simulation-engine.js';
 import { DeterministicMockAdapter } from '../../packages/providers/src/index.js';
 
-const SCENARIOS = resolve(process.cwd(), 'scenarios');
+const SCENARIOS = resolve(process.cwd(),'tests/fixtures/scenarios');
 
 async function advanceToMotionWindow(app: HarnessApplication, store: HarnessDatabase, engine: SimulationEngine, runId: string): Promise<void> {
   for (let i = 0; i < 60 && app.getRun(runId).phase !== 'motion_window'; i += 1) {

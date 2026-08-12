@@ -88,6 +88,29 @@ export interface ToolProviderManifest extends ExtensionManifestBase {
   credentialProfileSupported: boolean;
 }
 
+/** §settings: a declarative operator-facing configuration item surfaced by
+ * the Settings page, stored server-side, and readable at call time by
+ * tool-provider factories through the factory context. This is the
+ * first-class way to add a setting: register a manifest and the generic
+ * storage, routes, and UI render it. Secrets are never echoed to the
+ * browser or exports. */
+export interface SettingManifest extends ExtensionManifestBase {
+  kind: 'secret' | 'string' | 'integer' | 'boolean' | 'select';
+  /** Settings-page section id that renders this setting. */
+  section: string;
+  /** When set, a non-empty value in this environment variable reports
+   * source 'environment' and takes precedence over the stored value. */
+  envKey?: string;
+  /** True when the value must never leave the server; the settings view
+   * reports presence/source/updated-at only. */
+  secret: boolean;
+  /** Options for kind 'select'. */
+  options?: Array<{ value: string; label: string }>;
+  /** Length bounds for kind 'secret' | 'string'. */
+  minLength?: number;
+  maxLength?: number;
+}
+
 export interface ModelProviderManifest extends ExtensionManifestBase {
   defaultEndpoint: string;
   defaultModel: string;
@@ -118,6 +141,7 @@ export interface ExtensionCatalog {
   toolProviders: ToolProviderManifest[];
   modelProviders: ModelProviderManifest[];
   delegationTypePresets: DelegationTypePresetManifest[];
+  settings: SettingManifest[];
   presets: ExtensionPresetManifest[];
 }
 

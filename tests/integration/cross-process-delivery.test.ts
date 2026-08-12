@@ -24,7 +24,7 @@ async function setup() {
   const dbPath = join(root, 'db.sqlite');
   // "API process": fast polling so the test does not wait long.
   const apiStore = new HarnessDatabase(dbPath);
-  const apiApp = new HarnessApplication(apiStore, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 20 });
+  const apiApp = new HarnessApplication(apiStore, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 20 });
   const run = await apiApp.createRun({ scenarioId: 'smoke-paros', mockProfile: 'happy_path', seed: 'xproc' });
   const server = buildServer(apiApp);
   await server.listen({ host: '127.0.0.1', port: 0 });
@@ -91,7 +91,7 @@ describe('cross-process live delivery (§11)', () => {
     const tail = apiApp.spine.latestSeq(run.id);
     // "Worker process": its own HarnessApplication on the SAME sqlite file.
     const workerStore = new HarnessDatabase(dbPath);
-    const workerApp = new HarnessApplication(workerStore, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
+    const workerApp = new HarnessApplication(workerStore, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
     try {
       // Worker appends WITHOUT the API process emitting anything itself.
       const events = workerApp.spine.emitMany(workerEvents(run.id));
@@ -117,7 +117,7 @@ describe('cross-process live delivery (§11)', () => {
     const { root, dbPath, apiStore, apiApp, run, server, base } = await setup();
     const tail = apiApp.spine.latestSeq(run.id);
     const workerStore = new HarnessDatabase(dbPath);
-    const workerApp = new HarnessApplication(workerStore, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
+    const workerApp = new HarnessApplication(workerStore, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
     try {
       workerApp.spine.emitMany(workerEvents(run.id));
       // First connection receives events tail+1..tail+3.
@@ -129,7 +129,7 @@ describe('cross-process live delivery (§11)', () => {
       apiApp.pollingPublisher.stop();
       apiStore.close();
       const restartedStore = new HarnessDatabase(dbPath);
-      const restartedApp = new HarnessApplication(restartedStore, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 20 });
+      const restartedApp = new HarnessApplication(restartedStore, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 20 });
       const restartedServer = buildServer(restartedApp);
       await restartedServer.listen({ host: '127.0.0.1', port: 0 });
       const restartedBase = `http://127.0.0.1:${(restartedServer.server.address() as { port: number }).port}`;
@@ -158,7 +158,7 @@ describe('cross-process live delivery (§11)', () => {
     const { root, dbPath, apiStore, apiApp, run, server, base } = await setup();
     const tail = apiApp.spine.latestSeq(run.id);
     const workerStore = new HarnessDatabase(dbPath);
-    const workerApp = new HarnessApplication(workerStore, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
+    const workerApp = new HarnessApplication(workerStore, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
     try {
       const events = workerApp.spine.emitMany(workerEvents(run.id));
       const received = await readSse(base, run.id, tail, 3);

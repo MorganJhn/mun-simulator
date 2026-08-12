@@ -31,7 +31,7 @@ import type { LiveUpdateEnvelope, StreamMoment } from '../../apps/web/src/types.
 import type { FastifyInstance } from 'fastify';
 
 const PROJECTOR = 'committee-stream-v1';
-const SCENARIOS = resolve(process.cwd(), 'scenarios');
+const SCENARIOS = resolve(process.cwd(),'tests/fixtures/scenarios');
 const SEED = 'viewer-equivalence-2026';
 
 // §Phase A: the live SSE edge is operator-guarded (no anonymous stream).

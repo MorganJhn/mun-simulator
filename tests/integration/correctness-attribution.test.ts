@@ -24,7 +24,7 @@ import { DeterministicMockAdapter } from '../../packages/providers/src/index.js'
 import type { CommitEffects } from '../../packages/domain/src/resolution-outcome.js';
 import type { ProposedDocumentCommit } from '../../packages/application/src/document-service.js';
 
-const SCENARIOS = resolve(process.cwd(), 'scenarios');
+const SCENARIOS = resolve(process.cwd(),'tests/fixtures/scenarios');
 const now = (): string => new Date().toISOString();
 
 /** Fenced document commit (the Phase-3 test seam, matching

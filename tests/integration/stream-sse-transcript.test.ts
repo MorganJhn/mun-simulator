@@ -45,7 +45,7 @@ async function setup() {
   // Slow anti-entropy poll: the poller must not interfere with the frame
   // assertions (a poll tick only catches the run up, but 60s keeps it out
   // of every test window).
-  const apiApp = new HarnessApplication(apiStore, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 60_000 });
+  const apiApp = new HarnessApplication(apiStore, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 60_000 });
   const run = await apiApp.createRun({ scenarioId: 'smoke-paros', mockProfile: 'happy_path', seed: 'sse-transcript' });
   const server = buildServer(apiApp);
   await server.listen({ host: '127.0.0.1', port: 0 });

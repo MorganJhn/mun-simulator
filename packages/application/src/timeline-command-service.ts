@@ -111,12 +111,38 @@ export class TimelineCommandService {
       const seed = createHash('sha256').update(`${run.seed}:${checkpoint.id}:${ordinal}`).digest('hex').slice(0, 32);
       const branch = this.store.timelines.createBranch({ runId, parentBranchId: parent.id, forkCheckpointId: checkpoint.id, seed });
       this.restoreArtifactHeads(runId, branch.id, checkpoint);
+      // §rollback-artifacts: agent sessions are generation-scoped, not
+      // branch-scoped — the reset step reuses generation numbers, so the
+      // rolled-back timeline's conference sessions (and their provider
+      // message + telemetry history) must be removed with the branch, or
+      // the next conference_reset collides on the
+      // (run_id, delegate_id, phase, generation) unique key — and old
+      // lineage would otherwise leak into the fresh timeline.
+      const staleSessions = (this.store.db.prepare("SELECT id FROM agent_sessions WHERE run_id=? AND phase='conference'").all(runId) as Array<{ id: string }>).map((row) => row.id);
+      if (staleSessions.length > 0) {
+        const placeholders = staleSessions.map(() => '?').join(',');
+        this.store.db.prepare(`DELETE FROM provider_messages WHERE session_id IN (${placeholders})`).run(...staleSessions);
+        this.store.db.prepare(`DELETE FROM context_telemetry WHERE session_id IN (${placeholders})`).run(...staleSessions);
+        this.store.db.prepare(`DELETE FROM agent_sessions WHERE id IN (${placeholders})`).run(...staleSessions);
+      }
+      // §rollback-sessions: the one_open_session_per_run partial unique
+      // index forbids a second open committee session — the rolled-back
+      // branch's open session (and its scheduled instance) is CLOSED so
+      // the new timeline can open its own. History stays intact (read-only).
+      const rollbackNow = new Date().toISOString();
+      this.store.db.prepare("UPDATE committee_sessions SET status='closed',closed_step_id=COALESCE(closed_step_id,opened_step_id),completed_at=? WHERE run_id=? AND status IN ('opening','active','closing')").run(rollbackNow, runId);
+      this.store.db.prepare("UPDATE run_scheduled_session_instances SET status='complete',completed_at=? WHERE run_id=? AND branch_id<>? AND status='open'").run(rollbackNow, runId, branch.id);
       this.store.timelines.activateBranch(runId, branch.id, checkpoint.id);
       const state = structuredClone(checkpoint.state) as unknown as ProceduralState;
       state.activeSession = null;
       state.scheduledSession = null;
       state.holdReason = 'session_complete';
       state.scheduleCursor = checkpoint.kind === 'preparation' ? 0 : this.checkpointOrdinal(checkpoint);
+      // §rollback-sessions: committee_sessions ids are run-scoped and the
+      // rolled-back branch's rows are PRESERVED (read-only history) — the
+      // fresh timeline must continue the sequence, or its first session id
+      // collides with the preserved one.
+      state.sessionCount = Number((this.store.db.prepare('SELECT COUNT(*) AS n FROM committee_sessions WHERE run_id=?').get(runId) as { n: number }).n);
       this.updateRun(runId, state, 'session_hold', 'paused');
       return this.requiredRun(runId);
     });
@@ -156,7 +182,13 @@ export class TimelineCommandService {
   private validateGuard(runId: string, guard: TimelineGuard): RunView {
     const run = this.requiredRun(runId);
     const state = this.store.state(runId) as ProceduralState;
-    if (run.stepSeq !== guard.expectedStepSeq || run.phase !== guard.expectedPhase || run.activeBranchId !== guard.expectedActiveBranchId || (state.scheduledSession?.instanceId ?? null) !== guard.expectedScheduledSessionInstanceId) throw new ConflictError('The run changed before the Journey command was applied.', 'stale_command');
+    const actualScheduled = state.scheduledSession?.instanceId ?? null;
+    const mismatches: string[] = [];
+    if (run.stepSeq !== guard.expectedStepSeq) mismatches.push(`stepSeq ${guard.expectedStepSeq} -> ${run.stepSeq}`);
+    if (run.phase !== guard.expectedPhase) mismatches.push(`phase ${guard.expectedPhase} -> ${run.phase}`);
+    if (run.activeBranchId !== guard.expectedActiveBranchId) mismatches.push(`activeBranchId ${String(guard.expectedActiveBranchId)} -> ${String(run.activeBranchId)}`);
+    if (actualScheduled !== guard.expectedScheduledSessionInstanceId) mismatches.push(`scheduledSession ${String(guard.expectedScheduledSessionInstanceId)} -> ${String(actualScheduled)}`);
+    if (mismatches.length > 0) throw new ConflictError(`The run changed before the Journey command was applied (${mismatches.join('; ')}).`, 'stale_command');
     return run;
   }
 

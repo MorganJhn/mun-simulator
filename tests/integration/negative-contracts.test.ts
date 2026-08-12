@@ -37,7 +37,7 @@ import { DeterministicMockAdapter, type ProviderAdapter, type ProviderCallInput,
 import { validateToolBatch } from '../../packages/domain/src/tools.js';
 import type { ParticipationWindowContext, RunView } from '../../packages/contracts/src/index.js';
 
-const SCENARIOS = resolve(process.cwd(), 'scenarios');
+const SCENARIOS = resolve(process.cwd(),'tests/fixtures/scenarios');
 process.env.MUN_OPERATOR_TOKEN = 'negative-contracts-operator';
 
 // ---------------------------------------------------------------------------

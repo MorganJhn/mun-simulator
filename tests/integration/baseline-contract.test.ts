@@ -70,7 +70,7 @@ describe('mock behavior freeze', () => {
       if (!expected) throw new Error(`missing fixture for profile ${profile}; run pnpm exec tsx scripts/capture-baselines.ts`);
       const root = mkdtempSync(join(tmpdir(), 'mun-baseline-contract-'));
       const store = new HarnessDatabase(join(root, 'db.sqlite'));
-      const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+      const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
       const run = await app.createRun({ scenarioId: expected.scenarioId, mode: 'mock', mockProfile: profile, seed: expected.seed });
       await completeBounded(app, run.id);
       const done = app.getRun(run.id);

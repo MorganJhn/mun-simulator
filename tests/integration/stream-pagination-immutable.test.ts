@@ -40,7 +40,7 @@ const moment = (id: string, first: number, last: number, revision: number): Stre
 async function setup() {
   const root = mkdtempSync(join(tmpdir(), 'mun-paging-'));
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
-  const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+  const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
   const run = await app.createRun({ scenarioId: 'smoke-paros', mockProfile: 'happy_path', seed: 'paging' });
   // Bootstrap the projection with a modest run (deterministic moments).
   app.store.db.prepare("UPDATE runs SET status='running' WHERE id=?").run(run.id);

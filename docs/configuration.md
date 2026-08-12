@@ -13,7 +13,22 @@ result in `runs.config_json`. A later environment change never alters a run.
 | `MUN_PORT` | `4310` | valid local port | deployment only |
 | `MUN_LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace`, or `silent` | observability only |
 | `MUN_PROVIDER_ENDPOINT` | `https://opencode.ai/zen/go/v1` | HTTPS, or HTTP only on localhost | changes provider boundary |
-| `OPENCODE_GO_API_KEY` | unset | required only for provider runs and probes | credential only; never stored |
+| `OPENCODE_GO_API_KEY` | unset | required only for provider runs and probes | server-held credential; may be supplied instead from the Settings page (stored restart-safe in the local database) |
+| `EXA_API_KEY` | unset | required only for the `web_search` tool when using the Exa provider | server-held; read from the process environment at call time (environment wins); may be supplied instead from the Settings page → Web search (stored restart-safe in the local database); never logged, echoed, or exported |
+| `TAVILY_API_KEY` | unset | required only for the `web_search` tool when using the Tavily provider | server-held; read from the process environment at call time (environment wins); may be supplied instead from the Settings page → Web search; never logged, echoed, or exported |
+| `BRAVE_API_KEY` | unset | required only for the `web_search` tool when using the Brave provider | server-held; read from the process environment at call time (environment wins); may be supplied instead from the Settings page → Web search; never logged, echoed, or exported |
+| `SERPER_API_KEY` | unset | required only for the `web_search` tool when using the Serper provider | server-held; read from the process environment at call time (environment wins); may be supplied instead from the Settings page → Web search; never logged, echoed, or exported |
+| `FIRECRAWL_API_KEY` | unset | required only for the `web_search` tool when using the Firecrawl provider | server-held; read from the process environment at call time (environment wins); may be supplied instead from the Settings page → Web search; never logged, echoed, or exported |
+| `SEARXNG_BASE_URL` | unset | required only for the `web_search` tool with a self-hosted SearXNG instance | server-held; optional `SEARXNG_API_KEY` adds bearer auth |
+
+Settings are a first-class extension feature: every item the Settings page
+renders is a registered `SettingManifest` (extension registry). Values are
+stored server-side in the generic `settings_store` (migration 053; the model
+provider key stays in `provider_credentials`, migration 051) and written
+through the generic routes `PUT/DELETE /api/v1/settings/values/:settingId`.
+Secret values are never echoed to the browser or exports — the settings view
+reports presence/source/updated-at only. Environment variables always win
+over stored values. Adding a new config is a single manifest registration. |
 | `MUN_PROVIDER_CONCURRENCY` | `5` | integer from 1 through 50 | changes timing only |
 | provider endpoint | OpenCode Go endpoint | HTTPS, or HTTP only on localhost | changes provider boundary |
 | provider model | `deepseek-v4-flash` | 1–256 characters | changes model behavior |
@@ -45,12 +60,19 @@ silently continues a run.
 ## Settings page
 
 The web application includes a **Settings** page. It shows the API host,
-provider endpoint, and whether `OPENCODE_GO_API_KEY` exists in the API process.
-It never sends or stores the key in the browser.
+provider endpoint, credential readiness, and — when no environment key is
+present — lets the operator save the provider API key server-side. The key is
+persisted in the local SQLite database (`provider_credentials`), never in the
+browser; API responses only ever report its presence, source, and updated-at.
+
+The environment credential (`OPENCODE_GO_API_KEY`) takes precedence over the
+settings-stored credential. Both resolve through the same origin allowlist
+(SEC-01): the credential is only ever sent to approved provider origins.
 
 The page lets an operator save provider defaults and simulation limits in the
 browser. These defaults apply to new runs only. The page can also run a provider
 probe with the selected endpoint, model, and reasoning effort.
 
-Set credentials and API host values before starting the API. Restart the API
-after a change to its environment variables.
+Set environment credentials and API host values before starting the API; restart
+the API after a change to its environment variables. A key saved from the
+Settings page needs no restart.

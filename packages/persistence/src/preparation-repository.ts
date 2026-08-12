@@ -108,6 +108,17 @@ export class PreparationRepository {
       .run(status, task, status === 'paused' ? 1 : 0, now(), runId, delegateId);
   }
 
+  /** §consecutive failures: count loop-level failures so the engine can
+   * cap automatic retries (3) before parking a delegate for operator
+   * review, and clear them on the next successful round. */
+  recordDelegateFailure(runId: string, delegateId: string): void {
+    this.db.prepare('UPDATE preparation_delegate_states SET failure_count=failure_count+1,updated_at=? WHERE run_id=? AND delegate_id=?').run(now(), runId, delegateId);
+  }
+
+  clearDelegateFailures(runId: string, delegateId: string): void {
+    this.db.prepare('UPDATE preparation_delegate_states SET failure_count=0,updated_at=? WHERE run_id=? AND delegate_id=?').run(now(), runId, delegateId);
+  }
+
   updateTask(input: { runId: string; delegateId: string; task: PreparationTask; status: 'pending' | 'working' | 'coverage_met' | 'validation_flagged' | 'complete'; generatedTokens?: number; selectionReason?: string }): void {
     const progress = input.status === 'coverage_met' || input.status === 'complete' ? now() : null;
     this.db.prepare(`UPDATE preparation_task_states SET status=?,opportunity_count=opportunity_count+1,generated_tokens=generated_tokens+?,consecutive_focus_count=consecutive_focus_count+1,last_progress_at=COALESCE(?,last_progress_at),last_selection_reason=COALESCE(?,last_selection_reason),updated_at=? WHERE run_id=? AND delegate_id=? AND task=?`)

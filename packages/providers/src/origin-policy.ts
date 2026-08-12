@@ -116,6 +116,10 @@ export function resolveProviderProfile(input: {
   credentialSource?: ProviderCredentialSource | undefined;
   apiKey?: string | undefined;
   credentialProfileId?: string | undefined;
+  /** Server-held credential resolved by the application layer (the
+   * settings-stored credential from migration 051). Falls back to the
+   * OPENCODE_GO_API_KEY environment variable when omitted. */
+  serverApiKey?: string | undefined;
 }): ResolvedProviderProfile {
   const rawEndpoint = input.endpoint ?? process.env.MUN_PROVIDER_ENDPOINT ?? DEFAULT_PROVIDER_ENDPOINT;
   const endpoint = rawEndpoint.replace(/\/+$/, '');
@@ -137,7 +141,7 @@ export function resolveProviderProfile(input: {
           { code: 'provider_credential_origin_forbidden' },
         );
       }
-      const apiKey = input.credentialProfileId !== undefined ? profileSecret(input.credentialProfileId) : process.env.OPENCODE_GO_API_KEY?.trim() || undefined;
+      const apiKey = input.credentialProfileId !== undefined ? profileSecret(input.credentialProfileId) : input.serverApiKey ?? (process.env.OPENCODE_GO_API_KEY?.trim() || undefined);
       return { endpoint, apiKey, credentialSource };
     }
     case 'none':

@@ -242,6 +242,15 @@ export class HarnessDatabase {
   runtimeEventsRange(runId: string, afterStreamSeq: number, upToStreamSeq: number): unknown[]  { return this.eventRepository.runtimeEventsRange(runId, afterStreamSeq, upToStreamSeq); }
   listProviderProbes(): unknown[]  { return this.control.listProviderProbes(); }
   saveProviderProbe(id: string, providerId: string, model: string, configHash: string, endpointOrigin: string, capabilityJson: string, createdAt: string): void  { return this.control.saveProviderProbe(id, providerId, model, configHash, endpointOrigin, capabilityJson, createdAt); }
+  providerCredential(providerId: string): { apiKey: string; updatedAt: string } | undefined  { return this.control.providerCredential(providerId); }
+  saveProviderCredential(providerId: string, apiKey: string, nowIso: string): void  { return this.control.saveProviderCredential(providerId, apiKey, nowIso); }
+  clearProviderCredential(providerId: string): void  { return this.control.clearProviderCredential(providerId); }
+  webSearchCredential(providerId: string): { apiKey: string; updatedAt: string } | undefined  { return this.control.webSearchCredential(providerId); }
+  saveWebSearchCredential(providerId: string, apiKey: string, nowIso: string): void  { return this.control.saveWebSearchCredential(providerId, apiKey, nowIso); }
+  clearWebSearchCredential(providerId: string): void  { return this.control.clearWebSearchCredential(providerId); }
+  setting(settingId: string): { value: string; updatedAt: string } | undefined  { return this.control.setting(settingId); }
+  setSetting(settingId: string, value: string, nowIso: string): void  { return this.control.setSetting(settingId, value, nowIso); }
+  clearSetting(settingId: string): void  { return this.control.clearSetting(settingId); }
   scenarioSnapshot(runId: string): { id: string; scenario_id: string; hash: string; content: unknown }  { return this.scenarios.scenarioSnapshot(runId); }
   sourceDocuments(snapshotId: string): Array<{ id: string; title: string; text: string; hash: string }>  { return this.scenarios.sourceDocuments(snapshotId); }
   recordExport(runId: string, exportId: string, fileHashes: Map<string, string>, createdAt: string, audience: 'public' | 'operator_audit' | 'delegate_private' = 'operator_audit'): void  { return this.exportRows.recordExport(runId, exportId, fileHashes, createdAt, audience); }

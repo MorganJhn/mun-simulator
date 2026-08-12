@@ -254,8 +254,23 @@ export type DelegateDebug = {
 };
 
 export type RuntimeSettings = {
-  provider: ProviderConfig & { id: string; apiKeyConfigured: boolean };
+  provider: ProviderConfig & { id: string; apiKeyConfigured: boolean; credentialOrigin: 'environment' | 'settings' | 'none'; credentialUpdatedAt?: string };
+  webSearch: { exa: boolean; tavily: boolean; brave: boolean; serper: boolean; firecrawl: boolean; searxng: boolean };
+  settings: SettingView[];
   runtime: { host: string; port: number };
+};
+
+export type SettingView = {
+  id: string;
+  title: string;
+  description: string;
+  kind: 'secret' | 'string' | 'integer' | 'boolean' | 'select';
+  secret: boolean;
+  section: string;
+  source: 'environment' | 'settings' | 'none';
+  configured: boolean;
+  updatedAt?: string;
+  value?: string;
 };
 
 export type DraftSettings = { provider: ProviderConfig; limits: Limits; messaging: MessagingSettings; diplomacy: DiplomacySettings };

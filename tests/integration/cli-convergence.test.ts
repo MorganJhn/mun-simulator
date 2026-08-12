@@ -15,7 +15,7 @@ import { spawnSync } from 'node:child_process';
 import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 
-const SCENARIOS = resolve(process.cwd(), 'scenarios');
+const SCENARIOS = resolve(process.cwd(),'tests/fixtures/scenarios');
 
 function cli(dbPath: string, args: string[]): { value: unknown; status: number } {
   const result = spawnSync(process.execPath, ['--import', 'tsx', 'apps/cli/src/index.ts', ...args], {

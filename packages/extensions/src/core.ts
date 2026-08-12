@@ -1,7 +1,9 @@
 import { TOOL_NAMES, ToolSchemas } from '../../contracts/src/tools.js';
-import { HARNESS_EXTENSION_API_VERSION, type DelegationRights, type ProcedurePrimitiveManifest } from '../../contracts/src/extensions.js';
+import { HARNESS_EXTENSION_API_VERSION, type DelegationRights, type ProcedurePrimitiveManifest, type SettingManifest } from '../../contracts/src/extensions.js';
 import { INVOCATIONS } from '../../domain/src/invocation-registry.js';
+import { toolError } from '../../domain/src/tools.js';
 import { OpenCodeGoAdapter } from '../../providers/src/opencode-go.js';
+import { createWebSearchClient, webSearchToolSchema, WebSearchConfigurationError, type WebSearchClient } from '../../web-search/src/index.js';
 import { HarnessExtensionRegistry } from './registry.js';
 
 const version = '1.0.0';
@@ -64,6 +66,65 @@ export function registerCoreExtensions(registry: HarnessExtensionRegistry): Harn
     sideEffect: tool.startsWith('read_') || tool === 'search_sources' || tool === 'inspect_current_state' ? 'read' : ['end_preparation', 'end_turn', 'raise_motion', 'cast_vote', 'request_floor', 'give_speech', 'raise_point', 'answer_point', 'submit_room_turn', 'request_cotw_floor', 'give_cotw_speech', 'present_draft_resolution', 'ask_draft_resolution_question', 'answer_draft_resolution_question'].includes(tool) ? 'terminal' : 'write',
     resultVisibility: 'delegate_private', invocationReasons: reasonsByTool.get(tool) ?? [], defaultEnabled: true,
     cost: { unit: 'calls', amount: 1, scenarioLimitConfigurable: true },
+  });
+
+  registry.registerToolProvider({
+    id: 'web.search-provider',
+    title: 'Web search provider',
+    description: 'Multi-provider live web search for delegate research: Exa, Tavily, Brave, Serper, Firecrawl, or a self-hosted SearXNG. Credentials resolve from the process environment (EXA_API_KEY, TAVILY_API_KEY, BRAVE_API_KEY, SERPER_API_KEY, FIRECRAWL_API_KEY, or SEARXNG_BASE_URL) or the operator-configured Settings credential, and are never logged or exported.',
+    version, apiVersion,
+    fields: [
+      { key: 'provider', label: 'Provider', kind: 'select', options: ['exa', 'tavily', 'brave', 'serper', 'firecrawl', 'searxng'].map((value) => ({ value, label: value })), description: 'Explicit provider; auto-selects the first configured provider when omitted.' },
+      { key: 'max_results', label: 'Default result count', kind: 'integer', minimum: 1, maximum: 10, defaultValue: 6, advanced: true },
+      { key: 'include_content', label: 'Include page content', kind: 'boolean', defaultValue: false, advanced: true },
+      { key: 'timeout_seconds', label: 'Per-call timeout (seconds)', kind: 'integer', minimum: 1, maximum: 120, defaultValue: 30, advanced: true },
+    ],
+    credentialProfileSupported: false,
+  }, (configuration, context) => createWebSearchClient(configuration, context?.resolveSetting === undefined ? {} : { resolveSetting: context.resolveSetting }));
+
+  // §settings: every config item the Settings page renders is a registered
+  // SettingManifest — the generic store, routes, and UI do the rest.
+  const webSearchSetting = (providerId: 'exa' | 'tavily' | 'brave' | 'serper' | 'firecrawl', title: string, envKey: string): SettingManifest => ({
+    id: `websearch.${providerId}.api-key`, title: `${title} API key`, description: `Server-held key for the ${title} web search provider.`, kind: 'secret', section: 'websearch', envKey, secret: true, minLength: 1, maxLength: 4096, version, apiVersion,
+  });
+  registry.registerSetting(webSearchSetting('exa', 'Exa', 'EXA_API_KEY'));
+  registry.registerSetting(webSearchSetting('tavily', 'Tavily', 'TAVILY_API_KEY'));
+  registry.registerSetting(webSearchSetting('brave', 'Brave Search', 'BRAVE_API_KEY'));
+  registry.registerSetting(webSearchSetting('serper', 'Serper', 'SERPER_API_KEY'));
+  registry.registerSetting(webSearchSetting('firecrawl', 'Firecrawl', 'FIRECRAWL_API_KEY'));
+  registry.registerSetting({ id: 'websearch.searxng.base-url', title: 'SearXNG base URL', description: 'Base URL of a self-hosted SearXNG instance (keyless).', kind: 'string', section: 'websearch', envKey: 'SEARXNG_BASE_URL', secret: false, minLength: 1, maxLength: 2048, version, apiVersion });
+  registry.registerSetting({ id: 'provider.opencode-go-v1.api-key', title: 'Model provider API key', description: 'Server-held key for OpenCode Go provider runs and probes. Stored in the dedicated provider credential table; only its presence, source, and updated-at are reported.', kind: 'secret', section: 'provider', envKey: 'OPENCODE_GO_API_KEY', secret: true, minLength: 1, maxLength: 4096, version, apiVersion });
+
+  registry.registerTool({
+    id: 'web.search',
+    name: 'web_search',
+    title: 'Web search',
+    description: 'Search the live web for current information through the operator-configured provider. Returns compact, cited results; optional recency filtering and inline page content where the provider supports them.',
+    version, apiVersion, category: 'research',
+    inputSchema: webSearchToolSchema,
+    sideEffect: 'read',
+    resultVisibility: 'delegate_private',
+    invocationReasons: ['preparation_research', 'preparation_finalize', 'backroom_diplomacy', 'crisis_response', 'substream_room_turn', 'draft_resolution_presentation'],
+    defaultEnabled: false,
+    providerDependencyId: 'web.search-provider',
+    cost: { unit: 'calls', amount: 1, scenarioLimitConfigurable: true },
+  }, async (input, provider) => {
+    const client = provider as WebSearchClient;
+    const args = input.arguments as { query?: unknown; max_results?: unknown; include_content?: unknown; recency?: unknown };
+    try {
+      const response = await client.search({
+        query: String(args.query ?? ''),
+        ...(args.max_results === undefined ? {} : { maxResults: Number(args.max_results) }),
+        includeContent: args.include_content === true,
+        ...(args.recency === undefined ? {} : { recency: String(args.recency) as 'day' | 'week' | 'month' | 'year' }),
+        signal: input.signal,
+      });
+      return { ok: true, data: { query: String(args.query ?? ''), provider: response.provider, results: response.results, ...(response.providerNote === undefined ? {} : { providerNote: response.providerNote }) } };
+    } catch (error) {
+      if (error instanceof WebSearchConfigurationError) return toolError('provider_failure', error.message, false);
+      if (input.signal.aborted) throw error;
+      return toolError('provider_failure', error instanceof Error ? error.message : String(error), true);
+    }
   });
 
   registry.registerModelProvider({

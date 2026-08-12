@@ -91,7 +91,7 @@ function concreteUrl(path: string): string {
 async function boot() {
   const root = mkdtempSync(join(tmpdir(), 'mun-matrix-'));
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
-  const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+  const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
   const server = buildServer(app);
   return { store, app, server };
 }
@@ -129,17 +129,23 @@ describe('API route-security matrix (§9)', () => {
     const routes = parseRouteTable(server.printRoutes());
     const operatorRoutes = routes.filter((route) => ROUTE_SECURITY[`${route.method} ${route.path}`] === 'operator' && !SSE_PATHS.has(route.path));
     expect(operatorRoutes.length).toBeGreaterThan(20);
+    // Probe each route with its OWN method: a PUT/DELETE-only path must not
+    // be probed as GET (Fastify would 404 before the operator gate). Body
+    // routes send an empty payload — schema validation may reject it with
+    // 400 first, which the matrix treats as a valid rejection.
     for (const route of operatorRoutes) {
       const url = concreteUrl(route.path);
-      const anonymous = await server.inject(route.method === 'POST'
-        ? { method: 'POST', url, payload: {}, headers: { 'idempotency-key': 'matrix-key' } }
-        : { method: 'GET', url, headers: { 'idempotency-key': 'matrix-key' } });
+      const injectProbe = (headers: Record<string, string>) => {
+        const method = route.method as 'GET' | 'POST' | 'PUT' | 'DELETE';
+        return method === 'GET'
+          ? server.inject({ method: 'GET', url, headers: { 'idempotency-key': 'matrix-key', ...headers } })
+          : server.inject({ method, url, payload: {}, headers: { 'idempotency-key': 'matrix-key', ...headers } });
+      };
+      const anonymous = await injectProbe({});
       // Rejected: 403 from the operator gate, or 400 when Fastify schema
       // validation runs first. Never 2xx (data served) or 500.
       expect([403, 400], `${route.method} ${url} anonymous`).toContain(anonymous.statusCode);
-      const authenticated = await server.inject(route.method === 'POST'
-        ? { method: 'POST', url, payload: {}, headers: { 'idempotency-key': 'matrix-key', authorization: `Bearer ${OPERATOR_TOKEN}` } }
-        : { method: 'GET', url, headers: { 'idempotency-key': 'matrix-key', authorization: `Bearer ${OPERATOR_TOKEN}` } });
+      const authenticated = await injectProbe({ authorization: `Bearer ${OPERATOR_TOKEN}` });
       expect(authenticated.statusCode, `${route.method} ${url} authenticated`).not.toBe(403);
       expect(authenticated.statusCode, `${route.method} ${url} authenticated`).not.toBe(500);
     }

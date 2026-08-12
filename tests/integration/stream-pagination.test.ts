@@ -21,7 +21,7 @@ let seedOrdinal = 0;
 async function setup() {
   const root = mkdtempSync(join(tmpdir(), 'mun-stream-'));
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
-  const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+  const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
   const run = await app.createRun({ scenarioId: 'smoke-paros', mockProfile: 'happy_path', seed: 'stream' });
   return { store, app, run };
 }

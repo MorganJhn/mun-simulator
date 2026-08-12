@@ -1,5 +1,7 @@
 import type { DelegateView, InvocationReason, MotionView, ParticipationWindowKind, ProceduralPhase, RunView, TraceEvent, ChairCommandView } from '../../contracts/src/index.js';
+import type { ProviderToolCall, ProviderAdapter } from '../../providers/src/index.js';
 import { ActivityExecutor, isDeferredAnswer, type AttemptContext, type DeferredAnswer } from './activity-executor.js';
+import type { ToolLoopResult } from './execution/tool-loop.js';
 import { settleActivities, toExecutionError, STOP_NOW_REASON, type ActivitySettlement } from './execution.js';
 import { StepCommitter, type CommitResult, type ProceduralState } from './step-committer.js';
 import { reduceBallot, reduceMotionValidation, reduceMotionWindow, reducePreparation, reduceReset, type StepDecision } from './resolution-reducer.js';
@@ -11,7 +13,6 @@ import { ChairCommandService, chairCommandView, type ChairCommandContext } from 
 import { DelegateControlService } from './delegate-control-service.js';
 import { RuntimeEventService } from './runtime-event-service.js';
 import { SqliteRuntimeDeliveryBroker } from './runtime-delivery-broker.js';
-import type { ProviderAdapter } from '../../providers/src/index.js';
 import { HarnessDatabase, SqliteDocumentRepository, SqliteRuntimeEventStore, type CommitEffects } from '../../persistence/src/index.js';
 import type { DocumentRepository } from '../../ports/src/index.js';
 import { assertTransition } from '../../domain/src/procedure.js';
@@ -21,6 +22,7 @@ import { toolsFor } from '../../domain/src/tools.js';
 import { compactionBrief } from '../../domain/src/context.js';
 import type { ResolutionPlan } from '../../domain/src/resolution-plan.js';
 import { ScheduledSessionService } from './scheduled-session-service.js';
+import { preparationPauseRegistry } from './preparation-pause-registry.js';
 import { delegationHasRight } from '../../domain/src/scenario-policy.js';
 
 type State = ProceduralState;
@@ -38,6 +40,7 @@ export class SimulationEngine {
   private readonly chairCommands: ChairCommandService;
   private readonly delegateControl: DelegateControlService;
   private readonly scheduledSessions: ScheduledSessionService;
+  private readonly spine: RuntimeEventService;
   constructor(private readonly store: HarnessDatabase, private readonly provider: ProviderAdapter, spine?: RuntimeEventService, documents: DocumentRepository = new SqliteDocumentRepository(store.db)) {
     this.documents = documents;
     this.delegateControl = new DelegateControlService(store, { currentStepId: (runId) => store.latestCommittedStepId(runId) });
@@ -45,7 +48,8 @@ export class SimulationEngine {
     // in-process through the broker without a projector — the API process's
     // poller owns projection for cross-process SSE delivery.
     const eventStore = new SqliteRuntimeEventStore(store.db);
-    this.executor = new ActivityExecutor(store, spine ?? new RuntimeEventService(eventStore, new SqliteRuntimeDeliveryBroker(eventStore), store), provider, this.delegateControl);
+    this.spine = spine ?? new RuntimeEventService(eventStore, new SqliteRuntimeDeliveryBroker(eventStore), store);
+    this.executor = new ActivityExecutor(store, this.spine, provider, this.delegateControl);
     this.committer = new StepCommitter(store, this.executor);
     this.chairCommands = new ChairCommandService(store, documents);
     this.scheduledSessions = new ScheduledSessionService(store);
@@ -159,6 +163,15 @@ export class SimulationEngine {
         if(this.attempt)this.executor.abandonAttempt(this.attempt,failure.message);
         return this.fencedResult(run);
       }
+      if (failure.kind === 'hold_required') {
+        // §hold: the run is paused at a session boundary; a step cannot run
+        // until the operator issues a Journey action. Abandon the attempt
+        // (never fail it), restore paused, and stop the loop.
+        if (this.attempt) this.executor.abandonAttempt(this.attempt, failure.message);
+        this.store.markRunPaused(runId);
+        this.spine.runStatusChanged(runId, 'running', 'paused');
+        return { outcome: 'paused', blockingReason: 'hold_requires_operator_action', retainedStepSeq: run.stepSeq, retainedPhase: run.phase };
+      }
       const failedAttempt=this.attempt;
       const hardStop=error as Error&{code?:string;delegateId?:string;kind?:string};const hardStopKind=hardStop.kind==='context_hard_stop'||hardStop.code==='context_hard_stop';
       if(this.attempt)this.executor.failAttempt(this.attempt,error instanceof Error?error:new Error(String(error)));
@@ -204,7 +217,10 @@ export class SimulationEngine {
       case 'motion_ballot': return await this.motionBallot(run, state);
       case 'session_execution': return await this.executeActiveSession(run, state);
       case 'session_hold':
-        throw new Error('A Committee Session hold requires an operator action.');
+        // §hold: advancing into a hold is NOT a failure — a Journey boundary
+        // action (continue/complete/voting-slate/rollback) is required. The
+        // classified error pauses the run (see advance's catch).
+        throw Object.assign(new Error('A Committee Session hold requires an operator action.'), { code: 'HOLD_REQUIRED' });
       case 'substantive_voting':
         return await this.substantiveVoting(run, state);
       case 'run_complete':
@@ -278,7 +294,7 @@ export class SimulationEngine {
     const overview = this.store.preparation.overview(run.id);
     const summaries = new Map(overview.delegates.map((item)=>[item.delegateId,item]));
     const preparationRound=this.store.preparation.beginRound(run.id,pending.map((delegate)=>delegate.id));
-    type PreparationSettlement = { delegate: DelegateView; result?: Awaited<ReturnType<ActivityExecutor['runToolLoop']>>; reason: 'preparation_research'|'preparation_finalize'; continuation: number; finalization: number; sourceReads: number; failure?: Error; skipped?: boolean };
+    type PreparationSettlement = { delegate: DelegateView; result?: Awaited<ReturnType<ActivityExecutor['runToolLoop']>>; reason: 'preparation_research'|'preparation_finalize'; continuation: number; finalization: number; sourceReads: number; failure?: Error; failureKind?: string; skipped?: boolean };
     const {answers,cancelled} = await this.executeParallel<DelegateView,PreparationSettlement>(pending,run,async(delegate)=>{
       const summary=summaries.get(delegate.id);
       const continuation=state.preparationContinuations[delegate.id]??0;
@@ -300,17 +316,37 @@ export class SimulationEngine {
         this.executor.completeActivity(this.attempt!,activity,{type:'terminal_action',summary:'Preparation allowance exhausted.'});
         return {delegate,reason,continuation,finalization,sourceReads};
       }
+      // §pause: the operator's pause aborts this delegate's in-flight
+      // opportunity immediately; the loop signal composes the attempt
+      // signal with the per-delegate pause signal.
+      const pauseSignal=preparationPauseRegistry.register(run.id,delegate.id);
       try{
-        const result=await this.executor.runToolLoop(this.attempt!,run,delegate,reason,`opp_prepare_${run.stepSeq+1}_${delegate.id}`,continuation,sourceReads,finalization);
+        const result=await this.executor.runToolLoop(this.attempt!,run,delegate,reason,`opp_prepare_${run.stepSeq+1}_${delegate.id}`,continuation,sourceReads,finalization,false,pauseSignal);
         return {delegate,result,reason,continuation,finalization,sourceReads};
       }catch(error){
+        if(pauseSignal.aborted){
+          this.executor.skipActivity(this.attempt!,activity,'actor_unavailable');
+          this.store.preparation.setDelegateStatus(run.id,delegate.id,'paused',null);
+          return {delegate,reason,continuation,finalization,sourceReads,skipped:true};
+        }
         const failure=error instanceof Error?error:new Error(String(error));
         const code=String((failure as Error&{code?:string}).code??'provider_transport');
-        const retryable=!['provider_request_rejected','provider_configuration','tool_unavailable'].includes(code);
-        const kind=code==='provider_timeout'||code==='opportunity_deadline_exceeded'?'provider_timeout':code==='provider_rate_limited'?'provider_rate_limited':code==='provider_unavailable'?'provider_unavailable':code==='provider_request_rejected'||code==='provider_configuration'||code==='tool_unavailable'?'provider_configuration':'provider_transport';
-        this.store.preparation.recordProviderIncident({runId:run.id,delegateId:delegate.id,invocationId:null,failureKind:kind,retryCount:run.config.provider.maxAttempts??3,retryable,message:failure.message});
-        this.store.preparation.setDelegateStatus(run.id,delegate.id,kind==='provider_configuration'?'blocked_provider':'validation_flagged',null);
-        return {delegate,reason,continuation,finalization,sourceReads,failure};
+        // A rejected request (4xx) is usually transient model noise, not an
+        // operator configuration error — only auth rejections (401/403)
+        // count as configuration. Everything else gets another round.
+        const authRejected=code==='provider_request_rejected'&&/401|403/.test(failure.message);
+        const configRejected=code==='provider_configuration'||code==='tool_unavailable'||authRejected;
+        const kind=configRejected?'provider_configuration':code==='provider_timeout'||code==='opportunity_deadline_exceeded'?'provider_timeout':code==='provider_rate_limited'?'provider_rate_limited':code==='provider_unavailable'?'provider_unavailable':'provider_transport';
+        this.store.preparation.recordProviderIncident({runId:run.id,delegateId:delegate.id,invocationId:null,failureKind:kind,retryCount:run.config.provider.maxAttempts??3,retryable:!configRejected,message:failure.message});
+        // §recovery: park the delegate only after 3 consecutive failures (or
+        // an auth/config rejection) — a single transient failure must never
+        // kill a delegate for the rest of preparation.
+        this.store.preparation.recordDelegateFailure(run.id,delegate.id);
+        const failureCount=this.store.preparation.overview(run.id).delegates.find((item)=>item.delegateId===delegate.id)?.failureCount??1;
+        this.store.preparation.setDelegateStatus(run.id,delegate.id,configRejected||failureCount>=3?'blocked_provider':'validation_flagged',null);
+        return {delegate,reason,continuation,finalization,sourceReads,failure,failureKind:kind};
+      }finally{
+        preparationPauseRegistry.release(run.id,delegate.id);
       }
     });
     if(cancelled)return this.cancelledResult(run);
@@ -323,19 +359,33 @@ export class SimulationEngine {
       const decision=reducePreparation({run,state,delegate:answer.delegate,reason:answer.reason,continuation:answer.continuation,finalization:answer.finalization,sourceReads:answer.sourceReads,...(answer.result?{result:answer.result}:{})});
       events.push(...decision.events);
       effects.memoryWrites!.push(...(decision.effects?.memoryWrites??[]));
-      if(state.prepared.includes(answer.delegate.id))this.store.preparation.setDelegateStatus(run.id,answer.delegate.id,answer.result?.budgetExhausted||answer.result?.rawResponse.safeOutcome===true?'incomplete_budget_exhausted':'ready',null);
+      if(state.prepared.includes(answer.delegate.id)){
+        this.store.preparation.clearDelegateFailures(run.id,answer.delegate.id);
+        this.store.preparation.setDelegateStatus(run.id,answer.delegate.id,answer.result?.budgetExhausted||answer.result?.rawResponse.safeOutcome===true?'incomplete_budget_exhausted':'ready',null);
+      }
     }
-    const failures=this.store.preparation.recentInfrastructureFailures(run.id,60_000);
-    const affected=new Set(failures.map((row)=>String(row.delegate_id??''))).size;
-    const configFailure=failures.some((row)=>row.failure_kind==='provider_configuration');
-    const circuitOpen=configFailure||(failures.length>=3&&affected>=2)||(pending.length>0&&answers.filter((answer)=>answer.failure).length>=Math.ceil(pending.length/2));
+    // §circuit: round-local — a clean round re-arms, and only THIS round's
+    // failures can (re)open the circuit. Stale incidents must never pause a
+    // resumed run again.
+    const roundFailures=answers.filter((answer)=>answer.failure!==undefined);
+    const affected=new Set(roundFailures.map((answer)=>answer.delegate.id)).size;
+    const configFailure=roundFailures.some((answer)=>answer.failureKind==='provider_configuration');
+    if (roundFailures.length === 0) this.store.preparation.setProviderState(run.id, 'closed', null);
+    const circuitOpen=configFailure||(roundFailures.length>=3&&affected>=2)||(roundFailures.length>=2&&pending.length>0&&roundFailures.length>=Math.ceil(pending.length/2));
     if(circuitOpen){
       const reason=configFailure?'Provider configuration or capability mismatch.':'Provider infrastructure failures crossed the preparation safety threshold.';
       this.store.preparation.setProviderState(run.id,'open',reason);
       events.push(event('system','preparation.provider_paused',reason));
       return this.applyCommit(run,state,{type:'preparation.provider_paused',summary:reason,phase:'preparation',status:'paused',events,effects});
     }
-    if(state.prepared.length>=delegates.length){
+    // §review gate: open the operator review once every delegate is
+    // settled — prepared, parked on failures, budget-exhausted, or paused.
+    // A single stuck delegate must never lock the conference forever; the
+    // operator can accept_incomplete or return_for_revision from the hold.
+    const settledStatuses=new Set(['ready','incomplete_budget_exhausted','accepted_incomplete','validation_flagged','blocked_provider','paused','coverage_met']);
+    const settledByDelegate=new Map(this.store.preparation.overview(run.id).delegates.map((item)=>[item.delegateId,item.status]));
+    const allSettled=delegates.every((delegate)=>state.prepared.includes(delegate.id)||settledStatuses.has(settledByDelegate.get(delegate.id)??'not_started'));
+    if(allSettled){
       events.push(event('system','preparation.review_opened','Preparation is ready for operator review.'));
       return this.applyCommit(run,state,{type:'preparation.completed',summary:'Preparation review opened',phase:'preparation_review',status:'paused',events,effects});
     }
@@ -396,9 +446,31 @@ export class SimulationEngine {
       configuration: scenario.procedure.configuration,
     };
   }
+  /** §resilience: a conference-phase provider failure must not fail the
+   * whole run. The gateway has been observed to reject a valid request
+   * with a transient 400 (the client now retries bounded times); if the
+   * delegate still fails, record the incident, settle the opportunity
+   * with a fallback answer (abstain for ballots, no-action otherwise),
+   * and let the round commit — the delegate retries next opportunity.
+   * Cancellations (stop_now, sibling failure, deadline) still propagate. */
+  private settleConferenceAnswer(run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, required?: string[]): Promise<ToolLoopResult | DeferredAnswer> {
+    const attempt = this.attempt!;
+    return this.executor.delegateAnswer(attempt, run, delegate, reason, opportunityId, required).catch((error: unknown) => {
+      if (toExecutionError(error).kind === 'cancelled') throw error;
+      this.store.preparation.recordProviderIncident({ runId: run.id, delegateId: delegate.id, invocationId: null, failureKind: 'provider_transport', retryCount: run.config.provider.maxAttempts ?? 3, retryable: true, message: error instanceof Error ? error.message : String(error) });
+      const fallbackCall: ProviderToolCall = reason === 'procedural_vote'
+        ? { id: `fallback_${reason}_${opportunityId}`, name: 'cast_vote', arguments: { opportunity_id: opportunityId, ballot_id: 'ballot_current', choice: 'abstain' } }
+        : this.executor.safeResolution(reason, opportunityId).toolCalls[0] ?? { id: `fallback_${reason}_${opportunityId}`, name: 'end_turn', arguments: { opportunity_id: opportunityId, outcome: 'no_action' } };
+      return {
+        content: '', toolCalls: [fallbackCall], rawRequest: {}, rawResponse: { fallback: true },
+        usage: { inputTokens: 0, outputTokens: 0 }, modelContinuations: 1, sourceReads: 0, memoryWrites: [],
+      };
+    });
+  }
+
   private async motionWindow(run:RunView,state:State): Promise<CommitResult> {
     const delegates=this.store.delegates(run.id);
-    const { answers, cancelled, deferred } = await this.executeParallel(delegates, run, (delegate) => this.executor.delegateAnswer(this.attempt!,run,delegate,'motion_intent',`opp_motion_${run.stepSeq+1}_${delegate.id}`, delegates.map((item) => item.id)), ['motion_intent']);
+    const { answers, cancelled, deferred } = await this.executeParallel(delegates, run, (delegate) => this.settleConferenceAnswer(run, delegate, 'motion_intent', `opp_motion_${run.stepSeq+1}_${delegate.id}`, delegates.map((item) => item.id)), ['motion_intent']);
     if (cancelled) return this.cancelledResult(run);
     if (deferred) return this.deferredResult(run);
     const decision = reduceMotionWindow(run,state,delegates,answers,this.motionValidationContext(run,state));
@@ -413,7 +485,7 @@ export class SimulationEngine {
   private async motionBallot(run: RunView, state: State): Promise<CommitResult> {
     const scenario = this.store.scenario(run.id);
     const delegates = this.store.delegates(run.id).filter((delegate) => delegationHasRight(scenario, delegate, 'procedural_vote'));
-    const { answers, cancelled, deferred } = await this.executeParallel(delegates, run, (delegate) => this.executor.delegateAnswer(this.attempt!,run, delegate, 'procedural_vote', `opp_vote_${run.stepSeq+1}_${delegate.id}`, delegates.map((item) => item.id)), ['procedural_vote']);
+    const { answers, cancelled, deferred } = await this.executeParallel(delegates, run, (delegate) => this.settleConferenceAnswer(run, delegate, 'procedural_vote', `opp_vote_${run.stepSeq+1}_${delegate.id}`, delegates.map((item) => item.id)), ['procedural_vote']);
     if (cancelled) return this.cancelledResult(run);
     if (deferred) return this.deferredResult(run);
     const choices = answers.map((answer) => String(answer.toolCalls[0]?.arguments.choice ?? 'no'));
@@ -430,7 +502,7 @@ export class SimulationEngine {
     const scenario = this.store.scenario(run.id);
     const delegates = this.store.delegates(run.id).filter((delegate) => delegationHasRight(scenario, delegate, 'substantive_vote'));
     const ballotId = `${run.id}_substantive_${String(run.stepSeq + 1).padStart(6, '0')}`;
-    const { answers, cancelled, deferred } = await this.executeParallel(delegates, run, (delegate) => this.executor.delegateAnswer(this.attempt!, run, delegate, 'procedural_vote', `opp_substantive_${run.stepSeq + 1}_${delegate.id}`, delegates.map((item) => item.id)), ['procedural_vote']);
+    const { answers, cancelled, deferred } = await this.executeParallel(delegates, run, (delegate) => this.settleConferenceAnswer(run, delegate, 'procedural_vote', `opp_substantive_${run.stepSeq + 1}_${delegate.id}`, delegates.map((item) => item.id)), ['procedural_vote']);
     if (cancelled) return this.cancelledResult(run);
     if (deferred) return this.deferredResult(run);
     const votes = answers.map((answer, index) => { const raw = String(answer.toolCalls[0]?.arguments.choice ?? 'abstain'); return { delegateId: delegates[index]!.id, choice: (raw === 'yes' || raw === 'no' ? raw : 'abstain') as 'yes'|'no'|'abstain' }; });

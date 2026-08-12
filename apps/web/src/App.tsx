@@ -103,7 +103,7 @@ export function App() {
   const historicalStep = cursor.mode === 'historical' ? cursor.stepSeq : undefined;
   const [diagTab, setDiagTab] = useState<DiagTab>('state');
   const [selection, setSelection] = useState<InspectorSelection>({ kind: 'none' });
-  const [scenarioId, setScenarioId] = useState('paros-2024');
+  const [scenarioId, setScenarioId] = useState('');
   const [seed, setSeed] = useState('');
   const [mode, setMode] = useState<'mock' | 'provider'>('mock');
   const [mockProfile, setMockProfile] = useState<'happy_path' | 'no_action' | 'fault_injection'>('happy_path');
@@ -180,6 +180,15 @@ export function App() {
   useEffect(() => {
     if (!runId && runs.data?.[0]) { setRunId(runs.data[0].id); setSelectedRun(runs.data[0]); }
   }, [runId, runs.data]);
+  // The create-sheet selection must always resolve to a real scenario: the
+  // default is neutral and any stale id (e.g. from a removed scenario) is
+  // healed to the first available scenario as soon as the list loads.
+  useEffect(() => {
+    if (!scenarios.data?.length) return;
+    if (scenarios.data.some((item) => item.id === scenarioId)) return;
+    const first = scenarios.data[0];
+    if (first) setScenarioId(first.id);
+  }, [scenarioId, scenarios.data]);
   useEffect(() => { if (run.data) setSelectedRun(run.data); }, [run.data]);
   useEffect(() => { if (selectedRun) sessionStorage.setItem(selectedRunKey, JSON.stringify(selectedRun)); }, [selectedRun]);
   useEffect(() => { if (settings.data && !hasSavedDraft) setDraft(draftFromRuntime(settings.data)); }, [hasSavedDraft, settings.data]);
@@ -386,6 +395,41 @@ export function App() {
     }
   };
 
+  // §settings credential: the key is stored server-side (migration 051);
+  // only presence/source are ever read back. Saving clears the input in
+  // SettingsPage; a failure surfaces through the shared settings notice.
+  // §settings (first-class): generic value routes over registered
+  // SettingManifests. The value lives in the SettingsPage field only and
+  // never enters state here; notice text stays generic since App has no
+  // per-setting knowledge.
+  const saveSettingValue = async (settingId: string, value: string) => {
+    setPending('setting');
+    setSettingsNotice(undefined);
+    try {
+      await request(`/api/v1/settings/values/${encodeURIComponent(settingId)}`, { method: 'PUT', body: JSON.stringify({ value }) });
+      setSettingsNotice('Setting saved.');
+      void queryClient.invalidateQueries({ queryKey: runKeys.settings });
+    } catch (error) {
+      setSettingsNotice(error instanceof Error ? error.message : 'The setting could not be saved.');
+    } finally {
+      setPending(undefined);
+    }
+  };
+
+  const clearSettingValue = async (settingId: string) => {
+    setPending('setting');
+    setSettingsNotice(undefined);
+    try {
+      await request(`/api/v1/settings/values/${encodeURIComponent(settingId)}`, { method: 'DELETE' });
+      setSettingsNotice('Setting removed.');
+      void queryClient.invalidateQueries({ queryKey: runKeys.settings });
+    } catch (error) {
+      setSettingsNotice(error instanceof Error ? error.message : 'The setting could not be removed.');
+    } finally {
+      setPending(undefined);
+    }
+  };
+
   // The workspace is always omniscient (public view removed); no mode toggle.
 
   useEffect(() => {
@@ -522,6 +566,8 @@ export function App() {
               onSave={saveDefaults}
               onReset={resetDefaults}
               onProbe={() => void probeProvider()}
+              onSaveSettingValue={(settingId, value) => void saveSettingValue(settingId, value)}
+              onClearSettingValue={(settingId) => void clearSettingValue(settingId)}
             />
           </div>
         ) : null}

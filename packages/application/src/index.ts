@@ -22,7 +22,8 @@ import { RecoveryService } from './recovery-service.js';
 import { RunCoordinator, type AdvanceOptions } from './coordinator.js';
 import { SubstreamService } from './substream-service.js';
 import { RunLifecycleService, type CreateRunInput } from './run-lifecycle.js';
-import { ProviderConfigurationService, type ProviderProbeInput } from './provider-configuration.js';
+import { ProviderConfigurationService, type ProviderProbeInput, type SettingView } from './provider-configuration.js';
+import { preparationPauseRegistry } from './preparation-pause-registry.js';
 import { createCoreExtensionRegistry, setActiveHarnessExtensionRegistry, type HarnessExtensionRegistry } from '../../extensions/src/index.js';
 import type { ExtensionCatalog } from '../../contracts/src/extensions.js';
 import { ExportService } from './export-service.js';
@@ -237,9 +238,20 @@ export class HarnessApplication {
   createRunIdempotent(commandId: string, input: CreateRunInput): Promise<RunView> {
     return this.runs.createRunIdempotent(commandId, input);
   }
-  runtimeSettings(): {provider:{id:'opencode-go-v1';apiKeyConfigured:boolean;endpoint:string;model:string;reasoningEffort:string;timeoutSeconds:number;opportunityTimeoutSeconds:number;concurrency:number};runtime:{host:string;port:number}} {
+  runtimeSettings(): {provider:{id:'opencode-go-v1';apiKeyConfigured:boolean;credentialOrigin:'environment'|'settings'|'none';credentialUpdatedAt?:string;endpoint:string;model:string;reasoningEffort:string;timeoutSeconds:number;opportunityTimeoutSeconds:number;concurrency:number};webSearch:{exa:boolean;tavily:boolean;brave:boolean;serper:boolean;firecrawl:boolean;searxng:boolean};settings:SettingView[];runtime:{host:string;port:number}} {
     return this.providerConfig.runtimeSettings();
   }
+  /** §settings credential: store the operator-configured server-held API key. */
+  setProviderApiKey(apiKey: string): void { return this.providerConfig.setProviderApiKey(apiKey); }
+  clearProviderApiKey(): void { return this.providerConfig.clearProviderApiKey(); }
+  /** §web-search credential: store/clear the operator-configured
+   * server-held web-search provider key (Settings page). */
+  setWebSearchApiKey(providerId: string, apiKey: string): void { return this.providerConfig.setWebSearchApiKey(providerId, apiKey); }
+  clearWebSearchApiKey(providerId: string): void { return this.providerConfig.clearWebSearchApiKey(providerId); }
+  /** §settings (first-class): generic value routes over registered
+   * SettingManifests. */
+  setSettingValue(settingId: string, value: string): void { return this.providerConfig.setSettingValue(settingId, value); }
+  clearSettingValue(settingId: string): void { return this.providerConfig.clearSettingValue(settingId); }
   extensionCatalog(): ExtensionCatalog { return this.extensions.catalog(); }
   /** Legacy CLI path: run until the next natural boundary (deprecated: use v2 control). */
   async runToPause(runId: string): Promise<RunView> { return this.runs.runToPause(runId); }
@@ -342,12 +354,19 @@ export class HarnessApplication {
       const unresolved = this.preparationOverview(runId).delegates.filter((delegate) => delegate.status !== 'ready' && delegate.status !== 'accepted_incomplete');
       if (unresolved.length) throw new ConflictError('Resolve or explicitly accept every incomplete delegate before approval.', 'preparation_review_incomplete');
       this.store.preparation.queueIntervention({ runId, delegateId: null, kind: 'continue', commandId: input.commandId });
-      this.applyControl(runId, 'resume');
+      // §review: start_auto — the engine consumes the intervention and
+      // transitions to the conference only when a step actually runs;
+      // 'resume' (recovery) would leave the run paused forever.
+      this.applyControl(runId, 'start_auto');
       return this.preparationOverview(runId);
     }
     for (const delegate of selected) {
       const commandId = `${input.commandId}:${delegate.id}`;
       if (input.action === 'pause') {
+        // §pause: abort the in-flight opportunity immediately (the engine
+        // composes this per-delegate signal into the provider call), then
+        // park the delegate so later rounds skip it.
+        preparationPauseRegistry.abort(runId, delegate.id);
         this.store.preparation.setDelegateStatus(runId, delegate.id, 'paused', null);
         this.store.preparation.queueIntervention({ runId, delegateId: delegate.id, kind: 'pause', commandId });
       } else if (input.action === 'continue') {
@@ -370,10 +389,14 @@ export class HarnessApplication {
       this.store.preparation.appendSegment({ runId, delegateId: delegate.id, invocationId: null, channel: 'operator', ordinal: 0, content: input.text?.trim() || input.action.replaceAll('_', ' '), status: 'complete', relativeStartMs: 0, relativeEndMs: 0 });
     }
     if (input.action === 'pause' && !input.delegateIds?.length) this.applyControl(runId, 'pause_after_step');
-    if (input.action === 'continue' && !input.delegateIds?.length && run.status === 'paused') this.applyControl(runId, 'resume');
+    // A per-delegate continue from a paused run restarts the round so the
+    // delegate actually runs again (rounds settle all pending delegates).
+    if (input.action === 'continue' && run.status === 'paused' && run.phase === 'preparation') this.applyControl(runId, 'start_auto');
     if (input.action === 'return_for_revision' && run.phase === 'preparation_review') {
       this.store.preparation.queueIntervention({ runId, delegateId: null, kind: 'return_for_revision', commandId: `${input.commandId}:review` });
-      this.applyControl(runId, 'resume');
+      // §review: start_auto (see approve_review) — the revision round must
+      // actually run for the engine to process the decision.
+      this.applyControl(runId, 'start_auto');
     }
     return this.preparationOverview(runId);
   }

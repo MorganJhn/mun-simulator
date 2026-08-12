@@ -21,7 +21,7 @@ import { buildServer } from '../../apps/api/src/server.js';
 
 process.env.MUN_OPERATOR_TOKEN = 'export-idempotency-operator-token';
 
-const SCENARIOS = resolve(process.cwd(), 'scenarios');
+const SCENARIOS = resolve(process.cwd(),'tests/fixtures/scenarios');
 
 interface ExportRowView {
   id: string;

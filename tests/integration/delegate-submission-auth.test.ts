@@ -19,7 +19,7 @@ import type { RunView } from '../../packages/contracts/src/index.js';
 
 const OPERATOR_TOKEN = 'delegate-submission-operator';
 process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;
-const SCENARIOS = resolve(process.cwd(), 'scenarios');
+const SCENARIOS = resolve(process.cwd(),'tests/fixtures/scenarios');
 
 interface Fixture {
   store: HarnessDatabase;

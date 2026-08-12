@@ -43,7 +43,7 @@ describe('API response schemas (§API-04)', () => {
   async function boot() {
     const root = mkdtempSync(join(tmpdir(), 'mun-api-schema-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
     const server = await buildServer(app);
     const created = await server.inject({
       method: 'POST', url: '/api/v1/runs',

@@ -371,6 +371,7 @@ function AgentWindow({
   paused,
   busy,
   canIntervene,
+  prepPhase,
   onSelect,
   onEvent,
   onNudge,
@@ -388,6 +389,9 @@ function AgentWindow({
   paused: boolean;
   busy: boolean;
   canIntervene: boolean;
+  /** Prep phases keep thinking blocks expanded — they are the observable
+   * proxy for output tokens while monitoring. */
+  prepPhase: boolean;
   onSelect: () => void;
   onEvent: (item: TimelineItem) => void;
   onNudge: (task: PreparationTask, text: string) => Promise<void>;
@@ -407,7 +411,7 @@ function AgentWindow({
   }, [items.length, latestItem?.status, latestItem?.summary]);
 
   return (
-    <article className={`prep-agent-window${selected ? ' is-selected' : ''}${failures > 0 ? ' is-attention' : ''}`}>
+    <article className={`prep-agent-window${selected ? ' is-selected' : ''}${failures > 0 && !ready ? ' is-attention' : ''}`}>
       <button type="button" className="prep-agent-window__header" onClick={onSelect}>
         <FlagAvatar country={delegate.country} size={22} />
         <span className="prep-agent-window__identity">
@@ -434,7 +438,7 @@ function AgentWindow({
             </article>
           );
           if (entry.kind === 'reasoning') return (
-            <details key={entry.id} className="prep-transcript-reasoning">
+            <details key={entry.id} className="prep-transcript-reasoning" open={prepPhase}>
               <summary><Brain size={13} /><span>Thinking</span><ChevronRight size={12} /></summary>
               <div className="prep-transcript-reasoning__content">{renderMarkdown(entry.content ?? '')}</div>
             </details>
@@ -557,7 +561,6 @@ export function PreparationSurface({
   const [traceCollapsedIds, setTraceCollapsedIds] = useState<Set<string>>(() => new Set());
   const [monitoredIds, setMonitoredIds] = useState<string[]>(() => delegates.slice(0, 4).map((delegate) => delegate.id));
   const [confirmBlock, setConfirmBlock] = useState(false);
-  const autoStartedRun = useRef<string | null>(null);
   const { toast } = useToast();
 
   useEffect(() => {
@@ -603,11 +606,9 @@ export function PreparationSurface({
       ...(summary.committedAt !== undefined ? { committedAt: summary.committedAt } : {}),
     };
   }, [selectedTraceReasoning, traceActivity.data, traceActivityDetail.data]);
-  useEffect(() => {
-    if (!run || run.phase !== 'preparation' || run.status !== 'paused' || run.stepSeq !== 0 || preparation.isLoading || autoStartedRun.current === run.id) return;
-    autoStartedRun.current = run.id;
-    onRunPreparation();
-  }, [onRunPreparation, preparation.isLoading, run]);
+  // §operator control: preparation NEVER auto-starts — the operator must
+  // press "Start preparation" explicitly. No effect here; the run sits
+  // paused at step 0 until the operator decides.
   const positionPaper = useMemo(
     () => documents.find((document) => document.documentType === 'position_paper' && document.ownerDelegateId === selectedDelegateId),
     [documents, selectedDelegateId],
@@ -911,6 +912,7 @@ export function PreparationSurface({
                   paused={preparationByDelegate.get(delegate.id)?.paused ?? false}
                   busy={busy}
                   canIntervene={run?.phase === 'preparation' && activeController(delegate.id) === 'agent'}
+                  prepPhase={run?.phase === 'preparation' || run?.phase === 'preparation_review'}
                   onSelect={() => { setSelectedDelegateId(delegate.id); setTraceSelection(undefined); setInspectorOpen(true); }}
                   onEvent={openTimelineItem}
                   onNudge={(task, text) => nudgeDelegate(delegate, task, text)}

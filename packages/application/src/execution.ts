@@ -22,6 +22,7 @@ export type ExecutionFailureKind =
   | 'provider_request_rejected'
   | 'cancelled'
   | 'fenced'
+  | 'hold_required'
   | 'lease_lost'
   | 'context_hard_stop'
   | 'validation_failure'
@@ -45,6 +46,9 @@ export class ExecutionError extends Error {
 
 /** Error codes produced by the harness that map to a failure kind. */
 const CODE_KINDS: Record<string, ExecutionFailureKind> = {
+  // §hold: a step cannot run until the operator issues a Journey boundary
+  // action — classified so advance() pauses instead of failing the run.
+  HOLD_REQUIRED: 'hold_required',
   fencing: 'fenced',
   fence: 'fenced',
   worker_fenced: 'fenced',

@@ -3,7 +3,7 @@ import { ArrowRight, Check, GitBranch, LockKeyhole, RotateCcw } from 'lucide-rea
 import type { Run } from '../../types.js';
 import type { CommitteeDocumentView } from '../../types.js';
 import { apiRequest } from '../../api/client.js';
-import { useJourney, useJourneyNode } from '../../api/journey-queries.js';
+import { useJourney, useJourneyNode, type Journey } from '../../api/journey-queries.js';
 import { queryClient } from '../../query.js';
 import { runKeys } from '../../api/query-keys.js';
 import { Button } from '../ui/button.js';
@@ -19,7 +19,12 @@ export function JourneySurface({run,documents}:{run:Run|undefined;documents:Comm
   const selectedFuture=useMemo(()=>data?.future.find(item=>item.definitionId===selected),[data,selected]);
   const selectedCheckpoint=useMemo(()=>data?.checkpoints.find(item=>item.id===selected),[data,selected]);
   const node=useJourneyNode(run?.id,selectedCheckpoint?.id);
-  const mutate=async(kind:'continue'|'complete'|'rollback'|'voting-slate',extra:Record<string,unknown>={})=>{if(!run||!data?.activeBranchId)return;const commandId=`journey_${crypto.randomUUID()}`;setPending(kind);setError(undefined);try{await apiRequest(`/api/v1/runs/${run.id}/journey/${kind}`,{method:'POST',headers:{'Idempotency-Key':commandId},body:JSON.stringify({commandId,expectedStepSeq:run.stepSeq,expectedPhase:run.phase,expectedActiveBranchId:data.activeBranchId,expectedScheduledSessionInstanceId:data.scheduledSession?.instanceId??null,...extra})});if(kind==='continue'||kind==='voting-slate'){const controlId=`journey_control_${crypto.randomUUID()}`;await apiRequest(`/api/v2/runs/${run.id}/control`,{method:'POST',headers:{'Idempotency-Key':controlId},body:JSON.stringify({action:'start_auto',executionMode:'continuous'})});}await Promise.all([queryClient.invalidateQueries({queryKey:['journey',run.id]}),queryClient.invalidateQueries({queryKey:runKeys.run(run.id)}),queryClient.invalidateQueries({queryKey:runKeys.all})]);}catch(value){setError(value instanceof Error?value.message:'Journey command failed.');}finally{setPending(undefined);}};
+  const mutate=async(kind:'continue'|'complete'|'rollback'|'voting-slate',extra:Record<string,unknown>={})=>{if(!run||!data?.activeBranchId)return;const commandId=`journey_${crypto.randomUUID()}`;setPending(kind);setError(undefined);try{// §stale-guard: the guard fields must describe the server's CURRENT
+  // committed state — re-fetch run + journey at click time instead of
+  // trusting render-time props (a rollback/continue just before this click
+  // changes activeBranchId and would 409 as stale_command).
+  const [freshRun,freshJourney]=await Promise.all([queryClient.fetchQuery({queryKey:runKeys.run(run.id),queryFn:()=>apiRequest<Run>(`/api/v1/runs/${run.id}`)}),queryClient.fetchQuery({queryKey:['journey',run.id],queryFn:()=>apiRequest<Journey>(`/api/v1/runs/${run.id}/journey`)})] as const);
+  await apiRequest(`/api/v1/runs/${run.id}/journey/${kind}`,{method:'POST',headers:{'Idempotency-Key':commandId},body:JSON.stringify({commandId,expectedStepSeq:freshRun.stepSeq,expectedPhase:freshRun.phase,expectedActiveBranchId:freshJourney.activeBranchId,expectedScheduledSessionInstanceId:freshJourney.scheduledSession?.instanceId??null,...extra})});if(kind==='continue'||kind==='voting-slate'){const controlId=`journey_control_${crypto.randomUUID()}`;await apiRequest(`/api/v2/runs/${run.id}/control`,{method:'POST',headers:{'Idempotency-Key':controlId},body:JSON.stringify({action:'start_auto',executionMode:'continuous'})});}await Promise.all([queryClient.invalidateQueries({queryKey:['journey',run.id]}),queryClient.invalidateQueries({queryKey:runKeys.run(run.id)}),queryClient.invalidateQueries({queryKey:runKeys.all})]);}catch(value){setError(value instanceof Error?value.message:'Journey command failed.');}finally{setPending(undefined);}};
   if(journey.isLoading)return <div className="journey-state"><i/><i/><i/></div>;
   if(journey.isError||!data)return <div className="journey-empty"><GitBranch size={22}/><strong>Journey unavailable</strong><p>The run timeline could not be loaded.</p><Button variant="outline" onClick={()=>void journey.refetch()}>Retry</Button></div>;
   const branches=data.branches.filter(item=>item.parent_branch_id!==null);

@@ -29,7 +29,34 @@ export class MemoryRepository {
   // §audit PERF-08: session history materializes from the canonical
   // provider_messages rows (committed, session-scoped, ordered) — the
   // history_json blob is never parsed/appended/reserialized on the hot path.
-  activeSessionInfo(runId:string,delegateId:string,phase:'preparation'|'conference'):{id:string;cursor:number;history:Array<{role:'system'|'user'|'assistant'|'tool';content:string;toolCalls?:Array<{id:string;name:string;arguments:Record<string,unknown>}>;toolCallId?:string}>}|undefined{const row=this.db.prepare("SELECT id,event_cursor FROM agent_sessions WHERE run_id=? AND delegate_id=? AND phase=? AND status='active' ORDER BY generation DESC LIMIT 1").get(runId,delegateId,phase) as {id:string;event_cursor:number}|undefined;if(!row)return undefined;const rows=this.db.prepare("SELECT role,normalized_content,normalized_payload_json FROM provider_messages WHERE session_id=? AND record_state='committed' ORDER BY created_at,message_order,id").all(row.id) as Array<{role:string;normalized_content:string;normalized_payload_json:string|null}>;const history:Array<{role:'system'|'user'|'assistant'|'tool';content:string;toolCalls?:Array<{id:string;name:string;arguments:Record<string,unknown>}>;toolCallId?:string}>=[];for(const message of rows){if(!['system','user','assistant','tool'].includes(message.role))continue;const item=message.normalized_payload_json?JSON.parse(message.normalized_payload_json) as Record<string,unknown>:{role:message.role,content:message.normalized_content};history.push({role:item.role as 'system'|'user'|'assistant'|'tool',content:String(item.content??''),...(item.toolCalls?{toolCalls:item.toolCalls as Array<{id:string;name:string;arguments:Record<string,unknown>}>}:{}),...(item.toolCallId?{toolCallId:String(item.toolCallId)}:{})});}return {id:row.id,cursor:row.event_cursor,history};}
+  activeSessionInfo(runId:string,delegateId:string,phase:'preparation'|'conference'):{id:string;cursor:number;history:Array<{role:'system'|'user'|'assistant'|'tool';content:string;toolCalls?:Array<{id:string;name:string;arguments:Record<string,unknown>}>;toolCallId?:string}>}|undefined{const row=this.db.prepare("SELECT id,event_cursor FROM agent_sessions WHERE run_id=? AND delegate_id=? AND phase=? AND status='active' ORDER BY generation DESC LIMIT 1").get(runId,delegateId,phase) as {id:string;event_cursor:number}|undefined;if(!row)return undefined;const rows=this.db.prepare("SELECT role,normalized_content,normalized_payload_json FROM provider_messages WHERE session_id=? AND record_state='committed' ORDER BY created_at,message_order,id").all(row.id) as Array<{role:string;normalized_content:string;normalized_payload_json:string|null}>;const history:Array<{role:'system'|'user'|'assistant'|'tool';content:string;toolCalls?:Array<{id:string;name:string;arguments:Record<string,unknown>}>;toolCallId?:string}>=[];for(const message of rows){if(!['system','user','assistant','tool'].includes(message.role))continue;const item=message.normalized_payload_json?JSON.parse(message.normalized_payload_json) as Record<string,unknown>:{role:message.role,content:message.normalized_content};history.push({role:item.role as 'system'|'user'|'assistant'|'tool',content:String(item.content??''),...(item.toolCalls?{toolCalls:item.toolCalls as Array<{id:string;name:string;arguments:Record<string,unknown>}>}:{}),...(item.toolCallId?{toolCallId:String(item.toolCallId)}:{})});}
+    // §API-contract normalization: the provider gateway requires every
+    // assistant tool_calls entry to be answered by a tool message, and
+    // every tool message to pair with a preceding tool_calls entry.
+    // Conversations interrupted mid-batch (or affected by the former
+    // mixed-batch drop) may carry unpaired entries — replaying them would
+    // make the next provider call fail deterministically with a 400. Drop
+    // unpaired entries here so a resumed run always sends a balanced
+    // request (an unanswered read call can simply be re-issued by the
+    // model).
+    const answeredIds=new Set(history.filter((message)=>message.role==='tool'&&message.toolCallId).map((message)=>message.toolCallId as string));
+    const rebuilt:Array<{role:'system'|'user'|'assistant'|'tool';content:string;toolCalls?:Array<{id:string;name:string;arguments:Record<string,unknown>}>;toolCallId?:string}>=[];
+    let lastAssistantIds:Set<string>|null=null;
+    for(const message of history){
+      if(message.role==='assistant'){
+        const toolCalls=(message.toolCalls??[]).filter((call)=>answeredIds.has(call.id));
+        lastAssistantIds=new Set(toolCalls.map((call)=>call.id));
+        rebuilt.push(toolCalls.length?{role:'assistant',content:message.content,toolCalls}:{role:'assistant',content:message.content});
+      }else if(message.role==='tool'){
+        if(!lastAssistantIds||!message.toolCallId||!lastAssistantIds.has(message.toolCallId))continue;
+        lastAssistantIds.delete(message.toolCallId);
+        rebuilt.push(message);
+      }else{
+        lastAssistantIds=null;
+        rebuilt.push(message);
+      }
+    }
+    return {id:row.id,cursor:row.event_cursor,history:rebuilt};}
 
   activeSession(runId:string,delegateId:string,phase:'preparation'|'conference'):{cursor:number;history:Array<{role:'system'|'user'|'assistant'|'tool';content:string;toolCalls?:Array<{id:string;name:string;arguments:Record<string,unknown>}>;toolCallId?:string}>}|undefined{const session=this.activeSessionInfo(runId,delegateId,phase);return session&&{cursor:session.cursor,history:session.history};}
 

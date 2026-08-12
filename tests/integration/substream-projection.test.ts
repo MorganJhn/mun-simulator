@@ -20,7 +20,7 @@ import { HarnessApplication } from '../../packages/application/src/index.js';
 import { SubstreamProjector } from '../../packages/application/src/substream-projector.js';
 import { SUBSTREAM_INVARIANTS, verifySubstreams } from '../../packages/application/src/substream-verifier.js';
 
-const SCENARIOS = resolve(process.cwd(), 'scenarios');
+const SCENARIOS = resolve(process.cwd(),'tests/fixtures/scenarios');
 
 /** The scripted substream-2024 mock run recipe shared by the CLI and tests. */
 function substreamScripting(): Record<number, { motionType: 'unmoderated_caucus'; purpose: string; totalDurationSeconds: number }> {

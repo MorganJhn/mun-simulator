@@ -22,7 +22,7 @@ async function setup(seed: string) {
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
   const app = new HarnessApplication(
     store,
-    resolve(process.cwd(), 'scenarios'),
+    resolve(process.cwd(),'tests/fixtures/scenarios'),
     join(root, 'exports'),
   );
   const run = await app.createRun({

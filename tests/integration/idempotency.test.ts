@@ -24,7 +24,7 @@ process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;
 async function setup() {
   const root = mkdtempSync(join(tmpdir(), 'mun-idem-'));
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
-  const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
+  const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
   const run = await app.createRun({ scenarioId: 'smoke-paros', mockProfile: 'happy_path', seed: 'idem' });
   const server = buildServer(app);
   await server.listen({ host: '127.0.0.1', port: 0 });
@@ -129,9 +129,9 @@ describe('command idempotency and transactional intent (§14)', () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-idem-xp-'));
     const dbPath = join(root, 'db.sqlite');
     const storeA = new HarnessDatabase(dbPath);
-    const appA = new HarnessApplication(storeA, resolve(process.cwd(), 'scenarios'), join(root, 'exports-a'), undefined, { pollIntervalMs: 0 });
+    const appA = new HarnessApplication(storeA, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports-a'), undefined, { pollIntervalMs: 0 });
     const storeB = new HarnessDatabase(dbPath);
-    const appB = new HarnessApplication(storeB, resolve(process.cwd(), 'scenarios'), join(root, 'exports-b'), undefined, { pollIntervalMs: 0 });
+    const appB = new HarnessApplication(storeB, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports-b'), undefined, { pollIntervalMs: 0 });
     try {
       const input = { scenarioId: 'smoke-paros', mockProfile: 'happy_path' as const, seed: 'idem-xproc' };
       // A reserves first (its reservation runs synchronously at call time);
@@ -154,9 +154,9 @@ describe('command idempotency and transactional intent (§14)', () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-idem-xp-'));
     const dbPath = join(root, 'db.sqlite');
     const storeA = new HarnessDatabase(dbPath);
-    const appA = new HarnessApplication(storeA, resolve(process.cwd(), 'scenarios'), join(root, 'exports-a'), undefined, { pollIntervalMs: 0 });
+    const appA = new HarnessApplication(storeA, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports-a'), undefined, { pollIntervalMs: 0 });
     const storeB = new HarnessDatabase(dbPath);
-    const appB = new HarnessApplication(storeB, resolve(process.cwd(), 'scenarios'), join(root, 'exports-b'), undefined, { pollIntervalMs: 0 });
+    const appB = new HarnessApplication(storeB, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports-b'), undefined, { pollIntervalMs: 0 });
     try {
       const input = { scenarioId: 'smoke-paros', seed: 'idem-body-a' };
       const run = await appA.createRunIdempotent('xproc-body', input);
@@ -173,9 +173,9 @@ describe('command idempotency and transactional intent (§14)', () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-idem-xp-'));
     const dbPath = join(root, 'db.sqlite');
     const storeA = new HarnessDatabase(dbPath);
-    const appA = new HarnessApplication(storeA, resolve(process.cwd(), 'scenarios'), join(root, 'exports-a'), undefined, { pollIntervalMs: 0 });
+    const appA = new HarnessApplication(storeA, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports-a'), undefined, { pollIntervalMs: 0 });
     const storeB = new HarnessDatabase(dbPath);
-    const appB = new HarnessApplication(storeB, resolve(process.cwd(), 'scenarios'), join(root, 'exports-b'), undefined, { pollIntervalMs: 0 });
+    const appB = new HarnessApplication(storeB, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports-b'), undefined, { pollIntervalMs: 0 });
     try {
       const input = { scenarioId: 'does-not-exist' };
       await expect(appA.createRunIdempotent('xproc-fail', input)).rejects.toThrow();
@@ -191,9 +191,9 @@ describe('command idempotency and transactional intent (§14)', () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-idem-xp-'));
     const dbPath = join(root, 'db.sqlite');
     const storeA = new HarnessDatabase(dbPath);
-    const appA = new HarnessApplication(storeA, resolve(process.cwd(), 'scenarios'), join(root, 'exports-a'), undefined, { pollIntervalMs: 0 });
+    const appA = new HarnessApplication(storeA, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports-a'), undefined, { pollIntervalMs: 0 });
     const storeB = new HarnessDatabase(dbPath);
-    const appB = new HarnessApplication(storeB, resolve(process.cwd(), 'scenarios'), join(root, 'exports-b'), undefined, { pollIntervalMs: 0 });
+    const appB = new HarnessApplication(storeB, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports-b'), undefined, { pollIntervalMs: 0 });
     try {
       const input = { scenarioId: 'smoke-paros', mockProfile: 'happy_path' as const, seed: 'idem-expired' };
       // A stale holder left a reservation whose lease has already lapsed.
@@ -234,9 +234,9 @@ describe('command idempotency and transactional intent (§14)', () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-idem-f0a-'));
     const dbPath = join(root, 'db.sqlite');
     const storeA = new HarnessDatabase(dbPath);
-    const appA = new HarnessApplication(storeA, resolve(process.cwd(), 'scenarios'), join(root, 'exports-a'), undefined, { pollIntervalMs: 0 });
+    const appA = new HarnessApplication(storeA, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports-a'), undefined, { pollIntervalMs: 0 });
     const storeB = new HarnessDatabase(dbPath);
-    const appB = new HarnessApplication(storeB, resolve(process.cwd(), 'scenarios'), join(root, 'exports-b'), undefined, { pollIntervalMs: 0 });
+    const appB = new HarnessApplication(storeB, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports-b'), undefined, { pollIntervalMs: 0 });
     try {
       const input = { scenarioId: 'smoke-paros', mockProfile: 'happy_path' as const, seed: 'idem-f0a' };
       // A dead holder left an EXPIRED reservation with generation 0.
@@ -261,7 +261,7 @@ describe('command idempotency and transactional intent (§14)', () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-idem-f0b-'));
     const dbPath = join(root, 'db.sqlite');
     const store = new HarnessDatabase(dbPath);
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
     try {
       const input = { scenarioId: 'smoke-paros', mockProfile: 'happy_path' as const, seed: 'idem-f0b' };
       const requestHash = sha256Canonical(input);
@@ -288,7 +288,7 @@ describe('command idempotency and transactional intent (§14)', () => {
   it('F0: a healthy long bootstrap renews its lease and is never taken over', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-idem-f0e-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
-    const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
+    const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
     try {
       const input = { scenarioId: 'smoke-paros', mockProfile: 'happy_path' as const, seed: 'idem-f0e' };
       // Bootstrap deliberately takes ~6x the lease TTL; the renewal loop

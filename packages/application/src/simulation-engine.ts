@@ -3,6 +3,7 @@ import type { ProviderToolCall, ProviderAdapter } from '../../providers/src/inde
 import { ActivityExecutor, isDeferredAnswer, type AttemptContext, type DeferredAnswer } from './activity-executor.js';
 import type { ToolLoopResult } from './execution/tool-loop.js';
 import { settleActivities, toExecutionError, STOP_NOW_REASON, type ActivitySettlement } from './execution.js';
+import { preparationFailureDisposition, settlementPolicy } from './execution/settlement-policy.js';
 import { StepCommitter, type CommitResult, type ProceduralState } from './step-committer.js';
 import { reduceBallot, reduceMotionValidation, reduceMotionWindow, reducePreparation, reduceReset, type StepDecision } from './resolution-reducer.js';
 import { planCompaction, planNextStep } from './resolution-planner.js';
@@ -329,29 +330,35 @@ export class SimulationEngine {
           this.store.preparation.setDelegateStatus(run.id,delegate.id,'paused',null);
           return {delegate,reason,continuation,finalization,sourceReads,skipped:true};
         }
-        const failure=error instanceof Error?error:new Error(String(error));
-        const code=String((failure as Error&{code?:string}).code??'provider_transport');
-        // A rejected request (4xx) is usually transient model noise, not an
-        // operator configuration error — only auth rejections (401/403)
-        // count as configuration. Everything else gets another round.
-        const authRejected=code==='provider_request_rejected'&&/401|403/.test(failure.message);
-        const configRejected=code==='provider_configuration'||code==='tool_unavailable'||authRejected;
-        const kind=configRejected?'provider_configuration':code==='provider_timeout'||code==='opportunity_deadline_exceeded'?'provider_timeout':code==='provider_rate_limited'?'provider_rate_limited':code==='provider_unavailable'?'provider_unavailable':'provider_transport';
-        this.store.preparation.recordProviderIncident({runId:run.id,delegateId:delegate.id,invocationId:null,failureKind:kind,retryCount:run.config.provider.maxAttempts??3,retryable:!configRejected,message:failure.message});
+        // §remediation §4/§20: classify from the typed error + structured
+        // HTTP metadata — never regex over the message. Transient provider
+        // noise increments the consecutive-failure count; config rejections
+        // and deterministic 4xx rejections park immediately; non-provider
+        // failures (validation bugs, fencing, invariants) propagate so the
+        // run fails loudly instead of becoming transport noise.
+        const failure = toExecutionError(error);
+        const disposition = preparationFailureDisposition(failure);
+        if (disposition.nonProvider) throw error;
+        const incidentKind = disposition.incidentKind ?? 'provider_transport';
+        this.store.preparation.recordProviderIncident({
+          runId: run.id, delegateId: delegate.id, invocationId: null, failureKind: incidentKind, retryCount: run.config.provider.maxAttempts ?? 3, retryable: !disposition.config && !disposition.deterministicRejection, message: failure.message,
+          details: { normalizedKind: failure.kind, originalCode: failure.code ?? null, httpStatus: failure.http?.status ?? null, fallbackUsed: false, responseSnippet: failure.http?.responseSnippet ?? null },
+        });
         // §recovery: park the delegate only after 3 consecutive failures (or
-        // an auth/config rejection) — a single transient failure must never
-        // kill a delegate for the rest of preparation.
+        // an auth/config rejection or deterministic 4xx) — a single transient
+        // failure must never kill a delegate for the rest of preparation.
         this.store.preparation.recordDelegateFailure(run.id,delegate.id);
         const failureCount=this.store.preparation.overview(run.id).delegates.find((item)=>item.delegateId===delegate.id)?.failureCount??1;
-        this.store.preparation.setDelegateStatus(run.id,delegate.id,configRejected||failureCount>=3?'blocked_provider':'validation_flagged',null);
-        return {delegate,reason,continuation,finalization,sourceReads,failure,failureKind:kind};
+        const park=disposition.config||disposition.deterministicRejection||failureCount>=3;
+        this.store.preparation.setDelegateStatus(run.id,delegate.id,park?'blocked_provider':'validation_flagged',null);
+        return {delegate,reason,continuation,finalization,sourceReads,failure,failureKind:incidentKind};
       }finally{
         preparationPauseRegistry.release(run.id,delegate.id);
       }
     });
     if(cancelled)return this.cancelledResult(run);
     const settledSummaries=new Map(this.store.preparation.overview(run.id).delegates.map((item)=>[item.delegateId,item]));
-    this.store.preparation.completeRound(preparationRound.id,answers.map((answer)=>({delegateId:answer.delegate.id,task:settledSummaries.get(answer.delegate.id)?.currentTask??'research_foundation',status:answer.failure?'retry_scheduled':answer.skipped?(settledSummaries.get(answer.delegate.id)?.status==='incomplete_budget_exhausted'?'budget_exhausted':'completed'):'completed',generatedTokens:answer.result?.usage.outputTokens??0,...(answer.failure?{failureKind:String((answer.failure as Error&{code?:string}).code??'provider_transport')}:{}) ,summary:answer.failure?answer.failure.message:answer.skipped?'Delegate was skipped at a safe boundary.':'Preparation opportunity settled.'})));
+    this.store.preparation.completeRound(preparationRound.id,answers.map((answer)=>({delegateId:answer.delegate.id,task:settledSummaries.get(answer.delegate.id)?.currentTask??'research_foundation',status:answer.failure?'retry_scheduled':answer.skipped?(settledSummaries.get(answer.delegate.id)?.status==='incomplete_budget_exhausted'?'budget_exhausted':'completed'):'completed',generatedTokens:answer.result?.usage.outputTokens??0,...(answer.failure?{failureKind:answer.failureKind??'provider_transport'}:{}) ,summary:answer.failure?answer.failure.message:answer.skipped?'Delegate was skipped at a safe boundary.':'Preparation opportunity settled.'})));
     const events:ReturnType<typeof event>[]=[];
     const effects:CommitEffects={memoryWrites:[]};
     for(const answer of answers){
@@ -446,18 +453,25 @@ export class SimulationEngine {
       configuration: scenario.procedure.configuration,
     };
   }
-  /** §resilience: a conference-phase provider failure must not fail the
-   * whole run. The gateway has been observed to reject a valid request
-   * with a transient 400 (the client now retries bounded times); if the
-   * delegate still fails, record the incident, settle the opportunity
-   * with a fallback answer (abstain for ballots, no-action otherwise),
-   * and let the round commit — the delegate retries next opportunity.
-   * Cancellations (stop_now, sibling failure, deadline) still propagate. */
+  /** §remediation §4: a conference-phase provider failure settles ONLY when
+   * the typed settlement policy marks it recoverable (provider availability
+   * class, or the classified transient-gateway 400). On fallback: record the
+   * incident with its TRUE normalized kind + structured details, and settle
+   * the opportunity with a fallback answer (abstain for ballots, no-action
+   * otherwise) so the round commits and the delegate retries next
+   * opportunity. Cancellations, validation bugs, fencing, context hard
+   * stops, and unknown failures propagate — a broken conference must fail
+   * loudly, never silently abstain. */
   private settleConferenceAnswer(run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, required?: string[]): Promise<ToolLoopResult | DeferredAnswer> {
     const attempt = this.attempt!;
     return this.executor.delegateAnswer(attempt, run, delegate, reason, opportunityId, required).catch((error: unknown) => {
-      if (toExecutionError(error).kind === 'cancelled') throw error;
-      this.store.preparation.recordProviderIncident({ runId: run.id, delegateId: delegate.id, invocationId: null, failureKind: 'provider_transport', retryCount: run.config.provider.maxAttempts ?? 3, retryable: true, message: error instanceof Error ? error.message : String(error) });
+      const failure = toExecutionError(error);
+      const decision = settlementPolicy(failure, { phase: 'conference', reason });
+      if (decision.action === 'propagate') throw error;
+      this.store.preparation.recordProviderIncident({
+        runId: run.id, delegateId: delegate.id, invocationId: null, failureKind: decision.incidentKind, retryCount: run.config.provider.maxAttempts ?? 3, retryable: decision.retryable, message: failure.message,
+        details: { normalizedKind: failure.kind, originalCode: failure.code ?? null, httpStatus: failure.http?.status ?? null, fallbackUsed: true, responseSnippet: failure.http?.responseSnippet ?? null },
+      });
       const fallbackCall: ProviderToolCall = reason === 'procedural_vote'
         ? { id: `fallback_${reason}_${opportunityId}`, name: 'cast_vote', arguments: { opportunity_id: opportunityId, ballot_id: 'ballot_current', choice: 'abstain' } }
         : this.executor.safeResolution(reason, opportunityId).toolCalls[0] ?? { id: `fallback_${reason}_${opportunityId}`, name: 'end_turn', arguments: { opportunity_id: opportunityId, outcome: 'no_action' } };

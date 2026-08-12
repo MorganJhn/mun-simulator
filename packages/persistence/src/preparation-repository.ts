@@ -143,6 +143,11 @@ export class PreparationRepository {
   queueIntervention(input: { runId: string; delegateId: string | null; kind: InterventionKind; task?: PreparationTask | null; text?: string | null; commandId: string }): void {
     const prior = this.db.prepare('SELECT 1 FROM preparation_interventions WHERE run_id=? AND command_id=?').get(input.runId, input.commandId);
     if (prior) return;
+    // §remediation §16: one pending operator intent per (run, kind) — a
+    // stale queued approval must never silently resolve a LATER review
+    // (e.g. after a rollback forks a fresh branch).
+    const pending = this.db.prepare("SELECT 1 FROM preparation_interventions WHERE run_id=? AND delegate_id IS NULL AND kind=? AND status='queued' LIMIT 1").get(input.runId, input.kind);
+    if (pending) return;
     this.db.prepare('INSERT INTO preparation_interventions(id,run_id,delegate_id,kind,task,text,command_id,status,created_at) VALUES(?,?,?,?,?,?,?,\'queued\',?)')
       .run(`pi_${randomUUID().replaceAll('-', '')}`, input.runId, input.delegateId, input.kind, input.task ?? null, input.text ?? null, input.commandId, now());
   }
@@ -194,9 +199,9 @@ export class PreparationRepository {
     };
   }
 
-  recordProviderIncident(input: { runId: string; delegateId: string | null; invocationId: string | null; failureKind: string; retryCount: number; retryable: boolean; message: string }): void {
-    this.db.prepare('INSERT INTO preparation_provider_incidents(id,run_id,delegate_id,invocation_id,failure_kind,retry_count,retryable,message,created_at) VALUES(?,?,?,?,?,?,?,?,?)')
-      .run(`ppi_${randomUUID().replaceAll('-', '')}`, input.runId, input.delegateId, input.invocationId, input.failureKind, input.retryCount, input.retryable ? 1 : 0, input.message, now());
+  recordProviderIncident(input: { runId: string; delegateId: string | null; invocationId: string | null; failureKind: string; retryCount: number; retryable: boolean; message: string; details?: Record<string, unknown> }): void {
+    this.db.prepare('INSERT INTO preparation_provider_incidents(id,run_id,delegate_id,invocation_id,failure_kind,retry_count,retryable,message,details,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
+      .run(`ppi_${randomUUID().replaceAll('-', '')}`, input.runId, input.delegateId, input.invocationId, input.failureKind, input.retryCount, input.retryable ? 1 : 0, input.message, input.details && Object.keys(input.details).length > 0 ? JSON.stringify(input.details) : null, now());
   }
 
   recentInfrastructureFailures(runId: string, windowMs: number): Array<Record<string, unknown>> {

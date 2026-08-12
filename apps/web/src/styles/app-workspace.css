@@ -1194,6 +1194,15 @@
 .prep-agent-window__identity strong { font-size: 11.5px; font-weight: 650; }
 .prep-agent-window__identity small { color: var(--prep-ink-soft); font-size: 9px; }
 
+.prep-agent-window__tokens {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--accent);
+  font-family: var(--font-mono-canon);
+}
+.prep-agent-window__tokens svg { flex: none; }
+
 .prep-agent-window__state {
   display: grid;
   width: 22px;

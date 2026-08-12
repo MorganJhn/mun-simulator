@@ -18,7 +18,7 @@ import type { MockProfile } from '../packages/contracts/src/index.js';
 
 const root = mkdtempSync(join(tmpdir(), 'mun-baseline-'));
 const store = new HarnessDatabase(join(root, 'baseline.sqlite'));
-const app = new HarnessApplication(store, resolve(process.cwd(), 'scenarios'), join(root, 'exports'));
+const app = new HarnessApplication(store, resolve(process.cwd(), 'tests/fixtures/scenarios'), join(root, 'exports'));
 
 async function completeBounded(app: HarnessApplication, runId: string): Promise<void> {
   // advanceOneStep ignores desired_state, so a created run reads 'paused'

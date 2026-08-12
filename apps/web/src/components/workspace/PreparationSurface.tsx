@@ -23,6 +23,7 @@ import {
   X,
   UserRoundCog,
   Wrench,
+  Zap,
 } from 'lucide-react';
 import type { CommitteeDocumentView, Delegate, Invocation, InvocationTrace, PreparationTask, ProceduralState, Run, ToolCallRecord } from '../../types.js';
 import { useDocumentRevisions } from '../../api/document-queries.js';
@@ -98,6 +99,13 @@ const DOCUMENT_TABS: Array<{ id: PreparationDocument; label: string; icon: React
   { id: 'notes', label: 'Notes', icon: <NotebookPen size={14} /> },
   { id: 'position-paper', label: 'Position paper', icon: <FileText size={14} /> },
 ];
+
+/** Compact token-count formatting: 1_234 -> "1.2k", 12_345 -> "12k". */
+function compactNumber(value: number): string {
+  if (value < 1_000) return String(value);
+  const scaled = value / 1_000;
+  return `${scaled >= 10 ? Math.round(scaled) : Math.round(scaled * 10) / 10}k`;
+}
 
 function latestPreparationActivity(delegateId: string, invocations: Invocation[], liveActivities: LivePreparationActivity[]) {
   const live = liveActivities.find((item) => item.delegateId === delegateId);
@@ -371,6 +379,8 @@ function AgentWindow({
   paused,
   busy,
   canIntervene,
+  tokensUsed,
+  tokenBudget,
   prepPhase,
   onSelect,
   onEvent,
@@ -389,6 +399,9 @@ function AgentWindow({
   paused: boolean;
   busy: boolean;
   canIntervene: boolean;
+  /** Generated (output) tokens used vs the per-delegate preparation budget. */
+  tokensUsed: number;
+  tokenBudget: number;
   /** Prep phases keep thinking blocks expanded — they are the observable
    * proxy for output tokens while monitoring. */
   prepPhase: boolean;
@@ -417,6 +430,7 @@ function AgentWindow({
         <span className="prep-agent-window__identity">
           <strong>{delegate.country}</strong>
           <small>{active ? 'Working now' : ready ? 'Complete' : 'Standing by'} · {sourceReads} sources · {calls} actions{failures > 0 ? ` · ${failures} flags` : ''}</small>
+          <small className="prep-agent-window__tokens" title={`Generated tokens used / preparation token budget (${tokensUsed.toLocaleString()} / ${tokenBudget.toLocaleString()})`}><Zap size={9} />{compactNumber(tokensUsed)} / {compactNumber(tokenBudget)} tokens</small>
         </span>
         <span className={`prep-agent-window__state${active ? ' is-live' : ''}${controller !== 'agent' ? ' is-blocked' : ''}`}>
           {controller !== 'agent' ? <ShieldOff size={12} /> : active ? <LoaderCircle size={12} className="prep-spinner" /> : ready ? <Check size={12} /> : <CirclePause size={12} />}
@@ -615,6 +629,11 @@ export function PreparationSurface({
   );
   const paperRevisions = useDocumentRevisions(run?.id, positionPaper?.id);
   const currentPaper = paperRevisions.data?.at(-1);
+  const paperCharacters = useMemo(() => {
+    const content = currentPaper?.content;
+    if (!content) return 0;
+    return [content.title, content.topic ?? '', ...(content.preambulatoryClauses ?? []).map((clause) => clause.text), ...(content.operativeClauses ?? []).map((clause) => clause.text)].join('').length;
+  }, [currentPaper]);
   const preparationClosed = run !== undefined && run.phase !== 'preparation' && run.phase !== 'preparation_review';
   const preparationByDelegate = useMemo(() => new Map((preparation.data?.delegates ?? []).map((delegate) => [delegate.delegateId, delegate])), [preparation.data]);
   const prepared = useMemo(
@@ -912,6 +931,8 @@ export function PreparationSurface({
                   paused={preparationByDelegate.get(delegate.id)?.paused ?? false}
                   busy={busy}
                   canIntervene={run?.phase === 'preparation' && activeController(delegate.id) === 'agent'}
+                  tokensUsed={preparationByDelegate.get(delegate.id)?.generatedTokensUsed ?? 0}
+                  tokenBudget={preparationByDelegate.get(delegate.id)?.generatedTokenBudget ?? run?.config.limits.preparationGeneratedTokens ?? 0}
                   prepPhase={run?.phase === 'preparation' || run?.phase === 'preparation_review'}
                   onSelect={() => { setSelectedDelegateId(delegate.id); setTraceSelection(undefined); setInspectorOpen(true); }}
                   onEvent={openTimelineItem}
@@ -965,9 +986,9 @@ export function PreparationSurface({
                 ))}
               </nav>
               <div className="prep-document__meta">
-                {documentTab === 'research' ? <span>Revision {debug.data?.research.revision ?? 0} · {debug.data?.research.codePoints.toLocaleString() ?? 0} characters</span> : null}
-                {documentTab === 'notes' ? <span>Revision {debug.data?.notebook.revision ?? 0} · {debug.data?.notebook.codePoints.toLocaleString() ?? 0} characters</span> : null}
-                {documentTab === 'position-paper' ? <span>{positionPaper ? `Revision ${positionPaper.currentRevision} · ${positionPaper.status}` : 'Not created'}</span> : null}
+                {documentTab === 'research' ? <span>Revision {debug.data?.research.revision ?? 0} · {(debug.data?.research.codePoints ?? 0).toLocaleString()} / {(run?.config.limits.bankCodePoints ?? 0).toLocaleString()} characters</span> : null}
+                {documentTab === 'notes' ? <span>Revision {debug.data?.notebook.revision ?? 0} · {(debug.data?.notebook.codePoints ?? 0).toLocaleString()} / {(run?.config.limits.notebookCodePoints ?? 0).toLocaleString()} characters</span> : null}
+                {documentTab === 'position-paper' ? <span>{positionPaper ? `Revision ${positionPaper.currentRevision} · ${positionPaper.status} · ${paperCharacters.toLocaleString()} characters` : 'Not created'}</span> : null}
                 {debug.isFetching || paperRevisions.isFetching ? <span className="prep-live-label"><LoaderCircle size={11} className="prep-spinner" />Syncing</span> : <span className="prep-live-label">Live</span>}
               </div>
               <div className="prep-document__canvas">

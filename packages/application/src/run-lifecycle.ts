@@ -16,6 +16,7 @@ import { DelegationRoutingAdapter, DeterministicMockAdapter } from '../../provid
 import type { ChairCapabilities, ChairCommandRequest, ChairCommandView, MockProfile, RunConfig, RunView } from '../../contracts/src/index.js';
 import type { ControlAction, RunExecutionMode } from '../../domain/src/run-control.js';
 import type { WorkerLeaseRepository } from '../../ports/src/index.js';
+import { TimelineCommandService, type TimelineGuard } from './timeline-command-service.js';
 import { ConflictError, NotFoundError } from './errors.js';
 import { CreateRunIdempotency } from './create-run-idempotency.js';
 import { toExecutionError } from './execution.js';
@@ -150,11 +151,78 @@ export class RunLifecycleService {
   }
   private engine(run:RunView):SimulationEngine { const cached=this.engines.get(run.id);if(cached)return cached;const engine=this.engineFor(run.config,undefined,run.id);this.engines.set(run.id,engine);return engine; }
 
+  // §remediation §16: the review gate opens when every delegate is settled
+  // (prepared, budget-exhausted, validation-flagged, blocked, paused,
+  // coverage-met, or accepted); the automation approval mirrors the
+  // operator's review decisions: settled-but-not-ready delegates are
+  // marked `accepted_incomplete` (the same status change the operator's
+  // accept_incomplete command performs) and then the same durable
+  // `continue` intervention is queued. A delegate that is still working or
+  // not started keeps the gate closed.
+  private preparationSettleAndClear(runId: string): boolean {
+    const overview = this.store.preparation.overview(runId);
+    const settled = new Set(['ready', 'incomplete_budget_exhausted', 'accepted_incomplete', 'validation_flagged', 'blocked_provider', 'paused', 'coverage_met', 'prepared']);
+    const notReady = overview.delegates.filter((delegate) => delegate.status !== 'ready' && delegate.status !== 'accepted_incomplete');
+    if (notReady.some((delegate) => !settled.has(delegate.status))) return false;
+    for (const delegate of notReady) this.store.preparation.setDelegateStatus(runId, delegate.delegateId, 'accepted_incomplete', null);
+    return true;
+  }
+
   /** Legacy CLI path: run until the next natural boundary (deprecated: use v2 control). */
-  async runToPause(runId: string): Promise<RunView> { this.applyControl(runId, 'start_auto', 'boundary'); await this.coordinator.waitForIdle(runId); return this.getRun(runId); }
+  async runToPause(runId: string): Promise<RunView> {
+    // §remediation §16: the automation path drives the run until it pauses
+    // or completes. Two holds are operator decisions in the interactive
+    // UI; automation (CLI smoke/verify, tests) resolves them explicitly
+    // with the SAME durable commands the operator UI queues — the review
+    // approval (kind 'continue') and the between-session Journey
+    // continue/complete — never with `resume`. When the review hold is not
+    // approvable (working/not-started delegates), the gate stays closed
+    // and the run returns paused at preparation_review for the caller.
+    // Every other pause is a genuine boundary and stops the loop.
+    let guard = 0;
+    for (;;) {
+      // §remediation: a completed run (e.g. the Journey `complete` command
+      // from the previous loop iteration) returns immediately — control
+      // actions reject completed runs.
+      if (this.getRun(runId).status === 'completed') return this.getRun(runId);
+      this.applyControl(runId, 'start_auto', 'boundary');
+      await this.coordinator.waitForIdle(runId);
+      const run = this.getRun(runId);
+      if (run.status !== 'paused') return run;
+      if (run.phase === 'preparation_review') {
+        if (!this.preparationSettleAndClear(runId)) return run;
+        // Idempotent per (run, kind): one pending approval at a time.
+        this.store.preparation.queueIntervention({ runId, delegateId: null, kind: 'continue', commandId: `runToPause-approve-${randomUUID()}` });
+      } else if (run.phase === 'session_hold') {
+        this.resolveSessionHold(runId, run);
+      } else {
+        return run;
+      }
+      if (++guard > 40) throw new Error('runToPause did not clear the automatable holds.');
+    }
+  }
+
+  /** §remediation §16: resolve the between-session Journey hold with the
+   * same durable TimelineCommandService command the operator Journey UI
+   * queues — `continue` into the next scheduled session, or `complete`
+   * after the last session. The guard is taken from the freshly committed
+   * state (the hold commit is the current head). */
+  private resolveSessionHold(runId: string, run: RunView): void {
+    const state = this.store.state(runId) as { scheduleCursor?: number; scheduledSession?: { instanceId: string | null } | null };
+    const schedule = this.store.scenario(runId).conferenceSchedule.sessions;
+    const timeline = new TimelineCommandService(this.store);
+    const guard: TimelineGuard = {
+      expectedStepSeq: run.stepSeq,
+      expectedPhase: run.phase,
+      expectedActiveBranchId: run.activeBranchId ?? '',
+      expectedScheduledSessionInstanceId: state.scheduledSession?.instanceId ?? null,
+    };
+    if ((state.scheduleCursor ?? 0) >= schedule.length) timeline.complete(runId, guard);
+    else timeline.continue(runId, guard);
+  }
   /** Legacy CLI path: pause after the current step (deprecated: use v2 control). */
   async requestPause(runId: string): Promise<RunView> { this.applyControl(runId, 'pause_after_step'); return this.getRun(runId); }
-  /** Advance one step. The coordinator passes fencing opts (worker owner/epoch + abort signal); the raw path acquires a real ephemeral lease and stays busy-guarded for direct callers. */
+  /** Advance one step. The coordinator passes fencing opts (worker owner/epoch + abort signal); the raw path acquires a real ephemeral lease and stays busy-guarded for direct callers. The DIRECT path (automation: CLI smoke/verify, tests) additionally resolves the automatable operator holds — preparation review approval, the "Open conference" reset, and the between-session Journey hold — within the same call, so a loop of advance_one_step calls drives a run to completion exactly like the pre-observatory drivers did. The coordinator path never resolves holds itself: boundary-mode pausing (where runToPause stops) is decided by the coordinator loop, and the operator UI approves through its own commands. */
   async advanceOneStep(runId: string, opts?: AdvanceOptions): Promise<unknown> {
     const direct = opts === undefined;
     let lease: { owner: string; epoch: number } | undefined;
@@ -173,10 +241,85 @@ export class RunLifecycleService {
       heartbeat = setInterval(() => { this.control.heartbeat(runId, owner, acquired.epoch, new Date(Date.now() + 30_000).toISOString()); }, 5_000);
     }
     try {
-      const run = this.store.getRun(runId); if (!run) throw new NotFoundError('Run not found');
-      const result = await this.engine(run).advance(runId, { ...(opts?.workerOwner === undefined ? {} : { workerOwner: opts.workerOwner }), ...(opts?.workerEpoch === undefined ? {} : { workerEpoch: opts.workerEpoch }), ...(opts?.signal === undefined ? {} : { signal: opts.signal }) });
-      this.spine.catchUpFrom(runId);
-      return result;
+      let levels = 0;
+      let finished = false;
+      // §remediation §16: with the conference-schedule machinery every session
+      // ends in a Journey hold; the automation budget must cover the review
+      // gate plus each scheduled session (reset + motion window + hold).
+      const holdBudget = 6 + (this.store.scenario(runId)?.conferenceSchedule?.sessions?.length ?? 0) * 3;
+      for (;;) {
+        const run = this.store.getRun(runId); if (!run) throw new NotFoundError('Run not found');
+        if (run.status === 'completed') return run;
+        // §remediation §16: resolve the preparation-review hold explicitly
+        // with the SAME durable intervention the operator UI queues on
+        // approve_review (kind 'continue'), never `resume`. When delegates
+        // remain unresolved the gate stays closed and the step surfaces the
+        // operator-decision error visibly. The queue is idempotent per
+        // (run, kind): one pending approval at a time — a stale queued
+        // approval must never resolve a LATER review after a rollback
+        // forks a fresh branch.
+        if (run.phase === 'preparation_review') {
+          if (this.preparationSettleAndClear(runId)) {
+            this.store.preparation.queueIntervention({ runId, delegateId: null, kind: 'continue', commandId: `advanceOneStep-approve-${randomUUID()}` });
+          }
+        }
+        const result = await this.engine(run).advance(runId, { ...(opts?.workerOwner === undefined ? {} : { workerOwner: opts.workerOwner }), ...(opts?.workerEpoch === undefined ? {} : { workerEpoch: opts.workerEpoch }), ...(opts?.signal === undefined ? {} : { signal: opts.signal }) });
+        this.spine.catchUpFrom(runId);
+        if (!direct) return result;
+        const after = this.store.getRun(runId);
+        if (after && after.status === 'paused' && levels < holdBudget) {
+          const resumeAutomation = after.phase === 'preparation_review'
+            ? (() => {
+                if (!this.preparationSettleAndClear(runId)) return false;
+                levels += 1;
+                return true;
+              })()
+            // The "Open conference" hold spans two commits: the review
+            // approval lands at conference_reset paused, and the reset step
+            // lands at motion_window paused. Both are automatable; the reset
+            // continuation is keyed to its step type so a genuine
+            // motion_window pause (e.g. a deferred human-controlled
+            // opportunity) is never auto-driven.
+            : (after.phase === 'conference_reset' || this.store.lastStepType(runId) === 'conference.reset_completed')
+              ? (levels += 1, true)
+              // §remediation §16: the between-session Journey hold is resolved
+              // with the SAME durable TimelineCommandService commands the
+              // operator Journey UI queues — `continue` into the next
+              // scheduled session, or `complete` after the last session — with
+              // the guard taken from the freshly committed state (no staleness:
+              // the hold commit is the current head). `complete` lands the run
+              // in run_complete/completed, so the loop returns the completed
+              // view instead of advancing again.
+              : after.phase === 'session_hold' && (() => {
+                levels += 1;
+                const state = this.store.state(runId) as { scheduleCursor?: number; scheduledSession?: { instanceId: string | null } | null };
+                const schedule = this.store.scenario(runId).conferenceSchedule.sessions;
+                const timeline = new TimelineCommandService(this.store);
+                const guard: TimelineGuard = {
+                  expectedStepSeq: after.stepSeq,
+                  expectedPhase: after.phase,
+                  expectedActiveBranchId: after.activeBranchId ?? '',
+                  expectedScheduledSessionInstanceId: state.scheduledSession?.instanceId ?? null,
+                };
+                if ((state.scheduleCursor ?? 0) >= schedule.length) {
+                  timeline.complete(runId, guard);
+                  finished = true;
+                } else {
+                  timeline.continue(runId, guard);
+                }
+                return true;
+              })();
+          if (resumeAutomation) {
+            if (finished) return this.store.getRun(runId);
+            // §16: the hold commits preserve the paused status; the next
+            // continuation advance must run as a running step or every
+            // subsequent commit stays paused.
+            this.store.markRunRunning(runId);
+            continue;
+          }
+        }
+        return result;
+      }
     } catch (error) {
       const failure = toExecutionError(error);
       if (failure.kind === 'fenced' || failure.kind === 'cancelled') throw error;

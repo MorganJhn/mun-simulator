@@ -89,6 +89,7 @@ export class SqliteDatabaseKernel {
     51: '051_add_provider_credentials.sql',
     52: '052_add_web_search_credentials.sql',
     53: '053_add_settings_store.sql',
+    54: '054_add_provider_incident_details.sql',
   };
 
   private applyMigrations(): void {

@@ -130,6 +130,15 @@ export interface DeterministicMockOptions {
 }
 const freeText = (input: ProviderCallInput): ProviderCallResult => ({content:'Synthetic free text without a tool call.',toolCalls:[],rawRequest:{adapter:'deterministic-mock',reason:input.reason},rawResponse:{fault:'free_text'},usage:{inputTokens:100,outputTokens:40,cachedTokens:0},finishReason:'stop',providerRequestId:`mock_fault_${input.delegateId}`});
 
+/** §remediation: substantive scripted preparation content (≥200 code points,
+ * shared salient vocabulary with the paper and notes). */
+const mockResearchContent = (country: string): string =>
+  `# ${country} preparation\n\nResearch on preventing an arms race in outer space: the Outer Space Treaty requires transparency and verification measures for satellites and orbital activities. New weaponization risks demand confidence-building measures, cooperative monitoring of space debris, and notification protocols between member states.`;
+
+/** §remediation: scripted conference notes (≥120 code points). */
+const mockNotesContent = (country: string): string =>
+  `Speaking notes: advocate for binding transparency measures, verification of satellite capabilities, and debris mitigation to prevent an arms race in outer space.`;
+
 export class DeterministicMockAdapter implements ProviderAdapter {
   readonly id = 'deterministic-mock-v1';
   constructor(private readonly profile: MockProfile, private readonly options: DeterministicMockOptions = {}) {}
@@ -158,11 +167,37 @@ export class DeterministicMockAdapter implements ProviderAdapter {
     if(this.profile==='fault_injection'&&input.opportunityId==='fault-timeout')throw new Error('Synthetic timeout.');
     if(this.profile==='fault_injection'&&input.opportunityId==='fault-transport')throw new Error('Synthetic transport failure.');
     if (input.reason === 'preparation_research' || input.reason === 'preparation_finalize') {
-      if (input.continuation > 0) return call(input, 'end_preparation', { outcome: 'complete' });
-      if(this.profile==='fault_injection'&&leadDelegate)return call(input,'write_research_bank',{content:`# ${input.country} malformed preparation`,expected_revision:'invalid'});
-      if(this.profile==='fault_injection'&&secondDelegate)return freeText(input);
-      if(this.profile==='fault_injection'&&thirdDelegate)return call(input,'write_research_bank',{content:'X'.repeat(16001),expected_revision:0});
-      return call(input, 'write_research_bank', { content: `# ${input.country} preparation\n\n${suffix}`, expected_revision: 0 });
+      // §remediation: fault-injection prep faults fire once at round 0
+      // (invalid revision, free text, oversized bank) and still record
+      // format_failure; the script then continues the VALID preparation
+      // script so the delegate reaches readiness instead of wedging the
+      // review gate. The round shift keeps expected_revision aligned.
+      const faulted = this.profile === 'fault_injection' && input.continuation === 0;
+      if (faulted && leadDelegate) return call(input, 'write_research_bank', { content: `# ${input.country} malformed preparation`, expected_revision: 'invalid' });
+      if (faulted && secondDelegate) return freeText(input);
+      if (faulted && thirdDelegate) return call(input, 'write_research_bank', { content: 'X'.repeat(16001), expected_revision: 0 });
+      // §remediation: a scripted preparation that satisfies
+      // validatePreparationCompletion. Thin synthetic content left every
+      // mock delegate validation_flagged and blocked the whole suite at
+      // the review gate. The script: substantive research bank → notes +
+      // position paper in one batch → a second notes revision (the
+      // notebook starts at revision 0, readiness requires ≥1) → request
+      // completion. All artifacts share salient vocabulary so the
+      // semantic screen stays quiet.
+      const round = input.continuation - (faulted ? 1 : 0);
+      if (round === 0) return call(input, 'write_research_bank', { content: mockResearchContent(input.country), expected_revision: 0 });
+      if (round === 1) {
+        return {
+          content: '',
+          toolCalls: [
+            { id: `notes_${input.opportunityId}`, name: 'write_conference_notes', arguments: { content: mockNotesContent(input.country), expected_revision: 0 } },
+            { id: `paper_${input.opportunityId}`, name: 'write_position_paper', arguments: { title: 'Preventing an Arms Race in Outer Space', topic: 'Verification and transparency measures for peaceful outer space activities.', preambulatory_clauses: ['Recalling the Outer Space Treaty and the importance of transparency and confidence-building measures to prevent an arms race in outer space.'], operative_clauses: ['Calls upon member states to adopt binding transparency measures for satellites and orbital activities, including notification and verification protocols.','Requests the establishment of a cooperative verification mechanism to monitor space debris and satellite capabilities under international oversight.'], expected_revision: 0 } },
+          ],
+          rawRequest: { adapter: 'deterministic-mock', reason: input.reason }, rawResponse: { tool: 'write_conference_notes+write_position_paper' }, usage: { inputTokens: 100, outputTokens: 80, cachedTokens: 0 }, finishReason: 'tool_calls', providerRequestId: `mock_${createHash('sha256').update(`${input.delegateId}:${input.opportunityId}:1`).digest('hex').slice(0, 16)}`,
+        };
+      }
+      if (round === 2) return call(input, 'write_conference_notes', { content: `${mockNotesContent(input.country)} Negotiation priorities: transparency, verification, and cooperative monitoring of orbital activities.`, expected_revision: 0 });
+      return call(input, 'end_preparation', { outcome: 'complete' });
     }
     if (input.reason === 'note_passing') {
       if (this.profile === 'no_action') return call(input,'end_turn',{ opportunity_id:input.opportunityId,outcome:'no_action' });
@@ -174,7 +209,7 @@ export class DeterministicMockAdapter implements ProviderAdapter {
     if (input.reason === 'procedural_vote') return call(input,'cast_vote',{ opportunity_id:input.opportunityId,ballot_id:'ballot_current',choice: this.profile === 'fault_injection' && leadDelegate ? 'abstain' : 'yes' });
     if (input.reason === 'floor_intent') { if (this.profile === 'no_action') return call(input,'end_turn',{ opportunity_id:input.opportunityId,outcome:'no_action' }); return call(input,'request_floor',{ opportunity_id:input.opportunityId }); }
     if (input.reason === 'recognized_speech') return call(input,'give_speech',{ opportunity_id:input.opportunityId,text:this.profile==='fault_injection'&&leadDelegate?'synthetic '.repeat(20_000):`The delegate of ${input.country} supports synthetic transparency measures for peaceful outer space use.` });
-    if (input.reason === 'listen_to_utterance') { const priorNotes=(input.messages??[]).filter((message)=>message.role==='tool'&&message.content.includes('"staged":true')&&message.content.includes('"kind":"notebook"')).length;const content=`${input.country} synthetic listener note ${priorNotes+1}.`;if(this.profile==='fault_injection'&&leadDelegate&&input.continuation===1)return call(input,'write_conference_notes',{content:`${input.country} synthetic listener note 1.`,expected_revision:1});if(this.profile==='fault_injection'&&secondDelegate&&input.continuation===0)return call(input,'write_conference_notes',{content:'X'.repeat(8001),expected_revision:0});if(this.profile==='fault_injection'&&thirdDelegate&&input.continuation<2)return withCallId(call(input,input.continuation===0?'write_conference_notes':'write_conference_notes',{content,expected_revision:input.continuation}),`duplicate_${input.opportunityId}`);if(input.continuation>0)return call(input,'end_turn',{opportunity_id:input.opportunityId,outcome:'observation_complete'});return call(input,'write_conference_notes',{content,expected_revision:priorNotes}); }
+    if (input.reason === 'listen_to_utterance') { const priorNotes=(input.messages??[]).filter((message)=>message.role==='tool'&&message.content.includes('"staged":true')&&message.content.includes('"kind":"notebook"')).length;const base=input.memoryRevisions?.notebook??0;const content=`${input.country} synthetic listener note ${priorNotes+1}.`;if(this.profile==='fault_injection'&&leadDelegate&&input.continuation===1)return call(input,'write_conference_notes',{content:`${input.country} synthetic listener note 1.`,expected_revision:base+1});if(this.profile==='fault_injection'&&secondDelegate&&input.continuation===0)return call(input,'write_conference_notes',{content:'X'.repeat(8001),expected_revision:base});if(this.profile==='fault_injection'&&thirdDelegate&&input.continuation<2)return withCallId(call(input,'write_conference_notes',{content,expected_revision:base+input.continuation}),`duplicate_${input.opportunityId}`);if(input.continuation>0)return call(input,'end_turn',{opportunity_id:input.opportunityId,outcome:'observation_complete'});return call(input,'write_conference_notes',{content,expected_revision:base}); }
     if (input.reason === 'formal_point') { if(this.profile==='fault_injection'&&leadDelegate)return call(input,'raise_point',{opportunity_id:input.opportunityId,point_type:'information',target:nextPosition,content:'Can the delegate clarify the verification measure?'});return call(input,'end_turn',{opportunity_id:input.opportunityId,outcome:'no_action'}); }
     if (input.reason === 'answer_directed_point') return call(input,'answer_point',{opportunity_id:input.opportunityId,point_event_id:input.opportunityId.replace('opp_point_answer_',''),text:'The delegation has no further response.'});
     if (input.reason === 'substream_room_turn') return this.roomTurn(input);
@@ -195,8 +230,9 @@ export class DeterministicMockAdapter implements ProviderAdapter {
       return call(input,'give_cotw_speech',{opportunity_id:input.opportunityId,text,references:speeches});
     }
     if (input.reason === 'cotw_listen') {
-      if (this.profile === 'fault_injection' && leadDelegate && input.continuation === 1) return call(input,'write_conference_notes',{content:`${input.country} synthetic listener note 1.`,expected_revision:1});
-      if (this.profile === 'fault_injection' && secondDelegate && input.continuation === 0) return call(input,'write_conference_notes',{content:'X'.repeat(8001),expected_revision:0});
+      const base=input.memoryRevisions?.notebook??0;
+      if (this.profile === 'fault_injection' && leadDelegate && input.continuation === 1) return call(input,'write_conference_notes',{content:`${input.country} synthetic listener note 1.`,expected_revision:base+1});
+      if (this.profile === 'fault_injection' && secondDelegate && input.continuation === 0) return call(input,'write_conference_notes',{content:'X'.repeat(8001),expected_revision:base});
       return call(input,'end_turn',{opportunity_id:input.opportunityId,outcome:'observation_complete'});
     }
     // §Phase-6: draft-resolution presentation. The lead sponsor presents

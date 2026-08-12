@@ -1,6 +1,7 @@
 import type { ProviderAdapter, ProviderCallInput, ProviderCallResult, ProviderStreamEvent, TokenCountMethod } from './types.js';
 import { serializeMessages } from './message-serialization.js';
 import { redactSecrets } from './redaction.js';
+import { ProviderHttpError, providerFailureCodeForStatus } from './http-error.js';
 import { OpportunityDeadlineExceededError, abortableSleep, abortReasonError, remainingMs, requestSignal } from '../../domain/src/cancellation.js';
 
 type StreamTool = { id: string; name: string; arguments: string };
@@ -72,21 +73,24 @@ export class OpenCodeGoAdapter implements ProviderAdapter {
         const response = await fetch(`${this.endpoint}/chat/completions`, { method: 'POST', headers: this.requestHeaders(input.correlationId), redirect: 'error', body: JSON.stringify(body), signal: composed });
         if (!response.ok) {
           const snippet = await response.text().then((text) => text.slice(0, 200)).catch(() => '');
-          const suffix = snippet ? ` (${snippet})` : '';
-          const code = response.status === 429 ? 'provider_rate_limited' : response.status >= 500 ? 'provider_unavailable' : 'provider_request_rejected';
-          const error = Object.assign(new Error(`Provider request failed: ${response.status}${suffix}`), { code, retryAfter: response.headers.get('retry-after') });
+          const retryAfter = response.headers.get('retry-after');
+          const retryAfterSeconds = Number.isFinite(Number(retryAfter)) && Number(retryAfter) > 0 ? Number(retryAfter) : undefined;
+          // §17: one typed error carries status + snippet + retry-after; the
+          // retry decision reads the structured code/status, never message text.
+          const error = new ProviderHttpError(providerFailureCodeForStatus(response.status), `Provider request failed: ${response.status}${snippet ? ` (${snippet})` : ''}`, { status: response.status, ...(snippet ? { responseSnippet: snippet } : {}), ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}) });
           // §transient-400: the gateway has been observed to reject an
           // otherwise valid request with a plain 400 under load — retry
           // 400s with a longer backoff and an extra budget (a structural
           // 400 repeats identically and is then surfaced unchanged, now
           // carrying the gateway's own reason in the message).
           const retryable400 = response.status === 400;
-          if (response.status < 500 && response.status !== 429 && !retryable400) throw error;
+          const configurationRejected = error.code === 'provider_configuration';
+          const deterministicRejected = error.code === 'provider_request_rejected' && !retryable400;
+          if (deterministicRejected || configurationRejected) throw error;
           lastError = error;
           const budget = retryable400 ? attempts + 2 : attempts;
           if (attempt + 1 < budget) {
-            const retryAfter = Number(response.headers.get('retry-after'));
-            const backoff = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter, 60) * 1000 : (retryable400 ? (attempt + 1) * 4000 : (attempt + 1) * 1000);
+            const backoff = retryAfterSeconds !== undefined ? Math.min(retryAfterSeconds, 60) * 1000 : (retryable400 ? (attempt + 1) * 4000 : (attempt + 1) * 1000);
             await abortableSleep(Math.min(backoff, remainingMs(input.deadlineAt)), input.signal);
             continue;
           }
@@ -124,9 +128,13 @@ export class OpenCodeGoAdapter implements ProviderAdapter {
         if (deadline.signal.aborted) throw deadline.signal.reason instanceof Error ? deadline.signal.reason : abortReasonError(deadline.signal.reason);
         if (input.signal.aborted) throw abortReasonError(input.signal.reason);
         lastError = error;
-        const rejectedCode = (error as { code?: string }).code;
-        const transient400 = rejectedCode === 'provider_request_rejected' && String((error as Error).message).startsWith('Provider request failed: 400') && attempt + 1 < attempts + 2;
-        if ((rejectedCode === 'provider_request_rejected' && !transient400) || attempt + 1 >= (transient400 ? attempts + 2 : attempts)) throw error;
+        // §17: the transient-400 classification reads the typed error's
+        // structured status — never a regex over the message.
+        const httpError = error instanceof ProviderHttpError ? error : undefined;
+        const transient400 = httpError?.status === 400;
+        const rejected = httpError !== undefined && httpError.status !== 400 && httpError.status !== undefined && httpError.status < 500;
+        const effectiveBudget = transient400 ? attempts + 2 : attempts;
+        if (rejected || attempt + 1 >= effectiveBudget) throw error;
         await abortableSleep(Math.min((attempt + 1) * 4000, remainingMs(input.deadlineAt)), input.signal);
       } finally { deadline.dispose(); }
     }
@@ -143,15 +151,17 @@ export class OpenCodeGoAdapter implements ProviderAdapter {
     const perRequest=AbortSignal.timeout(Math.min(input.perRequestTimeoutMs,remaining));
     const composed=AbortSignal.any([deadline.signal,perRequest]);
     try{
-      const response=await fetch(`${this.endpoint}/chat/completions`,{method:'POST',headers:this.requestHeaders(input.correlationId??`${input.runSeed}-${input.delegateId}-${input.opportunityId}`),redirect:'error',body:JSON.stringify(body),signal:composed});if(!response.ok){const snippet=await response.text().then((text)=>text.slice(0,200)).catch(()=>'');const suffix=snippet?` (${snippet})`:'';const retryable=response.status===429||response.status>=500||response.status===400;if(retryable){lastError=new Error(`Provider request failed: ${response.status}${suffix}`);const retryAfter=Number(response.headers.get('retry-after'));const backoff=Number.isFinite(retryAfter)&&retryAfter>0?Math.min(retryAfter,60)*1000:response.status===400?(attempt+1)*4000:Math.min(Math.pow(2,attempt)*1000,8000);if(response.status===400?attempt<maxAttempts+1:attempt<4){await abortableSleep(Math.min(backoff,remainingMs(input.deadlineAt)),input.signal);}continue;}throw Object.assign(new Error(`Provider request rejected: ${response.status}${suffix}`),{code:'provider_request_rejected'});}const raw=await response.json() as Record<string,unknown>;const choice=(raw.choices as Array<Record<string,unknown>>|undefined)?.[0]??{};const message=(choice.message??{}) as Record<string,unknown>;const calls=Array.isArray(message.tool_calls)?message.tool_calls:[];const toolCalls=calls.map((item)=>{const call=item as Record<string,unknown>;const fn=(call.function??{}) as Record<string,unknown>;let args:Record<string,unknown>={};try{args=JSON.parse(String(fn.arguments??'{}')) as Record<string,unknown>;}catch{args={};}return{id:String(call.id),name:String(fn.name),arguments:args};});const usage=(raw.usage??{}) as Record<string,unknown>;const details=(usage.prompt_tokens_details??{}) as Record<string,unknown>;const reasoning=message.reasoning??message.reasoning_content??raw.reasoning;const finishReason=typeof choice.finish_reason==='string'?choice.finish_reason:undefined;const providerRequestId=response.headers.get('x-request-id')??response.headers.get('request-id')??undefined;const rawResponse={...(redactSecrets(raw) as Record<string,unknown>),_harness:{...(finishReason===undefined?{}:{finish_reason:finishReason}),...(providerRequestId===undefined?{}:{provider_request_id:providerRequestId}),...(reasoning===undefined?{}:{exposed_reasoning:reasoning})}};return{content:String(message.content??''),toolCalls,rawRequest:{endpoint:this.endpoint,authorization:'[REDACTED]',body},rawResponse,usage:{inputTokens:Number(usage.prompt_tokens??0),outputTokens:Number(usage.completion_tokens??0),cachedTokens:Number(details.cached_tokens??0)},...(finishReason===undefined?{}:{finishReason}),...(providerRequestId===undefined?{}:{providerRequestId}),...(reasoning===undefined?{}:{exposedReasoning:reasoning})};}
+      const response=await fetch(`${this.endpoint}/chat/completions`,{method:'POST',headers:this.requestHeaders(input.correlationId??`${input.runSeed}-${input.delegateId}-${input.opportunityId}`),redirect:'error',body:JSON.stringify(body),signal:composed});if(!response.ok){const snippet=await response.text().then((text)=>text.slice(0,200)).catch(()=>'');const retryAfter=response.headers.get('retry-after');const retryAfterSeconds=Number.isFinite(Number(retryAfter))&&Number(retryAfter)>0?Number(retryAfter):undefined;// §17: one typed error; retry decisions read structured code/status.
+      const error=new ProviderHttpError(providerFailureCodeForStatus(response.status),`Provider request failed: ${response.status}${snippet?` (${snippet})`:''}`,{status:response.status,...(snippet?{responseSnippet:snippet}:{}),...(retryAfterSeconds!==undefined?{retryAfterSeconds}:{})});
+      const retryable400=response.status===400;const configurationRejected=error.code==='provider_configuration';const deterministicRejected=error.code==='provider_request_rejected'&&!retryable400;if(deterministicRejected||configurationRejected)throw error;lastError=error;const budget=retryable400?maxAttempts+2:maxAttempts;if(attempt+1<budget){const backoff=retryAfterSeconds!==undefined?Math.min(retryAfterSeconds,60)*1000:response.status===400?(attempt+1)*4000:Math.min(Math.pow(2,attempt)*1000,8000);await abortableSleep(Math.min(backoff,remainingMs(input.deadlineAt)),input.signal);continue;}throw error;}const raw=await response.json() as Record<string,unknown>;const choice=(raw.choices as Array<Record<string,unknown>>|undefined)?.[0]??{};const message=(choice.message??{}) as Record<string,unknown>;const calls=Array.isArray(message.tool_calls)?message.tool_calls:[];const toolCalls=calls.map((item)=>{const call=item as Record<string,unknown>;const fn=(call.function??{}) as Record<string,unknown>;let args:Record<string,unknown>={};try{args=JSON.parse(String(fn.arguments??'{}')) as Record<string,unknown>;}catch{args={};}return{id:String(call.id),name:String(fn.name),arguments:args};});const usage=(raw.usage??{}) as Record<string,unknown>;const details=(usage.prompt_tokens_details??{}) as Record<string,unknown>;const reasoning=message.reasoning??message.reasoning_content??raw.reasoning;const finishReason=typeof choice.finish_reason==='string'?choice.finish_reason:undefined;const providerRequestId=response.headers.get('x-request-id')??response.headers.get('request-id')??undefined;const rawResponse={...(redactSecrets(raw) as Record<string,unknown>),_harness:{...(finishReason===undefined?{}:{finish_reason:finishReason}),...(providerRequestId===undefined?{}:{provider_request_id:providerRequestId}),...(reasoning===undefined?{}:{exposed_reasoning:reasoning})}};return{content:String(message.content??''),toolCalls,rawRequest:{endpoint:this.endpoint,authorization:'[REDACTED]',body},rawResponse,usage:{inputTokens:Number(usage.prompt_tokens??0),outputTokens:Number(usage.completion_tokens??0),cachedTokens:Number(details.cached_tokens??0)},...(finishReason===undefined?{}:{finishReason}),...(providerRequestId===undefined?{}:{providerRequestId}),...(reasoning===undefined?{}:{exposedReasoning:reasoning})};}
     catch(error){
       // The deadline timer fired: the absolute opportunity expired — no retry.
       if(deadline.signal.aborted)throw deadline.signal.reason instanceof Error?deadline.signal.reason:abortReasonError(deadline.signal.reason);
       // The attempt was aborted (stop_now or a sibling failure).
       if(input.signal.aborted)throw abortReasonError(input.signal.reason);
-      // §corrective S7: a request/capability rejection (HTTP 4xx) is never
-      // retried — the provider refused the request itself.
-      if((error as {code?:unknown}).code==='provider_request_rejected')throw error;
+      // §17: a deterministic 4xx rejection (structured status, non-400) or
+      // configuration rejection is never retried — the provider refused the request itself.
+      if(error instanceof ProviderHttpError){const status=error.status;const rejected=status!==undefined&&status<500&&status!==429&&status!==408&&status!==400;const configurationRejected=error.code==='provider_configuration';if(rejected||configurationRejected)throw error;}
       lastError=error;if(attempt+1>=maxAttempts)break;await abortableSleep(Math.min((attempt+1)*1000,remainingMs(input.deadlineAt)),input.signal);
     }finally{deadline.dispose();}
   }const finalError=lastError instanceof Error?lastError:new Error('Provider request failed.');

@@ -20,6 +20,9 @@ export type ExecutionFailureKind =
   | 'provider_timeout'
   | 'provider_transport'
   | 'provider_request_rejected'
+  | 'provider_rate_limited'
+  | 'provider_unavailable'
+  | 'provider_configuration'
   | 'cancelled'
   | 'fenced'
   | 'hold_required'
@@ -28,6 +31,14 @@ export type ExecutionFailureKind =
   | 'validation_failure'
   | 'terminal_run_failure';
 
+/** Structured HTTP context preserved from a provider failure (§17). */
+export interface ExecutionHttpMetadata {
+  status?: number;
+  responseSnippet?: string;
+  retryAfterSeconds?: number;
+  providerRequestId?: string;
+}
+
 /** Typed execution failure carrying a classification for terminalization. */
 export class ExecutionError extends Error {
   readonly kind: ExecutionFailureKind;
@@ -35,12 +46,15 @@ export class ExecutionError extends Error {
   readonly code?: string;
   /** Delegate the failure belongs to, when the source error carried one. */
   readonly delegateId?: string;
-  constructor(kind: ExecutionFailureKind, message: string, options?: { cause?: unknown; code?: string; delegateId?: string }) {
+  /** Structured HTTP metadata when the failure came from an HTTP response. */
+  readonly http?: ExecutionHttpMetadata;
+  constructor(kind: ExecutionFailureKind, message: string, options?: { cause?: unknown; code?: string; delegateId?: string; http?: ExecutionHttpMetadata }) {
     super(message, options);
     this.name = 'ExecutionError';
     this.kind = kind;
     if (options?.code !== undefined) this.code = options.code;
     if (options?.delegateId !== undefined) this.delegateId = options.delegateId;
+    if (options?.http !== undefined) this.http = options.http;
   }
 }
 
@@ -70,6 +84,10 @@ const CODE_KINDS: Record<string, ExecutionFailureKind> = {
   provider_transport: 'provider_transport',
   // §corrective S7: the provider rejected the request/capability (HTTP 4xx).
   provider_request_rejected: 'provider_request_rejected',
+  // §17 structural: typed provider failure codes produced by the adapter.
+  provider_rate_limited: 'provider_rate_limited',
+  provider_unavailable: 'provider_unavailable',
+  provider_configuration: 'provider_configuration',
   opportunity_deadline_exceeded: 'provider_timeout',
   tool_unavailable: 'validation_failure',
   duplicate_tool_call: 'validation_failure',
@@ -95,7 +113,10 @@ export function toExecutionError(error: unknown): ExecutionError {
   const err = error instanceof Error ? error : new Error(String(error));
   const code = (err as Error & { code?: string }).code;
   const delegateId = (err as Error & { delegateId?: string }).delegateId;
-  const options = { cause: err, ...(code !== undefined ? { code } : {}), ...(delegateId !== undefined ? { delegateId } : {}) };
+  // §17: structured HTTP metadata travels with the typed error — the
+  // settlement policy keys on `http.status`, never on message text.
+  const http = (err as Error & { http?: ExecutionHttpMetadata }).http;
+  const options = { cause: err, ...(code !== undefined ? { code } : {}), ...(delegateId !== undefined ? { delegateId } : {}), ...(http !== undefined && Object.keys(http).length > 0 ? { http } : {}) };
   if (err instanceof OpportunityDeadlineExceededError || err.name === 'OpportunityDeadlineExceededError') {
     return new ExecutionError('provider_timeout', err.message, options);
   }

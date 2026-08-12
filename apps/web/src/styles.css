@@ -769,6 +769,10 @@ a:hover { color: var(--accent-hover); text-decoration: underline; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+  /* Prep/agent spinners are functional status indicators (monitoring), not
+   * decorative animation — they must keep spinning even under reduced motion.
+   * (Later rule + !important wins over the * kill-switch above.) */
+  .prep-spinner, .preparation-agent__spinner { animation-duration: 0.9s !important; animation-iteration-count: infinite !important; }
 }
 
 /* ---------------------------------------------------------------------------

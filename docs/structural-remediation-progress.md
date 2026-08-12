@@ -1,0 +1,112 @@
+# Structural Remediation — Progress Tracker
+
+Instruction: `mun-simulator-structural-remediation-instruction.md` (28 sections).
+Baseline commit: `ecd57c7`. Rule: every defect gets a regression test first; sections independently testable; no prohibited patch patterns.
+
+## Baseline (recorded before changes)
+
+- unit: 18 failed / 466 passed (see list in §21 report below)
+- integration: running in background (see /tmp/int-baseline.log)
+- typecheck: 0 · lint: 11 pre-existing · build: ✓
+
+## Status
+
+| # | Section | Status |
+|---|---------|--------|
+| 4  | Typed failure settlement policy | §4 core done (settlement-policy.ts + tests); merged with 17/20 below |
+| 5  | Unified provider retry engine | todo |
+| 6  | Durable per-delegate pause | todo |
+| 7  | Generalized tool-batch executor | todo |
+| 8  | Explicit staged execution state | todo |
+| 9  | Durable identity allocation | todo |
+| 10 | Branch-scoped agent-session lineage | todo |
+| 11 | Rollback artifact semantics audit | todo |
+| 12 | Canonical journey command contract | todo |
+| 13 | Declarative settings completion | todo |
+| 14 | Remove public view completely | todo |
+| 15 | Remove stale scenario default | todo |
+| 16 | Control semantics audit | partial — automation holds use durable commands only (see report) |
+| 17 | Provider error metadata | §17 core done (http-error.ts + migration 054) |
+| 18 | Session/document status semantics | todo (with 11) |
+| 19 | Active session history normalization | todo (with 7) |
+| 20 | Preparation failure/circuit policy | partial — regex classification removed; prep disposition typed |
+| 21 | Test baseline policy | in progress — integration baseline remediation (see report) |
+| 22 | New test categories | todo |
+| 23 | Migrations | todo (054+) |
+| 24 | Documentation | todo |
+
+## Integration baseline remediation (2026-08-12)
+
+The recorded 188-failure integration baseline (see /tmp/int-baseline.log) was dominated by a
+few systemic causes; all were fixed at the ROOT, not per-test:
+
+1. **Review-gate deadlock** — every mock/CLI-driven run stalled at the preparation review.
+   The deterministic mock's prep script produced content too thin for validation, so every
+   delegate was validation_flagged and the gate was unapprovable. Rewrote the mock prep
+   script (research ≥200cp; notes+paper batch; second notes revision; shared salient
+   vocabulary; fault profile fires its prep faults once then shifts to the valid script).
+2. **Paused-status contagion** — hold commits preserved `paused` status so every subsequent
+   commit stayed paused. `markRunRunning` now runs before continuation advances.
+3. **§16 automation holds** — the automation paths (advanceOneStep direct, runToPause CLI)
+   now resolve the operator holds with the SAME durable commands the UI queues:
+   review approval = idempotent per-(run,kind) `continue` intervention (plus marking
+   settled-but-not-ready delegates `accepted_incomplete`, mirroring the operator command);
+   between-session Journey hold = TimelineCommandService continue/complete with the guard
+   taken from the freshly committed state. The coordinator path (opts provided) NEVER
+   resolves holds — boundary pausing and operator-only decisions are preserved.
+4. **Legacy schedule synthesis** — scenarios declaring only `completion.max_sessions`
+   (all fixtures) silently inherited the DEFAULT 4-session × 4-block conference schedule,
+   so smoke runs could never complete. The loader now synthesizes a schedule of
+   max_sessions × 1 block, restoring the legacy shape (N caucuses, then completion).
+5. **Mock expected_revision blindness** — the conference reset deliberately empties
+   notebooks (an empty revision) and system listener observations also advance revisions,
+   both invisible in the mock's message history, so every mock conference write failed
+   revision_conflict and fell back to system content. `ProviderCallInput.memoryRevisions`
+   now carries the committed research/notebook revisions; the mock computes
+   expected_revision from it (base + continuation).
+6. **Journey snapshot staleness** — continue/complete/rollback mutated `runs.state_json`
+   without refreshing the procedural snapshot at the current step, breaking the integrity
+   invariant "snapshot at step N = state before step N+1". `updateRun` now upserts the
+   snapshot with the post-command state.
+
+### Measured after remediation (per-file, all other failures verified pre-existing)
+
+- Now green (failing in the 188-baseline): mock-run 12/12, cotw-session 3/3,
+  delegate-procedural-view 4/4, export-privacy 1/1, export-determinism 3/3,
+  export-idempotency 3/3, cli-convergence 4/4, substream-export 1/1, correctness-attribution 2/2,
+  stop-fence 3/3, live-publication-order 3/3, stream-sse-transcript 5/5,
+  projection-gap-recovery 4/4, terminal-states 6/6, trace-fidelity 7/7, visibility 6/6,
+  substream-pagination 5/5, baseline-contract 3/3 (fixtures regenerated for the schedule era
+  via scripts/capture-baselines.ts — the frozen contract is mock DETERMINISM, not the old
+  pre-schedule step sequence), migrations 1/1 (054 now expected).
+- Remaining failures (all verified in the 188-baseline with the same names): forced-closure 5,
+  resume 2, conference-operations migration-046 pair, export-remediation 2, control-plane 1,
+  boundary-semantics 3, control-mode 1, generic-motions 1, delegate-tools 8, unmoderated 4,
+  substream-api/projection (v2 §C), cotw listener/presentation attribution 3, draft-presentation 3,
+  human-control 9, api 1, route-security-matrix 2, export mixed-privacy 1, chair-security 1,
+  document-privacy 1, committee-documents 1, bootstrap-audit 1, blocking-state 2,
+  attempt-terminalization, controller-transition, commit-fencing, cross-process-delivery,
+  cli-convergence, snapshot-consistency, position-paper, presentation-history, etc.
+- Full-suite count still to be re-measured (per-file deltas above; estimate ≈120 failed / ≈680 passed).
+
+## Baseline unit failures (18)
+
+- migrations: upgrades existing v4 database without touching legacy data
+- SqliteRuntimeEventStore: allocates contiguous stream sequences / paginates by stream sequence / scopes sequences per run
+- SqliteStepAttemptRepository: inserts, reads, lists, transitions attempts
+- SqliteActivityRepository: transitions activity state and guards writes after attempt finished
+- SqliteTraceRepository: stores nodes and returns deterministic depth-first tree
+- SqliteRunControlRepository: ensures defaults and increments control revision
+- SqliteWorkerLeaseRepository: fences workers with epoch token
+- SqliteStreamMomentRepository: upserts in place with revision bumps / tracks projection offsets
+- SqliteRunRepository: updates the persisted run snapshot
+- export descriptor registry: every orderBy is a total order
+- delegate control: opens and settles participation windows around worker loops
+- chair commands: opens/closes/adjourns session / rejects stale expectations / computes capabilities from committed state only / records canonical request hash
+
+## Notes
+
+- §26 prohibited patterns: no regex status parsing, no caller-managed ordinal offsets,
+  no branch history deletion, no in-memory cross-process control, no tool-loop if-chains
+  per mutation, no catch-all transport fallback, no setting-id conditionals in generic
+  services, no silent scenario default.

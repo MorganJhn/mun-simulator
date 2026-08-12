@@ -189,7 +189,17 @@ export function loadScenario(root: string, scenarioId: string): Scenario {
   const toolPolicy=normalizeScenarioToolPolicy(parse.tool_policy??parse.toolPolicy,allowedTools as ToolName[]);
   const requiredExtensionsInput=Array.isArray(parse.required_extensions??parse.requiredExtensions)?parse.required_extensions??parse.requiredExtensions:[];
   const requiredExtensions=(requiredExtensionsInput as unknown[]).map((entry)=>{const item=entry as Record<string,unknown>;const id=String(item.id??'');const version=String(item.version??'');if(!id||!version)throw new Error('Required extension entries need id and version.');return{id,version};});
-  const runDefaults=normalizeScenarioRunDefaults(parse.run_defaults);const conferenceSchedule=normalizeConferenceSchedule(parse.conference_schedule??parse.conferenceSchedule);const draftResolutionPolicy=normalizeDraftResolutionPolicy(parse.draft_resolution_policy??parse.draftResolutionPolicy);
+  const runDefaults=normalizeScenarioRunDefaults(parse.run_defaults);
+  // §remediation: legacy scenarios declare `completion.max_sessions` and no
+  // conference schedule. Synthesize an equivalent schedule (one proceeding
+  // block per session) so the timeline machinery preserves the legacy
+  // shape (N caucuses, then completion) instead of silently imposing the
+  // default 4×4 schedule — which made every smoke run unable to complete.
+  const scheduleInput = parse.conference_schedule ?? parse.conferenceSchedule;
+  const conferenceSchedule = scheduleInput === undefined && maxSessions !== null
+    ? { sessions: Array.from({ length: maxSessions }, (_, index) => ({ id: `session-${index + 1}`, title: `Committee session ${index + 1}`, objectives: ['Conduct committee business.'], blockLimit: 1, milestones: [] })) }
+    : normalizeConferenceSchedule(scheduleInput);
+  const draftResolutionPolicy=normalizeDraftResolutionPolicy(parse.draft_resolution_policy??parse.draftResolutionPolicy);
   const value = { id:rawId, name, committee:committeeName, agenda:rawAgenda, knowledgeDate, defaultSeed:String(parse.default_seed??'default-seed'), delegations:delegations as string[], delegateProfiles, delegationTypes, procedureComponents, toolPolicy, requiredExtensions, prompts, allowedTools:allowedTools as ToolName[], procedure:{allowedMotionTypes,allowPointsOfInformation:procedure.allow_points_of_information===true,fallbackCaucus:{topic:fallbackTopic,totalDurationSeconds:fallbackTotal,speakerTimeSeconds:fallbackSpeaker},precedence,configuration,completion,cotwEmptyFloor,presentation}, runDefaults, conferenceSchedule, draftResolutionPolicy, backgroundGuide:requireText('corpus/background-guide.md'), rulesExcerpt:requireText('corpus/rules-excerpt.md'), sources };
   const scenario = { ...value, hash: createHash('sha256').update(JSON.stringify(value)).digest('hex') };
   // §audit PERF-18: cache the validated parse keyed by dir + content stamp.

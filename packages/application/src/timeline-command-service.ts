@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { ProceduralPhase, RunView } from '../../contracts/src/index.js';
 import type { HarnessDatabase, PhaseCheckpointView } from '../../persistence/src/index.js';
+import { sha256Canonical } from '../../domain/src/canonical-json.js';
 import { ConflictError, NotFoundError, ValidationError } from './errors.js';
 import type { ProceduralState } from './step-committer.js';
 
@@ -193,7 +194,17 @@ export class TimelineCommandService {
   }
 
   private updateRun(runId: string, state: ProceduralState, phase: ProceduralPhase, status: RunView['status']): void {
-    this.store.db.prepare('UPDATE runs SET state_json=?,phase=?,status=?,updated_at=? WHERE id=?').run(JSON.stringify(state), phase, status, new Date().toISOString(), runId);
+    const run = this.requiredRun(runId);
+    const timestamp = new Date().toISOString();
+    this.store.db.prepare('UPDATE runs SET state_json=?,phase=?,status=?,updated_at=? WHERE id=?').run(JSON.stringify(state), phase, status, timestamp, runId);
+    // §remediation: the journey commands (continue/complete/rollback) mutate
+    // the procedural state outside a resolution step. Refresh the snapshot
+    // at the run's current step so the integrity invariant "snapshot at
+    // step N equals the state before step N+1" holds for the next committed
+    // attempt (its state_before_hash is taken from the live post-command
+    // state). For rollback the run keeps its head step_seq while the state
+    // is restored, so refreshing the head snapshot is also correct.
+    this.store.db.prepare('INSERT INTO procedural_snapshots(run_id,step_seq,state_json,hash,created_at) VALUES(?,?,?,?,?) ON CONFLICT(run_id,step_seq) DO UPDATE SET state_json=excluded.state_json,hash=excluded.hash,created_at=excluded.created_at').run(runId, run.stepSeq, JSON.stringify(state), sha256Canonical(state), timestamp);
   }
 
   private requiredRun(runId: string): RunView {

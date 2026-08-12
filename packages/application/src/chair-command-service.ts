@@ -257,7 +257,8 @@ export class ChairCommandService {
         const validation = validateMotion(motion.payload, validationContext);
         if (!validation.valid) return rejected('invalid_command', validation.message);
         state.sessionCount += 1;
-        const session = sessionFromPassedMotion(motion, state.sessionCount, run.stepSeq + 1, resolvePresentation);
+        // §9: durable identity sequence — never the mutable counter.
+        const session = sessionFromPassedMotion(motion, this.store.identities.reserve(run.id, 'committee_session'), run.stepSeq + 1, resolvePresentation);
         // The motion is synthetic — the session's true origin is the Chair's
         // order, not a passed motion.
         session.origin = { type: 'chair_command', chairCommandId: command.id };
@@ -357,7 +358,6 @@ export class ChairCommandService {
       context: {
         pointsEnabled: ctx.scenario.procedure.allowPointsOfInformation,
         latestPublic: 0,
-        priorEvents: 0,
         completion: ctx.scenario.procedure.completion,
         cotwEmptyFloor: ctx.scenario.procedure.cotwEmptyFloor,
         ...(ctx.rooms ? { rooms: ctx.rooms } : {}),

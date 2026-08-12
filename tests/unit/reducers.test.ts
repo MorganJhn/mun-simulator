@@ -133,7 +133,7 @@ function reduceStage(session: ModeratedCaucusSession, state: ProceduralState, de
     session,
     delegates,
     outcomes,
-    context: { pointsEnabled: context.pointsEnabled ?? true, latestPublic: context.latestPublic ?? 5, priorEvents: context.priorEvents ?? 3, completion: context.completion ?? { maxSessions: null }, cotwEmptyFloor: 'allow_one_retry' },
+    context: { pointsEnabled: context.pointsEnabled ?? true, latestPublic: context.latestPublic ?? 5, completion: context.completion ?? { maxSessions: null }, cotwEmptyFloor: 'allow_one_retry' },
   });
 }
 
@@ -225,7 +225,7 @@ describe('resolution reduction order', () => {
       motionView({ id: 'del_2', payload: { motionType: 'moderated_caucus', topic: 'B', totalDurationSeconds: 30, speakerTimeSeconds: 5 } }),
       motionView({ id: 'del_1', payload: { motionType: 'moderated_caucus', topic: 'A', totalDurationSeconds: 10, speakerTimeSeconds: 5 } }),
     ];
-    const decision = reduceMotionValidation(run, state, rows, { topic: 'Fallback', totalDurationSeconds: 15, speakerTimeSeconds: 5 }, DEFAULT_PRECEDENCE);
+    const decision = reduceMotionValidation(run, state, rows, { topic: 'Fallback', totalDurationSeconds: 15, speakerTimeSeconds: 5 }, DEFAULT_PRECEDENCE, 1);
     expect(decision.type).toBe('motion.ordered');
     expect(state.orderedMotionIds).toEqual(['del_2', 'del_1']);
     expect(state.selectedMotionId).toBe('del_2');
@@ -237,7 +237,7 @@ describe('resolution reduction order', () => {
     const state = makeState({ motionIds: ['m1', 'm2', 'm3'] });
     const rows = [1, 2, 3].map((n) => motionView({ id: `mot_run_test_0000000002_${String(n).padStart(6, '0')}`, payload: { motionType: 'moderated_caucus', topic: `T${n}`, totalDurationSeconds: 300, speakerTimeSeconds: 60 } }));
     const precedence: MotionPrecedenceRule[] = [{ motionType: 'moderated_caucus', priority: 200, tieBreak: 'deterministic_draw' }];
-    const decision = reduceMotionValidation(run, state, rows, { topic: 'Fallback', totalDurationSeconds: 15, speakerTimeSeconds: 5 }, precedence);
+    const decision = reduceMotionValidation(run, state, rows, { topic: 'Fallback', totalDurationSeconds: 15, speakerTimeSeconds: 5 }, precedence, 1);
     const draws = decision.effects?.randomDraws ?? [];
     expect(draws).toHaveLength(2);
     expect(draws.map((draw) => draw.purpose)).toEqual(['motion_order_tie_break_g001_p001', 'motion_order_tie_break_g001_p002']);
@@ -260,7 +260,7 @@ describe('resolution reduction order', () => {
   it('reduceMotionValidation opens the fallback session when no motion is valid', () => {
     const run = makeRun({ phase: 'motion_validation' });
     const state = makeState();
-    const decision = reduceMotionValidation(run, state, [], { topic: 'Fallback', totalDurationSeconds: 15, speakerTimeSeconds: 5 }, DEFAULT_PRECEDENCE);
+    const decision = reduceMotionValidation(run, state, [], { topic: 'Fallback', totalDurationSeconds: 15, speakerTimeSeconds: 5 }, DEFAULT_PRECEDENCE, 1);
     expect(decision.type).toBe('caucus.fallback');
     expect(decision.phase).toBe('session_execution');
     expect(decision.effects?.sessionOpens?.[0]?.session).toMatchObject({
@@ -277,7 +277,7 @@ describe('resolution reduction order', () => {
     const state = makeState({ motionIds: ['del_1'], orderedMotionIds: ['del_1'], motionCursor: 0, selectedMotionId: 'del_1' });
     const delegates = makeDelegates();
     const choices = ['yes', 'yes', 'no', 'invalid'];
-    const decision = reduceBallot(run, state, delegates, choices, (id) => (id === 'del_1' ? motionView() : undefined), { topic: 'Fallback', totalDurationSeconds: 15, speakerTimeSeconds: 5 });
+    const decision = reduceBallot(run, state, delegates, choices, (id) => (id === 'del_1' ? motionView() : undefined), { topic: 'Fallback', totalDurationSeconds: 15, speakerTimeSeconds: 5 }, 1);
     expect(decision.type).toBe('motion.ballot_closed');
     expect(decision.effects?.ballots?.[0]).toMatchObject({ motionId: 'del_1', requiredYes: 3, yesCount: 2, passed: false });
     // No motions remain: the fallback session opens, phase session_execution.
@@ -290,7 +290,7 @@ describe('resolution reduction order', () => {
     const run = makeRun({ phase: 'motion_ballot', seed: 'ballot-seed' });
     const state = makeState({ motionIds: ['del_1'], orderedMotionIds: ['del_1'], motionCursor: 0, selectedMotionId: 'del_1' });
     const delegates = makeDelegates();
-    const decision = reduceBallot(run, state, delegates, ['yes', 'yes', 'yes', 'yes'], (id) => (id === 'del_1' ? motionView() : undefined), { topic: 'Fallback', totalDurationSeconds: 15, speakerTimeSeconds: 5 });
+    const decision = reduceBallot(run, state, delegates, ['yes', 'yes', 'yes', 'yes'], (id) => (id === 'del_1' ? motionView() : undefined), { topic: 'Fallback', totalDurationSeconds: 15, speakerTimeSeconds: 5 }, 1);
     expect(decision.effects?.ballots?.[0]).toMatchObject({ passed: true });
     expect(decision.phase).toBe('session_execution');
     expect(decision.effects?.sessionOpens?.[0]?.session).toMatchObject({
@@ -534,8 +534,8 @@ describe('resolution reduction order', () => {
   it('openSession enforces one active session per run (second open replaces only with explicit consent — rows are guarded by the unique index)', () => {
     const run = makeRun({ phase: 'motion_ballot' });
     const state = makeState();
-    const first = openSession(run, state, { topic: 'A', totalSeconds: 20, speakerSeconds: 5, origin: { type: 'scenario_fallback' }, suspendedPhase: 'motion_ballot' });
-    const second = openSession(run, state, { topic: 'B', totalSeconds: 20, speakerSeconds: 5, origin: { type: 'scenario_fallback' }, suspendedPhase: 'motion_ballot' });
+    const first = openSession(run, state, { topic: 'A', totalSeconds: 20, speakerSeconds: 5, origin: { type: 'scenario_fallback' }, suspendedPhase: 'motion_ballot' }, 1);
+    const second = openSession(run, state, { topic: 'B', totalSeconds: 20, speakerSeconds: 5, origin: { type: 'scenario_fallback' }, suspendedPhase: 'motion_ballot' }, 2);
     expect(first.id).toBe('run_test_ses_000001');
     expect(second.id).toBe('run_test_ses_000002');
     expect(state.sessionCount).toBe(2);

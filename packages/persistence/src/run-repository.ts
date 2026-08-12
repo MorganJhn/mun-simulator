@@ -15,6 +15,7 @@ import type { MemoryRepository } from './memory-repository.js';
 import type { Sqlite } from './repositories.js';
 import type { DocumentTemplateRepository } from './document-template-repository.js';
 import type { TimelineRepository } from './timeline-repository.js';
+import { IdentityRepository } from './identity-repository.js';
 
 export class RunRepository {
   constructor(
@@ -24,7 +25,11 @@ export class RunRepository {
     private readonly documentTemplates: DocumentTemplateRepository,
     private readonly timelines: TimelineRepository,
   ) {
+    /** §9: durable identity sequences for this run's artifacts. */
+    this.identities = new IdentityRepository(db);
   }
+  /** §9: durable identity sequences for this run's artifacts. */
+  readonly identities: IdentityRepository;
   transaction<T>(work: () => T): T { return this.db.transaction(work)(); }
 
   /** §15.1: the ENTIRE run bootstrap commits in ONE transaction — scenario
@@ -41,6 +46,7 @@ export class RunRepository {
       this.db.prepare('INSERT INTO scenario_snapshots VALUES (?, ?, ?, ?, ?)').run(input.snapshotId, input.config.scenarioId, JSON.stringify(input.scenario), hash, timestamp);
       this.db.prepare('INSERT INTO runs(id,scenario_snapshot_id,mode,seed,status,phase,step_seq,config_json,state_json,error,created_at,updated_at,failure_json,active_branch_id,active_checkpoint_id) VALUES(?,?,?,?,?,?,0,?,?,NULL,?,?,NULL,NULL,NULL)').run(input.id, input.snapshotId, input.mode, input.seed, 'paused', 'preparation', JSON.stringify(input.config), JSON.stringify(input.state), timestamp, timestamp);
       this.timelines.createRootBranch({ runId: input.id, seed: input.seed });
+      this.identities.bootstrap(input.id);
       this.documentTemplates.snapshotForRun(input.id, input.documentTemplateIds ?? {});
       this.db.prepare('INSERT OR IGNORE INTO run_stream_sequences(run_id,next_stream_seq) VALUES(?,0)').run(input.id);
       this.db.prepare('INSERT OR IGNORE INTO run_control(run_id,desired_state,execution_mode,remaining_step_budget,pause_after_step,stop_requested,control_revision,worker_owner,worker_epoch,lease_expires_at,heartbeat_at,active_attempt_id,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(input.id, 'paused', 'manual', null, 0, 0, 0, null, 0, null, null, null, timestamp);

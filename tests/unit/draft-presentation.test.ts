@@ -123,7 +123,6 @@ function reduce(session: DraftResolutionPresentationSession, state: ProceduralSt
     context: {
       pointsEnabled: false,
       latestPublic: 30,
-      priorEvents: 30,
       completion: { maxSessions: null },
       cotwEmptyFloor: 'allow_one_retry',
       documentContent: FROZEN_CONTENT,

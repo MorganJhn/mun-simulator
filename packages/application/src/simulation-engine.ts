@@ -251,7 +251,6 @@ export class SimulationEngine {
       context: {
         pointsEnabled: scenario.procedure.allowPointsOfInformation,
         latestPublic: this.store.latestPublicSeq(run.id),
-        priorEvents: this.store.countEvents(run.id),
         completion: scenario.procedure.completion,
         cotwEmptyFloor: scenario.procedure.cotwEmptyFloor,
         visibleEventIds: new Set(this.store.publicEventIdsThrough(run.id, this.store.latestPublicSeq(run.id))),
@@ -494,7 +493,11 @@ export class SimulationEngine {
   }
   private motionValidation(run:RunView,state:State): CommitResult {
     const scenario = this.store.scenario(run.id);
-    return this.applyCommit(run,state,reduceMotionValidation(run,state,this.store.listValidForWindow(run.id,state.motionIds),scenario.procedure.fallbackCaucus,scenario.procedure.precedence));
+    // §9: the session identity comes from the durable sequence — reserved
+    // BEFORE the pure reducer opens the session (gaps from unused
+    // reservations are harmless; ids never collide).
+    const sessionOrdinal = this.store.identities.reserve(run.id, 'committee_session');
+    return this.applyCommit(run,state,reduceMotionValidation(run,state,this.store.listValidForWindow(run.id,state.motionIds),scenario.procedure.fallbackCaucus,scenario.procedure.precedence,sessionOrdinal));
   }
   private async motionBallot(run: RunView, state: State): Promise<CommitResult> {
     const scenario = this.store.scenario(run.id);
@@ -503,7 +506,9 @@ export class SimulationEngine {
     if (cancelled) return this.cancelledResult(run);
     if (deferred) return this.deferredResult(run);
     const choices = answers.map((answer) => String(answer.toolCalls[0]?.arguments.choice ?? 'no'));
-    const decision = reduceBallot(run,state,delegates,choices,(id)=>this.store.get(run.id,id),this.store.scenario(run.id).procedure.fallbackCaucus,(motion)=>this.resolvePresentationDocument(motion));
+    // §9: durable session identity — see motionValidation above.
+    const sessionOrdinal = this.store.identities.reserve(run.id, 'committee_session');
+    const decision = reduceBallot(run,state,delegates,choices,(id)=>this.store.get(run.id,id),this.store.scenario(run.id).procedure.fallbackCaucus,sessionOrdinal,(motion)=>this.resolvePresentationDocument(motion));
     const consumptions = this.executor.pendingSubmissionConsumptions(this.attempt!);
     decision.effects = { ...(decision.effects ?? {}), participationWindowSettlements: this.executor.windowSettlementsForKinds(this.attempt!, run, ['procedural_vote'], 'settled'), ...(consumptions.length > 0 ? { submissionConsumptions: consumptions } : {}) };
     return this.applyCommit(run,state,decision);

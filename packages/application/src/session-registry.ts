@@ -41,7 +41,6 @@ export interface SessionPlanInput<
 export interface SessionReduceContext {
   pointsEnabled: boolean;
   latestPublic: number;
-  priorEvents: number;
   /** §remediation: scenario completion policy (maxSessions: null = never
    * auto-complete on session count). */
   completion: CommitteeCompletionPolicy;

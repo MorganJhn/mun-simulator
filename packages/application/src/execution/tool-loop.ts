@@ -271,13 +271,10 @@ export class ToolLoopService {
                 preambulatoryClauses: clauses.filter((clause) => clause.section === 'preambulatory').map((clause, index) => ({ id: `pp_${delegate.id}_p_${index + 1}`, kind: 'preambulatory' as const, orderKey: String(index + 1).padStart(6, '0'), text: clause.text, revision: 0, subclauses: [] })),
                 operativeClauses: clauses.filter((clause) => clause.section === 'operative').map((clause, index) => ({ id: `pp_${delegate.id}_o_${index + 1}`, kind: 'operative' as const, orderKey: String(index + 1).padStart(6, '0'), text: clause.text, revision: 0, subclauses: [] })),
               };
-              // §ordinal-reservation: parallel writers in the same attempt
-              // would otherwise all derive ordinal 1 from the committed
-              // doc count (unchanged until the step commits) and collide
-              // on committee_documents.id at commit. The staged view hands
-              // out the offset (§9 replaces this source with a durable
-              // identity sequence).
-              const proposal = service.createDocument({ runId: run.id, delegateId: delegate.id, documentType: 'position_paper', title, topic, context: 'preparation', content, stagedOrdinalOffset: ctx.staged.stagedDocumentCreateCount() });
+              // §9: the document id comes from the durable run identity
+              // sequence — parallel writers in the same attempt each get a
+              // distinct reservation inside the committing transaction.
+              const proposal = service.createDocument({ runId: run.id, delegateId: delegate.id, documentType: 'position_paper', title, topic, context: 'preparation', content });
               ctx.staged.applyDocumentCreate(proposal.effects);
               ctx.stagedEvents.push(...proposal.events);
               toolResult = { ok: true, data: { staged: true, documentId: proposal.effects.documentCreates?.[0]?.id, revision: 0 } };

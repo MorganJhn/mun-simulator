@@ -18,7 +18,7 @@ Baseline commit: `ecd57c7`. Rule: every defect gets a regression test first; sec
 | 6  | Durable per-delegate pause | todo |
 | 7  | Generalized tool-batch executor | done — one executeBatch + canonical classifyTool (see report) |
 | 8  | Explicit staged execution state | done — StagedExecutionState (see report) |
-| 9  | Durable identity allocation | todo |
+| 9  | Durable identity allocation | done — run_identity_sequences (migration 055) + IdentityRepository (see report) |
 | 10 | Branch-scoped agent-session lineage | todo |
 | 11 | Rollback artifact semantics audit | todo |
 | 12 | Canonical journey command contract | todo |
@@ -151,6 +151,24 @@ participate in the same protocol. Tests: 8 classification unit cases.
 - chair commands: opens/closes/adjourns session / rejects stale expectations / computes capabilities from committed state only / records canonical request hash
 
 ## Notes
+
+## §9 report — durable identity allocation
+
+**The invariant**: artifact ids come from a durable, run-scoped sequence — never
+from entity counts, mutable procedural counters, or caller-supplied offsets.
+
+**What changed**:
+- `migrations/055_add_identity_sequences.sql` — `run_identity_sequences(run_id, namespace, next_ordinal)` PK (run_id, namespace); registered in database.ts.
+- `packages/persistence/src/identity-repository.ts` — `bootstrap` (seeds rows inside the createRun transaction), `reserve` (atomic UPDATE; gaps from retried steps are harmless, ids never collide), `peek`; namespaces `committee_document` + `committee_session`. Exposed as `store.identities`.
+- `RunRepository.createRun` seeds both sequences in the bootstrap transaction.
+- `DocumentService.createDocument` reserves `committee_document`; `stagedOrdinalOffset` REMOVED from `CreateDocumentInput` (no caller-managed offsets — §26) and the tool-loop call site; `stagedDocumentCreateCount` deleted from StagedExecutionState.
+- Session ids: `openSession`/`reduceMotionValidation`/`reduceBallot` take a reserved `sessionOrdinal`; the engine reserves BEFORE calling the pure reducer (simulation-engine motion validation + ballot); `chair-command-service` reserves itself. `sessionCount` remains a presentation/completion statistic only — the rollback `sessionCount` recount comment updated to match.
+- Point-event ids (`evt_…`): now `stepSeq + 1 + in-batch index` — never a count-based id (rolled-back-branch events are preserved; a count would collide). `priorEvents` plumbing REMOVED from `SessionReduceContext` and `moderated-caucus`.
+- Ballot ids and draw ids were audited — already step-based (safe). Presentation question ids are session-scoped (harmless). Agent-session generation-based ids deferred to §10.
+
+**Tests**: `tests/unit/document-ordinal-reservation.test.ts` rewritten for the REAL allocation path (no offsets): parallel stagings get distinct ids; the sequence is independent of the committed document count (committed row via the real step/document row shapes → next id is 2, not a count re-derivation). Session/points coverage rides the existing reducer + unmoderated/cotw suites (81 tests green in the touched set). mock-run integration 12/12 green — the conference path allocates sessions/documents through the sequence.
+
+**Unit suite**: 526 passed / 19 failed — same pre-existing set (migrations v4, Sqlite repos, export descriptor registry, delegate-control, chair-command review-gate). No new failures.
 
 - §26 prohibited patterns: no regex status parsing, no caller-managed ordinal offsets,
   no branch history deletion, no in-memory cross-process control, no tool-loop if-chains

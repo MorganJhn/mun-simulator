@@ -65,9 +65,6 @@ export class StagedExecutionState {
 
   /** staged document-creates so far (the caller-side ordinal offset the
    * current identity allocation needs; §9 replaces this source). */
-  stagedDocumentCreateCount(): number {
-    return this.documentCreates.length;
-  }
 
   hasEffects(): boolean {
     return this.memoryWrites.length > 0

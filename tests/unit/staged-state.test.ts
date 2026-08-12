@@ -65,7 +65,6 @@ describe('§8 staged execution state', () => {
     expect(staged.hasPositionPaperWrite('del_1')).toBe(true);
     expect(staged.hasPositionPaperWrite('del_2')).toBe(false);
     expect(staged.stagedPaperFor('del_1')).toMatchObject({ id: 'doc_1' });
-    expect(staged.stagedDocumentCreateCount()).toBe(1);
   });
 
   it('hasStagedRevisionFor reports staged revisions of a document', () => {

@@ -134,7 +134,7 @@ function reduceListenerBatch(state: ProceduralState, session: ModeratedCaucusSes
   return update(state, session, 'listener_batch.completed', 'listener_batch.completed', [event('system', 'listener_batch.completed', 'All non-speakers completed the listener barrier.', null, { listeners: listeners.map((delegate) => delegate.id), failed })], effects);
 }
 
-function reduceFormalPoints(run: RunView, state: ProceduralState, session: ModeratedCaucusSession, delegates: DelegateView[], outcomes: ActivityOutcome[], pointsEnabled: boolean, priorEvents: number): StepDecision {
+function reduceFormalPoints(run: RunView, state: ProceduralState, session: ModeratedCaucusSession, delegates: DelegateView[], outcomes: ActivityOutcome[], pointsEnabled: boolean): StepDecision {
   const active = state.activeSession as ModeratedCaucusSession;
   if (!pointsEnabled) {
     active.stage = 'floor_window';
@@ -151,7 +151,11 @@ function reduceFormalPoints(run: RunView, state: ProceduralState, session: Moder
       events.push(event('public', 'chair.point_rejected', `The Chair rules ${delegate.country}'s point out of order.`, delegate.id));
       continue;
     }
-    const eventId = `${run.id}_evt_${String(priorEvents + events.length + 1).padStart(6, '0')}`;
+    // §9: the point id derives from the IMMUTABLE opening step + in-batch
+    // index — a count-based id would collide with the rolled-back branch's
+    // preserved events after a rollback (the new timeline continues the
+    // count from the checkpoint).
+    const eventId = `${run.id}_evt_${String(run.stepSeq + 1).padStart(6, '0')}_${String(events.length + 1).padStart(2, '0')}`;
     const pointType = String(tool.arguments.point_type ?? '');
     const content = String(tool.arguments.content ?? '');
     events.push(event('public', 'point.raised', `${delegate.country} raises a point of ${pointType}.`, delegate.id, { pointEventId: eventId, target, pointType, content }));
@@ -251,7 +255,7 @@ export const moderatedCaucusHandler: SessionHandler<ModeratedCaucusSession> = {
       case 'listener_batch':
         return reduceListenerBatch(state, session, roster, outcomes, context.pointsEnabled, context.latestPublic);
       case 'formal_point_window':
-        return reduceFormalPoints(run, state, session, roster, outcomes, context.pointsEnabled, context.priorEvents);
+        return reduceFormalPoints(run, state, session, roster, outcomes, context.pointsEnabled);
       case 'point_response':
         return reducePointResponse(state, session, roster, outcomes);
       case 'closing':

@@ -52,9 +52,9 @@ export function reduceMotionWindow(run: RunView, state: ProceduralState, delegat
  * precedence policy (priority, duration key, submission order; ties by
  * deterministic draw); fall back to the scenario caucus when none are valid.
  */
-export function reduceMotionValidation(run: RunView, state: ProceduralState, rows: MotionView[], fallbackCaucus: { topic: string; totalDurationSeconds: number; speakerTimeSeconds: number }, precedence: MotionPrecedenceRule[]): StepDecision {
+export function reduceMotionValidation(run: RunView, state: ProceduralState, rows: MotionView[], fallbackCaucus: { topic: string; totalDurationSeconds: number; speakerTimeSeconds: number }, precedence: MotionPrecedenceRule[], sessionOrdinal: number): StepDecision {
   if (!rows.length) {
-    const session = openSession(run, state, { topic: fallbackCaucus.topic, totalSeconds: fallbackCaucus.totalDurationSeconds, speakerSeconds: fallbackCaucus.speakerTimeSeconds, origin: { type: 'scenario_fallback' }, suspendedPhase: run.phase });
+    const session = openSession(run, state, { topic: fallbackCaucus.topic, totalSeconds: fallbackCaucus.totalDurationSeconds, speakerSeconds: fallbackCaucus.speakerTimeSeconds, origin: { type: 'scenario_fallback' }, suspendedPhase: run.phase }, sessionOrdinal);
     return { type: 'caucus.fallback', summary: 'caucus.fallback', phase: 'session_execution', events: [event('public', 'chair.fallback_caucus', `The Chair opens a ${fallbackCaucus.totalDurationSeconds}-second moderated caucus with ${fallbackCaucus.speakerTimeSeconds}-second speaking time on “${fallbackCaucus.topic}”.`)], effects: { sessionOpens: [{ session }] } };
   }
   const { orderedIds, draws } = orderMotions(run.seed, run.stepSeq + 1, rows, precedence);
@@ -99,10 +99,14 @@ export function drawEffect(runId: string, stepSeq: number, purpose: string, cand
 /** §Phase-1: open a moderated-caucus session from the ballot/validation
  * outcome — the motion's parameters (or the scenario fallback) become the
  * session's clock; the session id embeds the run and its ordinal. */
-export function openSession(run: RunView, state: ProceduralState, params: { topic: string; totalSeconds: number; speakerSeconds: number; origin: SessionOrigin; suspendedPhase: ProceduralPhase }): ModeratedCaucusSession {
+export function openSession(run: RunView, state: ProceduralState, params: { topic: string; totalSeconds: number; speakerSeconds: number; origin: SessionOrigin; suspendedPhase: ProceduralPhase }, sessionOrdinal: number): ModeratedCaucusSession {
   state.sessionCount += 1;
   const session: ModeratedCaucusSession = {
-    id: `${run.id}_ses_${String(state.sessionCount).padStart(6, '0')}`,
+    // §9: the session id comes from the DURABLE identity sequence — never
+    // from the mutable sessionCount (a rollback-repaired counter is an
+    // unsafe identity scheme). sessionCount remains a presentation/completion
+    // statistic only.
+    id: `${run.id}_ses_${String(sessionOrdinal).padStart(6, '0')}`,
     kind: 'moderated_caucus',
     stage: 'opening',
     status: 'opening',
@@ -212,7 +216,7 @@ export function reduceReset(state: ProceduralState, delegates: DelegateView[]): 
   };
   return { type: 'conference.reset_completed', summary: 'conference.reset_completed', phase: 'motion_window', events: [event('system', 'conference.reset_completed', firstGeneration ? 'Preparation sessions were archived. Conference sessions started.' : 'Fresh delegate conversations started for the next scheduled Committee Session.')], effects };
 }
-export function reduceBallot(run: RunView, state: ProceduralState, delegates: DelegateView[], choices: string[], lookupMotion: (id: string) => MotionView | undefined, fallbackCaucus: { topic: string; totalDurationSeconds: number; speakerTimeSeconds: number }, resolvePresentation?: (motion: MotionView) => PresentationDocumentResolution): StepDecision {
+export function reduceBallot(run: RunView, state: ProceduralState, delegates: DelegateView[], choices: string[], lookupMotion: (id: string) => MotionView | undefined, fallbackCaucus: { topic: string; totalDurationSeconds: number; speakerTimeSeconds: number }, sessionOrdinal: number, resolvePresentation?: (motion: MotionView) => PresentationDocumentResolution): StepDecision {
     const yes = choices.filter((choice) => choice === 'yes').length;
     const ballotId = `${run.id}_bal_${String(run.stepSeq + 1).padStart(6, '0')}`;
     const passed = yes >= requiredYes(delegates.length);
@@ -227,7 +231,8 @@ export function reduceBallot(run: RunView, state: ProceduralState, delegates: De
       const motion = lookupMotion(state.selectedMotionId!);
       if (!motion) throw new Error('The passed motion is unavailable.');
       state.sessionCount += 1;
-      const session = sessionFromPassedMotion(motion, state.sessionCount, run.stepSeq + 1, resolvePresentation);
+      // §9: durable identity sequence — never the mutable counter.
+      const session = sessionFromPassedMotion(motion, sessionOrdinal, run.stepSeq + 1, resolvePresentation);
       state.activeSession = session;
       return { type: 'motion.ballot_closed', summary: 'motion.ballot_closed', phase: 'session_execution', events: [...events, event('public', 'chair.ballot_result', 'The motion passes.')], effects: { ballots: [ballot], sessionOpens: [{ session }] } };
     }
@@ -238,6 +243,6 @@ export function reduceBallot(run: RunView, state: ProceduralState, delegates: De
       state.selectedMotionId = next.id;
       return { type: 'motion.ballot_closed', summary: 'motion.ballot_closed', phase: 'motion_ballot', events: [...events, event('public', 'chair.ballot_result', 'The motion fails. The Chair proceeds to the next motion.')], effects: { ballots: [ballot] } };
     }
-    const session = openSession(run, state, { topic: fallbackCaucus.topic, totalSeconds: fallbackCaucus.totalDurationSeconds, speakerSeconds: fallbackCaucus.speakerTimeSeconds, origin: { type: 'scenario_fallback' }, suspendedPhase: run.phase });
+    const session = openSession(run, state, { topic: fallbackCaucus.topic, totalSeconds: fallbackCaucus.totalDurationSeconds, speakerSeconds: fallbackCaucus.speakerTimeSeconds, origin: { type: 'scenario_fallback' }, suspendedPhase: run.phase }, sessionOrdinal);
     return { type: 'motion.ballot_closed', summary: 'motion.ballot_closed', phase: 'session_execution', events: [...events, event('public', 'chair.ballot_result', 'The motion fails; the Chair uses the fallback caucus.')], effects: { ballots: [ballot], sessionOpens: [{ session }] } };
 }

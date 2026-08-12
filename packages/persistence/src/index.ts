@@ -28,6 +28,7 @@ import { ChairRepository } from './chair-repository.js';
 import { MotionRepository } from './motion-repository.js';
 import { ExportRowSource, type ExportRow } from './export-row-source.js';
 import { IntegrityVerifier } from './integrity-verifier.js';
+import { IdentityRepository } from './identity-repository.js';
 import { SqliteConferenceOperationsRepository, type ConferenceOperationsRepository, type CrisisUpdateRow } from './conference-operations-repository.js';
 import { DocumentTemplateRepository } from './document-template-repository.js';
 import { TimelineRepository, type NewPhaseCheckpoint, type PhaseCheckpointView, type ScheduledSessionInstanceView, type TimelineBranchView } from './timeline-repository.js';
@@ -72,12 +73,14 @@ export class HarnessDatabase {
   readonly documentTemplates: DocumentTemplateRepository;
   readonly timelines: TimelineRepository;
   readonly preparation: PreparationRepository;
+  readonly identities: IdentityRepository;
 
   constructor(path: string) {
     this.kernel = new SqliteDatabaseKernel(path);
     const db = this.kernel.db;
     this.documentTemplates = new DocumentTemplateRepository(db);
     this.timelines = new TimelineRepository(db);
+    this.identities = new IdentityRepository(db);
     this.preparation = new PreparationRepository(db);
     this.memory = new MemoryRepository(db);
     this.control = new ControlRepository(db);
@@ -375,6 +378,8 @@ export {
 } from './repositories.js';
 export type { Sqlite as SqliteConnection } from './repositories.js';
 export { encodeMomentCursor, decodeMomentCursor } from './repositories.js';
+export { IdentityRepository, IDENTITY_NAMESPACES } from './identity-repository.js';
+export type { IdentityNamespace } from './identity-repository.js';
 export type { MomentCursor } from './repositories.js';
 export { EXPORT_TABLES, DOCUMENT_CHILD_TABLE_KEYS } from './export-registry.js';
 export type { ExportTableKey, ExportTableDescriptor } from './export-registry.js';

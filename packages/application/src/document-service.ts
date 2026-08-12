@@ -29,11 +29,6 @@ export interface CreateDocumentInput {
   topic: string;
   context: string;
   content?: ResolutionDocumentContent;
-  /** §ordinal-reservation: documents staged in the SAME attempt must not
-   * collide on their count-derived ids (committed-doc count is unchanged
-   * until the step commits). The caller passes how many creates are
-   * already staged in this attempt so the ordinal continues the sequence. */
-  stagedOrdinalOffset?: number;
 }
 
 export interface ProposeOperationsInput {
@@ -160,7 +155,7 @@ export class DocumentService {
       const cap = this.store.scenario(input.runId).draftResolutionPolicy.maxActiveDraftResolutions;
       if (active >= cap) throw new ValidationError(`The committee already has ${cap} active draft resolutions. Blocs must merge or withdraw a draft before creating another.`, 'draft_resolution_cap_reached');
     }
-    const ordinal = this.documents.listAll(input.runId).length + 1 + (input.stagedOrdinalOffset ?? 0);
+    const ordinal = this.store.identities.reserve(input.runId, 'committee_document');
     const id = `doc_${input.runId}_${String(ordinal).padStart(6, '0')}`;
     const createdByDelegateId = input.delegateId;
     const ownerDelegateId = input.documentType === 'position_paper' ? createdByDelegateId : createdByDelegateId;

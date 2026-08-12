@@ -139,10 +139,11 @@ export class TimelineCommandService {
       state.scheduledSession = null;
       state.holdReason = 'session_complete';
       state.scheduleCursor = checkpoint.kind === 'preparation' ? 0 : this.checkpointOrdinal(checkpoint);
-      // §rollback-sessions: committee_sessions ids are run-scoped and the
-      // rolled-back branch's rows are PRESERVED (read-only history) — the
-      // fresh timeline must continue the sequence, or its first session id
-      // collides with the preserved one.
+      // §9: committee_sessions ids come from the DURABLE identity sequence
+      // (never from this counter) — rolled-back-branch rows are preserved,
+      // and the sequence guarantees fresh ids cannot collide with them.
+      // sessionCount remains a presentation/completion statistic, repaired
+      // here to match the committed rows after a rollback.
       state.sessionCount = Number((this.store.db.prepare('SELECT COUNT(*) AS n FROM committee_sessions WHERE run_id=?').get(runId) as { n: number }).n);
       this.updateRun(runId, state, 'session_hold', 'paused');
       return this.requiredRun(runId);

@@ -96,7 +96,6 @@ function reduce(session: ConsultationOfWholeSession, state: ProceduralState, del
     context: {
       pointsEnabled: false,
       latestPublic: 20,
-      priorEvents: 20,
       completion: { maxSessions: null },
       cotwEmptyFloor: 'allow_one_retry',
       ...context,

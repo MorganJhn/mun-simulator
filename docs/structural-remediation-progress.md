@@ -21,7 +21,7 @@ Baseline commit: `ecd57c7`. Rule: every defect gets a regression test first; sec
 | 9  | Durable identity allocation | done — run_identity_sequences (migration 055) + IdentityRepository (see report) |
 | 10 | Branch-scoped agent-session lineage | done — branch_id + branch-scoped uniqueness (see report) |
 | 11 | Rollback artifact semantics audit | done — truthful abandoned statuses + session lineage (see report) |
-| 12 | Canonical journey command contract | todo |
+| 12 | Canonical journey command contract | done — parseTimelineGuard, one schema, one parser (see report) |
 | 13 | Declarative settings completion | todo |
 | 14 | Remove public view completely | todo |
 | 15 | Remove stale scenario default | todo |
@@ -151,6 +151,34 @@ participate in the same protocol. Tests: 8 classification unit cases.
 - chair commands: opens/closes/adjourns session / rejects stale expectations / computes capabilities from committed state only / records canonical request hash
 
 ## Notes
+
+## §12 report — canonical Journey command contract
+
+**The invariant**: one Journey body schema + one guard parser at the API
+boundary; no route reconstructs a TimelineGuard by hand.
+
+- `apps/api/src/timeline-guard.ts` — `JOURNEY_BODY_SCHEMA` + `parseTimelineGuard`
+  (the single normalization: JSON `null`, `undefined`, and the AJV-coerced `''`
+  spelling all mean "no scheduled session"). All four mutations — continue,
+  complete, rollback, voting-slate — deserialize through it; the voting-slate
+  route no longer hand-builds its guard.
+- **Coercion source investigated** (empirically confirmed with a probe server):
+  Fastify's default ajv-compiler merges `coerceTypes` (here 'array'), and a
+  JSON `null` IS coerced to `''` when the body schema also allows string.
+  Disabling coercion globally is not safe (query-param coercion is relied on
+  by SSE/substream/pagination routes, which receive strings), and per-part
+  compilers would require `ajv`/`fast-uri` as undeclared dependencies — so
+  per the spec's fallback the normalization is kept but CENTRALIZED at the
+  boundary (documented in timeline-guard.ts).
+- **Tests** (`tests/integration/journey-guard.test.ts`, 6 scenarios): for every
+  mutation — null scheduled accepted when the state has null (the exact bug
+  case: state null + client null previously stale-rejected); string ids
+  accepted when they match (mid-session rollback); stale stepSeq /
+  activeBranchId / scheduledSession each 409 `stale_command` naming the ACTUAL
+  mismatched field; string never silently matches a null state; voting-slate
+  reaches the domain (invalid_phase, not stale) with a matching guard.
+  route-security-matrix/api/negative-contracts/command-retry unchanged
+  (only pre-existing failures).
 
 ## §6 report — durable per-delegate pause/cancellation
 

@@ -106,6 +106,7 @@ describe('§6 durable per-delegate pause', () => {
     const { store, app, runId, root } = await rig('pause-2');
     const [delegateA] = store.delegates(runId);
     if (!delegateA) throw new Error('expected a roster');
+    if (!delegateA) throw new Error('expected a roster');
     const adapter = blockingAdapter(delegateA.id);
     const engine = new SimulationEngine(store, adapter);
     const advancing = leasedAdvance(store, engine, runId);
@@ -120,7 +121,9 @@ describe('§6 durable per-delegate pause', () => {
     other.delegateExecutionControl.command(runId, delegateA.id, 'paused', 'operator_pause_via_other_process');
     const run = app.getRun(runId);
     // The other process's view of the run is identical (same DB).
-    expect(other.getRun(runId).stepSeq).toBe(run.stepSeq);
+    const otherRun = other.getRun(runId);
+    if (!otherRun) throw new Error('expected the run through the second store');
+    expect(otherRun.stepSeq).toBe(run.stepSeq);
     await advancing;
     expect(store.preparation.overview(runId).delegates.find((d) => d.delegateId === delegateA.id)?.status).toBe('paused');
     expect(providerIncidents(store, runId, delegateA.id)).toBe(0);
@@ -131,6 +134,7 @@ describe('§6 durable per-delegate pause', () => {
   it('worker takeover does not lose pause state and a paused delegate never starts an opportunity', async () => {
     const { store, app, runId } = await rig('pause-3');
     const [delegateA] = store.delegates(runId);
+    if (!delegateA) throw new Error('expected a roster');
     if (!delegateA) throw new Error('expected a roster');
     // Pause durably BEFORE any opportunity starts.
     app.preparationCommand(runId, {
@@ -151,6 +155,7 @@ describe('§6 durable per-delegate pause', () => {
   it('restart preserves the paused state', async () => {
     const { store, app, runId, root } = await rig('pause-4');
     const [delegateA] = store.delegates(runId);
+    if (!delegateA) throw new Error('expected a roster');
     if (!delegateA) throw new Error('expected a roster');
     app.preparationCommand(runId, {
       commandId: 'pause-restart', action: 'pause', delegateIds: [delegateA.id],

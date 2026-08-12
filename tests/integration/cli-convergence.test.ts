@@ -104,15 +104,15 @@ describe('CLI convergence (§21)', () => {
     store.close();
   });
 
-  it('run resume uses the RecoveryService and never leaves a failed run failed (§21.3)', async () => {
+  it('run recover uses the RecoveryService and never leaves a failed run failed (§21.3)', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-cli-'));
     const cliDb = join(root, 'cli.sqlite');
-    const created = cli(cliDb, ['run', 'create', '--scenario', 'smoke-paros', '--seed', 'resume']);
+    const created = cli(cliDb, ['run', 'create', '--scenario', 'smoke-paros', '--seed', 'recover']);
     const runId = (created.value as { id: string }).id;
     const store = new HarnessDatabase(cliDb);
     store.failRun(runId, 'simulated transport failure');
     store.close();
-    const resumed = cli(cliDb, ['run', 'resume', runId]);
+    const resumed = cli(cliDb, ['run', 'recover', runId]);
     expect(resumed.status).toBe(0);
     const after = new HarnessDatabase(cliDb);
     const run = after.getRun(runId)!;

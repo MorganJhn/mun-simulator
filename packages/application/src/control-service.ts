@@ -125,7 +125,9 @@ export class ControlService {
         this.spine.controlRequested(runId, 'control.stop_requested', requestId);
         break;
       }
-      case 'resume': {
+      // §16: recovery (a failed/stale run back to quiescent); execution is
+      // start_auto/play_next — the control verb is named for what it does.
+      case 'recover': {
         // §2: recovery decides — a live worker is rejected (run_worker_alive),
         // a dead worker's attempt is abandoned transactionally, a failed run
         // becomes paused. Recovery never starts execution; the user issues

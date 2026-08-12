@@ -116,7 +116,7 @@ else if(command==='run:smoke')await runSmoke();
 else if(command==='run:create')await createRun();
 else if(command==='run:list')output(getStore().listRuns());
 else if(command==='run:show')output(getApp().getRun(args[0]??''));
-else if(command==='run:resume')output(await getApp().resumeRun(args[0]??''));
+else if(command==='run:recover')output(await getApp().recoverRun(args[0]??''));
 else if(command==='run:events')output(getStore().events(args[0]??''));
 else if(command==='run:export')output(getApp().createExports(args[0]??'',flag('--output')===undefined?undefined:resolve(flag('--output')!)));
 else if(command==='run'&&args[0]==='create')await createRun();
@@ -129,7 +129,7 @@ else if(command==='run'&&args[0]==='boundary')output(await runBoundary(args[1]??
 else if(command==='run'&&args[0]==='to-pause')output(await runBoundary(args[1]??''));
 else if(command==='run'&&args[0]==='pause')output(await runPause(args[1]??''));
 else if(command==='run'&&args[0]==='stop')output(await runStop(args[1]??''));
-else if(command==='run'&&args[0]==='resume')output(await getApp().resumeRun(args[1]??''));
+else if(command==='run'&&args[0]==='recover')output(await getApp().recoverRun(args[1]??''));
 else if(command==='run'&&args[0]==='inspect'){const runId=args[1]??'';output({run:getApp().getRun(runId),state:getApp().getState(runId),events:getStore().events(runId),integrity:getApp().integrity(runId)});}
 else if(command==='run'&&args[0]==='export')output(getApp().createExports(args[1]??'',flag('--output')===undefined?undefined:resolve(flag('--output')!)));
 else if(command==='stream'&&args[0]==='rebuild')output(getApp().rebuildProjection(args[1]??''));

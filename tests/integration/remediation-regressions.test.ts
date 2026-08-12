@@ -157,7 +157,7 @@ describe('remediation regressions (§12.3 matrix)', () => {
     const now = new Date().toISOString();
     store.insertAttempt('stale_attempt', run.id, null, 1, 'preparation', 'research_assignment', 'failed', 'dead-worker', 1, 1, null, now, now, '{}', null, 1);
     store.db.prepare("UPDATE run_control SET active_attempt_id='stale_attempt',desired_state='running',worker_owner='dead-worker',worker_epoch=1,lease_expires_at=NULL WHERE run_id=?").run(run.id);
-    const runView = await app.resumeRun(run.id);
+    const runView = await app.recoverRun(run.id);
     off();
     expect(runView.status).toBe('paused');
     const control = app.controlView(run.id);
@@ -176,7 +176,7 @@ describe('remediation regressions (§12.3 matrix)', () => {
       if (event.eventType === 'technical.recovery_completed') decisions.push(String((event.payload as { decision?: unknown }).decision));
       if (event.eventType === 'step_attempt.abandoned') abandoned.push(event.eventType);
     });
-    await app.resumeRun(run.id);
+    await app.recoverRun(run.id);
     off();
     expect(decisions).toContain('pause_only');
     expect(abandoned).toHaveLength(0);

@@ -519,7 +519,7 @@ export function App() {
               scenarios={scenarios.data ?? []}
               onCreate={openCreateSheet}
               onOpen={selectRun}
-              onResume={(item) => void runCommand(item.id, 'resume')}
+              onResume={(item) => void runCommand(item.id, 'recover')}
               onExport={(item) => void runCommand(item.id, 'export')}
               onSettings={() => navigate('settings')}
               onImportScenario={(imported) => createScenario(imported)}
@@ -605,7 +605,7 @@ export function App() {
         run={detailsRun}
         onClose={() => setDetailsRun(undefined)}
         onOpen={selectRun}
-        onResume={(item) => void runCommand(item.id, 'resume')}
+        onResume={(item) => void runCommand(item.id, 'recover')}
         onExport={(item) => void runCommand(item.id, 'export')}
       />
       {commandError ? (

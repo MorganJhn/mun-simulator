@@ -75,7 +75,7 @@ describe('failed command retry', () => {
     expect((conflict as Error & { code?: string })?.code).toBe('idempotency_conflict');
     let actionConflict: Error | null = null;
     try {
-      await app.executeCommand(runId, commandId, 'resume');
+      await app.executeCommand(runId, commandId, 'recover');
     } catch (error) {
       actionConflict = error as Error;
     }

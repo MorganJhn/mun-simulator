@@ -61,7 +61,7 @@ describe('recovery and resume', () => {
     expect(Date.parse(leaseExpiresAt!)).toBeGreaterThan(Date.now());
     // resume while the worker lease is alive -> run_worker_alive.
     let code: string | undefined;
-    try { app.applyControl(run.id, 'resume'); } catch (error) { code = (error as Error & { code?: string }).code; }
+    try { app.applyControl(run.id, 'recover'); } catch (error) { code = (error as Error & { code?: string }).code; }
     expect(code).toBe('run_worker_alive');
     // Nothing was cleared.
     const controlAfter = app.controlView(run.id);
@@ -83,7 +83,7 @@ describe('recovery and resume', () => {
     const stepSeq = app.getRun(run.id).stepSeq;
     app.store.failRun(run.id, 'Synthetic run-level failure.');
     expect(app.getRun(run.id).status).toBe('failed');
-    app.applyControl(run.id, 'resume');
+    app.applyControl(run.id, 'recover');
     const after = app.getRun(run.id);
     expect(after.status).toBe('paused');
     const failureRow = store.db.prepare('SELECT error,failure_json FROM runs WHERE id=?').get(run.id) as { error: string | null; failure_json: string | null };
@@ -106,7 +106,7 @@ describe('recovery and resume', () => {
     app.applyControl(run.id, 'start_auto');
     await app.coordinator.waitForIdle(run.id);
     expect(app.getRun(run.id).status).toBe('completed');
-    for (const action of ['resume', 'play_next', 'start_auto', 'pause_after_step', 'stop_now'] as const) {
+    for (const action of ['recover', 'play_next', 'start_auto', 'pause_after_step', 'stop_now'] as const) {
       let code: string | undefined;
       try { app.applyControl(run.id, action); } catch (error) { code = (error as Error & { code?: string }).code; }
       expect(code).toBe('run_completed');

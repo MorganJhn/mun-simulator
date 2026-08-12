@@ -137,7 +137,7 @@ describe('control plane', () => {
     app.store.db.prepare("UPDATE step_attempts SET status='running',worker_owner='dead-worker',worker_epoch=99 WHERE id=?").run(attempt.id);
     app.leases.acquire({ runId: run.id, owner: 'dead-worker', ttlMs: 1000, now: new Date().toISOString() });
     app.store.db.prepare("UPDATE run_control SET active_attempt_id=?,lease_expires_at='2000-01-01T00:00:00.000Z' WHERE run_id=?").run(attempt.id, run.id);
-    app.applyControl(run.id, 'resume');
+    app.applyControl(run.id, 'recover');
     const abandoned = app.store.db.prepare('SELECT status FROM step_attempts WHERE id=?').get(attempt.id) as { status: string };
     expect(abandoned.status).toBe('abandoned');
     const control = app.controlView(run.id);
@@ -172,7 +172,7 @@ describe('control plane', () => {
       const body = (await conflict.json()) as { error: { code: string } };
       expect(body.error.code).toBe('idempotency_conflict');
       // Missing key -> 400.
-      const missing = await fetch(`${base}/api/v2/runs/${run.id}/control`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${OPERATOR_TOKEN}` }, body: JSON.stringify({ action: 'resume' }) });
+      const missing = await fetch(`${base}/api/v2/runs/${run.id}/control`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${OPERATOR_TOKEN}` }, body: JSON.stringify({ action: 'recover' }) });
       expect(missing.status).toBe(400);
       // GET returns the persistent control view.
       const view = await fetch(`${base}/api/v2/runs/${run.id}/control`, { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } });

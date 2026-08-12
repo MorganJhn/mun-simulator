@@ -147,7 +147,7 @@ test.describe('v2 control through the UI (addendum §20.2)', () => {
     const database = db();
     database.prepare("UPDATE run_control SET desired_state='running', worker_owner='e2e-worker', worker_epoch=7, lease_expires_at=? WHERE run_id=?").run(new Date(Date.now() + 60_000).toISOString(), run.id);
     database.close();
-    const resumed = await postControl(page, run.id, 'resume');
+    const resumed = await postControl(page, run.id, 'recover');
     expect(resumed.status).toBe(409);
     expect(errorCode(resumed.body)).toBe('run_worker_alive');
     // The run is untouched: still paused, no attempt abandoned.
@@ -162,7 +162,7 @@ test.describe('v2 control through the UI (addendum §20.2)', () => {
     await postControl(page, run.id, 'start_auto', 'continuous');
     await expect(page.locator('.header-status')).toHaveText('COMPLETED', { timeout: 60000 });
     // Every mutating control is rejected with the same durable code.
-    for (const action of ['play_next', 'start_auto', 'pause_after_step', 'stop_now', 'resume'] as const) {
+    for (const action of ['play_next', 'start_auto', 'pause_after_step', 'stop_now', 'recover'] as const) {
       const result = await postControl(page, run.id, action);
       expect(result.status).toBe(409);
       expect(errorCode(result.body)).toBe('run_completed');

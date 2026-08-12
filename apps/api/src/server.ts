@@ -239,7 +239,7 @@ export function buildServer(app: HarnessApplication) {
     for(const bufferedEvent of buffered.sort((a,b)=>a.event.streamSeq-b.event.streamSeq))enqueue(bufferedEvent);
   };
   const IdParamsSchema={type:'object',properties:{runId:{type:'string'}},required:['runId'],additionalProperties:false};
-  const ControlActionSchema={type:'object',properties:{action:{type:'string',enum:['play_next','start_auto','pause_after_step','stop_now','resume']},executionMode:{type:'string',enum:['continuous','boundary']}},required:['action'],additionalProperties:false};
+  const ControlActionSchema={type:'object',properties:{action:{type:'string',enum:['play_next','start_auto','pause_after_step','stop_now','recover']},executionMode:{type:'string',enum:['continuous','boundary']}},required:['action'],additionalProperties:false};
   const ActivityParamsSchema={type:'object',properties:{runId:{type:'string'},activityId:{type:'string'}},required:['runId','activityId'],additionalProperties:false};
   const StepParamsSchema={type:'object',properties:{runId:{type:'string'},stepId:{type:'string'}},required:['runId','stepId'],additionalProperties:false};
   // §Phase-4/§C: v2 substream API — authorization-aware room reads plus the

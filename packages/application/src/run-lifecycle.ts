@@ -338,7 +338,7 @@ export class RunLifecycleService {
     }
   }
   /** §2/§21.3: resume is RecoveryService-driven; no legacy run-wide staged abandonment. */
-  async resumeRun(runId: string): Promise<RunView> {
+  async recoverRun(runId: string): Promise<RunView> {
     this.recovery.recover(runId);
     return this.store.getRun(runId)!;
   }

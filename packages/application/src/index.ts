@@ -254,9 +254,9 @@ export class HarnessApplication {
   async advanceOneStep(runId: string, opts?: AdvanceOptions): Promise<unknown> {
     return this.runs.advanceOneStep(runId, opts);
   }
-  /** §2/§21.3: resume is RecoveryService-driven; no legacy run-wide staged abandonment. */
-  async resumeRun(runId: string): Promise<RunView> {
-    return this.runs.resumeRun(runId);
+  /** §16: `recover` is RecoveryService-driven; no legacy run-wide staged abandonment. */
+  async recoverRun(runId: string): Promise<RunView> {
+    return this.runs.recoverRun(runId);
   }
   getRun(runId:string):RunView{return this.runs.getRun(runId);}
   journey(runId:string):Record<string,unknown>{return this.timeline.journey(runId);}
@@ -457,7 +457,7 @@ export class HarnessApplication {
     const submitted = this.documents.submitDocument({ runId, documentId: current.document.id, delegateId, opportunityId: `opp_pos_submit_${runId}_${delegateId}`, submittedRevision: current.document.currentRevision, contentHash: revision.contentHash });
     this.commitDocumentProposal(runId, 'document.submitted', 'document.submitted', submitted.events, submitted.effects);
   }
-  async executeCommand(runId: string, commandId: string, type: 'advance_one_step'|'run_to_pause'|'pause'|'resume'|'export', audience?: 'public' | 'operator_audit'): Promise<unknown> {
+  async executeCommand(runId: string, commandId: string, type: 'advance_one_step'|'run_to_pause'|'pause'|'recover'|'export', audience?: 'public' | 'operator_audit'): Promise<unknown> {
     // An unknown run is a 404, never an FK-constraint 500 from the command row.
     if (!this.getRun(runId)) throw new NotFoundError('Run not found');
     // §17: command records with canonical request hash; repeats replay.
@@ -485,13 +485,13 @@ export class HarnessApplication {
       if (type === 'advance_one_step') { this.runs.applyControl(runId, 'play_next'); await this.coordinator.waitForIdle(runId); result = this.coordinator.lastResult(runId) ?? this.getRun(runId); }
       else if (type === 'run_to_pause') { this.runs.applyControl(runId, 'start_auto', 'boundary'); await this.coordinator.waitForIdle(runId); result = this.getRun(runId); }
       else if (type === 'pause') { this.runs.applyControl(runId, 'pause_after_step'); result = this.getRun(runId); }
-      else if (type === 'resume') { this.runs.applyControl(runId, 'resume'); result = this.getRun(runId); }
+      else if (type === 'recover') { this.runs.applyControl(runId, 'recover'); result = this.getRun(runId); }
       else result = this.exports.createExports(runId, undefined, audience ?? 'operator_audit');
       this.spine.catchUpFrom(runId);
       this.store.completeCommand(commandId, result);
       const run = this.getRun(runId);
       this.events.emit('run_committed', runId);
-      this.events.emit('run_progress', { runId, requestId: commandId, eventType: type === 'export' ? 'export.ready' : type === 'pause' ? 'pause.requested' : type === 'resume' ? 'run.status_changed' : 'step.committed', stepSeq: run.stepSeq, streamSeq: this.spine.latestSeq(runId) });
+      this.events.emit('run_progress', { runId, requestId: commandId, eventType: type === 'export' ? 'export.ready' : type === 'pause' ? 'pause.requested' : type === 'recover' ? 'run.status_changed' : 'step.committed', stepSeq: run.stepSeq, streamSeq: this.spine.latestSeq(runId) });
       return result;
     } catch (error) {
       this.spine.catchUpFrom(runId);

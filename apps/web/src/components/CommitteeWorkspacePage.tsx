@@ -77,7 +77,7 @@ export type CommitteeWorkspacePageProps = {
   cursor: ViewCursor;
   onCursorChange: (cursor: ViewCursor) => void;
   onSelectionChange: (selection: InspectorSelection) => void;
-  onCommand: (type: 'play_next' | 'start_auto' | 'pause_after_step' | 'stop_now' | 'resume' | 'run_to_pause' | 'export') => void;
+  onCommand: (type: 'play_next' | 'start_auto' | 'pause_after_step' | 'stop_now' | 'recover' | 'run_to_pause' | 'export') => void;
   onOpenRunDetails?: (() => void) | undefined;
 };
 

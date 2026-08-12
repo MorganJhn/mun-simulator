@@ -61,7 +61,7 @@ describe('v2 control execution-mode rules', () => {
     try {
       const post = (targetRunId: string, body: Record<string, unknown>, key: string) =>
         fetch(`${base}/api/v2/runs/${targetRunId}/control`, { method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': key, authorization: `Bearer ${OPERATOR_TOKEN}` }, body: JSON.stringify(body) });
-      for (const action of ['play_next', 'pause_after_step', 'stop_now', 'resume']) {
+      for (const action of ['play_next', 'pause_after_step', 'stop_now', 'recover']) {
         const response = await post(run.id, { action, executionMode: 'continuous' }, `mode-bad-${action}`);
         expect(response.status).toBe(400);
         const body = (await response.json()) as { error: { code: string } };

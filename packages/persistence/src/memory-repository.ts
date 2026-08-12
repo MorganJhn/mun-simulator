@@ -7,6 +7,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { Sqlite } from './repositories.js';
+import { visibleLineageOf, visibleLineagePredicate } from './visible-lineage.js';
 
 export class MemoryRepository {
   constructor(
@@ -17,12 +18,49 @@ export class MemoryRepository {
 
   saveMemory(kind: 'research' | 'notebook', runId: string, delegateId: string, content: string, codePoints: number, stepSeq: number): number { const table = kind === 'research' ? 'research_revisions' : 'notebook_revisions'; const row = this.db.prepare(`SELECT COALESCE(MAX(revision),-1) revision FROM ${table} WHERE run_id=? AND delegate_id=?`).get(runId,delegateId) as {revision:number}; const revision = row.revision + 1; this.db.prepare(`INSERT INTO ${table}(run_id,delegate_id,revision,content,code_points,hash,parent_revision,committed_step_seq) VALUES(?,?,?,?,?,?,?,?)`).run(runId,delegateId,revision,content,codePoints,createHash('sha256').update(content).digest('hex'),revision-1,stepSeq); return revision; }
 
-  readMemory(kind: 'research' | 'notebook', runId: string, delegateId: string): { revision:number; content:string; codePoints:number } { const table = kind === 'research' ? 'research_revisions' : 'notebook_revisions'; const row = this.db.prepare(`SELECT revision,content,code_points FROM ${table} WHERE run_id=? AND delegate_id=? ORDER BY revision DESC LIMIT 1`).get(runId,delegateId) as {revision:number;content:string;code_points:number}|undefined; if (!row) return { revision: 0, content: '', codePoints: 0 }; return { revision:row.revision,content:row.content,codePoints:row.code_points }; }
+  /** §timeline-062 (§6.4): memory head is branch-owned — the current revision
+   * is the newest revision whose committing step lies on the run's visible
+   * lineage. Abandoned-future revisions (higher revision numbers committed
+   * after a fork point on a rolled-back branch) never become the active
+   * branch's head. NULL committed_step_seq = bootstrap revision zero (visible
+   * everywhere). */
+  readMemory(kind: 'research' | 'notebook', runId: string, delegateId: string): { revision:number; content:string; codePoints:number } {
+    const table = kind === 'research' ? 'research_revisions' : 'notebook_revisions';
+    const lineage = visibleLineageOf(this.db, runId);
+    if (lineage.length === 0) return this.readMemoryLegacy(table, runId, delegateId, null);
+    const pred = visibleLineagePredicate('s', lineage);
+    const row = this.db.prepare(`SELECT r.revision,r.content,r.code_points FROM ${table} r
+      JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.committed_step_seq
+      WHERE r.run_id=? AND r.delegate_id=? AND (r.committed_step_seq IS NULL OR ${pred.sql})
+      ORDER BY r.revision DESC LIMIT 1`).get(runId,delegateId,...pred.params) as {revision:number;content:string;code_points:number}|undefined;
+    if (!row) return { revision: 0, content: '', codePoints: 0 };
+    return { revision:row.revision,content:row.content,codePoints:row.code_points };
+  }
+
+  private readMemoryLegacy(table: string, runId: string, delegateId: string, stepSeq: number | null): { revision:number; content:string; codePoints:number } {
+    const row = stepSeq === null
+      ? this.db.prepare(`SELECT revision,content,code_points FROM ${table} WHERE run_id=? AND delegate_id=? ORDER BY revision DESC LIMIT 1`).get(runId,delegateId) as {revision:number;content:string;code_points:number}|undefined
+      : this.db.prepare(`SELECT revision,content,code_points FROM ${table} WHERE run_id=? AND delegate_id=? AND (committed_step_seq IS NULL OR committed_step_seq<=?) ORDER BY revision DESC LIMIT 1`).get(runId,delegateId,stepSeq) as {revision:number;content:string;code_points:number}|undefined;
+    if (!row) return { revision: 0, content: '', codePoints: 0 };
+    return { revision:row.revision,content:row.content,codePoints:row.code_points };
+  }
 
   /** §19.5: the memory revision committed at or before stepSeq (NULL
    * committed_step_seq is the bootstrap revision zero at step 0) — historical
-   * inspection never leaks future private state. */
-  readMemoryAtStep(kind: 'research' | 'notebook', runId: string, delegateId: string, stepSeq: number): { revision:number; content:string; codePoints:number } { const table = kind === 'research' ? 'research_revisions' : 'notebook_revisions'; const row = this.db.prepare(`SELECT revision,content,code_points FROM ${table} WHERE run_id=? AND delegate_id=? AND (committed_step_seq IS NULL OR committed_step_seq<=?) ORDER BY revision DESC LIMIT 1`).get(runId,delegateId,stepSeq) as {revision:number;content:string;code_points:number}|undefined; if (!row) return { revision: 0, content: '', codePoints: 0 }; return { revision:row.revision,content:row.content,codePoints:row.code_points }; }
+   * inspection never leaks future private state. Branch-aware: the historical
+   * view is the newest revision on the visible lineage committed by stepSeq. */
+  readMemoryAtStep(kind: 'research' | 'notebook', runId: string, delegateId: string, stepSeq: number): { revision:number; content:string; codePoints:number } {
+    const table = kind === 'research' ? 'research_revisions' : 'notebook_revisions';
+    const lineage = visibleLineageOf(this.db, runId);
+    if (lineage.length === 0) return this.readMemoryLegacy(table, runId, delegateId, stepSeq);
+    const pred = visibleLineagePredicate('s', lineage);
+    const row = this.db.prepare(`SELECT r.revision,r.content,r.code_points FROM ${table} r
+      JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.committed_step_seq
+      WHERE r.run_id=? AND r.delegate_id=? AND r.committed_step_seq<=? AND (r.committed_step_seq IS NULL OR ${pred.sql})
+      ORDER BY r.revision DESC LIMIT 1`).get(runId,delegateId,stepSeq,...pred.params) as {revision:number;content:string;code_points:number}|undefined;
+    if (!row) return { revision: 0, content: '', codePoints: 0 };
+    return { revision:row.revision,content:row.content,codePoints:row.code_points };
+  }
 
   /** §10: a session belongs to a timeline branch. The id embeds the branch
    * so generations reused across branches never collide on the PK; the

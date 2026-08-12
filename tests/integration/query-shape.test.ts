@@ -67,8 +67,9 @@ describe('query shape (§52): bounded repository reads', () => {
     const { result, prepares } = counted(store, () => store.latestPublicEvents(runId, 12));
     expect(result).toHaveLength(12);
     expect(result.map((event) => event.publicSeq)).toEqual([1038, 1039, 1040, 1041, 1042, 1043, 1044, 1045, 1046, 1047, 1048, 1049]);
-    // One statement: the LIMIT query — no scan-then-filter pass.
-    expect(prepares).toBe(1);
+    // Two statements: the §timeline-062 lineage lookup (bounded point
+    // reads, never a scan) + the LIMIT query — no scan-then-filter pass.
+    expect(prepares).toBe(2);
   });
 
   it('publicEventsAfter is a bounded cursor page', async () => {
@@ -76,7 +77,7 @@ describe('query shape (§52): bounded repository reads', () => {
     for (let seq = 1000; seq < 1050; seq += 1) insertPublicEvent(store, runId, stepId, seq, seq);
     const { result, prepares } = counted(store, () => store.publicEventsAfter(runId, 1010, 5));
     expect(result.map((event) => event.publicSeq)).toEqual([1011, 1012, 1013, 1014, 1015]);
-    expect(prepares).toBe(1);
+    expect(prepares).toBe(2);
     // The page past the tail is short — no filler rows.
     expect(store.publicEventsAfter(runId, 1048, 5)).toHaveLength(1);
   });
@@ -131,7 +132,10 @@ describe('query shape (§52): bounded repository reads', () => {
     expect(result.wakes).toHaveLength(0);
     // The run-wide document count is a single COUNT — no per-room scans.
     expect(result.documentCount).toBe(0);
-    expect(prepares).toBeLessThanOrEqual(12);
+    // Bounded: fixed per-family statements + one §timeline-062 lineage
+    // lookup each; never a per-room query (rooms are 3; a per-room N+1
+    // would push this far past the ceiling).
+    expect(prepares).toBeLessThanOrEqual(18);
   });
 
   it('roomMessagesAfter is a bounded cursor page (PERF-04)', async () => {
@@ -151,6 +155,7 @@ describe('query shape (§52): bounded repository reads', () => {
     expect(result).toHaveLength(200);
     expect(result[0]!.room_seq).toBe(101);
     expect(result[199]!.room_seq).toBe(300);
-    expect(prepares).toBe(1);
+    // Lineage lookup + the bounded LIMIT query — never a full-thread scan.
+    expect(prepares).toBe(2);
   });
 });

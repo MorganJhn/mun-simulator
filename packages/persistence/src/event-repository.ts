@@ -8,6 +8,7 @@
 import type { TraceEvent, Visibility } from '../../contracts/src/index.js';
 import type { Statement } from 'better-sqlite3';
 import type { Sqlite } from './repositories.js';
+import { visibleLineageOf, visibleLineagePredicate } from './visible-lineage.js';
 
 /** Shared trace-event row mapper (PERF-01): one JSON parse per row, used by
  * every event accessor so the specialized queries stay consistent. */
@@ -66,15 +67,31 @@ export class EventRepository {
     return this.db.prepare("SELECT event_seq,payload_json FROM trace_events WHERE run_id=? AND type='substream.cycle_settled' ORDER BY event_seq").all(runId) as Array<{ event_seq: number; payload_json: string }>;
   }
 
-  /** Public events strictly after a public sequence, bounded. */
+  /** Public events strictly after a public sequence, bounded — ACTIVE
+   * lineage only (§timeline-062 §6.7: the prompt-facing event tail never
+   * shows events committed on abandoned future branches). */
   publicEventsAfter(runId: string, publicSeq: number, limit: number): TraceEvent[] {
-    const rows = this.db.prepare('SELECT * FROM trace_events WHERE run_id=? AND visibility=? AND public_seq>? ORDER BY public_seq LIMIT ?').all(runId, 'public', publicSeq, Math.max(1, Math.min(limit, 2000))) as Record<string, unknown>[];
+    const lineage = visibleLineageOf(this.db, runId);
+    const rows = lineage.length === 0
+      ? this.db.prepare('SELECT * FROM trace_events WHERE run_id=? AND visibility=? AND public_seq>? ORDER BY public_seq LIMIT ?').all(runId, 'public', publicSeq, Math.max(1, Math.min(limit, 2000))) as Record<string, unknown>[]
+      : (() => { const pred = visibleLineagePredicate('s', lineage); return this.db.prepare(`SELECT e.* FROM trace_events e JOIN resolution_steps s ON s.id=e.step_id WHERE e.run_id=? AND e.visibility=? AND e.public_seq>? AND (e.step_id IS NULL OR ${pred.sql}) ORDER BY e.public_seq LIMIT ?`).all(runId, 'public', publicSeq, ...pred.params, Math.max(1, Math.min(limit, 2000))) as Record<string, unknown>[]; })();
     return rows.map(traceEventFromRow);
   }
 
-  /** The latest public events (ascending), bounded. */
+  /** The latest public events (ascending), bounded — ACTIVE lineage only. */
   latestPublicEvents(runId: string, limit: number): TraceEvent[] {
-    const rows = this.db.prepare('SELECT * FROM trace_events WHERE run_id=? AND visibility=? ORDER BY public_seq DESC LIMIT ?').all(runId, 'public', Math.max(1, Math.min(limit, 2000))) as Record<string, unknown>[];
+    const lineage = visibleLineageOf(this.db, runId);
+    const rows = lineage.length === 0
+      ? this.db.prepare('SELECT * FROM trace_events WHERE run_id=? AND visibility=? ORDER BY public_seq DESC LIMIT ?').all(runId, 'public', Math.max(1, Math.min(limit, 2000))) as Record<string, unknown>[]
+      : (() => { const pred = visibleLineagePredicate('s', lineage); return this.db.prepare(`SELECT e.* FROM trace_events e JOIN resolution_steps s ON s.id=e.step_id WHERE e.run_id=? AND e.visibility=? AND (e.step_id IS NULL OR ${pred.sql}) ORDER BY e.public_seq DESC LIMIT ?`).all(runId, 'public', ...pred.params, Math.max(1, Math.min(limit, 2000))) as Record<string, unknown>[]; })();
+    return rows.reverse().map(traceEventFromRow);
+  }
+
+  /** Public events committed ON a specific branch (audit projection — the
+   * BranchTimelineView read; events are visible to prompts only through the
+   * active lineage, but audit inspects every branch). */
+  publicEventsOnBranch(runId: string, branchId: string, limit: number): TraceEvent[] {
+    const rows = this.db.prepare('SELECT e.* FROM trace_events e JOIN resolution_steps s ON s.id=e.step_id WHERE e.run_id=? AND e.visibility=? AND s.branch_id=? ORDER BY e.public_seq DESC LIMIT ?').all(runId, 'public', branchId, Math.max(1, Math.min(limit, 2000))) as Record<string, unknown>[];
     return rows.reverse().map(traceEventFromRow);
   }
 

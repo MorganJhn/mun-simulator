@@ -16,6 +16,7 @@ import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { HarnessDatabase, SqliteDocumentRepository, SqliteWorkerLeaseRepository } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
+import { TimelineView } from '../../packages/application/src/timeline-view.js';
 import { DelegateToolExecutor } from '../../packages/application/src/tool-executor.js';
 import { buildDelegateProceduralView } from '../../packages/application/src/delegate-procedural-view.js';
 import type { ProceduralState } from '../../packages/application/src/step-committer.js';
@@ -140,7 +141,7 @@ describe('PRIV-02: buildDelegateProceduralView scopes rooms and documents per de
     const publicId = publicDoc.effects.documentCreates![0]!.id;
 
     const state = unmoderatedState(['room_open_1', 'room_bloc_1'], [privateId, committeeId, publicId]);
-    const projected = buildDelegateProceduralView({ store, documents: new SqliteDocumentRepository(store.db), run, state, delegateId: a.id });
+    const projected = buildDelegateProceduralView({ view: new TimelineView(store, new SqliteDocumentRepository(store.db)).active(run.id), run, state, delegateId: a.id });
 
     expect(projected.activeSession?.kind).toBe('unmoderated_caucus');
     const session = projected.activeSession as Extract<ProceduralState['activeSession'], { kind: 'unmoderated_caucus' }>;
@@ -157,12 +158,16 @@ describe('PRIV-02: buildDelegateProceduralView scopes rooms and documents per de
   });
 
   it('keeps everything for a member of the invite-only room', async () => {
-    const { store, run } = await boot('priv02-member');
+    const { store, app, run } = await boot('priv02-member');
+    // Commit one real step so created_step_seq/joined_step_seq resolve onto
+    // the active branch's lineage (rooms are only visible when their owning
+    // step is committed — §timeline-062).
+    await app.advanceOneStep(run.id);
     const delegates = store.delegates(run.id);
     const b = delegates[1]!;
     insertRoom(store, run.id, { id: 'room_bloc_1', kind: 'bloc', title: 'Bloc room', purpose: 'Bloc', access: 'invite_only', status: 'active', createdBy: b.id, host: b.id, maxMembers: 2, totalTurnLimit: 10, stepSeq: 1 });
     insertMembership(store, run.id, 'mem_bloc_b', 'room_bloc_1', b.id, 1);
-    const projected = buildDelegateProceduralView({ store, documents: new SqliteDocumentRepository(store.db), run, state: unmoderatedState(['room_bloc_1'], []), delegateId: b.id });
+    const projected = buildDelegateProceduralView({ view: new TimelineView(store, new SqliteDocumentRepository(store.db)).active(run.id), run, state: unmoderatedState(['room_bloc_1'], []), delegateId: b.id });
     expect((projected.activeSession as Extract<ProceduralState['activeSession'], { kind: 'unmoderated_caucus' }>).activeRoomIds).toEqual(['room_bloc_1']);
     store.close();
   });

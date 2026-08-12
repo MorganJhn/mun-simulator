@@ -8,6 +8,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { Statement } from 'better-sqlite3';
+import { visibleLineageOf, visibleLineagePredicate } from './visible-lineage.js';
 import type { RunStatus, RunView } from '../../contracts/src/index.js';
 import type { CommitteeDocumentRevisionView, CommitteeDocumentView } from '../../domain/src/documents.js';
 import type { DocumentConflict } from '../../domain/src/document-operations.js';
@@ -701,20 +702,41 @@ export class SqliteStreamMomentRepository implements StreamMomentRepository {
 export class SqliteDocumentRepository implements DocumentRepository, DocumentOperationRepository {
   constructor(private readonly db: Sqlite) {}
 
+  /** §timeline-062 (§6.5): document existence is branch-owned — a document
+   * is visible iff its creation step lies on the run's visible lineage.
+   * Documents created only in abandoned future never appear on the active
+   * branch (their rows are preserved for audit, never deleted). */
   get(runId: string, documentId: string): CommitteeDocumentView | undefined {
-    const row = this.db.prepare('SELECT d.*, s.step_seq AS created_step_seq FROM committee_documents d LEFT JOIN resolution_steps s ON s.id = d.created_step_id WHERE d.run_id=? AND d.id=?').get(runId, documentId) as Record<string, unknown> | undefined;
+    const lineage = visibleLineageOf(this.db, runId);
+    if (lineage.length === 0) {
+      const row = this.db.prepare('SELECT d.*, s.step_seq AS created_step_seq FROM committee_documents d LEFT JOIN resolution_steps s ON s.id = d.created_step_id WHERE d.run_id=? AND d.id=?').get(runId, documentId) as Record<string, unknown> | undefined;
+      return row ? rowToDocumentView(row) : undefined;
+    }
+    const pred = visibleLineagePredicate('s', lineage);
+    const row = this.db.prepare(`SELECT d.*, s.step_seq AS created_step_seq FROM committee_documents d JOIN resolution_steps s ON s.id = d.created_step_id WHERE d.run_id=? AND d.id=? AND (d.created_step_id IS NULL OR ${pred.sql})`).get(runId, documentId, ...pred.params) as Record<string, unknown> | undefined;
     return row ? rowToDocumentView(row) : undefined;
   }
 
+  /** Branch-aware document head: the newest revision whose committing step
+   * lies on the run's visible lineage — abandoned-future revisions can never
+   * become the active branch's head by having the highest revision number. */
   currentRevision(runId: string, documentId: string): CommitteeDocumentRevisionView {
     if (!this.get(runId, documentId)) throw new Error(`Document ${documentId} not found in run ${runId}`);
-    const row = this.db.prepare('SELECT * FROM committee_document_revisions WHERE document_id=? ORDER BY revision DESC LIMIT 1').get(documentId) as Record<string, unknown> | undefined;
+    const lineage = visibleLineageOf(this.db, runId);
+    const row = lineage.length === 0
+      ? this.db.prepare('SELECT * FROM committee_document_revisions WHERE document_id=? ORDER BY revision DESC LIMIT 1').get(documentId) as Record<string, unknown> | undefined
+      : (() => { const pred = visibleLineagePredicate('s', lineage); return this.db.prepare(`SELECT r.* FROM committee_document_revisions r JOIN resolution_steps s ON s.id = r.committed_step_id WHERE r.document_id=? AND (r.committed_step_id IS NULL OR ${pred.sql}) ORDER BY r.revision DESC LIMIT 1`).get(documentId, ...pred.params) as Record<string, unknown> | undefined; })();
     if (!row) throw new Error(`Document ${documentId} has no revision rows.`);
     return rowToRevisionView(row);
   }
 
   listVisible(input: DocumentVisibilityQuery): CommitteeDocumentView[] {
-    const rows = this.db.prepare('SELECT d.*, s.step_seq AS created_step_seq FROM committee_documents d LEFT JOIN resolution_steps s ON s.id = d.created_step_id WHERE d.run_id=? ORDER BY d.created_at, d.id').all(input.runId) as Array<Record<string, unknown>>;
+    const lineage = visibleLineageOf(this.db, input.runId);
+    const pred = lineage.length === 0 ? null : visibleLineagePredicate('s', lineage);
+    const base = pred
+      ? { sql: `SELECT d.*, s.step_seq AS created_step_seq FROM committee_documents d JOIN resolution_steps s ON s.id = d.created_step_id WHERE d.run_id=? AND (d.created_step_id IS NULL OR ${pred.sql}) ORDER BY d.created_at, d.id`, params: pred.params }
+      : { sql: 'SELECT d.*, s.step_seq AS created_step_seq FROM committee_documents d LEFT JOIN resolution_steps s ON s.id = d.created_step_id WHERE d.run_id=? ORDER BY d.created_at, d.id', params: [] as Array<string | number> };
+    const rows = this.db.prepare(base.sql).all(input.runId, ...base.params) as Record<string, unknown>[];
     return rows.map(rowToDocumentView).filter((document) => {
       if (input.operator) return true;
       // §audit PRIV-01: committee scope = participants + operator, never a
@@ -726,6 +748,9 @@ export class SqliteDocumentRepository implements DocumentRepository, DocumentOpe
     });
   }
 
+  /** Audit projection: every document of the run, all branches (§timeline-062
+   * §6.7 — audit/history views inspect all branches; never overload the
+   * active projection with hidden filtering). */
   listAll(runId: string): CommitteeDocumentView[] {
     const rows = this.db.prepare('SELECT d.*, s.step_seq AS created_step_seq FROM committee_documents d LEFT JOIN resolution_steps s ON s.id = d.created_step_id WHERE d.run_id=? ORDER BY d.created_at, d.id').all(runId) as Array<Record<string, unknown>>;
     return rows.map(rowToDocumentView);
@@ -753,17 +778,25 @@ export class SqliteDocumentRepository implements DocumentRepository, DocumentOpe
     return row.n;
   }
 
-  /** Every revision of a document, oldest first. */
+  /** Every revision of a document, oldest first — the ACTIVE branch's
+   * revision history (§timeline-062 §6.5: abandoned-future revisions are
+   * excluded; the audit projection is `listAll`-style raw queries). */
   listRevisions(runId: string, documentId: string): CommitteeDocumentRevisionView[] {
     if (!this.get(runId, documentId)) throw new Error(`Document ${documentId} not found in run ${runId}`);
-    const rows = this.db.prepare('SELECT * FROM committee_document_revisions WHERE document_id=? ORDER BY revision').all(documentId) as Array<Record<string, unknown>>;
+    const lineage = visibleLineageOf(this.db, runId);
+    const rows = lineage.length === 0
+      ? this.db.prepare('SELECT * FROM committee_document_revisions WHERE document_id=? ORDER BY revision').all(documentId) as Array<Record<string, unknown>>
+      : (() => { const pred = visibleLineagePredicate('s', lineage); return this.db.prepare(`SELECT r.* FROM committee_document_revisions r JOIN resolution_steps s ON s.id = r.committed_step_id WHERE r.document_id=? AND (r.committed_step_id IS NULL OR ${pred.sql}) ORDER BY r.revision`).all(documentId, ...pred.params) as Array<Record<string, unknown>>; })();
     return rows.map(rowToRevisionView);
   }
 
-  /** One revision by number (undefined when absent). */
+  /** One revision by number (undefined when absent) — active branch only. */
   getRevision(runId: string, documentId: string, revision: number): CommitteeDocumentRevisionView | undefined {
     if (!this.get(runId, documentId)) throw new Error(`Document ${documentId} not found in run ${runId}`);
-    const row = this.db.prepare('SELECT * FROM committee_document_revisions WHERE document_id=? AND revision=?').get(documentId, revision) as Record<string, unknown> | undefined;
+    const lineage = visibleLineageOf(this.db, runId);
+    const row = lineage.length === 0
+      ? this.db.prepare('SELECT * FROM committee_document_revisions WHERE document_id=? AND revision=?').get(documentId, revision) as Record<string, unknown> | undefined
+      : (() => { const pred = visibleLineagePredicate('s', lineage); return this.db.prepare(`SELECT r.* FROM committee_document_revisions r JOIN resolution_steps s ON s.id = r.committed_step_id WHERE r.document_id=? AND r.revision=? AND (r.committed_step_id IS NULL OR ${pred.sql})`).get(documentId, revision, ...pred.params) as Record<string, unknown> | undefined; })();
     return row ? rowToRevisionView(row) : undefined;
   }
 

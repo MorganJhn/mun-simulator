@@ -11,6 +11,7 @@ import { now } from './database.js';
 import type { CommitEffects } from '../../domain/src/resolution-outcome.js';
 import type { NewRuntimeEvent } from '../../domain/src/runtime-event.js';
 import type { Statement } from 'better-sqlite3';
+import { visibleLineageOf, visibleLineagePredicate } from './visible-lineage.js';
 
 export class SubstreamRepository {
   constructor(
@@ -210,12 +211,22 @@ export class SubstreamRepository {
   // §Phase-4: deliberation-room reads (all run-scoped, deterministic order)
   // -------------------------------------------------------------------------
 
+  /** §timeline-062 (§6.6): room reads are active-lineage scoped — rooms
+   * created only in abandoned future are excluded; their rows are preserved
+   * for audit. */
+  private roomLineage(runId: string): { pred: { sql: string; params: Array<string | number> } } {
+    const lineage = visibleLineageOf(this.db, runId);
+    return { pred: visibleLineagePredicate('s', lineage) };
+  }
+
   roomRow(runId: string, roomId: string): Record<string, unknown> | undefined {
-    return this.db.prepare('SELECT * FROM deliberation_rooms WHERE run_id=? AND id=?').get(runId, roomId) as Record<string, unknown> | undefined;
+    const { pred } = this.roomLineage(runId);
+    return this.db.prepare(`SELECT r.* FROM deliberation_rooms r JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.created_step_seq WHERE r.run_id=? AND r.id=? AND (r.created_step_seq IS NULL OR ${pred.sql})`).get(runId, roomId, ...pred.params) as Record<string, unknown> | undefined;
   }
 
   roomRows(runId: string): Array<Record<string, unknown>> {
-    return this.db.prepare('SELECT * FROM deliberation_rooms WHERE run_id=? ORDER BY created_step_seq,id').all(runId) as Array<Record<string, unknown>>;
+    const { pred } = this.roomLineage(runId);
+    return this.db.prepare(`SELECT r.* FROM deliberation_rooms r JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.created_step_seq WHERE r.run_id=? AND (r.created_step_seq IS NULL OR ${pred.sql}) ORDER BY r.created_step_seq,r.id`).all(runId, ...pred.params) as Array<Record<string, unknown>>;
   }
 
   /**
@@ -254,7 +265,8 @@ export class SubstreamRepository {
     documentCount: number;
   } {
     const ACTIVE = "status IN ('forming','active','idle_for_cycle')";
-    const rooms = this.db.prepare(`SELECT * FROM deliberation_rooms WHERE run_id=? AND parent_session_id=? AND ${ACTIVE} ORDER BY created_step_seq,id`).all(runId, parentSessionId) as Array<Record<string, unknown>>;
+    const { pred } = this.roomLineage(runId);
+    const rooms = this.db.prepare(`SELECT r.* FROM deliberation_rooms r JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.created_step_seq WHERE r.run_id=? AND r.parent_session_id=? AND r.${ACTIVE} AND (r.created_step_seq IS NULL OR ${pred.sql}) ORDER BY r.created_step_seq,r.id`).all(runId, parentSessionId, ...pred.params) as Array<Record<string, unknown>>;
     const roomIds = rooms.map((row) => String(row.id));
     if (roomIds.length === 0) {
       // The roomless-turn gate reads COMMITTED opportunities even while no
@@ -264,22 +276,23 @@ export class SubstreamRepository {
       const opportunities = this.db.prepare('SELECT * FROM delegate_action_opportunities WHERE run_id=? AND cycle=? ORDER BY window_id,delegate_id,id').all(runId, cycle) as Array<Record<string, unknown>>;
       return {
         rooms,
-        memberships: [], presence: this.db.prepare('SELECT * FROM delegate_room_presence WHERE run_id=? ORDER BY delegate_id').all(runId) as Array<Record<string, unknown>>,
+        memberships: [], presence: this.db.prepare(`SELECT p.* FROM delegate_room_presence p JOIN resolution_steps s ON s.run_id=p.run_id AND s.step_seq=p.updated_step_seq WHERE p.run_id=? AND (p.updated_step_seq IS NULL OR ${pred.sql}) ORDER BY p.delegate_id`).all(runId, ...pred.params) as Array<Record<string, unknown>>,
         runtime: [], budgets: [], latestMessages: [], opportunities, schedulerDecisionCount: 0, wakes: [],
-        workspaceLinks: [], documents: [], documentRevisions: [], documentCount: (this.db.prepare('SELECT COUNT(*) AS n FROM committee_documents WHERE run_id=?').get(runId) as { n: number }).n,
+        workspaceLinks: [], documents: [], documentRevisions: [], documentCount: (this.db.prepare(`SELECT COUNT(*) AS n FROM committee_documents d JOIN resolution_steps s ON s.id=d.created_step_id WHERE d.run_id=? AND (d.created_step_id IS NULL OR ${pred.sql})`).get(runId, ...pred.params) as { n: number }).n,
       };
     }
     const placeholders = roomIds.map(() => '?').join(',');
     const roomScope = `room_id IN (${placeholders})`;
-    const memberships = this.db.prepare(`SELECT * FROM deliberation_room_memberships WHERE ${roomScope} ORDER BY room_id,delegate_id,id`).all(...roomIds) as Array<Record<string, unknown>>;
-    const runtime = this.db.prepare(`SELECT * FROM room_participant_runtime WHERE ${roomScope} ORDER BY room_id,delegate_id,id`).all(...roomIds) as Array<Record<string, unknown>>;
+    const memberships = this.db.prepare(`SELECT m.* FROM deliberation_room_memberships m JOIN deliberation_rooms r ON r.id=m.room_id AND r.run_id=? JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=m.joined_step_seq WHERE m.${roomScope} AND (m.joined_step_seq IS NULL OR ${pred.sql}) ORDER BY m.room_id,m.delegate_id,m.id`).all(runId, ...roomIds, ...pred.params) as Array<Record<string, unknown>>;
+    const runtime = this.db.prepare(`SELECT t.* FROM room_participant_runtime t JOIN resolution_steps s ON s.run_id=t.run_id AND s.step_seq=t.updated_step_seq WHERE t.${roomScope} AND (t.updated_step_seq IS NULL OR ${pred.sql}) ORDER BY t.room_id,t.delegate_id,t.id`).all(...roomIds, ...pred.params) as Array<Record<string, unknown>>;
     const budgets = this.db.prepare(`SELECT * FROM deliberation_room_cycle_budgets WHERE ${roomScope} AND cycle=? ORDER BY room_id,id`).all(...roomIds, cycle) as Array<Record<string, unknown>>;
     // One latest message per room — a windowed rank, never the full thread.
-    const latestMessages = this.db.prepare(`SELECT * FROM (
-      SELECT *, ROW_NUMBER() OVER (PARTITION BY room_id ORDER BY room_seq DESC, id DESC) AS rn
-      FROM deliberation_room_messages WHERE run_id=? AND ${roomScope}
-    ) WHERE rn = 1`).all(runId, ...roomIds) as Array<Record<string, unknown>>;
-    const workspaceLinks = this.db.prepare(`SELECT * FROM document_workspace_links WHERE ${roomScope} ORDER BY document_id,room_id,id`).all(...roomIds) as Array<Record<string, unknown>>;
+    const latestMessages = this.db.prepare(`SELECT m.* FROM (
+      SELECT mm.*, ROW_NUMBER() OVER (PARTITION BY mm.room_id ORDER BY mm.room_seq DESC, mm.id DESC) AS rn
+      FROM deliberation_room_messages mm JOIN resolution_steps s ON s.id=mm.committed_step_id
+      WHERE mm.run_id=? AND mm.${roomScope} AND (mm.committed_step_id IS NULL OR ${pred.sql})
+    ) m WHERE m.rn = 1`).all(runId, ...roomIds, ...pred.params) as Array<Record<string, unknown>>;
+    const workspaceLinks = this.db.prepare(`SELECT w.* FROM document_workspace_links w JOIN resolution_steps s ON s.run_id=w.run_id AND s.step_seq=w.linked_at_step_seq WHERE w.${roomScope} AND (w.linked_at_step_seq IS NULL OR ${pred.sql}) ORDER BY w.document_id,w.room_id,w.id`).all(...roomIds, ...pred.params) as Array<Record<string, unknown>>;
     const opportunities = this.db.prepare('SELECT * FROM delegate_action_opportunities WHERE run_id=? AND cycle=? ORDER BY window_id,delegate_id,id').all(runId, cycle) as Array<Record<string, unknown>>;
     
     const schedulerDecisionCount = (this.db.prepare('SELECT COUNT(*) AS n FROM room_scheduler_decisions WHERE run_id=? AND cycle=?').get(runId, cycle) as { n: number }).n;
@@ -327,75 +340,85 @@ export class SubstreamRepository {
     primaryDocumentRevision: number | null;
     discoverableRooms: Array<{ id: string; title: string; access: string }>;
   } {
-    const room = this.db.prepare('SELECT * FROM deliberation_rooms WHERE run_id=? AND id=?').get(runId, roomId) as Record<string, unknown> | undefined;
-    const membership = this.db.prepare('SELECT * FROM deliberation_room_memberships WHERE room_id=? AND delegate_id=?').get(roomId, delegateId) as Record<string, unknown> | undefined;
-    const presence = this.db.prepare('SELECT * FROM delegate_room_presence WHERE run_id=? AND delegate_id=?').get(runId, delegateId) as Record<string, unknown> | undefined;
-    const runtime = this.db.prepare('SELECT * FROM room_participant_runtime WHERE room_id=? AND delegate_id=?').get(roomId, delegateId) as Record<string, unknown> | undefined;
-    const latestMessage = this.db.prepare('SELECT * FROM deliberation_room_messages WHERE run_id=? AND room_id=? ORDER BY room_seq DESC, id DESC LIMIT 1').get(runId, roomId) as Record<string, unknown> | undefined;
+    const { pred } = this.roomLineage(runId);
+    const room = this.db.prepare(`SELECT r.* FROM deliberation_rooms r JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.created_step_seq WHERE r.run_id=? AND r.id=? AND (r.created_step_seq IS NULL OR ${pred.sql})`).get(runId, roomId, ...pred.params) as Record<string, unknown> | undefined;
+    const membership = room ? this.db.prepare(`SELECT m.* FROM deliberation_room_memberships m JOIN deliberation_rooms r ON r.id=m.room_id AND r.run_id=? JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=m.joined_step_seq WHERE m.room_id=? AND m.delegate_id=? AND (m.joined_step_seq IS NULL OR ${pred.sql})`).get(runId, roomId, delegateId, ...pred.params) as Record<string, unknown> | undefined : undefined;
+    const presence = this.db.prepare(`SELECT p.* FROM delegate_room_presence p JOIN resolution_steps s ON s.run_id=p.run_id AND s.step_seq=p.updated_step_seq WHERE p.run_id=? AND p.delegate_id=? AND (p.updated_step_seq IS NULL OR ${pred.sql})`).get(runId, delegateId, ...pred.params) as Record<string, unknown> | undefined;
+    const runtime = room ? this.db.prepare(`SELECT t.* FROM room_participant_runtime t JOIN resolution_steps s ON s.run_id=t.run_id AND s.step_seq=t.updated_step_seq WHERE t.room_id=? AND t.delegate_id=? AND (t.updated_step_seq IS NULL OR ${pred.sql})`).get(roomId, delegateId, ...pred.params) as Record<string, unknown> | undefined : undefined;
+    const latestMessage = room ? this.db.prepare(`SELECT m.* FROM deliberation_room_messages m JOIN resolution_steps s ON s.id=m.committed_step_id WHERE m.run_id=? AND m.room_id=? AND (m.committed_step_id IS NULL OR ${pred.sql}) ORDER BY m.room_seq DESC, m.id DESC LIMIT 1`).get(runId, roomId, ...pred.params) as Record<string, unknown> | undefined : undefined;
     let primaryDocumentRevision: number | null = null;
     if (room && room.primary_document_id !== null && room.primary_document_id !== undefined) {
-      const revision = this.db.prepare('SELECT revision FROM committee_document_revisions WHERE document_id=? ORDER BY revision DESC LIMIT 1').get(String(room.primary_document_id)) as { revision: number } | undefined;
+      const revision = this.db.prepare(`SELECT r.revision FROM committee_document_revisions r JOIN resolution_steps s ON s.id = r.committed_step_id WHERE r.document_id=? AND (r.committed_step_id IS NULL OR ${pred.sql}) ORDER BY r.revision DESC LIMIT 1`).get(String(room.primary_document_id), ...pred.params) as { revision: number } | undefined;
       primaryDocumentRevision = revision ? revision.revision : null;
     }
     const discoverableRooms = this.db.prepare(`
-      SELECT id, title, access FROM deliberation_rooms
-      WHERE run_id=? AND status='active' AND access != 'invite_only' AND id != ?
+      SELECT r.id, r.title, r.access FROM deliberation_rooms r
+      JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.created_step_seq
+      WHERE r.run_id=? AND r.status='active' AND r.access != 'invite_only' AND r.id != ? AND (r.created_step_seq IS NULL OR ${pred.sql})
         AND NOT EXISTS (
           SELECT 1 FROM deliberation_room_memberships m
-          WHERE m.room_id = deliberation_rooms.id AND m.delegate_id = ?
+          WHERE m.room_id = r.id AND m.delegate_id = ?
         )
-      ORDER BY created_step_seq, id LIMIT 50
-    `).all(runId, roomId, delegateId) as Array<{ id: string; title: string; access: string }>;
+      ORDER BY r.created_step_seq, r.id LIMIT 50
+    `).all(runId, roomId, ...pred.params, delegateId) as Array<{ id: string; title: string; access: string }>;
     return { room, membership, presence, runtime, latestMessage, primaryDocumentRevision, discoverableRooms };
   }
 
   roomMessages(runId: string, roomId?: string): Array<Record<string, unknown>> {
+    const { pred } = this.roomLineage(runId);
     return roomId === undefined
-      ? this.db.prepare('SELECT * FROM deliberation_room_messages WHERE run_id=? ORDER BY room_id,room_seq,id').all(runId) as Array<Record<string, unknown>>
-      : this.db.prepare('SELECT * FROM deliberation_room_messages WHERE run_id=? AND room_id=? ORDER BY room_seq,id').all(runId, roomId) as Array<Record<string, unknown>>;
+      ? this.db.prepare(`SELECT m.* FROM deliberation_room_messages m JOIN resolution_steps s ON s.id=m.committed_step_id WHERE m.run_id=? AND (m.committed_step_id IS NULL OR ${pred.sql}) ORDER BY m.room_id,m.room_seq,m.id`).all(runId, ...pred.params) as Array<Record<string, unknown>>
+      : this.db.prepare(`SELECT m.* FROM deliberation_room_messages m JOIN resolution_steps s ON s.id=m.committed_step_id WHERE m.run_id=? AND m.room_id=? AND (m.committed_step_id IS NULL OR ${pred.sql}) ORDER BY m.room_seq,m.id`).all(runId, roomId, ...pred.params) as Array<Record<string, unknown>>;
   }
 
 
   /** §audit SUB-01: bounded room-message page — never loads the full thread
    * before slicing. Returns at most `limit` rows with room_seq > after. */
   roomMessagesAfter(runId: string, roomId: string, afterRoomSeq: number, limit: number): Array<Record<string, unknown>> {
-    return this.db.prepare('SELECT * FROM deliberation_room_messages WHERE run_id=? AND room_id=? AND room_seq>? ORDER BY room_seq,id LIMIT ?').all(runId, roomId, afterRoomSeq, limit) as Array<Record<string, unknown>>;
+    const { pred } = this.roomLineage(runId);
+    return this.db.prepare(`SELECT m.* FROM deliberation_room_messages m JOIN resolution_steps s ON s.id=m.committed_step_id WHERE m.run_id=? AND m.room_id=? AND m.room_seq>? AND (m.committed_step_id IS NULL OR ${pred.sql}) ORDER BY m.room_seq,m.id LIMIT ?`).all(runId, roomId, afterRoomSeq, ...pred.params, limit) as Array<Record<string, unknown>>;
   }
 
   /** §corrective S10 (§12.4): the LATEST `limit` messages, ascending — a
    * DESC LIMIT scan reversed in memory, so an old room never materializes
    * its full thread. */
   roomMessagesTail(runId: string, roomId: string, limit: number): Array<Record<string, unknown>> {
-    return (this.db.prepare('SELECT * FROM deliberation_room_messages WHERE run_id=? AND room_id=? ORDER BY room_seq DESC,id DESC LIMIT ?').all(runId, roomId, limit) as Array<Record<string, unknown>>).reverse();
+    const { pred } = this.roomLineage(runId);
+    return (this.db.prepare(`SELECT m.* FROM deliberation_room_messages m JOIN resolution_steps s ON s.id=m.committed_step_id WHERE m.run_id=? AND m.room_id=? AND (m.committed_step_id IS NULL OR ${pred.sql}) ORDER BY m.room_seq DESC,m.id DESC LIMIT ?`).all(runId, roomId, ...pred.params, limit) as Array<Record<string, unknown>>).reverse();
   }
 
   /** §corrective S10 (§12.4): the latest `limit` messages strictly BELOW
    * `beforeRoomSeq`, ascending. */
   roomMessagesBefore(runId: string, roomId: string, beforeRoomSeq: number, limit: number): Array<Record<string, unknown>> {
-    return (this.db.prepare('SELECT * FROM deliberation_room_messages WHERE run_id=? AND room_id=? AND room_seq<? ORDER BY room_seq DESC,id DESC LIMIT ?').all(runId, roomId, beforeRoomSeq, limit) as Array<Record<string, unknown>>).reverse();
+    const { pred } = this.roomLineage(runId);
+    return (this.db.prepare(`SELECT m.* FROM deliberation_room_messages m JOIN resolution_steps s ON s.id=m.committed_step_id WHERE m.run_id=? AND m.room_id=? AND m.room_seq<? AND (m.committed_step_id IS NULL OR ${pred.sql}) ORDER BY m.room_seq DESC,m.id DESC LIMIT ?`).all(runId, roomId, beforeRoomSeq, ...pred.params, limit) as Array<Record<string, unknown>>).reverse();
   }
 
   /** §corrective S5: the latest committed message sequence of a room —
    * used to build the authoritative room-turn window context. */
   roomLatestSeq(runId: string, roomId: string): number {
-    const row = this.db.prepare('SELECT MAX(room_seq) AS n FROM deliberation_room_messages WHERE run_id=? AND room_id=?').get(runId, roomId) as { n: number | null } | undefined;
+    const { pred } = this.roomLineage(runId);
+    const row = this.db.prepare(`SELECT MAX(m.room_seq) AS n FROM deliberation_room_messages m JOIN resolution_steps s ON s.id=m.committed_step_id WHERE m.run_id=? AND m.room_id=? AND (m.committed_step_id IS NULL OR ${pred.sql})`).get(runId, roomId, ...pred.params) as { n: number | null } | undefined;
     return row?.n ?? 0;
   }
 
   roomMemberships(runId: string, roomId?: string): Array<Record<string, unknown>> {
+    const { pred } = this.roomLineage(runId);
     return roomId === undefined
-      ? this.db.prepare('SELECT * FROM deliberation_room_memberships WHERE room_id IN (SELECT id FROM deliberation_rooms WHERE run_id=?) ORDER BY room_id,delegate_id,id').all(runId) as Array<Record<string, unknown>>
-      : this.db.prepare('SELECT * FROM deliberation_room_memberships WHERE room_id=? ORDER BY delegate_id,id').all(roomId) as Array<Record<string, unknown>>;
+      ? this.db.prepare(`SELECT m.* FROM deliberation_room_memberships m JOIN deliberation_rooms r ON r.id=m.room_id AND r.run_id=? JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.created_step_seq WHERE (r.created_step_seq IS NULL OR ${pred.sql}) ORDER BY m.room_id,m.delegate_id,m.id`).all(runId, ...pred.params) as Array<Record<string, unknown>>
+      : this.db.prepare(`SELECT m.* FROM deliberation_room_memberships m JOIN deliberation_rooms r ON r.id=m.room_id AND r.run_id=? JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.created_step_seq WHERE m.room_id=? AND (r.created_step_seq IS NULL OR ${pred.sql}) ORDER BY m.delegate_id,m.id`).all(runId, roomId, ...pred.params) as Array<Record<string, unknown>>;
   }
 
   roomPresence(runId: string): Array<Record<string, unknown>> {
-    return this.db.prepare('SELECT * FROM delegate_room_presence WHERE run_id=? ORDER BY delegate_id').all(runId) as Array<Record<string, unknown>>;
+    const { pred } = this.roomLineage(runId);
+    return this.db.prepare(`SELECT p.* FROM delegate_room_presence p JOIN resolution_steps s ON s.run_id=p.run_id AND s.step_seq=p.updated_step_seq WHERE p.run_id=? AND (p.updated_step_seq IS NULL OR ${pred.sql}) ORDER BY p.delegate_id`).all(runId, ...pred.params) as Array<Record<string, unknown>>;
   }
 
   roomRuntimeRows(runId: string, roomId?: string): Array<Record<string, unknown>> {
+    const { pred } = this.roomLineage(runId);
     return roomId === undefined
-      ? this.db.prepare('SELECT * FROM room_participant_runtime WHERE run_id=? ORDER BY room_id,delegate_id,id').all(runId) as Array<Record<string, unknown>>
-      : this.db.prepare('SELECT * FROM room_participant_runtime WHERE run_id=? AND room_id=? ORDER BY delegate_id,id').all(runId, roomId) as Array<Record<string, unknown>>;
+      ? this.db.prepare(`SELECT t.* FROM room_participant_runtime t JOIN resolution_steps s ON s.run_id=t.run_id AND s.step_seq=t.updated_step_seq WHERE t.run_id=? AND (t.updated_step_seq IS NULL OR ${pred.sql}) ORDER BY t.room_id,t.delegate_id,t.id`).all(runId, ...pred.params) as Array<Record<string, unknown>>
+      : this.db.prepare(`SELECT t.* FROM room_participant_runtime t JOIN resolution_steps s ON s.run_id=t.run_id AND s.step_seq=t.updated_step_seq WHERE t.run_id=? AND t.room_id=? AND (t.updated_step_seq IS NULL OR ${pred.sql}) ORDER BY t.delegate_id,t.id`).all(runId, roomId, ...pred.params) as Array<Record<string, unknown>>;
   }
 
   roomCycleBudgets(runId: string, roomId?: string): Array<Record<string, unknown>> {
@@ -419,41 +442,48 @@ export class SubstreamRepository {
   }
 
   workspaceLinks(runId: string, roomId?: string): Array<Record<string, unknown>> {
+    const { pred } = this.roomLineage(runId);
     return roomId === undefined
-      ? this.db.prepare('SELECT * FROM document_workspace_links WHERE run_id=? ORDER BY document_id,room_id,id').all(runId) as Array<Record<string, unknown>>
-      : this.db.prepare('SELECT * FROM document_workspace_links WHERE run_id=? AND room_id=? ORDER BY document_id,id').all(runId, roomId) as Array<Record<string, unknown>>;
+      ? this.db.prepare(`SELECT w.* FROM document_workspace_links w JOIN resolution_steps s ON s.run_id=w.run_id AND s.step_seq=w.linked_at_step_seq WHERE w.run_id=? AND (w.linked_at_step_seq IS NULL OR ${pred.sql}) ORDER BY w.document_id,w.room_id,w.id`).all(runId, ...pred.params) as Array<Record<string, unknown>>
+      : this.db.prepare(`SELECT w.* FROM document_workspace_links w JOIN resolution_steps s ON s.run_id=w.run_id AND s.step_seq=w.linked_at_step_seq WHERE w.run_id=? AND w.room_id=? AND (w.linked_at_step_seq IS NULL OR ${pred.sql}) ORDER BY w.document_id,w.id`).all(runId, roomId, ...pred.params) as Array<Record<string, unknown>>;
   }
 
   /** Active (not closed/dormant) rooms of the run — cap enforcement reads
    * this at creation time; the reducer enforces it again pre-commit. */
   countActiveRooms(runId: string, sessionId: string | null): number {
+    const { pred } = this.roomLineage(runId);
     const row = sessionId === null
-      ? this.db.prepare("SELECT COUNT(*) AS n FROM deliberation_rooms WHERE run_id=? AND status IN ('forming','active','idle_for_cycle')").get(runId) as { n: number }
-      : this.db.prepare("SELECT COUNT(*) AS n FROM deliberation_rooms WHERE run_id=? AND parent_session_id=? AND status IN ('forming','active','idle_for_cycle')").get(runId, sessionId) as { n: number };
+      ? this.db.prepare(`SELECT COUNT(*) AS n FROM deliberation_rooms r JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.created_step_seq WHERE r.run_id=? AND (r.created_step_seq IS NULL OR ${pred.sql}) AND r.status IN ('forming','active','idle_for_cycle')`).get(runId, ...pred.params) as { n: number }
+      : this.db.prepare(`SELECT COUNT(*) AS n FROM deliberation_rooms r JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.created_step_seq WHERE r.run_id=? AND r.parent_session_id=? AND (r.created_step_seq IS NULL OR ${pred.sql}) AND r.status IN ('forming','active','idle_for_cycle')`).get(runId, sessionId, ...pred.params) as { n: number };
     return row.n;
   }
 
   countRoomsCreatedByDelegate(runId: string, delegateId: string, sessionId: string | null): number {
+    const { pred } = this.roomLineage(runId);
     const row = sessionId === null
-      ? this.db.prepare('SELECT COUNT(*) AS n FROM deliberation_rooms WHERE run_id=? AND created_by_delegate_id=?').get(runId, delegateId) as { n: number }
-      : this.db.prepare('SELECT COUNT(*) AS n FROM deliberation_rooms WHERE run_id=? AND created_by_delegate_id=? AND parent_session_id=?').get(runId, delegateId, sessionId) as { n: number };
+      ? this.db.prepare(`SELECT COUNT(*) AS n FROM deliberation_rooms r JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.created_step_seq WHERE r.run_id=? AND (r.created_step_seq IS NULL OR ${pred.sql}) AND r.created_by_delegate_id=?`).get(runId, ...pred.params, delegateId) as { n: number }
+      : this.db.prepare(`SELECT COUNT(*) AS n FROM deliberation_rooms r JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.created_step_seq WHERE r.run_id=? AND (r.created_step_seq IS NULL OR ${pred.sql}) AND r.created_by_delegate_id=? AND r.parent_session_id=?`).get(runId, ...pred.params, delegateId, sessionId) as { n: number };
     return row.n;
   }
 
   countActiveRoomMembers(runId: string, roomId: string): number {
-    return (this.db.prepare('SELECT COUNT(*) AS n FROM deliberation_room_memberships m JOIN deliberation_rooms r ON r.id=m.room_id WHERE r.run_id=? AND m.room_id=? AND m.status=?').get(runId, roomId, 'active') as { n: number }).n;
+    const { pred } = this.roomLineage(runId);
+    return (this.db.prepare(`SELECT COUNT(*) AS n FROM deliberation_room_memberships m JOIN deliberation_rooms r ON r.id=m.room_id JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.created_step_seq WHERE r.run_id=? AND m.room_id=? AND (r.created_step_seq IS NULL OR ${pred.sql}) AND m.status=?`).get(runId, roomId, ...pred.params, 'active') as { n: number }).n;
   }
 
   activeMembersByRoom(runId: string): Array<{ roomId: string; n: number }> {
-    return this.db.prepare('SELECT m.room_id AS roomId, COUNT(*) AS n FROM deliberation_room_memberships m JOIN deliberation_rooms r ON r.id=m.room_id WHERE r.run_id=? AND m.status=? GROUP BY m.room_id').all(runId, 'active') as Array<{ roomId: string; n: number }>;
+    const { pred } = this.roomLineage(runId);
+    return this.db.prepare(`SELECT m.room_id AS roomId, COUNT(*) AS n FROM deliberation_room_memberships m JOIN deliberation_rooms r ON r.id=m.room_id JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.created_step_seq WHERE r.run_id=? AND (r.created_step_seq IS NULL OR ${pred.sql}) AND m.status=? GROUP BY m.room_id`).all(runId, ...pred.params, 'active') as Array<{ roomId: string; n: number }>;
   }
 
   documentHead(runId: string, documentId: string): Record<string, unknown> | undefined {
-    return this.db.prepare('SELECT id,title,topic,current_revision,primary_room_id FROM committee_documents WHERE id=? AND run_id=?').get(documentId, runId) as Record<string, unknown> | undefined;
+    const { pred } = this.roomLineage(runId);
+    return this.db.prepare(`SELECT d.id,d.title,d.topic,d.current_revision,d.primary_room_id FROM committee_documents d JOIN resolution_steps s ON s.id=d.created_step_id WHERE d.id=? AND d.run_id=? AND (d.created_step_id IS NULL OR ${pred.sql})`).get(documentId, runId, ...pred.params) as Record<string, unknown> | undefined;
   }
 
   documentsForRun(runId: string): Array<Record<string, unknown>> {
-    return this.db.prepare('SELECT * FROM committee_documents WHERE run_id=? ORDER BY id').all(runId) as Array<Record<string, unknown>>;
+    const { pred } = this.roomLineage(runId);
+    return this.db.prepare(`SELECT d.* FROM committee_documents d JOIN resolution_steps s ON s.id=d.created_step_id WHERE d.run_id=? AND (d.created_step_id IS NULL OR ${pred.sql}) ORDER BY d.id`).all(runId, ...pred.params) as Array<Record<string, unknown>>;
   }
 
   /** Phase G (§47): verification reads — document revisions for a run,

@@ -8,20 +8,15 @@
 import { now } from './database.js';
 import type { Statement } from 'better-sqlite3';
 import type { Sqlite } from './repositories.js';
+import { visibleLineageOf, visibleLineagePredicate } from './visible-lineage.js';
 
 export class ParticipationRepository {
   constructor(
     private readonly db: Sqlite,
   ) {
-    this.participationWindowsAllStmt = this.db.prepare("SELECT * FROM participation_windows WHERE run_id=? ORDER BY created_at,id");
-    this.participationWindowsByStatusStmt = this.db.prepare("SELECT * FROM participation_windows WHERE run_id=? AND status=? ORDER BY created_at,id");
     this.submissionResponderSetsStmt = this.db.prepare("SELECT opportunity_id, delegate_id FROM delegate_action_submissions WHERE run_id=? AND status IN ('validated','consumed','received') ORDER BY created_at,id");
   }
-  /** §13.4: prepared once — hot query participationWindowsAll. */
-  /** §13.4: prepared once — hot query participationWindowsByStatus. */
   /** §13.4: prepared once — hot query submissionResponderSets. */
-  private readonly participationWindowsAllStmt: Statement;
-  private readonly participationWindowsByStatusStmt: Statement;
   private readonly submissionResponderSetsStmt: Statement;
   /** §13.4: prepared-statement cache — hot effect writers never re-parse
    * SQL per commit (statements keyed by SQL text, matching the original
@@ -41,10 +36,18 @@ export class ParticipationRepository {
       .run(record.id, record.runId, record.kind, record.phase, record.sessionId, record.settlementPolicy, record.status, record.openedStepId, revision, record.requiredDelegateIds ?? '[]', record.toolOpportunityId ?? null, record.contextVersion ?? 1, record.contextJson ?? '{}', timestamp, timestamp);
   }
 
+  /** §timeline-062 (§6.6): participation-window reads are ACTIVE-lineage
+   * scoped — windows opened only in abandoned future never surface to
+   * prompts; rows are preserved for audit. */
   participationWindowRows(runId: string, status?: string): Array<Record<string, unknown>> {
-    return status === undefined
-      ? this.participationWindowsAllStmt.all(runId) as Array<Record<string, unknown>>
-      : this.participationWindowsByStatusStmt.all(runId, status) as Array<Record<string, unknown>>;
+    const lineage = visibleLineageOf(this.db, runId);
+    const base = status === undefined
+      ? 'SELECT w.* FROM participation_windows w WHERE w.run_id=?'
+      : 'SELECT w.* FROM participation_windows w WHERE w.run_id=? AND w.status=?';
+    const params = status === undefined ? [runId] : [runId, status];
+    if (lineage.length === 0) return this.db.prepare(base + ' ORDER BY w.created_at,w.id').all(...params) as Array<Record<string, unknown>>;
+    const pred = visibleLineagePredicate('s', lineage);
+    return this.db.prepare(`${base} AND (w.opened_step_id IS NULL OR EXISTS (SELECT 1 FROM resolution_steps s WHERE s.id=w.opened_step_id AND (${pred.sql}))) ORDER BY w.created_at,w.id`).all(...params, ...pred.params) as Array<Record<string, unknown>>;
   }
 
   settleParticipationWindow(windowId: string, status: string, closedStepId: string | null): void {
@@ -163,10 +166,19 @@ export class ParticipationRepository {
       .run(record.id, record.runId, record.contextKind, record.contextId, record.senderDelegateId, record.recipientKind, record.recipientJson, record.subject, record.text, record.textHash, record.authorControllerType, record.authorPrincipalId, record.authorInvocationId, record.authorCommandId, record.committedStepId, now());
   }
 
+  /** §timeline-062 (§6.6): delegate-message reads are ACTIVE-lineage scoped —
+   * messages committed on abandoned future branches are excluded from
+   * prompts; their rows are preserved for audit. */
   delegateMessageRows(runId: string, delegateId?: string): Array<Record<string, unknown>> {
-    return delegateId === undefined
-      ? this.db.prepare('SELECT * FROM delegate_messages WHERE run_id=? ORDER BY created_at,id').all(runId) as Array<Record<string, unknown>>
-      : this.db.prepare('SELECT * FROM delegate_messages WHERE run_id=? AND (sender_delegate_id=? OR recipient_json LIKE ?) ORDER BY created_at,id').all(runId, delegateId, `%"${delegateId}"%`) as Array<Record<string, unknown>>;
+    const lineage = visibleLineageOf(this.db, runId);
+    const scope = delegateId === undefined
+      ? ''
+      : 'AND (m.sender_delegate_id=? OR m.recipient_json LIKE ?)';
+    const params = delegateId === undefined ? [runId] : [runId, delegateId, '%"' + delegateId + '"%'];
+    const rows = lineage.length === 0
+      ? this.db.prepare(`SELECT m.* FROM delegate_messages m WHERE m.run_id=? ${scope} ORDER BY m.created_at,m.id`).all(...params) as Array<Record<string, unknown>>
+      : (() => { const pred = visibleLineagePredicate('s', lineage); return this.db.prepare(`SELECT m.* FROM delegate_messages m JOIN resolution_steps s ON s.id=m.committed_step_id WHERE m.run_id=? ${scope} AND (m.committed_step_id IS NULL OR ${pred.sql}) ORDER BY m.created_at,m.id`).all(...params, ...pred.params) as Array<Record<string, unknown>>; })();
+    return rows;
   }
 
   insertDelegateControlAssignment(record: { id: string; runId: string; delegateId: string; controllerType: string; principalId: string | null; agentProfileId: string | null; activeFromStepSeq: number; activeThroughStepSeq: number | null; status: 'scheduled' | 'active' | 'ended' }): void {

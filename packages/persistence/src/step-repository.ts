@@ -197,7 +197,13 @@ for(const message of effects.delegateMessages??[]){
   private writeBallotAndDrawEffects(effects: CommitEffects, runId: string, stepId: string, stepSeq: number, timestamp: string): void {
 for(const ballot of effects.ballots??[]){this.stmt('INSERT INTO ballots VALUES(?,?,?,?,?,?,?)').run(ballot.id,runId,ballot.motionId,ballot.requiredYes,ballot.yesCount,ballot.passed?1:0,stepSeq);for(const vote of ballot.votes)this.stmt('INSERT INTO votes VALUES(?,?,?,?,?)').run(vote.id,ballot.id,vote.delegateId,vote.choice,vote.valid?1:0);}
 for(const draw of effects.randomDraws??[])this.stmt('INSERT INTO random_draws(id,run_id,step_seq,purpose,algorithm,seed,candidates_json,result_json) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING').run(draw.id,runId,stepSeq,draw.purpose,draw.algorithm,draw.seed,JSON.stringify(draw.candidates),JSON.stringify(draw.result));
-for(const delegateId of effects.speakingCountIncrements??[])this.stmt('UPDATE run_delegates SET speaking_count=speaking_count+1 WHERE id=?').run(delegateId);
+// §timeline-062 (§6.3): speaking counts are branch-owned. The increment
+// lands on the committed step's branch (stepOwnership resolves the active
+// branch inside this transaction) — a fork never inherits abandoned-future
+// speech. run_delegates.speaking_count is legacy roster mirror (migration
+// 062 backfilled it once; delegates() now reads the branch aggregate).
+const statsBranch = this.timelines.stepOwnership(runId).branchId;
+for(const delegateId of effects.speakingCountIncrements??[]){if(statsBranch===null)throw new Error('A speaking-count effect requires an active timeline branch.');this.stmt('INSERT INTO delegate_branch_stats(run_id,branch_id,delegate_id,speaking_count) VALUES(?,?,?,1) ON CONFLICT(run_id,branch_id,delegate_id) DO UPDATE SET speaking_count=speaking_count+1').run(runId,statsBranch,delegateId);}
 // §10: agent sessions are branch-scoped. Every effect below binds to the
 // SAME lineage the committed step belongs to (stepOwnership resolves the
 // run's active branch inside this transaction) — ids embed the branch so

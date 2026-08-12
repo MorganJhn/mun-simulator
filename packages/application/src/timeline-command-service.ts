@@ -152,6 +152,16 @@ export class TimelineCommandService {
     }
     const policy = artifacts.documentPolicy;
     this.store.timelines.restoreDocumentPolicy(runId, branchId, Number(policy?.draftResolutionCreationClosed ?? 0), (policy?.deadlineStepId as string | null) ?? null);
+    // §timeline-062 (§6.3): the fork branch's speaking counts are seeded
+    // from the checkpoint state — the visible count at the fork point —
+    // and its own increments accumulate on top. Branch A's rows are
+    // preserved untouched (audit); abandoned-future speech never lands on B.
+    const checkpointCounts = (checkpoint.state as { speakingCounts?: Record<string, number> } | null)?.speakingCounts;
+    if (checkpointCounts) {
+      for (const [delegateId, count] of Object.entries(checkpointCounts)) {
+        if (count > 0) this.store.timelines.seedSpeakingStats(runId, branchId, delegateId, count);
+      }
+    }
   }
 
   private checkpointOrdinal(checkpoint: PhaseCheckpointView): number {

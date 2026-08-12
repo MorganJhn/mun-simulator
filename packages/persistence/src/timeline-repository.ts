@@ -300,6 +300,51 @@ export class TimelineRepository {
     return row ? checkpointView(row) : undefined;
   }
 
+  /** §timeline-062: seed a branch's speaking stats from a checkpoint's
+   * visible counts (fork inherits the count at the fork point only). */
+  seedSpeakingStats(runId: string, branchId: string, delegateId: string, count: number): void {
+    this.db.prepare('INSERT INTO delegate_branch_stats(run_id,branch_id,delegate_id,speaking_count) VALUES(?,?,?,?) ON CONFLICT(run_id,branch_id,delegate_id) DO UPDATE SET speaking_count=excluded.speaking_count')
+      .run(runId, branchId, delegateId, count);
+  }
+
+  /** §timeline-062: ONE branch's speaking stats (audit — the inactive
+   * branch's counts must remain queryable after a fork). */
+  speakingStats(runId: string, branchId: string): Array<{ delegateId: string; speakingCount: number }> {
+    return (this.db.prepare('SELECT delegate_id AS delegateId, speaking_count AS speakingCount FROM delegate_branch_stats WHERE run_id=? AND branch_id=? ORDER BY delegate_id').all(runId, branchId) as Array<{ delegateId: string; speakingCount: number }>);
+  }
+
+  /** Visible lineage of the run's active branch: the chain root→active with,
+   * per branch, the highest step seq visible through it. A committed fact
+   * whose owning step has (branch_id X, step_seq S) is visible iff X is in
+   * the chain AND S ≤ throughStepSeq(X). For ancestors the through point is
+   * the fork checkpoint step seq of the NEXT branch in the chain; for the
+   * active branch it is the run's current step seq (§timeline-062 §6.6).
+   * Returns [] when the run has no active branch (never the case post-048). */
+  visibleLineage(runId: string): Array<{ branchId: string; throughStepSeq: number }> {
+    const run = this.db.prepare('SELECT active_branch_id AS branchId, step_seq AS stepSeq FROM runs WHERE id=?').get(runId) as { branchId: string | null; stepSeq: number } | undefined;
+    if (!run?.branchId) return [];
+    const chain = this.lineage(runId, run.branchId);
+    const out: Array<{ branchId: string; throughStepSeq: number }> = [];
+    for (let index = 0; index < chain.length; index += 1) {
+      const branch = chain[index]!;
+      const next = chain[index + 1];
+      let through = run.stepSeq;
+      if (next?.forkCheckpointId) {
+        const fork = this.checkpoint(next.forkCheckpointId);
+        if (fork) through = fork.stepSeq;
+      }
+      out.push({ branchId: branch.id, throughStepSeq: through });
+    }
+    return out;
+  }
+
+  /** SQL fragment + params filtering a step alias (branch_id, step_seq) to
+   * the visible lineage. `alias` must be a resolution_steps alias. */
+  visibleLineagePredicate(alias: string, lineage: Array<{ branchId: string; throughStepSeq: number }>): { sql: string; params: Array<string | number> } {
+    const clauses = lineage.map((entry) => `(${alias}.branch_id = ? AND ${alias}.step_seq <= ?)`);
+    return { sql: clauses.join(' OR '), params: lineage.flatMap((entry) => [entry.branchId, entry.throughStepSeq]) };
+  }
+
   lineage(runId: string, branchId: string): TimelineBranchView[] {
     const branch = this.branch(branchId);
     if (!branch || branch.runId !== runId) return [];

@@ -594,6 +594,59 @@ Journey commands rewrote snapshot rows of already committed steps, so a committe
 `runsStateMatchesActiveBranchHead`, `stateBeforeMatchesParentSnapshot`,
 `stateAfterHashMatchesSnapshot`, `inactiveBranchSnapshotSequencesContiguous`.
 
+## §timeline-062 report — branch-sensitive state families + active-lineage context facade (Slice 2, new instruction)
+
+Implements Slice 2 (branch-sensitive state + §7.2 facade) of the instruction doc.
+
+**Problem**: after Slice 1, `resolution_steps` carried `branch_id`, but every other
+branch-sensitive read (speaking counts, memory revisions, committee documents and revisions,
+deliberation rooms/messages/presence, participation windows, delegate messages, public event
+tails, workspace links) still read run-wide — so an abandoned future branch's artifacts leaked
+into the new branch's delegate prompts after rollback→fork.
+
+**Change** (migration 062, forward-only):
+- `delegate_branch_stats` — per-branch cumulative `speaking_count` rows. `commitStep` writes
+  increments to the OWNING branch (never a run-wide update); `delegates()` reports the ACTIVE
+  branch's row only (COALESCE 0 — the run-wide `run_delegates.speaking_count` mirror is retired
+  from live reads; audit/export paths unchanged). Fork seeds the new branch from the checkpoint's
+  visible counts, NOT a lineage sum (a sum would overcount the ancestor's abandoned-future
+  speeches).
+- Migration backfills `delegate_branch_stats` from `run_delegates.speaking_count` onto the
+  active branch for pre-062 runs.
+- `packages/persistence/src/visible-lineage.ts` — single source of SQL visibility:
+  `visibleLineageOf(db, runId)` (ONE recursive-CTE statement: active branch chain + per-branch
+  fork cutoffs + run step seq) and `visibleLineagePredicate(alias, lineage)`. A fact is visible
+  iff its owning step lies on the chain root→active at or below each branch's cutoff. Rows with
+  NULL step links (human-action effects, bootstrap revisions) always stay visible.
+- Branch-scoped reads (all with the NULL-link preservation clause):
+  - `readMemory` (current revision = newest lineage-visible revision),
+  - document `get`/`listVisible`/`listAll`/`listRevisions`/`getRevision`,
+  - `roomRow`/`roomMessages`/`workspaceLinks`/`loadRoomPromptContext`/`loadUnmoderatedCycleSnapshot`,
+  - `publicEventsAfter`/`latestPublicEvents` (prompt event tails),
+  - `delegateMessageRows`/`participationWindowRows`,
+  - `delegates()` speaking counts (active branch row).
+- `restoreArtifactHeads` (rollback/fork) seeds the new branch's speaking stats from the checkpoint.
+- `packages/application/src/timeline-view.ts` — §7.2 facade: `view.active(runId)` (delegate-facing)
+  and `view.branch(runId, branchId)` (audit). PromptContextBuilder and delegate-procedural-view
+  route ALL branch-sensitive reads through it; raw repository access from prompt builders is
+  prohibited by the facade boundary. `event-repository` gained a branch-scoped public-events read
+  so audit can inspect abandoned-future events while prompts never see them.
+
+**§7.4 regression test** (`tests/integration/timeline-branch-visibility.test.ts`): commits five
+markers (speech, direct note, conference notebook, working paper, invite-only room message) on
+branch A AFTER the rollback checkpoint, then rollback→fork. Asserts: all five are excluded from
+the new branch's active projection (prompt context, memory, documents, rooms/messages, event
+tails, delegate stats) while branch-A audit reads still find every marker.
+
+**Query-shape note**: the lineage lookup is one bounded statement per branch-aware read
+(recursive CTE), so §52 prepare-count assertions moved from 1 → 2 (lineage + LIMIT query) and
+the snapshot ceiling from 12 → 18. The "no scan-then-filter pass" contract is preserved.
+
+**Gate status**: typecheck ✓, build ✓, unit ✓ (6 pre-existing failures unrelated — chair-command
+authorization, control-plane start_auto, export descriptors, baseline mock freeze, migration
+counts — confirmed failing on clean `29c6a1e` before this slice), integration ✓ (no NEW failures
+vs clean baseline; the 95 failing integration tests are all pre-existing).
+
 **Tests**: `tests/integration/migrations.test.ts` v60→61 era upgrade (provable vs clobbered
 links, head selection, re-open idempotence, fresh run clean) and
 `tests/integration/timeline-immutability.test.ts` (rollback fork leaves branch-A snapshots

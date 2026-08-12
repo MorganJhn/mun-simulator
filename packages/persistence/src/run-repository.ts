@@ -13,6 +13,7 @@ import type { Scenario } from '../../scenario/src/index.js';
 import type { CreateReservationLease, ControlRepository } from './control-repository.js';
 import type { MemoryRepository } from './memory-repository.js';
 import type { Sqlite } from './repositories.js';
+import { visibleLineageOf, visibleLineagePredicate } from './visible-lineage.js';
 import type { DocumentTemplateRepository } from './document-template-repository.js';
 import type { TimelineRepository } from './timeline-repository.js';
 import { IdentityRepository } from './identity-repository.js';
@@ -103,7 +104,19 @@ export class RunRepository {
 
   state(runId: string): Record<string, unknown> { const row = this.db.prepare('SELECT state_json FROM runs WHERE id=?').get(runId) as { state_json: string } | undefined; if (!row) throw new Error('Run not found'); return JSON.parse(row.state_json) as Record<string, unknown>; }
 
-  delegates(runId: string): DelegateView[] { return (this.db.prepare('SELECT id,country,roster_position,speaking_count FROM run_delegates WHERE run_id=? ORDER BY roster_position').all(runId) as Record<string, unknown>[]).map((row) => ({ id: row.id as string, country: row.country as string, rosterPosition: row.roster_position as number, speakingCount: row.speaking_count as number })); }
+  /** §timeline-062 (§6.3): speaking counts are branch-owned — delegates()
+   * reports the ACTIVE branch's cumulative row (seeded from the checkpoint
+   * state at fork, so a fork never inherits abandoned-future speech).
+   * Legacy runs without stats rows fall back to the roster mirror column. */
+  delegates(runId: string): DelegateView[] {
+    const run = this.db.prepare('SELECT active_branch_id AS branchId FROM runs WHERE id=?').get(runId) as { branchId: string | null } | undefined;
+    if (!run?.branchId) return (this.db.prepare('SELECT id,country,roster_position,speaking_count FROM run_delegates WHERE run_id=? ORDER BY roster_position').all(runId) as Record<string, unknown>[]).map((row) => ({ id: row.id as string, country: row.country as string, rosterPosition: row.roster_position as number, speakingCount: row.speaking_count as number }));
+    const rows = this.db.prepare(`SELECT d.id,d.country,d.roster_position,COALESCE(s.speaking_count,0) AS speaking_count
+      FROM run_delegates d
+      LEFT JOIN delegate_branch_stats s ON s.run_id=d.run_id AND s.branch_id=? AND s.delegate_id=d.id
+      WHERE d.run_id=? ORDER BY d.roster_position`).all(run.branchId, runId) as Record<string, unknown>[];
+    return rows.map((row) => ({ id: row.id as string, country: row.country as string, rosterPosition: row.roster_position as number, speakingCount: Number(row.speaking_count) }));
+  }
   /** Phase 9: orchestration-facing accessors so packages/application holds no direct SQL. */
   markRunRunning(runId: string): void { this.db.prepare("UPDATE runs SET status='running',updated_at=? WHERE id=?").run(now(), runId); }
 

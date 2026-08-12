@@ -40,6 +40,7 @@ export { ExportService } from './export-service.js';
 export type { GeneratedExport } from './export-service.js';
 export { DiagnosticsQueryService } from './diagnostics-query.js';
 export { ParticipationFacade } from './participation-facade.js';
+export { TimelineView, type ActiveTimelineView, type BranchTimelineView } from './timeline-view.js';
 export type {
   SubstreamAction,
   SubstreamActionBody,

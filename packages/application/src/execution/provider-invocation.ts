@@ -10,6 +10,7 @@
 import { createHash } from 'node:crypto';
 import { HarnessDatabase } from '../../../persistence/src/index.js';
 import { ToolSchemas, type DelegateView, type InvocationReason, type RunView, type ToolCallInput, type ToolResult } from '../../../contracts/src/index.js';
+import { MOTION_TYPE_VALUES } from '../../../contracts/src/enums.js';
 import { contextLevel } from '../../../domain/src/context.js';
 import { toolError, toolsFor, validateToolBatch } from '../../../domain/src/tools.js';
 import { PROMPT_TEMPLATE_VERSION } from '../../../prompts/src/index.js';
@@ -34,8 +35,24 @@ export const toolMessage = (toolCallId: string, content: string): ProviderMessag
  * tool call arrives, so send the complete TypeBox schema without claiming
  * provider-side strict conformance.
  */
+const raiseMotionProviderSchema = {
+  type: 'object',
+  properties: {
+    opportunity_id: { type: 'string' },
+    motion_type: { type: 'string', enum: [...MOTION_TYPE_VALUES] },
+    topic: { type: 'string' },
+    purpose: { type: 'string' },
+    total_duration_seconds: { type: 'integer' },
+    speaker_time_seconds: { type: 'integer' },
+    turn_duration_seconds: { type: 'integer' },
+    draft_resolution_id: { type: 'string' },
+  },
+  required: ['opportunity_id', 'motion_type'],
+  additionalProperties: false,
+};
+
 export function providerToolDefinitions(names: readonly string[], registry?: HarnessExtensionRegistry) {
-  return names.map((name) => ({ type: 'function' as const, function: { name, strict: false, parameters: ToolSchemas[name as keyof typeof ToolSchemas] ?? registry?.toolByName(name)?.manifest.inputSchema } }));
+  return names.map((name) => ({ type: 'function' as const, function: { name, strict: false, parameters: name === 'raise_motion' ? raiseMotionProviderSchema : ToolSchemas[name as keyof typeof ToolSchemas] ?? registry?.toolByName(name)?.manifest.inputSchema } }));
 }
 
 /** §12.4: provider invocation + read-only tool execution. */

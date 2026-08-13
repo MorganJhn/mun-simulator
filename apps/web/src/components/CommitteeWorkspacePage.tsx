@@ -634,6 +634,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
           control={controlQ.data}
           state={stateQ.data}
           delegates={delegates}
+          delegatesLoading={delegatesQ.isLoading}
           stepNumbers={stepNumbers}
           liveActivities={liveActivities}
           pending={pending}

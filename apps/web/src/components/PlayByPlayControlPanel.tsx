@@ -17,6 +17,7 @@ export type PlayByPlayControlPanelProps = {
   control?: RunControlView | undefined;
   state?: ProceduralState | undefined;
   delegates: Delegate[];
+  delegatesLoading?: boolean | undefined;
   /** §remediation S2: committed step numbers (from stream step boundaries),
    * for the terminal rewind picker — never a full step-record fetch. */
   stepNumbers: number[];
@@ -38,6 +39,10 @@ export type PlayByPlayControlPanelProps = {
 
 export function activeDelegateCount(liveActivities: PlayByPlayControlPanelProps['liveActivities']): number {
   return new Set(liveActivities.flatMap((activity) => activity.delegateId ? [activity.delegateId] : [])).size;
+}
+
+export function activeDelegateLabel(active: number, total: number, loading: boolean): string {
+  return loading ? 'Loading roster…' : `${active} of ${total}`;
 }
 
 export function runNextBlockedAtSessionHold(run: Run | undefined): boolean {
@@ -67,7 +72,7 @@ function StepElapsed({ startedAt }: { startedAt: string | undefined }) {
  * matrix follows §3.6. Boundary execution (start_auto + boundary) is a
  * distinct action, never labeled "Pause after current step".
  */
-export function PlayByPlayControlPanel({ run, control, state, delegates, stepNumbers, liveActivities, pending, historical, onCommand, onOpenRunDetails, onRewind, blockingItemsCount }: PlayByPlayControlPanelProps) {
+export function PlayByPlayControlPanel({ run, control, state, delegates, delegatesLoading = false, stepNumbers, liveActivities, pending, historical, onCommand, onOpenRunDetails, onRewind, blockingItemsCount }: PlayByPlayControlPanelProps) {
   // §19.4/§19.6.6: while the inspector is on a historical step, every control
   // is disabled — history is read-only and never mutates the run.
   const blocked = historical;
@@ -148,7 +153,7 @@ export function PlayByPlayControlPanel({ run, control, state, delegates, stepNum
       <div className="pbp__context">
         <span className="pbp__context-item"><span className="pbp__context-label">MODE</span><b>{modeLabel}</b>{modeDetail ? <span className="pbp__context-detail mono">{modeDetail}</span> : null}</span>
         <span className="pbp__context-item"><span className="pbp__context-label">Current speaker</span><b>{speaker}</b></span>
-        <span className="pbp__context-item"><span className="pbp__context-label">Active delegates</span><b>{snapshot.activeDelegateCount} of {snapshot.totalDelegateCount}</b></span>
+        <span className="pbp__context-item"><span className="pbp__context-label">Active delegates</span><b>{activeDelegateLabel(snapshot.activeDelegateCount, snapshot.totalDelegateCount, delegatesLoading)}</b></span>
       </div>
 
       {control?.blockingReason ? (

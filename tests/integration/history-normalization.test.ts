@@ -130,6 +130,32 @@ describe('§19 history normalization', () => {
     store.close();
   });
 
+  it('orders one invocation’s assistant call before its persisted tool result even when timestamps arrive inverted', async () => {
+    const { store, app, runId } = await setup('history-inverted-timestamps');
+    await app.advanceOneStep(runId);
+    const delegate = store.delegates(runId)[0]!;
+    const session = store.activeSessionInfo(runId, delegate.id, 'preparation')!;
+    const base = Date.now();
+    const invocationId = 'inv_inverted_timestamp';
+    store.db.prepare('INSERT INTO invocations(id,run_id,delegate_id,reason,status,payload_json,created_at) VALUES(?,?,?,?,?,?,?)')
+      .run(invocationId, runId, delegate.id, 'preparation_research', 'committed', '{}', new Date(base).toISOString());
+    const insert = (id: string, order: number, role: string, payload: Record<string, unknown>, createdAt: string) => {
+      store.db.prepare('INSERT INTO provider_messages(id,run_id,session_id,invocation_id,message_order,role,normalized_content,normalized_payload_json,raw_request_json,raw_response_json,step_attempt_id,activity_id,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+        .run(id, runId, session.id, invocationId, order, role, String(payload.content ?? ''), JSON.stringify(payload), null, null, null, null, 'committed', createdAt);
+    };
+    // The terminal executor can persist the tool result before the provider
+    // response record is stamped. Invocation order remains authoritative.
+    insert('pmsg_inverted_tool', 1, 'tool', { role: 'tool', content: '{"ok":true}', toolCallId: 'call_inverted' }, new Date(base).toISOString());
+    insert('pmsg_inverted_assistant', 0, 'assistant', { role: 'assistant', content: 'Call the tool', toolCalls: [{ id: 'call_inverted', name: 'search_sources', arguments: {} }] }, new Date(base + 1_000).toISOString());
+
+    const info = store.activeSessionInfo(runId, delegate.id, 'preparation')!;
+    const index = info.history.findIndex((message) => message.content === 'Call the tool');
+    expect(info.history[index]?.toolCalls?.[0]?.id).toBe('call_inverted');
+    expect(info.history[index + 1]).toMatchObject({ role: 'tool', toolCallId: 'call_inverted' });
+    expect(info.historyRepairs).toBe(0);
+    store.close();
+  });
+
   it('interrupted-attempt STAGED rows are never materialized and never counted as repairs', async () => {
     const { store, app, runId } = await setup('history-staged');
     await app.advanceOneStep(runId);

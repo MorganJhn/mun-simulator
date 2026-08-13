@@ -116,7 +116,21 @@ export function toExecutionError(error: unknown): ExecutionError {
   // §17: structured HTTP metadata travels with the typed error — the
   // settlement policy keys on `http.status`, never on message text.
   const http = (err as Error & { http?: ExecutionHttpMetadata }).http;
-  const options = { cause: err, ...(code !== undefined ? { code } : {}), ...(delegateId !== undefined ? { delegateId } : {}), ...(http !== undefined && Object.keys(http).length > 0 ? { http } : {}) };
+  // §15.3: a provider-class error (ProviderHttpError and its duck-typed
+  // equivalents) carries the metadata as FIELDS, not under `.http` —
+  // bridge them so status/Retry-After/request-id survive the conversion
+  // into the execution layer (the transient-400 settlement policy and the
+  // incident recorder consume them).
+  let providerHttp: ExecutionHttpMetadata | undefined;
+  if ((err as { status?: number }).status !== undefined) {
+    providerHttp = {
+      status: (err as { status?: number }).status as number,
+      ...((err as { responseSnippet?: string }).responseSnippet !== undefined ? { responseSnippet: (err as { responseSnippet?: string }).responseSnippet } : {}),
+      ...((err as { retryAfterSeconds?: number }).retryAfterSeconds !== undefined ? { retryAfterSeconds: (err as { retryAfterSeconds?: number }).retryAfterSeconds } : {}),
+      ...((err as { providerRequestId?: string }).providerRequestId !== undefined ? { providerRequestId: (err as { providerRequestId?: string }).providerRequestId } : {}),
+    };
+  }
+  const options = { cause: err, ...(code !== undefined ? { code } : {}), ...(delegateId !== undefined ? { delegateId } : {}), ...(http !== undefined && Object.keys(http).length > 0 ? { http } : providerHttp !== undefined ? { http: providerHttp } : {}) };
   if (err instanceof OpportunityDeadlineExceededError || err.name === 'OpportunityDeadlineExceededError') {
     return new ExecutionError('provider_timeout', err.message, options);
   }

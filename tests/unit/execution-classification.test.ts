@@ -60,4 +60,21 @@ describe('provider failure classification (EXEC-01)', () => {
     const both = Object.assign(new Error('Provider request rejected: 403 fetch failed'), { code: 'provider_request_rejected' });
     expect(toExecutionError(both).kind).toBe('provider_request_rejected');
   });
+
+  it('§15.3: bridges provider-style error fields into execution http metadata (status, Retry-After, request id)', () => {
+    // ProviderHttpError carries the metadata as FIELDS, not under `.http`;
+    // the conversion must preserve it for the settlement policy and the
+    // incident recorder (transient-400 eligibility keys on http.status).
+    const providerError = Object.assign(new Error('Provider request failed: 429'), {
+      code: 'provider_rate_limited', status: 429, retryAfterSeconds: 7, providerRequestId: 'req_abc123',
+    });
+    const classified = toExecutionError(providerError);
+    expect(classified.kind).toBe('provider_rate_limited');
+    expect(classified.http).toMatchObject({ status: 429, retryAfterSeconds: 7, providerRequestId: 'req_abc123' });
+    // A plain error carries no http metadata.
+    expect(toExecutionError(new Error('plain')).http).toBeUndefined();
+    // An explicit `.http` object still wins over bridged fields.
+    const explicit = toExecutionError(Object.assign(new Error('already structured'), { code: 'provider_unavailable', status: 500, http: { status: 503, providerRequestId: 'req_explicit' } }));
+    expect(explicit.http).toMatchObject({ status: 503, providerRequestId: 'req_explicit' });
+  });
 });

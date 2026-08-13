@@ -158,7 +158,8 @@ export class OpenCodeGoAdapter implements ProviderAdapter {
     const snippet = await response.text().then((text) => text.slice(0, 200)).catch(() => '');
     const retryAfter = response.headers.get('retry-after');
     const retryAfterSeconds = Number.isFinite(Number(retryAfter)) && Number(retryAfter) > 0 ? Number(retryAfter) : undefined;
-    return new ProviderHttpError(providerFailureCodeForStatus(response.status), `Provider request failed: ${response.status}${snippet ? ` (${snippet})` : ''}`, { status: response.status, ...(snippet ? { responseSnippet: snippet } : {}), ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}) });
+    const providerRequestId = response.headers.get('x-request-id') ?? response.headers.get('request-id') ?? undefined;
+    return new ProviderHttpError(providerFailureCodeForStatus(response.status), `Provider request failed: ${response.status}${snippet ? ` (${snippet})` : ''}`, { status: response.status, ...(snippet ? { responseSnippet: snippet } : {}), ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}), ...(providerRequestId !== undefined ? { providerRequestId } : {}) });
   }
 
   async complete(input: ProviderCallInput): Promise<ProviderCallResult> {

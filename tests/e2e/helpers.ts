@@ -11,8 +11,11 @@ export async function createRun(page: Page, seed = 'e2e-seed', mockProfile: 'hap
   if (mockProfile !== 'happy_path') {
     await sheet.getByRole('radio', { name: mockProfile === 'fault_injection' ? 'Fault injection' : 'No action' }).check();
   }
+  await sheet.getByRole('button', { name: 'Review run' }).click();
+  const reviewSheet = page.getByRole('dialog', { name: 'Review run' });
+  await expect(reviewSheet).toBeVisible();
   const created = page.waitForResponse((response) => response.url().endsWith('/api/v1/runs') && response.request().method() === 'POST' && response.status() === 201);
-  await sheet.getByRole('button', { name: 'Create run' }).click();
+  await reviewSheet.getByRole('button', { name: 'Start preparation' }).click();
   const response = await created;
   expect(response.ok()).toBe(true);
   await expect(page).toHaveURL(/#preparation$/);

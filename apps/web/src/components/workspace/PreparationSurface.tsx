@@ -719,6 +719,7 @@ export function PreparationSurface({
   const showDelegate = (delegateId: string) => {
     setSelectedDelegateId(delegateId);
     setMonitoredIds((current) => current.includes(delegateId) ? current : current.length < 4 ? [...current, delegateId] : [...current.slice(0, 3), delegateId]);
+    setInspectorOpen(true);
   };
 
   const visibleTimeline = timeline.filter((item) => {

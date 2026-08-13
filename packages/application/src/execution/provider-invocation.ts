@@ -28,6 +28,16 @@ export type ActivityLinks = { attemptId: string; activityId: string; invocationI
 export const assistantMessage = (result: ProviderCallResult): ProviderMessage => ({ role: 'assistant', content: result.content, ...(result.toolCalls.length ? { toolCalls: result.toolCalls.map((call) => ({ id: call.id, name: call.name, arguments: call.arguments })) } : {}) });
 export const toolMessage = (toolCallId: string, content: string): ProviderMessage => ({ role: 'tool', content, toolCallId });
 
+/**
+ * OpenAI-compatible providers reject strict schemas that contain unions or
+ * optional fields. The application remains the canonical validator after a
+ * tool call arrives, so send the complete TypeBox schema without claiming
+ * provider-side strict conformance.
+ */
+export function providerToolDefinitions(names: readonly string[], registry?: HarnessExtensionRegistry) {
+  return names.map((name) => ({ type: 'function' as const, function: { name, strict: false, parameters: ToolSchemas[name as keyof typeof ToolSchemas] ?? registry?.toolByName(name)?.manifest.inputSchema } }));
+}
+
 /** §12.4: provider invocation + read-only tool execution. */
 export class ProviderInvocationService {
   /** §9: provider-invocation node id per activity (children attach under it). */
@@ -91,7 +101,7 @@ export class ProviderInvocationService {
       // reset and the system listener observations advance the notebook
       // revision outside the visible message history.
       const memoryRevisions = { research: this.store.readMemory('research', run.id, delegate.id).revision, notebook: this.store.readMemory('notebook', run.id, delegate.id).revision };
-      const input = { runSeed: run.seed, delegateId: delegate.id, country: delegate.country, reason, continuation, opportunityId, messages: invocationMessages, allowedToolNames, reasoningEffort: run.config.provider.reasoningEffort, signal, deadlineAt, perRequestTimeoutMs, correlationId: invocationId, maxAttempts: run.config.provider.maxAttempts ?? 3, streamingIdleTimeoutMs: (run.config.provider.streamingIdleTimeoutSeconds ?? 60) * 1000, memoryRevisions, ...(sessionPhase === 'preparation' ? { onEvent: (event: import('../../../providers/src/index.js').ProviderStreamEvent) => { streamBuffers.set(event.channel, (streamBuffers.get(event.channel) ?? '') + event.content); flushStream(event.channel); } } : {}), tools: allowedToolNames.map((name) => ({ type: 'function' as const, function: { name, strict: true, parameters: ToolSchemas[name] ?? registry?.toolByName(name)?.manifest.inputSchema } })) };
+      const input = { runSeed: run.seed, delegateId: delegate.id, country: delegate.country, reason, continuation, opportunityId, messages: invocationMessages, allowedToolNames, reasoningEffort: run.config.provider.reasoningEffort, signal, deadlineAt, perRequestTimeoutMs, correlationId: invocationId, maxAttempts: run.config.provider.maxAttempts ?? 3, streamingIdleTimeoutMs: (run.config.provider.streamingIdleTimeoutSeconds ?? 60) * 1000, memoryRevisions, ...(sessionPhase === 'preparation' ? { onEvent: (event: import('../../../providers/src/index.js').ProviderStreamEvent) => { streamBuffers.set(event.channel, (streamBuffers.get(event.channel) ?? '') + event.content); flushStream(event.channel); } } : {}), tools: providerToolDefinitions(allowedToolNames, registry) };
       this.store.setInvocationPayload(invocationId, JSON.stringify({ opportunityId, continuation, promptTemplateVersion: PROMPT_TEMPLATE_VERSION, messages, allowedToolNames }));
       assertActive(signal);
       const counted = await this.provider.countTokens({ text: JSON.stringify(input) });

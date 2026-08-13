@@ -130,22 +130,37 @@ export class OpenCodeGoAdapter implements ProviderAdapter {
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let pending = '';
-      while (true) {
-        const idle = AbortSignal.timeout(Math.max(1_000, input.streamingIdleTimeoutMs ?? 60_000));
-        const read = await Promise.race([
-          reader.read(),
-          new Promise<never>((_, reject) => idle.addEventListener('abort', () => reject(Object.assign(new Error('Provider stream became idle.'), { code: 'provider_timeout' })), { once: true })),
-        ]);
-        if (read.done) break;
-        pending += decoder.decode(read.value, { stream: true });
-        const lines = pending.split(/\r?\n/);
-        pending = lines.pop() ?? '';
-        for (const line of lines) {
-          if (!line.startsWith('data:')) continue;
-          const data = line.slice(5).trim();
-          if (!data || data === '[DONE]') continue;
-          accumulator.push(JSON.parse(data) as Record<string, unknown>);
+      const idleTimeoutMs = Math.max(1_000, input.streamingIdleTimeoutMs ?? 60_000);
+      let idleDeadlineAt = Date.now() + idleTimeoutMs;
+      try {
+        while (true) {
+          const idleRemainingMs = Math.max(1, idleDeadlineAt - Date.now());
+          let idleTimer: ReturnType<typeof setTimeout> | undefined;
+          let read: ReadableStreamReadResult<Uint8Array>;
+          try {
+            read = await Promise.race([
+              reader.read(),
+              new Promise<never>((_, reject) => { idleTimer = setTimeout(() => reject(Object.assign(new Error('Provider stream became idle.'), { code: 'provider_timeout' })), idleRemainingMs); }),
+            ]);
+          } finally {
+            if (idleTimer) clearTimeout(idleTimer);
+          }
+          if (read.done) break;
+          pending += decoder.decode(read.value, { stream: true });
+          const lines = pending.split(/\r?\n/);
+          pending = lines.pop() ?? '';
+          let receivedProviderEvent = false;
+          for (const line of lines) {
+            if (!line.startsWith('data:')) continue;
+            const data = line.slice(5).trim();
+            if (!data || data === '[DONE]') continue;
+            accumulator.push(JSON.parse(data) as Record<string, unknown>);
+            receivedProviderEvent = true;
+          }
+          if (receivedProviderEvent) idleDeadlineAt = Date.now() + idleTimeoutMs;
         }
+      } finally {
+        void reader.cancel();
       }
       const result = accumulator.result();
       const providerRequestId = response.headers.get('x-request-id') ?? response.headers.get('request-id');

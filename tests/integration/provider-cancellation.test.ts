@@ -128,4 +128,26 @@ describe('provider cancellation and deadlines', () => {
       await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
     }
   });
+
+  it('times out a streaming response that sends only empty keep-alives', async () => {
+    const server: Server = createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      const keepAlive = setInterval(() => response.write(': keep-alive\n\n'), 50);
+      response.on('close', () => clearInterval(keepAlive));
+    });
+    await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+    const address = server.address() as { port: number };
+    try {
+      const adapter = new OpenCodeGoAdapter('test-key', `http://127.0.0.1:${address.port}`, 'test-model');
+      const started = Date.now();
+      await expect(adapter.complete({
+        runSeed: 'idle', delegateId: 'del_1', country: 'Test', reason: 'preparation_research', continuation: 0, opportunityId: 'idle-opp',
+        signal: new AbortController().signal, deadlineAt: Date.now() + 5_000, perRequestTimeoutMs: 5_000, maxAttempts: 1, streamingIdleTimeoutMs: 50,
+        onEvent: () => undefined,
+      })).rejects.toThrow('Provider stream became idle.');
+      expect(Date.now() - started).toBeLessThan(2_500);
+    } finally {
+      await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+    }
+  });
 });

@@ -144,4 +144,46 @@ describe('attempt terminalization', () => {
     for (const row of firstInvocations) expect(row.status).toBe('abandoned');
     store.close();
   });
+
+  it('§13.2: an abandoned preparation attempt restores consumed interventions and resets live scheduler status', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-prep-restore-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const provider = new FailingParallelProvider(new DeterministicMockAdapter('happy_path'));
+    const engine = new SimulationEngine(store, provider);
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'tests/fixtures/scenarios'), join(root, 'exports'));
+    const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'prep-restore' });
+    const delegate = store.delegates(run.id)[0]!;
+    // The operator queues a nudge; the round consumes it into the
+    // invocation, then the delegate's provider call fails and the attempt
+    // abandons — the nudge must be available again (§13.2 restore
+    // availability), and no scheduler row may stay 'working'.
+    store.preparation.queueIntervention({ runId: run.id, delegateId: delegate.id, kind: 'nudge', text: 'focus harder', commandId: 'nudge-1' });
+    provider.failDelegate = delegate.id;
+    await expect(leasedAdvance(store, engine, run.id)).rejects.toThrow('Synthetic branch failure.');
+    const intervention = store.db.prepare('SELECT status FROM preparation_interventions WHERE run_id=? AND command_id=?').get(run.id, 'nudge-1') as { status: string };
+    expect(intervention.status).toBe('queued');
+    const state = store.db.prepare('SELECT status FROM preparation_delegate_states WHERE run_id=? AND delegate_id=?').get(run.id, delegate.id) as { status: string };
+    expect(state.status).toBe('not_started');
+    const liveTasks = store.db.prepare("SELECT COUNT(*) AS n FROM preparation_task_states WHERE run_id=? AND delegate_id=? AND status='working'").get(run.id, delegate.id) as { n: number };
+    expect(liveTasks.n).toBe(0);
+    store.close();
+  });
+
+  it('§13.2: a conference-phase abandon does not resurrect delivered interventions', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-conf-guard-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const provider = new FailingParallelProvider(new DeterministicMockAdapter('happy_path'));
+    const engine = new SimulationEngine(store, provider);
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'tests/fixtures/scenarios'), join(root, 'exports'));
+    const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'conf-guard' });
+    const delegates = store.delegates(run.id).map((item) => item.id);
+    store.db.prepare("UPDATE runs SET phase='motion_window' WHERE id=?").run(run.id);
+    // An intervention consumed by the COMMITTED preparation round.
+    store.db.prepare("INSERT INTO preparation_interventions(id,run_id,delegate_id,kind,command_id,status,created_at,consumed_at) VALUES('pi_delivered',?,?,'nudge','nudge-delivered','consumed','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')").run(run.id, delegates[0]);
+    provider.failDelegate = delegates[1]!;
+    await expect(leasedAdvance(store, engine, run.id)).rejects.toThrow('Synthetic branch failure.');
+    const row = store.db.prepare('SELECT status FROM preparation_interventions WHERE id=?').get('pi_delivered') as { status: string };
+    expect(row.status).toBe('consumed');
+    store.close();
+  });
 });

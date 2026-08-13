@@ -88,6 +88,30 @@ export class ControlRepository {
   /** §18/Phase 8: staged recovery PRESERVES records — mark them abandoned, never delete. */
   abandonStaged(runId: string): void { this.transaction(()=>{const staged=this.db.prepare("SELECT id FROM invocations WHERE run_id=? AND status NOT IN ('committed','abandoned')").all(runId) as {id:string}[];for(const item of staged)this.db.prepare("UPDATE tool_calls SET record_state='abandoned' WHERE invocation_id=?").run(item.id);this.db.prepare("UPDATE invocations SET status='abandoned' WHERE run_id=? AND status NOT IN ('committed','abandoned')").run(runId);this.db.prepare("UPDATE provider_messages SET record_state='abandoned' WHERE run_id=? AND record_state='staged'").run(runId);this.db.prepare("UPDATE context_telemetry SET record_state='abandoned' WHERE run_id=? AND record_state='staged'").run(runId);this.db.prepare("UPDATE committee_document_operations SET status='abandoned',record_state='abandoned' WHERE run_id=? AND record_state='staged'").run(runId);this.db.prepare("UPDATE source_accesses SET record_state='abandoned' WHERE run_id=? AND record_state='staged'").run(runId);}); }
 
-  /** §18: preserve the staged transport records of one abandoned attempt (mark, never delete). */
-  abandonAttemptRecords(runId: string, attemptId: string): void { this.transaction(()=>{this.db.prepare("UPDATE provider_messages SET record_state='abandoned' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,attemptId);this.db.prepare("UPDATE context_telemetry SET record_state='abandoned' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,attemptId);this.db.prepare("UPDATE tool_calls SET record_state='abandoned' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,attemptId);this.db.prepare("UPDATE committee_document_operations SET status='abandoned',record_state='abandoned' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,attemptId);this.db.prepare("UPDATE source_accesses SET record_state='abandoned' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,attemptId);}); }
+  /** §18: preserve the staged transport records of one abandoned attempt (mark, never delete).
+   * §13 Workstream J: an abandoned attempt must not leave preparation
+   * scheduler state looking live — 'working' statuses return to their
+   * pre-round values, and operator interventions consumed by the dead
+   * attempt are restored to 'queued' (restore availability per §13.2).
+   * The restore is preparation-scoped: interventions consumed by a
+   * COMMITTED round stay consumed (they were delivered), and a
+   * conference-phase abandon must not resurrect them. */
+  abandonAttemptRecords(runId: string, attemptId: string): void { this.transaction(()=>{
+    this.db.prepare("UPDATE provider_messages SET record_state='abandoned' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,attemptId);
+    this.db.prepare("UPDATE context_telemetry SET record_state='abandoned' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,attemptId);
+    this.db.prepare("UPDATE tool_calls SET record_state='abandoned' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,attemptId);
+    this.db.prepare("UPDATE committee_document_operations SET status='abandoned',record_state='abandoned' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,attemptId);
+    this.db.prepare("UPDATE source_accesses SET record_state='abandoned' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,attemptId);
+    // §13.1/§13.2: one attempt per run is an invariant (worker lease), so a
+    // preparation-phase abandon owns every 'working' status and every
+    // consumed intervention on the run.
+    // ponytail: if parallel per-delegate attempts ever exist, tag
+    // interventions with the attempt id and scope the restore to it.
+    const phase = (this.db.prepare('SELECT phase FROM runs WHERE id=?').get(runId) as { phase?: string } | undefined)?.phase;
+    if (phase === 'preparation') {
+      this.db.prepare("UPDATE preparation_delegate_states SET status='not_started',current_task=NULL,paused=0,updated_at=? WHERE run_id=? AND status='working'").run(now(), runId);
+      this.db.prepare("UPDATE preparation_task_states SET status='pending',updated_at=? WHERE run_id=? AND status='working'").run(now(), runId);
+      this.db.prepare("UPDATE preparation_interventions SET status='queued',consumed_at=NULL WHERE run_id=? AND status='consumed'").run(runId);
+    }
+  }); }
 }

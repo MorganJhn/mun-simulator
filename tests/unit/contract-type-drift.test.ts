@@ -20,6 +20,7 @@ import {
   StreamMomentSchema,
   StreamSnapshotResponseSchema,
   RuntimeEventSchema,
+  RunControlViewSchema,
   StreamUpdatesResponseSchema,
   ParticipationWindowViewSchema,
 } from '../../packages/contracts/src/responses.js';
@@ -69,6 +70,16 @@ describe('contract drift guards (§10.5)', () => {
     expect(Value.Check(ParticipationTerminalContractSchema, { type: 'document_operation_batch' })).toBe(true);
     expect(Value.Check(ParticipationTerminalContractSchema, { type: 'tool', primaryTool: 'give_speech' })).toBe(false);
     expect(Value.Check(ParticipationTerminalContractSchema, { type: 'unknown_terminal' })).toBe(false);
+  });
+
+  it('run control accepts a paused-delegate blocking state', () => {
+    expect(Value.Check(RunControlViewSchema, {
+      runId: 'run_x', desiredState: 'paused', executionMode: 'manual', remainingStepBudget: null,
+      pauseAfterStep: false, stopRequested: false, controlRevision: 0, workerOwner: null,
+      workerEpoch: 0, leaseExpiresAt: null, heartbeatAt: null, activeAttemptId: null,
+      updatedAt: '2026-01-01T00:00:00.000Z', blockingReason: 'delegate_paused',
+      blockingState: { kind: 'delegate_paused', delegateIds: ['del_x'] },
+    })).toBe(true);
   });
 
   it('priority wire schemas validate a canonical instance (serialization suite covers live JSON)', () => {

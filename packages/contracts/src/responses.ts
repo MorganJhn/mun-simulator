@@ -158,7 +158,7 @@ export const RunControlViewSchema = Type.Object({
   heartbeatAt: Type.Union([Type.String(), Type.Null()]),
   activeAttemptId: Type.Union([OpaqueId(), Type.Null()]),
   updatedAt: Type.String(),
-  blockingReason: Type.Union([Type.Literal('awaiting_delegate_input'), Type.Null()]),
+  blockingReason: Type.Union([Type.Literal('awaiting_delegate_input'), Type.Literal('delegate_paused'), Type.Null()]),
   blockingState: Type.Union([
     Type.Object({ kind: Type.Literal('none') }, { additionalProperties: false }),
     Type.Object({
@@ -167,6 +167,10 @@ export const RunControlViewSchema = Type.Object({
       windowId: OpaqueId(),
       delegateIds: Type.Array(OpaqueId()),
       actionKind: Type.String({ minLength: 1 }),
+    }, { additionalProperties: false }),
+    Type.Object({
+      kind: Type.Literal('delegate_paused'),
+      delegateIds: Type.Array(OpaqueId()),
     }, { additionalProperties: false }),
   ]),
 }, { additionalProperties: false });

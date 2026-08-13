@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Type } from '@sinclair/typebox';
 import { classifyTool, validateToolBatch, type ToolCatalogView } from '../../packages/domain/src/tools.js';
 import { HarnessExtensionRegistry } from '../../packages/extensions/src/registry.js';
+import { createCoreExtensionRegistry } from '../../packages/extensions/src/core.js';
 import { toolCatalogView } from '../../packages/application/src/execution/tool-catalog-view.js';
 import type { ToolExtensionManifest } from '../../packages/contracts/src/extensions.js';
 import type { InvocationReason, ToolName } from '../../packages/contracts/src/index.js';
@@ -61,6 +62,15 @@ describe('§7 canonical tool classification', () => {
     for (const name of ['raise_motion', 'cast_vote', 'give_speech', 'end_turn', 'end_preparation', 'send_direct_note', 'submit_room_turn', 'give_cotw_speech', 'present_draft_resolution', 'answer_draft_resolution_question', 'request_cotw_floor', 'answer_point']) {
       expect(classifyTool(name)).toBe('terminal');
     }
+  });
+
+  it('keeps core terminal classification when the core registry is present', () => {
+    const coreView = toolCatalogView(createCoreExtensionRegistry());
+    expect(classifyTool('send_direct_note', coreView)).toBe('terminal');
+    expect(validateToolBatch([
+      { id: 'note-a', name: 'send_direct_note', arguments: { recipient_delegate_id: 'del_1', text: 'First note.' } },
+      { id: 'note-b', name: 'send_direct_note', arguments: { recipient_delegate_id: 'del_2', text: 'Second note.' } },
+    ], 'note_passing', 0, new Set(), ['send_direct_note'] as never, coreView)).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
   });
 
   it('classifies extension tools from their manifest sideEffect', () => {

@@ -17,6 +17,9 @@ export function toolCatalogView(extensions: HarnessExtensionRegistry | undefined
     toolByName: (name) => {
       const entry = extensions.toolByName(name);
       if (!entry) return undefined;
+      // Core tools are registered for Settings/UI discovery, but their
+      // execution classification belongs to the invocation registry.
+      if (entry.manifest.id.startsWith('core.tool.')) return undefined;
       return {
         sideEffect: entry.manifest.sideEffect,
         inputSchema: entry.manifest.inputSchema as Record<string, unknown>,

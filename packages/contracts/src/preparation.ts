@@ -65,6 +65,14 @@ export type PreparationProviderStateView = {
   lastSuccessAt: string | null;
 };
 
+export type PreparationStopView = {
+  kind: 'run_failed';
+  attemptId: string;
+  message: string;
+  occurredAt: string;
+  affectedDelegateIds: string[];
+};
+
 export type PreparationOverview = {
   runId: string;
   phase: 'preparation' | 'preparation_review' | string;
@@ -72,6 +80,7 @@ export type PreparationOverview = {
   status: 'idle' | 'running' | 'paused' | 'review';
   delegates: PreparationDelegateSummary[];
   provider: PreparationProviderStateView;
+  stop?: PreparationStopView;
 };
 
 export type PreparationStreamChannel = 'output' | 'reasoning' | 'tool' | 'validation' | 'scheduler' | 'operator' | 'lifecycle';

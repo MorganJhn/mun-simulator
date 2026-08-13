@@ -44,6 +44,7 @@ import { activityCopy, renderMarkdown, toolCopy } from '../../present.js';
 import { AlertDialog, Button, IconButton, Tip, useToast } from '../ui/index.js';
 import { ActivityTraceInspector, defaultExpanded } from '../ActivityTraceInspector.js';
 import { FlagAvatar } from './ProceedingsStream.js';
+import { preparationDisplayState, preparationRunControl, type PreparationDisplayState } from './preparation-display-state.js';
 
 type PreparationDocument = 'research' | 'notes' | 'position-paper';
 type ActivityFilter = 'all' | 'tools' | 'reasoning' | 'attention';
@@ -371,7 +372,7 @@ function AgentWindow({
   items,
   selected,
   ready,
-  active,
+  displayState,
   controller,
   sourceReads,
   calls,
@@ -391,7 +392,7 @@ function AgentWindow({
   items: TimelineItem[];
   selected: boolean;
   ready: boolean;
-  active: boolean;
+  displayState: PreparationDisplayState;
   controller: 'agent' | 'human' | 'assisted';
   sourceReads: number;
   calls: number;
@@ -429,11 +430,12 @@ function AgentWindow({
         <FlagAvatar country={delegate.country} size={22} />
         <span className="prep-agent-window__identity">
           <strong>{delegate.country}</strong>
-          <small>{active ? 'Working now' : ready ? 'Complete' : 'Standing by'} · {sourceReads} sources · {calls} actions{failures > 0 ? ` · ${failures} flags` : ''}</small>
+          <small title={displayState.detail ?? undefined}>{displayState.label} · {sourceReads} sources · {calls} actions{failures > 0 ? ` · ${failures} flags` : ''}</small>
+          {displayState.detail ? <small className="prep-agent-window__detail" title={displayState.detail}>{displayState.detail}</small> : null}
           <small className="prep-agent-window__tokens" title={`Generated tokens used / preparation token budget (${tokensUsed.toLocaleString()} / ${tokenBudget.toLocaleString()})`}><Zap size={9} />{compactNumber(tokensUsed)} / {compactNumber(tokenBudget)} tokens</small>
         </span>
-        <span className={`prep-agent-window__state${active ? ' is-live' : ''}${controller !== 'agent' ? ' is-blocked' : ''}`}>
-          {controller !== 'agent' ? <ShieldOff size={12} /> : active ? <LoaderCircle size={12} className="prep-spinner" /> : ready ? <Check size={12} /> : <CirclePause size={12} />}
+        <span className={`prep-agent-window__state${displayState.tone === 'live' ? ' is-live' : ''}${displayState.tone === 'blocked' ? ' is-blocked' : ''}${displayState.tone === 'failed' ? ' is-failed' : ''}`}>
+          {displayState.tone === 'blocked' ? <ShieldOff size={12} /> : displayState.tone === 'live' ? <LoaderCircle size={12} className="prep-spinner" /> : displayState.tone === 'complete' ? <Check size={12} /> : displayState.tone === 'failed' ? <AlertTriangle size={12} /> : <CirclePause size={12} />}
         </span>
       </button>
       <div
@@ -483,7 +485,7 @@ function AgentWindow({
         {items.length === 0 ? (
           <div className="prep-agent-window__empty">
             <Bot size={15} />
-            <span>{ready ? 'No recorded activity in this view.' : 'Waiting for the first preparation turn.'}</span>
+            <span>{displayState.detail ?? (ready ? 'No recorded activity in this view.' : displayState.label === 'Not started' ? 'Waiting for the first preparation turn.' : displayState.label)}</span>
           </div>
         ) : null}
       </div>
@@ -683,6 +685,20 @@ export function PreparationSurface({
   }, [documents]);
   const liveDelegateIds = useMemo(() => new Set(liveActivities.flatMap((item) => item.delegateId ? [item.delegateId] : [])), [liveActivities]);
   const activeController = (delegateId: string) => controllerByDelegate.get(delegateId)?.type ?? 'agent';
+  const runControl = preparationRunControl(run?.status ?? 'paused');
+  const displayStateFor = (delegateId: string) => {
+    const delegatePreparation = preparationByDelegate.get(delegateId);
+    return preparationDisplayState({
+      delegateId,
+      controller: activeController(delegateId),
+      durableStatus: delegatePreparation?.status ?? 'not_started',
+      paused: delegatePreparation?.paused ?? false,
+      ready: prepared.has(delegateId),
+      live: liveDelegateIds.has(delegateId),
+      runStatus: run?.status ?? 'paused',
+      stop: preparation.data?.stop,
+    });
+  };
   const failuresFor = (delegateId: string) => preparationStats.get(delegateId)?.failures ?? 0;
   const callsFor = (delegateId: string) => {
     const stats = preparationStats.get(delegateId);
@@ -833,10 +849,10 @@ export function PreparationSurface({
             </Tip>
           ) : null}
           {run?.phase === 'preparation' ? (
-            <Tip label={blockedCount > 0 ? `Release ${blockedCount} blocked ${blockedCount === 1 ? 'delegate' : 'delegates'} before preparation continues` : 'Run preparation continuously until review or a safety pause'}>
+            <Tip label={runControl.disabled ? runControl.detail : blockedCount > 0 ? `Release ${blockedCount} blocked ${blockedCount === 1 ? 'delegate' : 'delegates'} before preparation continues` : runControl.detail}>
               <span>
-                <Button size="sm" loading={pending !== undefined} disabled={prepared.size >= delegates.length || blockedCount > 0} icon={<Play size={15} />} onClick={onRunPreparation}>
-                  {blockedCount > 0 ? `${blockedCount} blocked` : run.status === 'paused' ? 'Continue preparation' : 'Run preparation'}
+                <Button size="sm" loading={pending !== undefined} disabled={runControl.disabled || prepared.size >= delegates.length || blockedCount > 0} icon={runControl.disabled ? <AlertTriangle size={15} /> : <Play size={15} />} onClick={onRunPreparation}>
+                  {runControl.disabled ? runControl.label : blockedCount > 0 ? `${blockedCount} blocked` : runControl.label}
                 </Button>
               </span>
             </Tip>
@@ -856,6 +872,8 @@ export function PreparationSurface({
           )}
         </div>
       </header>
+
+      {preparation.data?.stop ? <div className="prep-stop-signal" role="alert"><AlertTriangle size={14} /><span><strong>Preparation stopped — run failed.</strong> {preparation.data.stop.message}</span></div> : null}
 
       <div className="prep-workspace">
         <aside className="prep-roster" aria-label="Delegate monitoring index">
@@ -916,14 +934,15 @@ export function PreparationSurface({
           </header>
           {monitorView === 'grid' ? (
             <div className="prep-agent-grid">
-              {monitoredDelegates.map((delegate) => (
-                <AgentWindow
+              {monitoredDelegates.map((delegate) => {
+                const displayState = displayStateFor(delegate.id);
+                return <AgentWindow
                   key={delegate.id}
                   delegate={delegate}
                   items={visibleTimeline.filter((item) => item.delegateId === delegate.id).reverse()}
                   selected={selectedDelegateId === delegate.id}
                   ready={prepared.has(delegate.id)}
-                  active={preparationByDelegate.get(delegate.id)?.status === 'working' || liveDelegateIds.has(delegate.id)}
+                  displayState={displayState}
                   controller={activeController(delegate.id)}
                   sourceReads={sourceReadsFor(delegate.id)}
                   calls={callsFor(delegate.id)}
@@ -939,7 +958,7 @@ export function PreparationSurface({
                   onNudge={(task, text) => nudgeDelegate(delegate, task, text)}
                   onTogglePause={() => toggleDelegatePause(delegate, preparationByDelegate.get(delegate.id)?.paused ?? false)}
                 />
-              ))}
+              })}
               {monitoredDelegates.length === 0 ? <p className="prep-empty">Select a delegate to open an agent window.</p> : null}
             </div>
           ) : (

@@ -68,6 +68,26 @@ function providerIncidents(store: HarnessDatabase, runId: string, delegateId: st
 }
 
 describe('§6 durable per-delegate pause', () => {
+  it('projects the latest failed preparation attempt as a run-level stop signal', async () => {
+    const { store, runId } = await rig('prep-stop-signal');
+    const [delegateA, delegateB] = store.delegates(runId);
+    if (!delegateA || !delegateB) throw new Error('expected two delegates');
+    const startedAt = '2026-08-13T00:00:00.000Z';
+    const finishedAt = '2026-08-13T00:01:00.000Z';
+    store.preparation.ensureRun(runId, 48_000);
+    store.insertAttempt('sat_stop_signal', runId, null, 1, 'preparation', 'research_assignment', 'failed', 'test-worker', 1, 1, 1, startedAt, finishedAt, JSON.stringify({ message: 'Tool web_search is not read-only.' }));
+    store.insertActivity('act_stop_a', runId, 'sat_stop_signal', null, null, null, null, delegateA.id, 'research_delegate', 'scheduler', null, 'failed', 'failure', null, 'Tool web_search is not read-only.', 1, 1, startedAt, finishedAt);
+    store.insertActivity('act_stop_b', runId, 'sat_stop_signal', null, null, null, null, delegateB.id, 'research_delegate', 'scheduler', null, 'abandoned', null, null, null, 1, 1, startedAt, finishedAt);
+    store.db.prepare("UPDATE runs SET status='failed' WHERE id=?").run(runId);
+    expect(store.preparation.overview(runId).stop).toEqual({ kind: 'run_failed', attemptId: 'sat_stop_signal', message: 'Tool web_search is not read-only.', occurredAt: finishedAt, affectedDelegateIds: [delegateA.id, delegateB.id] });
+    store.db.prepare("UPDATE runs SET status='paused' WHERE id=?").run(runId);
+    expect(store.preparation.overview(runId).stop).toBeUndefined();
+    store.db.prepare("UPDATE runs SET status='failed' WHERE id=?").run(runId);
+    store.db.prepare("UPDATE step_attempts SET failure_json='not json' WHERE id='sat_stop_signal'").run();
+    expect(store.preparation.overview(runId).stop?.message).toBe('Preparation stopped because the run failed.');
+    store.close();
+  });
+
   it('aborts the in-flight provider request in-process, parks the delegate, and records no provider incident', async () => {
     const { store, app, runId } = await rig('pause-1');
     const [delegateA] = store.delegates(runId);

@@ -4,6 +4,7 @@ import type {
   PreparationDelegateStatus,
   PreparationFeedPage,
   PreparationOverview,
+  PreparationStopView,
   PreparationStreamChannel,
   PreparationTask,
 } from '../../contracts/src/index.js';
@@ -73,6 +74,7 @@ export class PreparationRepository {
     const byDelegate = new Map<string, Array<Record<string, unknown>>>();
     for (const task of taskRows) byDelegate.set(String(task.delegate_id), [...(byDelegate.get(String(task.delegate_id)) ?? []), task]);
     const provider = this.providerState(runId);
+    const stop = run.status === 'failed' ? this.stopView(runId) : undefined;
     const delegates = rows.map((row) => ({
       delegateId: String(row.id), country: String(row.country), rosterPosition: Number(row.roster_position),
       status: String(row.status) as PreparationDelegateStatus, currentTask: row.current_task ? String(row.current_task) as PreparationTask : null,
@@ -86,7 +88,24 @@ export class PreparationRepository {
       })),
     }));
     const status = run.phase === 'preparation_review' ? 'review' : run.status === 'paused' ? 'paused' : delegates.some((delegate) => delegate.status === 'working') ? 'running' : 'idle';
-    return { runId, phase: run.phase, round: Number(round.ordinal), status, delegates, provider };
+    return { runId, phase: run.phase, round: Number(round.ordinal), status, delegates, provider, ...(stop ? { stop } : {}) };
+  }
+
+  private stopView(runId: string): PreparationStopView | undefined {
+    const attempt = this.db.prepare("SELECT id,failure_json,COALESCE(finished_at,started_at) AS occurred_at FROM step_attempts WHERE run_id=? AND status='failed' ORDER BY finished_at DESC,started_at DESC LIMIT 1").get(runId) as { id: string; failure_json: string | null; occurred_at: string } | undefined;
+    if (!attempt) return undefined;
+    let message = 'Preparation stopped because the run failed.';
+    try {
+      const parsed = attempt.failure_json ? JSON.parse(attempt.failure_json) : undefined;
+      if (parsed && typeof parsed.message === 'string') {
+        const candidate = parsed.message.trim();
+        if (candidate.length > 0 && candidate.length <= 500) message = candidate;
+      }
+    } catch {
+      // Historical malformed failure records use the safe fallback.
+    }
+    const affectedDelegateIds = (this.db.prepare('SELECT DISTINCT actor_id FROM activities WHERE run_id=? AND step_attempt_id=? AND actor_id IS NOT NULL ORDER BY actor_id').all(runId, attempt.id) as Array<{ actor_id: string }>).map((row) => row.actor_id);
+    return { kind: 'run_failed', attemptId: attempt.id, message, occurredAt: attempt.occurred_at, affectedDelegateIds };
   }
 
   providerState(runId: string): PreparationOverview['provider'] {

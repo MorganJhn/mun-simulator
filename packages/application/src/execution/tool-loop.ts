@@ -177,9 +177,10 @@ export class ToolLoopService {
     // §read budget: one precheck per batch — when the batch's reads would
     // exceed the eight-read allowance, every read call is answered with a
     // targeted budget_exhausted result and the non-read calls still run.
+    const isCoreTool = (name: string): name is ToolName => TOOL_NAMES.includes(name as ToolName);
     const readClassCalls = calls.filter((call) => classifyTool(call.name, this.catalog) === 'read');
-    const hasCoreWrites = calls.some((call) => classifyTool(call.name, this.catalog) === 'write' && TOOL_NAMES.includes(call.name as ToolName));
-    const hasExtensions = calls.some((call) => classifyTool(call.name, this.catalog) === 'external' || (classifyTool(call.name, this.catalog) === 'write' && !TOOL_NAMES.includes(call.name as ToolName)));
+    const hasCoreWrites = calls.some((call) => isCoreTool(call.name) && classifyTool(call.name, this.catalog) === 'write');
+    const hasExtensions = calls.some((call) => !isCoreTool(call.name));
     const readBudgetExhausted = phase === 'conference' && conferenceReads + readClassCalls.length > 8;
     if (readBudgetExhausted) {
       const budgetInvocationId = this.provider.invocationId(run, links, continuation);
@@ -202,7 +203,7 @@ export class ToolLoopService {
       // §5.6/§7: the attempt signal gates every tool execution.
       assertActive(ctx?.signal);
       const klass = classifyTool(call.name, this.catalog);
-      if (klass === 'read') {
+      if (isCoreTool(call.name) && klass === 'read') {
         const invocationId = this.provider.invocationId(run, links, continuation);
         this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, 'tool.call_started', 'running');
         const toolResult = this.provider.executeReadOnlyTool(run, delegate, call as ToolCallInput, links);
@@ -220,7 +221,7 @@ export class ToolLoopService {
         outcome.answered.push(call.id);
         continue;
       }
-      if (klass === 'external') {
+      if (!isCoreTool(call.name) && klass !== 'terminal') {
         const invocationId = this.provider.invocationId(run, links, continuation);
         this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, 'tool.call_started', 'running');
         const toolResult = await this.provider.executeExtensionTool(run, delegate, reason, call as ToolCallInput, ctx?.signal ?? new AbortController().signal);
@@ -230,21 +231,7 @@ export class ToolLoopService {
         messages.push(toolMessage(call.id, content));
         storeToolMessage(this.store, run.id, delegate.id, phase, call.id, content, links);
         outcome.answered.push(call.id);
-        if (!toolResult.ok) outcome.retryRequired = true;
-        continue;
-      }
-      if (klass === 'write' && !TOOL_NAMES.includes(call.name as ToolName)) {
-        // §7: extension writes participate in the SAME batch protocol —
-        // never a separate extension branch.
-        const invocationId = this.provider.invocationId(run, links, continuation);
-        this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, 'tool.call_started', 'running');
-        const toolResult = await this.provider.executeExtensionTool(run, delegate, reason, call as ToolCallInput, ctx?.signal ?? new AbortController().signal);
-        this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, toolResult.ok ? 'tool.call_completed' : 'tool.call_failed', toolResult.ok ? 'completed' : toolResult.error.code);
-        this.store.updateToolCallResult(run.id, call.id, JSON.stringify(toolResult), invocationId);
-        const content = JSON.stringify(toolResult);
-        messages.push(toolMessage(call.id, content));
-        storeToolMessage(this.store, run.id, delegate.id, phase, call.id, content, links);
-        outcome.answered.push(call.id);
+        if (klass === 'read') outcome.conferenceReads += 1;
         if (!toolResult.ok) outcome.retryRequired = true;
         continue;
       }

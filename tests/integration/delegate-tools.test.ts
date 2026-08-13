@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { Type } from '@sinclair/typebox';
 import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { DelegateToolExecutor } from '../../packages/application/src/tool-executor.js';
 import { SimulationEngine } from '../../packages/application/src/simulation-engine.js';
+import { createCoreExtensionRegistry } from '../../packages/extensions/src/index.js';
 import type { ProviderAdapter, ProviderCallInput, ProviderCallResult } from '../../packages/providers/src/index.js';
 import { leasedAdvance } from '../../packages/test-support/src/index.js';
 
@@ -32,6 +34,13 @@ function enterSessionStage(store: HarnessDatabase, runId: string, stage: string,
 }
 
 describe('provider tool loop',()=>{
+  it('returns a read-only extension tool result before preparation finalizes',async()=>{
+    const root=mkdtempSync(join(tmpdir(),'mun-extension-read-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const extensions=createCoreExtensionRegistry();const handlerQueries:string[]=[];
+    extensions.registerTool({id:'test.live-search',name:'test_live_search',title:'Test live search',description:'Test-only read extension.',version:'1.0.0',apiVersion:1,category:'research',inputSchema:Type.Object({query:Type.String()},{additionalProperties:false}),sideEffect:'read',resultVisibility:'delegate_private',invocationReasons:['preparation_research'],defaultEnabled:true,cost:{unit:'calls',amount:1,scenarioLimitConfigurable:true}},({arguments:args})=>{handlerQueries.push(String(args.query));return{ok:true,data:{results:[{title:'Result',url:'https://example.test'}]}};});
+    const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports'),undefined,{extensions});const run=await app.createRun({scenarioId:'smoke-paros'});const scenario=store.scenario(run.id);scenario.toolPolicy.enabledToolIds.push('test.live-search');const snapshot=store.scenarioSnapshot(run.id);store.db.prepare('UPDATE scenario_snapshots SET content_json=? WHERE id=?').run(JSON.stringify(scenario),snapshot.id);const inputs:ProviderCallInput[]=[];
+    const provider:ProviderAdapter={id:'extension-read-script',async countTokens(){return{tokens:1,method:'byte_estimated'};},async probe(){return{};},async complete(input):Promise<ProviderCallResult>{inputs.push(input);return input.continuation===0?{content:'',toolCalls:[{id:`live-search-${input.delegateId}`,name:'test_live_search',arguments:{query:'waste trade'}}],rawRequest:{},rawResponse:{},usage:{inputTokens:1,outputTokens:1}}:{content:'',toolCalls:[{id:`finish-${input.delegateId}`,name:'end_preparation',arguments:{outcome:'complete'}}],rawRequest:{},rawResponse:{},usage:{inputTokens:1,outputTokens:1}};}};
+    await expect(leasedAdvance(store,new SimulationEngine(store,provider,undefined,undefined,extensions),run.id)).resolves.toMatchObject({outcome:'committed'});expect(handlerQueries).toContain('waste trade');expect(inputs.some((input)=>input.messages?.some((message)=>message.role==='tool'&&message.toolCallId?.startsWith('live-search-')&&message.content.includes('https://example.test')))).toBe(true);expect(store.db.prepare("SELECT status FROM tool_calls WHERE run_id=? AND name='test_live_search' LIMIT 1").get(run.id)).toMatchObject({status:'completed'});store.close();
+  });
   it('compacts a conference session before a hard-stop provider call',async()=>{
     const root=mkdtempSync(join(tmpdir(),'mun-context-hard-stop-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports'));const run=await app.createRun({scenarioId:'smoke-paros'});const delegate=store.delegates(run.id)[0]!;
     store.db.prepare("UPDATE agent_sessions SET status='archived' WHERE run_id=?").run(run.id);store.addSession(run.id,delegate.id,'conference',1);enterSessionStage(store, run.id, 'floor_window', { remainingSeconds: 300 });let calls=0;const provider:ProviderAdapter={id:'hard-stop',async countTokens(){return{tokens:270000,method:'byte_estimated'};},async probe(){return{};},async complete(){calls+=1;throw new Error('The provider must not receive a hard-stop call.');}};

@@ -425,7 +425,7 @@ function AgentWindow({
   }, [items.length, latestItem?.status, latestItem?.summary]);
 
   return (
-    <article className={`prep-agent-window${selected ? ' is-selected' : ''}${failures > 0 && !ready ? ' is-attention' : ''}`}>
+    <article className={`prep-agent-window${selected ? ' is-selected' : ''}${(failures > 0 || displayState.tone === 'review') && !ready ? ' is-attention' : ''}`}>
       <button type="button" className="prep-agent-window__header" onClick={onSelect}>
         <FlagAvatar country={delegate.country} size={22} />
         <span className="prep-agent-window__identity">
@@ -434,8 +434,8 @@ function AgentWindow({
           {displayState.detail ? <small className="prep-agent-window__detail" title={displayState.detail}>{displayState.detail}</small> : null}
           <small className="prep-agent-window__tokens" title={`Generated tokens used / preparation token budget (${tokensUsed.toLocaleString()} / ${tokenBudget.toLocaleString()})`}><Zap size={9} />{compactNumber(tokensUsed)} / {compactNumber(tokenBudget)} tokens</small>
         </span>
-        <span className={`prep-agent-window__state${displayState.tone === 'live' ? ' is-live' : ''}${displayState.tone === 'blocked' ? ' is-blocked' : ''}${displayState.tone === 'failed' ? ' is-failed' : ''}`}>
-          {displayState.tone === 'blocked' ? <ShieldOff size={12} /> : displayState.tone === 'live' ? <LoaderCircle size={12} className="prep-spinner" /> : displayState.tone === 'complete' ? <Check size={12} /> : displayState.tone === 'failed' ? <AlertTriangle size={12} /> : <CirclePause size={12} />}
+        <span className={`prep-agent-window__state${displayState.tone === 'live' ? ' is-live' : ''}${displayState.tone === 'blocked' ? ' is-blocked' : ''}${displayState.tone === 'failed' || displayState.tone === 'review' ? ' is-failed' : ''}`}>
+          {displayState.tone === 'blocked' ? <ShieldOff size={12} /> : displayState.tone === 'live' ? <LoaderCircle size={12} className="prep-spinner" /> : displayState.tone === 'complete' ? <Check size={12} /> : displayState.tone === 'failed' || displayState.tone === 'review' ? <AlertTriangle size={12} /> : <CirclePause size={12} />}
         </span>
       </button>
       <div
@@ -695,6 +695,7 @@ export function PreparationSurface({
       paused: delegatePreparation?.paused ?? false,
       ready: prepared.has(delegateId),
       live: liveDelegateIds.has(delegateId),
+      archived: run?.phase !== 'preparation' && run?.phase !== 'preparation_review',
       runStatus: run?.status ?? 'paused',
       stop: preparation.data?.stop,
     });

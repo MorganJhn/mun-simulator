@@ -16,6 +16,7 @@ const base = {
   paused: false,
   ready: false,
   live: false,
+  archived: false,
   runStatus: 'paused' as const,
   stop: undefined,
 };
@@ -33,6 +34,14 @@ describe('preparationDisplayState', () => {
     expect(preparationDisplayState({ ...base, live: true })).toMatchObject({ label: 'Working now', tone: 'live' });
     expect(preparationDisplayState({ ...base, ready: true })).toMatchObject({ label: 'Complete', tone: 'complete' });
     expect(preparationDisplayState({ ...base, durableStatus: 'paused', paused: true })).toMatchObject({ label: 'Paused', tone: 'paused' });
+  });
+
+  it('does not report preparation work as live once the conference has opened', () => {
+    expect(preparationDisplayState({ ...base, durableStatus: 'working', live: true, archived: true })).toEqual({ label: 'Preparation complete', detail: null, tone: 'complete' });
+  });
+
+  it('shows a review state instead of not started after a delegate has work needing approval', () => {
+    expect(preparationDisplayState({ ...base, durableStatus: 'validation_flagged' })).toEqual({ label: 'Needs review', detail: null, tone: 'review' });
   });
 
   it('does not claim an unaffected failed-run delegate is idle', () => {

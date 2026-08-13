@@ -22,6 +22,7 @@ import {
   useWorkspaceState,
 } from '../api/workspace-queries.js';
 import { useRunHealth } from '../api/runs-queries.js';
+import { runHealthDisplay } from '../view-models/run-health.js';
 import { workspaceFamily, workspaceKeys } from '../api/query-keys.js';
 import { useChairCapabilities } from '../api/chair-queries.js';
 import { useDocuments } from '../api/document-queries.js';
@@ -105,16 +106,10 @@ function useMediaQuery(query: string): boolean {
   return matches;
 }
 
-type IntegrityState = 'passed' | 'warning' | 'unavailable';
-
-function integrityState(report: IntegrityReport | undefined, isError: boolean): IntegrityState {
-  if (isError || !report) return 'unavailable';
-  return report.ok ? 'passed' : 'warning';
-}
-
-function integrityLabel(report: IntegrityReport | undefined, isError: boolean, isLoading: boolean): string {
-  if (isError || !report) return isLoading ? 'Integrity checking…' : 'Integrity unavailable';
-  return report.ok ? 'Integrity checks passed' : 'Integrity warning';
+function healthLabel(run: Run | undefined, report: IntegrityReport | undefined, isError: boolean, isLoading: boolean): string {
+  if (isError || !report) return isLoading ? 'Run health checking…' : 'Run health unavailable';
+  const health = runHealthDisplay(run, report);
+  return health.label === 'Active work' ? 'Run activity in progress' : health.label === 'OK' ? 'Run health clear' : 'Run health warning';
 }
 
 /** Empty inspector state. */
@@ -847,9 +842,9 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
       {!preparing ? (
         <div className="workspace-col workspace-col--left">
           {controls}
-          <a className="workspace-integrity" href="#diagnostics" data-state={integrityState(integrityQ.data, integrityQ.isError)}>
+          <a className="workspace-integrity" href="#diagnostics" data-state={integrityQ.isError ? 'unavailable' : runHealthDisplay(run, integrityQ.data).state}>
             <ShieldCheck size={12} aria-hidden="true" />
-            <span>{integrityLabel(integrityQ.data, integrityQ.isError, integrityQ.isLoading)}</span>
+            <span>{healthLabel(run, integrityQ.data, integrityQ.isError, integrityQ.isLoading)}</span>
             <span className="workspace-integrity__link">Diagnostics</span>
           </a>
         </div>

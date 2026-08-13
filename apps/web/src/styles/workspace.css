@@ -160,6 +160,10 @@
   color: var(--success);
 }
 
+.workspace-integrity[data-state='active'] {
+  color: var(--accent);
+}
+
 .workspace-integrity[data-state='warning'] {
   color: var(--warning);
 }

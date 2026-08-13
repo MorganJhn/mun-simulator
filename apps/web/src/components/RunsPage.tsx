@@ -18,6 +18,7 @@ import { compactId, copyText, formatDate, title } from '../lib.js';
 import { phaseLabel, statusTone } from '../present.js';
 import type { Run, ScenarioEditorDraft, ScenarioSummary } from '../types.js';
 import { useRunExportsQueries, useRunHealthQueries } from '../api/runs-queries.js';
+import { runHealthDisplay } from '../view-models/run-health.js';
 import { Badge, DataTable, EmptyState, Menu, PageHeader, SkeletonRows, StatusIndicator, Tip, Toolbar, type TableColumn } from './primitives.js';
 import { RunDetailsSheet } from './RunDetailsSheet.js';
 import { Button } from './ui/button.js';
@@ -174,19 +175,16 @@ export function RunsPage({ runs, runsLoading, scenarios, onCreate, onOpen, onRes
     },
     {
       key: 'integrity',
-      header: 'Integrity',
+      header: 'Run health',
       width: '104px',
       hide: 'lg',
       render: (run) => {
         const integrity = integrityQueries[runs.indexOf(run)]?.data;
         const artifacts = exportQueries[runs.indexOf(run)]?.data;
+        const health = runHealthDisplay(run, integrity);
         return (
           <span className="run-integrity">
-            {integrity ? (
-              <StatusIndicator tone={integrity.ok ? 'success' : 'danger'} label={integrity.ok ? 'OK' : 'Failed'} />
-            ) : (
-              <StatusIndicator tone="neutral" label="Checking" />
-            )}
+            <StatusIndicator tone={health.tone} label={health.label} />
             <span className="run-integrity__exports">{artifacts?.length ?? 0} exports</span>
           </span>
         );

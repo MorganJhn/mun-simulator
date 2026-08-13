@@ -2,6 +2,7 @@ import { Copy, Download, ExternalLink, RotateCcw } from 'lucide-react';
 import { compactId, copyText, formatDate, title } from '../lib.js';
 import { phaseLabel, statusTone } from '../present.js';
 import type { ExportArtifact, IntegrityReport, Run, ScenarioSummary } from '../types.js';
+import { runHealthDisplay } from '../view-models/run-health.js';
 import { Badge, DefinitionList, SectionHeader, SideSheet, StatusIndicator } from './primitives.js';
 import '../styles/runs.css';
 
@@ -23,6 +24,7 @@ export function RunDetailsSheet({ open, onClose, run, scenario, integrity, expor
   const displayName = scenario?.name ?? title(run.config.scenarioId);
   const checksTotal = integrity ? Object.keys(integrity.checks).length : 0;
   const checksPassed = integrity ? Object.values(integrity.checks).filter(Boolean).length : 0;
+  const health = runHealthDisplay(run, integrity);
   const endpointOrigin = (() => {
     try {
       return new URL(run.config.provider.endpoint).origin;
@@ -152,20 +154,16 @@ export function RunDetailsSheet({ open, onClose, run, scenario, integrity, expor
           />
         </section>
         <section className="run-details__section">
-          <SectionHeader title="Audit and integrity" />
+          <SectionHeader title="Runtime checks" />
           <DefinitionList
             items={[
               {
-                term: 'Integrity',
-                detail: integrity ? (
-                  <StatusIndicator tone={integrity.ok ? 'success' : 'danger'} label={integrity.ok ? 'OK' : 'Failed'} />
-                ) : (
-                  <StatusIndicator tone="neutral" label="Checking" />
-                ),
+                term: 'Run health',
+                detail: <StatusIndicator tone={health.tone} label={health.label} />,
               },
               {
                 term: 'Checks',
-                detail: integrity ? `${checksPassed} of ${checksTotal} passed` : '—',
+                detail: integrity ? `${checksPassed} of ${checksTotal} clear` : '—',
               },
             ]}
           />

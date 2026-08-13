@@ -1,6 +1,6 @@
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
 import { EventEmitter } from 'node:events';
-import { HarnessDatabase, SqliteDocumentRepository, SqliteRunControlRepository, SqliteRuntimeEventStore, SqliteStreamMomentRepository, SqliteWorkerLeaseRepository, encodeMomentCursor, type MomentCursor, type CommitEffects, type CreateReservationLease, type ExportRow } from '../../persistence/src/index.js';
+import { HarnessDatabase, SqliteDocumentRepository, SqliteRunControlRepository, SqliteRuntimeEventStore, SqliteStreamMomentRepository, SqliteWorkerLeaseRepository, encodeMomentCursor, type MomentCursor, type CommitEffects, type CommandReservationLease, type ExportRow } from '../../persistence/src/index.js';
 import { executeFencedSystemCommit } from './fenced-commit.js';
 import type { SimulationEngine } from './simulation-engine.js';
 import { DocumentService, type ProposedDocumentCommit } from './document-service.js';
@@ -226,7 +226,7 @@ export class HarnessApplication {
   continueDeferred(runId: string): void {
     this.runs.applyControl(runId, 'continue_deferred');
   }
-  createRun(input: CreateRunInput, commandId?: string, lease?: CreateReservationLease): Promise<RunView> {
+  createRun(input: CreateRunInput, commandId?: string, lease?: CommandReservationLease): Promise<RunView> {
     return this.runs.createRun(input, commandId, lease);
   }
   /** §Phase-6 e2e seam: replace the run's scripted motion plan after the

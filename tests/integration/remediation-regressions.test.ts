@@ -418,30 +418,33 @@ describe('remediation regressions (§12.3 matrix)', () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-reservation-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const now = () => new Date().toISOString();
-    const acquired = store.reserveCreateRequest('req-1', 'hash-1', 'token-a', now(), 30_000);
-    expect(acquired.acquired).toBe(true);
-    if (!acquired.acquired) throw new Error('expected acquisition');
-    const second = store.reserveCreateRequest('req-1', 'hash-2', 'token-b', now(), 30_000);
-    expect(second.acquired).toBe(false); // already reserved.
-    const reserved = store.getCreateRequest('req-1')!;
+    const reserve = (commandId: string, requestHash: string, holderToken: string, ttlMs = 30_000) =>
+      store.commandReservations.reserve({ commandId, runId: null, commandType: 'create_run', requestHash, holderToken, nowIso: now(), ttlMs });
+    const acquired = reserve('req-1', 'hash-1', 'token-a');
+    expect(acquired.kind).toBe('acquired');
+    if (acquired.kind !== 'acquired') throw new Error('expected acquisition');
+    const second = reserve('req-1', 'hash-2', 'token-b');
+    expect(second.kind).toBe('conflict'); // already reserved under another request.
+    const reserved = store.commandReservations.get('req-1')!;
     expect(reserved.status).toBe('reserved');
     expect(reserved.leaseExpiresAt).not.toBeNull();
     expect(reserved.holderToken).toBe('token-a');
     expect(reserved.generation).toBe(0);
     // Only the current holder may complete.
-    expect(store.completeCreateRequest({ ...acquired.lease, holderToken: 'stale-token' }, { ok: true })).toBe(false);
-    expect(store.completeCreateRequest(acquired.lease, { ok: true })).toBe(true);
-    const completed = store.getCreateRequest('req-1')!;
+    expect(store.commandReservations.complete({ ...acquired.lease, holderToken: 'stale-token' }, { ok: true })).toBe(false);
+    expect(store.commandReservations.complete(acquired.lease, { ok: true })).toBe(true);
+    const completed = store.commandReservations.get('req-1')!;
     expect(completed.status).toBe('completed');
     expect(completed.leaseExpiresAt).toBeNull();
     expect(completed.result).toEqual({ ok: true });
     // A completed reservation is never taken over.
-    const takeover = store.takeOverExpiredCreateRequest('req-1', 'hash-1', 'token-a', 0, 'token-c', now(), 30_000);
+    const takeover = store.commandReservations.takeOver('req-1', 'hash-1', 'token-a', 0, 'token-c', now(), 30_000);
     expect(takeover).toBeNull();
     // Failed reservations record the failure under the holder's fence.
-    store.reserveCreateRequest('req-2', 'hash-2', 'token-d', now(), 30_000);
-    expect(store.failCreateRequest({ commandId: 'req-2', requestHash: 'hash-2', holderToken: 'token-d', generation: 0, leaseExpiresAt: '' }, { message: 'boom' })).toBe(true);
-    const failed = store.getCreateRequest('req-2')!;
+    const req2 = reserve('req-2', 'hash-2', 'token-d');
+    if (req2.kind !== 'acquired') throw new Error('expected acquisition');
+    expect(store.commandReservations.fail(req2.lease, { message: 'boom' })).toBe(true);
+    const failed = store.commandReservations.get('req-2')!;
     expect(failed.status).toBe('failed');
     expect(failed.failure).toEqual({ message: 'boom' });
     store.close();
@@ -452,26 +455,26 @@ describe('remediation regressions (§12.3 matrix)', () => {
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const past = new Date(Date.now() - 5_000).toISOString();
     // Seed an expired reservation directly (as a dead holder would leave it).
-    store.reserveCreateRequest('req-x', 'hash-x', 'token-dead', past, 1);
-    const observed = store.getCreateRequest('req-x')!;
+    store.commandReservations.reserve({ commandId: 'req-x', runId: null, commandType: 'create_run', requestHash: 'hash-x', holderToken: 'token-dead', nowIso: past, ttlMs: 1 });
+    const observed = store.commandReservations.get('req-x')!;
     expect(observed.leaseExpiresAt).not.toBeNull();
-    const winner = store.takeOverExpiredCreateRequest('req-x', 'hash-x', observed.holderToken, observed.generation, 'token-alive', new Date().toISOString(), 30_000);
+    const winner = store.commandReservations.takeOver('req-x', 'hash-x', observed.holderToken, observed.generation, 'token-alive', new Date().toISOString(), 30_000);
     expect(winner).not.toBeNull();
     expect(winner!.generation).toBe(observed.generation + 1);
     // The loser's takeover (with the OLD observation) must fail.
-    const loser = store.takeOverExpiredCreateRequest('req-x', 'hash-x', observed.holderToken, observed.generation, 'token-loser', new Date().toISOString(), 30_000);
+    const loser = store.commandReservations.takeOver('req-x', 'hash-x', observed.holderToken, observed.generation, 'token-loser', new Date().toISOString(), 30_000);
     expect(loser).toBeNull();
     // The old holder cannot complete or fail the new holder's reservation.
-    expect(store.completeCreateRequest({ commandId: 'req-x', requestHash: 'hash-x', holderToken: 'token-dead', generation: 0, leaseExpiresAt: past }, { id: 'run' })).toBe(false);
-    expect(store.failCreateRequest({ commandId: 'req-x', requestHash: 'hash-x', holderToken: 'token-dead', generation: 0, leaseExpiresAt: past }, { message: 'stale' })).toBe(false);
-    expect(store.getCreateRequest('req-x')!.status).toBe('reserved');
+    expect(store.commandReservations.complete({ commandId: 'req-x', requestHash: 'hash-x', holderToken: 'token-dead', generation: 0, leaseExpiresAt: past }, { id: 'run' })).toBe(false);
+    expect(store.commandReservations.fail({ commandId: 'req-x', requestHash: 'hash-x', holderToken: 'token-dead', generation: 0, leaseExpiresAt: past }, { message: 'stale' })).toBe(false);
+    expect(store.commandReservations.get('req-x')!.status).toBe('reserved');
     // Renewal is fenced: only the current holder can extend the lease.
-    expect(store.renewCreateRequestLease({ commandId: 'req-x', requestHash: 'hash-x', holderToken: 'token-dead', generation: 0, leaseExpiresAt: past }, new Date().toISOString(), 30_000)).toBeNull();
-    const renewed = store.renewCreateRequestLease(winner!, new Date(Date.now() + 1_000).toISOString(), 30_000);
+    expect(store.commandReservations.renew({ commandId: 'req-x', requestHash: 'hash-x', holderToken: 'token-dead', generation: 0, leaseExpiresAt: past }, new Date().toISOString(), 30_000)).toBeNull();
+    const renewed = store.commandReservations.renew(winner!, new Date(Date.now() + 1_000).toISOString(), 30_000);
     expect(renewed).not.toBeNull();
     expect(renewed!.leaseExpiresAt > winner!.leaseExpiresAt).toBe(true);
     // The request hash survives the takeover (same-key different-body still conflicts).
-    const hashConflict = store.takeOverExpiredCreateRequest('req-x', 'other-hash', renewed!.holderToken, renewed!.generation, 'token-x', new Date(Date.now() + 60_000).toISOString(), 30_000);
+    const hashConflict = store.commandReservations.takeOver('req-x', 'other-hash', renewed!.holderToken, renewed!.generation, 'token-x', new Date(Date.now() + 60_000).toISOString(), 30_000);
     expect(hashConflict).toBeNull();
     store.close();
   });

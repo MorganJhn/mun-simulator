@@ -107,8 +107,8 @@ describe('migrations', () => {
   it('applies all migration versions on a fresh database', () => {
     const store = openStore();
     const versions = (store.db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>).map((row) => row.version);
-    expect(versions).toEqual(Array.from({ length: 71 }, (_, index) => index + 1));
-    for (const table of ['runtime_events', 'run_stream_sequences', 'step_attempts', 'activities', 'activity_trace_nodes', 'run_control', 'stream_moments', 'stream_projection_state', 'document_templates', 'run_timeline_branches', 'preparation_delegate_states', 'preparation_stream_segments', 'settings_store', 'run_identity_sequences', 'delegate_execution_control', 'agent_session_history_repairs']) {
+    expect(versions).toEqual(Array.from({ length: 72 }, (_, index) => index + 1));
+    for (const table of ['runtime_events', 'run_stream_sequences', 'step_attempts', 'activities', 'activity_trace_nodes', 'run_control', 'stream_moments', 'stream_projection_state', 'document_templates', 'run_timeline_branches', 'preparation_delegate_states', 'preparation_stream_segments', 'settings_store', 'run_identity_sequences', 'delegate_execution_control', 'agent_session_history_repairs', 'command_reservations']) {
       expect(store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)).toBeDefined();
     }
     // §13: the legacy credential tables were consolidated into settings_store.
@@ -134,6 +134,11 @@ describe('migrations', () => {
       if (table.startsWith('source_chunks_fts')) { rewind.db.prepare('DROP TABLE IF EXISTS source_chunks_fts').run(); continue; }
       if (!v4Tables.has(table)) rewind.db.prepare(`DROP TABLE IF EXISTS ${table}`).run();
     }
+    // create_run_requests is a v4-era table (migration 002) that migration
+    // 072 later dropped, so the rewind must restore its exact v4 shape —
+    // otherwise the 5..72 replay never recreates it and 072's row copy
+    // fails. (The post-v4 columns are re-added by migrations 017/018/033.)
+    rewind.db.prepare('CREATE TABLE create_run_requests (id TEXT PRIMARY KEY, request_hash TEXT NOT NULL, result_json TEXT NOT NULL, created_at TEXT NOT NULL)').run();
     for (const column of ['step_attempt_id', 'activity_id']) rewind.db.prepare(`ALTER TABLE invocations DROP COLUMN ${column}`).run();
     for (const table of ['provider_messages', 'tool_calls', 'context_telemetry', 'source_accesses']) {
       rewind.db.prepare(`ALTER TABLE ${table} DROP COLUMN step_attempt_id`).run();
@@ -152,7 +157,8 @@ describe('migrations', () => {
     rewind.db.prepare('ALTER TABLE application_commands DROP COLUMN failure_json').run();
     // Phase 0 (018/019) columns on tables that survive the rewind must be
     // restored to their v4 shape so the migrations reapply cleanly.
-    for (const column of ['status', 'lease_expires_at', 'completed_at', 'failure_json']) rewind.db.prepare(`ALTER TABLE create_run_requests DROP COLUMN ${column}`).run();
+    // (create_run_requests is no longer rewound: migration 072 replaced it
+    // with command_reservations, so it is already absent at rewind time.)
     for (const column of ['audience', 'authorized_delegate_id', 'snapshot_step_seq']) rewind.db.prepare(`ALTER TABLE exports DROP COLUMN ${column}`).run();
     // The 048-era indexes reference the columns being reverted — SQLite
     // refuses to drop indexed columns, so the indexes go first.
@@ -165,7 +171,7 @@ describe('migrations', () => {
     // Reopen: migrations 5-12 must reapply over the legacy data.
     const upgraded = new HarnessDatabase(path);
     const versions = (upgraded.db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>).map((row) => row.version);
-    expect(versions).toEqual(Array.from({ length: 71 }, (_, index) => index + 1));
+    expect(versions).toEqual(Array.from({ length: 72 }, (_, index) => index + 1));
     expect(upgraded.db.prepare('SELECT step_seq FROM resolution_steps WHERE id=?').get(`${runId}_step_000001`)).toMatchObject({ step_seq: 1 });
     upgraded.close();
   });

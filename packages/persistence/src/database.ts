@@ -107,6 +107,7 @@ export class SqliteDatabaseKernel {
     69: '069_identity_namespace_completion.sql',
     70: '070_command_state_branch_identity.sql',
     71: '071_preparation_round_sequence.sql',
+    72: '072_command_reservations.sql',
   };
 
   private applyMigrations(): void {

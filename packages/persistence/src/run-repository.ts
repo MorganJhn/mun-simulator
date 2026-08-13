@@ -10,7 +10,8 @@ import { sha256Canonical } from '../../domain/src/canonical-json.js';
 import { now } from './database.js';
 import type { DelegateView, ProceduralPhase, RunConfig, RunStatus, RunView } from '../../contracts/src/index.js';
 import type { Scenario } from '../../scenario/src/index.js';
-import type { CreateReservationLease, ControlRepository } from './control-repository.js';
+import type { ControlRepository } from './control-repository.js';
+import { CommandReservationRepository, type CommandReservationLease } from './command-reservation-repository.js';
 import type { MemoryRepository } from './memory-repository.js';
 import type { Sqlite } from './repositories.js';
 import { visibleLineageOf, visibleLineagePredicate } from './visible-lineage.js';
@@ -28,9 +29,13 @@ export class RunRepository {
   ) {
     /** §9: durable identity sequences for this run's artifacts. */
     this.identities = new IdentityRepository(db);
+    /** §11 Workstream H: generic command reservations (create-run lease CAS). */
+    this.reservations = new CommandReservationRepository(db);
   }
   /** §9: durable identity sequences for this run's artifacts. */
   readonly identities: IdentityRepository;
+  /** §11 Workstream H: generic command reservations (create-run lease CAS). */
+  readonly reservations: CommandReservationRepository;
   transaction<T>(work: () => T): T { return this.db.transaction(work)(); }
 
   /** §15.1: the ENTIRE run bootstrap commits in ONE transaction — scenario
@@ -40,7 +45,7 @@ export class RunRepository {
    * when `commandId` is given — the create-run idempotency record. No run
    * record is visible before this transaction commits.
    */
-  createRun(input: { id: string; snapshotId: string; scenario: Scenario; mode: 'mock' | 'provider'; seed: string; config: RunConfig; countries: string[]; state: unknown; documentTemplateIds?: Record<string,string>; commandId?: string; lease?: CreateReservationLease }): RunView {
+  createRun(input: { id: string; snapshotId: string; scenario: Scenario; mode: 'mock' | 'provider'; seed: string; config: RunConfig; countries: string[]; state: unknown; documentTemplateIds?: Record<string,string>; commandId?: string; lease?: CommandReservationLease }): RunView {
     const timestamp = now();
     return this.transaction(() => {
       const hash = sha256Canonical(input.scenario);
@@ -88,11 +93,11 @@ export class RunRepository {
       // holder's (token, generation) — a fenced holder must not commit a
       // second run, so a lost CAS aborts the whole create transaction.
       if (input.lease !== undefined) {
-        if (!this.control.completeCreateRequest(input.lease, run)) {
+        if (!this.reservations.complete(input.lease, run)) {
           throw Object.assign(new Error('The create reservation was taken over while bootstrapping.'), { code: 'create_reservation_fenced' });
         }
       } else if (input.commandId !== undefined) {
-        this.control.saveCreateRequest(input.commandId, '', run);
+        this.reservations.recordCompleted(input.commandId, input.id, 'create_run', run);
       }
       return run;
     });

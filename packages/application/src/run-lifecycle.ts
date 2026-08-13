@@ -10,7 +10,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { loadScenario } from '../../scenario/src/index.js';
-import type { HarnessDatabase, CreateReservationLease } from '../../persistence/src/index.js';
+import type { HarnessDatabase, CommandReservationLease } from '../../persistence/src/index.js';
 import { SimulationEngine, initialState } from './simulation-engine.js';
 import { LEASE_LOST_REASON } from './execution.js';
 import { DelegationRoutingAdapter, DeterministicMockAdapter } from '../../providers/src/index.js';
@@ -82,7 +82,7 @@ export class RunLifecycleService {
     else this.coordinator.ensureRunning(runId);
   }
 
-  async createRun(input: CreateRunInput, commandId?: string, lease?: CreateReservationLease): Promise<RunView> {
+  async createRun(input: CreateRunInput, commandId?: string, lease?: CommandReservationLease): Promise<RunView> {
     // §15: scenarioId is MANDATORY — no hidden production scenario default.
     if (typeof input.scenarioId !== 'string' || input.scenarioId.trim() === '') {
       throw Object.assign(new Error('A scenarioId is required to create a run.'), { code: 'invalid_request', statusCode: 400 });

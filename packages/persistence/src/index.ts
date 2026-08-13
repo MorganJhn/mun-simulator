@@ -21,7 +21,8 @@ import { ActivityRepository } from './activity-repository.js';
 import { InvocationRepository } from './invocation-repository.js';
 import { EventRepository } from './event-repository.js';
 import { MemoryRepository } from './memory-repository.js';
-import { ControlRepository, type CreateReservationLease, type CreateRequestRecord } from './control-repository.js';
+import { ControlRepository } from './control-repository.js';
+import { CommandReservationRepository, type CommandReservationLease, type CommandReservationRecord, type ReserveCommandInput, type ReserveCommandResult } from './command-reservation-repository.js';
 import { ParticipationRepository } from './participation-repository.js';
 import { SubstreamRepository } from './substream-repository.js';
 import { ChairRepository } from './chair-repository.js';
@@ -77,10 +78,15 @@ export class HarnessDatabase {
   readonly identities: IdentityRepository;
   /** §6: durable per-delegate execution control (pause/resume). */
   readonly delegateExecutionControl: DelegateExecutionControlRepository;
+  /** §11 Workstream H: generic durable command reservation (one primitive
+   * for every idempotent command surface; create-run migrated from the
+   * retired create_run_requests table). */
+  readonly commandReservations: CommandReservationRepository;
 
   constructor(path: string) {
     this.kernel = new SqliteDatabaseKernel(path);
     const db = this.kernel.db;
+    this.commandReservations = new CommandReservationRepository(db);
     this.documentTemplates = new DocumentTemplateRepository(db);
     this.timelines = new TimelineRepository(db);
     this.identities = new IdentityRepository(db);
@@ -109,7 +115,7 @@ export class HarnessDatabase {
   close(): void { this.kernel.close(); }
   schemaVersion(): number { return this.kernel.schemaVersion(); }
 
-  createRun(input: { id: string; snapshotId: string; scenario: Scenario; mode: 'mock' | 'provider'; seed: string; config: RunConfig; countries: string[]; state: unknown; documentTemplateIds?: Record<string,string>; commandId?: string; lease?: CreateReservationLease }): RunView  { return this.runs.createRun(input); }
+  createRun(input: { id: string; snapshotId: string; scenario: Scenario; mode: 'mock' | 'provider'; seed: string; config: RunConfig; countries: string[]; state: unknown; documentTemplateIds?: Record<string,string>; commandId?: string; lease?: CommandReservationLease }): RunView  { return this.runs.createRun(input); }
   getRun(id: string): RunView | undefined  { return this.runs.getRun(id); }
   listRuns(): RunView[]  { return this.runs.listRuns(); }
   state(runId: string): Record<string, unknown>  { return this.runs.state(runId); }
@@ -178,13 +184,6 @@ export class HarnessDatabase {
   getCommand(commandId: string): unknown | undefined  { return this.control.getCommand(commandId); }
   getCommandRecord(commandId: string): { runId: string; type: string; requestHash: string; status: 'accepted' | 'running' | 'completed' | 'failed'; resultJson: string | null; failureJson: string | null } | undefined  { return this.control.getCommandRecord(commandId); }
   failCommand(commandId: string, failure: unknown): void  { return this.control.failCommand(commandId, failure); }
-  getCreateRequest(commandId: string): CreateRequestRecord | undefined  { return this.control.getCreateRequest(commandId); }
-  reserveCreateRequest(commandId: string, requestHash: string, holderToken: string, nowIso: string, ttlMs: number): { acquired: true; lease: CreateReservationLease } | { acquired: false; record: CreateRequestRecord }  { return this.control.reserveCreateRequest(commandId, requestHash, holderToken, nowIso, ttlMs); }
-  takeOverExpiredCreateRequest(commandId: string, requestHash: string, observedHolderToken: string | null, observedGeneration: number, newHolderToken: string, nowIso: string, ttlMs: number): CreateReservationLease | null  { return this.control.takeOverExpiredCreateRequest(commandId, requestHash, observedHolderToken, observedGeneration, newHolderToken, nowIso, ttlMs); }
-  completeCreateRequest(lease: CreateReservationLease, result: unknown): boolean  { return this.control.completeCreateRequest(lease, result); }
-  failCreateRequest(lease: CreateReservationLease, failure: unknown): boolean  { return this.control.failCreateRequest(lease, failure); }
-  renewCreateRequestLease(lease: CreateReservationLease, nowIso: string, ttlMs: number): CreateReservationLease | null  { return this.control.renewCreateRequestLease(lease, nowIso, ttlMs); }
-  saveCreateRequest(commandId:string,requestHash:string,result:unknown):void { return this.control.saveCreateRequest(commandId, requestHash, result); }
   providerProbe(providerId:string,model:string,configHash:string):Record<string,unknown>|undefined { return this.control.providerProbe(providerId, model, configHash); }
   startCommand(commandId: string, runId: string, type: string, request: unknown): void  { return this.control.startCommand(commandId, runId, type, request); }
   completeCommand(commandId: string, result: unknown): void  { return this.control.completeCommand(commandId, result); }
@@ -399,9 +398,8 @@ export type { IdentityNamespace } from './identity-repository.js';
 export type { MomentCursor } from './repositories.js';
 export { EXPORT_TABLES, DOCUMENT_CHILD_TABLE_KEYS } from './export-registry.js';
 export type { ExportTableKey, ExportTableDescriptor } from './export-registry.js';
-// Local re-export (already imported above for the delegation signatures) —
-// avoids a duplicate import statement of control-repository.js.
-export type { CreateReservationLease, CreateRequestRecord };
+export type { CommandReservationLease, CommandReservationRecord, ReserveCommandInput, ReserveCommandResult };
+export { CommandReservationRepository };
 // Phase D: conference-operations port + row types (imported above for the
 // HarnessDatabase delegation field).
 export type { ConferenceOperationsRepository, CrisisUpdateRow };

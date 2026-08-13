@@ -152,7 +152,9 @@ export const RunControlViewSchema = Type.Object({
   pauseAfterStep: Type.Boolean(),
   stopRequested: Type.Boolean(),
   controlRevision: Type.Integer({ minimum: 0 }),
-  workerOwner: Type.Union([OpaqueId(), Type.Null()]),
+  // Coordinator ownership encodes the coordinator, run, and lease IDs, so
+  // it can exceed the ordinary public opaque-ID bound while a step is live.
+  workerOwner: Type.Union([Type.String({ minLength: 1, maxLength: 512 }), Type.Null()]),
   workerEpoch: Type.Integer({ minimum: 0 }),
   leaseExpiresAt: Type.Union([Type.String(), Type.Null()]),
   heartbeatAt: Type.Union([Type.String(), Type.Null()]),

@@ -82,6 +82,16 @@ describe('contract drift guards (§10.5)', () => {
     })).toBe(true);
   });
 
+  it('run control accepts a live coordinator owner identifier', () => {
+    const workerOwner = `coordinator-${'a'.repeat(36)}-run_${'b'.repeat(96)}`;
+    expect(Value.Check(RunControlViewSchema, {
+      runId: 'run_x', desiredState: 'running', executionMode: 'continuous', remainingStepBudget: null,
+      pauseAfterStep: false, stopRequested: false, controlRevision: 1, workerOwner,
+      workerEpoch: 1, leaseExpiresAt: '2026-01-01T00:00:30.000Z', heartbeatAt: '2026-01-01T00:00:00.000Z', activeAttemptId: 'sat_x',
+      updatedAt: '2026-01-01T00:00:00.000Z', blockingReason: null, blockingState: { kind: 'none' },
+    })).toBe(true);
+  });
+
   it('priority wire schemas validate a canonical instance (serialization suite covers live JSON)', () => {
     const moment = {
       id: 'smo_x', runId: 'run_x', firstStreamSeq: 1, lastStreamSeq: 2, revision: 3, projectionVersion: 4,

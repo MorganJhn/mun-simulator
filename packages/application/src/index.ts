@@ -23,7 +23,7 @@ import { RunCoordinator, type AdvanceOptions } from './coordinator.js';
 import { SubstreamService } from './substream-service.js';
 import { RunLifecycleService, type CreateRunInput } from './run-lifecycle.js';
 import { ProviderConfigurationService, type ProviderProbeInput, type SettingView } from './provider-configuration.js';
-import { createCoreExtensionRegistry, setActiveHarnessExtensionRegistry, type HarnessExtensionRegistry } from '../../extensions/src/index.js';
+import { createCoreExtensionRegistry, type HarnessExtensionRegistry } from '../../extensions/src/index.js';
 import type { ExtensionCatalog } from '../../contracts/src/extensions.js';
 import { ExportService } from './export-service.js';
 import { DiagnosticsQueryService } from './diagnostics-query.js';
@@ -152,7 +152,8 @@ export class HarnessApplication {
     // runs and asks the broker to catch them up.
     this.exportRoot = exportRoot;
     this.extensions = options?.extensions ?? createCoreExtensionRegistry();
-    setActiveHarnessExtensionRegistry(this.extensions);
+    // §18 Workstream O: the registry is APP-OWNED — handed to engines via
+    // the run lifecycle, never a process-wide singleton.
     const eventStore = new SqliteRuntimeEventStore(store.db);
     this.liveDeliveries = delivery ?? new SqliteRuntimeDeliveryBroker(eventStore);
     this.spine = new RuntimeEventService(eventStore, this.liveDeliveries, store);
@@ -174,7 +175,7 @@ export class HarnessApplication {
     this.providerConfig = new ProviderConfigurationService(store, this.extensions);
     this.exports = new ExportService(store, exportRoot);
     this.diagnostics = new DiagnosticsQueryService(store, scenarioRoot, exportRoot, this.extensions);
-    this.runs = new RunLifecycleService(store, scenarioRoot, this.spine, this.control, this.recovery, this.leases, this.providerConfig, options?.engineFactory === undefined ? undefined : { engineFactory: options.engineFactory });
+    this.runs = new RunLifecycleService(store, scenarioRoot, this.spine, this.control, this.recovery, this.leases, this.providerConfig, { ...(options?.engineFactory === undefined ? {} : { engineFactory: options.engineFactory }), extensions: this.extensions });
     this.coordinator = new RunCoordinator(store, this.control, this.leases, (runId, opts) => this.runs.advanceOneStep(runId, opts));
     this.runs.attachCoordinator(this.coordinator);
     this.participation = new ParticipationFacade(store, this.spine, this.runs);

@@ -15,6 +15,7 @@ import { toolsFor } from '../../domain/src/tools.js';
 import { reasonForActivityType, windowKindForReason } from '../../domain/src/invocation-registry.js';
 import { settleActivities, STOP_NOW_REASON, type ActivitySettlement } from './execution.js';
 import type { RuntimeEventService } from './runtime-event-service.js';
+import type { HarnessExtensionRegistry } from '../../extensions/src/index.js';
 import type { ProviderAdapter, ProviderCallResult, ProviderMessage } from '../../providers/src/index.js';
 import type { DelegateControlService } from './delegate-control-service.js';
 import { AttemptLifecycleService, type AttemptContext } from './execution/attempt-lifecycle.js';
@@ -51,6 +52,7 @@ export class ActivityExecutor {
     private readonly spine: RuntimeEventService,
     private readonly provider: ProviderAdapter,
     private readonly delegateControl: DelegateControlService | undefined = undefined,
+    extensions?: HarnessExtensionRegistry,
   ) {
     const repo = new SqliteActivityRepository(store.db);
     const documents = new SqliteDocumentRepository(store.db);
@@ -64,7 +66,7 @@ export class ActivityExecutor {
     this.attempts = attempts;
     this.memory = new MemoryWriteService(store, spine);
     this.prompts = new PromptContextBuilder(store, documents, () => this.roomContextOverride);
-    this.providerInvocation = new ProviderInvocationService(store, spine, provider, this.trace);
+    this.providerInvocation = new ProviderInvocationService(store, spine, provider, this.trace, extensions);
     // The tool-loop↔participation cycle is broken the same way: the loop
     // opens windows through a call-time callback into this service.
     let participation!: ParticipationExecutionService;
@@ -77,6 +79,7 @@ export class ActivityExecutor {
       this.trace,
       this.memory,
       this.prompts,
+      extensions,
     );
     participation = new ParticipationExecutionService(store, spine, delegateControl, documents, this.activities, this.toolLoop, () => this.roomContextOverride);
     this.participation = participation;

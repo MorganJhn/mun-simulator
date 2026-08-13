@@ -20,7 +20,8 @@ import type { RuntimeEventService } from '../runtime-event-service.js';
 import type { AttemptContext } from './attempt-lifecycle.js';
 import type { TraceLifecycleService } from './trace-lifecycle.js';
 import { choosePreparationTask } from '../preparation-orchestration.js';
-import { activeHarnessExtensionRegistry } from '../../../extensions/src/registry.js';
+import type { HarnessExtensionRegistry } from '../../../extensions/src/index.js';
+import { toolCatalogView } from './tool-catalog-view.js';
 import { delegationTypeFor } from '../../../domain/src/scenario-policy.js';
 
 export type ActivityLinks = { attemptId: string; activityId: string; invocationId?: string };
@@ -31,13 +32,19 @@ export const toolMessage = (toolCallId: string, content: string): ProviderMessag
 export class ProviderInvocationService {
   /** §9: provider-invocation node id per activity (children attach under it). */
   private readonly invocationNodes = new Map<string, string>();
+  /** §18: the immutable catalog view for domain classification (undefined
+   * = core-only); the registry itself stays app-owned for handler dispatch. */
+  private readonly catalog: import('../../../domain/src/tools.js').ToolCatalogView | undefined;
 
   constructor(
     private readonly store: HarnessDatabase,
     private readonly spine: RuntimeEventService,
     private readonly provider: ProviderAdapter,
     private readonly trace: TraceLifecycleService,
-  ) {}
+    private readonly extensions?: HarnessExtensionRegistry,
+  ) {
+    this.catalog = toolCatalogView(this.extensions);
+  }
 
   async invoke(run: RunView, delegate: DelegateView, reason: InvocationReason, continuation: number, opportunityId: string, messages: ProviderMessage[], executed: Set<string>, availableToolNames = toolsFor(reason), perRequestTimeoutMs = run.config.provider.timeoutSeconds * 1000, links?: ActivityLinks, ctx?: AttemptContext): Promise<ProviderCallResult> {
     const signal = ctx?.signal ?? new AbortController().signal;
@@ -76,7 +83,7 @@ export class ProviderInvocationService {
         invocationMessages.push({ role: 'user', content: `Preparation monitor: focus this opportunity on ${selection.task.replaceAll('_', ' ')}. Maintain useful work already completed in other preparation artifacts.${intervention?.kind === 'nudge' && intervention.text ? ` Operator nudge: ${String(intervention.text)}` : ''}` });
         this.store.preparation.appendSegment({ runId: run.id, delegateId: delegate.id, invocationId, channel: 'scheduler', ordinal: 0, content: `Focus: ${selection.task.replaceAll('_', ' ')} (${selection.reason}).`, status: 'complete', relativeStartMs: 0, relativeEndMs: 0 });
       }
-      const registry = activeHarnessExtensionRegistry();
+      const registry = this.extensions;
       // §remediation: the deterministic mock must script from state alone —
       // the committed memory revisions let it compute correct
       // `expected_revision` for conference writes even though the prep
@@ -108,7 +115,7 @@ export class ProviderInvocationService {
           this.trace.toolCallNodes.set(`${links.activityId}:${call.id}:${continuation}`, toolNode);
         }
       }
-      const validation = result.toolCalls.some((call) => !allowedToolNames.includes(call.name as never)) ? toolError('tool_unavailable', 'That action is not available during this opportunity.', true) : validateToolBatch(result.toolCalls as ToolCallInput[], reason, continuation, new Set(), allowedToolNames);
+      const validation = result.toolCalls.some((call) => !allowedToolNames.includes(call.name as never)) ? toolError('tool_unavailable', 'That action is not available during this opportunity.', true) : validateToolBatch(result.toolCalls as ToolCallInput[], reason, continuation, new Set(), allowedToolNames, this.catalog);
       const status = validation.ok ? 'validated' : 'format_failure';
       this.store.saveProviderMessage(`pmsg_${invocationId}`, run.id, activeSession?.id ?? null, invocationId, 0, 'assistant', result.content, JSON.stringify(assistantMessage(result)), JSON.stringify(result.rawRequest), JSON.stringify(result.rawResponse), links?.attemptId ?? null, links?.activityId ?? null, 'staged', new Date().toISOString());
       for (const call of result.toolCalls) { if (executed.has(call.id)) continue; // §6.7: a replayed call reuses its committed row; never a second one
@@ -153,7 +160,7 @@ export class ProviderInvocationService {
   }
 
   async executeExtensionTool(run: RunView, delegate: DelegateView, reason: InvocationReason, call: ToolCallInput, signal: AbortSignal): Promise<ToolResult> {
-    const registry = activeHarnessExtensionRegistry();
+    const registry = this.extensions;
     const registration = registry?.toolByName(call.name);
     if (!registration?.handler) return toolError('tool_unavailable', `Tool handler is not installed: ${call.name}`, false);
     const scenario = this.store.scenario(run.id);

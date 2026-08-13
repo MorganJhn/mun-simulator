@@ -4,11 +4,18 @@ import { TOOL_NAMES, ToolSchemas, type InvocationReason, type ToolCallInput, typ
 // § Phase 6: the per-reason exposure and terminal sets derive from the
 // canonical InvocationRegistry — no hand-maintained mirror tables.
 import { INVOCATIONS, toolsFor } from './invocation-registry.js';
-import { activeHarnessExtensionRegistry } from '../../extensions/src/registry.js';
 export { toolsFor };
 const reads = new Set<ToolName>(['search_sources','read_source','read_research_bank','read_conference_notes','read_direct_notes','read_transcript','inspect_current_state']);
 const writes = new Set<ToolName>(['write_research_bank','write_conference_notes','write_position_paper','set_draft_resolution_role']);
 const terminal = new Set<ToolName>(Object.values(INVOCATIONS).flatMap((spec) => [...spec.terminalTools]));
+
+/** §18: the IMMUTABLE view of extension tool metadata domain code may
+ * consume. Domain never imports the extension runtime — the application
+ * passes this plain view (or undefined = core-only). */
+export interface ToolCatalogView {
+  tool(id: string): { name: string } | undefined;
+  toolByName(name: string): { sideEffect: ToolClass; inputSchema: Record<string, unknown>; requiredRights?: string[] } | undefined;
+}
 
 /** §7: the ONE canonical tool classification. Core tools classify from the
  * read/write sets and the invocation registry's terminal sets; extension
@@ -16,24 +23,24 @@ const terminal = new Set<ToolName>(Object.values(INVOCATIONS).flatMap((spec) => 
  * name list in the executor. Any other core tool is treated as a terminal
  * action (they are all actions by construction). */
 export type ToolClass = 'read' | 'write' | 'external' | 'terminal';
-export function classifyTool(name: string): ToolClass {
-  const extension = activeHarnessExtensionRegistry()?.toolByName(name);
-  if (extension) return extension.manifest.sideEffect;
+export function classifyTool(name: string, catalog?: ToolCatalogView): ToolClass {
+  const extension = catalog?.toolByName(name);
+  if (extension) return extension.sideEffect;
   if (reads.has(name as ToolName)) return 'read';
   if (writes.has(name as ToolName)) return 'write';
   return 'terminal';
 }
 
 export function toolError(code: Extract<ToolResult,{ok:false}>['error']['code'], message: string, retryable = true): ToolResult { return { ok:false,error:{code,message,retryable} }; }
-export function validateToolBatch(calls: ToolCallInput[], reason: InvocationReason, continuation: number, previouslyExecuted: Set<string>, availableTools:ToolName[]=toolsFor(reason)): ToolResult {
+export function validateToolBatch(calls: ToolCallInput[], reason: InvocationReason, continuation: number, previouslyExecuted: Set<string>, availableTools:ToolName[]=toolsFor(reason), catalog?: ToolCatalogView): ToolResult {
   if (!calls.length) return toolError('invalid_arguments','Please use an available conference tool.',true);
-  const registrationFor = (name: string) => activeHarnessExtensionRegistry()?.toolByName(name);
-  const isTerminal = (name: ToolName) => classifyTool(name) === 'terminal';
-  const isRead = (name: ToolName) => classifyTool(name) === 'read';
+  const registrationFor = (name: string) => catalog?.toolByName(name);
+  const isTerminal = (name: ToolName) => classifyTool(name, catalog) === 'terminal';
+  const isRead = (name: ToolName) => classifyTool(name, catalog) === 'read';
   if (calls.some((call) => !TOOL_NAMES.includes(call.name) && !registrationFor(call.name))) return toolError('tool_unavailable','The Chair cannot receive that action at this time.',true);
   if (calls.some((call) => previouslyExecuted.has(call.id))) return toolError('duplicate_tool_call','This action has already received a ruling.',false);
   if (calls.some((call) => !availableTools.includes(call.name))) return toolError('tool_unavailable','That action is not available during this opportunity.',true);
-  if (calls.some((call) => { const schema=TOOL_NAMES.includes(call.name)?ToolSchemas[call.name]:registrationFor(call.name)?.manifest.inputSchema;return !schema||!Value.Check(schema as never, call.arguments); })) return toolError('invalid_arguments','Please provide the requested action in the required form.',true);
+  if (calls.some((call) => { const schema=TOOL_NAMES.includes(call.name)?ToolSchemas[call.name]:registrationFor(call.name)?.inputSchema;return !schema||!Value.Check(schema as never, call.arguments); })) return toolError('invalid_arguments','Please provide the requested action in the required form.',true);
   if (calls.some((call) => isTerminal(call.name)) && calls.length !== 1) return toolError('invalid_arguments','A public or terminal action must stand alone.',true);
   // §parallel mutations: multiple writes in one batch are ALLOWED — the
   // tool loop applies them sequentially against the staged view, and

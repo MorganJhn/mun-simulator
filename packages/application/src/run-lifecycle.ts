@@ -19,6 +19,7 @@ import type { ControlAction, RunExecutionMode } from '../../domain/src/run-contr
 import type { WorkerLeaseRepository } from '../../ports/src/index.js';
 import { TimelineCommandService, type TimelineGuard } from './timeline-command-service.js';
 import { ConflictError, NotFoundError } from './errors.js';
+import type { HarnessExtensionRegistry } from '../../extensions/src/index.js';
 import { CreateRunIdempotency } from './create-run-idempotency.js';
 import { toExecutionError } from './execution.js';
 import type { RuntimeEventService } from './runtime-event-service.js';
@@ -34,6 +35,9 @@ export type CreateRunInput = { scenarioId: string; seed?: string; mode?: 'mock'|
 
 export interface RunLifecycleOptions {
   engineFactory?: (config: RunConfig) => SimulationEngine;
+  /** §18: the app-owned extension registry, handed to default engines
+   * (undefined = core-only). */
+  extensions?: HarnessExtensionRegistry;
 }
 
 export class RunLifecycleService {
@@ -42,6 +46,7 @@ export class RunLifecycleService {
   /** Attached by the composition root once the coordinator exists (§16.1). */
   private coordinator!: RunCoordinator;
   private readonly engineFactory: ((config: RunConfig) => SimulationEngine) | undefined;
+  private readonly extensions: HarnessExtensionRegistry | undefined;
 
   constructor(
     private readonly store: HarnessDatabase,
@@ -54,6 +59,7 @@ export class RunLifecycleService {
     options: RunLifecycleOptions = {},
   ) {
     this.engineFactory = options?.engineFactory;
+    this.extensions = options?.extensions;
     this.createIdempotency = new CreateRunIdempotency(store, (input, lease) => this.createRun(input as CreateRunInput, lease.commandId, lease));
   }
 
@@ -139,9 +145,9 @@ export class RunLifecycleService {
 
   private engineFor(config:RunConfig, explicitApiKey?: string, runId?: string):SimulationEngine {
     if (this.engineFactory) return this.engineFactory(config);
-    if (config.mode === 'mock') return new SimulationEngine(this.store, new DeterministicMockAdapter(config.mockProfile, { ...(config.mockScripting ?? {}), ...(process.env.MUN_E2E_HOLD_SEED ? { holdSeed: process.env.MUN_E2E_HOLD_SEED, holdMs: Number(process.env.MUN_E2E_HOLD_MS ?? 3000) } : {}) }), this.spine);
+    if (config.mode === 'mock') return new SimulationEngine(this.store, new DeterministicMockAdapter(config.mockProfile, { ...(config.mockScripting ?? {}), ...(process.env.MUN_E2E_HOLD_SEED ? { holdSeed: process.env.MUN_E2E_HOLD_SEED, holdMs: Number(process.env.MUN_E2E_HOLD_MS ?? 3000) } : {}) }), this.spine, undefined, this.extensions);
     const fallback = this.providerConfig.createAdapter(config.provider, explicitApiKey);
-    if (!runId) return new SimulationEngine(this.store, fallback, this.spine);
+    if (!runId) return new SimulationEngine(this.store, fallback, this.spine, undefined, this.extensions);
     const scenario = this.store.scenario(runId);
     const routes = new Map<string, import('../../providers/src/types.js').ProviderAdapter>();
     const adapters = new Map<string, import('../../providers/src/types.js').ProviderAdapter>();
@@ -153,7 +159,7 @@ export class RunLifecycleService {
       if (!adapter) { adapter = this.providerConfig.createProfileAdapter(type.providerProfileId, config.provider); adapters.set(type.providerProfileId, adapter); }
       routes.set(delegate.id, adapter);
     }
-    return new SimulationEngine(this.store, new DelegationRoutingAdapter(fallback, routes), this.spine);
+    return new SimulationEngine(this.store, new DelegationRoutingAdapter(fallback, routes), this.spine, undefined, this.extensions);
   }
   private engine(run:RunView):SimulationEngine { const cached=this.engines.get(run.id);if(cached)return cached;const engine=this.engineFor(run.config,undefined,run.id);this.engines.set(run.id,engine);return engine; }
 

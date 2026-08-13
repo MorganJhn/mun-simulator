@@ -116,9 +116,9 @@ export class HarnessExtensionRegistry {
   }
 }
 
-let activeRegistry: HarnessExtensionRegistry | undefined;
-export function setActiveHarnessExtensionRegistry(registry: HarnessExtensionRegistry): void { activeRegistry = registry; }
-export function activeHarnessExtensionRegistry(): HarnessExtensionRegistry | undefined { return activeRegistry; }
+// §18 Workstream O: no process-wide active registry — registries are
+// APP-OWNED and injected (see HarnessApplication.extensionCatalog and the
+// engine/executor constructor parameters).
 
 export interface HarnessExtensionModule {
   registerHarnessExtension(registry: HarnessExtensionRegistry): void | Promise<void>;

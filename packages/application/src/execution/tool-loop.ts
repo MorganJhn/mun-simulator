@@ -22,6 +22,8 @@ import type { AttemptContext } from './attempt-lifecycle.js';
 import type { ActivityLifecycleService } from './activity-lifecycle.js';
 import type { TraceLifecycleService } from './trace-lifecycle.js';
 import { assistantMessage, toolMessage, type ActivityLinks, type ProviderInvocationService } from './provider-invocation.js';
+import type { HarnessExtensionRegistry } from '../../../extensions/src/index.js';
+import { toolCatalogView } from './tool-catalog-view.js';
 import type { MemoryWriteService, PendingMemoryWrite } from './memory-writes.js';
 import type { StagedExecutionState } from './staged-state.js';
 import type { PromptContextBuilder } from './prompt-context.js';
@@ -30,7 +32,6 @@ import { SqliteDocumentRepository } from '../../../persistence/src/index.js';
 import { positionPaperReplaceOperations } from '../../../domain/src/document-operations.js';
 import { semanticPreparationConcerns, validatePreparationCompletion } from '../preparation-orchestration.js';
 import { delegationHasRight, toolsAllowedForDelegation } from '../../../domain/src/scenario-policy.js';
-import { activeHarnessExtensionRegistry } from '../../../extensions/src/registry.js';
 
 export type ToolLoopResult = ProviderCallResult & { modelContinuations: number; sourceReads: number; memoryWrites: PendingMemoryWrite[]; budgetExhausted?: boolean };
 
@@ -45,6 +46,9 @@ const storeToolMessage = (store: HarnessDatabase, runId: string, delegateId: str
 
 /** §12.5: the provider/tool continuation loop. */
 export class ToolLoopService {
+  /** §18: the immutable catalog view derived from the app-owned registry
+   * (undefined = core-only). Domain code never touches the runtime. */
+  private readonly catalog: import('../../../domain/src/tools.js').ToolCatalogView | undefined;
   constructor(
     private readonly store: HarnessDatabase,
     private readonly delegateControl: DelegateControlService | undefined,
@@ -57,7 +61,10 @@ export class ToolLoopService {
     private readonly trace: TraceLifecycleService,
     private readonly memory: MemoryWriteService,
     private readonly prompts: PromptContextBuilder,
-  ) {}
+    private readonly extensions?: HarnessExtensionRegistry,
+  ) {
+    this.catalog = toolCatalogView(this.extensions);
+  }
 
   async runToolLoop(ctx: AttemptContext, run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, continuationStart = 0, sourceReadsStart = 0, finalizationStart = 0, pointsEnabled = false, delegateSignal?: AbortSignal): Promise<ToolLoopResult> {
     // §pause: compose the per-delegate pause signal so an operator pause
@@ -79,8 +86,8 @@ export class ToolLoopService {
     const session = this.store.activeSessionInfo(run.id, delegate.id, phase);
     const scenarioAllowedTools = new Set(this.store.scenario(run.id).allowedTools ?? TOOL_NAMES);
     const scenario = this.store.scenario(run.id);
-    const extensionTools = (activeHarnessExtensionRegistry()?.catalog().tools ?? []).filter((tool) => !tool.id.startsWith('core.tool.') && tool.invocationReasons.includes(reason)).map((tool) => tool.name as ToolName);
-    let baseTools = toolsAllowedForDelegation(scenario, delegate, [...toolsFor(reason, pointsEnabled).filter((tool) => scenarioAllowedTools.has(tool)), ...extensionTools]);
+    const extensionTools = (this.extensions?.catalog().tools ?? []).filter((tool) => !tool.id.startsWith('core.tool.') && tool.invocationReasons.includes(reason)).map((tool) => tool.name as ToolName);
+    let baseTools = toolsAllowedForDelegation(scenario, delegate, [...toolsFor(reason, pointsEnabled).filter((tool) => scenarioAllowedTools.has(tool)), ...extensionTools], this.catalog);
     if (run.phase === 'substantive_voting' && reason === 'procedural_vote' && delegationHasRight(scenario, delegate, 'substantive_vote') && !baseTools.includes('cast_vote')) baseTools = [...baseTools, 'cast_vote'];
     if (!baseTools.length) throw new InternalInvariantError(`Scenario ${run.config.scenarioId} disables every tool for ${reason}.`, 'tool_unavailable');
     const allowedTools = reason === 'preparation_research' && sourceReadsStart >= run.config.limits.sourceReads ? baseTools.filter((tool) => tool !== 'search_sources' && tool !== 'read_source') : baseTools;
@@ -104,7 +111,7 @@ export class ToolLoopService {
       messages.push(assistantMessage(result));
       const replayed = result.toolCalls.filter((call) => executed.has(call.id));
       if (replayed.length) { if (replayed.length !== result.toolCalls.length) throw new InternalInvariantError('A replayed tool call cannot be combined with a new call.', 'duplicate_tool_call');  for (const call of replayed) { const saved = this.store.toolCallResult(run.id, call.id); if (!saved) throw new Error('The original tool result is unavailable.'); messages.push(toolMessage(call.id, saved)); storeToolMessage(this.store, run.id, delegate.id, phase, call.id, saved, links); const replayedInvocation = this.store.toolCallInvocationId(run.id, call.id) ?? this.provider.invocationId(run, links, continuation); this.trace.toolEvent(run, links, replayedInvocation, call.id, call.name, call.arguments, 'tool.call_replayed', 'replayed'); const replayedNode = this.trace.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${call.id}:${continuation}`); if (replayedNode && ctx) this.trace.completeNode(ctx, replayedNode, 'completed', { replayed: true }); } continue; }
-      const validation = validateToolBatch(result.toolCalls as ToolCallInput[], reason, continuation, executed, available);
+      const validation = validateToolBatch(result.toolCalls as ToolCallInput[], reason, continuation, executed, available, this.catalog);
       if (!validation.ok) throw Object.assign(new Error(validation.error.message), { code: validation.error.code });
       for (const call of result.toolCalls) executed.add(call.id);
       // §7: ONE batch executor for every assistant tool_calls batch. It
@@ -170,9 +177,9 @@ export class ToolLoopService {
     // §read budget: one precheck per batch — when the batch's reads would
     // exceed the eight-read allowance, every read call is answered with a
     // targeted budget_exhausted result and the non-read calls still run.
-    const readClassCalls = calls.filter((call) => classifyTool(call.name) === 'read');
-    const hasCoreWrites = calls.some((call) => classifyTool(call.name) === 'write' && TOOL_NAMES.includes(call.name as ToolName));
-    const hasExtensions = calls.some((call) => classifyTool(call.name) === 'external' || (classifyTool(call.name) === 'write' && !TOOL_NAMES.includes(call.name as ToolName)));
+    const readClassCalls = calls.filter((call) => classifyTool(call.name, this.catalog) === 'read');
+    const hasCoreWrites = calls.some((call) => classifyTool(call.name, this.catalog) === 'write' && TOOL_NAMES.includes(call.name as ToolName));
+    const hasExtensions = calls.some((call) => classifyTool(call.name, this.catalog) === 'external' || (classifyTool(call.name, this.catalog) === 'write' && !TOOL_NAMES.includes(call.name as ToolName)));
     const readBudgetExhausted = phase === 'conference' && conferenceReads + readClassCalls.length > 8;
     if (readBudgetExhausted) {
       const budgetInvocationId = this.provider.invocationId(run, links, continuation);
@@ -194,7 +201,7 @@ export class ToolLoopService {
       if (outcome.answered.includes(call.id)) continue;
       // §5.6/§7: the attempt signal gates every tool execution.
       assertActive(ctx?.signal);
-      const klass = classifyTool(call.name);
+      const klass = classifyTool(call.name, this.catalog);
       if (klass === 'read') {
         const invocationId = this.provider.invocationId(run, links, continuation);
         this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, 'tool.call_started', 'running');

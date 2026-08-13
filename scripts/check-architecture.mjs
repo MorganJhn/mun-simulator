@@ -58,6 +58,7 @@ const FORBIDDEN = {
   'packages/domain': {
     'packages/application': 'domain must not depend on orchestration',
     'packages/persistence': 'domain must not depend on storage',
+    'packages/extensions': 'domain must not depend on the extension runtime (§18)',
     'apps': 'domain must not depend on applications',
   },
   'packages/ports': {

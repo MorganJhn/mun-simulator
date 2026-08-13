@@ -6,7 +6,8 @@
  * tool opt-in per scenario.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createCoreExtensionRegistry, setActiveHarnessExtensionRegistry } from '../../packages/extensions/src/index.js';
+import { createCoreExtensionRegistry } from '../../packages/extensions/src/index.js';
+import { toolCatalogView } from '../../packages/application/src/execution/tool-catalog-view.js';
 import { toolsAllowedForDelegation } from '../../packages/domain/src/scenario-policy.js';
 import type { DelegateView, ToolName } from '../../packages/contracts/src/index.js';
 import type { Scenario } from '../../packages/scenario/src/index.js';
@@ -285,10 +286,10 @@ describe('catalog registration and scenario gating', () => {
   });
 
   it('is gated by scenario tool_policy.enabled_tool_ids (opt-in per scenario)', () => {
-    setActiveHarnessExtensionRegistry(createCoreExtensionRegistry());
-    const before = toolsAllowedForDelegation(scenario(['core.tool.search-sources']), delegate, ['search_sources', 'web_search' as ToolName]);
+    const catalog = toolCatalogView(createCoreExtensionRegistry());
+    const before = toolsAllowedForDelegation(scenario(['core.tool.search-sources']), delegate, ['search_sources', 'web_search' as ToolName], catalog);
     expect(before).toEqual(['search_sources']);
-    const after = toolsAllowedForDelegation(scenario(['core.tool.search-sources', 'web.search']), delegate, ['search_sources', 'web_search' as ToolName]);
+    const after = toolsAllowedForDelegation(scenario(['core.tool.search-sources', 'web.search']), delegate, ['search_sources', 'web_search' as ToolName], catalog);
     expect(after).toEqual(['search_sources', 'web_search']);
   });
 

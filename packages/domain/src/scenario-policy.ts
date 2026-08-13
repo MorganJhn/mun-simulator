@@ -1,7 +1,6 @@
 import type { DelegateView, ToolName } from '../../contracts/src/index.js';
 import type { DelegationRight } from '../../contracts/src/extensions.js';
 import type { DelegateProfile, DelegationTypeDefinition, Scenario } from '../../scenario/src/index.js';
-import { activeHarnessExtensionRegistry } from '../../extensions/src/registry.js';
 
 const TOOL_RIGHTS: Partial<Record<string, DelegationRight>> = {
   raise_motion: 'propose_motion',
@@ -41,17 +40,16 @@ export function delegationHasRight(scenario: Scenario, delegate: DelegateView, r
   return delegationTypeFor(scenario, delegate).rights[right];
 }
 
-export function toolsAllowedForDelegation(scenario: Scenario, delegate: DelegateView, candidates: ToolName[]): ToolName[] {
+export function toolsAllowedForDelegation(scenario: Scenario, delegate: DelegateView, candidates: ToolName[], catalog?: import('./tools.js').ToolCatalogView): ToolName[] {
   const type = delegationTypeFor(scenario, delegate);
-  const registry = activeHarnessExtensionRegistry();
-  const toolName = (id: string) => registry?.tool(id)?.manifest.name ?? (id.startsWith('core.tool.') ? id.slice('core.tool.'.length).replaceAll('-', '_') : id);
+  const toolName = (id: string) => catalog?.tool(id)?.name ?? (id.startsWith('core.tool.') ? id.slice('core.tool.'.length).replaceAll('-', '_') : id);
   const scenarioEnabled = new Set(scenario.toolPolicy.enabledToolIds.map(toolName));
   const granted = new Set(type.toolPolicy.grantedToolIds.map(toolName));
   const denied = new Set(type.toolPolicy.deniedToolIds.map(toolName));
   return candidates.filter((tool) => {
     if ((!scenarioEnabled.has(tool) && !granted.has(tool)) || denied.has(tool)) return false;
-    const extensionRights = registry?.toolByName(tool)?.manifest.requiredRights ?? [];
-    if (extensionRights.some((right) => !type.rights[right])) return false;
+    const extensionRights = catalog?.toolByName(tool)?.requiredRights ?? [];
+    if (extensionRights.some((right) => !type.rights[right as DelegationRight])) return false;
     const right = TOOL_RIGHTS[tool];
     return right === undefined || type.rights[right];
   });

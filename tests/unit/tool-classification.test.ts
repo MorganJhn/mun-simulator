@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Type } from '@sinclair/typebox';
-import { classifyTool, validateToolBatch } from '../../packages/domain/src/tools.js';
-import { HarnessExtensionRegistry, setActiveHarnessExtensionRegistry } from '../../packages/extensions/src/registry.js';
+import { classifyTool, validateToolBatch, type ToolCatalogView } from '../../packages/domain/src/tools.js';
+import { HarnessExtensionRegistry } from '../../packages/extensions/src/registry.js';
+import { toolCatalogView } from '../../packages/application/src/execution/tool-catalog-view.js';
 import type { ToolExtensionManifest } from '../../packages/contracts/src/extensions.js';
 import type { InvocationReason, ToolName } from '../../packages/contracts/src/index.js';
 
@@ -30,16 +31,18 @@ const tool = (id: string, sideEffect: ToolExtensionManifest['sideEffect']): Tool
 
 describe('§7 canonical tool classification', () => {
   let registry: HarnessExtensionRegistry | undefined;
+  let view: ToolCatalogView | undefined;
   beforeEach(() => {
     registry = new HarnessExtensionRegistry();
     registry.registerTool(tool('test.ext.read', 'read'), () => ({ ok: true, data: {} }));
     registry.registerTool(tool('test.ext.write', 'write'), () => ({ ok: true, data: {} }));
     registry.registerTool(tool('test.ext.external', 'external'), () => ({ ok: true, data: {} }));
     registry.registerTool(tool('test.ext.terminal', 'terminal'), () => ({ ok: true, data: {} }));
-    setActiveHarnessExtensionRegistry(registry);
+    view = toolCatalogView(registry);
   });
   afterEach(() => {
-    setActiveHarnessExtensionRegistry(undefined as unknown as HarnessExtensionRegistry);
+    registry = undefined;
+    view = undefined;
   });
 
   it('classifies core read tools', () => {
@@ -61,19 +64,22 @@ describe('§7 canonical tool classification', () => {
   });
 
   it('classifies extension tools from their manifest sideEffect', () => {
-    expect(classifyTool('test_ext_read')).toBe('read');
-    expect(classifyTool('test_ext_write')).toBe('write');
-    expect(classifyTool('test_ext_external')).toBe('external');
-    expect(classifyTool('test_ext_terminal')).toBe('terminal');
+    expect(classifyTool('test_ext_read', view)).toBe('read');
+    expect(classifyTool('test_ext_write', view)).toBe('write');
+    expect(classifyTool('test_ext_external', view)).toBe('external');
+    expect(classifyTool('test_ext_terminal', view)).toBe('terminal');
+    // Without a catalog (core-only construction) an extension name falls
+    // back to the core classification — 'terminal' by construction.
+    expect(classifyTool('test_ext_write')).toBe('terminal');
   });
 
   it('validateToolBatch uses the same classification: extension reads are read-only', () => {
-    const result = validateToolBatch([{ id: 'c1', name: 'test_ext_read' as ToolName, arguments: {} }], 'preparation_research', 0, new Set(), ['test_ext_read'] as never);
+    const result = validateToolBatch([{ id: 'c1', name: 'test_ext_read' as ToolName, arguments: {} }], 'preparation_research', 0, new Set(), ['test_ext_read'] as never, view);
     expect(result).toMatchObject({ ok: true, data: { readOnly: true, terminal: false } });
   });
 
   it('validateToolBatch treats extension writes as non-read non-terminal (staged in the batch executor)', () => {
-    const result = validateToolBatch([{ id: 'c1', name: 'test_ext_write' as ToolName, arguments: {} }], 'preparation_research', 0, new Set(), ['test_ext_write'] as never);
+    const result = validateToolBatch([{ id: 'c1', name: 'test_ext_write' as ToolName, arguments: {} }], 'preparation_research', 0, new Set(), ['test_ext_write'] as never, view);
     expect(result).toMatchObject({ ok: true, data: { readOnly: false, terminal: false } });
   });
 
@@ -81,14 +87,14 @@ describe('§7 canonical tool classification', () => {
     const mixed = validateToolBatch([
       { id: 'c1', name: 'test_ext_terminal' as ToolName, arguments: {} },
       { id: 'c2', name: 'read_research_bank', arguments: { revision: 'latest' } },
-    ], 'preparation_research', 0, new Set(), ['test_ext_terminal', 'read_research_bank'] as never);
+    ], 'preparation_research', 0, new Set(), ['test_ext_terminal', 'read_research_bank'] as never, view);
     expect(mixed).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
-    const alone = validateToolBatch([{ id: 'c1', name: 'test_ext_terminal' as ToolName, arguments: {} }], 'preparation_research', 0, new Set(), ['test_ext_terminal'] as never);
+    const alone = validateToolBatch([{ id: 'c1', name: 'test_ext_terminal' as ToolName, arguments: {} }], 'preparation_research', 0, new Set(), ['test_ext_terminal'] as never, view);
     expect(alone).toMatchObject({ ok: true, data: { terminal: true } });
   });
 
   it('an unregistered tool is rejected before classification matters', () => {
-    const result = validateToolBatch([{ id: 'c1', name: 'ghost_tool' as ToolName, arguments: {} }], 'preparation_research', 0, new Set());
+    const result = validateToolBatch([{ id: 'c1', name: 'ghost_tool' as ToolName, arguments: {} }], 'preparation_research', 0, new Set(), undefined, view);
     expect(result).toMatchObject({ ok: false, error: { code: 'tool_unavailable' } });
   });
 });

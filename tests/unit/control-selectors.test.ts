@@ -3,7 +3,7 @@
  * enablement matrix, driven by the persistent control view.
  */
 import { describe, expect, it } from 'vitest';
-import { activeDelegateCount } from '../../apps/web/src/components/PlayByPlayControlPanel.js';
+import { activeDelegateCount, runNextBlockedAtSessionHold } from '../../apps/web/src/components/PlayByPlayControlPanel.js';
 import { deriveLifecycleState, selectControlEnablement } from '../../apps/web/src/committeeWorkspace.selectors.js';
 import type { Run, RunControlView } from '../../apps/web/src/types.js';
 
@@ -56,6 +56,11 @@ it('counts unique delegate activity, excluding chair/system work', () => {
     { id: 'act_china_b', reason: 'read notes', startedAt: '2026-08-13T00:00:01.000Z', delegateId: 'del_china' },
     { id: 'act_germany', reason: 'prepare motion', startedAt: '2026-08-13T00:00:02.000Z', delegateId: 'del_germany' },
   ])).toBe(2);
+});
+
+it('reserves a session-hold transition for the Journey action', () => {
+  expect(runNextBlockedAtSessionHold(run({ phase: 'session_hold' }))).toBe(true);
+  expect(runNextBlockedAtSessionHold(run({ phase: 'motion_window' }))).toBe(false);
 });
 
 describe('deriveLifecycleState (§3.5)', () => {

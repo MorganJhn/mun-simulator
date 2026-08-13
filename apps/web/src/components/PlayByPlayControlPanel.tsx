@@ -40,6 +40,10 @@ export function activeDelegateCount(liveActivities: PlayByPlayControlPanelProps[
   return new Set(liveActivities.flatMap((activity) => activity.delegateId ? [activity.delegateId] : [])).size;
 }
 
+export function runNextBlockedAtSessionHold(run: Run | undefined): boolean {
+  return run?.phase === 'session_hold';
+}
+
 /** Elapsed time of the step currently executing, from the earliest live
  * activity moment of the in-flight step (real backend data; no fabricated
  * timers). The tick comes from the ONE shared module-level clock
@@ -177,7 +181,7 @@ export function PlayByPlayControlPanel({ run, control, state, delegates, stepNum
           <button
             type="button"
             className="btn pbp__btn pbp__btn--primary"
-            disabled={blocked || !enablement.runNextStep}
+            disabled={blocked || !enablement.runNextStep || runNextBlockedAtSessionHold(run)}
             onClick={() => onCommand('play_next')}
           >
             <StepForward size={18} aria-hidden="true" />

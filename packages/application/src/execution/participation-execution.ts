@@ -23,9 +23,10 @@ import type { ToolLoopService, ToolLoopResult } from './tool-loop.js';
 import type { RoomContextOverride } from './prompt-context.js';
 
 /** §remediation 7: a step that cannot commit yet — a human-controlled
- * delegate has no validated submission. The attempt is abandoned, the
- * window stays open, and the run pauses until a submission lands. */
-export type DeferredAnswer = { deferred: true; blockingReason: 'awaiting_delegate_input' };
+ * delegate has no validated submission (or a delegate is durably paused,
+ * §12.3). The attempt is abandoned, the window stays open, and the run
+ * pauses until a submission lands or the operator continues the delegate. */
+export type DeferredAnswer = { deferred: true; blockingReason: 'awaiting_delegate_input' | 'delegate_paused' };
 export const isDeferredAnswer = (value: unknown): value is DeferredAnswer =>
   typeof value === 'object' && value !== null && (value as { deferred?: unknown }).deferred === true;
 
@@ -466,6 +467,32 @@ export class ParticipationExecutionService {
     }
   }
 
+  /** §12.3: durable per-delegate pause for conference opportunities. A
+   * delegate already durably paused skips the provider call and DEFERS
+   * (the attempt abandons, the run parks at the boundary, windows stay
+   * open); a NEWER pause revision mid-call aborts the provider invocation
+   * and defers the same way — an operator pause is never a provider
+   * incident. Mirrors the preparation watcher (§6): the revision is
+   * captured at opportunity start, so a stale pause can never cancel a
+   * later opportunity after Continue. */
+  async delegateToolLoop(ctx: AttemptContext, run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, pointsEnabled = false): Promise<ToolLoopResult | DeferredAnswer> {
+    const observed = this.store.delegateExecutionControl.observe(run.id, delegate.id);
+    if (observed.desiredState === 'paused') return { deferred: true, blockingReason: 'delegate_paused' };
+    const pauseController = new AbortController();
+    const watcher = setInterval(() => {
+      const current = this.store.delegateExecutionControl.observe(run.id, delegate.id);
+      if (current.controlRevision > observed.controlRevision && current.desiredState === 'paused') pauseController.abort();
+    }, 200);
+    try {
+      return await this.toolLoop.runToolLoop(ctx, run, delegate, reason, opportunityId, 0, 0, 0, pointsEnabled, pauseController.signal);
+    } catch (error) {
+      if (pauseController.signal.aborted) return { deferred: true, blockingReason: 'delegate_paused' };
+      throw error;
+    } finally {
+      clearInterval(watcher);
+    }
+  }
+
   /** §remediation 7.2: the engine-side (non-plan) delegate answer — a
    * human/assisted controller submits through the durable window, an agent
    * controller runs the provider loop. Returns the tool-loop-shaped result
@@ -473,7 +500,7 @@ export class ParticipationExecutionService {
   async delegateAnswer(ctx: AttemptContext, run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, requiredDelegateIds?: string[]): Promise<ToolLoopResult | DeferredAnswer> {
     const windowKind = windowKindForReason(reason);
     if (!this.delegateControl || windowKind === null || this.delegateControl.controllerAtStep(run.id, delegate.id, ctx.intendedStepSeq) === 'agent') {
-      return this.toolLoop.runToolLoop(ctx, run, delegate, reason, opportunityId);
+      return this.delegateToolLoop(ctx, run, delegate, reason, opportunityId);
     }
     this.openParticipationWindow(ctx, run, windowKind, opportunityId, requiredDelegateIds);
     const submission = this.delegateControl.validatedSubmissionFor(run.id, delegate.id, `win_${run.id}_${windowKind}_${ctx.intendedStepSeq}`);

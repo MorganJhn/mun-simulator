@@ -209,4 +209,111 @@ describe('§6 durable per-delegate pause', () => {
     expect(providerIncidents(store, runId, delegateA.id)).toBe(0);
     store.close();
   });
+
+  it('§12.3: a pause commanded mid conference listener-batch aborts the in-flight call, defers the step, and records no incident', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-pause-conf-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'tests/fixtures/scenarios'), join(root, 'exports'));
+    const script: Record<number, { motionType: 'moderated_caucus'; topic: string; totalDurationSeconds: number; speakerTimeSeconds: number }> = Object.fromEntries(
+      Array.from({ length: 12 }, (_, index) => [
+        index + 1,
+        { motionType: 'moderated_caucus' as const, topic: 'Working paper verification', totalDurationSeconds: 120, speakerTimeSeconds: 30 },
+      ]),
+    );
+    const run = await app.createRun({ scenarioId: 'smoke-paros', mockProfile: 'happy_path', seed: 'pause-conf-1', mockScripting: { motionByRosterPosition: script } });
+    const runId = run.id;
+    // Drive to the moderated caucus listener_batch stage (one step per
+    // advance; the review hold is resolved by the automation path).
+    let guard = 0;
+    for (;;) {
+      const state = store.state(runId) as { activeSession?: { kind?: string; stage?: string } | null };
+      if (state.activeSession?.kind === 'moderated_caucus' && state.activeSession.stage === 'listener_batch') break;
+      const outcome = (await app.advanceOneStep(runId)) as { outcome: string };
+      if (outcome.outcome === 'completed' || ++guard > 400) throw new Error('never reached the moderated listener batch');
+    }
+    const speakerId = (store.state(runId) as { activeSession: { currentSpeakerId: string } }).activeSession.currentSpeakerId;
+    const listener = store.delegates(runId).find((delegate) => delegate.id !== speakerId);
+    if (!listener) throw new Error('expected a listener roster');
+    const adapter = blockingAdapter(listener.id);
+    const engine = new SimulationEngine(store, adapter);
+    const advancing = leasedAdvance(store, engine, runId);
+    let waited = 0;
+    while ((adapter as unknown as { blockCalls(): number }).blockCalls() < 1) {
+      await new Promise((r) => setTimeout(r, 50));
+      if (++waited > 100) throw new Error('The listener provider call never started.');
+    }
+    // Cross-process pause: commanded through a SECOND store while the
+    // listener's provider call is in flight.
+    const second = new HarnessDatabase(join(root, 'db.sqlite'));
+    const stepBefore = app.getRun(runId).stepSeq;
+    second.delegateExecutionControl.command(runId, listener.id, 'paused', 'operator_pause');
+    const settled = await advancing;
+    expect(settled.outcome).toBe('deferred'); // the attempt abandons, the run parks at the boundary
+    expect(providerIncidents(store, runId, listener.id)).toBe(0); // an operator pause, never a provider incident
+    expect(app.getRun(runId).stepSeq).toBe(stepBefore); // nothing committed
+    // Continue the listener → the batch completes and the session advances.
+    second.delegateExecutionControl.command(runId, listener.id, 'running', 'operator_continue');
+    adapter.release();
+    const resumed = (await app.advanceOneStep(runId)) as { outcome: string };
+    expect(resumed.outcome).toBe('committed');
+    expect(app.getRun(runId).stepSeq).toBeGreaterThan(stepBefore);
+    second.close();
+    store.close();
+  });
+
+  it('§12.3: a rollback preserves the durable pause — the paused delegate still gates the next opportunity', async () => {
+    const { store, app, runId } = await rig('pause-rb');
+    const [delegateA] = store.delegates(runId);
+    if (!delegateA) throw new Error('expected a roster');
+    // Drive until the run parks at the session hold (the preparation
+    // checkpoint is written when the first session is scheduled).
+    let steps = 0;
+    for (;;) {
+      const view = app.getRun(runId);
+      if (view.status === 'paused' && view.phase === 'session_hold') break;
+      if (steps++ > 80) throw new Error(`The run never reached session_hold (phase ${view.phase}, status ${view.status}).`);
+      await app.executeCommand(runId, `drive-pause-rb-${steps}`, 'advance_one_step');
+    }
+    const checkpoint = store.db.prepare("SELECT id FROM run_phase_checkpoints WHERE run_id=? AND checkpoint_kind='preparation' ORDER BY created_at DESC LIMIT 1").get(runId) as { id: string } | undefined;
+    expect(checkpoint).toBeDefined();
+    // An operator pauses A (durable row); then the run is rolled back to
+    // the preparation checkpoint.
+    store.delegateExecutionControl.command(runId, delegateA.id, 'paused', 'operator_pause');
+    const before = app.getRun(runId);
+    const scheduledInstanceId = (store.state(runId) as { scheduledSession?: { instanceId: string | null } | null }).scheduledSession?.instanceId ?? null;
+    app.rollbackJourney(runId, checkpoint!.id, {
+      expectedStepSeq: before.stepSeq,
+      expectedPhase: before.phase,
+      expectedActiveBranchId: before.activeBranchId ?? '',
+      expectedScheduledSessionInstanceId: scheduledInstanceId,
+    });
+    // The durable control row is untouched by rollback (it is keyed on the
+    // run, not the branch) — A stays paused at the same revision.
+    expect(store.delegateExecutionControl.observe(runId, delegateA.id)).toMatchObject({ desiredState: 'paused', controlRevision: 1 });
+    // The next opportunity (post-rollback the run is parked at the
+    // session hold — resolve it with the same durable Journey continue
+    // the operator UI uses, then advance): A's provider call is never
+    // made — the durable pause gates it before the invocation starts, and
+    // the step defers (the run parks at the boundary) until Continue.
+    const fresh = app.getRun(runId);
+    app.continueJourney(runId, {
+      expectedStepSeq: fresh.stepSeq, expectedPhase: fresh.phase,
+      expectedActiveBranchId: fresh.activeBranchId ?? '', expectedScheduledSessionInstanceId: null,
+    });
+    const adapter = blockingAdapter(delegateA.id);
+    const engine = new SimulationEngine(store, adapter);
+    // Advance 1: the conference reset step commits (no delegate calls).
+    const reset = await leasedAdvance(store, engine, runId);
+    expect(reset.outcome).toBe('committed');
+    // Advance 2: the motion window opens A's opportunity — the durable
+    // pause gates it before the invocation starts, and the step defers
+    // (the run parks at the boundary) until Continue.
+    const stepBeforeDefer = app.getRun(runId).stepSeq;
+    const settled = await leasedAdvance(store, engine, runId);
+    expect(settled.outcome).toBe('deferred');
+    expect((adapter as unknown as { blockCalls(): number }).blockCalls()).toBe(0);
+    expect(providerIncidents(store, runId, delegateA.id)).toBe(0);
+    expect(app.getRun(runId).stepSeq).toBe(stepBeforeDefer);
+    store.close();
+  });
 });

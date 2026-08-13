@@ -122,7 +122,8 @@ export class ActivityExecutor {
       if (this.delegateControl && windowKindForReason(reason) !== null && this.delegateControl.controllerAtStep(run.id, delegate.id, ctx.intendedStepSeq) !== 'agent') {
         return this.participation.humanControlledOutcome(ctx, run, delegate, activity, reason, opportunityId);
       }
-      const result = await this.toolLoop.runToolLoop(ctx, run, delegate, reason, opportunityId, 0, 0, 0, pointsEnabled);
+      const result = await this.participation.delegateToolLoop(ctx, run, delegate, reason, opportunityId, pointsEnabled);
+      if (isDeferredAnswer(result)) return result;
       return {
         activityId: activity.id,
         actorId: delegate.id,
@@ -229,6 +230,11 @@ export class ActivityExecutor {
 
   async runToolLoop(ctx: AttemptContext, run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, continuationStart = 0, sourceReadsStart = 0, finalizationStart = 0, pointsEnabled = false, delegateSignal?: AbortSignal): Promise<ToolLoopResult> {
     return this.toolLoop.runToolLoop(ctx, run, delegate, reason, opportunityId, continuationStart, sourceReadsStart, finalizationStart, pointsEnabled, delegateSignal);
+  }
+
+  /** §12.3: conference opportunities run through the durable pause watcher. */
+  delegateToolLoop(ctx: AttemptContext, run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, pointsEnabled = false): Promise<ToolLoopResult | DeferredAnswer> {
+    return this.participation.delegateToolLoop(ctx, run, delegate, reason, opportunityId, pointsEnabled);
   }
 
   async runToolLoopInner(run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, continuationStart = 0, sourceReadsStart = 0, finalizationStart = 0, pointsEnabled = false, links: ActivityLinks, ctx?: AttemptContext): Promise<ToolLoopResult> {

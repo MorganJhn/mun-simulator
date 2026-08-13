@@ -436,7 +436,7 @@ export class SimulationEngine {
     const delegates=this.store.delegates(run.id);
     const messaging=run.config.messaging;
     const participants=messaging?.mode==='all_at_interval'?delegates:delegates.length?[delegates[(state.notePassingCursor??0)%delegates.length]!]:[];
-    const {answers,cancelled,deferred}=await this.executeParallel(participants,run,(delegate)=>this.executor.runToolLoop(this.attempt!,run,delegate,'note_passing',`opp_note_${run.stepSeq+1}_${delegate.id}`));
+    const {answers,cancelled,deferred}=await this.executeParallel(participants,run,(delegate)=>this.executor.delegateToolLoop(this.attempt!,run,delegate,'note_passing',`opp_note_${run.stepSeq+1}_${delegate.id}`));
     if(cancelled)return this.cancelledResult(run);
     if(deferred)return this.deferredResult(run);
     const effects:CommitEffects={delegateMessages:[]};

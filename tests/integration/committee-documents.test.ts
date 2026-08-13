@@ -138,6 +138,21 @@ describe('committee documents (§Phase-3)', () => {
     store.close();
   });
 
+  it('allocates direct document-operation batches from the durable run sequence', async () => {
+    const { store, app, run } = await setup('document-batch-sequence');
+    const documentId = await createWorkingPaper(app, run.id);
+    const delegate = store.delegates(run.id)[0]!;
+
+    const proposal = app.documents.settleAndStageDocumentOperations({
+      runId: run.id, delegateId: delegate.id, documentId, opportunityId: 'opp_batch', rationale: 'Draft a verification clause.',
+      operations: [add('batch_clause', null, 'Establishes independent verification.')], context: 'document_consolidation', isSponsor: true,
+    });
+
+    expect(proposal.effects.documentOperationResults![0]!.batchId).toBe(`dbat_${run.id}_000001`);
+    expect(store.db.prepare("SELECT next_ordinal FROM run_identity_sequences WHERE run_id=? AND namespace='document_operation_batch'").get(run.id)).toMatchObject({ next_ordinal: 2 });
+    store.close();
+  });
+
   it('settles accepted operations into exactly one revision', async () => {
     const { store, app, run } = await setup('revision-seed');
     const documentId = await createWorkingPaper(app, run.id);
@@ -338,7 +353,7 @@ describe('committee documents (§Phase-3)', () => {
     const ruling = store.db.prepare('SELECT status,record_state,base_document_revision FROM committee_document_operations WHERE id=?').get(op.id) as { status: string; record_state: string; base_document_revision: number };
     expect(ruling).toMatchObject({ status: 'rejected', record_state: 'committed', base_document_revision: 0 });
     // A committed REJECTED ruling is not a resolved duplicate.
-    expect(repo.hasResolvedDuplicate(documentId, delegate.id, op.operationHash, 0)).toBe(false);
+    expect(repo.hasResolvedDuplicate(run.id, documentId, delegate.id, op.operationHash, 0)).toBe(false);
 
     // A revisable rejection reopens drafting at the SAME base revision.
     const reopened = app.documents.reviewDraftResolution({ runId: run.id, delegateId: delegate.id, action: 'reject_draft_resolution', documentId, expectedRevision: 0, rejectionCode: 'spelling', summary: 'Polish the text.', revisable: true });
@@ -358,7 +373,7 @@ describe('committee documents (§Phase-3)', () => {
     // Once the identical operation is ACCEPTED AND COMMITTED, it becomes a
     // resolved duplicate for any further identical proposal at that base
     // revision.
-    expect(repo.hasResolvedDuplicate(documentId, delegate.id, op.operationHash, 0)).toBe(true);
+    expect(repo.hasResolvedDuplicate(run.id, documentId, delegate.id, op.operationHash, 0)).toBe(true);
     store.close();
   });
 });

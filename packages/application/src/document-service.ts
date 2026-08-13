@@ -216,12 +216,10 @@ export class DocumentService {
     const run = this.store.getRun(input.runId);
     if (!run) throw new NotFoundError('Run not found');
     const { document, content } = this.load(input.runId, input.documentId);
-    // v2 Task 8 (§10.5): batch identity is ATTEMPT-SCOPED and deterministic —
-    // the ordinal counts batches of THIS attempt, so a replayed attempt
-    // produces the identical batch id and different attempts never collide
-    // (attempt ids are unique per step/epoch/retry).
-    const batchOrdinal = input.attemptId === undefined || input.attemptId === null ? this.documents.countBatches(input.runId) + 1 : this.documents.countBatchesForAttempt(input.runId, input.attemptId) + 1;
-    const batchId = `dbat_${input.attemptId ?? 'direct'}_${input.runId}_${String(batchOrdinal).padStart(6, '0')}`;
+    // A batch owns a durable run-scoped ordinal. Count-derived identities
+    // collide under concurrent connections and reuse abandoned-history IDs.
+    const batchOrdinal = this.store.identities.reserve(input.runId, 'document_operation_batch');
+    const batchId = `dbat_${input.runId}_${String(batchOrdinal).padStart(6, '0')}`;
 
     // § Phase 3: the backend (not UI) enforces the phase lock.
     const mode = editModeFor({ document, context: input.context, finalCycle: input.finalCycle ?? false, isSponsor: input.isSponsor ?? false });
@@ -248,7 +246,7 @@ export class DocumentService {
     const resolvedDuplicateHashes = new Set<string>();
     for (const operation of input.operations) {
       const hash = operationHash({ documentId: input.documentId, targetId: operationTarget(operation), operation });
-      if (this.documents.hasResolvedDuplicate(input.documentId, input.delegateId, hash, document.currentRevision)) resolvedDuplicateHashes.add(hash);
+      if (this.documents.hasResolvedDuplicate(input.runId, input.documentId, input.delegateId, hash, document.currentRevision)) resolvedDuplicateHashes.add(hash);
     }
 
     // The backend (not UI) enforces the phase lock BEFORE settlement: a
@@ -259,6 +257,7 @@ export class DocumentService {
       ? { accepted: [] as DocumentOperation[], rejected: [] as { operation: DocumentOperation; code: string; message?: string }[], conflicts: [], conflictChanges: [], nextContent: content, createsRevision: false, applied: [] }
       : settleDocumentOperations({
           document,
+          branchId: this.store.getRun(input.runId)?.activeBranchId ?? (() => { throw new Error('Document settlement requires an active branch.'); })(),
           content,
           batches: [batch],
           existingConflicts: this.documents.listOpenConflicts(input.runId, input.documentId),

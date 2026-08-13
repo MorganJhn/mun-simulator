@@ -108,6 +108,14 @@ export class SqliteDatabaseKernel {
     70: '070_command_state_branch_identity.sql',
     71: '071_preparation_round_sequence.sql',
     72: '072_command_reservations.sql',
+    73: '073_preparation_intervention_attempt_ownership.sql',
+    74: '074_repair_invisible_active_document_heads.sql',
+    75: '075_projection_effect_generation.sql',
+    76: '076_participation_window_attempt_ownership.sql',
+    77: '077_delegate_message_branch_ownership.sql',
+    78: '078_branch_owned_document_conflicts.sql',
+    79: '079_room_branch_heads.sql',
+    80: '080_room_message_branch_ownership.sql',
   };
 
   private applyMigrations(): void {

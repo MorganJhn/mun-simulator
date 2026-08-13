@@ -41,11 +41,18 @@ async function boot(): Promise<Fixture> {
   store.db.prepare(
     "INSERT INTO deliberation_rooms(id,run_id,kind,title,purpose,access,persistence,status,created_by_delegate_id,host_delegate_id,parent_session_id,primary_document_id,max_members,latest_room_seq,turns_used,total_turn_limit,idle_cycles,created_step_seq,closed_step_seq,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,?,0,?,NULL,'committed',?)",
   ).run('room_sub01', run.id, 'negotiation', 'Room', 'Purpose', 'open', 'persistent', 'active', host.id, host.id, null, null, 4, 10, 1, new Date().toISOString());
+  const branchId = (store.db.prepare('SELECT active_branch_id AS branchId FROM runs WHERE id=?').get(run.id) as { branchId: string }).branchId;
+  store.db.prepare('INSERT INTO deliberation_room_branch_heads(run_id,branch_id,room_id,status,latest_room_seq,turns_used,idle_cycles,closed_step_seq,updated_step_id) VALUES(?,?,?,?,0,0,0,NULL,NULL)')
+    .run(run.id, branchId, 'room_sub01', 'active');
   for (const delegate of delegates) {
     store.db.prepare("INSERT INTO deliberation_room_memberships(id,room_id,delegate_id,role,status,invited_by_delegate_id,joined_step_seq,left_step_seq,created_at) VALUES(?,?,?,?,?,?,?,NULL,?)")
       .run(`mem_${delegate.id}`, 'room_sub01', delegate.id, 'member', 'active', null, 1, new Date().toISOString());
+    store.db.prepare('INSERT INTO deliberation_room_membership_branch_heads(run_id,branch_id,room_id,delegate_id,role,status,invited_by_delegate_id,joined_step_seq,left_step_seq,updated_step_id) VALUES(?,?,?,?,?,?,NULL,1,NULL,NULL)')
+      .run(run.id, branchId, 'room_sub01', delegate.id, 'member', 'active');
     store.db.prepare('INSERT INTO delegate_room_presence(run_id,delegate_id,active_room_id,entered_at_room_seq,updated_step_seq) VALUES(?,?,?,0,?) ON CONFLICT(run_id,delegate_id) DO UPDATE SET active_room_id=excluded.active_room_id,entered_at_room_seq=excluded.entered_at_room_seq,updated_step_seq=excluded.updated_step_seq')
       .run(run.id, delegate.id, 'room_sub01', 1);
+    store.db.prepare('INSERT INTO delegate_room_presence_branch_heads(run_id,branch_id,delegate_id,active_room_id,entered_at_room_seq,updated_step_seq,updated_step_id) VALUES(?,?,?, ?,0,1,NULL)')
+      .run(run.id, branchId, delegate.id, 'room_sub01');
   }
   return { store, service, runId: run.id, roomId: 'room_sub01', host };
 }
@@ -54,13 +61,15 @@ async function boot(): Promise<Fixture> {
 function insertMessages(store: HarnessDatabase, runId: string, roomId: string, senderId: string, startSeq: number, count: number): void {
   const committedStepId = store.latestCommittedStepId(runId) ?? `step_${startSeq}`;
   const insert = store.db.prepare(
-    "INSERT INTO deliberation_room_messages(id,run_id,room_id,room_seq,sender_delegate_id,text,text_hash,based_on_room_seq,reply_to_message_id,addressed_delegate_ids_json,referenced_document_ids_json,referenced_clause_ids_json,response_requested,controller_type,committed_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,NULL,'[]','[]','[]',0,'agent',?,?)",
+    "INSERT INTO deliberation_room_messages(id,run_id,branch_id,room_id,room_seq,sender_delegate_id,text,text_hash,based_on_room_seq,reply_to_message_id,addressed_delegate_ids_json,referenced_document_ids_json,referenced_clause_ids_json,response_requested,controller_type,committed_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,NULL,'[]','[]','[]',0,'agent',?,?)",
   );
   for (let index = 0; index < count; index += 1) {
     const seq = startSeq + index;
-    insert.run(`msg_${seq}`, runId, roomId, seq, senderId, `message ${seq}`, `hash-${seq}`, 0, committedStepId, new Date().toISOString());
+    const branchId = (store.db.prepare('SELECT branch_id AS branchId FROM resolution_steps WHERE id=?').get(committedStepId) as { branchId: string }).branchId;
+    insert.run(`msg_${seq}`, runId, branchId, roomId, seq, senderId, `message ${seq}`, `hash-${seq}`, 0, committedStepId, new Date().toISOString());
   }
-  store.db.prepare('UPDATE deliberation_rooms SET latest_room_seq=? WHERE id=?').run(startSeq + count - 1, roomId);
+  store.db.prepare('UPDATE deliberation_room_branch_heads SET latest_room_seq=? WHERE run_id=? AND room_id=? AND branch_id=(SELECT active_branch_id FROM runs WHERE id=?)')
+    .run(startSeq + count - 1, runId, roomId, runId);
 }
 
 describe('§corrective S10: substream message paging (SUB-01)', () => {

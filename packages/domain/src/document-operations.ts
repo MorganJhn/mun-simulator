@@ -282,9 +282,11 @@ export function compareDocumentBatches(a: DocumentOperationBatch, b: DocumentOpe
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
-/** Deterministic conflict id: run + target + base revision + cycle. */
-export function conflictIdFor(runId: string, targetId: string, baseDocumentRevision: number, cycle: number): string {
-  return `${runId}_dconf_${targetId}_${baseDocumentRevision}_${String(cycle).padStart(4, '0')}`;
+/** Deterministic conflict id: run + document + owning branch + target +
+ * base revision + cycle. Conflicts on two documents or branch futures never
+ * share mutable persistence identity. */
+export function conflictIdFor(runId: string, documentId: string, branchId: string, targetId: string, baseDocumentRevision: number, cycle: number): string {
+  return `${runId}_dconf_${documentId}_${branchId}_${targetId}_${baseDocumentRevision}_${String(cycle).padStart(4, '0')}`;
 }
 
 // ---------------------------------------------------------------------------

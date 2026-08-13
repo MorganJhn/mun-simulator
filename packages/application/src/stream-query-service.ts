@@ -103,7 +103,7 @@ export class StreamQueryService {
    * projection has already applied. `undefined` when no effect row exists
    * (the event was never applied — the caller falls back to applying it). */
   updateFor(event: RuntimeEvent): MomentDelta | undefined {
-    const row = this.effects.get(event.runId, PROJECTOR_NAME, PROJECTION_VERSION, event.streamSeq);
+    const row = this.effects.get(event.runId, PROJECTOR_NAME, PROJECTION_VERSION, this.generation(event.runId), event.streamSeq);
     if (row === undefined) return undefined;
     if (row.momentId === null) return {};
     const delta: MomentDelta = {};
@@ -122,7 +122,7 @@ export class StreamQueryService {
     if (clientGeneration !== undefined && clientGeneration !== generation) {
       return { kind: 'reset_required', generation };
     }
-    const rows = this.effects.listAfter(runId, PROJECTOR_NAME, PROJECTION_VERSION, Math.max(0, Math.floor(afterStreamSeq)), Math.min(Math.max(1, Math.floor(limit)), 1000));
+    const rows = this.effects.listAfter(runId, PROJECTOR_NAME, PROJECTION_VERSION, generation, Math.max(0, Math.floor(afterStreamSeq)), Math.min(Math.max(1, Math.floor(limit)), 1000));
     return {
       kind: 'updates',
       generation,

@@ -5,7 +5,7 @@ import { buildLiveUpdate, signalsFor, type HarnessApplication, type LiveUpdateEn
 import type { RuntimeDelivery, MomentDelta } from '../../../packages/application/src/runtime-delivery-broker.js';
 import type { RuntimeEvent } from '../../../packages/domain/src/runtime-event.js';
 import { toHttpError } from '../../../packages/application/src/errors.js';
-import { requireAuthenticated, requireOperator, requireOperatorGlobal, resolvePrincipal, resolveRepresentedDelegate, type RequestPrincipal } from '../../../packages/application/src/visibility.js';
+import { requireAuthenticated, requireOperator, requireOperatorGlobal, requireRunAccess, resolvePrincipal, resolveRepresentedDelegate, type RequestPrincipal } from '../../../packages/application/src/visibility.js';
 import { SubstreamService } from '../../../packages/application/src/substream-service.js';
 import { registerAdminRoutes } from './routes/admin.js';
 import { registerRunsRoutes } from './routes/runs.js';
@@ -96,7 +96,18 @@ export function buildServer(app: HarnessApplication) {
       return;
     }
     if(securityClass==='delegate'){
-      try{requireAuthenticated(principalFrom(request));return;}catch{return reply403(request,reply,'principal_required','Authentication is required for this action.');}
+      try{
+        const principal=principalFrom(request);
+        requireAuthenticated(principal);
+        const runId=(request.params as {runId?:string}|undefined)?.runId;
+        if(runId!==undefined)requireRunAccess(principal,runId);
+        return;
+      }catch(error){
+        const code=(error as {code?:string}).code;
+        return code==='principal_required'
+          ? reply403(request,reply,'principal_required','Authentication is required for this action.')
+          : reply403(request,reply,'run_access_forbidden','Delegate authorization is required for this committee run.');
+      }
     }
     // operator class
     if(routeConfig.streamTicketAccepted)return; // handler enforces ticket-or-operator

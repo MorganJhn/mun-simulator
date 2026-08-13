@@ -122,7 +122,7 @@ describe('substream v2 API (§C)', () => {
       const ungranted = await server.inject({ method: 'GET', url: `/api/v2/runs/${runId}/substreams/${roomId}/messages`, headers: { 'x-mun-delegate': memberId, authorization: 'Bearer secret-ng' } });
       expect(ungranted.statusCode).toBe(403);
       const ungrantedError: { error: { code: string } } = (ungranted.json());
-      expect(ungrantedError.error.code).toBe('delegate_control_forbidden');
+      expect(ungrantedError.error.code).toBe('run_access_forbidden');
 
       // A granted principal cannot represent a different delegate.
       const otherDelegate = store.delegates(runId).find((delegate) => delegate.id !== memberId)!;
@@ -140,12 +140,11 @@ describe('substream v2 API (§C)', () => {
       expect(anonymous.statusCode).toBe(403);
       const anonymousError: { error: { code: string } } = (anonymous.json());
       expect(anonymousError.error.code).toBe('principal_required');
-      // An authenticated principal WITHOUT the room membership sees public
-      // facts only — the private message arrays are empty.
+      // A principal without a grant for this run cannot probe its room
+      // metadata or message surface at all.
       const asUngrantedReader = await server.inject({ method: 'GET', url: `/api/v2/runs/${runId}/substreams/${roomId}/messages`, headers: { authorization: 'Bearer secret-ng' } });
-      expect(asUngrantedReader.statusCode).toBe(200);
-      const asUngrantedReaderMessages: unknown[] = (asUngrantedReader.json()).messages;
-      expect(asUngrantedReaderMessages).toEqual([]);
+      expect(asUngrantedReader.statusCode).toBe(403);
+      expect((asUngrantedReader.json() as { error: { code: string } }).error.code).toBe('run_access_forbidden');
 
       // An operator may inspect every room and every message.
       const asOperator = await server.inject({ method: 'GET', url: `/api/v2/runs/${runId}/substreams/${roomId}/messages`, headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } });
@@ -176,7 +175,7 @@ describe('substream v2 API (§C)', () => {
       const roomId = String(room.id);
       // Human actions require an active or forming room; the completed run's
       // rooms are closed/dormant, so re-open one for the action path.
-      store.db.prepare("UPDATE deliberation_rooms SET status='active' WHERE id=?").run(roomId);
+      store.db.prepare("UPDATE deliberation_room_branch_heads SET status='active' WHERE run_id=? AND room_id=? AND branch_id=(SELECT active_branch_id FROM runs WHERE id=?)").run(runId, roomId, runId);
       const candidate = store.delegates(runId).find((delegate) => !store.roomMemberships(runId, roomId).some((row) => String(row.delegate_id) === delegate.id))!;
       const sessionRow = store.sessionRow(String(room.parent_session_id))!;
       const cycle = (sessionRow.config as { cycle: number }).cycle;

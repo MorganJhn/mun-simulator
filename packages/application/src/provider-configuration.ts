@@ -180,6 +180,10 @@ export class ProviderConfigurationService {
   }
 
   createProfileAdapter(profileId: string, fallback: RunConfig['provider']): ProviderAdapter {
+    return this.createAdapter(this.profileProviderConfig(profileId, fallback));
+  }
+
+  private profileProviderConfig(profileId: string, fallback: RunConfig['provider']): RunConfig['provider'] {
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(profileId)) throw Object.assign(new Error(`Provider profile id is invalid: ${profileId}`), { code: 'provider_profile_invalid' });
     const environmentKey = `MUN_MODEL_PROVIDER_PROFILE_${profileId.toLocaleUpperCase().replaceAll('-', '_')}`;
     const source = process.env[environmentKey];
@@ -188,7 +192,11 @@ export class ProviderConfigurationService {
     try { parsed = JSON.parse(source) as Partial<RunConfig['provider']> & { apiKey?: unknown }; }
     catch { throw Object.assign(new Error(`Provider profile ${profileId} is not valid JSON.`), { code: 'provider_profile_invalid' }); }
     if ('apiKey' in parsed) throw Object.assign(new Error(`Provider profile ${profileId} cannot contain a raw API key; use credentialProfileId.`), { code: 'provider_profile_invalid' });
-    return this.createAdapter({ ...fallback, ...parsed });
+    return { ...fallback, ...parsed };
+  }
+
+  async ensureProfileProbe(profileId: string, config: RunConfig): Promise<void> {
+    await this.ensureProviderProbe({ ...config, provider: this.profileProviderConfig(profileId, config.provider) });
   }
 
   listProviderProbes():unknown[]{return this.store.listProviderProbes();}

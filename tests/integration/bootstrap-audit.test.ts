@@ -23,7 +23,7 @@ import { HarnessApplication } from '../../packages/application/src/index.js';
 import { canonicalJson, sha256Canonical } from '../../packages/domain/src/canonical-json.js';
 import { Xoshiro128StarStar } from '../../packages/domain/src/prng.js';
 import type { RuntimeDeliveryBroker } from '../../packages/application/src/runtime-delivery-broker.js';
-import type { Scenario } from '../../packages/scenario/src/index.js';
+import { chunkText, type Scenario } from '../../packages/scenario/src/index.js';
 
 function setup() {
   const root = mkdtempSync(join(tmpdir(), 'mun-audit-'));
@@ -46,6 +46,30 @@ const noPartialRecords = (store: HarnessDatabase, id: string, snapshotId: string
 };
 
 describe('transactional run bootstrap (§15)', () => {
+  it('persists original source offsets for overlapping astral-Unicode chunks (§audit 36–37)', () => {
+    const { store } = setup();
+    const text = `${'😀'.repeat(260)}${' Sentence evidence.'.repeat(80)}`;
+    const chunks = chunkText(text, 200, 30);
+    const scenario = {
+      id: 'source-offsets',
+      sources: [{ id: 'unicode-source', title: 'Unicode source', publisher: 'test', publishedDate: '2026-01-01', sourceUrl: 'https://example.test/source', origin: 'external', knowledgeDate: '2026-01-01', documentType: 'report', text, hash: createHash('sha256').update(text).digest('hex'), chunks }],
+    } as unknown as Scenario;
+    store.createRun({
+      id: 'run_source_offsets', snapshotId: 'snap_source_offsets', scenario, mode: 'mock', seed: 'source-offsets',
+      config: { scenarioId: scenario.id, seed: 'source-offsets', mode: 'mock', mockProfile: 'happy_path', rosterSize: 2, provider: { endpoint: 'mock', model: 'mock', reasoningEffort: 'low', timeoutSeconds: 30, opportunityTimeoutSeconds: 60, concurrency: 2 }, limits: { preparationContinuations: 2, sourceReads: 2, bankCodePoints: 1000, notebookCodePoints: 1000, conferenceContinuations: 2, speechRate: 120 } },
+      countries: ['A', 'B'], state: { phase: 'preparation' },
+    });
+
+    const rows = store.db.prepare(`
+      SELECT c.text AS text,c.start_offset AS startOffset,c.end_offset AS endOffset,d.text AS sourceText
+      FROM source_chunks c JOIN source_documents d ON d.id=c.source_document_id
+      WHERE d.scenario_snapshot_id=? ORDER BY c.chunk_index
+    `).all('snap_source_offsets') as Array<{ text: string; startOffset: number; endOffset: number; sourceText: string }>;
+    expect(rows).toHaveLength(chunks.length);
+    for (const row of rows) expect(row.sourceText.slice(row.startOffset, row.endOffset)).toBe(row.text);
+    store.close();
+  });
+
   it('a mid-bootstrap failure leaves no partial run visible', () => {
     const { store } = setup();
     const id = 'run_partial';

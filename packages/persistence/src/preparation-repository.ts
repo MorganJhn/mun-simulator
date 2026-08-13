@@ -155,20 +155,20 @@ export class PreparationRepository {
       .run(`pi_${randomUUID().replaceAll('-', '')}`, input.runId, input.delegateId, input.kind, input.task ?? null, input.text ?? null, input.commandId, now());
   }
 
-  consumeNextIntervention(runId: string, delegateId: string): Record<string, unknown> | undefined {
+  consumeNextIntervention(runId: string, delegateId: string, attemptId: string): Record<string, unknown> | undefined {
     return this.db.transaction(() => {
       const row = this.db.prepare("SELECT * FROM preparation_interventions WHERE run_id=? AND status='queued' AND (delegate_id=? OR delegate_id IS NULL) ORDER BY created_at,id LIMIT 1").get(runId, delegateId) as Record<string, unknown> | undefined;
       if (!row) return undefined;
-      this.db.prepare("UPDATE preparation_interventions SET status='consumed',consumed_at=? WHERE id=? AND status='queued'").run(now(), row.id);
+      this.db.prepare("UPDATE preparation_interventions SET status='consumed',consumed_at=?,consumed_attempt_id=? WHERE id=? AND status='queued'").run(now(), attemptId, row.id);
       return { id: row.id, kind: row.kind, task: row.task, text: row.text };
     })();
   }
 
-  consumeGlobalIntervention(runId: string): Record<string, unknown> | undefined {
+  consumeGlobalIntervention(runId: string, attemptId: string): Record<string, unknown> | undefined {
     return this.db.transaction(() => {
       const row = this.db.prepare("SELECT * FROM preparation_interventions WHERE run_id=? AND delegate_id IS NULL AND status='queued' ORDER BY created_at,id LIMIT 1").get(runId) as Record<string, unknown> | undefined;
       if (!row) return undefined;
-      this.db.prepare("UPDATE preparation_interventions SET status='consumed',consumed_at=? WHERE id=? AND status='queued'").run(now(), row.id);
+      this.db.prepare("UPDATE preparation_interventions SET status='consumed',consumed_at=?,consumed_attempt_id=? WHERE id=? AND status='queued'").run(now(), attemptId, row.id);
       return { id: row.id, kind: row.kind, task: row.task, text: row.text };
     })();
   }

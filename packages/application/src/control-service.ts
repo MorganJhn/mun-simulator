@@ -160,6 +160,13 @@ export class ControlService {
     }
   }
 
+  continueDelegate(runId: string): void {
+    const current = this.repo.get(runId);
+    if (!current || current.desiredState === 'running' || current.stopRequested) return;
+    this.repo.update(runId, { desiredState: 'running' });
+    this.spine.controlRequested(runId, 'control.continue_delegate_requested', randomUUID());
+  }
+
   /** Transition the run status to paused (no-op when already paused/completed/failed). */
   pauseRunStatus(runId: string): void {
     const run = this.store.getRun(runId);

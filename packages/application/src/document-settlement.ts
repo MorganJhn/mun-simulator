@@ -24,6 +24,7 @@ export interface DocumentSettlement {
 
 export interface SettleDocumentOperationsInput {
   document: CommitteeDocumentView;
+  branchId: string;
   content: ResolutionDocumentContent;
   batches: DocumentOperationBatch[];
   existingConflicts: DocumentConflict[];
@@ -115,7 +116,7 @@ export function settleDocumentOperations(input: SettleDocumentOperationsInput): 
       continue;
     }
     const conflict: DocumentConflict = {
-      id: conflictIdFor(input.document.runId, target, input.document.currentRevision, cycle),
+      id: conflictIdFor(input.document.runId, input.document.id, input.branchId, target, input.document.currentRevision, cycle),
       runId: input.document.runId,
       documentId: input.document.id,
       targetId: target,

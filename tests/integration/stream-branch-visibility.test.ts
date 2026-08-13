@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { HarnessDatabase, SqliteWorkerLeaseRepository } from '../../packages/persistence/src/index.js';
+import { HarnessDatabase, SqliteDocumentRepository, SqliteWorkerLeaseRepository } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { DeterministicMockAdapter } from '../../packages/providers/src/index.js';
 import { SimulationEngine } from '../../packages/application/src/simulation-engine.js';
@@ -60,6 +60,14 @@ describe('§timeline-064 §6.9: active-lineage stream projection', () => {
     // Two speech steps, then advance until a preparation checkpoint exists.
     commitEffects(store, runId, 'speech.delivered', [{ visibility: 'public', type: 'speech.delivered', actorId: delegateA.id, content: 'PRE', payload: {} }], { speakingCountIncrements: [delegateA.id] });
     commitEffects(store, runId, 'speech.delivered', [{ visibility: 'public', type: 'speech.delivered', actorId: delegateA.id, content: 'PRE2', payload: {} }], { speakingCountIncrements: [delegateA.id] });
+    const conflictDocument = app.documents.createDocument({ runId, delegateId: delegateA.id, documentType: 'working_paper', title: 'Conflict lineage paper', topic: 'Conflict lineage', context: 'preparation' });
+    const conflictDocumentId = conflictDocument.effects.documentCreates![0]!.id;
+    commitEffects(store, runId, 'document.created', conflictDocument.events, conflictDocument.effects);
+    const inheritedConflict = {
+      id: 'conflict_lineage_semantic', runId, documentId: conflictDocumentId, targetId: 'title', baseDocumentRevision: 0,
+      competingOperationIds: ['a', 'b'], cycle: 1, maxCycles: 2, status: 'open' as const, resolution: null,
+    };
+    commitEffects(store, runId, 'document.conflict_opened', [], { documentConflictChanges: [inheritedConflict] });
     let guard = 0;
     while ((store.db.prepare("SELECT COUNT(*) AS n FROM run_phase_checkpoints WHERE run_id=? AND checkpoint_kind='preparation'").get(runId) as { n: number }).n === 0) {
       if (++guard > 40) throw new Error('Preparation checkpoint never appeared.');
@@ -69,6 +77,45 @@ describe('§timeline-064 §6.9: active-lineage stream projection', () => {
     expect(checkpoint).toBeDefined();
     if (!checkpoint) return;
     const checkpointBranch = store.db.prepare('SELECT branch_id AS branchId FROM run_phase_checkpoints WHERE id=?').get(checkpoint.id) as { branchId: string };
+
+    // The window is opened by an attempt after C but before that attempt has
+    // committed. Its durable attempt anchor, rather than C's last committed
+    // step, decides whether a child branch may see it.
+    const pendingWindowAttemptId = `pending-window-a-${runId}`;
+    const runAtCheckpoint = store.getRun(runId)!;
+    store.insertAttempt(pendingWindowAttemptId, runId, null, runAtCheckpoint.stepSeq + 1, runAtCheckpoint.phase, 'motion_intent', 'running', 'test-window-worker', 98, 0, null, new Date().toISOString(), null, null);
+    const { window: uncommittedWindowA } = app.delegateControl(runId).openWindow(
+      runId,
+      'motion_intent',
+      'deadline',
+      null,
+      runAtCheckpoint.stepSeq + 1,
+      [delegateA.id],
+      'opp-uncommitted-window-a',
+      undefined,
+      pendingWindowAttemptId,
+    );
+    expect(app.listParticipationWindows(runId, 'open').some((window) => window.id === uncommittedWindowA.id)).toBe(true);
+    const uncommittedNoteA = app.sendDirectNote(runId, {
+      senderDelegateId: delegateA.id,
+      recipientKind: 'delegate',
+      recipientJson: JSON.stringify({ delegateId: delegateA.id }),
+      subject: 'Rollback ownership',
+      text: 'NOTE_CREATED_AFTER_CHECKPOINT_A',
+    });
+    expect(store.delegateMessageRows(runId, delegateA.id).some((note) => note.id === uncommittedNoteA.id)).toBe(true);
+    const unanchoredEventA = app.spine.emit({
+      runId,
+      eventType: 'technical.unanchored_test_event',
+      authority: 'observational',
+      visibility: 'system',
+      channel: 'technical',
+      status: 'running',
+      summary: 'UNANCHORED_A_ONLY',
+      payload: {},
+    });
+    expect(unanchoredEventA.timelineScope).toBe('branch');
+    expect(unanchoredEventA.branchId).toBe(checkpointBranch.branchId);
 
     // Branch A future: a committed speech step + a uniquely named public
     // marker event + a live activity moment on that branch.
@@ -96,11 +143,32 @@ describe('§timeline-064 §6.9: active-lineage stream projection', () => {
       summary: 'LIVE_ACTIVITY_A',
       payload: { activityId: 'act-a-future', activityType: 'research_lookup' },
     });
+    // An in-flight attempt is branch-scoped through its durable attempt
+    // anchor. It has no committed step yet, but its intended step is after C
+    // and must disappear when A is abandoned.
+    const pendingAttemptId = `pending-a-${runId}`;
+    const runAfterFuture = store.getRun(runId)!;
+    store.insertAttempt(pendingAttemptId, runId, null, runAfterFuture.stepSeq + 1, runAfterFuture.phase, 'research_lookup', 'running', 'test-worker', 99, 0, null, new Date().toISOString(), null, null);
+    store.insertActivity('act-a-uncommitted', runId, pendingAttemptId, null, null, null, null, delegateA.id, 'research_lookup', 'system', null, 'running', null, null, 'UNCOMMITTED_ACTIVITY_A', 0, null, new Date().toISOString(), null);
+    const uncommittedA = app.spine.emit({
+      runId,
+      eventType: 'activity.started',
+      authority: 'observational',
+      visibility: 'omniscient',
+      channel: 'ambient',
+      stepAttemptId: pendingAttemptId,
+      activityId: 'act-a-uncommitted',
+      actorId: delegateA.id,
+      status: 'running',
+      summary: 'UNCOMMITTED_ACTIVITY_A',
+      payload: { activityId: 'act-a-uncommitted', activityType: 'research_lookup' },
+    });
     // Project branch A to the tail so the snapshot contains the markers.
     app.projector.syncTo(runId, app.spine.latestSeq(runId));
     const genA = app.streamQuery.generation(runId);
     const before = app.streamQuery.snapshot(runId, { limit: 100 });
     expect(before.moments.some((m) => m.title === 'MARKER_A_FUTURE')).toBe(true);
+    expect(before.moments.some((m) => m.summary === 'UNCOMMITTED_ACTIVITY_A')).toBe(true);
 
     // Rollback to C -> branch B.
     const current = app.getRun(runId);
@@ -114,6 +182,18 @@ describe('§timeline-064 §6.9: active-lineage stream projection', () => {
     });
     const branchB = store.timelines.activeBranch(runId)!;
     expect(branchB.id).not.toBe(checkpointBranch.branchId);
+
+    // Resolving the inherited conflict belongs to B. The parent A record
+    // remains open in the audit ledger; B gets an overriding closed row.
+    commitEffects(store, runId, 'document.conflict_closed', [], {
+      documentConflictChanges: [{ ...inheritedConflict, status: 'closed_without_change' as const, resolution: { type: 'retain_existing_text' as const } }],
+    });
+    expect(new SqliteDocumentRepository(store.db).listOpenConflicts(runId, conflictDocumentId)).toEqual([]);
+    const conflictRows = store.db.prepare('SELECT branch_id,status FROM committee_document_conflicts WHERE run_id=? AND document_id=? ORDER BY branch_id').all(runId, conflictDocumentId) as Array<{ branch_id: string; status: string }>;
+    expect(conflictRows).toEqual(expect.arrayContaining([
+      { branch_id: checkpointBranch.branchId, status: 'open' },
+      { branch_id: branchB.id, status: 'closed_without_change' },
+    ]));
 
     // §6.8: the rollback emitted a global branch-switch control event.
     const switched = store.db.prepare("SELECT payload_json FROM runtime_events WHERE run_id=? AND event_type='technical.branch_switched' ORDER BY stream_seq DESC LIMIT 1").get(runId) as { payload_json: string } | undefined;
@@ -134,6 +214,10 @@ describe('§timeline-064 §6.9: active-lineage stream projection', () => {
     expect(after.generation).toBe(genB);
     expect(after.moments.some((m) => m.title === 'MARKER_A_FUTURE')).toBe(false);
     expect(after.moments.some((m) => m.title === 'LIVE_ACTIVITY_A')).toBe(false);
+    expect(after.moments.some((m) => m.summary === 'UNCOMMITTED_ACTIVITY_A')).toBe(false);
+    expect(after.moments.some((m) => m.summary === 'UNANCHORED_A_ONLY')).toBe(false);
+    expect(app.listParticipationWindows(runId, 'open').some((window) => window.id === uncommittedWindowA.id)).toBe(false);
+    expect(store.delegateMessageRows(runId, delegateA.id).some((note) => note.id === uncommittedNoteA.id)).toBe(false);
 
     // The raw append-only spine still contains both branch-A future markers.
     const raw = store.db.prepare('SELECT event_type,summary FROM runtime_events WHERE run_id=? AND (summary=? OR summary=?)').all(runId, 'MARKER_A_FUTURE', 'LIVE_ACTIVITY_A') as Array<{ event_type: string; summary: string }>;
@@ -150,8 +234,18 @@ describe('§timeline-064 §6.9: active-lineage stream projection', () => {
     const stale = app.streamQuery.updates(runId, 0, 100, genA);
     expect(stale.kind).toBe('reset_required');
     if (stale.kind === 'reset_required') expect(stale.generation).toBe(genB);
-    const fresh = app.streamQuery.updates(runId, 0, 100, genB);
+    const fresh = app.streamQuery.updates(runId, 0, 1_000, genB);
     expect(fresh.kind).toBe('updates');
+    if (fresh.kind === 'updates') {
+      expect(fresh.updates.find((update) => update.streamSeq === markerA.streamSeq)).toMatchObject({
+        effectKind: 'none',
+        moment: undefined,
+      });
+      expect(fresh.updates.find((update) => update.streamSeq === uncommittedA.streamSeq)).toMatchObject({
+        effectKind: 'none',
+        moment: undefined,
+      });
+    }
 
     // Parent-branch events BEFORE the fork remain visible on branch B.
     const preEvents = store.db.prepare('SELECT COUNT(*) AS n FROM runtime_events WHERE run_id=? AND timeline_scope=? AND branch_id=? AND stream_seq <= (SELECT step_seq FROM resolution_steps WHERE run_id=? ORDER BY step_seq LIMIT 1)').get(runId, 'branch', checkpointBranch.branchId, runId) as { n: number };

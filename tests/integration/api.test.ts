@@ -24,6 +24,14 @@ describe('HTTP API',()=>{
     const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports'));const run=await app.createRun({scenarioId:'smoke-paros'});const server=buildServer(app);
     const response=await server.inject({method:'POST',url:`/api/v1/runs/${run.id}/commands`,headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{commandId:'without-header',type:'advance_one_step'}});expect(response.statusCode).toBe(400);expect(response.json()).toMatchObject({error:{code:'idempotency_required'}});await server.close();store.close();
   });
+  it('exposes durable conference delegate pause and continue controls (§audit 24)',async()=>{
+    const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports'));const run=await app.createRun({scenarioId:'smoke-paros'});const delegate=store.delegates(run.id)[0]!;const server=buildServer(app);
+    const pause=await server.inject({method:'POST',url:`/api/v2/runs/${run.id}/delegates/${delegate.id}/execution-control`,headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{desiredState:'paused'}});
+    expect(pause.statusCode).toBe(200);expect(pause.json()).toMatchObject({desiredState:'paused',controlRevision:1});
+    const resumed=await server.inject({method:'POST',url:`/api/v2/runs/${run.id}/delegates/${delegate.id}/execution-control`,headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{desiredState:'running'}});
+    expect(resumed.statusCode).toBe(200);expect(resumed.json()).toMatchObject({desiredState:'running',controlRevision:2});
+    await server.close();store.close();
+  });
   it('returns the created run for a repeated create-request key',async()=>{
     const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports'));const server=buildServer(app);const request={method:'POST' as const,url:'/api/v1/runs',headers:{'idempotency-key':'same-create','authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{scenarioId:'smoke-paros',mode:'mock'}};
     const first=await server.inject(request);const second=await server.inject(request);expect(second.json()).toMatchObject({id:(first.json()).id});expect(store.listRuns()).toHaveLength(1);await server.close();store.close();

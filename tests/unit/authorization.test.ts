@@ -18,6 +18,7 @@ import { HarnessApplication } from '../../packages/application/src/index.js';
 import {
   resolvePrincipal,
   requireAuthenticated,
+  requireRunAccess,
   requireOperator,
   requireDelegateGrant,
   resolveRepresentedDelegate,
@@ -101,6 +102,14 @@ describe('central authorization model', () => {
     expect(() => requireAuthenticated(operator)).not.toThrow();
     const delegate = resolvePrincipal({ authorization: 'Bearer secret-a' }, grantsFor([]))!;
     expect(() => requireAuthenticated(delegate)).not.toThrow();
+  });
+
+  it('requireRunAccess admits only the delegate grants for the requested run', () => {
+    const principal = resolvePrincipal({ authorization: 'Bearer secret-a' }, grantsFor([
+      { runId: 'run-a', delegateId: 'del-A', permissions: ['read_private'] },
+    ]))!;
+    expect(() => requireRunAccess(principal, 'run-a')).not.toThrow();
+    expect(errorCode(() => requireRunAccess(principal, 'run-b'))).toBe('run_access_forbidden');
   });
 
   it('requireDelegateGrant enforces the per-delegate permission grant', () => {

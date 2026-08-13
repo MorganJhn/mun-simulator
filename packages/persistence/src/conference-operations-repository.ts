@@ -10,6 +10,7 @@
  * `resolution_steps(id)` (repaired by migration 046).
  */
 import type { Sqlite } from './repositories.js';
+import { visibleLineageOf } from './visible-lineage.js';
 
 export interface DiplomaticChannelRow {
   id: string;
@@ -98,6 +99,8 @@ export interface InsertChannelMessageInput {
   authorPrincipalId: string | null;
   authorInvocationId: string | null;
   authorCommandId: string | null;
+  branchId: string;
+  branchStepSeq: number;
   committedStepId: string;
   createdAt: string;
 }
@@ -205,7 +208,18 @@ export class SqliteConferenceOperationsRepository implements ConferenceOperation
   }
 
   channelMessageRows(channelId: string): ChannelMessageRow[] {
-    const rows = this.db.prepare('SELECT id,sender_delegate_id,text,text_hash,committed_step_id,created_at FROM delegate_messages WHERE context_kind=? AND context_id=? ORDER BY created_at,id').all('diplomatic_channel', channelId) as Array<Record<string, unknown>>;
+    const channel = this.channelRow(channelId);
+    if (channel === undefined) return [];
+    const lineage = visibleLineageOf(this.db, channel.runId);
+    const activeBranchId = lineage[0]?.branchId;
+    if (activeBranchId === undefined) return [];
+    const ancestorPredicate = lineage.slice(1).map(() => '(branch_id=? AND branch_step_seq<=?)').join(' OR ') || '0=1';
+    const ancestorParams = lineage.slice(1).flatMap((entry) => [entry.branchId, entry.throughStepSeq]);
+    const rows = this.db.prepare(`SELECT id,sender_delegate_id,text,text_hash,committed_step_id,created_at
+      FROM delegate_messages
+      WHERE context_kind=? AND context_id=?
+        AND (branch_id=? OR (${ancestorPredicate}))
+      ORDER BY created_at,id`).all('diplomatic_channel', channelId, activeBranchId, ...ancestorParams) as Array<Record<string, unknown>>;
     return rows.map((row) => ({
       id: String(row.id),
       senderDelegateId: String(row.sender_delegate_id),
@@ -217,7 +231,7 @@ export class SqliteConferenceOperationsRepository implements ConferenceOperation
   }
 
   insertChannelMessage(input: InsertChannelMessageInput): void {
-    this.db.prepare('INSERT INTO delegate_messages(id,run_id,context_kind,context_id,sender_delegate_id,recipient_kind,recipient_json,subject,text,text_hash,author_controller_type,author_principal_id,author_invocation_id,author_command_id,committed_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+    this.db.prepare('INSERT INTO delegate_messages(id,run_id,context_kind,context_id,sender_delegate_id,recipient_kind,recipient_json,subject,text,text_hash,author_controller_type,author_principal_id,author_invocation_id,author_command_id,branch_id,branch_step_seq,committed_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
       .run(
         input.id,
         input.runId,
@@ -233,6 +247,8 @@ export class SqliteConferenceOperationsRepository implements ConferenceOperation
         input.authorPrincipalId,
         input.authorInvocationId,
         input.authorCommandId,
+        input.branchId,
+        input.branchStepSeq,
         input.committedStepId,
         input.createdAt,
       );

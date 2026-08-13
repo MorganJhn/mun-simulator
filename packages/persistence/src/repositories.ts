@@ -121,6 +121,7 @@ export class SqliteRuntimeEventStore implements RuntimeEventStore {
       );
       const branchOfStep = this.db.prepare('SELECT branch_id AS branchId FROM resolution_steps WHERE id=?');
       const branchOfAttempt = this.db.prepare('SELECT branch_id AS branchId FROM step_attempts WHERE id=?');
+      const activeBranchOfRun = this.db.prepare('SELECT active_branch_id AS branchId FROM runs WHERE id=?');
       const occurredAt = this.clock.now();
       return inputs.map((input) => {
         const allocated = allocate.get(input.runId) as { next_stream_seq: number } | undefined;
@@ -128,7 +129,8 @@ export class SqliteRuntimeEventStore implements RuntimeEventStore {
         const streamSeq = allocated.next_stream_seq;
         // §timeline-064 Task 4 (§6.2/§6.3): resolve explicit timeline scope.
         // 'branch' ⇒ branchId required; 'global' ⇒ branchId forbidden; absent
-        // ⇒ deterministic derivation (step branch → attempt branch → global).
+        // ⇒ deterministic derivation (step branch → attempt branch → active
+        // branch). Cross-branch operational notices must opt into global.
         let timelineScope = input.timelineScope;
         let branchId = input.branchId;
         if (timelineScope === undefined) {
@@ -140,7 +142,12 @@ export class SqliteRuntimeEventStore implements RuntimeEventStore {
             if (attemptBranch !== undefined) { timelineScope = 'branch'; branchId = attemptBranch.branchId; }
           }
         }
-        if (timelineScope === undefined) timelineScope = 'global';
+        if (timelineScope === undefined) {
+          const activeBranch = activeBranchOfRun.get(input.runId) as { branchId: string | null } | undefined;
+          if (activeBranch?.branchId === null || activeBranch === undefined) throw new Error(`Runtime event ${input.eventType} requires an active branch or explicit global scope.`);
+          timelineScope = 'branch';
+          branchId = activeBranch.branchId;
+        }
         if (timelineScope === 'branch' && branchId === undefined) throw new Error(`Branch-scoped runtime event ${input.eventType} requires branchId.`);
         if (timelineScope === 'global' && branchId !== undefined) throw new Error(`Global runtime event ${input.eventType} cannot carry branchId.`);
         // exactOptionalPropertyTypes: strip the optional scope fields before
@@ -915,20 +922,6 @@ export class SqliteDocumentRepository implements DocumentRepository, DocumentOpe
     }
   }
 
-  /** Deterministic batch ordinal: count of distinct batches for the run. */
-  countBatches(runId: string): number {
-    const row = this.db.prepare('SELECT COUNT(DISTINCT batch_id) AS n FROM committee_document_operations WHERE run_id=?').get(runId) as { n: number };
-    return row.n;
-  }
-
-  /** v2 Task 8 (§10.5): batch count scoped to ONE attempt — the ordinal is
-   * deterministic per attempt (replay produces the same batch id) and
-   * collision-free across attempts (attempt ids are unique). */
-  countBatchesForAttempt(runId: string, attemptId: string): number {
-    const row = this.db.prepare('SELECT COUNT(DISTINCT batch_id) AS n FROM committee_document_operations WHERE run_id=? AND step_attempt_id=?').get(runId, attemptId) as { n: number };
-    return row.n;
-  }
-
   /** Every revision of a document, oldest first — the ACTIVE branch's
    * revision history (§timeline-062 §6.5: abandoned-future revisions are
    * excluded; the audit projection is `listAll`-style raw queries). */
@@ -955,12 +948,16 @@ export class SqliteDocumentRepository implements DocumentRepository, DocumentOpe
    * contribution ledger. One row remains attributable to one delegate. */
   listContributions(runId: string, documentId: string): DocumentContributionView[] {
     if (!this.get(runId, documentId)) throw new Error(`Document ${documentId} not found in run ${runId}`);
+    const lineage = visibleLineageOf(this.db, runId);
+    const pred = lineage.length === 0 ? null : visibleLineagePredicate('s', lineage);
     const rows = this.db.prepare(`
-      SELECT id,document_id,author_delegate_id,operation_type,target_id,committed_revision,created_at
-      FROM committee_document_operations
-      WHERE run_id=? AND document_id=? AND record_state='committed' AND status='committed'
-      ORDER BY committed_revision,created_at,id
-    `).all(runId, documentId) as Array<Record<string, unknown>>;
+      SELECT o.id,o.document_id,o.author_delegate_id,o.operation_type,o.target_id,o.committed_revision,o.created_at
+      FROM committee_document_operations o
+      ${pred ? 'JOIN resolution_steps s ON s.id=o.committed_step_id' : ''}
+      WHERE o.run_id=? AND o.document_id=? AND o.record_state='committed' AND o.status='committed'
+      ${pred ? `AND ${pred.sql}` : ''}
+      ORDER BY o.committed_revision,o.created_at,o.id
+    `).all(runId, documentId, ...(pred?.params ?? [])) as Array<Record<string, unknown>>;
     return rows.map((row) => ({
       operationId: String(row.id),
       documentId: String(row.document_id),
@@ -975,35 +972,44 @@ export class SqliteDocumentRepository implements DocumentRepository, DocumentOpe
   listOpenConflicts(runId: string, documentId: string): DocumentConflict[];
   listOpenConflicts(runId: string, documentIds: string[]): DocumentConflict[];
   listOpenConflicts(runId: string, documentIdOrIds: string | string[]): DocumentConflict[] {
-    // v2 Task 4 (§6.7): committee_document_conflicts are BRANCH-SENSITIVE —
-    // each conflict is opened/resolved by committed steps (opened_step_id /
-    // resolved_step_id). Live reads scope to the ACTIVE LINEAGE: a conflict
-    // opened only in abandoned future must never raise the settlement cycle
-    // or block the active branch. Legacy NULL-attributed conflicts (pre
-    // branch stamping) stay globally visible as compatibility.
-    // committee_document_locks: AUDIT-ONLY (export allowlist) — no live
-    // mutation eligibility reads them, so no branch scoping is required.
+    // A conflict transition is branch-owned. Select the closest visible
+    // branch row for each logical conflict before checking its status: a
+    // child closure must hide an inherited parent open row without mutating
+    // that parent audit record.
     const lineage = visibleLineageOf(this.db, runId);
-    const scopeClause = lineage.length === 0
-      ? ''
-      : `AND (c.opened_step_id IS NULL OR EXISTS (SELECT 1 FROM resolution_steps s WHERE s.id = c.opened_step_id AND ${visibleLineagePredicate('s', lineage).sql}))`;
-    if (Array.isArray(documentIdOrIds)) {
-      if (documentIdOrIds.length === 0) return [];
-      const placeholders = documentIdOrIds.map(() => '?').join(',');
-      const rows = this.db.prepare(`SELECT c.* FROM committee_document_conflicts c WHERE c.run_id=? AND c.document_id IN (${placeholders}) AND c.status IN ('open','awaiting_sponsor_resolution') ${scopeClause} ORDER BY c.cycle`).all(runId, ...documentIdOrIds, ...(lineage.length === 0 ? [] : visibleLineagePredicate('s', lineage).params)) as Array<Record<string, unknown>>;
-      return rows.map(rowToConflict);
+    const documentIds = Array.isArray(documentIdOrIds) ? documentIdOrIds : [documentIdOrIds];
+    if (documentIds.length === 0 || lineage.length === 0) return [];
+    const documentPlaceholders = documentIds.map(() => '?').join(',');
+    const lineagePredicate = lineage.map(() => '(c.branch_id=? AND c.branch_step_seq<=?)').join(' OR ');
+    const lineageParams = lineage.flatMap((entry) => [entry.branchId, entry.throughStepSeq]);
+    const rows = this.db.prepare(`SELECT c.* FROM committee_document_conflicts c
+      WHERE c.run_id=? AND c.document_id IN (${documentPlaceholders})
+        AND (${lineagePredicate})`).all(runId, ...documentIds, ...lineageParams) as Array<Record<string, unknown>>;
+    const branchRank = new Map(lineage.map((entry, index) => [entry.branchId, index]));
+    const effective = new Map<string, Record<string, unknown>>();
+    for (const row of rows) {
+      const key = [row.document_id, row.target_id, row.base_document_revision, row.cycle].join('\u0000');
+      const prior = effective.get(key);
+      if (prior === undefined || (branchRank.get(String(row.branch_id)) ?? Infinity) < (branchRank.get(String(prior.branch_id)) ?? Infinity)) effective.set(key, row);
     }
-    const rows = this.db.prepare(`SELECT c.* FROM committee_document_conflicts c WHERE c.run_id=? AND c.document_id=? AND c.status IN ('open','awaiting_sponsor_resolution') ${scopeClause} ORDER BY c.cycle`).all(runId, documentIdOrIds, ...(lineage.length === 0 ? [] : visibleLineagePredicate('s', lineage).params)) as Array<Record<string, unknown>>;
-    return rows.map(rowToConflict);
+    return [...effective.values()]
+      .filter((row) => row.status === 'open' || row.status === 'awaiting_sponsor_resolution')
+      .sort((a, b) => Number(a.cycle) - Number(b.cycle))
+      .map(rowToConflict);
   }
 
-  hasResolvedDuplicate(documentId: string, delegateId: string, operationHash: string, baseRevision: number): boolean {
+  hasResolvedDuplicate(runId: string, documentId: string, delegateId: string, operationHash: string, baseRevision: number): boolean {
     // A resolved duplicate is a COMMITTED, ACCEPTED operation row for the
     // same (document, delegate, operation hash, base revision): record_state
     // committed (not a staged row) AND status 'committed' (the accepted
     // outcome — rejected/withdrawn rulings are authoritative but never
     // suppress a later identical proposal).
-    const row = this.db.prepare("SELECT 1 FROM committee_document_operations WHERE document_id=? AND author_delegate_id=? AND operation_hash=? AND base_document_revision=? AND record_state='committed' AND status='committed' LIMIT 1").get(documentId, delegateId, operationHash, baseRevision);
+    const lineage = visibleLineageOf(this.db, runId);
+    const pred = lineage.length === 0 ? null : visibleLineagePredicate('s', lineage);
+    const row = this.db.prepare(`SELECT 1 FROM committee_document_operations o ${pred ? 'JOIN resolution_steps s ON s.id=o.committed_step_id' : ''}
+      WHERE o.run_id=? AND o.document_id=? AND o.author_delegate_id=? AND o.operation_hash=? AND o.base_document_revision=?
+        AND o.record_state='committed' AND o.status='committed' ${pred ? `AND ${pred.sql}` : ''} LIMIT 1`)
+      .get(runId, documentId, delegateId, operationHash, baseRevision, ...(pred?.params ?? []));
     return row !== undefined;
   }
 
@@ -1185,21 +1191,24 @@ function rowToConflict(row: Record<string, unknown>): DocumentConflict {
 export class SqliteProjectionEffectRepository {
   constructor(private readonly db: Sqlite) {}
 
-  upsert(runId: string, projectorName: string, projectionVersion: number, streamSeq: number, effectKind: 'none' | 'created' | 'updated', momentId: string | null): void {
-    // Idempotent under re-application: the same (run, projector, version,
-    // seq) deterministically produces the same effect.
-    this.db.prepare('INSERT INTO stream_projection_effects(run_id,projector_name,projection_version,stream_seq,effect_kind,moment_id) VALUES(?,?,?,?,?,?) ON CONFLICT(run_id,projector_name,projection_version,stream_seq) DO UPDATE SET effect_kind=excluded.effect_kind,moment_id=excluded.moment_id')
-      .run(runId, projectorName, projectionVersion, streamSeq, effectKind, momentId);
+  upsert(runId: string, projectorName: string, projectionVersion: number, projectionGeneration: number, streamSeq: number, effectKind: 'none' | 'created' | 'updated', momentId: string | null): void {
+    this.db.prepare('INSERT INTO stream_projection_effects(run_id,projector_name,projection_version,projection_generation,stream_seq,effect_kind,moment_id) VALUES(?,?,?,?,?,?,?) ON CONFLICT(run_id,projector_name,projection_version,projection_generation,stream_seq) DO UPDATE SET effect_kind=excluded.effect_kind,moment_id=excluded.moment_id')
+      .run(runId, projectorName, projectionVersion, projectionGeneration, streamSeq, effectKind, momentId);
   }
 
-  get(runId: string, projectorName: string, projectionVersion: number, streamSeq: number): { effectKind: 'none' | 'created' | 'updated'; momentId: string | null } | undefined {
-    const row = this.db.prepare('SELECT effect_kind AS k,moment_id AS m FROM stream_projection_effects WHERE run_id=? AND projector_name=? AND projection_version=? AND stream_seq=?').get(runId, projectorName, projectionVersion, streamSeq) as { k: string; m: string | null } | undefined;
+  get(runId: string, projectorName: string, projectionVersion: number, projectionGeneration: number, streamSeq: number): { effectKind: 'none' | 'created' | 'updated'; momentId: string | null } | undefined {
+    const row = this.db.prepare('SELECT effect_kind AS k,moment_id AS m FROM stream_projection_effects WHERE run_id=? AND projector_name=? AND projection_version=? AND projection_generation=? AND stream_seq=?').get(runId, projectorName, projectionVersion, projectionGeneration, streamSeq) as { k: string; m: string | null } | undefined;
     return row ? { effectKind: row.k as 'none' | 'created' | 'updated', momentId: row.m } : undefined;
   }
 
-  listAfter(runId: string, projectorName: string, projectionVersion: number, afterStreamSeq: number, limit: number): Array<{ streamSeq: number; effectKind: 'none' | 'created' | 'updated'; momentId: string | null }> {
-    return (this.db.prepare('SELECT stream_seq AS s,effect_kind AS k,moment_id AS m FROM stream_projection_effects WHERE run_id=? AND projector_name=? AND projection_version=? AND stream_seq>? ORDER BY stream_seq LIMIT ?').all(runId, projectorName, projectionVersion, afterStreamSeq, limit) as Array<{ s: number; k: string; m: string | null }>)
+  listAfter(runId: string, projectorName: string, projectionVersion: number, projectionGeneration: number, afterStreamSeq: number, limit: number): Array<{ streamSeq: number; effectKind: 'none' | 'created' | 'updated'; momentId: string | null }> {
+    return (this.db.prepare('SELECT stream_seq AS s,effect_kind AS k,moment_id AS m FROM stream_projection_effects WHERE run_id=? AND projector_name=? AND projection_version=? AND projection_generation=? AND stream_seq>? ORDER BY stream_seq LIMIT ?').all(runId, projectorName, projectionVersion, projectionGeneration, afterStreamSeq, limit) as Array<{ s: number; k: string; m: string | null }>)
       .map((row) => ({ streamSeq: row.s, effectKind: row.k as 'none' | 'created' | 'updated', momentId: row.m }));
+  }
+
+  deleteGenerationBefore(runId: string, projectorName: string, generation: number, limit: number): number {
+    const result = this.db.prepare('DELETE FROM stream_projection_effects WHERE rowid IN (SELECT rowid FROM stream_projection_effects WHERE run_id=? AND projector_name=? AND projection_generation<? LIMIT ?)').run(runId, projectorName, generation, limit);
+    return result.changes;
   }
 }
 

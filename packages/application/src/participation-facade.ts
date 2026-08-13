@@ -71,6 +71,10 @@ export class ParticipationFacade {
    * not responded means the run is waiting on delegate input — regardless
    * of the window's settlement policy. */
   blockingStateFor(runId: string): RunBlockingState {
+    const pausedDelegateIds = this.store.delegateExecutionControl.list(runId)
+      .filter((control) => control.desiredState === 'paused')
+      .map((control) => control.delegateId);
+    if (pausedDelegateIds.length > 0) return { kind: 'delegate_paused', delegateIds: pausedDelegateIds };
     const windows = this.store.participationWindowRows(runId, 'open');
     if (windows.length === 0) return { kind: 'none' };
     const windowIds = windows.map((window) => String(window.id));

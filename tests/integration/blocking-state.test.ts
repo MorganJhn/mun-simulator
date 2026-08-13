@@ -44,7 +44,7 @@ describe('§12 run blocking state (CTRL-02)', () => {
     const windowId = `win_${runId}_floor_request_1`;
     store.insertParticipationWindow({
       id: windowId, runId, kind: 'floor_request', phase: 'debate', sessionId: null,
-      settlementPolicy: 'deadline', status: 'open', openedStepId: null,
+      settlementPolicy: 'deadline', status: 'open', branchId: store.getRun(runId)!.activeBranchId!, openedStepId: null,
       requiredDelegateIds: JSON.stringify(delegateIds),
     });
     const state = app.blockingStateFor(runId);
@@ -65,7 +65,7 @@ describe('§12 run blocking state (CTRL-02)', () => {
     const windowId = `win_${runId}_motion_intent_1`;
     store.insertParticipationWindow({
       id: windowId, runId, kind: 'motion_intent', phase: 'motion_window', sessionId: null,
-      settlementPolicy: 'all_required', status: 'open', openedStepId: null,
+      settlementPolicy: 'all_required', status: 'open', branchId: store.getRun(runId)!.activeBranchId!, openedStepId: null,
       requiredDelegateIds: JSON.stringify(delegateIds),
     });
     expect(app.blockingStateFor(runId)).toEqual({ kind: 'none' });
@@ -80,7 +80,7 @@ describe('§12 run blocking state (CTRL-02)', () => {
     const windowId = `win_${runId}_motion_intent_1`;
     store.insertParticipationWindow({
       id: windowId, runId, kind: 'motion_intent', phase: 'motion_window', sessionId: null,
-      settlementPolicy: 'all_required', status: 'open', openedStepId: null,
+      settlementPolicy: 'all_required', status: 'open', branchId: store.getRun(runId)!.activeBranchId!, openedStepId: null,
       requiredDelegateIds: JSON.stringify(delegateIds),
     });
     store.insertDelegateActionSubmission({

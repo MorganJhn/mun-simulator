@@ -95,6 +95,14 @@ const MIGRATIONS = [
   '070_command_state_branch_identity.sql',
   '071_preparation_round_sequence.sql',
   '072_command_reservations.sql',
+  '073_preparation_intervention_attempt_ownership.sql',
+  '074_repair_invisible_active_document_heads.sql',
+  '075_projection_effect_generation.sql',
+  '076_participation_window_attempt_ownership.sql',
+  '077_delegate_message_branch_ownership.sql',
+  '078_branch_owned_document_conflicts.sql',
+  '079_room_branch_heads.sql',
+  '080_room_message_branch_ownership.sql',
 ];
 
 const sha256Hex = (text: string): string => createHash('sha256').update(text).digest('hex');
@@ -421,6 +429,13 @@ describe('schema migrations', () => {
     // Mirror roles = B's distinct set (C sponsor, B signatory).
     legacy.prepare('INSERT INTO committee_document_roles(document_id,delegate_id,role,created_at) VALUES(?,?,?,?)').run('doc_068', 'del_068_c', 'sponsor', now);
     legacy.prepare('INSERT INTO committee_document_roles(document_id,delegate_id,role,created_at) VALUES(?,?,?,?)').run('doc_068', 'del_068_b', 'signatory', now);
+    // This document exists only on abandoned fork A, after B's fork cutoff.
+    // The old 065/068 path copies its root mirror head onto active B even
+    // though B's lineage cannot contain its creation step.
+    legacy.prepare('INSERT INTO committee_documents(id,run_id,document_type,status,edit_mode,title,topic,owner_delegate_id,primary_room_id,created_by_delegate_id,created_step_id,current_revision,submitted_revision,submitted_content_hash,submitted_step_id,reviewed_step_id,approved_step_id,rejection_code,rejection_summary,visibility_scope,workflow_kind,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run('doc_068_a_only', 'run_068', 'working_paper', 'active', 'editable', 'A-only document', 'A-only topic', 'del_068_a', null, 'del_068_a', 'run_068_step_000003', 1, null, null, null, null, null, null, null, 'committee', 'standard', now, now);
+    legacy.prepare('INSERT INTO committee_document_revisions(id,document_id,revision,parent_revision,content_json,content_hash,settlement_cycle,committed_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)')
+      .run('doc_068_a_only_r00000001', 'doc_068_a_only', 1, 0, '{"clauses":[]}', 'a-only-h1', null, 'run_068_step_000003', now);
     legacy.close();
 
     const store = new HarnessDatabase(dbPath);
@@ -438,12 +453,17 @@ describe('schema migrations', () => {
     expect(roles('run_068_branch_003')).toEqual(['signatory:del_068_b', 'sponsor:del_068_c']);
     expect(roles('run_068_branch_001')).toEqual(['sponsor:del_068_a']);
     expect(roles('run_068_branch_002')).toEqual(['signatory:del_068_a', 'sponsor:del_068_b']);
+    expect(store.db.prepare('SELECT 1 FROM committee_document_branch_heads WHERE run_id=? AND branch_id=? AND document_id=?').get('run_068', 'run_068_branch_003', 'doc_068_a_only')).toBeUndefined();
+    expect(store.db.prepare('SELECT current_revision FROM committee_document_branch_heads WHERE run_id=? AND branch_id=? AND document_id=?').get('run_068', 'run_068_branch_002', 'doc_068_a_only')).toMatchObject({ current_revision: 1 });
+    expect(store.integrity('run_068').checks.activeLineageHeadsExist).toBe(true);
+    store.db.prepare('UPDATE committee_document_branch_heads SET assigned_symbol=? WHERE run_id=? AND branch_id=? AND document_id=?').run('CORRUPTED-SYMBOL', 'run_068', 'run_068_branch_001', 'doc_068');
+    expect(store.integrity('run_068').checks.branchHeadSnapshotsConsistent).toBe(false);
     // Root never absorbed B's revision/status and the mirror was not rewritten.
     expect(store.db.prepare('SELECT status FROM committee_documents WHERE id=?').get('doc_068')).toMatchObject({ status: 'submitted' });
     // Reopen idempotence: no new head/role rows, same state.
     store.close();
     const reopened = new HarnessDatabase(dbPath);
-    expect(reopened.db.prepare('SELECT COUNT(*) AS n FROM committee_document_branch_heads WHERE run_id=?').get('run_068')).toMatchObject({ n: 3 });
+    expect(reopened.db.prepare('SELECT COUNT(*) AS n FROM committee_document_branch_heads WHERE run_id=?').get('run_068')).toMatchObject({ n: 4 });
     expect(reopened.db.prepare('SELECT COUNT(*) AS n FROM committee_document_branch_roles WHERE run_id=?').get('run_068')).toMatchObject({ n: 5 });
     const headB2 = reopened.db.prepare('SELECT status, current_revision AS revision FROM committee_document_branch_heads WHERE run_id=? AND branch_id=? AND document_id=?').get('run_068', 'run_068_branch_003', 'doc_068') as { status: string; revision: number };
     expect(headB2).toMatchObject({ status: 'submitted', revision: 5 });
@@ -514,7 +534,7 @@ describe('legacy motion backfill repair (§remediation Part VI)', () => {
     expect(rows.find((row) => row.id === motionB)?.created_at).toBe('2025-06-01T00:00:00.000Z');
     expect(rows.find((row) => row.id === 'mot_native_0000000005_000001')?.created_at).toBe('2026-02-02T00:00:00.000Z');
     expect(store.db.pragma('foreign_key_check')).toHaveLength(0);
-    expect(store.schemaVersion()).toBe(72);
+    expect(store.schemaVersion()).toBe(MIGRATIONS.length);
     store.close();
   });
 });

@@ -102,16 +102,13 @@ export class ControlRepository {
     this.db.prepare("UPDATE tool_calls SET record_state='abandoned' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,attemptId);
     this.db.prepare("UPDATE committee_document_operations SET status='abandoned',record_state='abandoned' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,attemptId);
     this.db.prepare("UPDATE source_accesses SET record_state='abandoned' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,attemptId);
-    // §13.1/§13.2: one attempt per run is an invariant (worker lease), so a
-    // preparation-phase abandon owns every 'working' status and every
-    // consumed intervention on the run.
-    // ponytail: if parallel per-delegate attempts ever exist, tag
-    // interventions with the attempt id and scope the restore to it.
+    // Preparation work is attempt-owned. A recovery must not revive an
+    // intervention that a different attempt already consumed and delivered.
     const phase = (this.db.prepare('SELECT phase FROM runs WHERE id=?').get(runId) as { phase?: string } | undefined)?.phase;
     if (phase === 'preparation') {
       this.db.prepare("UPDATE preparation_delegate_states SET status='not_started',current_task=NULL,paused=0,updated_at=? WHERE run_id=? AND status='working'").run(now(), runId);
       this.db.prepare("UPDATE preparation_task_states SET status='pending',updated_at=? WHERE run_id=? AND status='working'").run(now(), runId);
-      this.db.prepare("UPDATE preparation_interventions SET status='queued',consumed_at=NULL WHERE run_id=? AND status='consumed'").run(runId);
+      this.db.prepare("UPDATE preparation_interventions SET status='queued',consumed_at=NULL,consumed_attempt_id=NULL WHERE run_id=? AND status='consumed' AND consumed_attempt_id=?").run(runId, attemptId);
     }
   }); }
 }

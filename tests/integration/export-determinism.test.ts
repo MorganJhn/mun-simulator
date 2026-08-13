@@ -130,11 +130,12 @@ describe('export determinism (Step 4A §5-§8)', () => {
     insertBudget.run('budget_tie_a', run.id, roomIds[0], 3, 4, 1, 0, stepSeq);
     insertBudget.run('budget_tie_b', run.id, roomIds[1], 3, 4, 0, 0, stepSeq);
     const insertRoomMessage = store.db.prepare(
-      'INSERT INTO deliberation_room_messages(id,run_id,room_id,room_seq,sender_delegate_id,based_on_room_seq,reply_to_message_id,addressed_delegate_ids_json,referenced_document_ids_json,referenced_clause_ids_json,response_requested,text,text_hash,controller_type,invocation_id,user_command_id,committed_step_id,record_state,created_at) VALUES(?,?,?,?,?,?,NULL,?,?,?,0,?,?,?,NULL,NULL,?,?,?)',
+      'INSERT INTO deliberation_room_messages(id,run_id,branch_id,room_id,room_seq,sender_delegate_id,based_on_room_seq,reply_to_message_id,addressed_delegate_ids_json,referenced_document_ids_json,referenced_clause_ids_json,response_requested,text,text_hash,controller_type,invocation_id,user_command_id,committed_step_id,record_state,created_at) VALUES(?,?,?,?,?,?,?,NULL,?,?,?,0,?,?,?,NULL,NULL,?,?,?)',
     );
+    const branchId = store.timelines.activeBranch(run.id)!.id;
     const addressed = JSON.stringify([secondDelegate.id]);
-    insertRoomMessage.run(`rmsg_${roomIds[0]}_0000000001`, run.id, roomIds[0], 1, delegate.id, 0, addressed, '[]', '[]', 'Tie message A.', createHash('sha256').update('Tie message A.').digest('hex'), 'agent', committedStep, 'staged', TIE_TS);
-    insertRoomMessage.run(`rmsg_${roomIds[1]}_0000000001`, run.id, roomIds[1], 1, delegate.id, 0, addressed, '[]', '[]', 'Tie message B.', createHash('sha256').update('Tie message B.').digest('hex'), 'agent', committedStep, 'staged', TIE_TS);
+    insertRoomMessage.run(`rmsg_${roomIds[0]}_0000000001`, run.id, branchId, roomIds[0], 1, delegate.id, 0, addressed, '[]', '[]', 'Tie message A.', createHash('sha256').update('Tie message A.').digest('hex'), 'agent', committedStep, 'staged', TIE_TS);
+    insertRoomMessage.run(`rmsg_${roomIds[1]}_0000000001`, run.id, branchId, roomIds[1], 1, delegate.id, 0, addressed, '[]', '[]', 'Tie message B.', createHash('sha256').update('Tie message B.').digest('hex'), 'agent', committedStep, 'staged', TIE_TS);
 
     store.db.pragma('reverse_unordered_selects = OFF');
     const first = exportContent(app, run.id);
@@ -170,7 +171,7 @@ describe('export determinism (Step 4A §5-§8)', () => {
     );
     const insertMembership = store.db.prepare('INSERT INTO deliberation_room_memberships(id,room_id,delegate_id,role,status,invited_by_delegate_id,joined_step_seq,left_step_seq,created_at) VALUES(?,?,?,?,?,NULL,?,NULL,?)');
     const insertMessage = store.db.prepare(
-      'INSERT INTO deliberation_room_messages(id,run_id,room_id,room_seq,sender_delegate_id,based_on_room_seq,reply_to_message_id,addressed_delegate_ids_json,referenced_document_ids_json,referenced_clause_ids_json,response_requested,text,text_hash,controller_type,invocation_id,user_command_id,committed_step_id,record_state,created_at) VALUES(?,?,?,?,?,?,NULL,?,?,?,0,?,?,?,NULL,NULL,?,?,?)',
+      'INSERT INTO deliberation_room_messages(id,run_id,branch_id,room_id,room_seq,sender_delegate_id,based_on_room_seq,reply_to_message_id,addressed_delegate_ids_json,referenced_document_ids_json,referenced_clause_ids_json,response_requested,text,text_hash,controller_type,invocation_id,user_command_id,committed_step_id,record_state,created_at) VALUES(?,?,?,?,?,?,?,NULL,?,?,?,0,?,?,?,NULL,NULL,?,?,?)',
     );
     const insertOpportunity = store.db.prepare(
       'INSERT INTO delegate_action_opportunities(id,run_id,window_id,delegate_id,action_kind,context_snapshot_id,context_hash,status,cycle,room_id,created_step_seq,updated_step_seq,submission_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,?,NULL)',
@@ -180,7 +181,7 @@ describe('export determinism (Step 4A §5-§8)', () => {
       const roomId = `room_${run.id}_${String(stepSeq).padStart(10, '0')}_000001`;
       insertRoom.run(roomId, run.id, 'negotiation', `Room ${run.id}`, 'Isolation.', 'open', 'ephemeral', 'active', delegates[0]!.id, delegates[0]!.id, 3, 1, 0, 10, 0, stepSeq, 'staged', TIE_TS);
       insertMembership.run(`rmem_${roomId}_${delegates[0]!.id}`, roomId, delegates[0]!.id, 'host', 'active', 1, TIE_TS);
-      insertMessage.run(`rmsg_${roomId}_0000000001`, run.id, roomId, 1, delegates[0]!.id, 0, JSON.stringify([delegates[1]!.id]), '[]', '[]', `Message in ${run.id}.`, createHash('sha256').update(`Message in ${run.id}.`).digest('hex'), 'agent', committedStep, 'staged', TIE_TS);
+      insertMessage.run(`rmsg_${roomId}_0000000001`, run.id, store.timelines.activeBranch(run.id)!.id, roomId, 1, delegates[0]!.id, 0, JSON.stringify([delegates[1]!.id]), '[]', '[]', `Message in ${run.id}.`, createHash('sha256').update(`Message in ${run.id}.`).digest('hex'), 'agent', committedStep, 'staged', TIE_TS);
       insertOpportunity.run(`opp_room_${run.id}_step_${String(stepSeq).padStart(10, '0')}_room_${roomId}_${delegates[0]!.id}`, run.id, `win_${run.id}_${String(stepSeq).padStart(10, '0')}`, delegates[0]!.id, 'substream_room_turn', 'ctx_snap', 'ctx_hash', 'open', 1, roomId, stepSeq, TIE_TS);
     }
 

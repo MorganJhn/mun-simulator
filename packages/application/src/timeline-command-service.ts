@@ -139,7 +139,7 @@ export class TimelineCommandService {
   }
 
   private restoreArtifactHeads(runId: string, branchId: string, checkpoint: PhaseCheckpointView): void {
-    const artifacts = checkpoint.manifest.artifactHeads as { documents?: Array<Record<string, unknown>>; roles?: Array<Record<string, unknown>>; memories?: Array<Record<string, unknown>>; documentPolicy?: Record<string, unknown>; delegateStats?: Array<{ delegateId: string; speakingCount: number }> } | undefined;
+    const artifacts = checkpoint.manifest.artifactHeads as { documents?: Array<Record<string, unknown>>; roles?: Array<Record<string, unknown>>; memories?: Array<Record<string, unknown>>; documentPolicy?: Record<string, unknown>; delegateStats?: Array<{ delegateId: string; speakingCount: number }>; rooms?: Array<Record<string, unknown>>; roomMemberships?: Array<Record<string, unknown>>; roomPresence?: Array<Record<string, unknown>>; roomRuntime?: Array<Record<string, unknown>>; roomBudgets?: Array<Record<string, unknown>> } | undefined;
     if (!artifacts) return;
     const documents = artifacts.documents ?? [];
     const timestamp = new Date().toISOString();
@@ -149,6 +149,7 @@ export class TimelineCommandService {
     // that mutated the run-global committee_documents row are gone.)
     this.store.timelines.seedDocumentBranchHeadsFromCheckpoint(runId, branchId, documents, timestamp);
     this.store.timelines.seedDocumentBranchRolesFromCheckpoint(runId, branchId, artifacts.roles ?? [], timestamp);
+    this.store.timelines.seedRoomBranchHeadsFromCheckpoint(runId, branchId, artifacts);
     for (const memory of artifacts.memories ?? []) {
       // §timeline-064 Task 2 (§4.6): a pure branch-head pointer write on the
       // NEW branch — never a synthetic memory revision row.

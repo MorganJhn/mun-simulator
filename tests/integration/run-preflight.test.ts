@@ -32,4 +32,30 @@ describe('§21: run dependency preflight', () => {
     expect(rows.n).toBe(0);
     store.close();
   });
+
+  it('probes the effective routed provider profile BEFORE the run commits (§audit 39)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-preflight-'));
+    const scenarioRoot = join(root, 'scenarios');
+    cpSync(resolve(process.cwd(), 'tests/fixtures/scenarios/smoke-paros'), join(scenarioRoot, 'smoke-paros'), { recursive: true });
+    const yamlPath = join(scenarioRoot, 'smoke-paros', 'scenario.yaml');
+    writeFileSync(yamlPath, `${readFileSync(yamlPath, 'utf8')}\ndelegation_types:\n  - id: member-state\n    provider_profile_id: routed-profile\n`, 'utf8');
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const app = new HarnessApplication(store, scenarioRoot, join(root, 'exports'));
+    const hashFor = (model: string, reasoningEffort: string) => createHash('sha256').update(JSON.stringify({ providerId: 'opencode-go-v1', mode: 'provider', mockProfile: 'happy_path', endpoint: 'https://opencode.ai/zen/go/v1', model, reasoningEffort, credentialSource: 'opencode_go', credentialProfileId: null, timeoutSeconds: 120 })).digest('hex');
+    const saveProbe = (id: string, model: string, reasoningEffort: string, supported: boolean) => store.db.prepare('INSERT INTO provider_capability_probes(id,provider_id,model,config_hash,endpoint_origin,capability_json,raw_json,created_at) VALUES(?,?,?,?,?,?,?,?)')
+      .run(id, 'opencode-go-v1', model, hashFor(model, reasoningEffort), 'https://opencode.ai', JSON.stringify({ reasoningEfforts: { [reasoningEffort]: supported } }), '{}', new Date().toISOString());
+    saveProbe('probe_base', 'test-model', 'high', true);
+    saveProbe('probe_routed', 'routed-model', 'low', false);
+    const previous = process.env.MUN_MODEL_PROVIDER_PROFILE_ROUTED_PROFILE;
+    process.env.MUN_MODEL_PROVIDER_PROFILE_ROUTED_PROFILE = JSON.stringify({ model: 'routed-model', reasoningEffort: 'low' });
+    try {
+      await expect(app.createRun({ scenarioId: 'smoke-paros', mode: 'provider', model: 'test-model', reasoningEffort: 'high' }))
+        .rejects.toMatchObject({ code: 'provider_capability_error' });
+      expect(store.db.prepare('SELECT COUNT(*) AS n FROM runs').get()).toMatchObject({ n: 0 });
+    } finally {
+      if (previous === undefined) delete process.env.MUN_MODEL_PROVIDER_PROFILE_ROUTED_PROFILE;
+      else process.env.MUN_MODEL_PROVIDER_PROFILE_ROUTED_PROFILE = previous;
+      store.close();
+    }
+  });
 });

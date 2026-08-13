@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { HarnessDatabase } from '../../packages/persistence/src/index.js';
+import { HarnessDatabase, SqliteDocumentRepository } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { SimulationEngine } from '../../packages/application/src/simulation-engine.js';
 import type { ProviderAdapter, ProviderCallInput, ProviderCallResult } from '../../packages/providers/src/index.js';
@@ -33,7 +33,7 @@ const paperArguments = (title: string) => ({
 
 const call = (id: string, name: string, args: Record<string, unknown>): NonNullable<ProviderCallResult['toolCalls']>[number] => ({ id, name, arguments: args });
 
-async function prepare(provider: ProviderAdapter): Promise<{ store: HarnessDatabase; runId: string; delegateId: string; inputs: ProviderCallInput[] }> {
+async function prepare(provider: ProviderAdapter, beforeAdvance?: (store: HarnessDatabase, advanceIndex: number, runId: string, delegateId: string) => void): Promise<{ store: HarnessDatabase; runId: string; delegateId: string; inputs: ProviderCallInput[] }> {
   const root = mkdtempSync(join(tmpdir(), 'mun-staged-'));
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
   const app = new HarnessApplication(store, resolve(process.cwd(), 'tests/fixtures/scenarios'), join(root, 'exports'));
@@ -52,6 +52,7 @@ async function prepare(provider: ProviderAdapter): Promise<{ store: HarnessDatab
   const engine = new SimulationEngine(store, wrapper);
   const delegateCount = store.delegates(run.id).length;
   for (let index = 0; index < 12; index += 1) {
+    beforeAdvance?.(store, index, run.id, delegateId);
     await leasedAdvance(store, engine, run.id);
     const prepared = (store.state(run.id) as { prepared: string[] }).prepared.length;
     if (prepared >= delegateCount) break;
@@ -135,6 +136,36 @@ describe('§8 staged execution state', () => {
     const paper = store.db.prepare("SELECT id FROM committee_documents WHERE run_id=? AND document_type='position_paper' AND owner_delegate_id=?").get(runId, delegateId) as { id: string };
     const revisions = store.db.prepare('SELECT COUNT(*) AS n FROM committee_document_revisions WHERE document_id=?').get(paper.id) as { n: number };
     expect(revisions.n).toBe(2);
+    store.close();
+  });
+
+  it('reports the durable document revision after an abandoned-history reservation gap', async () => {
+    const provider: ProviderAdapter = {
+      id: 'staged-paper-revision-gap',
+      async countTokens() { return { tokens: 1, method: 'byte_estimated' }; },
+      async probe() { return {}; },
+      async complete(input) {
+        const d = input.delegateId;
+        if (input.continuation === 0) {
+          return { content: '', toolCalls: [
+            call(`research-gap-${d}`, 'write_research_bank', { content: research, expected_revision: 0 }),
+            call(`notes-gap-${d}`, 'write_conference_notes', { content: notes, expected_revision: 0 }),
+            call(`paper-gap-${d}`, 'write_position_paper', paperArguments('Preventing an Arms Race in Outer Space')),
+          ], rawRequest: {}, rawResponse: {}, usage: { inputTokens: 1, outputTokens: 1 } };
+        }
+        if (input.continuation === 1) {
+          return { content: '', toolCalls: [call(`paper-gap-r1-${d}`, 'write_position_paper', { ...paperArguments('Preventing an Arms Race in Outer Space'), topic: 'A revised verification framework for peaceful outer space activities.' })], rawRequest: {}, rawResponse: {}, usage: { inputTokens: 1, outputTokens: 1 } };
+        }
+        return { content: '', toolCalls: [call(`finish-gap-${d}`, 'end_preparation', { outcome: 'complete' })], rawRequest: {}, rawResponse: {}, usage: { inputTokens: 1, outputTokens: 1 } };
+      },
+    };
+    const { store, runId, delegateId } = await prepare(provider, (database, advanceIndex, activeRunId, activeDelegateId) => {
+      if (advanceIndex !== 1) return;
+      const paper = database.db.prepare("SELECT id FROM committee_documents WHERE run_id=? AND document_type='position_paper' AND owner_delegate_id=?").get(activeRunId, activeDelegateId) as { id: string };
+      expect(new SqliteDocumentRepository(database.db).reserveDocumentRevision(paper.id)).toBe(1);
+    });
+
+    expect(toolResult(store, runId, `paper-gap-r1-${delegateId}`)).toMatchObject({ ok: true, data: { staged: true, revision: 2 } });
     store.close();
   });
 

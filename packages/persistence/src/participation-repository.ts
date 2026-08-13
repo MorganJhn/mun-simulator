@@ -29,11 +29,11 @@ export class ParticipationRepository {
   }
   transaction<T>(work: () => T): T { return this.db.transaction(work)(); }
 
-  insertParticipationWindow(record: { id: string; runId: string; kind: string; phase: string; sessionId: string | null; settlementPolicy: string; status: 'open' | 'ready_to_settle' | 'settling' | 'settled' | 'cancelled' | 'expired'; openedStepId: string | null; revision?: number; requiredDelegateIds?: string; toolOpportunityId?: string | null; contextVersion?: number; contextJson?: string }): void {
+  insertParticipationWindow(record: { id: string; runId: string; kind: string; phase: string; sessionId: string | null; settlementPolicy: string; status: 'open' | 'ready_to_settle' | 'settling' | 'settled' | 'cancelled' | 'expired'; branchId: string; openedAttemptId?: string | null; openedStepId: string | null; revision?: number; requiredDelegateIds?: string; toolOpportunityId?: string | null; contextVersion?: number; contextJson?: string }): void {
     const timestamp = now();
     const revision = record.revision ?? 1;
-    this.db.prepare('INSERT INTO participation_windows(id,run_id,kind,phase,session_id,settlement_policy,status,opened_step_id,revision,required_delegate_ids,tool_opportunity_id,context_version,context_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-      .run(record.id, record.runId, record.kind, record.phase, record.sessionId, record.settlementPolicy, record.status, record.openedStepId, revision, record.requiredDelegateIds ?? '[]', record.toolOpportunityId ?? null, record.contextVersion ?? 1, record.contextJson ?? '{}', timestamp, timestamp);
+    this.db.prepare('INSERT INTO participation_windows(id,run_id,kind,phase,session_id,settlement_policy,status,branch_id,opened_attempt_id,opened_step_id,revision,required_delegate_ids,tool_opportunity_id,context_version,context_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(record.id, record.runId, record.kind, record.phase, record.sessionId, record.settlementPolicy, record.status, record.branchId, record.openedAttemptId ?? null, record.openedStepId, revision, record.requiredDelegateIds ?? '[]', record.toolOpportunityId ?? null, record.contextVersion ?? 1, record.contextJson ?? '{}', timestamp, timestamp);
   }
 
   /** §timeline-062 (§6.6): participation-window reads are ACTIVE-lineage
@@ -46,8 +46,18 @@ export class ParticipationRepository {
       : 'SELECT w.* FROM participation_windows w WHERE w.run_id=? AND w.status=?';
     const params = status === undefined ? [runId] : [runId, status];
     if (lineage.length === 0) return this.db.prepare(base + ' ORDER BY w.created_at,w.id').all(...params) as Array<Record<string, unknown>>;
-    const pred = visibleLineagePredicate('s', lineage);
-    return this.db.prepare(`${base} AND (w.opened_step_id IS NULL OR EXISTS (SELECT 1 FROM resolution_steps s WHERE s.id=w.opened_step_id AND (${pred.sql}))) ORDER BY w.created_at,w.id`).all(...params, ...pred.params) as Array<Record<string, unknown>>;
+    const stepPredicate = visibleLineagePredicate('s', lineage);
+    const attemptPredicate = lineage.map(() => '(a.branch_id=? AND a.intended_step_seq<=?)').join(' OR ') || '0=1';
+    const attemptParams = lineage.flatMap((entry) => [entry.branchId, entry.throughStepSeq]);
+    const activeBranchId = lineage[0]?.branchId;
+    // Windows on the active branch are live. Ancestor windows need a durable
+    // attempt position (or, for historical committed rows, opening step) at
+    // or before that branch's fork cutoff. NULL ownership fails closed.
+    return this.db.prepare(`${base} AND (
+      w.branch_id=? OR
+      (w.opened_attempt_id IS NOT NULL AND EXISTS (SELECT 1 FROM step_attempts a WHERE a.id=w.opened_attempt_id AND a.run_id=w.run_id AND (${attemptPredicate}))) OR
+      (w.opened_attempt_id IS NULL AND w.opened_step_id IS NOT NULL AND EXISTS (SELECT 1 FROM resolution_steps s WHERE s.id=w.opened_step_id AND (${stepPredicate.sql})))
+    ) ORDER BY w.created_at,w.id`).all(...params, activeBranchId, ...attemptParams, ...stepPredicate.params) as Array<Record<string, unknown>>;
   }
 
   settleParticipationWindow(windowId: string, status: string, closedStepId: string | null): void {
@@ -161,9 +171,9 @@ export class ParticipationRepository {
     return this.db.prepare('SELECT * FROM delegate_message_deliveries WHERE run_id=? ORDER BY created_at,id').all(runId) as Array<Record<string, unknown>>;
   }
 
-  insertDelegateMessage(record: { id: string; runId: string; contextKind: string; contextId: string | null; senderDelegateId: string; recipientKind: string; recipientJson: string; subject: string | null; text: string; textHash: string; authorControllerType: string; authorPrincipalId: string | null; authorInvocationId: string | null; authorCommandId: string | null; committedStepId: string }): void {
-    this.db.prepare('INSERT INTO delegate_messages(id,run_id,context_kind,context_id,sender_delegate_id,recipient_kind,recipient_json,subject,text,text_hash,author_controller_type,author_principal_id,author_invocation_id,author_command_id,committed_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-      .run(record.id, record.runId, record.contextKind, record.contextId, record.senderDelegateId, record.recipientKind, record.recipientJson, record.subject, record.text, record.textHash, record.authorControllerType, record.authorPrincipalId, record.authorInvocationId, record.authorCommandId, record.committedStepId, now());
+  insertDelegateMessage(record: { id: string; runId: string; contextKind: string; contextId: string | null; senderDelegateId: string; recipientKind: string; recipientJson: string; subject: string | null; text: string; textHash: string; authorControllerType: string; authorPrincipalId: string | null; authorInvocationId: string | null; authorCommandId: string | null; branchId: string; branchStepSeq: number; committedStepId: string }): void {
+    this.db.prepare('INSERT INTO delegate_messages(id,run_id,context_kind,context_id,sender_delegate_id,recipient_kind,recipient_json,subject,text,text_hash,author_controller_type,author_principal_id,author_invocation_id,author_command_id,branch_id,branch_step_seq,committed_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(record.id, record.runId, record.contextKind, record.contextId, record.senderDelegateId, record.recipientKind, record.recipientJson, record.subject, record.text, record.textHash, record.authorControllerType, record.authorPrincipalId, record.authorInvocationId, record.authorCommandId, record.branchId, record.branchStepSeq, record.committedStepId, now());
   }
 
   /** §timeline-062 (§6.6): delegate-message reads are ACTIVE-lineage scoped —
@@ -177,7 +187,12 @@ export class ParticipationRepository {
     const params = delegateId === undefined ? [runId] : [runId, delegateId, '%"' + delegateId + '"%'];
     const rows = lineage.length === 0
       ? this.db.prepare(`SELECT m.* FROM delegate_messages m WHERE m.run_id=? ${scope} ORDER BY m.created_at,m.id`).all(...params) as Array<Record<string, unknown>>
-      : (() => { const pred = visibleLineagePredicate('s', lineage); return this.db.prepare(`SELECT m.* FROM delegate_messages m JOIN resolution_steps s ON s.id=m.committed_step_id WHERE m.run_id=? ${scope} AND (m.committed_step_id IS NULL OR ${pred.sql}) ORDER BY m.created_at,m.id`).all(...params, ...pred.params) as Array<Record<string, unknown>>; })();
+      : (() => {
+        const activeBranchId = lineage[0]?.branchId;
+        const ancestorParams = lineage.slice(1).flatMap((entry) => [entry.branchId, entry.throughStepSeq]);
+        const scopedAncestorPredicate = lineage.slice(1).map(() => '(m.branch_id=? AND m.branch_step_seq<=?)').join(' OR ') || '0=1';
+        return this.db.prepare(`SELECT m.* FROM delegate_messages m WHERE m.run_id=? ${scope} AND (m.branch_id=? OR (${scopedAncestorPredicate})) ORDER BY m.created_at,m.id`).all(...params, activeBranchId, ...ancestorParams) as Array<Record<string, unknown>>;
+      })();
     return rows;
   }
 

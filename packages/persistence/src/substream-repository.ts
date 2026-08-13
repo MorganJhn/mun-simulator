@@ -32,6 +32,9 @@ export class SubstreamRepository {
 
   commitRoomEffects(runId: string, stepId: string | null, effects: CommitEffects, roomRuntimeInputs: NewRuntimeEvent[], timestamp = now()): void {
   const committedStepId = stepId ?? undefined;
+    const branchId = committedStepId === undefined
+      ? (this.db.prepare('SELECT active_branch_id AS branchId FROM runs WHERE id=?').get(runId) as { branchId: string }).branchId
+      : (this.db.prepare('SELECT branch_id AS branchId FROM resolution_steps WHERE id=?').get(committedStepId) as { branchId: string }).branchId;
     for (const create of effects.roomCreates ?? []) {
       // The working paper must exist BEFORE the room row: the room's
       // primary_document_id has a foreign key to committee_documents.
@@ -53,15 +56,23 @@ export class SubstreamRepository {
       }
       this.stmt("INSERT INTO deliberation_rooms(id,run_id,kind,title,purpose,access,persistence,status,created_by_delegate_id,host_delegate_id,parent_session_id,primary_document_id,max_members,latest_room_seq,turns_used,total_turn_limit,idle_cycles,created_step_seq,closed_step_seq,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,?,0,?,NULL,'committed',?)")
         .run(create.id, runId, create.kind, create.title, create.purpose, create.access, create.persistence, create.status, create.createdByDelegateId, create.hostDelegateId, create.parentSessionId, create.primaryDocumentId, create.maxMembers, create.totalTurnLimit, create.createdStepSeq, timestamp);
+      this.stmt('INSERT INTO deliberation_room_branch_heads(run_id,branch_id,room_id,status,latest_room_seq,turns_used,idle_cycles,closed_step_seq,updated_step_id) VALUES(?,?,?,?,?,?,?,?,?)')
+        .run(runId, branchId, create.id, create.status, 0, 0, 0, null, stepId);
       const members = [create.hostDelegateId, ...create.members.filter((delegateId) => delegateId !== create.hostDelegateId)];
       const memberInsert = this.stmt("INSERT INTO deliberation_room_memberships(id,room_id,delegate_id,role,status,invited_by_delegate_id,joined_step_seq,left_step_seq,created_at) VALUES(?,?,?,?,?,?,?,NULL,?)");
       for (const [index, delegateId] of members.entries()) {
         memberInsert.run(`rmem_${create.id}_${delegateId}`, create.id, delegateId, index === 0 ? 'host' : 'member', 'active', null, create.createdStepSeq, timestamp);
+        this.stmt('INSERT INTO deliberation_room_membership_branch_heads(run_id,branch_id,room_id,delegate_id,role,status,invited_by_delegate_id,joined_step_seq,left_step_seq,updated_step_id) VALUES(?,?,?,?,?,?,NULL,?,?,?)')
+          .run(runId, branchId, create.id, delegateId, index === 0 ? 'host' : 'member', 'active', create.createdStepSeq, null, stepId);
         this.stmt("INSERT INTO delegate_room_presence(run_id,delegate_id,active_room_id,entered_at_room_seq,updated_step_seq) VALUES(?,?,?,0,?) ON CONFLICT(run_id,delegate_id) DO UPDATE SET active_room_id=excluded.active_room_id,entered_at_room_seq=excluded.entered_at_room_seq,updated_step_seq=excluded.updated_step_seq")
           .run(runId, delegateId, create.id, create.createdStepSeq);
+        this.stmt('INSERT INTO delegate_room_presence_branch_heads(run_id,branch_id,delegate_id,active_room_id,entered_at_room_seq,updated_step_seq,updated_step_id) VALUES(?,?,?,?,?,?,?)')
+          .run(runId, branchId, delegateId, create.id, 0, create.createdStepSeq, stepId);
       }
       this.stmt("INSERT INTO deliberation_room_cycle_budgets(id,run_id,room_id,cycle,turn_budget,turns_consumed,stale_retries_used,created_step_seq) VALUES(?,?,?,1,?,0,0,?) ON CONFLICT(room_id,cycle) DO NOTHING")
         .run(`rcyc_${create.id}_${String(1).padStart(6, '0')}`, runId, create.id, create.totalTurnLimit, create.createdStepSeq);
+      this.stmt('INSERT INTO deliberation_room_cycle_budget_branch_heads(run_id,branch_id,room_id,cycle,turn_budget,turns_consumed,stale_retries_used,created_step_seq,updated_step_id) VALUES(?,?,?,?,?,?,?,?,?)')
+        .run(runId, branchId, create.id, 1, create.totalTurnLimit, 0, 0, create.createdStepSeq, stepId);
       if (create.workingPaper) {
         const paper = create.workingPaper;
         this.stmt('INSERT INTO document_workspace_links(id,run_id,document_id,room_id,is_primary,linked_at_step_seq,unlinked_at_step_seq,created_at) VALUES(?,?,?,?,1,?,NULL,?)')
@@ -74,17 +85,16 @@ export class SubstreamRepository {
       // Serialized append: the sequence guard runs inside the outer
       // commit transaction; a concurrent append cannot duplicate a
       // sequence number (unique index backstops it).
-      const room = this.stmt("SELECT latest_room_seq FROM deliberation_rooms WHERE id=? AND run_id=? AND status IN ('forming','active')").get(message.roomId, runId) as { latest_room_seq: number } | undefined;
+      const room = this.stmt("SELECT latest_room_seq FROM deliberation_room_branch_heads WHERE room_id=? AND run_id=? AND branch_id=? AND status IN ('forming','active')").get(message.roomId, runId, branchId) as { latest_room_seq: number } | undefined;
       if (!room) throw new Error(`Active room ${message.roomId} not found for message append.`);
       if (message.roomSeq !== room.latest_room_seq + 1) throw new Error(`Room sequence conflict: expected ${room.latest_room_seq + 1}, got ${message.roomSeq}.`);
-      this.stmt("INSERT INTO deliberation_room_messages(id,run_id,room_id,room_seq,sender_delegate_id,based_on_room_seq,reply_to_message_id,addressed_delegate_ids_json,referenced_document_ids_json,referenced_clause_ids_json,response_requested,text,text_hash,controller_type,invocation_id,user_command_id,committed_step_id,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'committed',?)")
-        .run(message.id, runId, message.roomId, message.roomSeq, message.senderDelegateId, message.basedOnRoomSeq, message.replyToMessageId, JSON.stringify(message.addressedDelegateIds), JSON.stringify(message.referencedDocumentIds), JSON.stringify(message.referencedClauseIds), message.responseRequested ? 1 : 0, message.text, message.textHash, message.controllerType, message.invocationId, message.userCommandId, stepId, timestamp);
-      const updated = this.stmt('UPDATE deliberation_rooms SET latest_room_seq=? WHERE id=? AND latest_room_seq=?').run(message.roomSeq, message.roomId, room.latest_room_seq);
+      this.stmt("INSERT INTO deliberation_room_messages(id,run_id,branch_id,room_id,room_seq,sender_delegate_id,based_on_room_seq,reply_to_message_id,addressed_delegate_ids_json,referenced_document_ids_json,referenced_clause_ids_json,response_requested,text,text_hash,controller_type,invocation_id,user_command_id,committed_step_id,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'committed',?)")
+        .run(message.id, runId, branchId, message.roomId, message.roomSeq, message.senderDelegateId, message.basedOnRoomSeq, message.replyToMessageId, JSON.stringify(message.addressedDelegateIds), JSON.stringify(message.referencedDocumentIds), JSON.stringify(message.referencedClauseIds), message.responseRequested ? 1 : 0, message.text, message.textHash, message.controllerType, message.invocationId, message.userCommandId, stepId, timestamp);
+      const updated = this.stmt('UPDATE deliberation_room_branch_heads SET latest_room_seq=?,updated_step_id=? WHERE run_id=? AND branch_id=? AND room_id=? AND latest_room_seq=?').run(message.roomSeq, stepId, runId, branchId, message.roomId, room.latest_room_seq);
       if (updated.changes !== 1) throw new Error('Room sequence changed during append.');
       roomRuntimeInputs.push({ runId, eventType: 'substream.message_committed', authority: 'authoritative', visibility: 'delegate_private', channel: 'proceeding', scope: 'substream', scopeId: message.roomId, roomSeq: message.roomSeq, ...(committedStepId === undefined ? {} : { committedStepId }), actorId: message.senderDelegateId, status: 'committed', summary: 'A room message was committed.', payload: { roomId: message.roomId, roomSeq: message.roomSeq, senderDelegateId: message.senderDelegateId, textHash: message.textHash, responseRequested: message.responseRequested, addressedDelegateIds: message.addressedDelegateIds, referencedDocumentIds: message.referencedDocumentIds } });
     }
     for (const change of effects.roomMembershipChanges ?? []) {
-      const memberId = `rmem_${change.roomId}_${change.delegateId}`;
       switch (change.action) {
         case 'activate': {
           // §Phase-4 human path: responding to a pending invitation.
@@ -94,34 +104,34 @@ export class SubstreamRepository {
           // unchanged; the service verifies role/status before building
           // the effect.
           if (change.accept === false) {
-            const changed = this.stmt("UPDATE deliberation_room_memberships SET status='declined' WHERE room_id=? AND delegate_id=? AND role='invited' AND status='pending'").run(change.roomId, change.delegateId);
+            const changed = this.stmt("UPDATE deliberation_room_membership_branch_heads SET status='declined',updated_step_id=? WHERE run_id=? AND branch_id=? AND room_id=? AND delegate_id=? AND role='invited' AND status='pending'").run(stepId, runId, branchId, change.roomId, change.delegateId);
             if (changed.changes !== 1) throw new Error(`Membership ${change.delegateId} in room ${change.roomId} is not a pending invitation.`);
           } else {
-            const changed = this.stmt("UPDATE deliberation_room_memberships SET role=CASE WHEN role='invited' THEN 'member' ELSE role END,status='active',joined_step_seq=COALESCE(joined_step_seq,?),left_step_seq=NULL WHERE room_id=? AND delegate_id=?").run(change.stepSeq, change.roomId, change.delegateId);
+            const changed = this.stmt("UPDATE deliberation_room_membership_branch_heads SET role=CASE WHEN role='invited' THEN 'member' ELSE role END,status='active',joined_step_seq=COALESCE(joined_step_seq,?),left_step_seq=NULL,updated_step_id=? WHERE run_id=? AND branch_id=? AND room_id=? AND delegate_id=?").run(change.stepSeq, stepId, runId, branchId, change.roomId, change.delegateId);
             if (changed.changes !== 1) throw new Error(`Membership ${change.delegateId} in room ${change.roomId} does not exist to activate.`);
           }
           break;
         }
         case 'invite':
-          this.stmt("INSERT INTO deliberation_room_memberships(id,room_id,delegate_id,role,status,invited_by_delegate_id,joined_step_seq,left_step_seq,created_at) VALUES(?,?,?,'invited','pending',?,NULL,NULL,?) ON CONFLICT(room_id,delegate_id) DO UPDATE SET role='invited',status='pending',invited_by_delegate_id=excluded.invited_by_delegate_id")
-            .run(memberId, change.roomId, change.delegateId, change.invitedByDelegateId ?? null, timestamp);
+          this.stmt("INSERT INTO deliberation_room_membership_branch_heads(run_id,branch_id,room_id,delegate_id,role,status,invited_by_delegate_id,joined_step_seq,left_step_seq,updated_step_id) VALUES(?,?,?,?,?,'pending',?,NULL,NULL,?) ON CONFLICT(run_id,branch_id,room_id,delegate_id) DO UPDATE SET role='invited',status='pending',invited_by_delegate_id=excluded.invited_by_delegate_id,joined_step_seq=NULL,left_step_seq=NULL,updated_step_id=excluded.updated_step_id")
+            .run(runId, branchId, change.roomId, change.delegateId, 'invited', change.invitedByDelegateId ?? null, stepId);
           break;
         case 'join_request':
-          this.stmt("INSERT INTO deliberation_room_memberships(id,room_id,delegate_id,role,status,invited_by_delegate_id,joined_step_seq,left_step_seq,created_at) VALUES(?,?,?,'join_requested','pending',NULL,NULL,NULL,?) ON CONFLICT(room_id,delegate_id) DO UPDATE SET role='join_requested',status='pending'")
-            .run(memberId, change.roomId, change.delegateId, timestamp);
+          this.stmt("INSERT INTO deliberation_room_membership_branch_heads(run_id,branch_id,room_id,delegate_id,role,status,invited_by_delegate_id,joined_step_seq,left_step_seq,updated_step_id) VALUES(?,?,?,?,?,'pending',NULL,NULL,NULL,?) ON CONFLICT(run_id,branch_id,room_id,delegate_id) DO UPDATE SET role='join_requested',status='pending',invited_by_delegate_id=NULL,joined_step_seq=NULL,left_step_seq=NULL,updated_step_id=excluded.updated_step_id")
+            .run(runId, branchId, change.roomId, change.delegateId, 'join_requested', stepId);
           break;
         case 'respond_join_request': {
-          const changed = this.stmt("UPDATE deliberation_room_memberships SET status=?,joined_step_seq=COALESCE(?,joined_step_seq) WHERE room_id=? AND delegate_id=? AND role='join_requested'").run(change.accept ? 'active' : 'declined', change.accept ? change.stepSeq : null, change.roomId, change.delegateId);
+          const changed = this.stmt("UPDATE deliberation_room_membership_branch_heads SET status=?,joined_step_seq=COALESCE(?,joined_step_seq),updated_step_id=? WHERE run_id=? AND branch_id=? AND room_id=? AND delegate_id=? AND role='join_requested'").run(change.accept ? 'active' : 'declined', change.accept ? change.stepSeq : null, stepId, runId, branchId, change.roomId, change.delegateId);
           if (changed.changes !== 1) throw new Error(`No pending join request for ${change.delegateId} in room ${change.roomId}.`);
           break;
         }
         case 'leave': {
-          const changed = this.stmt("UPDATE deliberation_room_memberships SET status='left',left_step_seq=? WHERE room_id=? AND delegate_id=? AND status IN ('active','pending')").run(change.stepSeq, change.roomId, change.delegateId);
+          const changed = this.stmt("UPDATE deliberation_room_membership_branch_heads SET status='left',left_step_seq=?,updated_step_id=? WHERE run_id=? AND branch_id=? AND room_id=? AND delegate_id=? AND status IN ('active','pending')").run(change.stepSeq, stepId, runId, branchId, change.roomId, change.delegateId);
           if (changed.changes !== 1) throw new Error(`Membership ${change.delegateId} in room ${change.roomId} is not active; cannot leave.`);
           break;
         }
         case 'remove': {
-          const changed = this.stmt("UPDATE deliberation_room_memberships SET status='removed',left_step_seq=? WHERE room_id=? AND delegate_id=?").run(change.stepSeq, change.roomId, change.delegateId);
+          const changed = this.stmt("UPDATE deliberation_room_membership_branch_heads SET status='removed',left_step_seq=?,updated_step_id=? WHERE run_id=? AND branch_id=? AND room_id=? AND delegate_id=?").run(change.stepSeq, stepId, runId, branchId, change.roomId, change.delegateId);
           if (changed.changes !== 1) throw new Error(`Membership ${change.delegateId} in room ${change.roomId} does not exist; cannot remove.`);
           break;
         }
@@ -131,11 +141,15 @@ export class SubstreamRepository {
     for (const presence of effects.roomPresenceChanges ?? []) {
       this.stmt("INSERT INTO delegate_room_presence(run_id,delegate_id,active_room_id,entered_at_room_seq,updated_step_seq) VALUES(?,?,?,?,?) ON CONFLICT(run_id,delegate_id) DO UPDATE SET active_room_id=excluded.active_room_id,entered_at_room_seq=excluded.entered_at_room_seq,updated_step_seq=excluded.updated_step_seq")
         .run(presence.runId, presence.delegateId, presence.activeRoomId, presence.enteredAtRoomSeq, presence.stepSeq);
+      this.stmt('INSERT INTO delegate_room_presence_branch_heads(run_id,branch_id,delegate_id,active_room_id,entered_at_room_seq,updated_step_seq,updated_step_id) VALUES(?,?,?,?,?,?,?) ON CONFLICT(run_id,branch_id,delegate_id) DO UPDATE SET active_room_id=excluded.active_room_id,entered_at_room_seq=excluded.entered_at_room_seq,updated_step_seq=excluded.updated_step_seq,updated_step_id=excluded.updated_step_id')
+        .run(presence.runId, branchId, presence.delegateId, presence.activeRoomId, presence.enteredAtRoomSeq, presence.stepSeq, stepId);
       roomRuntimeInputs.push({ runId, eventType: 'substream.presence_changed', authority: 'authoritative', visibility: 'delegate_private', channel: 'proceeding', scope: 'substream', scopeId: presence.activeRoomId ?? 'none', ...(committedStepId === undefined ? {} : { committedStepId }), actorId: presence.delegateId, status: 'committed', summary: 'Room presence changed.', payload: { delegateId: presence.delegateId, activeRoomId: presence.activeRoomId } });
     }
     for (const runtime of effects.roomRuntimeUpdates ?? []) {
       this.stmt("INSERT INTO room_participant_runtime(id,run_id,room_id,delegate_id,last_seen_room_seq,last_spoke_room_seq,next_eligible_at,cooldown_until,consecutive_turns,turns_used,wake_reasons_json,status,updated_step_seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(room_id,delegate_id) DO UPDATE SET last_seen_room_seq=excluded.last_seen_room_seq,last_spoke_room_seq=excluded.last_spoke_room_seq,next_eligible_at=excluded.next_eligible_at,cooldown_until=excluded.cooldown_until,consecutive_turns=excluded.consecutive_turns,turns_used=excluded.turns_used,wake_reasons_json=excluded.wake_reasons_json,status=excluded.status,updated_step_seq=excluded.updated_step_seq")
         .run(`rrt_${runId}_${runtime.delegateId}`, runId, runtime.roomId, runtime.delegateId, runtime.lastSeenRoomSeq, runtime.lastSpokeRoomSeq, runtime.nextEligibleAt, runtime.cooldownUntil, runtime.consecutiveTurns, runtime.turnsUsed, JSON.stringify(runtime.wakeReasons), runtime.status, runtime.stepSeq);
+      this.stmt('INSERT INTO room_participant_runtime_branch_heads(run_id,branch_id,room_id,delegate_id,last_seen_room_seq,last_spoke_room_seq,next_eligible_at,cooldown_until,consecutive_turns,turns_used,wake_reasons_json,status,updated_step_seq,updated_step_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(run_id,branch_id,room_id,delegate_id) DO UPDATE SET last_seen_room_seq=excluded.last_seen_room_seq,last_spoke_room_seq=excluded.last_spoke_room_seq,next_eligible_at=excluded.next_eligible_at,cooldown_until=excluded.cooldown_until,consecutive_turns=excluded.consecutive_turns,turns_used=excluded.turns_used,wake_reasons_json=excluded.wake_reasons_json,status=excluded.status,updated_step_seq=excluded.updated_step_seq,updated_step_id=excluded.updated_step_id')
+        .run(runId, branchId, runtime.roomId, runtime.delegateId, runtime.lastSeenRoomSeq, runtime.lastSpokeRoomSeq, runtime.nextEligibleAt, runtime.cooldownUntil, runtime.consecutiveTurns, runtime.turnsUsed, JSON.stringify(runtime.wakeReasons), runtime.status, runtime.stepSeq, stepId);
     }
     for (const decision of effects.roomSchedulerDecisions ?? []) {
       this.stmt("INSERT INTO room_scheduler_decisions(id,run_id,parent_session_id,cycle,step_seq,decision_ordinal,room_id,delegate_id,score,reason,wake_ref,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,'committed',?) ON CONFLICT(parent_session_id,cycle,decision_ordinal) DO NOTHING")
@@ -150,9 +164,11 @@ export class SubstreamRepository {
     for (const budget of effects.roomCycleBudgets ?? []) {
       this.stmt("INSERT INTO deliberation_room_cycle_budgets(id,run_id,room_id,cycle,turn_budget,turns_consumed,stale_retries_used,created_step_seq) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(room_id,cycle) DO UPDATE SET turns_consumed=excluded.turns_consumed,stale_retries_used=excluded.stale_retries_used")
         .run(budget.id, budget.runId, budget.roomId, budget.cycle, budget.turnBudget, budget.turnsConsumed, budget.staleRetriesUsed, budget.createdStepSeq);
+      this.stmt('INSERT INTO deliberation_room_cycle_budget_branch_heads(run_id,branch_id,room_id,cycle,turn_budget,turns_consumed,stale_retries_used,created_step_seq,updated_step_id) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(run_id,branch_id,room_id,cycle) DO UPDATE SET turn_budget=excluded.turn_budget,turns_consumed=excluded.turns_consumed,stale_retries_used=excluded.stale_retries_used,updated_step_id=excluded.updated_step_id')
+        .run(budget.runId, branchId, budget.roomId, budget.cycle, budget.turnBudget, budget.turnsConsumed, budget.staleRetriesUsed, budget.createdStepSeq, stepId);
     }
     for (const change of effects.roomStatusChanges ?? []) {
-      const changed = this.stmt("UPDATE deliberation_rooms SET status=?,closed_step_seq=COALESCE(?,closed_step_seq),idle_cycles=COALESCE(?,idle_cycles) WHERE id=? AND run_id=?").run(change.status, change.closedStepSeq, change.idleCycles ?? null, change.roomId, runId);
+      const changed = this.stmt("UPDATE deliberation_room_branch_heads SET status=?,closed_step_seq=COALESCE(?,closed_step_seq),idle_cycles=COALESCE(?,idle_cycles),updated_step_id=? WHERE room_id=? AND run_id=? AND branch_id=?").run(change.status, change.closedStepSeq, change.idleCycles ?? null, stepId, change.roomId, runId, branchId);
       if (changed.changes !== 1) throw new Error(`Room ${change.roomId} does not exist; cannot change status.`);
       roomRuntimeInputs.push({ runId, eventType: 'substream.room_status_changed', authority: 'authoritative', visibility: 'system', channel: 'proceeding', scope: 'substream', scopeId: change.roomId, ...(committedStepId === undefined ? {} : { committedStepId }), status: 'committed', summary: `Room status changed to ${change.status}.`, payload: { roomId: change.roomId, status: change.status, closedStepSeq: change.closedStepSeq } });
     }
@@ -230,12 +246,20 @@ export class SubstreamRepository {
 
   roomRow(runId: string, roomId: string): Record<string, unknown> | undefined {
     const { pred } = this.roomLineage(runId);
-    return this.db.prepare(`SELECT r.* FROM deliberation_rooms r JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.created_step_seq WHERE r.run_id=? AND r.id=? AND (r.created_step_seq IS NULL OR ${pred.sql})`).get(runId, roomId, ...pred.params) as Record<string, unknown> | undefined;
+    return this.db.prepare(`SELECT r.*,h.status AS status,h.latest_room_seq AS latest_room_seq,h.turns_used AS turns_used,h.idle_cycles AS idle_cycles,h.closed_step_seq AS closed_step_seq
+      FROM deliberation_rooms r
+      JOIN deliberation_room_branch_heads h ON h.run_id=r.run_id AND h.room_id=r.id AND h.branch_id=(SELECT active_branch_id FROM runs WHERE id=r.run_id)
+      JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.created_step_seq
+      WHERE r.run_id=? AND r.id=? AND (r.created_step_seq IS NULL OR ${pred.sql})`).get(runId, roomId, ...pred.params) as Record<string, unknown> | undefined;
   }
 
   roomRows(runId: string): Array<Record<string, unknown>> {
     const { pred } = this.roomLineage(runId);
-    return this.db.prepare(`SELECT r.* FROM deliberation_rooms r JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.created_step_seq WHERE r.run_id=? AND (r.created_step_seq IS NULL OR ${pred.sql}) ORDER BY r.created_step_seq,r.id`).all(runId, ...pred.params) as Array<Record<string, unknown>>;
+    return this.db.prepare(`SELECT r.*,h.status AS status,h.latest_room_seq AS latest_room_seq,h.turns_used AS turns_used,h.idle_cycles AS idle_cycles,h.closed_step_seq AS closed_step_seq
+      FROM deliberation_rooms r
+      JOIN deliberation_room_branch_heads h ON h.run_id=r.run_id AND h.room_id=r.id AND h.branch_id=(SELECT active_branch_id FROM runs WHERE id=r.run_id)
+      JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.created_step_seq
+      WHERE r.run_id=? AND (r.created_step_seq IS NULL OR ${pred.sql}) ORDER BY r.created_step_seq,r.id`).all(runId, ...pred.params) as Array<Record<string, unknown>>;
   }
 
   /**
@@ -273,9 +297,9 @@ export class SubstreamRepository {
     documentRevisions: Array<Record<string, unknown>>;
     documentCount: number;
   } {
-    const ACTIVE = "status IN ('forming','active','idle_for_cycle')";
+    const activeStatuses = new Set(['forming', 'active', 'idle_for_cycle']);
     const { pred } = this.roomLineage(runId);
-    const rooms = this.db.prepare(`SELECT r.* FROM deliberation_rooms r JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.created_step_seq WHERE r.run_id=? AND r.parent_session_id=? AND r.${ACTIVE} AND (r.created_step_seq IS NULL OR ${pred.sql}) ORDER BY r.created_step_seq,r.id`).all(runId, parentSessionId, ...pred.params) as Array<Record<string, unknown>>;
+    const rooms = this.roomRows(runId).filter((room) => room.parent_session_id === parentSessionId && activeStatuses.has(String(room.status)));
     const roomIds = rooms.map((row) => String(row.id));
     if (roomIds.length === 0) {
       // The roomless-turn gate reads COMMITTED opportunities even while no
@@ -285,16 +309,16 @@ export class SubstreamRepository {
       const opportunities = this.db.prepare('SELECT * FROM delegate_action_opportunities WHERE run_id=? AND cycle=? ORDER BY window_id,delegate_id,id').all(runId, cycle) as Array<Record<string, unknown>>;
       return {
         rooms,
-        memberships: [], presence: this.db.prepare(`SELECT p.* FROM delegate_room_presence p JOIN resolution_steps s ON s.run_id=p.run_id AND s.step_seq=p.updated_step_seq WHERE p.run_id=? AND (p.updated_step_seq IS NULL OR ${pred.sql}) ORDER BY p.delegate_id`).all(runId, ...pred.params) as Array<Record<string, unknown>>,
+        memberships: [], presence: this.roomPresence(runId),
         runtime: [], budgets: [], latestMessages: [], opportunities, schedulerDecisionCount: 0, wakes: [],
         workspaceLinks: [], documents: [], documentRevisions: [], documentCount: (this.db.prepare(`SELECT COUNT(*) AS n FROM committee_documents d JOIN resolution_steps s ON s.id=d.created_step_id WHERE d.run_id=? AND (d.created_step_id IS NULL OR ${pred.sql})`).get(runId, ...pred.params) as { n: number }).n,
       };
     }
     const placeholders = roomIds.map(() => '?').join(',');
     const roomScope = `room_id IN (${placeholders})`;
-    const memberships = this.db.prepare(`SELECT m.* FROM deliberation_room_memberships m JOIN deliberation_rooms r ON r.id=m.room_id AND r.run_id=? JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=m.joined_step_seq WHERE m.${roomScope} AND (m.joined_step_seq IS NULL OR ${pred.sql}) ORDER BY m.room_id,m.delegate_id,m.id`).all(runId, ...roomIds, ...pred.params) as Array<Record<string, unknown>>;
-    const runtime = this.db.prepare(`SELECT t.* FROM room_participant_runtime t JOIN resolution_steps s ON s.run_id=t.run_id AND s.step_seq=t.updated_step_seq WHERE t.${roomScope} AND (t.updated_step_seq IS NULL OR ${pred.sql}) ORDER BY t.room_id,t.delegate_id,t.id`).all(...roomIds, ...pred.params) as Array<Record<string, unknown>>;
-    const budgets = this.db.prepare(`SELECT * FROM deliberation_room_cycle_budgets WHERE ${roomScope} AND cycle=? ORDER BY room_id,id`).all(...roomIds, cycle) as Array<Record<string, unknown>>;
+    const memberships = this.roomMemberships(runId).filter((row) => roomIds.includes(String(row.room_id)));
+    const runtime = this.roomRuntimeRows(runId).filter((row) => roomIds.includes(String(row.room_id)));
+    const budgets = this.roomCycleBudgets(runId).filter((row) => roomIds.includes(String(row.room_id)) && Number(row.cycle) === cycle);
     // One latest message per room — a windowed rank, never the full thread.
     const latestMessages = this.db.prepare(`SELECT m.* FROM (
       SELECT mm.*, ROW_NUMBER() OVER (PARTITION BY mm.room_id ORDER BY mm.room_seq DESC, mm.id DESC) AS rn
@@ -304,8 +328,8 @@ export class SubstreamRepository {
     const workspaceLinks = this.db.prepare(`SELECT w.* FROM document_workspace_links w JOIN resolution_steps s ON s.run_id=w.run_id AND s.step_seq=w.linked_at_step_seq WHERE w.${roomScope} AND (w.linked_at_step_seq IS NULL OR ${pred.sql}) ORDER BY w.document_id,w.room_id,w.id`).all(...roomIds, ...pred.params) as Array<Record<string, unknown>>;
     const opportunities = this.db.prepare('SELECT * FROM delegate_action_opportunities WHERE run_id=? AND cycle=? ORDER BY window_id,delegate_id,id').all(runId, cycle) as Array<Record<string, unknown>>;
     
-    const schedulerDecisionCount = (this.db.prepare('SELECT COUNT(*) AS n FROM room_scheduler_decisions WHERE run_id=? AND cycle=?').get(runId, cycle) as { n: number }).n;
-    const wakes = this.db.prepare('SELECT room_id, delegate_id, COUNT(*) AS count FROM room_wakes WHERE run_id=? AND cycle=? GROUP BY room_id, delegate_id ORDER BY room_id, delegate_id').all(runId, cycle) as Array<{ room_id: string; delegate_id: string; count: number }>;
+    const schedulerDecisionCount = (this.db.prepare(`SELECT COUNT(*) AS n FROM room_scheduler_decisions d JOIN resolution_steps s ON s.run_id=d.run_id AND s.step_seq=d.step_seq WHERE d.run_id=? AND d.parent_session_id=? AND d.${roomScope} AND ${pred.sql}`).get(runId, parentSessionId, ...roomIds, ...pred.params) as { n: number }).n;
+    const wakes = this.db.prepare(`SELECT w.room_id, w.delegate_id, COUNT(*) AS count FROM room_wakes w JOIN resolution_steps s ON s.run_id=w.run_id AND s.step_seq=w.step_seq WHERE w.run_id=? AND w.${roomScope} AND w.cycle=? AND ${pred.sql} GROUP BY w.room_id, w.delegate_id ORDER BY w.room_id, w.delegate_id`).all(runId, ...roomIds, cycle, ...pred.params) as Array<{ room_id: string; delegate_id: string; count: number }>;
     const documentIds = [...new Set([
       ...workspaceLinks.map((row) => String(row.document_id)).filter(Boolean),
       ...rooms.map((row) => String(row.primary_document_id ?? '')).filter(Boolean),
@@ -322,7 +346,7 @@ export class SubstreamRepository {
     return {
       rooms,
       memberships,
-      presence: this.db.prepare('SELECT * FROM delegate_room_presence WHERE run_id=? ORDER BY delegate_id').all(runId) as Array<Record<string, unknown>>,
+      presence: this.roomPresence(runId),
       workspaceLinks,
       runtime,
       budgets,
@@ -350,26 +374,21 @@ export class SubstreamRepository {
     discoverableRooms: Array<{ id: string; title: string; access: string }>;
   } {
     const { pred } = this.roomLineage(runId);
-    const room = this.db.prepare(`SELECT r.* FROM deliberation_rooms r JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.created_step_seq WHERE r.run_id=? AND r.id=? AND (r.created_step_seq IS NULL OR ${pred.sql})`).get(runId, roomId, ...pred.params) as Record<string, unknown> | undefined;
-    const membership = room ? this.db.prepare(`SELECT m.* FROM deliberation_room_memberships m JOIN deliberation_rooms r ON r.id=m.room_id AND r.run_id=? JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=m.joined_step_seq WHERE m.room_id=? AND m.delegate_id=? AND (m.joined_step_seq IS NULL OR ${pred.sql})`).get(runId, roomId, delegateId, ...pred.params) as Record<string, unknown> | undefined : undefined;
-    const presence = this.db.prepare(`SELECT p.* FROM delegate_room_presence p JOIN resolution_steps s ON s.run_id=p.run_id AND s.step_seq=p.updated_step_seq WHERE p.run_id=? AND p.delegate_id=? AND (p.updated_step_seq IS NULL OR ${pred.sql})`).get(runId, delegateId, ...pred.params) as Record<string, unknown> | undefined;
-    const runtime = room ? this.db.prepare(`SELECT t.* FROM room_participant_runtime t JOIN resolution_steps s ON s.run_id=t.run_id AND s.step_seq=t.updated_step_seq WHERE t.room_id=? AND t.delegate_id=? AND (t.updated_step_seq IS NULL OR ${pred.sql})`).get(roomId, delegateId, ...pred.params) as Record<string, unknown> | undefined : undefined;
+    const room = this.roomRow(runId, roomId);
+    const membership = room ? this.roomMemberships(runId, roomId).find((row) => row.delegate_id === delegateId) : undefined;
+    const presence = this.roomPresence(runId).find((row) => row.delegate_id === delegateId);
+    const runtime = room ? this.roomRuntimeRows(runId, roomId).find((row) => row.delegate_id === delegateId) : undefined;
     const latestMessage = room ? this.db.prepare(`SELECT m.* FROM deliberation_room_messages m JOIN resolution_steps s ON s.id=m.committed_step_id WHERE m.run_id=? AND m.room_id=? AND (m.committed_step_id IS NULL OR ${pred.sql}) ORDER BY m.room_seq DESC, m.id DESC LIMIT 1`).get(runId, roomId, ...pred.params) as Record<string, unknown> | undefined : undefined;
     let primaryDocumentRevision: number | null = null;
     if (room && room.primary_document_id !== null && room.primary_document_id !== undefined) {
       const revision = this.db.prepare(`SELECT r.revision FROM committee_document_revisions r JOIN resolution_steps s ON s.id = r.committed_step_id WHERE r.document_id=? AND (r.committed_step_id IS NULL OR ${pred.sql}) ORDER BY r.revision DESC LIMIT 1`).get(String(room.primary_document_id), ...pred.params) as { revision: number } | undefined;
       primaryDocumentRevision = revision ? revision.revision : null;
     }
-    const discoverableRooms = this.db.prepare(`
-      SELECT r.id, r.title, r.access FROM deliberation_rooms r
-      JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.created_step_seq
-      WHERE r.run_id=? AND r.status='active' AND r.access != 'invite_only' AND r.id != ? AND (r.created_step_seq IS NULL OR ${pred.sql})
-        AND NOT EXISTS (
-          SELECT 1 FROM deliberation_room_memberships m
-          WHERE m.room_id = r.id AND m.delegate_id = ?
-        )
-      ORDER BY r.created_step_seq, r.id LIMIT 50
-    `).all(runId, roomId, ...pred.params, delegateId) as Array<{ id: string; title: string; access: string }>;
+    const discoverableRooms = this.roomRows(runId)
+      .filter((candidate) => candidate.status === 'active' && candidate.access !== 'invite_only' && candidate.id !== roomId)
+      .filter((candidate) => !this.roomMemberships(runId, String(candidate.id)).some((member) => member.delegate_id === delegateId))
+      .slice(0, 50)
+      .map((candidate) => ({ id: String(candidate.id), title: String(candidate.title), access: String(candidate.access) }));
     return { room, membership, presence, runtime, latestMessage, primaryDocumentRevision, discoverableRooms };
   }
 
@@ -412,34 +431,31 @@ export class SubstreamRepository {
   }
 
   roomMemberships(runId: string, roomId?: string): Array<Record<string, unknown>> {
-    const { pred } = this.roomLineage(runId);
     return roomId === undefined
-      ? this.db.prepare(`SELECT m.* FROM deliberation_room_memberships m JOIN deliberation_rooms r ON r.id=m.room_id AND r.run_id=? JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.created_step_seq WHERE (r.created_step_seq IS NULL OR ${pred.sql}) ORDER BY m.room_id,m.delegate_id,m.id`).all(runId, ...pred.params) as Array<Record<string, unknown>>
-      : this.db.prepare(`SELECT m.* FROM deliberation_room_memberships m JOIN deliberation_rooms r ON r.id=m.room_id AND r.run_id=? JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.created_step_seq WHERE m.room_id=? AND (r.created_step_seq IS NULL OR ${pred.sql}) ORDER BY m.delegate_id,m.id`).all(runId, roomId, ...pred.params) as Array<Record<string, unknown>>;
+      ? this.db.prepare('SELECT h.*,NULL AS id,NULL AS created_at FROM deliberation_room_membership_branch_heads h WHERE h.run_id=? AND h.branch_id=(SELECT active_branch_id FROM runs WHERE id=?) ORDER BY h.room_id,h.delegate_id').all(runId, runId) as Array<Record<string, unknown>>
+      : this.db.prepare('SELECT h.*,NULL AS id,NULL AS created_at FROM deliberation_room_membership_branch_heads h WHERE h.run_id=? AND h.branch_id=(SELECT active_branch_id FROM runs WHERE id=?) AND h.room_id=? ORDER BY h.delegate_id').all(runId, runId, roomId) as Array<Record<string, unknown>>;
   }
 
   roomPresence(runId: string): Array<Record<string, unknown>> {
-    const { pred } = this.roomLineage(runId);
-    return this.db.prepare(`SELECT p.* FROM delegate_room_presence p JOIN resolution_steps s ON s.run_id=p.run_id AND s.step_seq=p.updated_step_seq WHERE p.run_id=? AND (p.updated_step_seq IS NULL OR ${pred.sql}) ORDER BY p.delegate_id`).all(runId, ...pred.params) as Array<Record<string, unknown>>;
+    return this.db.prepare('SELECT * FROM delegate_room_presence_branch_heads WHERE run_id=? AND branch_id=(SELECT active_branch_id FROM runs WHERE id=?) ORDER BY delegate_id').all(runId, runId) as Array<Record<string, unknown>>;
   }
 
   roomRuntimeRows(runId: string, roomId?: string): Array<Record<string, unknown>> {
-    const { pred } = this.roomLineage(runId);
     return roomId === undefined
-      ? this.db.prepare(`SELECT t.* FROM room_participant_runtime t JOIN resolution_steps s ON s.run_id=t.run_id AND s.step_seq=t.updated_step_seq WHERE t.run_id=? AND (t.updated_step_seq IS NULL OR ${pred.sql}) ORDER BY t.room_id,t.delegate_id,t.id`).all(runId, ...pred.params) as Array<Record<string, unknown>>
-      : this.db.prepare(`SELECT t.* FROM room_participant_runtime t JOIN resolution_steps s ON s.run_id=t.run_id AND s.step_seq=t.updated_step_seq WHERE t.run_id=? AND t.room_id=? AND (t.updated_step_seq IS NULL OR ${pred.sql}) ORDER BY t.delegate_id,t.id`).all(runId, roomId, ...pred.params) as Array<Record<string, unknown>>;
+      ? this.db.prepare('SELECT h.*,NULL AS id FROM room_participant_runtime_branch_heads h WHERE h.run_id=? AND h.branch_id=(SELECT active_branch_id FROM runs WHERE id=?) ORDER BY h.room_id,h.delegate_id').all(runId, runId) as Array<Record<string, unknown>>
+      : this.db.prepare('SELECT h.*,NULL AS id FROM room_participant_runtime_branch_heads h WHERE h.run_id=? AND h.branch_id=(SELECT active_branch_id FROM runs WHERE id=?) AND h.room_id=? ORDER BY h.delegate_id').all(runId, runId, roomId) as Array<Record<string, unknown>>;
   }
 
   roomCycleBudgets(runId: string, roomId?: string): Array<Record<string, unknown>> {
     return roomId === undefined
-      ? this.db.prepare('SELECT * FROM deliberation_room_cycle_budgets WHERE run_id=? ORDER BY room_id,cycle,id').all(runId) as Array<Record<string, unknown>>
-      : this.db.prepare('SELECT * FROM deliberation_room_cycle_budgets WHERE run_id=? AND room_id=? ORDER BY cycle,id').all(runId, roomId) as Array<Record<string, unknown>>;
+      ? this.db.prepare('SELECT h.*,NULL AS id FROM deliberation_room_cycle_budget_branch_heads h WHERE h.run_id=? AND h.branch_id=(SELECT active_branch_id FROM runs WHERE id=?) ORDER BY h.room_id,h.cycle').all(runId, runId) as Array<Record<string, unknown>>
+      : this.db.prepare('SELECT h.*,NULL AS id FROM deliberation_room_cycle_budget_branch_heads h WHERE h.run_id=? AND h.branch_id=(SELECT active_branch_id FROM runs WHERE id=?) AND h.room_id=? ORDER BY h.cycle').all(runId, runId, roomId) as Array<Record<string, unknown>>;
   }
 
   /** §corrective S10 (§12.7): one room's budgets for ONE cycle — the UI
    * only needs the current cycle, never the run's full budget history. */
   roomCycleBudgetsFor(runId: string, roomId: string, cycle: number): Array<Record<string, unknown>> {
-    return this.db.prepare('SELECT * FROM deliberation_room_cycle_budgets WHERE run_id=? AND room_id=? AND cycle=? ORDER BY id').all(runId, roomId, cycle) as Array<Record<string, unknown>>;
+    return this.db.prepare('SELECT h.*,NULL AS id FROM deliberation_room_cycle_budget_branch_heads h WHERE h.run_id=? AND h.branch_id=(SELECT active_branch_id FROM runs WHERE id=?) AND h.room_id=? AND h.cycle=?').all(runId, runId, roomId, cycle) as Array<Record<string, unknown>>;
   }
 
   roomSchedulerDecisions(runId: string): Array<Record<string, unknown>> {
@@ -462,8 +478,8 @@ export class SubstreamRepository {
   countActiveRooms(runId: string, sessionId: string | null): number {
     const { pred } = this.roomLineage(runId);
     const row = sessionId === null
-      ? this.db.prepare(`SELECT COUNT(*) AS n FROM deliberation_rooms r JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.created_step_seq WHERE r.run_id=? AND (r.created_step_seq IS NULL OR ${pred.sql}) AND r.status IN ('forming','active','idle_for_cycle')`).get(runId, ...pred.params) as { n: number }
-      : this.db.prepare(`SELECT COUNT(*) AS n FROM deliberation_rooms r JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.created_step_seq WHERE r.run_id=? AND r.parent_session_id=? AND (r.created_step_seq IS NULL OR ${pred.sql}) AND r.status IN ('forming','active','idle_for_cycle')`).get(runId, sessionId, ...pred.params) as { n: number };
+      ? this.db.prepare(`SELECT COUNT(*) AS n FROM deliberation_room_branch_heads h JOIN deliberation_rooms r ON r.id=h.room_id JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.created_step_seq WHERE h.run_id=? AND h.branch_id=(SELECT active_branch_id FROM runs WHERE id=?) AND (r.created_step_seq IS NULL OR ${pred.sql}) AND h.status IN ('forming','active','idle_for_cycle')`).get(runId, runId, ...pred.params) as { n: number }
+      : this.db.prepare(`SELECT COUNT(*) AS n FROM deliberation_room_branch_heads h JOIN deliberation_rooms r ON r.id=h.room_id JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.created_step_seq WHERE h.run_id=? AND h.branch_id=(SELECT active_branch_id FROM runs WHERE id=?) AND r.parent_session_id=? AND (r.created_step_seq IS NULL OR ${pred.sql}) AND h.status IN ('forming','active','idle_for_cycle')`).get(runId, runId, sessionId, ...pred.params) as { n: number };
     return row.n;
   }
 
@@ -476,13 +492,11 @@ export class SubstreamRepository {
   }
 
   countActiveRoomMembers(runId: string, roomId: string): number {
-    const { pred } = this.roomLineage(runId);
-    return (this.db.prepare(`SELECT COUNT(*) AS n FROM deliberation_room_memberships m JOIN deliberation_rooms r ON r.id=m.room_id JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.created_step_seq WHERE r.run_id=? AND m.room_id=? AND (r.created_step_seq IS NULL OR ${pred.sql}) AND m.status=?`).get(runId, roomId, ...pred.params, 'active') as { n: number }).n;
+    return (this.db.prepare("SELECT COUNT(*) AS n FROM deliberation_room_membership_branch_heads WHERE run_id=? AND branch_id=(SELECT active_branch_id FROM runs WHERE id=?) AND room_id=? AND status='active'").get(runId, runId, roomId) as { n: number }).n;
   }
 
   activeMembersByRoom(runId: string): Array<{ roomId: string; n: number }> {
-    const { pred } = this.roomLineage(runId);
-    return this.db.prepare(`SELECT m.room_id AS roomId, COUNT(*) AS n FROM deliberation_room_memberships m JOIN deliberation_rooms r ON r.id=m.room_id JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.created_step_seq WHERE r.run_id=? AND (r.created_step_seq IS NULL OR ${pred.sql}) AND m.status=? GROUP BY m.room_id`).all(runId, ...pred.params, 'active') as Array<{ roomId: string; n: number }>;
+    return this.db.prepare("SELECT room_id AS roomId, COUNT(*) AS n FROM deliberation_room_membership_branch_heads WHERE run_id=? AND branch_id=(SELECT active_branch_id FROM runs WHERE id=?) AND status='active' GROUP BY room_id").all(runId, runId) as Array<{ roomId: string; n: number }>;
   }
 
   documentHead(runId: string, documentId: string): Record<string, unknown> | undefined {

@@ -79,6 +79,7 @@ export function signalsFor(eventType: string, payload: Record<string, unknown>):
     case 'control.stop_requested':
     case 'control.resume_requested':
     case 'control.continue_deferred_requested':
+    case 'control.continue_delegate_requested':
       return ['run.control_updated'];
     case 'session.draft_resolution_presentation_opened':
     case 'session.draft_resolution_presentation_closed':

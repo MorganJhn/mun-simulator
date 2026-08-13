@@ -120,6 +120,25 @@ describe('§8.5 durable identity allocation', () => {
     store.close();
   });
 
+  it('integrity verifies every allocator namespace and rejects a sequence behind a persisted identity', async () => {
+    const { store, runId } = await boot('alloc-integrity-heads');
+    const delegate = store.delegates(runId)[0]!;
+    const now = new Date().toISOString();
+    const stepId = `${runId}_step_000001`;
+    store.db.prepare('INSERT INTO resolution_steps(id,run_id,step_seq,type,status,summary,created_at,completed_at) VALUES(?,?,?,?,?,?,?,?)')
+      .run(stepId, runId, 1, 'bootstrap', 'committed', 'identity fixture', now, now);
+    store.db.prepare('INSERT INTO committee_documents(id,run_id,created_by_delegate_id,owner_delegate_id,document_type,status,edit_mode,title,topic,visibility_scope,workflow_kind,current_revision,created_step_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(`doc_${runId}_000007`, runId, delegate.id, delegate.id, 'working_paper', 'draft', 'editable', 'T', 'T', 'committee', 'standard', 1, stepId, now, now);
+
+    store.db.prepare("UPDATE run_identity_sequences SET next_ordinal=7 WHERE run_id=? AND namespace='committee_document'").run(runId);
+    expect(store.integrity(runId).checks.identitySequenceHeadsValid).toBe(false);
+
+    store.db.prepare("UPDATE run_identity_sequences SET next_ordinal=8 WHERE run_id=? AND namespace='committee_document'").run(runId);
+    store.db.prepare("DELETE FROM run_identity_sequences WHERE run_id=? AND namespace='document_operation_batch'").run(runId);
+    expect(store.integrity(runId).checks.identitySequenceHeadsValid).toBe(false);
+    store.close();
+  });
+
   it('rollback→fork never re-issues an abandoned document ordinal', async () => {
     const { store, app, runId } = await boot('alloc-fork');
     // The mock engine reserves document ordinals as it advances; capture the

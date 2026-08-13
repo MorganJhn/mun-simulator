@@ -11,6 +11,8 @@ import { sha256Canonical } from '../../domain/src/canonical-json.js';
 import { Xoshiro128StarStar } from '../../domain/src/prng.js';
 import { relative, resolve } from 'node:path';
 import type { Sqlite } from './repositories.js';
+import { IDENTITY_NAMESPACES, type IdentityNamespace } from './identity-repository.js';
+import { visibleLineageOf, visibleLineagePredicate } from './visible-lineage.js';
 
 export class IntegrityVerifier {
   constructor(
@@ -209,28 +211,57 @@ export class IntegrityVerifier {
     JOIN json_each(json_extract(cp.manifest_json,'$.artifactHeads.documents')) doc ON doc.value->>'id'=h.document_id
     WHERE h.run_id=? AND NOT EXISTS (
       SELECT 1 FROM resolution_steps s WHERE s.run_id=h.run_id AND s.branch_id=h.branch_id AND s.branch_step_seq>cp.step_seq)
-      AND (CAST(doc.value->>'currentRevision' AS INTEGER)!=h.current_revision OR COALESCE(doc.value->>'status',doc.value->>'editMode','') NOT IN ('',h.status))`).get(runId,runId) as { n: number };
+      AND (
+        COALESCE(doc.value->>'status', 'draft') IS NOT h.status OR
+        COALESCE(doc.value->>'editMode', 'editable') IS NOT h.edit_mode OR
+        COALESCE(doc.value->>'title', '') IS NOT h.title OR
+        COALESCE(doc.value->>'topic', '') IS NOT h.topic OR
+        COALESCE(CAST(doc.value->>'currentRevision' AS INTEGER), 0) IS NOT h.current_revision OR
+        CAST(doc.value->>'submittedRevision' AS INTEGER) IS NOT h.submitted_revision OR
+        doc.value->>'submittedContentHash' IS NOT h.submitted_content_hash OR
+        doc.value->>'submittedStepId' IS NOT h.submitted_step_id OR
+        doc.value->>'reviewedStepId' IS NOT h.reviewed_step_id OR
+        doc.value->>'approvedStepId' IS NOT h.approved_step_id OR
+        doc.value->>'rejectionCode' IS NOT h.rejection_code OR
+        doc.value->>'rejectionSummary' IS NOT h.rejection_summary OR
+        doc.value->>'assignedSymbol' IS NOT h.assigned_symbol
+      )`).get(runId,runId) as { n: number };
   const branchHeadSnapshotsConsistent=docHeadMismatch.n===0;
-  // activeLineageHeadsExist: every document created on the active lineage
-  // (or with legacy NULL creation — the mirror era) must own a head row on
-  // the run's ACTIVE branch. Missing head = the fail-closed invariant broke.
+  // activeLineageHeadsExist: only documents whose creation step is visible
+  // on the active lineage require an active head. An abandoned-only document
+  // remains valid audit history without being fabricated onto a child branch.
+  const documentLineage = visibleLineageOf(this.db, runId);
+  const documentLineagePredicate = visibleLineagePredicate('s', documentLineage);
   const missingActiveHeads=this.db.prepare(`SELECT COUNT(*) AS n FROM committee_documents d
-    WHERE d.run_id=? AND NOT EXISTS (
-      SELECT 1 FROM committee_document_branch_heads h
-      WHERE h.run_id=d.run_id AND h.branch_id=(SELECT active_branch_id FROM runs WHERE id=d.run_id) AND h.document_id=d.id)`).get(runId) as { n: number };
+    LEFT JOIN resolution_steps s ON s.id=d.created_step_id
+    WHERE d.run_id=? AND (d.created_step_id IS NULL OR (${documentLineagePredicate.sql}))
+      AND NOT EXISTS (
+        SELECT 1 FROM committee_document_branch_heads h
+        WHERE h.run_id=d.run_id AND h.branch_id=(SELECT active_branch_id FROM runs WHERE id=d.run_id) AND h.document_id=d.id)`)
+    .get(runId, ...documentLineagePredicate.params) as { n: number };
   const activeLineageHeadsExist=missingActiveHeads.n===0;
   // commandStateEvidenceBranchSafe: every command-state row belongs to a
   // branch of THIS run (explicit check; the FK already guards dangling ids).
   const crossRunStates=this.db.prepare('SELECT COUNT(*) AS n FROM timeline_command_states c WHERE c.run_id=? AND NOT EXISTS (SELECT 1 FROM run_timeline_branches b WHERE b.id=c.branch_id AND b.run_id=c.run_id)').get(runId) as { n: number };
   const commandStateEvidenceBranchSafe=crossRunStates.n===0;
-  // identitySequenceHeadsValid: sequence heads never rewind below what the
-  // namespace tables already consumed, and never below 1.
-  const seqViolations=this.db.prepare(`SELECT COUNT(*) AS n FROM run_identity_sequences s
-    WHERE s.run_id=? AND (s.next_ordinal<1 OR
-      (s.namespace='timeline_branch' AND s.next_ordinal<=COALESCE((SELECT MAX(ordinal) FROM run_timeline_branches WHERE run_id=s.run_id),0)) OR
-      (s.namespace='preparation_round' AND s.next_ordinal<=COALESCE((SELECT MAX(ordinal) FROM preparation_rounds WHERE run_id=s.run_id),0)) OR
-      (s.namespace='delegate_control_assignment' AND s.next_ordinal<=(SELECT COUNT(*) FROM delegate_control_assignments WHERE run_id=s.run_id)))`).get(runId) as { n: number };
-  const identitySequenceHeadsValid=seqViolations.n===0;
+  // identitySequenceHeadsValid: every durable allocator has a sequence row,
+  // and no row rewinds below any ordinal already persisted in its namespace.
+  const identityRows = this.db.prepare('SELECT namespace,next_ordinal FROM run_identity_sequences WHERE run_id=?').all(runId) as Array<{ namespace: string; next_ordinal: number }>;
+  const identityHeads = new Map(identityRows.map((row) => [row.namespace, row.next_ordinal]));
+  const maxIdentityOrdinal: Record<IdentityNamespace, number> = {
+    committee_document: (this.db.prepare('SELECT COALESCE(MAX(CAST(substr(id,-6) AS INTEGER)),0) AS n FROM committee_documents WHERE run_id=?').get(runId) as { n: number }).n,
+    committee_session: (this.db.prepare('SELECT COALESCE(MAX(CAST(substr(id,-6) AS INTEGER)),0) AS n FROM committee_sessions WHERE run_id=?').get(runId) as { n: number }).n,
+    deliberation_room: (this.db.prepare('SELECT COALESCE(MAX(CAST(substr(id,-6) AS INTEGER)),0) AS n FROM deliberation_rooms WHERE run_id=?').get(runId) as { n: number }).n,
+    draft_resolution_question: (this.db.prepare("SELECT COALESCE(MAX(CAST(substr(substr(id, instr(id, '_ses_') + 5), 1, 3) AS INTEGER)),0) AS n FROM draft_resolution_questions WHERE run_id=?").get(runId) as { n: number }).n,
+    timeline_branch: (this.db.prepare('SELECT COALESCE(MAX(ordinal),0) AS n FROM run_timeline_branches WHERE run_id=?').get(runId) as { n: number }).n,
+    delegate_control_assignment: (this.db.prepare('SELECT COUNT(*) AS n FROM delegate_control_assignments WHERE run_id=?').get(runId) as { n: number }).n,
+    preparation_round: (this.db.prepare('SELECT COALESCE(MAX(ordinal),0) AS n FROM preparation_rounds WHERE run_id=?').get(runId) as { n: number }).n,
+    document_operation_batch: (this.db.prepare('SELECT COALESCE(MAX(CAST(substr(batch_id,-6) AS INTEGER)),0) AS n FROM committee_document_operations WHERE run_id=?').get(runId) as { n: number }).n,
+  };
+  const identitySequenceHeadsValid = IDENTITY_NAMESPACES.every((namespace) => {
+    const next = identityHeads.get(namespace);
+    return next !== undefined && next >= 1 && next > maxIdentityOrdinal[namespace];
+  });
   const checks={foreignKeys:fk,quickCheck:quick,continuousSteps,continuousEvents,continuousPublicEvents:continuousPublic,eventsHaveCommittedStep:committed.n===0,cursorsWithinTranscript:cursor.n===0,snapshotHashes,sourceHashes,memoryRevisionHashes,exportHashes,committedAttemptsHaveOnlyTerminalActivities,noCommittedAttemptHasScheduledActivities,activityTypeMatchesResolutionPurpose,runHasScenarioSnapshot:hasScenarioSnapshot.n>0,runHasControlRow:hasControlRow.n>0,runHasStreamSequence:hasStreamSequence.n>0,runHasInitialSnapshot:hasInitialSnapshot.n>0,runHasAllDelegates:hasAllDelegates,runHasPreparationSessions:hasPreparationSessions.n>0,runSourcesComplete,activeAttemptMatchesControl,liveWorkerLeaseIsConsistent,completedRunHasNoRunningControl,failedRunRequiresRecovery,commitLeaseWasValid,attemptStateBeforeHashMatches,committedActivitiesHaveTerminalTraceNodes,globalIdsAreCollisionSafe,retryRowsArePreserved,streamCursorIsMonotonic,projectionVersionMatches,projectionRowsNeverRegress,entityQueriesAreRunScoped,publicProjectionContainsNoPrivateData,scenarioSnapshotHashValid,randomDrawsReproduce,oneActiveControllerPerDelegate,humanOpportunityHasNoActiveWorkerAttempt,publicEventsContainNoPrincipalIdentity,sessionHistoryNeedsNoRepair,committedStepSnapshotsImmutable,branchHeadPointsToOwnLineage,runsStateMatchesActiveBranchHead,stateBeforeMatchesParentSnapshot,stateAfterHashMatchesSnapshot,inactiveBranchSnapshotSequencesContiguous,branchHeadSnapshotsConsistent,activeLineageHeadsExist,commandStateEvidenceBranchSafe,identitySequenceHeadsValid}; return { ok: Object.values(checks).every(Boolean), checks }; }
 
   private verifyExportHashes(runId:string,exports:Array<{path:string;content_hash:string}>,exportRoot:string):boolean{if(!exports.length)return true;const root=resolve(exportRoot);const directory=resolve(root,runId);if(relative(root,directory).startsWith('..')||!existsSync(directory))return false;const actualDirectory=realpathSync(directory);if(relative(realpathSync(root),actualDirectory).startsWith('..'))return false;return exports.every((item)=>{const target=resolve(directory,item.path);if(relative(directory,target).startsWith('..')||!existsSync(target))return false;const actual=realpathSync(target);if(relative(actualDirectory,actual).startsWith('..'))return false;return createHash('sha256').update(readFileSync(actual)).digest('hex')===item.content_hash;});}

@@ -128,6 +128,18 @@ export function requireAuthenticated(principal: RequestPrincipal | null): void {
   }
 }
 
+/** Require an authenticated principal that is allowed to access `runId`.
+ * Operators have the global scope; delegates receive scopes exclusively from
+ * authoritative active controller assignments. */
+export function requireRunAccess(principal: RequestPrincipal | null, runId: string): void {
+  if (principal === null) {
+    throw authError('principal_required', 'Authentication is required for this action.');
+  }
+  if (principal.kind === 'delegate' && !principal.runScopes.includes(runId)) {
+    throw authError('run_access_forbidden', 'This delegate is not authorized for the requested committee run.');
+  }
+}
+
 /** Require an authenticated operator principal with access to `runId`. */
 export function requireOperator(principal: RequestPrincipal | null, runId: string): void {
   if (principal === null) {

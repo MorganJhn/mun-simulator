@@ -601,6 +601,7 @@ function settleDocumentBatch(input: {
   const baseRevision = context.documentRevisions.get(documentId) ?? 0;
   const settlement = settleDocumentOperations({
     document,
+    branchId: run.activeBranchId ?? (() => { throw new Error('Document settlement requires an active branch.'); })(),
     content: context.documentContents.get(documentId)!,
     batches: [{ id: batchId, opportunityId: `opp_room_${run.id}_step_${String(stepSeq).padStart(10, '0')}_room_${roomId}_${delegate.id}`, documentId, primaryRoomId: roomId, delegateId: delegate.id, expectedDocumentRevision: expectedRevision, operations, rationale: input.rationale, canonicalHash: sha256Canonical({ documentId, expectedDocumentRevision: expectedRevision, operations }) }],
     existingConflicts: context.openConflicts.get(documentId) ?? [],

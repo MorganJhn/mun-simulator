@@ -51,11 +51,17 @@ function insertRoom(store: HarnessDatabase, runId: string, room: { id: string; a
   store.db.prepare(
     "INSERT INTO deliberation_rooms(id,run_id,kind,title,purpose,access,persistence,status,created_by_delegate_id,host_delegate_id,parent_session_id,primary_document_id,max_members,latest_room_seq,turns_used,total_turn_limit,idle_cycles,created_step_seq,closed_step_seq,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,?,0,?,NULL,'committed',?)",
   ).run(room.id, runId, 'negotiation', room.title, 'Purpose', room.access, 'persistent', 'active', room.createdBy, room.createdBy, null, null, 4, 10, stepSeq, now());
+  const branchId = (store.db.prepare('SELECT active_branch_id AS branchId FROM runs WHERE id=?').get(runId) as { branchId: string }).branchId;
+  store.db.prepare('INSERT INTO deliberation_room_branch_heads(run_id,branch_id,room_id,status,latest_room_seq,turns_used,idle_cycles,closed_step_seq,updated_step_id) VALUES(?,?,?,?,0,0,0,NULL,NULL)')
+    .run(runId, branchId, room.id, 'active');
 }
 
 function insertMembership(store: HarnessDatabase, runId: string, id: string, roomId: string, delegateId: string, stepSeq: number): void {
   store.db.prepare("INSERT INTO deliberation_room_memberships(id,room_id,delegate_id,role,status,invited_by_delegate_id,joined_step_seq,left_step_seq,created_at) VALUES(?,?,?,?,?,?,?,NULL,?)")
     .run(id, roomId, delegateId, 'member', 'active', null, stepSeq, now());
+  const branchId = (store.db.prepare('SELECT active_branch_id AS branchId FROM runs WHERE id=?').get(runId) as { branchId: string }).branchId;
+  store.db.prepare('INSERT INTO deliberation_room_membership_branch_heads(run_id,branch_id,room_id,delegate_id,role,status,invited_by_delegate_id,joined_step_seq,left_step_seq,updated_step_id) VALUES(?,?,?,?,?,?,NULL,?,NULL,NULL)')
+    .run(runId, branchId, roomId, delegateId, 'member', 'active', stepSeq);
 }
 
 async function setup(): Promise<{ store: HarnessDatabase; app: HarnessApplication; runId: string; delegateA: { id: string }; delegateB: { id: string }; stepId: string; root: string }> {
@@ -80,9 +86,11 @@ async function setup(): Promise<{ store: HarnessDatabase; app: HarnessApplicatio
   insertRoom(store, run.id, { id: 'room_open', access: 'open', title: 'Open corridor', createdBy: delegateA.id }, 1);
   // A direct note from A to B (delegate_messages row, as a committed
   // direct-note effect writes it).
+  const noteRun = store.getRun(run.id)!;
+  const noteStepId = store.latestCommittedStepId(run.id) as string;
   store.db.prepare(
-    "INSERT INTO delegate_messages(id,run_id,context_kind,context_id,sender_delegate_id,recipient_kind,recipient_json,subject,text,text_hash,author_controller_type,author_principal_id,author_invocation_id,created_at,committed_step_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-  ).run('note_a_to_b', run.id, 'direct', null, delegateA.id, 'delegate', JSON.stringify({ delegateId: delegateB.id }), 'Direct note', 'Sensitive direct message from A', 'hash-note', 'human', 'principal-a', null, now(), stepId);
+    "INSERT INTO delegate_messages(id,run_id,context_kind,context_id,sender_delegate_id,recipient_kind,recipient_json,subject,text,text_hash,author_controller_type,author_principal_id,author_invocation_id,created_at,branch_id,branch_step_seq,committed_step_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+  ).run('note_a_to_b', run.id, 'direct', null, delegateA.id, 'delegate', JSON.stringify({ delegateId: delegateB.id }), 'Direct note', 'Sensitive direct message from A', 'hash-note', 'human', 'principal-a', null, now(), noteRun.activeBranchId, noteRun.stepSeq, noteStepId);
   // A human-controlled participation submission for delegate B.
   store.db.prepare(
     "INSERT INTO delegate_action_submissions(id,run_id,opportunity_id,delegate_id,action_type,payload_json,payload_hash,expected_step_seq,expected_phase,expected_opportunity_revision,principal_id,command_id,status,committed_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",

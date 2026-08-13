@@ -71,6 +71,7 @@ export class CommandReservationRepository {
     }
     const record = this.get(input.commandId);
     if (!record) return { kind: 'conflict' };
+    if (record.runId !== input.runId || record.commandType !== input.commandType) return { kind: 'conflict' };
     if (record.requestHash !== input.requestHash) return { kind: 'conflict' };
     if (record.status === 'completed') return { kind: 'replay_completed', result: record.result };
     if (record.status === 'failed') return { kind: 'replay_failed', failure: record.failure };
@@ -131,9 +132,10 @@ export class CommandReservationRepository {
     return { ...lease, leaseExpiresAt: expires };
   }
 
-  /** Legacy non-lease path: a caller that already created the durable
-   * outcome records it as a completed reservation (idempotent replay). */
-  recordCompleted(commandId: string, runId: string | null, commandType: string, result: unknown): void {
-    this.db.prepare('INSERT OR IGNORE INTO command_reservations(command_id,run_id,command_type,request_hash,status,holder_token,lease_generation,lease_expires_at,result_json,failure_json,created_at,completed_at) VALUES(?,?,?,?,?,NULL,0,NULL,?,NULL,?,?)').run(commandId, runId, commandType, '', 'completed', JSON.stringify(result), now(), now());
+  /** Legacy non-lease path: callers must still persist the immutable request
+   * identity that makes a later replay safe. */
+  recordCompleted(commandId: string, runId: string | null, commandType: string, requestHash: string, result: unknown): void {
+    if (requestHash.trim() === '') throw new Error('A command reservation requires a non-empty request hash.');
+    this.db.prepare('INSERT OR IGNORE INTO command_reservations(command_id,run_id,command_type,request_hash,status,holder_token,lease_generation,lease_expires_at,result_json,failure_json,created_at,completed_at) VALUES(?,?,?,?,?,NULL,0,NULL,?,NULL,?,?)').run(commandId, runId, commandType, requestHash, 'completed', JSON.stringify(result), now(), now());
   }
 }

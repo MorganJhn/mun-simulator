@@ -308,6 +308,7 @@ export interface DocumentRepository {
  * the delegate may retry once the document is editable again. */
 export interface DocumentOperationRepository {
   hasResolvedDuplicate(
+    runId: string,
     documentId: string,
     delegateId: string,
     operationHash: string,

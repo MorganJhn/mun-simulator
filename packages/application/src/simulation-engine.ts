@@ -421,7 +421,8 @@ export class SimulationEngine {
     return this.applyCommit(run,state,{type:'preparation.round_completed',summary:'Preparation round completed',phase:'preparation',events,effects});
   }
   private preparationReview(run:RunView,state:State):CommitResult{
-    const intervention=this.store.preparation.consumeGlobalIntervention(run.id);
+    if (!this.attempt) throw new Error('Preparation review intervention consumption requires an attempt context.');
+    const intervention=this.store.preparation.consumeGlobalIntervention(run.id, this.attempt.attemptId);
     if(intervention?.kind==='return_for_revision'){
       const revising=new Set(this.store.preparation.overview(run.id).delegates.filter((delegate)=>delegate.status==='validation_flagged').map((delegate)=>delegate.delegateId));
       state.prepared=state.prepared.filter((delegateId)=>!revising.has(delegateId));

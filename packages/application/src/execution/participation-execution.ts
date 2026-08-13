@@ -29,6 +29,7 @@ import type { RoomContextOverride } from './prompt-context.js';
 export type DeferredAnswer = { deferred: true; blockingReason: 'awaiting_delegate_input' | 'delegate_paused' };
 export const isDeferredAnswer = (value: unknown): value is DeferredAnswer =>
   typeof value === 'object' && value !== null && (value as { deferred?: unknown }).deferred === true;
+const DELEGATE_PAUSE_ABORT = Symbol('delegate_pause');
 
 /** Normalize a human/assisted submission payload to the typed terminal tool
  * call for its action kind. The payload is either a full tool call
@@ -383,7 +384,7 @@ export class ParticipationExecutionService {
     const sessionId = (this.store.state(run.id) as { activeSession: { id: string } | null }).activeSession?.id ?? null;
     const required = requiredDelegateIds ?? this.requiredDelegatesForWindow(windowKind);
     const context = this.buildWindowContext(run, windowKind, opportunityId, sessionId);
-    const { window, created } = this.delegateControl.openWindow(run.id, windowKind, windowKind === 'motion_intent' || windowKind === 'procedural_vote' ? 'all_required' : 'deadline', sessionId, ctx.intendedStepSeq, required, opportunityId, context);
+    const { window, created } = this.delegateControl.openWindow(run.id, windowKind, windowKind === 'motion_intent' || windowKind === 'procedural_vote' ? 'all_required' : 'deadline', sessionId, ctx.intendedStepSeq, required, opportunityId, context, ctx.attemptId);
     if (created) {
       // §Phase-7: durable opportunities are announced on the public
       // stream — no private data (the window is not delegate-scoped).
@@ -416,8 +417,9 @@ export class ParticipationExecutionService {
       if (kind) kinds.add(kind);
     }
     const settlements: NonNullable<CommitEffects['participationWindowSettlements']> = [];
+    if (!run.activeBranchId) return settlements;
     for (const kind of kinds) {
-      const id = `win_${run.id}_${kind}_${ctx.intendedStepSeq}`;
+      const id = `win_${run.id}_${run.activeBranchId}_${kind}_${ctx.intendedStepSeq}`;
       const window = this.delegateControl.window(run.id, id);
       if (window && window.status === 'open') settlements.push({ id, status });
     }
@@ -437,8 +439,9 @@ export class ParticipationExecutionService {
   windowSettlementsForKinds(ctx: AttemptContext, run: RunView, kinds: readonly ParticipationWindowKind[], status: 'settled' | 'cancelled'): NonNullable<CommitEffects['participationWindowSettlements']> {
     if (!this.delegateControl) return [];
     const settlements: NonNullable<CommitEffects['participationWindowSettlements']> = [];
+    if (!run.activeBranchId) return settlements;
     for (const kind of kinds) {
-      const id = `win_${run.id}_${kind}_${ctx.intendedStepSeq}`;
+      const id = `win_${run.id}_${run.activeBranchId}_${kind}_${ctx.intendedStepSeq}`;
       const window = this.delegateControl.window(run.id, id);
       if (window && window.status === 'open') settlements.push({ id, status });
     }
@@ -481,12 +484,15 @@ export class ParticipationExecutionService {
     const pauseController = new AbortController();
     const watcher = setInterval(() => {
       const current = this.store.delegateExecutionControl.observe(run.id, delegate.id);
-      if (current.controlRevision > observed.controlRevision && current.desiredState === 'paused') pauseController.abort();
+      if (current.controlRevision > observed.controlRevision && current.desiredState === 'paused') pauseController.abort(DELEGATE_PAUSE_ABORT);
     }, 200);
     try {
-      return await this.toolLoop.runToolLoop(ctx, run, delegate, reason, opportunityId, 0, 0, 0, pointsEnabled, pauseController.signal);
+      const result = await this.toolLoop.runToolLoop(ctx, run, delegate, reason, opportunityId, 0, 0, 0, pointsEnabled, pauseController.signal);
+      const beforeCommit = this.store.delegateExecutionControl.observe(run.id, delegate.id);
+      if (beforeCommit.controlRevision > observed.controlRevision && beforeCommit.desiredState === 'paused') return { deferred: true, blockingReason: 'delegate_paused' };
+      return result;
     } catch (error) {
-      if (pauseController.signal.aborted) return { deferred: true, blockingReason: 'delegate_paused' };
+      if (pauseController.signal.reason === DELEGATE_PAUSE_ABORT) return { deferred: true, blockingReason: 'delegate_paused' };
       throw error;
     } finally {
       clearInterval(watcher);
@@ -525,7 +531,8 @@ export class ParticipationExecutionService {
       };
     }
     if (this.delegateControl.controllerTypeOf(run.id, delegate.id) === 'assisted') {
-      const suggestion = await this.toolLoop.runToolLoop(ctx, run, delegate, reason, opportunityId);
+      const suggestion = await this.delegateToolLoop(ctx, run, delegate, reason, opportunityId);
+      if (isDeferredAnswer(suggestion)) return suggestion;
       const call = suggestion.toolCalls[0];
       if (call) this.delegateControl.recordSuggestion(run.id, delegate.id, reason, opportunityId, call.name, call.arguments);
     }

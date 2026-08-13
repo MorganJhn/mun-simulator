@@ -86,6 +86,9 @@ export class ConferenceOperationsService {
     if (!channel.memberDelegateIds.includes(input.senderDelegateId)) throw new ValidationError('The sender is not a channel member.', 'invalid_request');
     const committedStepId = this.repo.latestCommittedStepId(runId);
     if (committedStepId === null) throw new ValidationError('A committed procedural step is required before sending diplomatic messages.', 'invalid_request');
+    const run = this.store.getRun(runId);
+    const branchId = run?.activeBranchId;
+    if (run === undefined || branchId === null || branchId === undefined) throw new ValidationError('An active timeline branch is required before sending diplomatic messages.', 'invalid_request');
     const id = `dmsg_${randomUUID().replaceAll('-','')}`;
     const createdAt = new Date().toISOString();
     const recipients = channel.memberDelegateIds.filter((item) => item !== input.senderDelegateId);
@@ -99,6 +102,8 @@ export class ConferenceOperationsService {
         authorPrincipalId: author.principalId,
         authorInvocationId: author.invocationId,
         authorCommandId: author.commandId,
+        branchId,
+        branchStepSeq: run.stepSeq + 1,
         committedStepId, createdAt,
       });
       recipients.forEach((recipientId) => this.repo.insertDelivery({

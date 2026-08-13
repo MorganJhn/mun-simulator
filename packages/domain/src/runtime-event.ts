@@ -202,6 +202,7 @@ export type ControlEventType =
   | 'control.stop_requested'
   | 'control.resume_requested'
   | 'control.continue_deferred_requested'
+  | 'control.continue_delegate_requested'
   | 'control.state_changed';
 
 export interface ControlEventPayload {

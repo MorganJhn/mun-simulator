@@ -17,17 +17,23 @@ taxonomy is:
 - **abandoned future** — a branch the run moved away from; preserved for
   audit, never fed back into simulation.
 
-Enforcement: `packages/application/src/lineage.ts` (taxonomy types),
-`packages/persistence/src/timeline-repository.ts` (branch-owned reads).
+Enforcement: `packages/persistence/src/visible-lineage.ts` (lineage
+predicates), `packages/persistence/src/timeline-repository.ts`
+(branch-owned reads).
 Tests: `tests/integration/timeline-branch-visibility.test.ts`
 (abandoned-future isolation), `tests/integration/history-normalization.test.ts`,
 `tests/integration/journey-guard.test.ts`.
 ## 2. Branch heads
 
-Mutable state families (speaking stats, memories, documents, rooms,
-participation windows, prompt context, active stream projection) are derived
-from the active branch head only. New-branch simulation must never observe
-abandoned-future state.
+Speaking stats, memories, documents, prompt context, and active stream
+projection are derived from the active branch head only. New-branch
+simulation must never observe abandoned-future state in those families.
+
+Deliberation-room runtime state (room status and sequence, membership,
+presence, participant runtime, and cycle budgets) is resolved from active
+branch heads. Room messages and scheduler reads are constrained to the active
+lineage, so abandoned-branch appends and wakes cannot affect a child branch.
+Participation windows carry explicit attempt/branch ownership.
 
 Enforcement: branch-sensitive repository methods take a lineage type rather
 than a bare run id; the stream projection and prompt context reads filter by
@@ -50,22 +56,23 @@ atomically; lease loss aborts in-flight provider work; a stale worker cannot
 open new expensive work. The commit fence is authoritative — local
 coordinator idleness is never a completion condition.
 
-Enforcement: `packages/application/src/execution/fenced-authority.ts`,
-heartbeat failure path, lease-loss abort in the tool loop.
+Enforcement: `packages/application/src/execution/attempt-lifecycle.ts`,
+`packages/application/src/execution/provider-invocation.ts`, and the
+`run_control` lease operations in `packages/persistence/src/control-repository.ts`.
 Tests: `tests/integration/lease-loss-abort.test.ts`,
 `tests/integration/attempt-terminalization.test.ts`,
 `tests/integration/control-mode.test.ts`.
 
 ## 5. Command reservation
 
-All commands (Journey, control, chair, substream) share one generic
-reservation/idempotency infrastructure: same key + same request replays,
-same key + different request conflicts, expired owners are safely taken
-over, and a stale owner cannot terminalize a command.
+Create-run uses the generic reservation/idempotency infrastructure: same key
++ same request replays, same key + different request conflicts, expired owners
+are safely taken over, and a stale owner cannot terminalize a command.
+Journey, control, chair, and substream commands still use the older
+`application_commands` mechanism and are not yet covered by this invariant.
 
-Enforcement: `packages/application/src/create-run-idempotency.ts` and the
-generic reservation store; completion uses durable conditions, never
-`localCoordinator.waitForIdle`.
+Enforcement: `packages/application/src/create-run-idempotency.ts` and
+`packages/persistence/src/command-reservation-repository.ts`.
 Tests: `tests/integration/idempotency.test.ts`,
 `tests/integration/export-idempotency.test.ts`,
 `tests/integration/control-plane.test.ts`.
@@ -89,11 +96,11 @@ Durable IDs come from one atomic allocator. No runtime allocation from
 `COUNT`, `MAX+1`, `.length`, or rollbackable counters; existing populated
 databases received a safe backfill; abandoned identities are never reused.
 
-Enforcement: `packages/application/src/id-allocator.ts` (atomic,
+Enforcement: `packages/persistence/src/identity-repository.ts` (atomic,
 persistent), architecture checker `check-architecture.mjs` (bans
 collection-size-derived ID construction outside the documented allowlist),
 migration 15 era fixtures in `tests/fixtures/migrations/`.
-Tests: `tests/integration/migrations.test.ts`, `tests/unit/id-allocator.test.ts`.
+Tests: `tests/integration/migrations.test.ts`, `tests/integration/identity-allocation.test.ts`.
 
 ## 8. Extension execution safety
 

@@ -79,7 +79,8 @@ export class ProviderInvocationService {
         preparationTask = selection.task;
         this.store.preparation.setDelegateStatus(run.id, delegate.id, 'working', selection.task);
         this.store.preparation.updateTask({ runId: run.id, delegateId: delegate.id, task: selection.task, status: 'working', selectionReason: selection.reason });
-        const intervention = this.store.preparation.consumeNextIntervention(run.id, delegate.id);
+        if (!ctx) throw new Error('Preparation intervention consumption requires an attempt context.');
+        const intervention = this.store.preparation.consumeNextIntervention(run.id, delegate.id, ctx.attemptId);
         invocationMessages.push({ role: 'user', content: `Preparation monitor: focus this opportunity on ${selection.task.replaceAll('_', ' ')}. Maintain useful work already completed in other preparation artifacts.${intervention?.kind === 'nudge' && intervention.text ? ` Operator nudge: ${String(intervention.text)}` : ''}` });
         this.store.preparation.appendSegment({ runId: run.id, delegateId: delegate.id, invocationId, channel: 'scheduler', ordinal: 0, content: `Focus: ${selection.task.replaceAll('_', ' ')} (${selection.reason}).`, status: 'complete', relativeStartMs: 0, relativeEndMs: 0 });
       }

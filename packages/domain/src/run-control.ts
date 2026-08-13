@@ -36,7 +36,7 @@ export interface RunControlView {
    * authoritative deferred-execution predicate: an open window with an open
    * opportunity for a human/assisted-controlled delegate who has not
    * responded. */
-  blockingReason?: 'awaiting_delegate_input' | null;
+  blockingReason?: 'awaiting_delegate_input' | 'delegate_paused' | null;
   /** §audit CTRL-02: the first-class blocking state (full shape). */
   blockingState?: RunBlockingState;
 }
@@ -52,5 +52,8 @@ export type RunBlockingState =
       windowId: string;
       delegateIds: string[];
       actionKind: string;
+    }
+  | {
+      kind: 'delegate_paused';
+      delegateIds: string[];
     };
-

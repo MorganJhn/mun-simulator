@@ -9,6 +9,7 @@ function fixture(): { store: HarnessDatabase; repository: PreparationRepository;
   store.db.prepare("INSERT INTO runs(id,scenario_snapshot_id,mode,seed,status,phase,step_seq,config_json,state_json,error,created_at,updated_at) VALUES (?,?,?,?,?,?,0,'{}','{}',NULL,?,?)").run(runId, 'snap_prep', 'mock', 'seed', 'running', 'preparation', createdAt, createdAt);
   store.db.prepare('INSERT INTO run_delegates(id,run_id,country,roster_position) VALUES(?,?,?,?)').run('del_fr', runId, 'France', 1);
   store.db.prepare('INSERT INTO run_delegates(id,run_id,country,roster_position) VALUES(?,?,?,?)').run('del_ke', runId, 'Kenya', 2);
+  store.db.prepare("INSERT INTO step_attempts(id,run_id,intended_step_seq,phase_before,resolution_type,status,worker_owner,worker_epoch,retry_ordinal,first_stream_seq,started_at) VALUES(?,?,1,'preparation','preparation','running','test-worker',1,1,1,?)").run('attempt_fixture', runId, createdAt);
   return { store, repository: new PreparationRepository(store.db), runId };
 }
 
@@ -37,7 +38,7 @@ describe('PreparationRepository', () => {
     repository.ensureRun(runId, 10_000);
 
     repository.queueIntervention({ runId, delegateId: 'del_fr', kind: 'nudge', task: 'conference_notes', text: 'Build speaking notes.', commandId: 'cmd_1' });
-    expect(repository.consumeNextIntervention(runId, 'del_fr')).toMatchObject({ kind: 'nudge', task: 'conference_notes' });
+    expect(repository.consumeNextIntervention(runId, 'del_fr', 'attempt_fixture')).toMatchObject({ kind: 'nudge', task: 'conference_notes' });
 
     repository.extendBudget(runId, 'del_fr', 2_000, 'cmd_2', 'Operator top-up');
     repository.appendSegment({ runId, delegateId: 'del_fr', invocationId: null, channel: 'operator', ordinal: 0, content: 'Continue with notes.', status: 'complete', relativeStartMs: 0, relativeEndMs: 0 });
@@ -49,6 +50,33 @@ describe('PreparationRepository', () => {
     expect(feed.items).toHaveLength(1);
     expect(feed.items[0]).toMatchObject({ delegateId: 'del_fr', channel: 'operator', content: 'Continue with notes.' });
     expect(feed.nextAfter).toBeTypeOf('number');
+  });
+
+  it('requeues only the intervention consumed by the abandoned attempt', () => {
+    const { store, repository, runId } = fixture();
+    repository.ensureRun(runId, 10_000);
+    const createdAt = '2026-08-11T00:00:00.000Z';
+    store.db.prepare("INSERT INTO step_attempts(id,run_id,intended_step_seq,phase_before,resolution_type,status,worker_owner,worker_epoch,retry_ordinal,first_stream_seq,started_at) VALUES(?,?,?,'preparation','preparation','running','test-worker',?,1,1,?)")
+      .run('attempt_committed', runId, 2, 2, createdAt);
+    store.db.prepare("INSERT INTO step_attempts(id,run_id,intended_step_seq,phase_before,resolution_type,status,worker_owner,worker_epoch,retry_ordinal,first_stream_seq,started_at) VALUES(?,?,?,'preparation','preparation','running','test-worker',?,1,1,?)")
+      .run('attempt_abandoned', runId, 3, 3, createdAt);
+    const consume = (delegateId: string, attemptId: string) => repository.consumeNextIntervention(runId, delegateId, attemptId);
+
+    repository.queueIntervention({ runId, delegateId: 'del_fr', kind: 'nudge', task: 'conference_notes', text: 'Keep the first draft.', commandId: 'cmd_committed' });
+    expect(consume('del_fr', 'attempt_committed')).toMatchObject({ kind: 'nudge' });
+    repository.queueIntervention({ runId, delegateId: 'del_fr', kind: 'nudge', task: 'conference_notes', text: 'Revise the speaking notes.', commandId: 'cmd_abandoned' });
+    expect(consume('del_fr', 'attempt_abandoned')).toMatchObject({ kind: 'nudge' });
+    repository.queueIntervention({ runId, delegateId: null, kind: 'continue', commandId: 'cmd_global_committed' });
+    expect(repository.consumeGlobalIntervention(runId, 'attempt_committed')).toMatchObject({ kind: 'continue' });
+
+    store.abandonAttemptRecords(runId, 'attempt_abandoned');
+
+    const rows = store.db.prepare('SELECT command_id,status,consumed_attempt_id FROM preparation_interventions WHERE run_id=? ORDER BY command_id').all(runId) as Array<{ command_id: string; status: string; consumed_attempt_id: string | null }>;
+    expect(rows).toEqual([
+      { command_id: 'cmd_abandoned', status: 'queued', consumed_attempt_id: null },
+      { command_id: 'cmd_committed', status: 'consumed', consumed_attempt_id: 'attempt_committed' },
+      { command_id: 'cmd_global_committed', status: 'consumed', consumed_attempt_id: 'attempt_committed' },
+    ]);
   });
 
   it('records deterministic preparation rounds and per-delegate outcomes', () => {

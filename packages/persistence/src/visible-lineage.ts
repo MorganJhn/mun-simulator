@@ -69,7 +69,7 @@ export function visibleStepIdJoin(alias: string, rowAlias: string, column: strin
   const pred = visibleLineagePredicate(alias, lineage);
   const nullClause = nullOk ? ` OR ${rowAlias}.${column} IS NULL` : '';
   return {
-    join: `JOIN resolution_steps ${alias} ON ${alias}.id = ${rowAlias}.${column}`,
+    join: `${nullOk ? 'LEFT JOIN' : 'JOIN'} resolution_steps ${alias} ON ${alias}.id = ${rowAlias}.${column}`,
     on: `(${pred.sql}${nullClause})`,
     params: pred.params,
   };
@@ -80,7 +80,7 @@ export function visibleStepSeqJoin(alias: string, rowAlias: string, column: stri
   const pred = visibleLineagePredicate(alias, lineage);
   const nullClause = nullOk ? ` OR ${rowAlias}.${column} IS NULL` : '';
   return {
-    join: `JOIN resolution_steps ${alias} ON ${alias}.run_id = ${rowAlias}.run_id AND ${alias}.step_seq = ${rowAlias}.${column}`,
+    join: `${nullOk ? 'LEFT JOIN' : 'JOIN'} resolution_steps ${alias} ON ${alias}.run_id = ${rowAlias}.run_id AND ${alias}.step_seq = ${rowAlias}.${column}`,
     on: `(${pred.sql}${nullClause})`,
     params: pred.params,
   };

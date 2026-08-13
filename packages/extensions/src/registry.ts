@@ -107,10 +107,10 @@ export class HarnessExtensionRegistry {
     validateBase(manifest);
     if (this.settingManifests.has(manifest.id)) throw new Error(`Extension id is already registered: ${manifest.id}`);
     if (this.globalIds.has(manifest.id)) throw new Error(`Extension id is already registered in another kind: ${manifest.id}`);
-    this.globalIds.add(manifest.id);
     if (!manifest.section.trim()) throw new Error(`Setting ${manifest.id} needs a section.`);
     if (manifest.kind === 'select' && (!manifest.options?.length)) throw new Error(`Setting ${manifest.id} of kind select needs options.`);
     if (manifest.kind !== 'select' && manifest.options?.length) throw new Error(`Setting ${manifest.id} of kind ${manifest.kind} cannot have options.`);
+    this.globalIds.add(manifest.id);
     this.settingManifests.set(manifest.id, manifest);
   }
 

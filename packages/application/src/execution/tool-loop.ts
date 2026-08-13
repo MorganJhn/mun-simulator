@@ -295,7 +295,9 @@ export class ToolLoopService {
                 const proposal = service.settleAndStageDocumentOperations({ runId: run.id, delegateId: delegate.id, documentId: existing.id, opportunityId, rationale: 'Agent preparation position-paper revision', operations, context: 'preparation', controllerType: 'delegate', attemptId: links.attemptId, activityId: links.activityId, invocationId: mutationInvocationId });
                 ctx.staged.applyDocumentRevision(proposal.effects);
                 ctx.stagedEvents.push(...proposal.events);
-                toolResult = { ok: true, data: { staged: true, documentId: existing.id, revision: existing.currentRevision + 1 } };
+                const revision = proposal.effects.documentRevisionCreates?.find((item) => item.documentId === existing.id)?.revision;
+                if (revision === undefined) throw new Error('Position-paper revision allocation did not produce a committed revision.');
+                toolResult = { ok: true, data: { staged: true, documentId: existing.id, revision } };
               }
             }
           } catch (error) {

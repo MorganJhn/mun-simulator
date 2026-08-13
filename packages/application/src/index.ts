@@ -216,7 +216,7 @@ export class HarnessApplication {
     // authoritative deferred-execution predicate, never from
     // settlementPolicy === 'all_required'.
     const blockingState = this.participation.blockingStateFor(runId);
-    return { ...control, blockingReason: blockingState.kind === 'awaiting_delegate_input' ? 'awaiting_delegate_input' : null, blockingState };
+    return { ...control, blockingReason: blockingState.kind === 'none' ? null : blockingState.kind, blockingState };
   }
   /** Phase E (§29.4): internal deferred wake — resumes execution after a
    * deferred participation window's required human responses are complete,
@@ -226,6 +226,13 @@ export class HarnessApplication {
    * required responses are still missing. */
   continueDeferred(runId: string): void {
     this.runs.applyControl(runId, 'continue_deferred');
+  }
+  setDelegateExecutionState(runId: string, delegateId: string, desiredState: 'paused' | 'running') {
+    this.getRun(runId);
+    if (!this.store.delegates(runId).some((delegate) => delegate.id === delegateId)) throw new NotFoundError('Delegate not found');
+    this.store.delegateExecutionControl.command(runId, delegateId, desiredState, desiredState === 'paused' ? 'operator_pause' : 'operator_continue');
+    if (desiredState === 'running') this.runs.continueDelegate(runId);
+    return this.store.delegateExecutionControl.observe(runId, delegateId);
   }
   createRun(input: CreateRunInput, commandId?: string, lease?: CommandReservationLease): Promise<RunView> {
     return this.runs.createRun(input, commandId, lease);
@@ -482,14 +489,11 @@ export class HarnessApplication {
     const submitted = this.documents.submitDocument({ runId, documentId: current.document.id, delegateId, opportunityId: `opp_pos_submit_${runId}_${delegateId}`, submittedRevision: current.document.currentRevision, contentHash: revision.contentHash });
     this.commitDocumentProposal(runId, 'document.submitted', 'document.submitted', submitted.events, submitted.effects);
   }
-  async executeCommand(runId: string, commandId: string, type: 'advance_one_step'|'run_to_pause'|'pause'|'recover'|'export', audience?: 'public' | 'operator_audit'): Promise<unknown> {
+  async executeCommand(runId: string, commandId: string, type: 'advance_one_step'|'run_to_pause'|'pause'|'recover'|'export'): Promise<unknown> {
     // An unknown run is a 404, never an FK-constraint 500 from the command row.
     if (!this.getRun(runId)) throw new NotFoundError('Run not found');
     // §17: command records with canonical request hash; repeats replay.
-    // §post-remediation Revision A: the export audience participates in the
-    // canonical hash, so a repeated key with a different audience is a
-    // conflict, never a silent replay across projections.
-    const request = { runId, type, ...(audience !== undefined ? { audience } : {}) };
+    const request = { runId, type };
     const record = this.store.getCommandRecord(commandId);
     if (record) {
       const requestHash = sha256Canonical(request);
@@ -511,7 +515,7 @@ export class HarnessApplication {
       else if (type === 'run_to_pause') { this.runs.applyControl(runId, 'start_auto', 'boundary'); await this.coordinator.waitForIdle(runId); result = this.getRun(runId); }
       else if (type === 'pause') { this.runs.applyControl(runId, 'pause_after_step'); result = this.getRun(runId); }
       else if (type === 'recover') { this.runs.applyControl(runId, 'recover'); result = this.getRun(runId); }
-      else result = this.exports.createExports(runId, undefined, audience ?? 'operator_audit');
+      else result = this.exports.createExports(runId, undefined, 'operator_audit');
       this.spine.catchUpFrom(runId);
       this.store.completeCommand(commandId, result);
       const run = this.getRun(runId);

@@ -49,11 +49,17 @@ function insertRoom(store: HarnessDatabase, runId: string, room: { id: string; k
   store.db.prepare(
     "INSERT INTO deliberation_rooms(id,run_id,kind,title,purpose,access,persistence,status,created_by_delegate_id,host_delegate_id,parent_session_id,primary_document_id,max_members,latest_room_seq,turns_used,total_turn_limit,idle_cycles,created_step_seq,closed_step_seq,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,?,0,?,NULL,'committed',?)",
   ).run(room.id, runId, room.kind, room.title, room.purpose, room.access, 'persistent', room.status, room.createdBy, room.host, null, null, room.maxMembers, room.totalTurnLimit, room.stepSeq, new Date().toISOString());
+  const branchId = (store.db.prepare('SELECT active_branch_id AS branchId FROM runs WHERE id=?').get(runId) as { branchId: string }).branchId;
+  store.db.prepare('INSERT INTO deliberation_room_branch_heads(run_id,branch_id,room_id,status,latest_room_seq,turns_used,idle_cycles,closed_step_seq,updated_step_id) VALUES(?,?,?,?,0,0,0,NULL,NULL)')
+    .run(runId, branchId, room.id, room.status);
 }
 
 function insertMembership(store: HarnessDatabase, runId: string, id: string, roomId: string, delegateId: string, stepSeq: number): void {
   store.db.prepare("INSERT INTO deliberation_room_memberships(id,room_id,delegate_id,role,status,invited_by_delegate_id,joined_step_seq,left_step_seq,created_at) VALUES(?,?,?,?,?,?,?,NULL,?)")
     .run(id, roomId, delegateId, 'member', 'active', null, stepSeq, new Date().toISOString());
+  const branchId = (store.db.prepare('SELECT active_branch_id AS branchId FROM runs WHERE id=?').get(runId) as { branchId: string }).branchId;
+  store.db.prepare('INSERT INTO deliberation_room_membership_branch_heads(run_id,branch_id,room_id,delegate_id,role,status,invited_by_delegate_id,joined_step_seq,left_step_seq,updated_step_id) VALUES(?,?,?,?,?,?,NULL,?,NULL,NULL)')
+    .run(runId, branchId, roomId, delegateId, 'member', 'active', stepSeq);
 }
 
 

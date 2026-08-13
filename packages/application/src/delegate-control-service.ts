@@ -87,8 +87,8 @@ export interface DelegateControlServiceContext {
 
 /** Windows are per-opportunity: the step key (intended step seq) keeps the
  * id deterministic and shared by every delegate loop of the same step. */
-function windowId(runId: string, kind: string, stepKey: string | number): string {
-  return `win_${runId}_${kind}_${stepKey}`;
+function windowId(runId: string, branchId: string, kind: string, stepKey: string | number): string {
+  return `win_${runId}_${branchId}_${kind}_${stepKey}`;
 }
 
 export class DelegateControlService {
@@ -221,7 +221,7 @@ export class DelegateControlService {
    * `opportunity_id` — the durable window id and the tool opportunity id
    * are distinct identities; `context` is the authoritative typed
    * execution context the client needs to build the terminal tool call. */
-  openWindow(runId: string, kind: ParticipationWindowKind, settlementPolicy: ParticipationWindowSettlementPolicy, sessionId: string | null = null, stepKey?: string | number, requiredDelegateIds: string[] = [], toolOpportunityId?: string, context?: ParticipationWindowContext): { window: ParticipationWindowView; created: boolean } {
+  openWindow(runId: string, kind: ParticipationWindowKind, settlementPolicy: ParticipationWindowSettlementPolicy, sessionId: string | null = null, stepKey?: string | number, requiredDelegateIds: string[] = [], toolOpportunityId?: string, context?: ParticipationWindowContext, openedAttemptId?: string): { window: ParticipationWindowView; created: boolean } {
     const run = this.store.getRun(runId);
     if (!run) throw Object.assign(new Error('Run not found'), { code: 'not_found' });
     // v2 Task 8 (§10.2): the step key is REQUIRED — a deterministic
@@ -232,10 +232,11 @@ export class DelegateControlService {
     if (stepKey === undefined) throw new Error(`Participation window ${kind} requires a step key.`);
     const rows = this.store.participationWindowRows(runId);
     const key = stepKey;
-    const id = windowId(runId, kind, key);
+    if (!run.activeBranchId) throw new Error(`Participation window ${kind} requires an active branch.`);
+    const id = windowId(runId, run.activeBranchId, kind, key);
     const existing = rows.find((row) => row.id === id);
     if (existing) return { window: this.windowView(existing, this.store.submissionResponderSets(runId)), created: false };
-    this.store.insertParticipationWindow({ id, runId, kind, phase: run.phase, sessionId, settlementPolicy, status: 'open', openedStepId: this.ctx.currentStepId(runId), requiredDelegateIds: JSON.stringify([...new Set(requiredDelegateIds)]), toolOpportunityId: toolOpportunityId ?? null, contextVersion: 1, contextJson: context === undefined ? '{}' : JSON.stringify(context) });
+    this.store.insertParticipationWindow({ id, runId, kind, phase: run.phase, sessionId, settlementPolicy, status: 'open', branchId: run.activeBranchId, openedAttemptId: openedAttemptId ?? null, openedStepId: this.ctx.currentStepId(runId), requiredDelegateIds: JSON.stringify([...new Set(requiredDelegateIds)]), toolOpportunityId: toolOpportunityId ?? null, contextVersion: 1, contextJson: context === undefined ? '{}' : JSON.stringify(context) });
     const row = this.store.participationWindowRows(runId).find((item) => item.id === id);
     if (!row) throw new Error(`Participation window ${id} not found`);
     return { window: this.windowView(row, this.store.submissionResponderSets(runId)), created: true };
@@ -925,8 +926,8 @@ export class DelegateControlService {
   // Direct notes
   // ---------------------------------------------------------------------------
 
-  /** A direct note is anchored to the latest committed step; it is distinct
-   * from deliberation-room messages and never enters the public projection. */
+  /** A direct note is branch-owned at the next branch position. It remains
+   * distinct from deliberation-room messages and never enters public state. */
   sendDirectNote(runId: string, input: DelegateMessageInput): Record<string, unknown> {
     const run = this.store.getRun(runId);
     if (!run) throw Object.assign(new Error('Run not found'), { code: 'not_found' });
@@ -934,6 +935,7 @@ export class DelegateControlService {
     if (!delegate) throw Object.assign(new Error('The sender is not on the roster.'), { code: 'invalid_request' });
     const stepId = this.ctx.currentStepId(runId);
     if (!stepId) throw Object.assign(new Error('No committed step anchors the note yet.'), { code: 'invalid_request' });
+    if (!run.activeBranchId) throw Object.assign(new Error('No active branch owns the note.'), { code: 'invalid_request' });
     const text = input.text.trim();
     if (!text || [...text].length > 4000) throw Object.assign(new Error('A note must contain between 1 and 4000 characters.'), { code: 'invalid_request' });
     if (input.subject !== undefined && [...input.subject].length > 160) throw Object.assign(new Error('A note subject cannot exceed 160 characters.'), { code: 'invalid_request' });
@@ -948,7 +950,8 @@ export class DelegateControlService {
     if ((input.recipientKind === 'delegate' || input.recipientKind === 'group') && recipientDelegateIds.length === 0) throw Object.assign(new Error('Select at least one delegate recipient.'), { code: 'invalid_request' });
     const rosterIds = new Set(this.store.delegates(runId).map((item) => item.id));
     if (recipientDelegateIds.some((id) => !rosterIds.has(id))) throw Object.assign(new Error('A note recipient is not on the roster.'), { code: 'invalid_request' });
-    const id = `note_${sha256Canonical({ runId, stepId, input: { ...input, text } }).slice(0, 24)}`;
+    const branchStepSeq = run.stepSeq + 1;
+    const id = `note_${sha256Canonical({ runId, branchId: run.activeBranchId, branchStepSeq, input: { ...input, text } }).slice(0, 24)}`;
     this.store.insertDelegateMessage({
       id,
       runId,
@@ -964,6 +967,8 @@ export class DelegateControlService {
       authorPrincipalId: null,
       authorInvocationId: null,
       authorCommandId: null,
+      branchId: run.activeBranchId,
+      branchStepSeq,
       committedStepId: stepId,
     });
     // One durable delivery row per delegate recipient. Chair-only notes keep

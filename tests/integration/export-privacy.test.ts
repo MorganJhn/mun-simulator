@@ -101,6 +101,7 @@ describe('public export allowlist (§12)', () => {
       senderDelegateId: first.id, recipientKind: 'delegate', recipientJson: JSON.stringify([delegates[1]!.id]),
       subject: 'confidential', text: NOTE_MARKER, textHash: createHash('sha256').update(NOTE_MARKER).digest('hex'),
       authorControllerType: 'human', authorPrincipalId: PRINCIPAL, authorInvocationId: null, authorCommandId: null,
+      branchId: store.getRun(runId)!.activeBranchId!, branchStepSeq: store.getRun(runId)!.stepSeq,
       committedStepId: committedStepId!,
     });
     // Research bank + conference notebook markers.

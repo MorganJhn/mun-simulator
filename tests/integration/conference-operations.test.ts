@@ -85,7 +85,7 @@ describe('conference operations (Phase D)', () => {
     expect(message!.textHash).toBe(sha256Canonical({ text }));
     expect(message!.textHash).not.toBe('operator');
     // Provenance row: controller type, principal, command persisted verbatim.
-    const row = store.db.prepare('SELECT text,text_hash,author_controller_type,author_principal_id,author_invocation_id,author_command_id,committed_step_id FROM delegate_messages WHERE id=?').get(message!.id) as Record<string, unknown>;
+    const row = store.db.prepare('SELECT text,text_hash,author_controller_type,author_principal_id,author_invocation_id,author_command_id,branch_id,branch_step_seq,committed_step_id FROM delegate_messages WHERE id=?').get(message!.id) as Record<string, unknown>;
     expect(row).toMatchObject({
       text,
       text_hash: sha256Canonical({ text }),
@@ -95,6 +95,9 @@ describe('conference operations (Phase D)', () => {
       author_command_id: 'cmd-42',
       committed_step_id: committedStepId,
     });
+    const activeRun = store.getRun(runId)!;
+    expect(row.branch_id).toBe(activeRun.activeBranchId);
+    expect(row.branch_step_seq).toBe(activeRun.stepSeq + 1);
     // One delivery per recipient (all members except the sender), bound to
     // the same committed step.
     const deliveries = store.db.prepare('SELECT recipient_delegate_id,delivered_step_id FROM delegate_message_deliveries WHERE message_id=? ORDER BY recipient_delegate_id').all(message!.id) as Array<{ recipient_delegate_id: string; delivered_step_id: string }>;
@@ -190,7 +193,7 @@ describe('conference operations (Phase D)', () => {
 describe('migration 046 (Phase D)', () => {
   it('a fresh database applies 046 and supports real DML with committed step ids', async () => {
     const { store, app, runId } = await setup('mig046-fresh');
-    expect(store.schemaVersion()).toBe(46);
+    expect(store.schemaVersion()).toBeGreaterThanOrEqual(46);
     await commitOneStep(app, runId);
     const stepId = (store.db.prepare('SELECT id FROM resolution_steps WHERE run_id=? ORDER BY step_seq DESC LIMIT 1').get(runId) as { id: string }).id;
     const delegates = store.delegates(runId);
@@ -238,7 +241,7 @@ describe('migration 046 (Phase D)', () => {
     legacy.close();
 
     const store = new HarnessDatabase(dbPath);
-    expect(store.schemaVersion()).toBe(46);
+    expect(store.schemaVersion()).toBeGreaterThanOrEqual(46);
     // Data survived the rebuild.
     expect((store.db.prepare('SELECT title FROM diplomatic_channels WHERE id=?').get('dip_045') as { title: string }).title).toBe('Legacy');
     expect((store.db.prepare('SELECT status FROM crisis_updates WHERE id=?').get('crisis_045') as { status: string }).status).toBe('active');

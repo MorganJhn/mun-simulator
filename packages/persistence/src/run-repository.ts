@@ -65,12 +65,10 @@ export class RunRepository {
       const fts = this.db.prepare('INSERT INTO source_chunks_fts(chunk_id,text) VALUES(?,?)');
       for (const source of input.scenario.sources) {
         sourceInsert.run(`src_${input.snapshotId}_${source.id}`, input.snapshotId, source.title, source.text, source.hash);
-        let offset = 0;
         for (const chunk of source.chunks) {
           const id = `chunk_${input.snapshotId}_${source.id}_${chunk.index}`;
-          chunkInsert.run(id, `src_${input.snapshotId}_${source.id}`, chunk.index, chunk.text, offset, offset + chunk.text.length);
+          chunkInsert.run(id, `src_${input.snapshotId}_${source.id}`, chunk.index, chunk.text, chunk.startOffset, chunk.endOffset);
           fts.run(id, chunk.text);
-          offset += chunk.text.length;
         }
       }
       // Preparation sessions (§15.1).
@@ -97,7 +95,7 @@ export class RunRepository {
           throw Object.assign(new Error('The create reservation was taken over while bootstrapping.'), { code: 'create_reservation_fenced' });
         }
       } else if (input.commandId !== undefined) {
-        this.reservations.recordCompleted(input.commandId, input.id, 'create_run', run);
+        this.reservations.recordCompleted(input.commandId, input.id, 'create_run', sha256Canonical({ scenarioId: input.config.scenarioId, mode: input.mode, seed: input.seed, config: input.config }), run);
       }
       return run;
     });

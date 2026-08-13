@@ -323,7 +323,37 @@ export class TimelineRepository {
     const delegateStats = (this.db.prepare(`SELECT d.id AS delegateId, COALESCE(s.speaking_count,0) AS speakingCount
       FROM run_delegates d LEFT JOIN delegate_branch_stats s ON s.run_id=d.run_id AND s.branch_id=? AND s.delegate_id=d.id
       WHERE d.run_id=? ORDER BY d.roster_position`).all(branchId, runId) as Array<{ delegateId: string; speakingCount: number }>);
-    return { documents, roles, memories, documentPolicy: policy ?? { draftResolutionCreationClosed: 0, deadlineStepId: null }, delegateStats };
+    const rooms = this.db.prepare('SELECT room_id AS roomId,status,latest_room_seq AS latestRoomSeq,turns_used AS turnsUsed,idle_cycles AS idleCycles,closed_step_seq AS closedStepSeq FROM deliberation_room_branch_heads WHERE run_id=? AND branch_id=? ORDER BY room_id').all(runId, branchId) as Array<Record<string, unknown>>;
+    const roomMemberships = this.db.prepare('SELECT room_id AS roomId,delegate_id AS delegateId,role,status,invited_by_delegate_id AS invitedByDelegateId,joined_step_seq AS joinedStepSeq,left_step_seq AS leftStepSeq FROM deliberation_room_membership_branch_heads WHERE run_id=? AND branch_id=? ORDER BY room_id,delegate_id').all(runId, branchId) as Array<Record<string, unknown>>;
+    const roomPresence = this.db.prepare('SELECT delegate_id AS delegateId,active_room_id AS activeRoomId,entered_at_room_seq AS enteredAtRoomSeq,updated_step_seq AS updatedStepSeq FROM delegate_room_presence_branch_heads WHERE run_id=? AND branch_id=? ORDER BY delegate_id').all(runId, branchId) as Array<Record<string, unknown>>;
+    const roomRuntime = this.db.prepare('SELECT room_id AS roomId,delegate_id AS delegateId,last_seen_room_seq AS lastSeenRoomSeq,last_spoke_room_seq AS lastSpokeRoomSeq,next_eligible_at AS nextEligibleAt,cooldown_until AS cooldownUntil,consecutive_turns AS consecutiveTurns,turns_used AS turnsUsed,wake_reasons_json AS wakeReasonsJson,status,updated_step_seq AS updatedStepSeq FROM room_participant_runtime_branch_heads WHERE run_id=? AND branch_id=? ORDER BY room_id,delegate_id').all(runId, branchId) as Array<Record<string, unknown>>;
+    const roomBudgets = this.db.prepare('SELECT room_id AS roomId,cycle,turn_budget AS turnBudget,turns_consumed AS turnsConsumed,stale_retries_used AS staleRetriesUsed,created_step_seq AS createdStepSeq FROM deliberation_room_cycle_budget_branch_heads WHERE run_id=? AND branch_id=? ORDER BY room_id,cycle').all(runId, branchId) as Array<Record<string, unknown>>;
+    return { documents, roles, memories, documentPolicy: policy ?? { draftResolutionCreationClosed: 0, deadlineStepId: null }, delegateStats, rooms, roomMemberships, roomPresence, roomRuntime, roomBudgets };
+  }
+
+  /** Copy the exact checkpoint aggregate into a new branch. These are current
+   * state heads, never mutations of the parent branch's audit rows. */
+  seedRoomBranchHeadsFromCheckpoint(runId: string, branchId: string, artifact: Record<string, unknown>): void {
+    for (const room of (artifact.rooms as Array<Record<string, unknown>> | undefined) ?? []) {
+      this.db.prepare('INSERT INTO deliberation_room_branch_heads(run_id,branch_id,room_id,status,latest_room_seq,turns_used,idle_cycles,closed_step_seq,updated_step_id) VALUES(?,?,?,?,?,?,?,?,NULL)')
+        .run(runId, branchId, room.roomId, room.status, room.latestRoomSeq, room.turnsUsed, room.idleCycles, room.closedStepSeq ?? null);
+    }
+    for (const member of (artifact.roomMemberships as Array<Record<string, unknown>> | undefined) ?? []) {
+      this.db.prepare('INSERT INTO deliberation_room_membership_branch_heads(run_id,branch_id,room_id,delegate_id,role,status,invited_by_delegate_id,joined_step_seq,left_step_seq,updated_step_id) VALUES(?,?,?,?,?,?,?,?,?,NULL)')
+        .run(runId, branchId, member.roomId, member.delegateId, member.role, member.status, member.invitedByDelegateId ?? null, member.joinedStepSeq ?? null, member.leftStepSeq ?? null);
+    }
+    for (const presence of (artifact.roomPresence as Array<Record<string, unknown>> | undefined) ?? []) {
+      this.db.prepare('INSERT INTO delegate_room_presence_branch_heads(run_id,branch_id,delegate_id,active_room_id,entered_at_room_seq,updated_step_seq,updated_step_id) VALUES(?,?,?,?,?,?,NULL)')
+        .run(runId, branchId, presence.delegateId, presence.activeRoomId ?? null, presence.enteredAtRoomSeq ?? null, presence.updatedStepSeq);
+    }
+    for (const runtime of (artifact.roomRuntime as Array<Record<string, unknown>> | undefined) ?? []) {
+      this.db.prepare('INSERT INTO room_participant_runtime_branch_heads(run_id,branch_id,room_id,delegate_id,last_seen_room_seq,last_spoke_room_seq,next_eligible_at,cooldown_until,consecutive_turns,turns_used,wake_reasons_json,status,updated_step_seq,updated_step_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)')
+        .run(runId, branchId, runtime.roomId, runtime.delegateId, runtime.lastSeenRoomSeq, runtime.lastSpokeRoomSeq ?? null, runtime.nextEligibleAt ?? null, runtime.cooldownUntil ?? null, runtime.consecutiveTurns, runtime.turnsUsed, runtime.wakeReasonsJson, runtime.status, runtime.updatedStepSeq);
+    }
+    for (const budget of (artifact.roomBudgets as Array<Record<string, unknown>> | undefined) ?? []) {
+      this.db.prepare('INSERT INTO deliberation_room_cycle_budget_branch_heads(run_id,branch_id,room_id,cycle,turn_budget,turns_consumed,stale_retries_used,created_step_seq,updated_step_id) VALUES(?,?,?,?,?,?,?,?,NULL)')
+        .run(runId, branchId, budget.roomId, budget.cycle, budget.turnBudget, budget.turnsConsumed, budget.staleRetriesUsed, budget.createdStepSeq);
+    }
   }
 
   /** §timeline-064 Task 1 (§3.3): reconstruct the speaking aggregate visible

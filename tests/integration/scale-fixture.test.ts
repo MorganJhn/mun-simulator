@@ -94,13 +94,14 @@ async function buildScaleRun(): Promise<{ store: HarnessDatabase; app: HarnessAp
     store.db.prepare(
       "INSERT INTO deliberation_rooms(id,run_id,kind,title,purpose,access,persistence,status,created_by_delegate_id,host_delegate_id,parent_session_id,primary_document_id,max_members,latest_room_seq,turns_used,total_turn_limit,idle_cycles,created_step_seq,closed_step_seq,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,?,0,1,NULL,'committed',?)",
     ).run('room_scale', run.id, 'negotiation', 'Scale room', 'Purpose', 'open', 'persistent', 'active', delegates[0]!.id, delegates[0]!.id, 'sess_scale', null, 4, 10, now());
-    store.db.prepare('UPDATE deliberation_rooms SET latest_room_seq=? WHERE id=?').run(ROOM_MESSAGES, 'room_scale');
+    store.db.prepare('INSERT INTO deliberation_room_branch_heads(run_id,branch_id,room_id,status,latest_room_seq,turns_used,idle_cycles,closed_step_seq,updated_step_id) VALUES(?,?,?,?,?,0,0,NULL,NULL)')
+      .run(run.id, store.timelines.activeBranch(run.id)!.id, 'room_scale', 'active', ROOM_MESSAGES);
     const insert = store.db.prepare(
-      "INSERT INTO deliberation_room_messages(id,run_id,room_id,room_seq,sender_delegate_id,text,text_hash,based_on_room_seq,reply_to_message_id,addressed_delegate_ids_json,referenced_document_ids_json,referenced_clause_ids_json,response_requested,controller_type,committed_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,NULL,'[]','[]','[]',0,'agent',?,?)",
+      "INSERT INTO deliberation_room_messages(id,run_id,branch_id,room_id,room_seq,sender_delegate_id,text,text_hash,based_on_room_seq,reply_to_message_id,addressed_delegate_ids_json,referenced_document_ids_json,referenced_clause_ids_json,response_requested,controller_type,committed_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,NULL,'[]','[]','[]',0,'agent',?,?)",
     );
     store.db.transaction(() => {
       for (let seq = 1; seq <= ROOM_MESSAGES; seq += 1) {
-        insert.run(`msg_${seq}`, run.id, 'room_scale', seq, delegates[seq % delegates.length]!.id, `Room message ${seq}`, `hash-${seq}`, 0, stepId, now());
+        insert.run(`msg_${seq}`, run.id, store.timelines.activeBranch(run.id)!.id, 'room_scale', seq, delegates[seq % delegates.length]!.id, `Room message ${seq}`, `hash-${seq}`, 0, stepId, now());
       }
     })();
   }

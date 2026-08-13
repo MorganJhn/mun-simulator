@@ -79,6 +79,7 @@ function batch(id: string, operations: DocumentOperation[], expectedDocumentRevi
 function settle(batches: DocumentOperationBatch[], overrides: { existingConflicts?: DocumentConflict[]; resolvedDuplicateHashes?: Set<string>; document?: CommitteeDocumentView; content?: ResolutionDocumentContent } = {}) {
   return settleDocumentOperations({
     document: overrides.document ?? documentView(),
+    branchId: 'branch_test',
     content: overrides.content ?? content(),
     batches,
     existingConflicts: overrides.existingConflicts ?? [],

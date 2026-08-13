@@ -83,6 +83,30 @@ async function boot() {
 }
 
 describe('API route-security matrix (§26)', () => {
+  it('rejects a delegate credential outside its authoritative run scope (§audit 32–34)', async () => {
+    const previousTokens = process.env.MUN_PRINCIPAL_TOKENS;
+    process.env.MUN_PRINCIPAL_TOKENS = JSON.stringify({ 'delegate-a': 'delegate-a-secret' });
+    try {
+      const { app, server } = await boot();
+      const runA = await app.createRun({ scenarioId: 'smoke-paros' });
+      const runB = await app.createRun({ scenarioId: 'smoke-paros' });
+      const delegateA = app.store.delegates(runA.id)[0]!;
+      app.assignDelegateController(runA.id, delegateA.id, 'human', 'delegate-a');
+
+      const response = await server.inject({
+        method: 'GET',
+        url: `/api/v2/runs/${runB.id}/substreams`,
+        headers: { authorization: 'Bearer delegate-a-secret' },
+      });
+
+      expect(response.statusCode).toBe(403);
+      await server.close();
+    } finally {
+      if (previousTokens === undefined) delete process.env.MUN_PRINCIPAL_TOKENS;
+      else process.env.MUN_PRINCIPAL_TOKENS = previousTokens;
+    }
+  });
+
   it('every registered route is classified: a valid operator token never receives 403', async () => {
     const { server } = await boot();
     const routes = parseRouteTable(server.printRoutes()).filter((route) => !SSE_PATHS.has(route.path));

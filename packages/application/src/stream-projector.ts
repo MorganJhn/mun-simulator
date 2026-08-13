@@ -97,16 +97,21 @@ export class CommitteeStreamProjector {
   }
 
   /** §timeline-064 Task 4 (§6.5): an event is active-lineage-visible iff it
-   * is global/legacy OR its branch belongs to the visible lineage AND (for
-   * committed events) its step is within that branch's fork cutoff. */
+   * is global/legacy OR its branch belongs to the visible lineage. Events on
+   * an ancestor branch must be anchored at or before that branch's fork
+   * cutoff; an in-flight event on the active leaf remains visible. */
   private eventVisible(event: RuntimeEvent, lineage: Array<{ branchId: string; throughStepSeq: number }>): boolean {
     if (event.timelineScope !== 'branch') return true;
     if (event.branchId === undefined) return true;
     const entry = lineage.find((item) => item.branchId === event.branchId);
     if (entry === undefined) return false;
-    if (event.committedStepId === undefined) return true;
-    const stepSeq = this.stepSeqOfStep(event.runId, event.committedStepId);
-    if (stepSeq === undefined || stepSeq === null) return true;
+    if (entry === lineage[0]) return true;
+    const stepSeq = event.committedStepId === undefined
+      ? this.stepSeqOfAttempt(event.runId, event.stepAttemptId)
+      : this.stepSeqOfStep(event.runId, event.committedStepId);
+    // A branch-scoped ancestor event without a durable position cannot be
+    // proven to predate the fork, so it is never exposed on the child branch.
+    if (stepSeq === undefined || stepSeq === null) return false;
     // A parent-branch event committed after the child fork point is not
     // active-lineage-visible (§6.5 — honor ancestor fork cutoffs).
     return stepSeq <= entry.throughStepSeq;
@@ -181,6 +186,8 @@ export class CommitteeStreamProjector {
           // a page of only-invisible events must not wedge the projector.
           if (this.eventVisible(event, lineage)) {
             this.apply(event);
+          } else {
+            this.recordNone(event);
           }
           this.moments.setProjectionState(runId, PROJECTOR_NAME, PROJECTION_VERSION, event.streamSeq);
           applied += 1;
@@ -294,6 +301,8 @@ export class CommitteeStreamProjector {
             // active-lineage-visible events (global + visible branch).
             if (this.eventVisible(event, lineage)) {
               this.apply(event);
+            } else {
+              this.recordNone(event);
             }
             applied += 1;
           }
@@ -316,9 +325,11 @@ export class CommitteeStreamProjector {
     // Bounded cleanup of the superseded generation, outside the flip.
     const active = this.moments.getProjectionState(runId, PROJECTOR_NAME)?.activeGeneration ?? 0;
     let deleted = 0;
+    let deletedEffects = 0;
     do {
       deleted = this.moments.deleteGenerationBefore(runId, PROJECTOR_NAME, active, PROJECTION_BATCH_SIZE);
-    } while (deleted > 0);
+      deletedEffects = this.effects.deleteGenerationBefore(runId, PROJECTOR_NAME, active, PROJECTION_BATCH_SIZE);
+    } while (deleted > 0 || deletedEffects > 0);
     this.spine.emit({
       runId,
       eventType: 'technical.projection_rebuilt',
@@ -337,7 +348,7 @@ export class CommitteeStreamProjector {
    * effects are deterministic per event. */
   private flushEffects(): void {
     for (const effect of this.pendingEffects) {
-      this.effects.upsert(effect.runId, PROJECTOR_NAME, PROJECTION_VERSION, effect.streamSeq, effect.kind, effect.momentId);
+      this.effects.upsert(effect.runId, PROJECTOR_NAME, PROJECTION_VERSION, this.generation(effect.runId), effect.streamSeq, effect.kind, effect.momentId);
     }
     this.pendingEffects.length = 0;
   }
@@ -353,6 +364,10 @@ export class CommitteeStreamProjector {
       momentId: delta.created ?? delta.updated ?? null,
     });
     return delta;
+  }
+
+  private recordNone(event: RuntimeEvent): void {
+    this.pendingEffects.push({ runId: event.runId, streamSeq: event.streamSeq, kind: 'none', momentId: null });
   }
 
   /** §9.3: internal reads under the WRITE generation — during a shadow

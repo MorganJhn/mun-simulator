@@ -88,6 +88,18 @@ describe('§11 generic durable command reservation', () => {
     }
   });
 
+  it('conflicts when a command id is replayed under another run or command type', () => {
+    const store = freshStore();
+    try {
+      const input = { commandId: 'cmd-scope', runId: 'run-a', commandType: 'control.play_next', requestHash: HASH_A, holderToken: 'holder-1', nowIso: new Date().toISOString(), ttlMs: 60_000 };
+      expect(store.commandReservations.reserve(input).kind).toBe('acquired');
+      expect(store.commandReservations.reserve({ ...input, runId: 'run-b', holderToken: 'holder-2' }).kind).toBe('conflict');
+      expect(store.commandReservations.reserve({ ...input, commandType: 'control.pause_after_step', holderToken: 'holder-3' }).kind).toBe('conflict');
+    } finally {
+      store.close();
+    }
+  });
+
   it('reports owned_elsewhere for a live foreign lease with the same hash', () => {
     const store = freshStore();
     try {
@@ -155,13 +167,12 @@ describe('§11 generic durable command reservation', () => {
     }
   });
 
-  it('recordCompleted writes a replayable terminal outcome (legacy non-lease path)', () => {
+  it('recordCompleted retains a non-empty request identity for safe replay', () => {
     const store = freshStore();
     try {
-      store.commandReservations.recordCompleted('cmd-9', 'run-9', 'control.play_next', { ok: true });
-      // The legacy path recorded an empty request hash; a caller that knows
-      // it (e.g. the same legacy flow) replays the terminal outcome.
-      const replay = reserve(store, 'cmd-9', '', 'holder-1', new Date().toISOString());
+      expect(() => store.commandReservations.recordCompleted('cmd-empty', 'run-9', 'control.play_next', '', { ok: true })).toThrow('request hash');
+      store.commandReservations.recordCompleted('cmd-9', 'run-9', 'control.play_next', HASH_A, { ok: true });
+      const replay = store.commandReservations.reserve({ commandId: 'cmd-9', runId: 'run-9', commandType: 'control.play_next', requestHash: HASH_A, holderToken: 'holder-1', nowIso: new Date().toISOString(), ttlMs: 60_000 });
       expect(replay).toEqual({ kind: 'replay_completed', result: { ok: true } });
       expect(store.commandReservations.get('cmd-9')!.runId).toBe('run-9');
       expect(store.commandReservations.get('cmd-9')!.commandType).toBe('control.play_next');

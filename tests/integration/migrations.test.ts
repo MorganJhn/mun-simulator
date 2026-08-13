@@ -94,6 +94,7 @@ const MIGRATIONS = [
   '069_identity_namespace_completion.sql',
   '070_command_state_branch_identity.sql',
   '071_preparation_round_sequence.sql',
+  '072_command_reservations.sql',
 ];
 
 const sha256Hex = (text: string): string => createHash('sha256').update(text).digest('hex');
@@ -213,8 +214,10 @@ describe('schema migrations', () => {
     expect(control).toMatchObject({ run_id: 'run_v11', desired_state: 'paused', execution_mode: 'boundary' });
     const proj = store.db.prepare('SELECT run_id,projection_version,projection_generation,rebuild_in_progress FROM stream_projection_state WHERE run_id=?').get('run_v11') as Record<string, unknown>;
     expect(proj).toMatchObject({ run_id: 'run_v11', projection_version: 1, projection_generation: 0, rebuild_in_progress: 0 });
-    const request = store.db.prepare('SELECT id,result_json FROM create_run_requests WHERE id=?').get('req_v11') as Record<string, unknown>;
-    expect(request).toMatchObject({ id: 'req_v11', result_json: '{"id":"run_v11"}' });
+    // The legacy create_run_requests row was migrated verbatim by 072 into
+    // the canonical command reservation record (§11, command_type 'create_run').
+    const request = store.db.prepare('SELECT command_id,result_json,command_type FROM command_reservations WHERE command_id=?').get('req_v11') as Record<string, unknown>;
+    expect(request).toMatchObject({ command_id: 'req_v11', result_json: '{"id":"run_v11"}', command_type: 'create_run' });
     const runRow = store.db.prepare('SELECT id,failure_json FROM runs WHERE id=?').get('run_v11') as Record<string, unknown>;
     expect(runRow).toMatchObject({ id: 'run_v11', failure_json: null });
     // The old trace event and its FTS rows are intact.
@@ -511,7 +514,7 @@ describe('legacy motion backfill repair (§remediation Part VI)', () => {
     expect(rows.find((row) => row.id === motionB)?.created_at).toBe('2025-06-01T00:00:00.000Z');
     expect(rows.find((row) => row.id === 'mot_native_0000000005_000001')?.created_at).toBe('2026-02-02T00:00:00.000Z');
     expect(store.db.pragma('foreign_key_check')).toHaveLength(0);
-    expect(store.schemaVersion()).toBe(71);
+    expect(store.schemaVersion()).toBe(72);
     store.close();
   });
 });

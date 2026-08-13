@@ -6,6 +6,7 @@ export * from './documents.js';
 export * from './document-templates.js';
 export * from './extensions.js';
 export * from './tools.js';
+export * from './settings.js';
 export * from './api.js';
 export * from './responses.js';
 export * from './conference-operations.js';

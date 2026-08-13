@@ -28,19 +28,11 @@ export type ProviderProbeInput = { id?: string; mode?: 'mock'|'provider'; mockPr
 /** §settings view model: a registered SettingManifest merged with the
  * current source (environment wins), storage presence, and — for
  * non-secret settings only — the value. Secret values never leave the
- * server. */
-export type SettingView = {
-  id: string;
-  title: string;
-  description: string;
-  kind: 'secret' | 'string' | 'integer' | 'boolean' | 'select';
-  secret: boolean;
-  section: string;
-  source: 'environment' | 'settings' | 'none';
-  configured: boolean;
-  updatedAt?: string;
-  value?: string;
-};
+ * server. §28 canonical DTO: defined in contracts/src/settings.ts and
+ * re-exported here so every application call site stays unchanged. */
+export type { SettingView } from '../../contracts/src/settings.js';
+import type { SettingView as SettingViewType } from '../../contracts/src/settings.js';
+type SettingView = SettingViewType;
 
 const WEB_SEARCH_ENV_KEYS: Record<Exclude<WebSearchProviderId, 'searxng'>, string> = {
   exa: 'EXA_API_KEY', tavily: 'TAVILY_API_KEY', brave: 'BRAVE_API_KEY', serper: 'SERPER_API_KEY', firecrawl: 'FIRECRAWL_API_KEY',

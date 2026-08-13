@@ -75,6 +75,37 @@ export function buildServer(app: HarnessApplication) {
     return parts.length===2||audience==='operator';
   };
   server.addHook('onSend',async(_request,reply,payload)=>{reply.header('Content-Security-Policy',"default-src 'self'; connect-src 'self'; img-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'");return payload;});
+  // §26: ONE enforcement point — every route declares `config.securityClass`
+  // and this hook derives authentication from it. The stream edge
+  // (`streamTicketAccepted`) keeps its handler-side ticket-or-operator
+  // check because EventSource cannot send Authorization headers.
+  server.addHook('preHandler',async(request,reply)=>{
+    const routeConfig=(request.routeOptions.config??{}) as {securityClass?:string;streamTicketAccepted?:boolean};
+    const securityClass=routeConfig.securityClass;
+    // §26.4: FAIL CLOSED — an unclassified route serves nobody, so a new
+    // route added without a securityClass is 403 everywhere until declared.
+    if(!securityClass)return reply403(request,reply,'principal_required','Route security is not configured.');
+    if(securityClass==='public')return;
+    if(securityClass==='internal_e2e'){
+      try{
+        if(process.env.MUN_E2E!=='1')throw new Error('e2e boot only');
+        const runId=(request.params as {runId?:string}|undefined)?.runId;
+        if(runId!==undefined)requireOperator(principalFrom(request),runId);
+        else requireOperatorGlobal(principalFrom(request));
+      }catch{return reply403(request,reply,'principal_required','E2E routes require the operator token under an e2e boot.');}
+      return;
+    }
+    if(securityClass==='delegate'){
+      try{requireAuthenticated(principalFrom(request));return;}catch{return reply403(request,reply,'principal_required','Authentication is required for this action.');}
+    }
+    // operator class
+    if(routeConfig.streamTicketAccepted)return; // handler enforces ticket-or-operator
+    try{
+      const runId=(request.params as {runId?:string}|undefined)?.runId;
+      if(runId!==undefined)requireOperator(principalFrom(request),runId);
+      else requireOperatorGlobal(principalFrom(request));
+    }catch{return reply403(request,reply);}
+  });
   const live=async(request:{id:string;params:unknown;headers:Record<string,unknown>;query?:unknown;raw:{on:(event:string,listener:()=>void)=>void};log:{warn:(obj:Record<string,unknown>,msg:string)=>void}},reply:{hijack:()=>void;code:(status:number)=>{send:(body:unknown)=>unknown};raw:{writeHead:(status:number,headers:Record<string,string>)=>void;write:(chunk:string)=>boolean;end:()=>void;once:(event:'drain',listener:()=>void)=>void}})=>{
     const runId=(request.params as {runId:string}).runId;
     // §corrective F1: cursor precedence is deterministic — max(valid

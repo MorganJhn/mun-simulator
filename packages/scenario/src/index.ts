@@ -13,10 +13,62 @@ export interface ScenarioSource { id: string; title: string; publisher: string; 
 export type DelegateProfile = ExtensibleDelegateProfile;
 export interface Scenario { id: string; name: string; committee: string; agenda: string; knowledgeDate: string; defaultSeed:string; delegations: string[]; delegateProfiles:DelegateProfile[]; delegationTypes:DelegationTypeDefinition[]; procedureComponents:ProcedureComponentInstance[]; toolPolicy:ScenarioToolPolicy; requiredExtensions:Array<{id:string;version:string}>; prompts: { protocol: string; assignment: string; preparation: string; conference: string }; allowedTools: ToolName[]; procedure: { allowedMotionTypes: MotionType[]; allowPointsOfInformation: boolean; fallbackCaucus:{topic:string;totalDurationSeconds:number;speakerTimeSeconds:number}; precedence: MotionPrecedenceRule[]; configuration: ProcedureConfiguration; completion: CommitteeCompletionPolicy; /** §Phase-5: COTW empty-floor policy; defaults to allow_one_retry. */ cotwEmptyFloor: CotwEmptyFloorPolicy; /** §Phase-6: draft-resolution presentation budget and answer mode. */ presentation: { presentationSeconds: number; questionSeconds: number; maxQuestions: number; answerMode: 'lead_sponsor' | 'any_sponsor' | 'round_robin' } }; runDefaults: ScenarioRunDefaults; conferenceSchedule: ConferenceSchedule; draftResolutionPolicy: DraftResolutionPolicy; backgroundGuide: string; rulesExcerpt: string; sources: ScenarioSource[]; hash: string; }
 const date = /^\d{4}-\d{2}-\d{2}$/;
+/** §29 Workstream Z: chunk offsets are UTF-16 code-unit offsets into the
+ * ORIGINAL document — `original.slice(startOffset, endOffset)` always
+ * equals `chunk.text` exactly (separators and overlap included). */
+export interface SourceChunk { index: number; text: string; startOffset: number; endOffset: number; }
 const codePoints=(text:string)=>[...text];
 const cutCodePoints=(text:string,length:number)=>codePoints(text).slice(0,length).join('');
 function splitOversizedParagraph(paragraph:string,target:number):string[]{const sentences=paragraph.match(/[^.!?]+(?:[.!?]+(?:\s+|$)|$)/g)??[paragraph];const pieces:string[]=[];for(const sentence of sentences){if(codePoints(sentence).length<=target){pieces.push(sentence);continue;}let remaining=sentence;while(codePoints(remaining).length>target){pieces.push(cutCodePoints(remaining,target));remaining=codePoints(remaining).slice(target).join('');}if(remaining)pieces.push(remaining);}return pieces;}
-export function chunkText(text: string, target = 4000, overlap = 400): Array<{index:number;text:string}> { if(!Number.isInteger(target)||target<1)throw new Error('Chunk target must be a positive integer.');const paragraphs=text.split(/\n{2,}/).filter(Boolean);const chunks:string[]=[];let current='';const append=(piece:string)=>{const separator=current?'\n\n':'';if(codePoints(current).length+codePoints(separator).length+codePoints(piece).length<=target){current=`${current}${separator}${piece}`;return;}if(current){chunks.push(current);current=codePoints(current).slice(-Math.min(overlap,target)).join('');}const prefix=current?'\n\n':'';if(codePoints(current).length+codePoints(prefix).length+codePoints(piece).length<=target){current=`${current}${prefix}${piece}`;return;}if(current){chunks.push(current);current='';}current=piece;};for(const paragraph of paragraphs)for(const piece of splitOversizedParagraph(paragraph,target))append(piece);if(current)chunks.push(current);return chunks.map((item,index)=>({index,text:item})); }
+export function chunkText(text: string, target = 4000, overlap = 400): SourceChunk[] {
+  if (!Number.isInteger(target) || target < 1) throw new Error('Chunk target must be a positive integer.');
+  // Paragraph segments are EXACT slices of the original — the blank-line
+  // runs between them are preserved verbatim, so a merged chunk is one
+  // contiguous original slice.
+  const segments: Array<{ text: string; start: number; end: number }> = [];
+  let cursor = 0;
+  const paragraphPattern = /\n{2,}/g;
+  let match: RegExpExecArray | null;
+  while ((match = paragraphPattern.exec(text)) !== null) {
+    if (match.index > cursor) pushSegments(text.slice(cursor, match.index), cursor);
+    cursor = match.index + match[0].length;
+  }
+  if (cursor < text.length) pushSegments(text.slice(cursor), cursor);
+  function pushSegments(slice: string, start: number): void {
+    let s = start;
+    for (const piece of splitOversizedParagraph(slice, target)) {
+      segments.push({ text: piece, start: s, end: s + piece.length });
+      s += piece.length;
+    }
+  }
+  const gapText = (a: { end: number }, b: { start: number }): string => text.slice(a.end, b.start);
+  const chunks: SourceChunk[] = [];
+  let current: Array<{ text: string; start: number; end: number }> = [];
+  let currentCodePoints = 0;
+  const flush = (): void => {
+    if (!current.length) return;
+    const first = current[0]!; const last = current[current.length - 1]!;
+    chunks.push({ index: chunks.length, text: text.slice(first.start, last.end), startOffset: first.start, endOffset: last.end });
+    // Overlap tail: the last `overlap` code points of the flushed chunk —
+    // itself an exact original suffix (its UTF-16 length pins its start).
+    const tail = [...text.slice(first.start, last.end)].slice(-Math.min(overlap, target)).join('');
+    current = tail.length ? [{ text: tail, start: last.end - tail.length, end: last.end }] : [];
+    currentCodePoints = codePoints(tail).length;
+  };
+  for (const segment of segments) {
+    const gap = current.length ? gapText(current[current.length - 1]!, segment) : '';
+    if (current.length && currentCodePoints + codePoints(gap).length + codePoints(segment.text).length > target) flush();
+    if (current.length) {
+      const previous = current[current.length - 1]!;
+      const gapLength = segment.start - previous.end;
+      if (gapLength > 0) current.push({ text: text.slice(previous.end, segment.start), start: previous.end, end: segment.start });
+    }
+    current.push(segment);
+    currentCodePoints = current.reduce((sum, entry) => sum + codePoints(entry.text).length, 0);
+  }
+  flush();
+  return chunks;
+}
 /** §audit PERF-18: validated scenario manifests keyed by directory +
  * content stamp (every file's path + mtime). Scenario directories are
  * effectively immutable during a running server, so repeated listing/

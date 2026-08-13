@@ -23,4 +23,34 @@ describe('scenario package contract',()=>{
     expect(chunks.every((chunk)=>[...chunk.text].length<=200)).toBe(true);
     expect(chunks.map((chunk)=>chunk.text).join('')).toContain('First sentence.');
   });
+  it('reports exact UTF-16 offsets into the original document (§29)',()=>{
+    const paragraph=`${'Alpha sentence. '.repeat(60)}`; // 900 chars -> several chunks
+    const text=`Intro paragraph here.\n\n${paragraph}\n\nTrailer paragraph.\n\n\nExtra gap.`;
+    const chunks=chunkText(text,400,40);
+    expect(chunks.length).toBeGreaterThan(2);
+    for(const chunk of chunks){
+      expect(text.slice(chunk.startOffset,chunk.endOffset)).toBe(chunk.text);
+      expect(chunk.startOffset).toBeGreaterThanOrEqual(0);
+      expect(chunk.endOffset).toBeLessThanOrEqual(text.length);
+    }
+    // overlap means the next chunk may start before the previous ended;
+    // coverage still moves monotonically forward and spans the document
+    expect(chunks[0]!.startOffset).toBe(0);
+    expect(chunks[chunks.length-1]!.endOffset).toBe(text.length);
+    for(let i=1;i<chunks.length;i++)expect(chunks[i]!.endOffset).toBeGreaterThan(chunks[i-1]!.endOffset);
+  });
+  it('keeps offsets exact across astral-plane characters (§29)',()=>{
+    const text=`${'😀'.repeat(300)}${'Sentence tail. '.repeat(50)}`;
+    const chunks=chunkText(text,200,30);
+    expect(chunks.length).toBeGreaterThan(1);
+    for(const chunk of chunks){
+      expect(text.slice(chunk.startOffset,chunk.endOffset)).toBe(chunk.text);
+      expect([...chunk.text].length).toBeLessThanOrEqual(200);
+    }
+    // overlap tail of the previous chunk reappears at the next chunk head
+    for(let i=1;i<chunks.length;i++)expect(chunks[i]!.text.startsWith([...chunks[i-1]!.text].slice(-30).join(''))).toBe(true);
+  });
+  it('rejects a non-positive target',()=>{
+    expect(()=>chunkText('anything',0)).toThrow(/positive integer/);
+  });
 });

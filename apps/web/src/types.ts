@@ -185,60 +185,13 @@ export type ToolCallRecord = {
   createdAt: string;
 };
 
-export type ParsedUsage = {
-  inputTokens: number | null;
-  outputTokens: number | null;
-  cachedTokens: number | null;
-};
-
-export type ParsedMessage = {
-  role: 'assistant' | 'tool';
-  messageOrder: number;
-  createdAt: string;
-  content: string;
-  toolCallIds: string[];
-  reasoning: string | null;
-  finishReason: string | null;
-  providerRequestId: string | null;
-  model: string | null;
-  usage: ParsedUsage;
-  adapter: string | null;
-};
-
-export type ParsedToolCall = {
-  providerCallId: string;
-  name: string;
-  arguments: unknown;
-  result: unknown;
-  status: string;
-  createdAt: string;
-};
-
-export type InvocationTrace = {
-  invocationId: string;
-  delegateId: string;
-  reason: string;
-  status: string;
-  stage: string;
-  stepSeq: number | null;
-  phase: 'preparation' | 'conference' | null;
-  opportunityId: string | null;
-  continuation: number | null;
-  promptTemplateVersion: string | null;
-  allowedToolNames: string[] | null;
-  createdAt: string;
-  messages: ParsedMessage[];
-  toolCalls: ParsedToolCall[];
-  context: { estimatedTokens: number; level: string } | null;
-  summary: {
-    messageCount: number;
-    toolCallCount: number;
-    distinctTools: string[];
-    reasoningChunks: number;
-    validated: boolean;
-    failed: boolean;
-  };
-};
+/** §28: parsed trace shapes are canonical in packages/traces — re-exported,
+ * never re-declared (the API serves exactly these shapes from trace rows). */
+export type { ParsedUsage, ParsedMessage, ParsedToolCall, InvocationTrace } from '../../../packages/traces/src/index.js';
+/** §28: SettingView is canonical in packages/contracts (settings.ts). */
+export type { SettingView } from '../../../packages/contracts/src/index.js';
+import type { SettingView as SettingViewContract } from '../../../packages/contracts/src/index.js';
+type SettingView = SettingViewContract;
 
 export type Memory = {
   revision: number;
@@ -258,19 +211,6 @@ export type RuntimeSettings = {
   webSearch: { exa: boolean; tavily: boolean; brave: boolean; serper: boolean; firecrawl: boolean; searxng: boolean };
   settings: SettingView[];
   runtime: { host: string; port: number };
-};
-
-export type SettingView = {
-  id: string;
-  title: string;
-  description: string;
-  kind: 'secret' | 'string' | 'integer' | 'boolean' | 'select';
-  secret: boolean;
-  section: string;
-  source: 'environment' | 'settings' | 'none';
-  configured: boolean;
-  updatedAt?: string;
-  value?: string;
 };
 
 export type DraftSettings = { provider: ProviderConfig; limits: Limits; messaging: MessagingSettings; diplomacy: DiplomacySettings };

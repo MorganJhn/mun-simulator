@@ -5,6 +5,9 @@ export default defineConfig({
   root: resolve(import.meta.dirname),
   plugins: [react()],
   define: {
+    // §27.3: a Vite-compiled operator token is NOT remote authentication.
+    // The bundle default matches the explicit LOCAL dev token only; the API
+    // entry fails startup unless MUN_OPERATOR_TOKEN is set.
     'import.meta.env.VITE_OPERATOR_TOKEN': JSON.stringify(process.env.VITE_OPERATOR_TOKEN ?? process.env.MUN_OPERATOR_TOKEN ?? 'dev-operator-token'),
   },
   server: {

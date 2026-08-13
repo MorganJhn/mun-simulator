@@ -22,7 +22,7 @@ export type PlayByPlayControlPanelProps = {
   stepNumbers: number[];
   /** §remediation S2: live activities of the in-flight step, from stream
    * moments — the panel needs no invocation records. */
-  liveActivities: Array<{ id: string; reason: string; startedAt: string }>;
+  liveActivities: Array<{ id: string; reason: string; startedAt: string; delegateId?: string | null }>;
   pending?: string | undefined;
   // §Phase E: continue_deferred is an INTERNAL transition (server-side
   // submission path only) — never part of the web control surface.
@@ -35,6 +35,10 @@ export type PlayByPlayControlPanelProps = {
    * windows query) shown in the blocking banner. */
   blockingItemsCount?: number | undefined;
 };
+
+export function activeDelegateCount(liveActivities: PlayByPlayControlPanelProps['liveActivities']): number {
+  return new Set(liveActivities.flatMap((activity) => activity.delegateId ? [activity.delegateId] : [])).size;
+}
 
 /** Elapsed time of the step currently executing, from the earliest live
  * activity moment of the in-flight step (real backend data; no fabricated
@@ -63,7 +67,7 @@ export function PlayByPlayControlPanel({ run, control, state, delegates, stepNum
   // §19.4/§19.6.6: while the inspector is on a historical step, every control
   // is disabled — history is read-only and never mutates the run.
   const blocked = historical;
-  const snapshot = deriveRunSnapshot(run, control, state, delegates, pending, liveActivities.length);
+  const snapshot = deriveRunSnapshot(run, control, state, delegates, pending, activeDelegateCount(liveActivities));
   const lifecycle = snapshot.lifecycleState;
   const enablement = selectControlEnablement(lifecycle, snapshot.nextStep !== null);
   const modeLabel = run ? (run.mode === 'provider' ? 'Provider' : 'Mock') : '—';

@@ -108,6 +108,28 @@ describe('§19 history normalization', () => {
     store.close();
   });
 
+  it('drops a tool call whose result is separated by another assistant message', async () => {
+    const { store, app, runId } = await setup('history-nonadjacent-tool-result');
+    await app.advanceOneStep(runId);
+    const delegate = store.delegates(runId)[0]!;
+    const session = store.activeSessionInfo(runId, delegate.id, 'preparation')!;
+    const now = new Date().toISOString();
+    const insert = (id: string, order: number, role: string, payload: Record<string, unknown>) => {
+      store.db.prepare('INSERT INTO provider_messages(id,run_id,session_id,invocation_id,message_order,role,normalized_content,normalized_payload_json,raw_request_json,raw_response_json,step_attempt_id,activity_id,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+        .run(id, runId, session.id, null, order, role, String(payload.content ?? ''), JSON.stringify(payload), null, null, null, null, 'committed', now);
+    };
+    insert('pmsg_nonadjacent_assistant_a', 2, 'assistant', { role: 'assistant', content: 'First call', toolCalls: [{ id: 'call_a', name: 'search_sources', arguments: {} }] });
+    insert('pmsg_nonadjacent_assistant_b', 3, 'assistant', { role: 'assistant', content: 'A later assistant turn' });
+    insert('pmsg_nonadjacent_tool_a', 4, 'tool', { role: 'tool', content: '{"ok":true}', toolCallId: 'call_a' });
+
+    const info = store.activeSessionInfo(runId, delegate.id, 'preparation')!;
+    const first = info.history.find((message) => message.content === 'First call');
+    expect(first?.toolCalls).toBeUndefined();
+    expect(info.history.some((message) => message.role === 'tool' && message.toolCallId === 'call_a')).toBe(false);
+    expect(info.historyRepairs).toBe(2);
+    store.close();
+  });
+
   it('interrupted-attempt STAGED rows are never materialized and never counted as repairs', async () => {
     const { store, app, runId } = await setup('history-staged');
     await app.advanceOneStep(runId);

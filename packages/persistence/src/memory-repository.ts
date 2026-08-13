@@ -117,7 +117,6 @@ export class MemoryRepository {
     // unpaired entries here so a resumed run always sends a balanced
     // request (an unanswered read call can simply be re-issued by the
     // model).
-    const answeredIds=new Set(history.filter((message)=>message.role==='tool'&&message.toolCallId).map((message)=>message.toolCallId as string));
     const rebuilt:Array<{role:'system'|'user'|'assistant'|'tool';content:string;toolCalls?:Array<{id:string;name:string;arguments:Record<string,unknown>}>;toolCallId?:string}>=[];
     let lastAssistantIds:Set<string>|null=null;
     let messageIndex=0;
@@ -133,9 +132,18 @@ export class MemoryRepository {
     for(const message of history){
       const messageId=historyMessageIds[messageIndex]!;messageIndex+=1;
       if(message.role==='assistant'){
-        const toolCalls=(message.toolCalls??[]).filter((call)=>answeredIds.has(call.id));
-        const droppedCalls=(message.toolCalls?.length ?? 0) - toolCalls.length;
-        if(droppedCalls>0){repairs += droppedCalls;repairedMessageIds.push(messageId);}
+        const toolCalls=message.toolCalls??[];
+        // OpenAI-style tool conversations require the tool results to be
+        // immediately adjacent to their assistant tool_calls message, in
+        // the same order. Looking for a matching result anywhere later in
+        // the session preserved an invalid assistant message whenever a
+        // later turn intervened, which real providers correctly reject.
+        const following=history.slice(messageIndex,messageIndex+toolCalls.length);
+        const paired=toolCalls.length===0||(
+          following.length===toolCalls.length&&
+          following.every((next,index)=>next.role==='tool'&&next.toolCallId===toolCalls[index]!.id)
+        );
+        if(!paired){repairs += toolCalls.length;repairedMessageIds.push(messageId);lastAssistantIds=null;rebuilt.push({role:'assistant',content:message.content});continue;}
         lastAssistantIds=new Set(toolCalls.map((call)=>call.id));
         rebuilt.push(toolCalls.length?{role:'assistant',content:message.content,toolCalls}:{role:'assistant',content:message.content});
       }else if(message.role==='tool'){

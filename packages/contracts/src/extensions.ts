@@ -58,10 +58,23 @@ export interface ExtensionManifestBase {
 
 export interface ProcedurePrimitiveManifest extends ExtensionManifestBase {
   category: 'motion' | 'vote' | 'speaking' | 'document' | 'point' | 'officer';
+  /** §19: extensions cannot yet provide NEW procedure flows — only the core
+   * session handlers are executable, so this must be one of
+   * CORE_PROCEDURE_RUNTIME_HANDLERS (enforced at registration). */
   runtimeHandler: string;
   fields: ExtensionFieldManifest[];
   defaults: Record<string, unknown>;
 }
+
+/** §19: the session handlers the runtime actually dispatches. Anything else
+ * in a primitive's runtimeHandler is unimplementable — fail closed. */
+export const CORE_PROCEDURE_RUNTIME_HANDLERS = [
+  'moderated_caucus',
+  'unmoderated_caucus',
+  'consultation_of_whole',
+  'present_draft_resolution',
+  'draft_resolution_presentation',
+] as const;
 
 export interface ToolCostManifest {
   unit: string;

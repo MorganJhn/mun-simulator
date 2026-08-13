@@ -1,14 +1,15 @@
-import type {
-  DelegationTypePresetManifest,
-  ExtensionCatalog,
-  ExtensionPresetManifest,
-  ExtensionToolExecutionInput,
-  ExtensionToolExecutionResult,
-  ModelProviderManifest,
-  ProcedurePrimitiveManifest,
-  SettingManifest,
-  ToolExtensionManifest,
-  ToolProviderManifest,
+import {
+  CORE_PROCEDURE_RUNTIME_HANDLERS,
+  type DelegationTypePresetManifest,
+  type ExtensionCatalog,
+  type ExtensionPresetManifest,
+  type ExtensionToolExecutionInput,
+  type ExtensionToolExecutionResult,
+  type ModelProviderManifest,
+  type ProcedurePrimitiveManifest,
+  type SettingManifest,
+  type ToolExtensionManifest,
+  type ToolProviderManifest,
 } from '../../contracts/src/extensions.js';
 import { HARNESS_EXTENSION_API_VERSION } from '../../contracts/src/extensions.js';
 import type { ProviderAdapter } from '../../providers/src/types.js';
@@ -42,13 +43,18 @@ function validateBase(manifest: { id: string; version: string; apiVersion: numbe
 
 function byId<T extends { id: string }>(values: Iterable<T>): T[] { return [...values].sort((a, b) => a.id.localeCompare(b.id)); }
 
-function addUnique<T extends { id: string }>(map: Map<string, T>, manifest: T): void {
+function addUnique<T extends { id: string }>(map: Map<string, T>, manifest: T, globalIds: Set<string>): void {
   validateBase(manifest as T & { version: string; apiVersion: number; title: string });
   if (map.has(manifest.id)) throw new Error(`Extension id is already registered: ${manifest.id}`);
+  if (globalIds.has(manifest.id)) throw new Error(`Extension id is already registered in another kind: ${manifest.id}`);
+  globalIds.add(manifest.id);
   map.set(manifest.id, manifest);
 }
 
 export class HarnessExtensionRegistry {
+  /** §20.2: extension manifest IDs are unique GLOBALLY, across kinds —
+   * a single id cannot be a tool, a provider, and a setting at once. */
+  private readonly globalIds = new Set<string>();
   private readonly procedures = new Map<string, ProcedurePrimitiveManifest>();
   private readonly tools = new Map<string, ToolRegistration>();
   private readonly toolProviders = new Map<string, ToolProviderRegistration>();
@@ -57,26 +63,40 @@ export class HarnessExtensionRegistry {
   private readonly presets = new Map<string, ExtensionPresetManifest>();
   private readonly settingManifests = new Map<string, SettingManifest>();
 
-  registerProcedurePrimitive(manifest: ProcedurePrimitiveManifest): void { addUnique(this.procedures, manifest); }
-  registerDelegationTypePreset(manifest: DelegationTypePresetManifest): void { addUnique(this.delegationTypes, manifest); }
-  registerPreset(manifest: ExtensionPresetManifest): void { addUnique(this.presets, manifest); }
+  registerProcedurePrimitive(manifest: ProcedurePrimitiveManifest): void {
+    if (!CORE_PROCEDURE_RUNTIME_HANDLERS.includes(manifest.runtimeHandler as never)) {
+      throw new Error(`Procedure primitive ${manifest.id} targets runtimeHandler '${manifest.runtimeHandler}', which the runtime does not implement. §19: extensions cannot yet provide new procedure flows.`);
+    }
+    addUnique(this.procedures, manifest, this.globalIds);
+  }
+  registerDelegationTypePreset(manifest: DelegationTypePresetManifest): void { addUnique(this.delegationTypes, manifest, this.globalIds); }
+  registerPreset(manifest: ExtensionPresetManifest): void { addUnique(this.presets, manifest, this.globalIds); }
 
   registerTool(manifest: ToolExtensionManifest, handler?: ToolExtensionHandler): void {
     validateBase(manifest);
     if (this.tools.has(manifest.id)) throw new Error(`Extension id is already registered: ${manifest.id}`);
+    if (this.globalIds.has(manifest.id)) throw new Error(`Extension id is already registered in another kind: ${manifest.id}`);
+    // §20.1: provider protocols invoke tools by manifest.name — names must
+    // be unique across the tool catalog.
+    if ([...this.tools.values()].some((entry) => entry.manifest.name === manifest.name)) throw new Error(`Tool name is already registered: ${manifest.name}`);
     if (manifest.sideEffect !== 'terminal' && !handler && !manifest.id.startsWith('core.tool.')) throw new Error(`Tool ${manifest.id} needs a handler.`);
+    this.globalIds.add(manifest.id);
     this.tools.set(manifest.id, { manifest, ...(handler ? { handler } : {}) });
   }
 
   registerToolProvider(manifest: ToolProviderManifest, factory: ToolProviderFactory): void {
     validateBase(manifest);
     if (this.toolProviders.has(manifest.id)) throw new Error(`Extension id is already registered: ${manifest.id}`);
+    if (this.globalIds.has(manifest.id)) throw new Error(`Extension id is already registered in another kind: ${manifest.id}`);
+    this.globalIds.add(manifest.id);
     this.toolProviders.set(manifest.id, { manifest, factory });
   }
 
   registerModelProvider(manifest: ModelProviderManifest, factory: ModelProviderFactory): void {
     validateBase(manifest);
     if (this.modelProviders.has(manifest.id)) throw new Error(`Extension id is already registered: ${manifest.id}`);
+    if (this.globalIds.has(manifest.id)) throw new Error(`Extension id is already registered in another kind: ${manifest.id}`);
+    this.globalIds.add(manifest.id);
     this.modelProviders.set(manifest.id, { manifest, factory });
   }
 
@@ -86,6 +106,8 @@ export class HarnessExtensionRegistry {
   registerSetting(manifest: SettingManifest): void {
     validateBase(manifest);
     if (this.settingManifests.has(manifest.id)) throw new Error(`Extension id is already registered: ${manifest.id}`);
+    if (this.globalIds.has(manifest.id)) throw new Error(`Extension id is already registered in another kind: ${manifest.id}`);
+    this.globalIds.add(manifest.id);
     if (!manifest.section.trim()) throw new Error(`Setting ${manifest.id} needs a section.`);
     if (manifest.kind === 'select' && (!manifest.options?.length)) throw new Error(`Setting ${manifest.id} of kind select needs options.`);
     if (manifest.kind !== 'select' && manifest.options?.length) throw new Error(`Setting ${manifest.id} of kind ${manifest.kind} cannot have options.`);

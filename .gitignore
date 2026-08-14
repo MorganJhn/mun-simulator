@@ -45,4 +45,4 @@ scratch/
 # Local tooling runtime artifacts
 .playwright-cli/
 .superpowers/
-
+.planning/

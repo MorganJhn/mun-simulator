@@ -301,6 +301,28 @@ export class SimulationEngine {
     if (!pending.length) return this.applyCommit(run,state,{...reducePreparation({run,state,delegate:undefined}),phase:'preparation_review',status:'paused',events:[event('system','preparation.review_opened','Preparation is ready for operator review.')]});
     const overview = this.store.preparation.overview(run.id);
     const summaries = new Map(overview.delegates.map((item)=>[item.delegateId,item]));
+    // §prep-revision: the revision working budget is the SESSION CONTEXT,
+    // never the continuation allowance. A delegate whose completion request
+    // was rejected (unresolved validation findings, or returned by the
+    // operator as validation_flagged/final_readiness) keeps receiving fresh
+    // revision rounds while its committed context telemetry stays below the
+    // hard-stop ceiling; at the ceiling it is handed back to the review hold.
+    const contextAllowsRevision = (delegateId: string): boolean => this.store.preparation.latestContextLevel(run.id, delegateId) !== 'hard_stop';
+    const revisionPendingIds = new Set<string>();
+    for (const delegate of pending) {
+      const summary = summaries.get(delegate.id);
+      const flagged = summary?.status === 'validation_flagged' && summary.currentTask === 'final_readiness';
+      const hasFindings = this.store.preparation.unresolvedFindings(run.id, delegate.id).length > 0;
+      if ((flagged || hasFindings) && contextAllowsRevision(delegate.id)) revisionPendingIds.add(delegate.id);
+    }
+    // §prep-revision: a fresh revision allowance is granted through the
+    // tool-loop START counters, never by mutating state before planning —
+    // the planner derives each delegate's reason from the committed state,
+    // so the round must use the same reason to find its planned activity.
+    // The reducer writes back 0 + modelContinuations, so the counters
+    // naturally reflect only the revision pass; the durable source-read and
+    // generated-token budgets still apply, and the context gate still
+    // bounds the rounds.
     const preparationRound=this.store.preparation.beginRound(run.id,pending.map((delegate)=>delegate.id));
     type PreparationSettlement = { delegate: DelegateView; result?: Awaited<ReturnType<ActivityExecutor['runToolLoop']>>; reason: 'preparation_research'|'preparation_finalize'; continuation: number; finalization: number; sourceReads: number; failure?: Error; failureKind?: string; skipped?: boolean };
     const {answers,cancelled} = await this.executeParallel<DelegateView,PreparationSettlement>(pending,run,async(delegate)=>{
@@ -319,7 +341,19 @@ export class SimulationEngine {
         this.store.preparation.setDelegateStatus(run.id,delegate.id,'incomplete_budget_exhausted',null);
         return {delegate,reason,continuation,finalization,sourceReads,skipped:true};
       }
-      if(continuation>=run.config.limits.preparationContinuations&&finalization>=2){
+      // §prep-revision context gate: a returned/rejected delegate whose
+      // session history reached the recall ceiling cannot work further —
+      // skip the round, keep it flagged, and let the review hold open.
+      const flaggedNow = summary?.status === 'validation_flagged' || this.store.preparation.unresolvedFindings(run.id, delegate.id).length > 0;
+      if (flaggedNow && !contextAllowsRevision(delegate.id)) {
+        this.executor.skipActivity(this.attempt!,activity,'context_exhausted');
+        this.store.preparation.setDelegateStatus(run.id,delegate.id,'validation_flagged','final_readiness');
+        return {delegate,reason,continuation,finalization,sourceReads,skipped:true};
+      }
+      // §prep-revision: the allowance-exhausted skip never applies to a
+      // revision delegate — it keeps working with the feedback instead of
+      // being force-closed at the allowance edge.
+      if(continuation>=run.config.limits.preparationContinuations&&finalization>=2&&!revisionPendingIds.has(delegate.id)){
         this.executor.startActivity(this.attempt!,activity);
         this.executor.completeActivity(this.attempt!,activity,{type:'terminal_action',summary:'Preparation allowance exhausted.'});
         return {delegate,reason,continuation,finalization,sourceReads};
@@ -345,12 +379,29 @@ export class SimulationEngine {
       }, 200);
       const pauseSignal = pauseController.signal;
       try{
-        const result=await this.executor.runToolLoop(this.attempt!,run,delegate,reason,`opp_prepare_${run.stepSeq+1}_${delegate.id}`,continuation,sourceReads,finalization,false,pauseSignal);
-        return {delegate,result,reason,continuation,finalization,sourceReads};
+        // §prep-revision: a revision delegate starts its opportunity with a
+        // fresh allowance (start counters at zero) while the reason stays
+        // planner-consistent (derived from the committed counters above).
+        const revisionStart = revisionPendingIds.has(delegate.id);
+        const result=await this.executor.runToolLoop(this.attempt!,run,delegate,reason,`opp_prepare_${run.stepSeq+1}_${delegate.id}`,revisionStart?0:continuation,sourceReads,revisionStart?0:finalization,false,pauseSignal);
+        // §prep-revision: the settlement carries the counters the round
+        // actually started from, so the reducer's accounting reflects the
+        // revision pass rather than the pre-revision allowance history.
+        return {delegate,result,reason,continuation:revisionStart?0:continuation,finalization:revisionStart?0:finalization,sourceReads};
       }catch(error){
         if(pauseSignal.aborted){
           this.executor.skipActivity(this.attempt!,activity,'actor_unavailable');
           this.store.preparation.setDelegateStatus(run.id,delegate.id,'paused',null);
+          return {delegate,reason,continuation,finalization,sourceReads,skipped:true};
+        }
+        // §prep-revision: the session reached the recall ceiling mid-round
+        // — settle the delegate to the review hold instead of failing the
+        // run (preparation sessions are never compacted, so hard_stop is a
+        // boundary, not a retry condition).
+        const failure = toExecutionError(error);
+        if (failure.kind === 'context_hard_stop') {
+          this.executor.skipActivity(this.attempt!,activity,'context_exhausted');
+          this.store.preparation.setDelegateStatus(run.id,delegate.id,'validation_flagged','final_readiness');
           return {delegate,reason,continuation,finalization,sourceReads,skipped:true};
         }
         // §remediation §4/§20: classify from the typed error + structured
@@ -359,7 +410,6 @@ export class SimulationEngine {
         // and deterministic 4xx rejections park immediately; non-provider
         // failures (validation bugs, fencing, invariants) propagate so the
         // run fails loudly instead of becoming transport noise.
-        const failure = toExecutionError(error);
         const disposition = preparationFailureDisposition(failure);
         if (disposition.nonProvider) throw error;
         const incidentKind = disposition.incidentKind ?? 'provider_transport';
@@ -382,17 +432,27 @@ export class SimulationEngine {
     });
     if(cancelled)return this.cancelledResult(run);
     const settledSummaries=new Map(this.store.preparation.overview(run.id).delegates.map((item)=>[item.delegateId,item]));
-    this.store.preparation.completeRound(preparationRound.id,answers.map((answer)=>({delegateId:answer.delegate.id,task:settledSummaries.get(answer.delegate.id)?.currentTask??'research_foundation',status:answer.failure?'retry_scheduled':answer.skipped?(settledSummaries.get(answer.delegate.id)?.status==='incomplete_budget_exhausted'?'budget_exhausted':'completed'):'completed',generatedTokens:answer.result?.usage.outputTokens??0,...(answer.failure?{failureKind:answer.failureKind??'provider_transport'}:{}) ,summary:answer.failure?answer.failure.message:answer.skipped?'Delegate was skipped at a safe boundary.':'Preparation opportunity settled.'})));
+    const unverifiedAnswer=(answer:PreparationSettlement)=>!answer.failure&&!answer.skipped&&answer.result!==undefined&&answer.result.toolCalls[0]?.name==='end_preparation'&&answer.result.rawResponse.safeOutcome===true;
+    this.store.preparation.completeRound(preparationRound.id,answers.map((answer)=>({delegateId:answer.delegate.id,task:settledSummaries.get(answer.delegate.id)?.currentTask??'research_foundation',status:answer.failure?'retry_scheduled':answer.skipped?(settledSummaries.get(answer.delegate.id)?.status==='incomplete_budget_exhausted'?'budget_exhausted':'completed'):unverifiedAnswer(answer)?'unverified':'completed',generatedTokens:answer.result?.usage.outputTokens??0,...(answer.failure?{failureKind:answer.failureKind??'provider_transport'}:{}) ,summary:answer.failure?answer.failure.message:answer.skipped?'Delegate was skipped at a safe boundary.':unverifiedAnswer(answer)?'Preparation round ended without completion verification.':'Preparation opportunity settled.'})));
     const events:ReturnType<typeof event>[]=[];
     const effects:CommitEffects={memoryWrites:[]};
     for(const answer of answers){
       if(answer.skipped||answer.failure)continue;
-      const decision=reducePreparation({run,state,delegate:answer.delegate,reason:answer.reason,continuation:answer.continuation,finalization:answer.finalization,sourceReads:answer.sourceReads,...(answer.result?{result:answer.result}:{})});
+      // §prep-revision: a rejection recorded DURING this round (findings
+      // are committed as they happen) must also keep the delegate working —
+      // the pre-round revision set alone would let a first-time rejection at
+      // the finalize edge force-close it.
+      const revisionPending = revisionPendingIds.has(answer.delegate.id) || this.store.preparation.unresolvedFindings(run.id, answer.delegate.id).length > 0;
+      const decision=reducePreparation({run,state,delegate:answer.delegate,reason:answer.reason,continuation:answer.continuation,finalization:answer.finalization,sourceReads:answer.sourceReads,revisionPending,...(answer.result?{result:answer.result}:{})});
       events.push(...decision.events);
       effects.memoryWrites!.push(...(decision.effects?.memoryWrites??[]));
       if(state.prepared.includes(answer.delegate.id)){
         this.store.preparation.clearDelegateFailures(run.id,answer.delegate.id);
-        this.store.preparation.setDelegateStatus(run.id,answer.delegate.id,answer.result?.budgetExhausted||answer.result?.rawResponse.safeOutcome===true?'incomplete_budget_exhausted':'ready',null);
+        // §prep-verify: a prepared delegate is 'ready' ONLY when it closed
+        // through its own verified end_preparation call. A no-result forced
+        // close (allowance skip) or a budget-exhausted genuine attempt is
+        // honestly 'incomplete_budget_exhausted' — never 'ready'.
+        this.store.preparation.setDelegateStatus(run.id,answer.delegate.id,!answer.result||answer.result.budgetExhausted?'incomplete_budget_exhausted':'ready',null);
       }
     }
     // §circuit: round-local — a clean round re-arms, and only THIS round's
@@ -412,8 +472,22 @@ export class SimulationEngine {
     // A single stuck delegate must never lock the conference forever; the
     // operator can accept_incomplete or return_for_revision from the hold.
     const settledStatuses=new Set(['ready','incomplete_budget_exhausted','accepted_incomplete','validation_flagged','blocked_provider','paused','coverage_met']);
-    const settledByDelegate=new Map(this.store.preparation.overview(run.id).delegates.map((item)=>[item.delegateId,item.status]));
-    const allSettled=delegates.every((delegate)=>state.prepared.includes(delegate.id)||settledStatuses.has(settledByDelegate.get(delegate.id)??'not_started'));
+    const settledByDelegate=new Map(this.store.preparation.overview(run.id).delegates.map((item)=>[item.delegateId,{status:item.status,currentTask:item.currentTask}]));
+    // §prep-revision: a returned/rejected delegate (validation_flagged on
+    // final_readiness, or unresolved completion findings) with context
+    // budget left is NOT settled — the run stays in preparation so it keeps
+    // working on the feedback. Once its context reaches the ceiling (or it
+    // completes), the review hold opens for the operator. Provider-failure
+    // flags (validation_flagged without final_readiness) stay settled as
+    // designed, so the operator sees the incident at the hold.
+    const allSettled=delegates.every((delegate)=>{
+      if(state.prepared.includes(delegate.id)) return true;
+      const current=settledByDelegate.get(delegate.id);
+      const currentStatus=current?.status??'not_started';
+      const stillRevising=(currentStatus==='validation_flagged'&&current?.currentTask==='final_readiness')||this.store.preparation.unresolvedFindings(run.id,delegate.id).length>0;
+      if(stillRevising&&contextAllowsRevision(delegate.id)) return false;
+      return settledStatuses.has(currentStatus);
+    });
     if(allSettled){
       events.push(event('system','preparation.review_opened','Preparation is ready for operator review.'));
       return this.applyCommit(run,state,{type:'preparation.completed',summary:'Preparation review opened',phase:'preparation_review',status:'paused',events,effects});
@@ -425,11 +499,33 @@ export class SimulationEngine {
     if(intervention?.kind==='return_for_revision'){
       const revising=new Set(this.store.preparation.overview(run.id).delegates.filter((delegate)=>delegate.status==='validation_flagged').map((delegate)=>delegate.delegateId));
       state.prepared=state.prepared.filter((delegateId)=>!revising.has(delegateId));
-      return this.applyCommit(run,state,{type:'preparation.returned_for_revision',summary:'Preparation returned for revision',phase:'preparation',events:[event('system','preparation.returned_for_revision','The operator returned flagged preparation work for revision.')]});
+      // §prep-revision: the operator's return decision carries feedback —
+      // deliver it durably into each returned delegate's preparation session
+      // (the per-delegate intervention text, falling back to the unresolved
+      // completion findings), so the revision round actually works on the
+      // feedback instead of stalling with no guidance.
+      const preparationFeedback: NonNullable<CommitEffects['preparationFeedback']> = [];
+      const events: ReturnType<typeof event>[] = [event('system','preparation.returned_for_revision','The operator returned flagged preparation work for revision.')];
+      for (const delegateId of revising) {
+        const queued = this.store.preparation.consumeInterventionOfKind(run.id, delegateId, 'return_for_revision');
+        const text = typeof queued?.text === 'string' && String(queued.text).trim() ? String(queued.text).trim() : null;
+        const findings = this.store.preparation.unresolvedFindings(run.id, delegateId);
+        const body = text ?? (findings.length ? `The operator returned this preparation for revision. Outstanding completion feedback:\n${findings.map((item)=>`- ${item}`).join('\n')}` : 'The operator returned this preparation for revision. Revise the preparation artifacts to satisfy the completion requirements before requesting completion again.');
+        preparationFeedback.push({ delegateId, content: `OPERATOR_FEEDBACK\n${body}` });
+        events.push(event('delegate_private','preparation.returned_for_revision','The operator returned this preparation for revision with feedback.',delegateId));
+      }
+      return this.applyCommit(run,state,{type:'preparation.returned_for_revision',summary:'Preparation returned for revision',phase:'preparation',events,effects:{preparationFeedback}});
     }
     if(intervention?.kind!=='continue')throw new Error('Preparation review requires an operator decision.');
-    const unresolved=this.store.preparation.overview(run.id).delegates.filter((delegate)=>delegate.status!=='ready'&&delegate.status!=='accepted_incomplete');
+    const reviewOverview=this.store.preparation.overview(run.id);
+    const unresolved=reviewOverview.delegates.filter((delegate)=>delegate.status!=='ready'&&delegate.status!=='accepted_incomplete');
     if(unresolved.length)throw Object.assign(new Error('Every delegate must be ready or explicitly accepted as incomplete before the conference begins.'),{code:'preparation_review_incomplete'});
+    // §prep-revision: operator-accepted incomplete delegates are closed in
+    // the engine state exactly like a forced close — preparation is settled
+    // for them, so the round machinery never re-opens their opportunity.
+    for(const delegate of reviewOverview.delegates){
+      if(delegate.status==='accepted_incomplete'&&!state.prepared.includes(delegate.delegateId))state.prepared.push(delegate.delegateId);
+    }
     return this.applyCommit(run,state,{type:'preparation.completed',summary:'Preparation approved by operator',phase:'conference_reset',events:[event('system','preparation.review_approved','The operator approved preparation and released the committee schedule.')]});
   }
   private reset(run:RunView,state:State): CommitResult { return this.applyCommit(run,state,reduceReset(state,this.store.delegates(run.id))); }
@@ -440,7 +536,7 @@ export class SimulationEngine {
     const {answers,cancelled,deferred}=await this.executeParallel(participants,run,(delegate)=>this.executor.delegateToolLoop(this.attempt!,run,delegate,'note_passing',`opp_note_${run.stepSeq+1}_${delegate.id}`));
     if(cancelled)return this.cancelledResult(run);
     if(deferred)return this.deferredResult(run);
-    const effects:CommitEffects={delegateMessages:[]};
+    const effects:CommitEffects={delegateMessages:[],sessionNotes:[]};
     const events:ReturnType<typeof event>[]=[];
     for(const [index,answer] of answers.entries()){
       const sender=participants[index]!;
@@ -455,6 +551,15 @@ export class SimulationEngine {
       const messageId=`note_${sha256Canonical({runId:run.id,stepSeq:run.stepSeq+1,senderId:sender.id,recipientId,callId:call.id}).slice(0,24)}`;
       const activity=this.plan?.activities.find((item)=>item.actorId===sender.id&&item.activityType==='pass_diplomatic_note');
       effects.delegateMessages!.push({id:messageId,senderDelegateId:sender.id,recipientDelegateId:recipientId,subject,text,textHash:sha256Canonical({text}),authorControllerType:'agent',authorPrincipalId:null,authorInvocationId:this.store.toolCallInvocationId(run.id,call.id)??null,authorActivityId:activity?.id??null,authorCommandId:null});
+      // §note-exchange: record the exchange in BOTH delegates' conversation
+      // history (their active conference sessions) — the sender's session only
+      // carried the generic terminal validation result, and the recipient's
+      // session never contained the note at all; the note lived exclusively in
+      // delegate_messages + transient PRIVATE_NOTE_INBOX prompt blocks.
+      effects.sessionNotes!.push(
+        { delegateId: sender.id, messageId, content: `NOTE_SENT_TO ${recipient.country} [${messageId}]${subject?` — ${subject}`:''}\n\n${text}` },
+        { delegateId: recipient.id, messageId, content: `NOTE_RECEIVED_FROM ${sender.country} [${messageId}]${subject?` — ${subject}`:''}\n\n${text}` },
+      );
       events.push(event('delegate_private','delegate.note_sent',`${sender.country} sends a private note to ${recipient.country}.`,sender.id,{messageId,recipientDelegateId:recipientId,subject}));
     }
     state.notePassingTurnsSincePhase=0;
@@ -547,7 +652,7 @@ export class SimulationEngine {
     const { answers, cancelled, deferred } = await this.executeParallel(delegates, run, (delegate) => this.settleConferenceAnswer(run, delegate, 'procedural_vote', `opp_substantive_${run.stepSeq + 1}_${delegate.id}`, delegates.map((item) => item.id)), ['procedural_vote']);
     if (cancelled) return this.cancelledResult(run);
     if (deferred) return this.deferredResult(run);
-    const votes = answers.map((answer, index) => { const raw = String(answer.toolCalls[0]?.arguments.choice ?? 'abstain'); return { delegateId: delegates[index]!.id, choice: (raw === 'yes' || raw === 'no' ? raw : 'abstain') as 'yes'|'no'|'abstain' }; });
+    const votes: Array<{ delegateId: string; choice: 'yes'|'no'|'abstain' }> = answers.map((answer, index) => { const raw = String(answer.toolCalls[0]?.arguments.choice ?? 'abstain'); return { delegateId: delegates[index]!.id, choice: (raw === 'yes' || raw === 'no' ? raw : 'abstain') }; });
     const yesCount = votes.filter((item) => item.choice === 'yes').length;
     const noCount = votes.filter((item) => item.choice === 'no').length;
     const abstainCount = votes.filter((item) => item.choice === 'abstain').length;

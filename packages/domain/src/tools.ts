@@ -3,11 +3,11 @@ import { TOOL_NAMES, ToolSchemas, type InvocationReason, type ToolCallInput, typ
 
 // § Phase 6: the per-reason exposure and terminal sets derive from the
 // canonical InvocationRegistry — no hand-maintained mirror tables.
-import { INVOCATIONS, toolsFor } from './invocation-registry.js';
+import { toolsFor } from './invocation-registry.js';
+import { permissiveUnionObjectSchema, type JsonSchema } from './provider-schema.js';
 export { toolsFor };
 const reads = new Set<ToolName>(['search_sources','read_source','read_research_bank','read_conference_notes','read_direct_notes','read_transcript','inspect_current_state']);
 const writes = new Set<ToolName>(['write_research_bank','write_conference_notes','write_position_paper','set_draft_resolution_role']);
-const terminal = new Set<ToolName>(Object.values(INVOCATIONS).flatMap((spec) => [...spec.terminalTools]));
 
 /** §18: the IMMUTABLE view of extension tool metadata domain code may
  * consume. Domain never imports the extension runtime — the application
@@ -32,6 +32,16 @@ export function classifyTool(name: string, catalog?: ToolCatalogView): ToolClass
 }
 
 export function toolError(code: Extract<ToolResult,{ok:false}>['error']['code'], message: string, retryable = true): ToolResult { return { ok:false,error:{code,message,retryable} }; }
+/** The engine's format gate for a tool schema: union schemas (raise_motion)
+ * are checked in their PERMISSIVE form — per-variant required fields stay
+ * enforced, cross-variant extras are tolerated and ruled on semantically.
+ * See permissiveUnionObjectSchema. */
+export function gateSchemaFor(schema: unknown): unknown {
+  if (schema !== null && typeof schema === 'object' && (Array.isArray((schema as JsonSchema).anyOf) || Array.isArray((schema as JsonSchema).oneOf))) {
+    return permissiveUnionObjectSchema(schema as JsonSchema);
+  }
+  return schema;
+}
 export function validateToolBatch(calls: ToolCallInput[], reason: InvocationReason, continuation: number, previouslyExecuted: Set<string>, availableTools:ToolName[]=toolsFor(reason), catalog?: ToolCatalogView): ToolResult {
   if (!calls.length) return toolError('invalid_arguments','Please use an available conference tool.',true);
   const registrationFor = (name: string) => catalog?.toolByName(name);
@@ -40,7 +50,7 @@ export function validateToolBatch(calls: ToolCallInput[], reason: InvocationReas
   if (calls.some((call) => !TOOL_NAMES.includes(call.name) && !registrationFor(call.name))) return toolError('tool_unavailable','The Chair cannot receive that action at this time.',true);
   if (calls.some((call) => previouslyExecuted.has(call.id))) return toolError('duplicate_tool_call','This action has already received a ruling.',false);
   if (calls.some((call) => !availableTools.includes(call.name))) return toolError('tool_unavailable','That action is not available during this opportunity.',true);
-  if (calls.some((call) => { const schema=TOOL_NAMES.includes(call.name)?ToolSchemas[call.name]:registrationFor(call.name)?.inputSchema;return !schema||!Value.Check(schema as never, call.arguments); })) return toolError('invalid_arguments','Please provide the requested action in the required form.',true);
+  if (calls.some((call) => { const schema=TOOL_NAMES.includes(call.name)?ToolSchemas[call.name]:registrationFor(call.name)?.inputSchema;return !schema||!Value.Check(gateSchemaFor(schema) as never, call.arguments); })) return toolError('invalid_arguments','Please provide the requested action in the required form.',true);
   if (calls.some((call) => isTerminal(call.name)) && calls.length !== 1) return toolError('invalid_arguments','A public or terminal action must stand alone.',true);
   // §parallel mutations: multiple writes in one batch are ALLOWED — the
   // tool loop applies them sequentially against the staged view, and

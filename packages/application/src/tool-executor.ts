@@ -7,11 +7,21 @@ import { buildDelegateProceduralView } from './delegate-procedural-view.js';
 import { TimelineView } from './timeline-view.js';
 
 export class DelegateToolExecutor {
-  constructor(private readonly store: HarnessDatabase, private readonly runId: string, private readonly delegateId: string, private readonly links?: { attemptId?: string; activityId?: string }) {}
+  constructor(private readonly store: HarnessDatabase, private readonly runId: string, private readonly delegateId: string, private readonly links?: { attemptId?: string; activityId?: string }, private readonly pendingWrites?: Array<{ kind: 'research' | 'notebook'; content: string; codePoints: number }>) {}
   private access(kind: string, query: string, resultIds: string[]): void {
     this.store.insertSourceAccess(`access_${randomUUID()}`, this.runId, this.delegateId, this.preparationSessionId(), kind, query, JSON.stringify(resultIds), this.links?.attemptId ?? null, this.links?.activityId ?? null, 'staged', new Date().toISOString());
   }
-  private active(kind:'research'|'notebook'){return this.store.readMemory(kind,this.runId,this.delegateId);}
+  /** §73: the read view overlays this opportunity's pending staged writes.
+   * Without the overlay a delegate reads stale committed state right after
+   * staging a write, concludes the write was lost, and retries into its own
+   * pending duplicate — the observed prep stall loop. */
+  private active(kind:'research'|'notebook'){
+    const stored=this.store.readMemory(kind,this.runId,this.delegateId);
+    const pending=this.pendingWrites?.filter((write)=>write.kind===kind)??[];
+    if(!pending.length)return stored;
+    const last=pending[pending.length-1]!;
+    return{revision:stored.revision+pending.length,content:last.content,codePoints:last.codePoints,stagedPending:true};
+  }
   private preparationSessionId(){return this.store.activeSessionInfo(this.runId,this.delegateId,'preparation')?.id??null;}
   readResearchBank():ToolResult{return{ok:true,data:this.active('research')};}
   readConferenceNotes():ToolResult{return{ok:true,data:this.active('notebook')};}

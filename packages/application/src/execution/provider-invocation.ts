@@ -12,6 +12,7 @@ import { HarnessDatabase } from '../../../persistence/src/index.js';
 import { ToolSchemas, type DelegateView, type InvocationReason, type RunView, type ToolCallInput, type ToolResult } from '../../../contracts/src/index.js';
 import { contextLevel } from '../../../domain/src/context.js';
 import { toolError, toolsFor, validateToolBatch } from '../../../domain/src/tools.js';
+import { flattenUnionObjectSchema, type JsonSchema } from '../../../domain/src/provider-schema.js';
 import { PROMPT_TEMPLATE_VERSION } from '../../../prompts/src/index.js';
 import type { ProviderAdapter, ProviderCallResult, ProviderMessage } from '../../../providers/src/index.js';
 import { DelegateToolExecutor } from '../tool-executor.js';
@@ -80,7 +81,15 @@ export class ProviderInvocationService {
         this.store.preparation.setDelegateStatus(run.id, delegate.id, 'working', selection.task);
         this.store.preparation.updateTask({ runId: run.id, delegateId: delegate.id, task: selection.task, status: 'working', selectionReason: selection.reason });
         const intervention = this.store.preparation.consumeNextIntervention(run.id, delegate.id);
-        invocationMessages.push({ role: 'user', content: `Preparation monitor: focus this opportunity on ${selection.task.replaceAll('_', ' ')}. Maintain useful work already completed in other preparation artifacts.${intervention?.kind === 'nudge' && intervention.text ? ` Operator nudge: ${String(intervention.text)}` : ''}` });
+        // §prep-revision: surface EVERY operator intervention the model can
+        // work on — nudge guidance AND return_for_revision feedback (the
+        // review-hold return is delivered durably through the session by the
+        // engine; this covers returns commanded mid-preparation).
+        const operatorLines = [
+          ...(intervention?.kind === 'nudge' && intervention.text ? [`Operator nudge: ${String(intervention.text)}`] : []),
+          ...(intervention?.kind === 'return_for_revision' && intervention.text ? [`Operator revision feedback: ${String(intervention.text)}`] : []),
+        ];
+        invocationMessages.push({ role: 'user', content: [`Preparation monitor: focus this opportunity on ${selection.task.replaceAll('_', ' ')}. Maintain useful work already completed in other preparation artifacts.`, ...operatorLines].join('\n') });
         this.store.preparation.appendSegment({ runId: run.id, delegateId: delegate.id, invocationId, channel: 'scheduler', ordinal: 0, content: `Focus: ${selection.task.replaceAll('_', ' ')} (${selection.reason}).`, status: 'complete', relativeStartMs: 0, relativeEndMs: 0 });
       }
       const registry = this.extensions;
@@ -90,14 +99,17 @@ export class ProviderInvocationService {
       // reset and the system listener observations advance the notebook
       // revision outside the visible message history.
       const memoryRevisions = { research: this.store.readMemory('research', run.id, delegate.id).revision, notebook: this.store.readMemory('notebook', run.id, delegate.id).revision };
-      const input = { runSeed: run.seed, delegateId: delegate.id, country: delegate.country, reason, continuation, opportunityId, messages: invocationMessages, allowedToolNames, reasoningEffort: run.config.provider.reasoningEffort, signal, deadlineAt, perRequestTimeoutMs, correlationId: invocationId, maxAttempts: run.config.provider.maxAttempts ?? 3, streamingIdleTimeoutMs: (run.config.provider.streamingIdleTimeoutSeconds ?? 60) * 1000, memoryRevisions, ...(sessionPhase === 'preparation' ? { onEvent: (event: import('../../../providers/src/index.js').ProviderStreamEvent) => { streamBuffers.set(event.channel, (streamBuffers.get(event.channel) ?? '') + event.content); flushStream(event.channel); } } : {}), tools: allowedToolNames.map((name) => ({ type: 'function' as const, function: { name, strict: true, parameters: ToolSchemas[name] ?? registry?.toolByName(name)?.manifest.inputSchema } })) };
+      const input = { runSeed: run.seed, delegateId: delegate.id, country: delegate.country, reason, continuation, opportunityId, messages: invocationMessages, allowedToolNames, reasoningEffort: run.config.provider.reasoningEffort, signal, deadlineAt, perRequestTimeoutMs, correlationId: invocationId, maxAttempts: run.config.provider.maxAttempts ?? 3, streamingIdleTimeoutMs: (run.config.provider.streamingIdleTimeoutSeconds ?? 60) * 1000, memoryRevisions, ...(sessionPhase === 'preparation' ? { onEvent: (event: import('../../../providers/src/index.js').ProviderStreamEvent) => { streamBuffers.set(event.channel, (streamBuffers.get(event.channel) ?? '') + event.content); flushStream(event.channel); } } : {}), tools: allowedToolNames.map((name) => ({ type: 'function' as const, function: { name, strict: true, parameters: flattenUnionObjectSchema((ToolSchemas[name] ?? registry?.toolByName(name)?.manifest.inputSchema) as JsonSchema) } })) };
       this.store.setInvocationPayload(invocationId, JSON.stringify({ opportunityId, continuation, promptTemplateVersion: PROMPT_TEMPLATE_VERSION, messages, allowedToolNames }));
       assertActive(signal);
       const counted = await this.provider.countTokens({ text: JSON.stringify(input) });
       const estimatedTokens = counted.tokens + 8192;
       const level = contextLevel(estimatedTokens);
       this.store.saveContextTelemetry(`ctx_${invocationId}`, run.id, delegate.id, activeSession?.id ?? null, invocationId, estimatedTokens, level, 1, counted.method, links?.attemptId ?? null, links?.activityId ?? null, 'staged', new Date().toISOString());
-      if (sessionPhase === 'conference' && level === 'hard_stop') throw Object.assign(new Error('The conference session reached the recall limit.'), { code: 'context_hard_stop', delegateId: delegate.id });
+      // §prep-revision: the context ceiling applies to preparation sessions
+      // too — the engine settles a hard-stopped preparation delegate to the
+      // review hold instead of failing the run.
+      if (level === 'hard_stop') throw Object.assign(new Error(`The ${sessionPhase === 'conference' ? 'conference session' : 'preparation session'} reached the recall limit.`), { code: 'context_hard_stop', delegateId: delegate.id });
       invocationNode = ctx && links ? this.trace.invocationNode(ctx, links.activityId, `Provider invocation ${continuation + 1}`, { invocationId, model: run.config.provider.model, reason }) : null;
       if (invocationNode && links) this.invocationNodes.set(links.activityId, invocationNode);
       contextNode = ctx && links && invocationNode ? this.trace.childNode(ctx, links.activityId, invocationNode, 'context_delivery', 'Context delivered', { estimatedTokens, level }) : null;
@@ -145,8 +157,8 @@ export class ProviderInvocationService {
     }
   }
 
-  executeReadOnlyTool(run: RunView, delegate: DelegateView, call: ToolCallInput, links?: ActivityLinks): ToolResult {
-    const tools = new DelegateToolExecutor(this.store, run.id, delegate.id, links);
+  executeReadOnlyTool(run: RunView, delegate: DelegateView, call: ToolCallInput, links?: ActivityLinks, stagedWrites?: Array<{ kind: 'research' | 'notebook'; content: string; codePoints: number }>): ToolResult {
+    const tools = new DelegateToolExecutor(this.store, run.id, delegate.id, links, stagedWrites);
     switch (call.name) {
       case 'search_sources': return tools.searchSources({ query: String(call.arguments.query), maxResults: Number(call.arguments.max_results) });
       case 'read_source': return tools.readSource({ sourceId: String(call.arguments.source_id), chunkIndex: Number(call.arguments.chunk_index) });

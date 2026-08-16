@@ -166,7 +166,13 @@ export class MemoryRepository {
 
   /** Earliest compaction candidate (committed record_state, active session, compact/hard_stop telemetry). */
   compactionCandidate(runId: string): string | undefined {
-    const row = this.db.prepare("SELECT context_telemetry.delegate_id FROM context_telemetry JOIN agent_sessions ON agent_sessions.id=context_telemetry.session_id WHERE context_telemetry.run_id=? AND context_telemetry.record_state='committed' AND agent_sessions.status='active' AND context_telemetry.level IN ('compact','hard_stop') ORDER BY context_telemetry.created_at,context_telemetry.id LIMIT 1").get(runId) as { delegate_id: string } | undefined;
+    // §prep-verify: compaction is a CONFERENCE-phase operation — the query
+    // must only consider conference sessions. A preparation session at the
+    // recall ceiling (handed to the review hold via context_exhausted) is
+    // never compactable and must never select a compaction candidate while
+    // the run still sits in preparation_review (observed: the engine then
+    // crashed on "Conference session is unavailable for compaction").
+    const row = this.db.prepare("SELECT context_telemetry.delegate_id FROM context_telemetry JOIN agent_sessions ON agent_sessions.id=context_telemetry.session_id WHERE context_telemetry.run_id=? AND context_telemetry.record_state='committed' AND agent_sessions.status='active' AND agent_sessions.phase='conference' AND context_telemetry.level IN ('compact','hard_stop') ORDER BY context_telemetry.created_at,context_telemetry.id LIMIT 1").get(runId) as { delegate_id: string } | undefined;
     return row?.delegate_id;
   }
 

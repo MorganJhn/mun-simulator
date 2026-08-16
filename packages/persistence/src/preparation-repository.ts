@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { IdentityRepository } from './identity-repository.js';
 import type {
   PreparationDelegateStatus,
@@ -40,7 +40,7 @@ export class PreparationRepository {
     return { id, ordinal };
   }
 
-  completeRound(roundId: string, outcomes: Array<{ delegateId: string; task: PreparationTask; status: 'completed' | 'retry_scheduled' | 'budget_exhausted' | 'provider_blocked' | 'failed'; generatedTokens: number; failureKind?: string; summary: string }>): void {
+  completeRound(roundId: string, outcomes: Array<{ delegateId: string; task: PreparationTask; status: 'completed' | 'retry_scheduled' | 'budget_exhausted' | 'provider_blocked' | 'failed' | 'unverified'; generatedTokens: number; failureKind?: string; summary: string }>): void {
     const round = this.db.prepare('SELECT run_id FROM preparation_rounds WHERE id=?').get(roundId) as { run_id: string } | undefined;
     if (!round) throw Object.assign(new Error('Preparation round not found.'), { code: 'not_found' });
     this.db.transaction(() => {
@@ -59,7 +59,7 @@ export class PreparationRepository {
     if (!run) throw Object.assign(new Error('Run not found.'), { code: 'not_found' });
     const round = this.db.prepare('SELECT COALESCE(MAX(ordinal),0) AS ordinal FROM preparation_rounds WHERE run_id=?').get(runId) as { ordinal: number };
     const rows = this.db.prepare(`
-      SELECT d.id,d.country,d.roster_position,s.status,s.current_task,s.paused,s.generated_tokens_used,s.generated_token_budget,s.failure_count,
+      SELECT d.id,d.country,d.roster_position,s.status,s.current_task,s.activity_state,s.activity_updated_at,s.paused,s.generated_tokens_used,s.generated_token_budget,s.failure_count,
         (SELECT COUNT(*) FROM source_accesses a WHERE a.run_id=d.run_id AND a.delegate_id=d.id) AS source_reads,
         (SELECT COUNT(*) FROM tool_calls t JOIN invocations i ON i.id=t.invocation_id WHERE i.run_id=d.run_id AND i.delegate_id=d.id) AS tool_calls,
         (SELECT COUNT(*) FROM preparation_stream_segments p WHERE p.run_id=d.run_id AND p.delegate_id=d.id AND p.channel='reasoning') AS reasoning_records,
@@ -76,6 +76,7 @@ export class PreparationRepository {
     const delegates = rows.map((row) => ({
       delegateId: String(row.id), country: String(row.country), rosterPosition: Number(row.roster_position),
       status: String(row.status) as PreparationDelegateStatus, currentTask: row.current_task ? String(row.current_task) as PreparationTask : null,
+      activityState: String(row.activity_state) as 'idle' | 'thinking' | 'executing', activityUpdatedAt: row.activity_updated_at == null ? null : String(row.activity_updated_at),
       paused: Number(row.paused) === 1, generatedTokensUsed: Number(row.generated_tokens_used), generatedTokenBudget: Number(row.generated_token_budget),
       sourceReads: Number(row.source_reads), toolCalls: Number(row.tool_calls), reasoningRecords: Number(row.reasoning_records), failureCount: Number(row.failure_count),
       positionPaperRevision: row.position_paper_revision == null ? null : Number(row.position_paper_revision), researchRevision: Number(row.research_revision), notebookRevision: Number(row.notebook_revision),
@@ -109,6 +110,13 @@ export class PreparationRepository {
   setDelegateStatus(runId: string, delegateId: string, status: PreparationDelegateStatus, task: PreparationTask | null = null): void {
     this.db.prepare('UPDATE preparation_delegate_states SET status=?,current_task=?,paused=?,updated_at=? WHERE run_id=? AND delegate_id=?')
       .run(status, task, status === 'paused' ? 1 : 0, now(), runId, delegateId);
+  }
+
+  /** §73: heartbeat for the delegate's live tool-loop phase. The tool loop
+   * calls this around every provider round-trip so the operator can tell a
+   * stalled agent (waiting on a tool call) from one that stopped entirely. */
+  setDelegateActivity(runId: string, delegateId: string, activity: 'idle' | 'thinking' | 'executing'): void {
+    this.db.prepare('UPDATE preparation_delegate_states SET activity_state=?,activity_updated_at=? WHERE run_id=? AND delegate_id=?').run(activity, now(), runId, delegateId);
   }
 
   /** §consecutive failures: count loop-level failures so the engine can
@@ -162,6 +170,34 @@ export class PreparationRepository {
       this.db.prepare("UPDATE preparation_interventions SET status='consumed',consumed_at=? WHERE id=? AND status='queued'").run(now(), row.id);
       return { id: row.id, kind: row.kind, task: row.task, text: row.text };
     })();
+  }
+
+  /** §prep-revision: consume the queued intervention of ONE kind for one
+   * delegate (oldest first) — the engine uses it to pick up the operator's
+   * return_for_revision feedback text when the review hold commits the
+   * return decision, without racing other queued intents. */
+  consumeInterventionOfKind(runId: string, delegateId: string, kind: string): Record<string, unknown> | undefined {
+    return this.db.transaction(() => {
+      const row = this.db.prepare("SELECT * FROM preparation_interventions WHERE run_id=? AND delegate_id=? AND kind=? AND status='queued' ORDER BY created_at,id LIMIT 1").get(runId, delegateId, kind) as Record<string, unknown> | undefined;
+      if (!row) return undefined;
+      this.db.prepare("UPDATE preparation_interventions SET status='consumed',consumed_at=? WHERE id=? AND status='queued'").run(now(), row.id);
+      return { id: row.id, kind: row.kind, task: row.task, text: row.text };
+    })();
+  }
+
+  /** §prep-revision: unresolved completion-validation findings for a
+   * delegate — the durable record that its last end_preparation request was
+   * rejected and the feedback was never addressed. */
+  unresolvedFindings(runId: string, delegateId: string): string[] {
+    return (this.db.prepare('SELECT message FROM preparation_validation_findings WHERE run_id=? AND delegate_id=? AND resolved=0 ORDER BY created_at,id').all(runId, delegateId) as Array<{ message: string }>).map((row) => row.message);
+  }
+
+  /** §prep-revision: the delegate's latest committed context-telemetry
+   * level for its preparation session (the same byte-estimated counting the
+   * runtime uses) — the revision working budget. Unknown → 'normal'. */
+  latestContextLevel(runId: string, delegateId: string): 'normal' | 'warning' | 'compact' | 'hard_stop' {
+    const row = this.db.prepare("SELECT context_telemetry.level FROM context_telemetry JOIN agent_sessions ON agent_sessions.id=context_telemetry.session_id WHERE context_telemetry.run_id=? AND context_telemetry.delegate_id=? AND agent_sessions.phase='preparation' AND context_telemetry.record_state='committed' ORDER BY context_telemetry.created_at DESC,context_telemetry.id DESC LIMIT 1").get(runId, delegateId) as { level: string } | undefined;
+    return row ? (row.level as 'normal' | 'warning' | 'compact' | 'hard_stop') : 'normal';
   }
 
   consumeGlobalIntervention(runId: string): Record<string, unknown> | undefined {

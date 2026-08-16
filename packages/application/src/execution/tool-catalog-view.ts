@@ -16,7 +16,13 @@ export function toolCatalogView(extensions: HarnessExtensionRegistry | undefined
     },
     toolByName: (name) => {
       const entry = extensions.toolByName(name);
-      if (!entry) return undefined;
+      // §73: the catalog mirrors every core tool as a core.tool.* registration
+      // (extension-catalog UI metadata), but core classification is canonical
+      // (domain read/write sets + the InvocationRegistry terminal sets). A
+      // stale mirror sideEffect misclassified send_direct_note as 'write' and
+      // crashed the live note_passing phase — the view must never override
+      // core classification.
+      if (!entry || entry.manifest.id.startsWith('core.tool.')) return undefined;
       return {
         sideEffect: entry.manifest.sideEffect,
         inputSchema: entry.manifest.inputSchema as Record<string, unknown>,

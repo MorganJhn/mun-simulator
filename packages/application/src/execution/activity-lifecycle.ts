@@ -136,7 +136,7 @@ export class ActivityLifecycleService {
   }
 
   /** §7.3: mark a planned activity skipped with a structured reason. */
-  skipActivity(ctx: AttemptContext, activity: PlannedActivity, reason: 'procedure_not_applicable' | 'window_disabled' | 'time_expired' | 'actor_unavailable' | 'short_circuited'): void {
+  skipActivity(ctx: AttemptContext, activity: PlannedActivity, reason: 'procedure_not_applicable' | 'window_disabled' | 'time_expired' | 'actor_unavailable' | 'short_circuited' | 'context_exhausted'): void {
     const now = new Date().toISOString();
     this.repo.updateStatus({ activityId: activity.id, status: 'skipped', completedAt: now, endedStreamSeq: null, summary: reason });
     this.spine.emit({

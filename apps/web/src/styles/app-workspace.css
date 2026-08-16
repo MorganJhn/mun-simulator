@@ -1159,6 +1159,17 @@
 
 .prep-agent-window.is-attention { border-bottom-color: color-mix(in srgb, var(--danger) 50%, var(--line)); }
 
+/* §73: live tool-loop heartbeat — a stalled agent is waiting on a tool
+   call that never comes; a stopped agent has no opportunity in flight. */
+.prep-agent-window.is-stalled { border-bottom-color: var(--warning, #b54708); }
+.prep-agent-window.is-stopped { border-bottom-color: var(--danger); }
+
+.prep-agent-window__stalled { color: var(--warning, #b54708) !important; font-weight: 600; }
+.prep-agent-window__stopped { color: var(--danger) !important; font-weight: 600; }
+
+.prep-agent-window__state.is-stalled { background: color-mix(in srgb, var(--warning, #b54708) 14%, var(--surface)); color: var(--warning, #b54708); }
+.prep-agent-window__state.is-stopped { background: color-mix(in srgb, var(--danger) 12%, var(--surface)); color: var(--danger); }
+
 .prep-agent-window__header {
   display: grid;
   width: 100%;
@@ -1753,7 +1764,9 @@
 .prep-inline-actions,
 .prep-review-actions,
 .prep-budget-control { display: flex; align-items: center; gap: 7px; }
-.prep-review-actions { margin-bottom: 10px; }
+.prep-review-actions { margin-bottom: 10px; flex-wrap: wrap; }
+.prep-return-form { display: flex; align-items: center; gap: 6px; flex: 1 1 100%; }
+.prep-return-form input { min-height: 31px; min-width: 0; flex: 1; padding: 0 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); color: var(--text); font: 10px var(--font-sans); }
 .prep-budget-control input { min-height: 31px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); color: var(--text); font: 10px var(--font-sans); }
 .prep-budget-control input { min-width: 0; flex: 1; padding: 0 8px; }
 

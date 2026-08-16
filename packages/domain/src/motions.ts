@@ -54,22 +54,25 @@ type Validator<T extends MotionInput> = (input: T, context: MotionValidationCont
 const validators: { [K in MotionType]: Validator<Extract<MotionInput, { motionType: K }>> } = {
   moderated_caucus(input, context) {
     const config = context.configuration.moderatedCaucus;
-    if (input.totalDurationSeconds < config.minTotalSeconds || input.totalDurationSeconds > config.maxTotalSeconds) return invalid('invalid_duration', 'Moderated-caucus duration is out of bounds.');
-    if (input.speakerTimeSeconds < config.minSpeakerSeconds || input.speakerTimeSeconds > config.maxSpeakerSeconds) return invalid('invalid_turn_duration', 'Speaker time is out of bounds.');
+    // §motion-gate: the flattened provider schema makes variant fields
+    // optional, so a missing numeric field would arrive as NaN and silently
+    // pass the old comparisons — rule it out of order explicitly.
+    if (!Number.isFinite(input.totalDurationSeconds) || input.totalDurationSeconds < config.minTotalSeconds || input.totalDurationSeconds > config.maxTotalSeconds) return invalid('invalid_duration', 'Moderated-caucus duration is out of bounds.');
+    if (!Number.isFinite(input.speakerTimeSeconds) || input.speakerTimeSeconds < config.minSpeakerSeconds || input.speakerTimeSeconds > config.maxSpeakerSeconds) return invalid('invalid_turn_duration', 'Speaker time is out of bounds.');
     if (Math.floor(input.totalDurationSeconds / input.speakerTimeSeconds) < config.minimumCompleteSlots) return invalid('insufficient_complete_turns', 'The motion allows too few complete speeches.');
     if (!input.topic.trim()) return invalid('invalid_duration', 'The Chair requires a topic.');
     return { valid: true, normalized: input };
   },
   unmoderated_caucus(input, context) {
     const config = context.configuration.unmoderatedCaucus;
-    if (input.totalDurationSeconds < config.minTotalSeconds || input.totalDurationSeconds > config.maxTotalSeconds) return invalid('invalid_duration', 'Unmoderated-caucus duration is out of bounds.');
+    if (!Number.isFinite(input.totalDurationSeconds) || input.totalDurationSeconds < config.minTotalSeconds || input.totalDurationSeconds > config.maxTotalSeconds) return invalid('invalid_duration', 'Unmoderated-caucus duration is out of bounds.');
     if (!input.purpose.trim()) return invalid('invalid_duration', 'The Chair requires a purpose.');
     return { valid: true, normalized: input };
   },
   consultation_of_whole(input, context) {
     const config = context.configuration.consultationOfWhole;
-    if (input.totalDurationSeconds < config.minTotalSeconds || input.totalDurationSeconds > config.maxTotalSeconds) return invalid('invalid_duration', 'COTW duration is out of bounds.');
-    if (input.turnDurationSeconds < config.minTurnSeconds || input.turnDurationSeconds > config.maxTurnSeconds) return invalid('invalid_turn_duration', 'COTW turn duration is out of bounds.');
+    if (!Number.isFinite(input.totalDurationSeconds) || input.totalDurationSeconds < config.minTotalSeconds || input.totalDurationSeconds > config.maxTotalSeconds) return invalid('invalid_duration', 'COTW duration is out of bounds.');
+    if (!Number.isFinite(input.turnDurationSeconds) || input.turnDurationSeconds < config.minTurnSeconds || input.turnDurationSeconds > config.maxTurnSeconds) return invalid('invalid_turn_duration', 'COTW turn duration is out of bounds.');
     if (!input.topic.trim()) return invalid('invalid_duration', 'The Chair requires a topic.');
     return { valid: true, normalized: input };
   },

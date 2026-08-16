@@ -107,7 +107,7 @@ export interface ActivityEventPayload {
   triggerType: string;
   triggerRef?: string;
   /** Present on activity.skipped events (§7.3). */
-  reason?: 'procedure_not_applicable' | 'window_disabled' | 'time_expired' | 'actor_unavailable' | 'short_circuited';
+  reason?: 'procedure_not_applicable' | 'window_disabled' | 'time_expired' | 'actor_unavailable' | 'short_circuited' | 'context_exhausted';
 }
 
 /** §9.3 trace events. */

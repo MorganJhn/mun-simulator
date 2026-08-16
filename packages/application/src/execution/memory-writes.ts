@@ -55,7 +55,7 @@ export class MemoryWriteService {
     mutation: ProviderToolCall,
     staged: StagedExecutionState | undefined,
     fallbackWrites: PendingMemoryWrite[],
-  ): { toolResult: ToolResult; kind: 'research' | 'notebook'; revision: number; content: string; codePoints: number } {
+  ): { toolResult: ToolResult; kind: 'research' | 'notebook'; revision: number; content: string; codePoints: number; alreadyPending: boolean } {
     const kind = mutation.name === 'write_research_bank' ? 'research' : 'notebook';
     const stored = this.store.readMemory(kind, run.id, delegateId);
     const priorWrites = (staged?.memoryWritesFor(delegateId) ?? fallbackWrites).filter((write) => write.kind === kind);
@@ -64,13 +64,22 @@ export class MemoryWriteService {
     const codePoints = codePointLength(content);
     const limit = kind === 'research' ? run.config.limits.bankCodePoints : run.config.limits.notebookCodePoints;
     const mutationLimit = phase === 'conference' && kind === 'notebook' ? 3 : 1;
-    const toolResult: ToolResult = priorWrites.length >= mutationLimit || priorWrites.some((write) => write.content === content)
-      ? toolError('duplicate_mutation', 'The Chair can accept only distinct permitted memory updates in this opportunity.', true)
-      : Number(mutation.arguments.expected_revision) !== current.revision
-        ? toolError('revision_conflict', 'The stored revision changed. Read the latest revision before you write again.', true)
-        : codePoints > limit
-          ? toolError('content_too_large', 'The submitted content exceeds the allowed size.', false)
-          : { ok: true, data: { staged: true, kind, revision: current.revision + 1, codePoints } };
-    return { toolResult, kind, revision: current.revision + 1, content, codePoints };
+    // §73: an IDENTICAL rewrite of the delegate's own pending staged write
+    // is confirmed idempotently — it is the same write the model was told
+    // is staged at revision N. Rejecting it with duplicate_mutation left
+    // the model with no way forward: reads showed the stale committed
+    // state, the rewrite was refused, and the opportunity settled with the
+    // delegate none the wiser (the observed live prep stall).
+    const duplicateIndex = priorWrites.findIndex((write) => write.content === content);
+    const toolResult: ToolResult = duplicateIndex >= 0
+      ? { ok: true, data: { staged: true, kind, revision: stored.revision + duplicateIndex + 1, codePoints, alreadyPending: true } }
+      : priorWrites.length >= mutationLimit
+        ? toolError('duplicate_mutation', `A ${kind === 'research' ? 'research-bank' : 'conference-notes'} update is already staged for this opportunity (revision ${current.revision}). Call end_preparation to commit it.`, true)
+        : Number(mutation.arguments.expected_revision) !== current.revision
+          ? toolError('revision_conflict', 'The stored revision changed. Read the latest revision before you write again.', true)
+          : codePoints > limit
+            ? toolError('content_too_large', 'The submitted content exceeds the allowed size.', false)
+            : { ok: true, data: { staged: true, kind, revision: current.revision + 1, codePoints } };
+    return { toolResult, kind, revision: duplicateIndex >= 0 ? stored.revision + duplicateIndex + 1 : current.revision + 1, content, codePoints, alreadyPending: duplicateIndex >= 0 };
   }
 }

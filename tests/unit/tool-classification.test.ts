@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Type } from '@sinclair/typebox';
 import { classifyTool, validateToolBatch, type ToolCatalogView } from '../../packages/domain/src/tools.js';
 import { HarnessExtensionRegistry } from '../../packages/extensions/src/registry.js';
+import { createCoreExtensionRegistry } from '../../packages/extensions/src/index.js';
 import { toolCatalogView } from '../../packages/application/src/execution/tool-catalog-view.js';
 import type { ToolExtensionManifest } from '../../packages/contracts/src/extensions.js';
 import type { InvocationReason, ToolName } from '../../packages/contracts/src/index.js';
@@ -61,6 +62,23 @@ describe('§7 canonical tool classification', () => {
     for (const name of ['raise_motion', 'cast_vote', 'give_speech', 'end_turn', 'end_preparation', 'send_direct_note', 'submit_room_turn', 'give_cotw_speech', 'present_draft_resolution', 'answer_draft_resolution_question', 'request_cotw_floor', 'answer_point']) {
       expect(classifyTool(name)).toBe('terminal');
     }
+  });
+
+  it('classifies core tools canonically even when the extension catalog mirrors them (§73 note-passing regression)', () => {
+    // The live API wires createCoreExtensionRegistry, whose catalog mirrors
+    // every core tool with a hand-maintained sideEffect. The mirror omitted
+    // send_direct_note / send_channel_message / submit_crisis_response, so
+    // classifyTool routed them to the memory-write branch — the live
+    // note_passing phase crashed with 'The batch executor answered 1 of 2
+    // calls.' (run_290a29aa…). Core classification must never depend on the
+    // catalog mirror.
+    const coreView = toolCatalogView(createCoreExtensionRegistry());
+    for (const name of ['send_direct_note', 'send_channel_message', 'submit_crisis_response', 'end_preparation', 'end_turn', 'request_floor', 'raise_motion']) {
+      expect(classifyTool(name, coreView)).toBe('terminal');
+    }
+    expect(classifyTool('write_research_bank', coreView)).toBe('write');
+    expect(classifyTool('read_conference_notes', coreView)).toBe('read');
+    expect(classifyTool('web_search', coreView)).toBe('read');
   });
 
   it('classifies extension tools from their manifest sideEffect', () => {

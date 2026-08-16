@@ -52,11 +52,21 @@ for (const profile of profiles) {
     const [actorId, content] = normalizeRunIdentities(run.id, item.actorId, item.content);
     return { ...item, actorId, content };
   });
-  const lastSnapshot = store.db
-    .prepare('SELECT state_json, hash FROM procedural_snapshots WHERE run_id=? ORDER BY step_seq DESC LIMIT 1')
-    .get(run.id) as { state_json: string; hash: string } | undefined;
-  const stateHash = lastSnapshot
-    ? createHash('sha256').update(JSON.stringify(JSON.parse(lastSnapshot.state_json)).split(run.id).join('RUN_ID').split(createHash('sha256').update(run.id).digest('hex').slice(0, 24)).join('RUN_HASH')).digest('hex')
+  // The contract test derives the state hash from the timeline
+  // (snapshots + command states on the active branch) — procedural_snapshots
+  // is legacy and never populated on current runs. Mirror the test exactly
+  // so a regenerated fixture stays comparable.
+  const lastState = store.db
+    .prepare(`SELECT state_json FROM (
+        SELECT state_json, branch_step_seq AS seq, 0 AS priority FROM timeline_snapshots
+        WHERE run_id=? AND branch_id=(SELECT active_branch_id FROM runs WHERE id=?)
+        UNION ALL
+        SELECT state_json, branch_step_seq AS seq, 1 AS priority FROM timeline_command_states
+        WHERE run_id=? AND branch_id=(SELECT active_branch_id FROM runs WHERE id=?)
+      ) ORDER BY priority DESC, seq DESC LIMIT 1`)
+    .get(run.id, run.id, run.id, run.id) as { state_json: string } | undefined;
+  const stateHash = lastState
+    ? createHash('sha256').update(JSON.stringify(JSON.parse(lastState.state_json)).split(run.id).join('RUN_ID').split(createHash('sha256').update(run.id).digest('hex').slice(0, 24)).join('RUN_HASH')).digest('hex')
     : null;
   baselines[profile] = {
     scenarioId: 'smoke-paros',

@@ -8,6 +8,13 @@ import { HarnessExtensionRegistry } from './registry.js';
 
 const version = '1.0.0';
 const apiVersion = HARNESS_EXTENSION_API_VERSION;
+// §73: the core-tool catalog mirror MUST derive from the canonical
+// InvocationRegistry terminal sets — the previous hand-maintained list
+// omitted send_direct_note, send_channel_message, and submit_crisis_response,
+// misclassifying them as 'write' and crashing the live note_passing phase
+// (run_290a29aa…: 'The batch executor answered 1 of 2 calls.').
+const canonicalTerminalTools = new Set<string>(Object.values(INVOCATIONS).flatMap((spec) => [...spec.terminalTools]));
+
 const allRights = (overrides: Partial<DelegationRights> = {}): DelegationRights => ({
   speak: true, propose_motion: true, raise_point: true, join_informal_session: true,
   author_document: true, sponsor_document: true, sign_document: true, present_document: true,
@@ -63,7 +70,7 @@ export function registerCoreExtensions(registry: HarnessExtensionRegistry): Harn
     description: `Built-in harness tool: ${tool}.`,
     version, apiVersion, category: 'core',
     inputSchema: ToolSchemas[tool] as unknown as Record<string, unknown>,
-    sideEffect: tool.startsWith('read_') || tool === 'search_sources' || tool === 'inspect_current_state' ? 'read' : ['end_preparation', 'end_turn', 'raise_motion', 'cast_vote', 'request_floor', 'give_speech', 'raise_point', 'answer_point', 'submit_room_turn', 'request_cotw_floor', 'give_cotw_speech', 'present_draft_resolution', 'ask_draft_resolution_question', 'answer_draft_resolution_question'].includes(tool) ? 'terminal' : 'write',
+    sideEffect: tool.startsWith('read_') || tool === 'search_sources' || tool === 'inspect_current_state' ? 'read' : canonicalTerminalTools.has(tool) ? 'terminal' : 'write',
     resultVisibility: 'delegate_private', invocationReasons: reasonsByTool.get(tool) ?? [], defaultEnabled: true,
     cost: { unit: 'calls', amount: 1, scenarioLimitConfigurable: true },
   });

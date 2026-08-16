@@ -216,8 +216,14 @@ describe('§timeline-064 Task 1: rollback restores checkpoint aggregates exactly
     }
     const checkpoint = store.db.prepare("SELECT id,step_seq AS stepSeq FROM run_phase_checkpoints WHERE run_id=? AND checkpoint_kind='preparation' ORDER BY created_at DESC LIMIT 1").get(runId) as { id: string; stepSeq: number };
     const checkpointStep = checkpoint.stepSeq;
+    // The checkpoint's notebook head is the authoritative rollback target —
+    // capture its revision and content (preparation itself may have written
+    // notes, so the head is whatever committed state the checkpoint saved).
+    const checkpointHead = store.readMemory('notebook', runId, delegateA.id);
+    const checkpointRevision = checkpointHead.revision;
+    const checkpointContent = checkpointHead.content;
 
-    // Branch A future: rev 3 = "D", rev 4 = "E".
+    // Branch A future: two fresh revisions after the checkpoint head.
     store.saveMemory('notebook', runId, delegateA.id, 'D', 1, checkpointStep + 1);
     store.saveMemory('notebook', runId, delegateA.id, 'E', 1, checkpointStep + 2);
     const revisionRowsBefore = (store.db.prepare('SELECT COUNT(*) AS n FROM notebook_revisions WHERE run_id=?').get(runId) as { n: number }).n;
@@ -236,23 +242,25 @@ describe('§timeline-064 Task 1: rollback restores checkpoint aggregates exactly
     const branchB = store.timelines.activeBranch(runId)!;
     expect(branchB.id).not.toBe(branchA.id);
 
-    // Branch B points at rev 2 = "C"; branch A still points at rev 4 = "E".
-    expect(store.readMemory('notebook', runId, delegateA.id).content).toBe('C');
-    expect(store.readMemory('notebook', runId, delegateA.id).revision).toBe(2);
+    // Branch B points at the checkpoint head; branch A keeps its future
+    // (checkpoint head + 2 fresh revisions).
+    expect(store.readMemory('notebook', runId, delegateA.id).content).toBe(checkpointContent);
+    expect(store.readMemory('notebook', runId, delegateA.id).revision).toBe(checkpointRevision);
     const headA = store.db.prepare('SELECT revision FROM memory_branch_heads WHERE run_id=? AND branch_id=? AND delegate_id=? AND kind=?').get(runId, branchA.id, delegateA.id, 'notebook') as { revision: number };
-    expect(headA.revision).toBe(4);
+    expect(headA.revision).toBe(checkpointRevision + 2);
     // Rollback inserted NO revision rows.
     expect((store.db.prepare('SELECT COUNT(*) AS n FROM notebook_revisions WHERE run_id=?').get(runId) as { n: number }).n).toBe(revisionRowsBefore);
 
-    // Branch B's next edit allocates a fresh revision > 4, only B's head moves.
+    // Branch B's next edit allocates a fresh revision past the branch-A
+    // head, and only B's head moves.
     const rev = store.saveMemory('notebook', runId, delegateA.id, 'F', 1, 0);
-    expect(rev).toBeGreaterThan(4);
+    expect(rev).toBeGreaterThan(headA.revision);
     expect(store.readMemory('notebook', runId, delegateA.id).content).toBe('F');
     const headB = store.db.prepare('SELECT revision FROM memory_branch_heads WHERE run_id=? AND branch_id=? AND delegate_id=? AND kind=?').get(runId, branchB.id, delegateA.id, 'notebook') as { revision: number };
     expect(headB.revision).toBe(rev);
-    // Branch A remains at rev 4.
+    // Branch A remains at checkpoint + 2.
     const headA2 = store.db.prepare('SELECT revision FROM memory_branch_heads WHERE run_id=? AND branch_id=? AND delegate_id=? AND kind=?').get(runId, branchA.id, delegateA.id, 'notebook') as { revision: number };
-    expect(headA2.revision).toBe(4);
+    expect(headA2.revision).toBe(checkpointRevision + 2);
     store.close();
   });
 

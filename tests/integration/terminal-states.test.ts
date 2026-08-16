@@ -125,14 +125,19 @@ describe('terminal-state guarantees (§7)', () => {
     };
     const engine = new SimulationEngine(store, provider);
     await leasedAdvance(store, engine, run.id);
-    expect(store.events(run.id).some((item) => item.type === 'preparation.forced_closed')).toBe(true);
+    // §prep-revision: the rejected completion is NOT force-closed — the
+    // delegate keeps working on the feedback; the allowance-edge settle is an
+    // unverified round (never a close of any kind).
+    expect(store.events(run.id).some((item) => item.type === 'preparation.forced_closed')).toBe(false);
+    expect(store.events(run.id).some((item) => item.type === 'preparation.unverified_round')).toBe(true);
     // The finalization attempt itself is fully terminal.
     const rows = activities(store, run.id);
     expect(rows.length).toBeGreaterThan(0);
     expect(rows.every((row) => TERMINAL.includes(row.status))).toBe(true);
-    // All four delegates close; the step that closes the last one is terminal too.
+    // The three already-prepared delegates stay closed; the rejected delegate
+    // remains in preparation for its revision round.
     const finalState = store.state(run.id) as { prepared: string[] };
-    expect([...finalState.prepared].sort()).toEqual(delegates.map((delegate) => delegate.id).sort());
+    expect([...finalState.prepared].sort()).toEqual(delegates.slice(1).map((delegate) => delegate.id).sort());
     store.close();
   });
 

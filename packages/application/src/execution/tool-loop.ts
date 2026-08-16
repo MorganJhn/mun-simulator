@@ -10,7 +10,7 @@
  * unchanged.
  */
 import { InternalInvariantError } from '../errors.js';
-import { HarnessDatabase } from '../../../persistence/src/index.js';
+import { HarnessDatabase, SqliteDocumentRepository } from '../../../persistence/src/index.js';
 import { TOOL_NAMES, type DelegateView, type InvocationReason, type ParticipationWindowKind, type RunView, type ToolCallInput, type ToolName, type ToolResult } from '../../../contracts/src/index.js';
 import { classifyTool, toolsFor, validateToolBatch, toolError } from '../../../domain/src/tools.js';
 import type { ProviderCallResult, ProviderMessage } from '../../../providers/src/index.js';
@@ -28,8 +28,8 @@ import type { MemoryWriteService, PendingMemoryWrite } from './memory-writes.js'
 import type { StagedExecutionState } from './staged-state.js';
 import type { PromptContextBuilder } from './prompt-context.js';
 import { DocumentService } from '../document-service.js';
-import { SqliteDocumentRepository } from '../../../persistence/src/index.js';
 import { positionPaperReplaceOperations } from '../../../domain/src/document-operations.js';
+import { sha256Canonical } from '../../../domain/src/canonical-json.js';
 import { semanticPreparationConcerns, validatePreparationCompletion } from '../preparation-orchestration.js';
 import { delegationHasRight, toolsAllowedForDelegation } from '../../../domain/src/scenario-policy.js';
 
@@ -78,7 +78,7 @@ export class ToolLoopService {
     // happens at the PLAN boundary (§remediation 8.1), never in a finally.
     const windowKind = this.delegateControl ? windowKindForReason(reason) : null;
     if (windowKind) this.openWindow(active, run, windowKind, opportunityId);
-    try { const result = await this.runToolLoopInner(run, delegate, reason, opportunityId, continuationStart, sourceReadsStart, finalizationStart, pointsEnabled, links, active); this.activities.completeActivity(active, activity, { type: 'terminal_action', ref: result.toolCalls[0]?.id ?? null, summary: `${reason} completed.` }); return result; } catch (error) { if (toExecutionError(error).kind !== 'cancelled') this.activities.failActivity(active, activity, error instanceof Error ? error : new Error(String(error))); throw error; }
+    try { const result = await this.runToolLoopInner(run, delegate, reason, opportunityId, continuationStart, sourceReadsStart, finalizationStart, pointsEnabled, links, active); this.activities.completeActivity(active, activity, { type: 'terminal_action', ref: result.toolCalls[0]?.id ?? null, summary: `${reason} completed.` }); if (reason.startsWith('preparation')) this.store.preparation.setDelegateActivity(run.id, delegate.id, 'idle'); return result; } catch (error) { if (reason.startsWith('preparation')) this.store.preparation.setDelegateActivity(run.id, delegate.id, 'idle'); if (toExecutionError(error).kind !== 'cancelled') this.activities.failActivity(active, activity, error instanceof Error ? error : new Error(String(error))); throw error; }
   }
 
   async runToolLoopInner(run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, continuationStart = 0, sourceReadsStart = 0, finalizationStart = 0, pointsEnabled = false, links: ActivityLinks, ctx?: AttemptContext): Promise<ToolLoopResult> {
@@ -102,12 +102,13 @@ export class ToolLoopService {
       // to the deterministic invocation-lineage id (never reverse-resolved
       // from the raw provider call id).
       links.invocationId = this.provider.invocationId(run, links, continuation);
-      const remaining = remainingMs(deadline); if (remaining <= 0) throw new OpportunityDeadlineExceededError(); let available = reason === 'preparation_research' && sourceReads >= run.config.limits.sourceReads ? baseTools.filter((tool) => tool !== 'search_sources' && tool !== 'read_source') : baseTools; if (phase === 'conference' && conferenceReads >= 8) available = available.filter((tool) => !conferenceReadTools.has(tool)); let result: ProviderCallResult; try { result = await this.provider.invoke(run, delegate, reason, continuation, opportunityId, messages, executed, available, Math.min(run.config.provider.timeoutSeconds * 1000, remaining), links, ctx); } catch (error) { const failure = error as Error & { code?: string; response?: ProviderCallResult; toolResult?: ToolResult }; if (!failure.response || !failure.toolResult || failure.toolResult.ok) throw error; if (correctionUsed || failure.toolResult.error.retryable === false) return { ...this.safeResolution(reason, opportunityId), modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites: [] }; correctionUsed = true; const content = JSON.stringify(failure.toolResult); const correctionPayload = (callId: string, role: 'tool' | 'user', text: string) => JSON.stringify({ role, content: text, ...(role === 'tool' ? { toolCallId: callId } : {}) }); if (failure.response.toolCalls.length) { messages.push(assistantMessage(failure.response)); for (const call of failure.response.toolCalls) messages.push(toolMessage(call.id, content)); } else { messages.push({ role: 'user', content: JSON.stringify(failure.toolResult) }); } const sessionInfo = this.store.activeSessionInfo(run.id, delegate.id, phase); const invocationId = this.provider.invocationId(run, links, continuation); if (failure.response.toolCalls.length) { for (const [index, call] of failure.response.toolCalls.entries()) this.store.saveProviderMessage(`pmsg_correction_${invocationId}_${index}`, run.id, sessionInfo?.id ?? null, invocationId, 1, 'tool', content, correctionPayload(call.id, 'tool', content), null, null, links.attemptId, links.activityId, 'staged', new Date().toISOString()); } else this.store.saveProviderMessage(`pmsg_correction_${invocationId}_user`, run.id, sessionInfo?.id ?? null, invocationId, 1, 'user', JSON.stringify(failure.toolResult), correctionPayload('', 'user', JSON.stringify(failure.toolResult)), null, null, links.attemptId, links.activityId, 'staged', new Date().toISOString()); this.provider.providerEvent(run, links, ctx, invocationId, 'provider.retry_scheduled', { reason: 'correction_required' }); continue; }
+      const remaining = remainingMs(deadline); if (remaining <= 0) throw new OpportunityDeadlineExceededError(); let available = reason === 'preparation_research' && sourceReads >= run.config.limits.sourceReads ? baseTools.filter((tool) => tool !== 'search_sources' && tool !== 'read_source') : baseTools; if (phase === 'conference' && conferenceReads >= 8) available = available.filter((tool) => !conferenceReadTools.has(tool)); let result: ProviderCallResult; if (phase === 'preparation') this.store.preparation.setDelegateActivity(run.id, delegate.id, 'thinking'); try { result = await this.provider.invoke(run, delegate, reason, continuation, opportunityId, messages, executed, available, Math.min(run.config.provider.timeoutSeconds * 1000, remaining), links, ctx); } catch (error) { const failure = error as Error & { code?: string; response?: ProviderCallResult; toolResult?: ToolResult }; if (!failure.response || !failure.toolResult || failure.toolResult.ok) throw error; if (correctionUsed || failure.toolResult.error.retryable === false) return { ...this.safeExit(run, delegate, reason, opportunityId, ctx?.staged, memoryWrites, sourceReads), modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites }; correctionUsed = true; const content = JSON.stringify(failure.toolResult); const correctionPayload = (callId: string, role: 'tool' | 'user', text: string) => JSON.stringify({ role, content: text, ...(role === 'tool' ? { toolCallId: callId } : {}) }); if (failure.response.toolCalls.length) { messages.push(assistantMessage(failure.response)); for (const call of failure.response.toolCalls) messages.push(toolMessage(call.id, content)); } else { messages.push({ role: 'user', content: JSON.stringify(failure.toolResult) }); } const sessionInfo = this.store.activeSessionInfo(run.id, delegate.id, phase); const invocationId = this.provider.invocationId(run, links, continuation); if (failure.response.toolCalls.length) { for (const [index, call] of failure.response.toolCalls.entries()) this.store.saveProviderMessage(`pmsg_correction_${invocationId}_${index}`, run.id, sessionInfo?.id ?? null, invocationId, 1, 'tool', content, correctionPayload(call.id, 'tool', content), null, null, links.attemptId, links.activityId, 'staged', new Date().toISOString()); } else this.store.saveProviderMessage(`pmsg_correction_${invocationId}_user`, run.id, sessionInfo?.id ?? null, invocationId, 1, 'user', JSON.stringify(failure.toolResult), correctionPayload('', 'user', JSON.stringify(failure.toolResult)), null, null, links.attemptId, links.activityId, 'staged', new Date().toISOString()); this.provider.providerEvent(run, links, ctx, invocationId, 'provider.retry_scheduled', { reason: 'correction_required' }); continue; }
       // §Phase H (§48): the assistant tool-call message is pushed EXACTLY
       // ONCE per provider round-trip. The replay branch below only appends
       // the replayed TOOL RESULTS — never a second assistant message
       // (canonical outbound order: assistant(tool_calls), tool result 1,
       // tool result 2, ..., next assistant continuation).
+      if (phase === 'preparation') this.store.preparation.setDelegateActivity(run.id, delegate.id, 'executing');
       messages.push(assistantMessage(result));
       const replayed = result.toolCalls.filter((call) => executed.has(call.id));
       if (replayed.length) { if (replayed.length !== result.toolCalls.length) throw new InternalInvariantError('A replayed tool call cannot be combined with a new call.', 'duplicate_tool_call');  for (const call of replayed) { const saved = this.store.toolCallResult(run.id, call.id); if (!saved) throw new Error('The original tool result is unavailable.'); messages.push(toolMessage(call.id, saved)); storeToolMessage(this.store, run.id, delegate.id, phase, call.id, saved, links); const replayedInvocation = this.store.toolCallInvocationId(run.id, call.id) ?? this.provider.invocationId(run, links, continuation); this.trace.toolEvent(run, links, replayedInvocation, call.id, call.name, call.arguments, 'tool.call_replayed', 'replayed'); const replayedNode = this.trace.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${call.id}:${continuation}`); if (replayedNode && ctx) this.trace.completeNode(ctx, replayedNode, 'completed', { replayed: true }); } continue; }
@@ -132,7 +133,7 @@ export class ToolLoopService {
       // history.
       if (batch.answered.length !== result.toolCalls.length) throw new InternalInvariantError(`The batch executor answered ${batch.answered.length} of ${result.toolCalls.length} calls.`, 'unanswered_tool_call');
       if (batch.terminal) {
-        if (batch.terminalState === 'safe') return { ...batch.safeResolution!, modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites: [] };
+        if (batch.terminalState === 'safe') return { ...this.safeExit(run, delegate, reason, opportunityId, ctx?.staged, memoryWrites, sourceReads), modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites };
         if (batch.terminalState === 'retry') { correctionUsed = true; continue; }
         if (batch.terminalState === 'budget_exhausted') return { ...result, modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites, budgetExhausted: true };
         // 'valid': the terminal call was answered; the round reducer executes it.
@@ -143,12 +144,23 @@ export class ToolLoopService {
       // not when a sibling failed (the model must get the retry).
       if (batch.researchStaged && !batch.retryRequired) return { ...result, modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites };
       if (batch.retryRequired) {
-        if (correctionUsed) return { ...this.safeResolution(reason, opportunityId), modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites: [] };
+        if (correctionUsed) return { ...this.safeExit(run, delegate, reason, opportunityId, ctx?.staged, memoryWrites, sourceReads), modelContinuations: localContinuation + 1, sourceReads: sourceReads - sourceReadsStart, memoryWrites };
         correctionUsed = true;
       }
       continue;
     }
-    return { ...this.safeResolution(reason, opportunityId), modelContinuations: maxContinuations, sourceReads: sourceReads - sourceReadsStart, memoryWrites: [], budgetExhausted: true };
+    // §prep: staged memory writes survive every settlement — the model was
+    // told they are staged (revision N), so a safe/budget end must not make
+    // them evaporate; dropping them forced delegates to redo the same work
+    // until their allowance ran out (observed live: notes staged at revision
+    // 1 vanished, end_preparation kept rejecting, delegate ended incomplete).
+    // §73: the allowance-exhausted end ALSO re-validates completion — a
+    // delegate that finished every artifact but kept making successful
+    // calls until the continuation allowance ran out was force-closed as
+    // incomplete (observed live: research rev 5, paper rev 5, notes rev 2,
+    // status still incomplete_budget_exhausted).
+    const allowanceExit = this.safeExit(run, delegate, reason, opportunityId, ctx?.staged, memoryWrites, sourceReads);
+    return { ...allowanceExit, modelContinuations: maxContinuations, sourceReads: sourceReads - sourceReadsStart, memoryWrites, ...(allowanceExit.rawResponse.safeOutcome === false ? {} : { budgetExhausted: true }) };
   }
 
   /** §7: the batch executor. Classifies every call from canonical metadata
@@ -174,6 +186,20 @@ export class ToolLoopService {
   }> {
     const { run, delegate, phase, reason, opportunityId, continuation, links, ctx, messages, calls, sourceReads, conferenceReads, correctionUsed, localContinuation, maxContinuations, memoryWrites, validation } = input;
     const outcome = { answered: [] as string[], terminal: false, terminalState: 'valid' as 'valid' | 'retry' | 'safe' | 'budget_exhausted', retryRequired: false, researchStaged: false, sourceReads, conferenceReads, safeResolution: undefined as ProviderCallResult | undefined };
+    // §7: when a failed write abandons the batch at a terminal safe settle,
+    // every later sibling still receives a tool result — the transcript
+    // invariant (N provider calls → N tool results) must hold even on the
+    // safe path, exactly like the end_preparation rejection which answers
+    // the whole batch with the terminal result.
+    const settleRemainingSiblings = (failedCall: (typeof calls)[number], contentResult: string, mutationInvocationId: string) => {
+      const index = calls.indexOf(failedCall);
+      for (const sibling of calls.slice(index + 1)) {
+        this.store.updateToolCallResult(run.id, sibling.id, contentResult, mutationInvocationId);
+        messages.push(toolMessage(sibling.id, contentResult));
+        storeToolMessage(this.store, run.id, delegate.id, phase, sibling.id, contentResult, links);
+        outcome.answered.push(sibling.id);
+      }
+    };
     // §read budget: one precheck per batch — when the batch's reads would
     // exceed the eight-read allowance, every read call is answered with a
     // targeted budget_exhausted result and the non-read calls still run.
@@ -202,10 +228,35 @@ export class ToolLoopService {
       // §5.6/§7: the attempt signal gates every tool execution.
       assertActive(ctx?.signal);
       const klass = classifyTool(call.name, this.catalog);
+      // §18: extension tools may declare sideEffect 'read' (the bundled
+      // web_search does). They must execute through the extension handler —
+      // the core read-only executor knows only core tools and throws
+      // "Tool X is not read-only." for anything else, which previously
+      // failed the whole run mid-preparation.
+      // Core tools are also present in the registry catalog (ids prefixed
+      // core.tool.) but have no extension handler — they must keep the core
+      // read executor below.
+      const extensionReadEntry = this.extensions?.toolByName(call.name);
+      const isExtensionRead = extensionReadEntry !== undefined && !extensionReadEntry.manifest.id.startsWith('core.tool.');
+      if (klass === 'read' && isExtensionRead) {
+        const invocationId = this.provider.invocationId(run, links, continuation);
+        this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, 'tool.call_started', 'running');
+        const toolResult = await this.provider.executeExtensionTool(run, delegate, reason, call as ToolCallInput, ctx?.signal ?? new AbortController().signal);
+        this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, toolResult.ok ? 'tool.call_completed' : 'tool.call_failed', toolResult.ok ? 'completed' : toolResult.error.code);
+        this.store.updateToolCallResult(run.id, call.id, JSON.stringify(toolResult), invocationId);
+        const content = JSON.stringify(toolResult);
+        messages.push(toolMessage(call.id, content));
+        storeToolMessage(this.store, run.id, delegate.id, phase, call.id, content, links);
+        outcome.answered.push(call.id);
+        // An extension read still consumes the conference reading allowance.
+        outcome.conferenceReads += 1;
+        if (!toolResult.ok) outcome.retryRequired = true;
+        continue;
+      }
       if (klass === 'read') {
         const invocationId = this.provider.invocationId(run, links, continuation);
         this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, 'tool.call_started', 'running');
-        const toolResult = this.provider.executeReadOnlyTool(run, delegate, call as ToolCallInput, links);
+        const toolResult = this.provider.executeReadOnlyTool(run, delegate, call as ToolCallInput, links, ctx?.staged ? ctx.staged.memoryWritesFor(delegate.id) : memoryWrites);
         this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, toolResult.ok ? 'tool.call_completed' : 'tool.call_failed', toolResult.ok ? 'completed' : String(toolResult.error?.code));
         const readKind = call.name === 'search_sources' || call.name === 'read_source' ? 'source' : call.name === 'read_research_bank' ? 'research' : call.name === 'read_conference_notes' ? 'notebook' : call.name === 'read_direct_notes' ? 'direct_notes' : call.name === 'read_transcript' ? 'transcript' : 'procedural_state';
         this.memory.artifactEvent(run, links, invocationId, 'artifact.read', readKind, delegate.id, { toolName: call.name, ok: toolResult.ok });
@@ -309,7 +360,7 @@ export class ToolLoopService {
             // running so every sibling still gets its result. A second
             // failure (or a non-retryable one) abandons the batch with the
             // safe resolution, exactly like the legacy branches.
-            if (correctionUsed || toolResult.error.retryable === false) { outcome.terminal = true; outcome.terminalState = 'safe'; outcome.safeResolution = this.safeResolution(reason, opportunityId); return outcome; }
+            if (correctionUsed || toolResult.error.retryable === false) { outcome.terminal = true; outcome.terminalState = 'safe'; outcome.safeResolution = this.safeResolution(reason, opportunityId); settleRemainingSiblings(call, contentResult, mutationInvocationId); return outcome; }
             this.provider.providerEvent(run, links, ctx, mutationInvocationId, 'provider.retry_scheduled', { reason: 'mutation_correction' });
             outcome.retryRequired = true;
           }
@@ -330,24 +381,28 @@ export class ToolLoopService {
           const contentResult = JSON.stringify(toolResult); messages.push(toolMessage(call.id, contentResult)); storeToolMessage(this.store, run.id, delegate.id, phase, call.id, contentResult, links);
           outcome.answered.push(call.id);
           if (!toolResult.ok) {
-            if (correctionUsed || toolResult.error.retryable === false) { outcome.terminal = true; outcome.terminalState = 'safe'; outcome.safeResolution = this.safeResolution(reason, opportunityId); return outcome; }
+            if (correctionUsed || toolResult.error.retryable === false) { outcome.terminal = true; outcome.terminalState = 'safe'; outcome.safeResolution = this.safeResolution(reason, opportunityId); settleRemainingSiblings(call, contentResult, mutationInvocationId); return outcome; }
             this.provider.providerEvent(run, links, ctx, mutationInvocationId, 'provider.retry_scheduled', { reason: 'mutation_correction' });
             outcome.retryRequired = true;
           }
           continue;
         }
-        const { toolResult, kind, revision, content, codePoints } = this.memory.evaluateMutation(run, delegate.id, phase, call, ctx?.staged, memoryWrites);
+        const { toolResult, kind, revision, content, codePoints, alreadyPending } = this.memory.evaluateMutation(run, delegate.id, phase, call, ctx?.staged, memoryWrites);
         this.trace.toolEvent(run, links, mutationInvocationId, call.id, call.name, call.arguments, toolResult.ok ? 'tool.call_completed' : 'tool.call_failed', toolResult.ok ? 'completed' : String(toolResult.error?.code));
         const mutationNode = this.trace.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${call.id}:${continuation}`);
         if (mutationNode && ctx) { this.trace.node(ctx, links.activityId, mutationNode, this.trace.takeOrdinal(ctx, links.activityId, mutationNode), 'artifact_write', toolResult.ok ? 'completed' : 'failed', 'memory write', { kind, revision, codePoints, ok: toolResult.ok }); }
         this.store.updateToolCallResult(run.id, call.id, JSON.stringify(toolResult), mutationInvocationId); const contentResult = JSON.stringify(toolResult); messages.push(toolMessage(call.id, contentResult)); const sessionInfo = this.store.activeSessionInfo(run.id, delegate.id, phase); this.store.saveProviderMessage(`pmsg_tool_${mutationInvocationId}_${call.id}`, run.id, sessionInfo?.id ?? null, mutationInvocationId, 1, 'tool', contentResult, JSON.stringify(toolMessage(call.id, contentResult)), null, null, links.attemptId, links.activityId, 'staged', new Date().toISOString());
         outcome.answered.push(call.id);
         if (!toolResult.ok) {
-          if (correctionUsed || toolResult.error.retryable === false) { outcome.terminal = true; outcome.terminalState = 'safe'; outcome.safeResolution = this.safeResolution(reason, opportunityId); return outcome; }
+          if (correctionUsed || toolResult.error.retryable === false) { outcome.terminal = true; outcome.terminalState = 'safe'; outcome.safeResolution = this.safeResolution(reason, opportunityId); settleRemainingSiblings(call, contentResult, mutationInvocationId); return outcome; }
           this.provider.providerEvent(run, links, ctx, mutationInvocationId, 'provider.retry_scheduled', { reason: 'mutation_correction' });
           outcome.retryRequired = true;
           continue;
         }
+        // §73: an identical write against the delegate's OWN pending
+        // staged write is confirmed, not re-staged — re-staging would
+        // double-count the revision math and re-trip the dedupe.
+        if (alreadyPending) continue;
         // §5.6: the attempt signal gates staging a memory mutation.
         assertActive(ctx?.signal);
         memoryWrites.push({ kind, delegateId: delegate.id, content, codePoints }); ctx?.staged.applyMemoryWrite({ kind, delegateId: delegate.id, content, codePoints });
@@ -378,37 +433,7 @@ export class ToolLoopService {
         return outcome;
       }
       if (phase === 'preparation' && call.name === 'end_preparation') {
-        const storedResearch = this.store.readMemory('research', run.id, delegate.id);
-        const storedNotebook = this.store.readMemory('notebook', run.id, delegate.id);
-        const delegateWrites = ctx?.staged.memoryWritesFor(delegate.id) ?? memoryWrites;
-        const researchWrites = delegateWrites.filter((write) => write.kind === 'research');
-        const notebookWrites = delegateWrites.filter((write) => write.kind === 'notebook');
-        const research = researchWrites.at(-1) ?? storedResearch;
-        const notebook = notebookWrites.at(-1) ?? storedNotebook;
-        const documentService = new DocumentService(this.store, new SqliteDocumentRepository(this.store.db));
-        const paper = documentService.listVisible(run.id, delegate.id, true).find((document) => document.documentType === 'position_paper' && document.ownerDelegateId === delegate.id);
-        const paperRevision = paper ? documentService.getRevision(run.id, paper.id, paper.currentRevision) : undefined;
-        const stagedPaper = ctx?.staged.stagedPaperFor(delegate.id);
-        const paperContent = stagedPaper?.content ?? paperRevision?.content;
-        const semanticConcerns = semanticPreparationConcerns({
-          research: research.content,
-          notes: notebook.content,
-          positionPaper: paperContent ? {
-            title: paperContent.title,
-            topic: paperContent.topic,
-            clauses: [...paperContent.preambulatoryClauses.map((clause) => clause.text), ...paperContent.operativeClauses.map((clause) => clause.text)],
-          } : null,
-        });
-        const completion = validatePreparationCompletion({
-          researchRevision: storedResearch.revision + researchWrites.length,
-          researchCodePoints: research.codePoints,
-          positionPaperRevision: stagedPaper ? 0 : paper?.currentRevision ?? null,
-          positionPaperClauseCount: (paperContent?.preambulatoryClauses.length ?? 0) + (paperContent?.operativeClauses.length ?? 0),
-          notebookRevision: storedNotebook.revision + notebookWrites.length,
-          notebookCodePoints: notebook.codePoints,
-          sourceReads: outcome.sourceReads,
-          semanticConcerns,
-        });
+        const completion = this.assessPreparationCompletion(run, delegate, ctx?.staged, memoryWrites, outcome.sourceReads);
         if (!completion.ready) {
           for (const finding of completion.findings) this.store.preparation.recordFinding({ runId: run.id, delegateId: delegate.id, ...finding });
           const summary = this.store.preparation.overview(run.id).delegates.find((item) => item.delegateId === delegate.id);
@@ -423,12 +448,82 @@ export class ToolLoopService {
         }
         this.store.preparation.setDelegateStatus(run.id, delegate.id, 'coverage_met', 'final_readiness');
       }
-      const content = JSON.stringify(validation); for (const batchCall of calls) { storeToolMessage(this.store, run.id, delegate.id, phase, batchCall.id, content, links); messages.push(toolMessage(batchCall.id, content)); const terminalNode = this.trace.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${batchCall.id}:${continuation}`); if (terminalNode && ctx) this.trace.completeNode(ctx, terminalNode, 'completed', { terminal: true }); }
+      // §note-exchange: the send_direct_note result is EXECUTED by the
+      // note_passing reducer, not by the loop — the delegate's conversation
+      // must still receive a real confirmation (message id, recipient) instead
+      // of the generic validation echo. The id derivation matches the reducer
+      // (sha256 of runId + committing step + sender + recipient + call id).
+      let content = JSON.stringify(validation);
+      if (reason === 'note_passing' && call.name === 'send_direct_note') {
+        const recipientId = String(call.arguments.recipient_delegate_id ?? '');
+        const messageId = `note_${sha256Canonical({ runId: run.id, stepSeq: run.stepSeq + 1, senderId: delegate.id, recipientId, callId: call.id }).slice(0, 24)}`;
+        content = JSON.stringify({ ok: true, data: { messageId, recipientDelegateId: recipientId, subject: typeof call.arguments.subject === 'string' ? call.arguments.subject : null, staged: true } });
+      }
+      for (const batchCall of calls) { storeToolMessage(this.store, run.id, delegate.id, phase, batchCall.id, content, links); messages.push(toolMessage(batchCall.id, content)); const terminalNode = this.trace.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${batchCall.id}:${continuation}`); if (terminalNode && ctx) this.trace.completeNode(ctx, terminalNode, 'completed', { terminal: true }); }
       outcome.answered.push(...calls.map((batchCall) => batchCall.id));
       outcome.terminalState = 'valid';
       return outcome;
     }
     return outcome;
+  }
+
+  /** §73: completion assessment shared by the end_preparation terminal
+   * and the safe exits. Reads merge this opportunity's pending staged
+   * writes, exactly like the model was told (staged revision N counts
+   * toward the effective revision). */
+  private assessPreparationCompletion(run: RunView, delegate: DelegateView, staged: StagedExecutionState | undefined, fallbackWrites: PendingMemoryWrite[], sourceReads: number): { ready: boolean; findings: ReturnType<typeof validatePreparationCompletion>['findings'] } {
+    const storedResearch = this.store.readMemory('research', run.id, delegate.id);
+    const storedNotebook = this.store.readMemory('notebook', run.id, delegate.id);
+    const delegateWrites = staged?.memoryWritesFor(delegate.id) ?? fallbackWrites;
+    const researchWrites = delegateWrites.filter((write) => write.kind === 'research');
+    const notebookWrites = delegateWrites.filter((write) => write.kind === 'notebook');
+    const research = researchWrites.at(-1) ?? storedResearch;
+    const notebook = notebookWrites.at(-1) ?? storedNotebook;
+    const documentService = new DocumentService(this.store, new SqliteDocumentRepository(this.store.db));
+    const paper = documentService.listVisible(run.id, delegate.id, true).find((document) => document.documentType === 'position_paper' && document.ownerDelegateId === delegate.id);
+    const paperRevision = paper ? documentService.getRevision(run.id, paper.id, paper.currentRevision) : undefined;
+    const stagedPaper = staged?.stagedPaperFor(delegate.id);
+    const paperContent = stagedPaper?.content ?? paperRevision?.content;
+    const semanticConcerns = semanticPreparationConcerns({
+      research: research.content,
+      notes: notebook.content,
+      positionPaper: paperContent ? {
+        title: paperContent.title,
+        topic: paperContent.topic,
+        clauses: [...paperContent.preambulatoryClauses.map((clause) => clause.text), ...paperContent.operativeClauses.map((clause) => clause.text)],
+      } : null,
+    });
+    const completion = validatePreparationCompletion({
+      researchRevision: storedResearch.revision + researchWrites.length,
+      researchCodePoints: research.codePoints,
+      positionPaperRevision: stagedPaper ? 0 : paper?.currentRevision ?? null,
+      positionPaperClauseCount: (paperContent?.preambulatoryClauses.length ?? 0) + (paperContent?.operativeClauses.length ?? 0),
+      notebookRevision: storedNotebook.revision + notebookWrites.length,
+      notebookCodePoints: notebook.codePoints,
+      sourceReads,
+      semanticConcerns,
+    });
+    return { ready: completion.ready, findings: completion.findings };
+  }
+
+  /** §prep-verify: synthesize the safe-exit terminal result. A preparation
+   * opportunity that ends WITHOUT the delegate's own end_preparation call
+   * (format-failure cap, non-retryable write failure, or allowance edge) is
+   * NEVER a completion — the delegate is still working, so it is flagged on
+   * final_readiness and the engine grants fresh revision allowances
+   * (bounded by the session-context ceiling and the generated-token budget)
+   * until it verifies or the review hold opens. The synthesized
+   * end_preparation always carries safeOutcome=true so the reducer records
+   * an unverified round instead of a delegate_closed. (Previously a
+   * delegate whose artifacts happened to pass validation was auto-closed
+   * 'ready' here even though it never verified — observed live: two
+   * delegates marked complete with zero end_preparation calls.) */
+  private safeExit(run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, _staged: StagedExecutionState | undefined, _memoryWrites: PendingMemoryWrite[], _sourceReads: number): ProviderCallResult {
+    const result = this.safeResolution(reason, opportunityId);
+    if (!reason.startsWith('preparation')) return result;
+    this.store.preparation.setDelegateStatus(run.id, delegate.id, 'validation_flagged', 'final_readiness');
+    result.rawResponse.safeOutcome = true;
+    return result;
   }
 
   safeResolution(reason: InvocationReason, opportunityId: string): ProviderCallResult {

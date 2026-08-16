@@ -346,6 +346,16 @@ describe('resolution reduction order', () => {
     expect(finalized.type).toBe('preparation.continuation');
     expect(state.prepared).toEqual(['del_1']);
     expect(finalized.events[0]).toMatchObject({ type: 'preparation.delegate_closed' });
+    // §prep-verify: a SYNTHESIZED end_preparation (the tool loop's
+    // safe/allowance exit, safeOutcome === true) is not a completion — the
+    // delegate stays in preparation and is never pushed into prepared or
+    // force-closed, even when the result claims budget exhaustion.
+    const state2 = makeState();
+    const unverified = reducePreparation({ run, state: state2, delegate, finalization: 1, reason: 'preparation_finalize', result: { content: '', toolCalls: [toolCall('end_preparation', {})], rawRequest: { adapter: 'test' }, rawResponse: { safeOutcome: true }, usage: { inputTokens: 0, outputTokens: 0 }, modelContinuations: 0, sourceReads: 0, memoryWrites: [], budgetExhausted: true } });
+    expect(unverified.type).toBe('preparation.continuation');
+    expect(state2.prepared).toEqual([]);
+    expect(state2.preparationFinalizations).toEqual({ del_1: 1 });
+    expect(unverified.events[0]).toMatchObject({ type: 'preparation.unverified_round' });
     const completed = reducePreparation({ run, state, delegate: undefined, result: { content: '', toolCalls: [], rawRequest: { adapter: 'test' }, rawResponse: { safeOutcome: true }, usage: { inputTokens: 0, outputTokens: 0 }, modelContinuations: 0, sourceReads: 0, memoryWrites: [], budgetExhausted: false } });
     expect(completed.type).toBe('preparation.completed');
     expect(completed.phase).toBe('conference_reset');

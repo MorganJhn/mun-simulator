@@ -372,6 +372,7 @@ function AgentWindow({
   selected,
   ready,
   active,
+  prepStatus,
   controller,
   sourceReads,
   calls,
@@ -381,6 +382,9 @@ function AgentWindow({
   canIntervene,
   tokensUsed,
   tokenBudget,
+  activityState,
+  activityUpdatedAt,
+  prepRunning,
   prepPhase,
   onSelect,
   onEvent,
@@ -392,11 +396,21 @@ function AgentWindow({
   selected: boolean;
   ready: boolean;
   active: boolean;
+  /** §prep-verify: the durable preparation status, so the window can label
+   * a working-but-unverified delegate honestly instead of implying it is
+   * standing by or complete. */
+  prepStatus?: string | undefined;
   controller: 'agent' | 'human' | 'assisted';
   sourceReads: number;
   calls: number;
   failures: number;
   paused: boolean;
+  /** §73: live tool-loop phase from the preparation overview heartbeat. */
+  activityState?: 'idle' | 'thinking' | 'executing';
+  /** §73: heartbeat timestamp (ISO) of the last activity transition. */
+  activityUpdatedAt?: string | null | undefined;
+  /** The run is actively executing preparation steps right now. */
+  prepRunning?: boolean;
   busy: boolean;
   canIntervene: boolean;
   /** Generated (output) tokens used vs the per-delegate preparation budget. */
@@ -410,6 +424,12 @@ function AgentWindow({
   onNudge: (task: PreparationTask, text: string) => Promise<void>;
   onTogglePause: () => void;
 }) {
+  // §73: a provider call still in flight long past the configured timeout
+  // is a stalled agent; an idle delegate during a live preparation step is
+  // one that has stopped working entirely (settled, skipped, or parked).
+  const lastActivityMs = activityUpdatedAt ? Date.now() - new Date(activityUpdatedAt).getTime() : null;
+  const stalled = activityState === 'thinking' && lastActivityMs !== null && lastActivityMs > 150_000;
+  const stopped = activityState === 'idle' && prepRunning && !ready && !paused;
   const threadRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
   const latestItem = items.at(-1);
@@ -424,16 +444,18 @@ function AgentWindow({
   }, [items.length, latestItem?.status, latestItem?.summary]);
 
   return (
-    <article className={`prep-agent-window${selected ? ' is-selected' : ''}${failures > 0 && !ready ? ' is-attention' : ''}`}>
+    <article className={`prep-agent-window${selected ? ' is-selected' : ''}${failures > 0 && !ready ? ' is-attention' : ''}${stalled ? ' is-stalled' : ''}${stopped ? ' is-stopped' : ''}`}>
       <button type="button" className="prep-agent-window__header" onClick={onSelect}>
         <FlagAvatar country={delegate.country} size={22} />
         <span className="prep-agent-window__identity">
           <strong>{delegate.country}</strong>
-          <small>{active ? 'Working now' : ready ? 'Complete' : 'Standing by'} · {sourceReads} sources · {calls} actions{failures > 0 ? ` · ${failures} flags` : ''}</small>
+          <small className={stalled ? 'prep-agent-window__stalled' : stopped ? 'prep-agent-window__stopped' : undefined}>
+            {stalled ? `Stalled — waiting for a tool call (${Math.round((lastActivityMs ?? 0) / 1000)}s)` : activityState === 'thinking' ? 'Thinking — waiting for the next tool call' : activityState === 'executing' ? 'Executing tool calls' : ready ? 'Complete' : prepStatus === 'validation_flagged' ? 'In preparation — completion not yet verified' : stopped ? 'Stopped — no work in flight' : 'Standing by'} · {sourceReads} sources · {calls} actions{failures > 0 ? ` · ${failures} flags` : ''}
+          </small>
           <small className="prep-agent-window__tokens" title={`Generated tokens used / preparation token budget (${tokensUsed.toLocaleString()} / ${tokenBudget.toLocaleString()})`}><Zap size={9} />{compactNumber(tokensUsed)} / {compactNumber(tokenBudget)} tokens</small>
         </span>
-        <span className={`prep-agent-window__state${active ? ' is-live' : ''}${controller !== 'agent' ? ' is-blocked' : ''}`}>
-          {controller !== 'agent' ? <ShieldOff size={12} /> : active ? <LoaderCircle size={12} className="prep-spinner" /> : ready ? <Check size={12} /> : <CirclePause size={12} />}
+        <span className={`prep-agent-window__state${active || activityState === 'thinking' || activityState === 'executing' ? ' is-live' : ''}${stalled ? ' is-stalled' : ''}${stopped ? ' is-stopped' : ''}${controller !== 'agent' ? ' is-blocked' : ''}`}>
+          {controller !== 'agent' ? <ShieldOff size={12} /> : stalled || active ? <LoaderCircle size={12} className="prep-spinner" /> : ready ? <Check size={12} /> : stopped ? <AlertTriangle size={12} /> : <CirclePause size={12} />}
         </span>
       </button>
       <div
@@ -569,6 +591,7 @@ export function PreparationSurface({
   const [delegateSearch, setDelegateSearch] = useState('');
   const [expandedEventId, setExpandedEventId] = useState<string | undefined>();
   const [budgetTopUp, setBudgetTopUp] = useState(4_000);
+  const [returnFeedback, setReturnFeedback] = useState('');
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [traceSelection, setTraceSelection] = useState<{ invocationId: string; providerCallId?: string } | undefined>();
   const [traceExpandedIds, setTraceExpandedIds] = useState<Set<string>>(() => new Set());
@@ -882,7 +905,7 @@ export function PreparationSurface({
                     <span className="prep-delegate-row__identity"><strong>{delegate.country}</strong>{controller !== 'agent' ? <ShieldOff size={12} /> : null}</span>
                   </span>
                   <span className="prep-delegate-row__signals">
-                    {activity?.active ? <LoaderCircle size={11} className="prep-spinner" /> : failures > 0 ? <b>{failures}</b> : ready || paperFor(delegate.id) ? <Check size={12} /> : <CirclePause size={11} />}
+                    {activity?.active ? <LoaderCircle size={11} className="prep-spinner" /> : failures > 0 ? <b>{failures}</b> : ready ? <Check size={12} /> : paperFor(delegate.id) ? <FileText size={11} /> : <CirclePause size={11} />}
                   </span>
                 </button>
               );
@@ -923,7 +946,11 @@ export function PreparationSurface({
                   items={visibleTimeline.filter((item) => item.delegateId === delegate.id).reverse()}
                   selected={selectedDelegateId === delegate.id}
                   ready={prepared.has(delegate.id)}
+                  prepStatus={preparationByDelegate.get(delegate.id)?.status}
                   active={preparationByDelegate.get(delegate.id)?.status === 'working' || liveDelegateIds.has(delegate.id)}
+                  activityState={preparationByDelegate.get(delegate.id)?.activityState ?? 'idle'}
+                  activityUpdatedAt={preparationByDelegate.get(delegate.id)?.activityUpdatedAt}
+                  prepRunning={run?.status === 'running' && run?.phase === 'preparation'}
                   controller={activeController(delegate.id)}
                   sourceReads={sourceReadsFor(delegate.id)}
                   calls={callsFor(delegate.id)}
@@ -1044,7 +1071,32 @@ export function PreparationSurface({
                 <div><dt>Controller</dt><dd>{selectedController}</dd></div>
               </dl>
               <div className="prep-evidence__note"><AlertTriangle size={14} /><p>Reasoning traces depend on provider support. Missing reasoning does not mean that the agent did not reason.</p></div>
-              {run?.phase === 'preparation_review' && selectedDelegateId ? <div className="prep-review-actions"><Button variant="outline" size="sm" onClick={() => preparationCommand.mutate({ action: 'return_for_revision', delegateIds: [selectedDelegateId], task: 'final_readiness', text: 'Operator requested another preparation pass.' })}>Return for revision</Button><Button size="sm" onClick={() => preparationCommand.mutate({ action: 'accept_incomplete', delegateIds: [selectedDelegateId] })}>Accept incomplete</Button></div> : null}
+              {run?.phase === 'preparation_review' && selectedDelegateId ? (
+                <div className="prep-review-actions">
+                  <form
+                    className="prep-return-form"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      preparationCommand.mutate({
+                        action: 'return_for_revision',
+                        delegateIds: [selectedDelegateId],
+                        task: 'final_readiness',
+                        text: returnFeedback.trim() || 'Operator requested another preparation pass.',
+                      });
+                    }}
+                  >
+                    <input
+                      value={returnFeedback}
+                      onChange={(event) => setReturnFeedback(event.target.value)}
+                      placeholder="Feedback for the revision round…"
+                      aria-label={'Return feedback for ' + (selectedDelegate?.country ?? 'delegate')}
+                      maxLength={4000}
+                    />
+                    <Button type="submit" size="sm" disabled={preparationCommand.isPending}>Return for revision</Button>
+                  </form>
+                  <Button size="sm" variant="outline" onClick={() => preparationCommand.mutate({ action: 'accept_incomplete', delegateIds: [selectedDelegateId] })}>Accept incomplete</Button>
+                </div>
+              ) : null}
               <Button variant="outline" size="sm" icon={<Rows3 size={14} />} onClick={() => { setMonitorView('stream'); setActivityFilter('all'); }}>Open combined history</Button>
             </section>
           ) : null}

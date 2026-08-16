@@ -312,7 +312,7 @@ export class ActivityExecutor {
   }
 
   /** §7.3: mark a planned activity skipped with a structured reason. */
-  skipActivity(ctx: AttemptContext, activity: PlannedActivity, reason: 'procedure_not_applicable' | 'window_disabled' | 'time_expired' | 'actor_unavailable' | 'short_circuited'): void {
+  skipActivity(ctx: AttemptContext, activity: PlannedActivity, reason: 'procedure_not_applicable' | 'window_disabled' | 'time_expired' | 'actor_unavailable' | 'short_circuited' | 'context_exhausted'): void {
     this.activities.skipActivity(ctx, activity, reason);
   }
 }

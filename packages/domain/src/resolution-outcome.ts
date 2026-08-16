@@ -49,6 +49,17 @@ export interface PendingMotion {
 export interface CommitEffects {
   memoryWrites?: PendingMemoryWrite[];
   delegateMessages?: PendingDelegateMessage[];
+  /** §note-exchange: durable per-delegate conversation records for the notes
+   * exchanged in a note_passing commit — inserted into each affected
+   * delegate's active conference session as user-role messages so the notes
+   * appear in every delegate's own conversation history. */
+  sessionNotes?: Array<{ delegateId: string; messageId: string; content: string }>;
+  /** §prep-revision: durable operator rejection feedback for a preparation
+   * delegate returned for revision — inserted into the delegate's active
+   * preparation session as a user-role message, so the next revision
+   * opportunity's prompt (and the delegate's conversation tab) actually
+   * contains the feedback it must work on. */
+  preparationFeedback?: Array<{ delegateId: string; content: string }>;
   motions?: PendingMotion[];
   ballots?: Array<{
     id: string;

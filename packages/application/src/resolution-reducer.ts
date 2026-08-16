@@ -139,6 +139,10 @@ export function reducePreparation(input: {
   finalization?: number;
   sourceReads?: number;
   result?: ToolLoopResult;
+  /** §prep-revision: the delegate's completion request was rejected (or the
+   * operator returned it for revision) — it must keep working on the
+   * feedback instead of being force-closed at an allowance edge. */
+  revisionPending?: boolean;
 }): StepDecision {
   const { run, state, delegate } = input;
   state.preparationSourceReads ??= {};
@@ -149,23 +153,55 @@ export function reducePreparation(input: {
   const continuation = input.continuation ?? 0;
   const finalization = input.finalization ?? 0;
   const sourceReads = input.sourceReads ?? 0;
+  const revisionPending = input.revisionPending === true;
   const reason = input.reason ?? (continuation >= run.config.limits.preparationContinuations ? 'preparation_finalize' : 'preparation_research');
-  if (continuation >= run.config.limits.preparationContinuations && finalization >= 2) {
-    state.prepared.push(delegate.id);
-    return { type: 'preparation.forced_closed', summary: `Preparation closed for ${delegate.country}`, phase: 'preparation', events: [event('system', 'preparation.forced_closed', `${delegate.country} reached the preparation limit and the Chair closed the session.`, delegate.id)] };
+  const result = input.result;
+  if (!result) {
+    // §prep-revision: the allowance guard applies ONLY to the engine's
+    // no-result skip (a delegate that never ran this round). A delegate
+    // that DID run settles through the branches below — a completed one is
+    // marked prepared by the end_preparation branch, and a rejected one
+    // (revisionPending) is never closed at an allowance edge: the engine
+    // grants a fresh revision allowance next round (context-bounded) so it
+    // keeps working on the feedback instead of stalling at the review hold.
+    if (continuation >= run.config.limits.preparationContinuations && finalization >= 2) {
+      if (revisionPending) {
+        return { type: 'preparation.revision_round', summary: `Revision allowance ended for ${delegate.country}`, phase: 'preparation', events: [event('system', 'preparation.revision_round', `${delegate.country} ended a revision allowance and remains in preparation.`, delegate.id)] };
+      }
+      state.prepared.push(delegate.id);
+      return { type: 'preparation.forced_closed', summary: `Preparation closed for ${delegate.country}`, phase: 'preparation', events: [event('system', 'preparation.forced_closed', `${delegate.country} reached the preparation limit and the Chair closed the session.`, delegate.id)] };
+    }
+    throw new Error('Provider returned no tool call');
   }
-  const result = input.result!;
-  if (result.budgetExhausted) {
+  // §prep-verify: the ONLY close that counts is the delegate's OWN
+  // end_preparation call. A synthesized end_preparation — the tool loop's
+  // safe/allowance exit, always marked safeOutcome=true — means the round
+  // ended without verification: the delegate is still working and is never
+  // pushed into `prepared`, never force-closed here, and never marked
+  // 'ready'. The engine grants fresh revision allowances (context-bounded)
+  // until it verifies or the review hold opens.
+  const tool = result.toolCalls[0];
+  const unverifiedClose = tool?.name === 'end_preparation' && result.rawResponse.safeOutcome === true;
+  if (result.budgetExhausted && !unverifiedClose) {
     state.preparationSourceReads[delegate.id] = sourceReads + result.sourceReads;
+    // §prep: an allowance-exhausted end still commits the delegate's staged
+    // memory writes — they were acknowledged to the model as staged, so
+    // dropping them here would silently erase completed work.
+    const effects: CommitEffects = { memoryWrites: [...result.memoryWrites] };
     if (reason === 'preparation_research') {
       state.preparationContinuations[delegate.id] = continuation + result.modelContinuations;
-      return { type: 'preparation.research_limit', summary: `Research allowance ended for ${delegate.country}`, phase: 'preparation', events: [event('system', 'preparation.research_limit', `${delegate.country} reached the research continuation limit and entered finalization.`, delegate.id)] };
+      return { type: 'preparation.research_limit', summary: `Research allowance ended for ${delegate.country}`, phase: 'preparation', events: [event('system', 'preparation.research_limit', `${delegate.country} reached the research continuation limit and entered finalization.`, delegate.id)], effects };
     }
     state.preparationFinalizations[delegate.id] = finalization + result.modelContinuations;
+    if (revisionPending) {
+      // §prep-revision: never force-close a delegate whose completion was
+      // rejected — the round ends and the engine grants a fresh revision
+      // allowance (context-bounded) so it continues working on the feedback.
+      return { type: 'preparation.revision_round', summary: `Revision round ended for ${delegate.country}`, phase: 'preparation', events: [event('system', 'preparation.revision_round', `${delegate.country} exhausted a revision allowance and remains in preparation.`, delegate.id)], effects };
+    }
     state.prepared.push(delegate.id);
-    return { type: 'preparation.forced_closed', summary: `Preparation closed for ${delegate.country}`, phase: 'preparation', events: [event('system', 'preparation.forced_closed', `${delegate.country} reached the preparation limit and the Chair closed the session.`, delegate.id)] };
+    return { type: 'preparation.forced_closed', summary: `Preparation closed for ${delegate.country}`, phase: 'preparation', events: [event('system', 'preparation.forced_closed', `${delegate.country} reached the preparation limit and the Chair closed the session.`, delegate.id)], effects };
   }
-  const tool = result.toolCalls[0];
   const events: StepEvent[] = [];
   const effects: CommitEffects = { memoryWrites: [...result.memoryWrites] };
   if (!tool) throw new Error('Provider returned no tool call');
@@ -173,8 +209,16 @@ export function reducePreparation(input: {
     if (write.kind === 'research') events.push(event('delegate_private', 'research.updated', 'Research bank updated.', delegate.id, { codePoints: write.codePoints }));
   }
   if (tool.name === 'end_preparation') {
-    state.prepared.push(delegate.id);
-    events.push(event('system', result.rawResponse.safeOutcome === true ? 'preparation.forced_closed' : 'preparation.delegate_closed', result.rawResponse.safeOutcome === true ? `${delegate.country} did not complete preparation and the Chair closed the session.` : `${delegate.country} completed preparation.`, delegate.id));
+    if (unverifiedClose) {
+      // §prep-verify: the round ended without the delegate's own
+      // verification call — record the unverified round and keep the
+      // delegate working (the engine's revision machinery already treats
+      // validation_flagged/final_readiness as context-bounded work).
+      events.push(event('system', 'preparation.unverified_round', `${delegate.country} ended a preparation round without verifying completion.`, delegate.id));
+    } else {
+      state.prepared.push(delegate.id);
+      events.push(event('system', 'preparation.delegate_closed', `${delegate.country} completed preparation.`, delegate.id));
+    }
   }
   if (reason === 'preparation_research') state.preparationContinuations[delegate.id] = continuation + result.modelContinuations;
   else state.preparationFinalizations[delegate.id] = finalization + result.modelContinuations;

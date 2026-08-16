@@ -88,6 +88,39 @@ export class PromptContextBuilder {
       const peers = this.view.active(run.id).delegateStats().filter((item) => item.id !== delegate.id).map((item) => ({ id: item.id, country: item.country }));
       roomContextLine += `NOTE_PASSING_CONTEXT ${JSON.stringify({ peers })}\n\n`;
     }
+    // §motion-contract: the delegate MUST see the scenario's motion contract
+    // (allowed types, per-type bounds, fallback) so its raise_motion call is
+    // valid the first time. Previously the snapshot carried no bounds and the
+    // tool schema's static ranges were wider than the scenario's — delegates
+    // proposed out-of-bounds motions that the Chair ruled out of order.
+    if (reason === 'motion_intent') {
+      const proc = scenario.procedure;
+      const bounds = proc.configuration;
+      roomContextLine += `MOTION_CONTRACT ${JSON.stringify({
+        allowedMotionTypes: proc.allowedMotionTypes,
+        bounds: {
+          moderatedCaucus: bounds.moderatedCaucus,
+          unmoderatedCaucus: bounds.unmoderatedCaucus,
+          consultationOfWhole: bounds.consultationOfWhole,
+        },
+        fallbackCaucus: proc.fallbackCaucus,
+        guidance: 'Propose a motion within these bounds; the Chair rules disallowed or out-of-bounds motions out of order.',
+      })}\n\n`;
+    }
+    // §speech-budget: the simulated speech clock is seconds of speaking time
+    // (evaluateSpeech enforces targetWords = seconds × speechRate/60; >1× is
+    // cut off, >2× is rejected). The delegate must be told the concrete word
+    // budget for the current session — the tool schema is static and the
+    // session snapshot only shows bare seconds.
+    if (reason === 'recognized_speech' || reason === 'cotw_speech' || reason === 'draft_resolution_presentation') {
+      // §12.8: the speech budget reads the run state DIRECTLY — the shared
+      // `state` binding below is declared later in this method (TDZ).
+      const active = (this.store.state(run.id) as unknown as ProceduralState).activeSession as { speakerSeconds?: number; turnSeconds?: number; presentationSeconds?: number } | null;
+      const seconds = active?.speakerSeconds ?? active?.turnSeconds ?? active?.presentationSeconds ?? 60;
+      const rate = run.config.limits.speechRate ?? 130;
+      const targetWords = Math.floor((seconds * rate) / 60);
+      roomContextLine += `SPEECH_TIME_LIMIT: The Chair allows ${seconds} seconds of speaking time (about ${targetWords} words at the committee speech rate of ${rate} words per minute). Keep the speech within the limit — longer speeches are cut off by the Chair, and speeches about double the limit are rejected.\n\n`;
+    }
     if (reason === 'substream_room_turn') {
       const parsed = parseRoomOpportunityId(opportunityId);
       if (parsed) {

@@ -136,7 +136,7 @@ const mockResearchContent = (country: string): string =>
   `# ${country} preparation\n\nResearch on preventing an arms race in outer space: the Outer Space Treaty requires transparency and verification measures for satellites and orbital activities. New weaponization risks demand confidence-building measures, cooperative monitoring of space debris, and notification protocols between member states.`;
 
 /** §remediation: scripted conference notes (≥120 code points). */
-const mockNotesContent = (country: string): string =>
+const mockNotesContent = (): string =>
   `Speaking notes: advocate for binding transparency measures, verification of satellite capabilities, and debris mitigation to prevent an arms race in outer space.`;
 
 export class DeterministicMockAdapter implements ProviderAdapter {
@@ -157,8 +157,7 @@ export class DeterministicMockAdapter implements ProviderAdapter {
         input.signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
       });
     }
-    const suffix = `${input.country} synthetic note ${input.continuation}.`;
-    // Roster-position detection is id-format agnostic: legacy (`del_1`) and
+        // Roster-position detection is id-format agnostic: legacy (`del_1`) and
     // run-scoped (`del_<hash>_0001`) delegate ids both end in the position.
     const leadDelegate=input.delegateId==='del_1'||input.delegateId.endsWith('_del_1')||input.delegateId.endsWith('_0001');
     const secondDelegate=input.delegateId==='del_2'||input.delegateId.endsWith('_del_2')||input.delegateId.endsWith('_0002');
@@ -167,11 +166,14 @@ export class DeterministicMockAdapter implements ProviderAdapter {
     if(this.profile==='fault_injection'&&input.opportunityId==='fault-timeout')throw new Error('Synthetic timeout.');
     if(this.profile==='fault_injection'&&input.opportunityId==='fault-transport')throw new Error('Synthetic transport failure.');
     if (input.reason === 'preparation_research' || input.reason === 'preparation_finalize') {
-      // §remediation: fault-injection prep faults fire once at round 0
-      // (invalid revision, free text, oversized bank) and still record
+      // §remediation: fault-injection prep faults fire once at continuation
+      // 0 (invalid revision, free text, oversized bank) and still record
       // format_failure; the script then continues the VALID preparation
       // script so the delegate reaches readiness instead of wedging the
-      // review gate. The round shift keeps expected_revision aligned.
+      // review gate. §prep-verify: the fault consumes the round-0 slot, so
+      // the valid script is shifted by one continuation (research bank at
+      // continuation 1) — the delegate must reach its own end_preparation;
+      // a round that ends without it is no longer auto-closed.
       const faulted = this.profile === 'fault_injection' && input.continuation === 0;
       if (faulted && leadDelegate) return call(input, 'write_research_bank', { content: `# ${input.country} malformed preparation`, expected_revision: 'invalid' });
       if (faulted && secondDelegate) return freeText(input);
@@ -180,23 +182,33 @@ export class DeterministicMockAdapter implements ProviderAdapter {
       // validatePreparationCompletion. Thin synthetic content left every
       // mock delegate validation_flagged and blocked the whole suite at
       // the review gate. The script: substantive research bank → notes +
-      // position paper in one batch → a second notes revision (the
-      // notebook starts at revision 0, readiness requires ≥1) → request
-      // completion. All artifacts share salient vocabulary so the
-      // semantic screen stays quiet.
-      const round = input.continuation - (faulted ? 1 : 0);
-      if (round === 0) return call(input, 'write_research_bank', { content: mockResearchContent(input.country), expected_revision: 0 });
+      // position paper in one batch → a second notes revision (two writes
+      // exercise the staged-revision protocol; readiness requires ≥1 and
+      // the revision allocator now issues 1 on the FIRST write, matching
+      // the tool result the model sees) → request completion. All
+      // artifacts share salient vocabulary so the semantic screen stays
+      // quiet.
+      const round = this.profile === 'fault_injection' ? input.continuation - 1 : input.continuation;
+      // §prep-verify: expected revisions derive from the committed state the
+      // mock was told about (memoryRevisions), exactly like a real model
+      // reading the tool results — hard-coded zeros conflicted against
+      // pre-seeded revisions (e.g. the timeline rollback tests write
+      // notebook rows before preparation), and a delegate whose writes all
+      // conflict can never reach its own end_preparation (rounds that end
+      // without it are no longer auto-closed into readiness).
+      const notebookBase = input.memoryRevisions?.notebook ?? 0;
+      if (round === 0) return call(input, 'write_research_bank', { content: mockResearchContent(input.country), expected_revision: input.memoryRevisions?.research ?? 0 });
       if (round === 1) {
         return {
           content: '',
           toolCalls: [
-            { id: `notes_${input.opportunityId}`, name: 'write_conference_notes', arguments: { content: mockNotesContent(input.country), expected_revision: 0 } },
+            { id: `notes_${input.opportunityId}`, name: 'write_conference_notes', arguments: { content: mockNotesContent(), expected_revision: notebookBase } },
             { id: `paper_${input.opportunityId}`, name: 'write_position_paper', arguments: { title: 'Preventing an Arms Race in Outer Space', topic: 'Verification and transparency measures for peaceful outer space activities.', preambulatory_clauses: ['Recalling the Outer Space Treaty and the importance of transparency and confidence-building measures to prevent an arms race in outer space.'], operative_clauses: ['Calls upon member states to adopt binding transparency measures for satellites and orbital activities, including notification and verification protocols.','Requests the establishment of a cooperative verification mechanism to monitor space debris and satellite capabilities under international oversight.'], expected_revision: 0 } },
           ],
           rawRequest: { adapter: 'deterministic-mock', reason: input.reason }, rawResponse: { tool: 'write_conference_notes+write_position_paper' }, usage: { inputTokens: 100, outputTokens: 80, cachedTokens: 0 }, finishReason: 'tool_calls', providerRequestId: `mock_${createHash('sha256').update(`${input.delegateId}:${input.opportunityId}:1`).digest('hex').slice(0, 16)}`,
         };
       }
-      if (round === 2) return call(input, 'write_conference_notes', { content: `${mockNotesContent(input.country)} Negotiation priorities: transparency, verification, and cooperative monitoring of orbital activities.`, expected_revision: 0 });
+      if (round === 2) return call(input, 'write_conference_notes', { content: `${mockNotesContent()} Negotiation priorities: transparency, verification, and cooperative monitoring of orbital activities.`, expected_revision: notebookBase + 1 });
       return call(input, 'end_preparation', { outcome: 'complete' });
     }
     if (input.reason === 'note_passing') {

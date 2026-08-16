@@ -60,7 +60,7 @@ export const ToolSchemas = {
     Type.Object({ opportunity_id: OpaqueId(), motion_type: Type.Literal(MOTION_TYPE_VALUES[3]), draft_resolution_id: OpaqueId() }, { additionalProperties: false }),
   ]),
   request_floor: Type.Object({ opportunity_id: OpaqueId() }, { additionalProperties: false }),
-  give_speech: Type.Object({ opportunity_id: OpaqueId(), text: Type.String({ minLength: 1, maxLength: 12000 }) }, { additionalProperties: false }),
+  give_speech: Type.Object({ opportunity_id: OpaqueId(), text: Type.String({ minLength: 1, maxLength: 12000 }) }, { additionalProperties: false, description: 'Speech text sized to the recognized speaking time — the committee speech rate is about 130 words per minute of floor time (see the SPEECH_TIME_LIMIT line in the prompt). Speeches beyond the limit are cut off by the Chair; about double the limit is rejected.' }),
   raise_point: Type.Object({ opportunity_id: OpaqueId(), point_type: Type.Union([Type.Literal('order'), Type.Literal('personal_privilege'), Type.Literal('parliamentary_inquiry'), Type.Literal('information')]), target: Type.String({ minLength: 1, maxLength: 128 }), content: Type.String({ minLength: 1, maxLength: 1000 }) }, { additionalProperties: false }),
   answer_point: Type.Object({ opportunity_id: OpaqueId(), point_event_id: OpaqueId(), text: Type.String({ minLength: 1, maxLength: 4000 }) }, { additionalProperties: false }),
   cast_vote: Type.Object({ opportunity_id: OpaqueId(), ballot_id: OpaqueId(), choice: Type.Union(VOTE_CHOICE_VALUES.map((value) => Type.Literal(value))) }, { additionalProperties: false }),
@@ -71,7 +71,7 @@ export const ToolSchemas = {
     opportunity_id: OpaqueId(),
     text: Type.String({ minLength: 1, maxLength: 12000 }),
     references: Type.Array(Type.Object({ event_id: OpaqueId() }, { additionalProperties: false }), { maxItems: 12 }),
-  }, { additionalProperties: false }),
+  }, { additionalProperties: false, description: 'Speech text sized to the recognized turn time — the committee speech rate is about 130 words per minute of floor time (see the SPEECH_TIME_LIMIT line in the prompt). Speeches beyond the limit are cut off by the Chair; about double the limit is rejected.' }),
   // §Phase-6: draft-resolution presentation tools.
   present_draft_resolution: Type.Object({
     opportunity_id: OpaqueId(),

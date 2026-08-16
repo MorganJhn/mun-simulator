@@ -46,3 +46,4 @@ scratch/
 .playwright-cli/
 .superpowers/
 .planning/
+scripts/tmp/

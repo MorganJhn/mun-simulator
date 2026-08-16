@@ -27,6 +27,8 @@ export type PreparationPolicy = {
   streamingIdleTimeoutSeconds: number;
 };
 
+export type PreparationDelegateActivity = 'idle' | 'thinking' | 'executing';
+
 export type PreparationTaskStateView = {
   task: PreparationTask;
   status: 'pending' | 'working' | 'coverage_met' | 'validation_flagged' | 'complete';
@@ -43,6 +45,13 @@ export type PreparationDelegateSummary = {
   rosterPosition: number;
   status: PreparationDelegateStatus;
   currentTask: PreparationTask | null;
+  /** §73: live loop phase — 'idle' means no opportunity is in flight
+   * (stopped), 'thinking' means a provider call is in flight (waiting for
+   * the model's next tool call), 'executing' means the harness is running
+   * the returned batch. */
+  activityState: PreparationDelegateActivity;
+  /** §73: heartbeat timestamp of the last activity transition. */
+  activityUpdatedAt: string | null;
   paused: boolean;
   generatedTokensUsed: number;
   generatedTokenBudget: number;

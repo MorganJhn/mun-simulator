@@ -76,112 +76,9 @@ export class ProviderInvocationService {
       };
       const invocationMessages = [...messages];
       if (sessionPhase === 'preparation') {
-        this.store.preparation.ensureRun(run.id, run.config.limits.preparationGeneratedTokens ?? 48_000);
-        const summary = this.store.preparation.overview(run.id).delegates.find((item) => item.delegateId === delegate.id);
-        // §LLM monitor: system-level config decides who guides the delegate.
-        // deterministic (default) = the built-in task alternator below.
-        // llm = an LLM judge nudges the delegate when a trigger rule fires
-        // (every N tokens, every N% of the budget). Judge reads are recorded
-        // as lifecycle segments so the trigger measures from the LAST read;
-        // judge tokens never count against the delegate's generated-token
-        // budget. On judge failure the deterministic focus is used instead —
-        // a delegate always receives a monitor line.
-        // §scheduler-lines: multiple monitor/reminder/focus lines may fire in
-        // ONE invocation; segments are unique per (invocation_id, channel,
-        // ordinal), so ordinal = count of existing scheduler segments.
-        const schedulerLine = (content: string, status: 'complete' | 'recorded') => {
-          const count = this.store.preparation.countSegments(run.id, delegate.id, invocationId, 'scheduler');
-          this.store.preparation.appendSegment({ runId: run.id, delegateId: delegate.id, invocationId, channel: 'scheduler', ordinal: count, content, status, relativeStartMs: 0, relativeEndMs: 0 });
-        };
-        const monitorMode = this.store.setting('monitor.mode')?.value ?? 'deterministic';
-        const everyTokens = Number(this.store.setting('monitor.trigger.every-tokens')?.value ?? 0) || 0;
-        const everyPercent = Number(this.store.setting('monitor.trigger.every-percent')?.value ?? 0) || 0;
-        const judgePromptSetting = this.store.setting('monitor.llm.prompt')?.value?.trim();
-        const judgeFormat = (this.store.setting('monitor.llm.format')?.value ?? 'brief_nudge') as 'brief_nudge' | 'freeform';
-        let judgeRead = false;
-        if (monitorMode === 'llm' && everyTokens > 0 || monitorMode === 'llm' && everyPercent > 0) {
-          const used = summary?.generatedTokensUsed ?? 0;
-          const budget = summary?.generatedTokenBudget ?? run.config.limits.preparationGeneratedTokens ?? 48_000;
-          const lastRead = this.store.preparation.lastMonitorRead(run.id, delegate.id);
-          if (shouldJudgeRead(lastRead, used, budget, everyTokens, everyPercent)) {
-            const systemPrompt = judgeSystemPrompt({ prompt: judgePromptSetting || DEFAULT_JUDGE_PROMPT, format: judgeFormat });
-            const survey = judgeProgressSurvey({
-              country: delegate.country, status: summary?.status ?? 'unknown', currentTask: summary?.currentTask ?? null,
-              tasks: summary?.tasks.map((task) => ({ task: task.task, focusCount: task.consecutiveFocusCount })) ?? [],
-              usedTokens: used, budget, sourceReads: summary?.sourceReads ?? 0, toolCalls: summary?.toolCalls ?? 0,
-              failures: summary?.failureCount ?? 0, positionPaperRevision: summary?.positionPaperRevision ?? null,
-              researchRevision: summary?.researchRevision ?? 0, notebookRevision: summary?.notebookRevision ?? 0,
-              finalizing: reason === 'preparation_finalize',
-            });
-            const readPoint = monitorReadPoint(used, budget);
-            try {
-              const signal = ctx?.signal ?? new AbortController().signal;
-              const deadlineAt = ctx?.deadlineAt ?? Date.now() + run.config.provider.opportunityTimeoutSeconds * 1000;
-              const judge = await this.provider.complete({
-                runSeed: run.seed, delegateId: delegate.id, country: delegate.country, reason, continuation, opportunityId,
-                // §LLM-monitor: NEVER pass tools (even an empty array) — the
-                // opencode gateway treats `tools: []` + `tool_choice: auto` as
-                // tool-required mode and streams reasoning with NO content.
-                messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: survey }],
-                reasoningEffort: 'low', maxOutputTokens: judgeFormat === 'freeform' ? 600 : 400, correlationId: `${invocationId}-judge`,
-                signal, deadlineAt, perRequestTimeoutMs: Math.min(run.config.provider.timeoutSeconds * 1000, 30_000), maxAttempts: 1,
-              });
-              const nudge = judge.content.trim();
-              // §LLM-monitor: guard against truncated (finish length) or
-              // reasoning-only responses — a fragment pollutes the context
-              // worse than no nudge; the read marker still advances so the
-              // trigger does not re-fire every invocation.
-              if (nudge.length >= 8) {
-                invocationMessages.push({ role: 'user', content: `Preparation monitor: ${nudge}` });
-                schedulerLine('Monitor: ' + nudge, 'complete');
-              }
-              judgeRead = true;
-            } catch (error) {
-              // Judge failure is not a delegate failure — fall through to the
-              // deterministic focus and let the operator see the read that
-              // was attempted.
-              this.store.preparation.appendSegment({ runId: run.id, delegateId: delegate.id, invocationId, channel: 'lifecycle', ordinal: 0, content: `mm.read.failed=${error instanceof Error ? error.message.slice(0, 160) : String(error)}`, status: 'recorded', relativeStartMs: 0, relativeEndMs: 0 });
-            }
-            if (judgeRead) {
-              this.store.preparation.appendSegment({ runId: run.id, delegateId: delegate.id, invocationId, channel: 'lifecycle', ordinal: 0, content: `mm.read.tokens=${readPoint.tokens};percent=${readPoint.percent}`, status: 'recorded', relativeStartMs: 0, relativeEndMs: 0 });
-            }
-          }
-        }
-        if (!judgeRead) {
-        // §deterministic monitor: the priority/task alternator (kept as the
-        // default, and as the llm-mode fallback when no rule fires or the
-        // judge call fails).
-        const selection = choosePreparationTask(summary?.tasks ?? [], summary?.currentTask ?? null);
-        preparationTask = selection.task;
-        this.store.preparation.setDelegateStatus(run.id, delegate.id, 'working', selection.task);
-        this.store.preparation.updateTask({ runId: run.id, delegateId: delegate.id, task: selection.task, status: 'working', selectionReason: selection.reason });
-        const intervention = this.store.preparation.consumeNextIntervention(run.id, delegate.id);
-        // §prep-revision: surface EVERY operator intervention the model can
-        // work on — nudge guidance AND return_for_revision feedback (the
-        // review-hold return is delivered durably through the session by the
-        // engine; this covers returns commanded mid-preparation).
-        const operatorLines = [
-          ...(intervention?.kind === 'nudge' && intervention.text ? [`Operator nudge: ${String(intervention.text)}`] : []),
-          ...(intervention?.kind === 'return_for_revision' && intervention.text ? [`Operator revision feedback: ${String(intervention.text)}`] : []),
-        ];
-        invocationMessages.push({ role: 'user', content: [`Preparation monitor: focus this opportunity on ${selection.task.replaceAll('_', ' ')}. Maintain useful work already completed in other preparation artifacts.`, ...operatorLines].join('\n') });
-        // §budget-reminders: tell the delegate when 30% / 10% / 5% of its
-        // generated-token budget remains (announced once per threshold, in
-        // order, derived from prior announcement segments — durable across
-        // restarts). The delegate otherwise learns of the cap only when it
-        // trips.
-        const usedTokens = summary?.generatedTokensUsed ?? 0;
-        const tokenBudget = summary?.generatedTokenBudget ?? run.config.limits.preparationGeneratedTokens ?? 48_000;
-        const announced = this.store.preparation.budgetAnnouncementCount(run.id, delegate.id);
-        const remainingPcts = budgetReminderPercentRemaining(usedTokens, tokenBudget, announced);
-        if (remainingPcts.length > 0) {
-          invocationMessages.push({ role: 'user', content: remainingPcts.map((pct) => `Preparation budget: ${pct}% remaining of ${tokenBudget.toLocaleString()} generated tokens. Finish the preparation artifacts you still need — the budget is enforced.`).join('\n') });
-          for (const pct of remainingPcts) {
-            schedulerLine(`Preparation budget: ${pct}% remaining.`, 'recorded');
-          }
-        }
-        schedulerLine(`Focus: ${selection.task.replaceAll('_', ' ')} (${selection.reason}).`, 'complete');
-        }
+        const assembled = await this.assemblePreparationInvocation({ run, delegate, reason, continuation, opportunityId, invocationId, ctx });
+        invocationMessages.push(...assembled.messages);
+        preparationTask = assembled.preparationTask;
       }
       const registry = this.extensions;
       // §remediation: the deterministic mock must script from state alone —
@@ -191,7 +88,7 @@ export class ProviderInvocationService {
       // revision outside the visible message history.
       const memoryRevisions = { research: this.store.readMemory('research', run.id, delegate.id).revision, notebook: this.store.readMemory('notebook', run.id, delegate.id).revision };
       const input = { runSeed: run.seed, delegateId: delegate.id, country: delegate.country, reason, continuation, opportunityId, messages: invocationMessages, allowedToolNames, reasoningEffort: run.config.provider.reasoningEffort, signal, deadlineAt, perRequestTimeoutMs, correlationId: invocationId, maxAttempts: run.config.provider.maxAttempts ?? 3, streamingIdleTimeoutMs: (run.config.provider.streamingIdleTimeoutSeconds ?? 60) * 1000, memoryRevisions, ...(sessionPhase === 'preparation' ? { onEvent: (event: import('../../../providers/src/index.js').ProviderStreamEvent) => { streamBuffers.set(event.channel, (streamBuffers.get(event.channel) ?? '') + event.content); flushStream(event.channel); } } : {}), tools: allowedToolNames.map((name) => ({ type: 'function' as const, function: { name, strict: true, parameters: flattenUnionObjectSchema((ToolSchemas[name] ?? registry?.toolByName(name)?.manifest.inputSchema) as JsonSchema) } })) };
-      this.store.setInvocationPayload(invocationId, JSON.stringify({ opportunityId, continuation, promptTemplateVersion: PROMPT_TEMPLATE_VERSION, messages, allowedToolNames }));
+      this.store.setInvocationPayload(invocationId, JSON.stringify({ opportunityId, continuation, promptTemplateVersion: PROMPT_TEMPLATE_VERSION, messages: invocationMessages, allowedToolNames }));
       assertActive(signal);
       const counted = await this.provider.countTokens({ text: JSON.stringify(input) });
       const estimatedTokens = counted.tokens + 8192;
@@ -246,6 +143,138 @@ export class ProviderInvocationService {
       }
       throw error;
     }
+  }
+
+  /**
+   * §prep-assembly: the preparation monitor context for one invocation.
+   * Explicit pipeline, in order: select task → gather operator inputs →
+   * calculate budget notices → optionally run the LLM judge → assemble
+   * guidance. The judge is advisory and replaces ONLY the guidance text;
+   * task selection/accounting, operator interventions, and budget reminders
+   * run in EVERY monitor mode, so a successful judge read can never
+   * suppress operator intent, budget warnings, or token accounting.
+   *
+   * §LLM-monitor: judge reads are recorded as lifecycle segments so the
+   * trigger measures from the LAST read; judge tokens never count against
+   * the delegate's generated-token budget. On an unusable/empty/truncated
+   * judge response or a judge failure, the deterministic focus is used
+   * instead — a delegate always receives a monitor line.
+   *
+   * §scheduler-lines: multiple monitor/reminder/focus lines may fire in ONE
+   * invocation; segments are unique per (invocation_id, channel, ordinal),
+   * so ordinal = count of existing scheduler segments.
+   */
+  private async assemblePreparationInvocation(input: {
+    run: RunView;
+    delegate: DelegateView;
+    reason: InvocationReason;
+    continuation: number;
+    opportunityId: string;
+    invocationId: string;
+    ctx: AttemptContext | undefined;
+  }): Promise<{ messages: ProviderMessage[]; preparationTask: import('../../../contracts/src/index.js').PreparationTask | null }> {
+    const { run, delegate, reason, continuation, opportunityId, invocationId, ctx } = input;
+    const messages: ProviderMessage[] = [];
+    this.store.preparation.ensureRun(run.id, run.config.limits.preparationGeneratedTokens ?? 48_000);
+    const summary = this.store.preparation.overview(run.id).delegates.find((item) => item.delegateId === delegate.id);
+    const schedulerLine = (content: string, status: 'complete' | 'recorded') => {
+      const count = this.store.preparation.countSegments(run.id, delegate.id, invocationId, 'scheduler');
+      this.store.preparation.appendSegment({ runId: run.id, delegateId: delegate.id, invocationId, channel: 'scheduler', ordinal: count, content, status, relativeStartMs: 0, relativeEndMs: 0 });
+    };
+    // 1) Select the preparation task — accounting (per-task tokens, focus
+    // counts, opportunity counts) and delegate status in EVERY mode.
+    const selection = choosePreparationTask(summary?.tasks ?? [], summary?.currentTask ?? null);
+    const preparationTask: import('../../../contracts/src/index.js').PreparationTask | null = selection.task;
+    this.store.preparation.setDelegateStatus(run.id, delegate.id, 'working', selection.task);
+    this.store.preparation.updateTask({ runId: run.id, delegateId: delegate.id, task: selection.task, status: 'working', selectionReason: selection.reason });
+    // 2) Operator inputs — consumed and delivered in EVERY mode.
+    const intervention = this.store.preparation.consumeNextIntervention(run.id, delegate.id);
+    // §prep-revision: surface EVERY operator intervention the model can
+    // work on — nudge guidance AND return_for_revision feedback (the
+    // review-hold return is delivered durably through the session by the
+    // engine; this covers returns commanded mid-preparation).
+    const operatorLines = [
+      ...(intervention?.kind === 'nudge' && intervention.text ? [`Operator nudge: ${String(intervention.text)}`] : []),
+      ...(intervention?.kind === 'return_for_revision' && intervention.text ? [`Operator revision feedback: ${String(intervention.text)}`] : []),
+    ];
+    if (operatorLines.length > 0) messages.push({ role: 'user', content: operatorLines.join('\n') });
+    // 3) Budget notices — evaluated and delivered in EVERY mode. §budget-
+    // reminders: tell the delegate when 30% / 10% / 5% of its generated-
+    // token budget remains (announced once per threshold, in order, derived
+    // from prior announcement segments — durable across restarts). The
+    // delegate otherwise learns of the cap only when it trips.
+    const usedTokens = summary?.generatedTokensUsed ?? 0;
+    const tokenBudget = summary?.generatedTokenBudget ?? run.config.limits.preparationGeneratedTokens ?? 48_000;
+    const announced = this.store.preparation.budgetAnnouncementCount(run.id, delegate.id);
+    const remainingPcts = budgetReminderPercentRemaining(usedTokens, tokenBudget, announced);
+    if (remainingPcts.length > 0) {
+      messages.push({ role: 'user', content: remainingPcts.map((pct) => `Preparation budget: ${pct}% remaining of ${tokenBudget.toLocaleString()} generated tokens. Finish the preparation artifacts you still need — the budget is enforced.`).join('\n') });
+      for (const pct of remainingPcts) schedulerLine(`Preparation budget: ${pct}% remaining.`, 'recorded');
+    }
+    // 4) Optionally run the LLM judge (llm monitor mode, trigger rule
+    // fired). §LLM-monitor: system-level config decides who guides the
+    // delegate — deterministic (default) = the built-in task alternator
+    // below; llm = an LLM judge nudges the delegate when a trigger rule
+    // fires (every N tokens, every N% of the budget).
+    let guidance: string | null = null;
+    const monitorMode = this.store.setting('monitor.mode')?.value ?? 'deterministic';
+    const everyTokens = Number(this.store.setting('monitor.trigger.every-tokens')?.value ?? 0) || 0;
+    const everyPercent = Number(this.store.setting('monitor.trigger.every-percent')?.value ?? 0) || 0;
+    if (monitorMode === 'llm' && (everyTokens > 0 || everyPercent > 0)) {
+      const lastRead = this.store.preparation.lastMonitorRead(run.id, delegate.id);
+      if (shouldJudgeRead(lastRead, usedTokens, tokenBudget, everyTokens, everyPercent)) {
+        const judgePromptSetting = this.store.setting('monitor.llm.prompt')?.value?.trim();
+        const judgeFormat = (this.store.setting('monitor.llm.format')?.value ?? 'brief_nudge') as 'brief_nudge' | 'freeform';
+        const systemPrompt = judgeSystemPrompt({ prompt: judgePromptSetting || DEFAULT_JUDGE_PROMPT, format: judgeFormat });
+        const survey = judgeProgressSurvey({
+          country: delegate.country, status: summary?.status ?? 'unknown', currentTask: summary?.currentTask ?? null,
+          tasks: summary?.tasks.map((task) => ({ task: task.task, focusCount: task.consecutiveFocusCount })) ?? [],
+          usedTokens, budget: tokenBudget, sourceReads: summary?.sourceReads ?? 0, toolCalls: summary?.toolCalls ?? 0,
+          failures: summary?.failureCount ?? 0, positionPaperRevision: summary?.positionPaperRevision ?? null,
+          researchRevision: summary?.researchRevision ?? 0, notebookRevision: summary?.notebookRevision ?? 0,
+          finalizing: reason === 'preparation_finalize',
+        });
+        const readPoint = monitorReadPoint(usedTokens, tokenBudget);
+        try {
+          const signal = ctx?.signal ?? new AbortController().signal;
+          const deadlineAt = ctx?.deadlineAt ?? Date.now() + run.config.provider.opportunityTimeoutSeconds * 1000;
+          const judge = await this.provider.complete({
+            runSeed: run.seed, delegateId: delegate.id, country: delegate.country, reason, continuation, opportunityId,
+            // §LLM-monitor: NEVER pass tools (even an empty array) — the
+            // opencode gateway treats `tools: []` + `tool_choice: auto` as
+            // tool-required mode and streams reasoning with NO content.
+            messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: survey }],
+            reasoningEffort: 'low', maxOutputTokens: judgeFormat === 'freeform' ? 600 : 400, correlationId: `${invocationId}-judge`,
+            signal, deadlineAt, perRequestTimeoutMs: Math.min(run.config.provider.timeoutSeconds * 1000, 30_000), maxAttempts: 1,
+          });
+          const nudge = judge.content.trim();
+          // §LLM-monitor: guard against truncated (finish length) or
+          // reasoning-only responses — a fragment pollutes the context
+          // worse than no nudge; the read marker still advances so the
+          // trigger does not re-fire every invocation.
+          if (nudge.length >= 8) {
+            guidance = nudge;
+            messages.push({ role: 'user', content: `Preparation monitor: ${nudge}` });
+            schedulerLine('Monitor: ' + nudge, 'complete');
+          }
+          this.store.preparation.appendSegment({ runId: run.id, delegateId: delegate.id, invocationId, channel: 'lifecycle', ordinal: 0, content: `mm.read.tokens=${readPoint.tokens};percent=${readPoint.percent}`, status: 'recorded', relativeStartMs: 0, relativeEndMs: 0 });
+        } catch (error) {
+          // Judge failure is not a delegate failure — deterministic guidance
+          // is used instead and the operator sees the read that was
+          // attempted.
+          this.store.preparation.appendSegment({ runId: run.id, delegateId: delegate.id, invocationId, channel: 'lifecycle', ordinal: 0, content: `mm.read.failed=${error instanceof Error ? error.message.slice(0, 160) : String(error)}`, status: 'recorded', relativeStartMs: 0, relativeEndMs: 0 });
+        }
+      }
+    }
+    // 5) Guidance: a valid judge nudge replaces ONLY the deterministic
+    // focus text. The deterministic line is the default (deterministic
+    // mode), the no-rule case, and the fallback for unusable/empty/truncated
+    // judge reads and judge failures.
+    if (guidance === null) {
+      messages.push({ role: 'user', content: `Preparation monitor: focus this opportunity on ${selection.task.replaceAll('_', ' ')}. Maintain useful work already completed in other preparation artifacts.` });
+      schedulerLine(`Focus: ${selection.task.replaceAll('_', ' ')} (${selection.reason}).`, 'complete');
+    }
+    return { messages, preparationTask };
   }
 
   executeReadOnlyTool(run: RunView, delegate: DelegateView, call: ToolCallInput, links?: ActivityLinks, stagedWrites?: Array<{ kind: 'research' | 'notebook'; content: string; codePoints: number }>): ToolResult {

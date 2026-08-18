@@ -47,14 +47,14 @@ provenance by id-parsing.
 
 The API server is operator-first: no Public View UI, no view switching, no
 user-selectable spectator mode, and the browser app fails closed at
-bootstrap when operator authentication is not configured. The backend
-retains a first-class committee-public projection: routes explicitly
-classified `public_record` (public transcript, public stream, public-scope
-documents, motions, roster, public exports, run metadata subset) resolve
-anonymous callers to a limited spectator principal that can never see
-operator/private data, mutate anything, or reach diagnostics. Everything
-else requires the operator or an authenticated delegate with an
-authoritative grant.
+bootstrap when operator authentication is not configured. There is no
+anonymous `public_record` route class and no spectator principal: `GET
+/health` is the only route that accepts anonymous callers, and every other
+surface requires an operator or an authenticated delegate. Committee-public
+EVENT visibility (the run's public transcript/projection used for exports,
+context assembly, and the official record) lives at the domain/projection
+layer and is served through authenticated operator/delegate surfaces — it is
+not exposed as an anonymous web route.
 
 ## Verification gate
 

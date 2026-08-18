@@ -199,6 +199,30 @@ if (existsSync(join(ROOT, 'packages/engine'))) {
   violations += 1;
 }
 
+// §27.1: Public View stays removed as an HTTP surface. `securityClass:
+// 'public'` (the anonymous escape hatch in server.ts enforcement) is
+// permit-listed to GET /health ONLY — no future route may be added as
+// public, and no existing public route may switch to a mutating method, or
+// the deleted spectator/public_record mode is effectively reintroduced.
+const PUBLIC_ROUTE_ALLOW = new Set(['/health']);
+const API_ROUTES_DIR = join(ROOT, 'apps/api/src/routes');
+for (const file of collectTsFiles(API_ROUTES_DIR, [])) {
+  const lines = readFileSync(file, 'utf8').split('\n');
+  for (const line of lines) {
+    if (!/securityClass:\s*'public'/.test(line)) continue;
+    const m = /server\.(get|post|put|delete|patch)\s*\(\s*'([^']+)'/.exec(line);
+    if (!m) {
+      console.error(`${file}: securityClass:'public' declared without a readable method/path on the same line (§27.1)`);
+      violations += 1;
+      continue;
+    }
+    if (m[1] !== 'get' || !PUBLIC_ROUTE_ALLOW.has(m[2])) {
+      console.error(`${file}: securityClass:'public' route ${m[1].toUpperCase()} ${m[2]} is not allowlisted — only GET /health may be public (§27.1: no spectator/public-record mode)`);
+      violations += 1;
+    }
+  }
+}
+
 // ── v2 Task 11: corrective invariants ─────────────────────────────────────
 // §13.1: no live reads of MUTABLE mirror columns off committee_documents
 // (`d.status`, `d.edit_mode`, `d.current_revision`, ...) and no reads of

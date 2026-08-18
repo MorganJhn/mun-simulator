@@ -87,8 +87,13 @@ describe('§14: no public/spectator application mode', () => {
       expect(auditGen.status).toBe(200);
 
       // --- the removed public-record surface is gone ---
+      // Fastify runs the fail-closed security preHandler even for unmatched
+      // paths (v5 hook semantics), so the REMOVED route now answers 403 to an
+      // anonymous caller instead of 404. Either code means "no data"; the
+      // route-existence guarantee is held by check-architecture (§27.1: only
+      // GET /health may be securityClass:'public') + route-security-matrix.
       const metaResponse = await fetch(`${base}/api/v2/runs/${runId}/public-record`);
-      expect(metaResponse.status).toBe(404);
+      expect([403, 404], `removed public-record surface must yield no data, got ${metaResponse.status}`).toContain(metaResponse.status);
 
       // --- every former spectator surface now rejects anonymous callers ---
       for (const path of [

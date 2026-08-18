@@ -104,6 +104,29 @@ check(!engineRun.ok, 'packages/engine reintroduction is rejected', engineRun.out
 check(engineRun.out.includes('packages/engine must not exist'), 'engine message is explicit', engineRun.out);
 rmSync(engineRoot, { recursive: true, force: true });
 
+// 5. §27.1: securityClass:'public' is permit-listed to GET /health only.
+const publicRejected = fixtureTree({
+  'apps/api/src/routes/x.ts': "export function register(server: any) {\n  server.get('/api/v1/whoami',{config:{securityClass:'public'}},async()=>({}));\n}\n",
+});
+const publicRealRun = runChecker(publicRejected);
+check(!publicRealRun.ok, 'a non-health public route is rejected', publicRealRun.out);
+check(publicRealRun.out.includes('/api/v1/whoami'), 'public-route rejection names the path', publicRealRun.out);
+rmSync(publicRejected, { recursive: true, force: true });
+
+const publicHealth = fixtureTree({
+  'apps/api/src/routes/admin.ts': "export function register(server: any) {\n  server.get('/health',{config:{securityClass:'public'}},async()=>({ok:true}));\n}\n",
+});
+const publicHealthRun = runChecker(publicHealth);
+check(publicHealthRun.ok, 'public GET /health stays allowlisted', publicHealthRun.out);
+rmSync(publicHealth, { recursive: true, force: true });
+
+const publicMutating = fixtureTree({
+  'apps/api/src/routes/admin.ts': "export function register(server: any) {\n  server.post('/health',{config:{securityClass:'public'}},async()=>({ok:true}));\n}\n",
+});
+const publicMutatingRun = runChecker(publicMutating);
+check(!publicMutatingRun.ok, 'a mutating public route is rejected', publicMutatingRun.out);
+rmSync(publicMutating, { recursive: true, force: true });
+
 if (failures > 0) {
   console.error(`\narchitecture fixture: ${failures} failure(s).`);
   process.exit(1);

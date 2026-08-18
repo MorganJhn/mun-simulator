@@ -385,6 +385,7 @@ function AgentWindow({
   activityState,
   activityUpdatedAt,
   prepRunning,
+  opportunityTimeoutSeconds,
   prepPhase,
   onSelect,
   onEvent,
@@ -411,6 +412,9 @@ function AgentWindow({
   activityUpdatedAt?: string | null | undefined;
   /** The run is actively executing preparation steps right now. */
   prepRunning?: boolean;
+  /** Configured opportunity timeout (seconds) — the stall ceiling is derived
+   * from the provider's own timeout semantics, never a hard-coded constant. */
+  opportunityTimeoutSeconds?: number | undefined;
   busy: boolean;
   canIntervene: boolean;
   /** Generated (output) tokens used vs the per-delegate preparation budget. */
@@ -424,12 +428,21 @@ function AgentWindow({
   onNudge: (task: PreparationTask, text: string) => Promise<void>;
   onTogglePause: () => void;
 }) {
-  // §73: a provider call still in flight long past the configured timeout
-  // is a stalled agent; an idle delegate during a live preparation step is
-  // one that has stopped working entirely (settled, skipped, or parked).
+  // §prep-activity-status: prefer authoritative state over UI inference.
+  // - Stall: a provider call still in flight long past the CONFIGURED
+  //   opportunity timeout is a stuck agent. The ceiling comes from the run's
+  //   provider settings (opportunityTimeoutSeconds), not a hard-coded 150s.
+  // - Stopped: never inferred from an idle heartbeat alone — with concurrent
+  //   delegates an idle delegate between scheduled opportunities is simply
+  //   standing by while its turn comes around (or while others are live).
+  //   'Stopped — no work in flight' is warranted only from the authoritative
+  //   durable status (blocked / budget-exhausted) or when the run has stopped
+  //   driving preparation entirely (paused / review / completed) with work
+  //   still unfinished; the run-wide scheduler phase is authoritative there.
   const lastActivityMs = activityUpdatedAt ? Date.now() - new Date(activityUpdatedAt).getTime() : null;
-  const stalled = activityState === 'thinking' && lastActivityMs !== null && lastActivityMs > 150_000;
-  const stopped = activityState === 'idle' && prepRunning && !ready && !paused;
+  const stallCeilingMs = (opportunityTimeoutSeconds ?? 480) * 1000;
+  const stalled = activityState === 'thinking' && lastActivityMs !== null && lastActivityMs > stallCeilingMs;
+  const stopped = activityState === 'idle' && !paused && !ready && (prepStatus === 'blocked_provider' || prepStatus === 'incomplete_budget_exhausted' || !prepRunning);
   const threadRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
   const latestItem = items.at(-1);
@@ -951,6 +964,7 @@ export function PreparationSurface({
                   activityState={preparationByDelegate.get(delegate.id)?.activityState ?? 'idle'}
                   activityUpdatedAt={preparationByDelegate.get(delegate.id)?.activityUpdatedAt}
                   prepRunning={run?.status === 'running' && run?.phase === 'preparation'}
+                  opportunityTimeoutSeconds={run?.config.provider.opportunityTimeoutSeconds}
                   controller={activeController(delegate.id)}
                   sourceReads={sourceReadsFor(delegate.id)}
                   calls={callsFor(delegate.id)}

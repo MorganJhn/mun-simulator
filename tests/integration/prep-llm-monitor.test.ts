@@ -25,7 +25,8 @@ import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { SimulationEngine } from '../../packages/application/src/simulation-engine.js';
 import { leasedAdvance } from '../../packages/test-support/src/index.js';
-import type { ProviderAdapter, ProviderCallInput, ProviderCallResult, TokenCountMethod } from '../../packages/providers/src/index.js';
+import { LlmMonitorProvider, NUDGE, type ScriptedBatch } from '../fixtures/llm-monitor-provider.js';
+import type { ProviderAdapter } from '../../packages/providers/src/index.js';
 
 const RESEARCH = 'The Global Waste Trade committee must regulate plastic waste exports to non-OECD countries through prior informed consent, capacity building, and enforcement cooperation. Importing states need testing standards and registry support while exporting states must track shipments. Basel Convention amendments and regional instruments such as the Bamako Convention guide the negotiation strategy for bloc formation and merger coalitions.';
 
@@ -41,58 +42,6 @@ const PAPER = {
     'Endorse regional instruments including the Basel amendments and the Bamako Convention to strengthen enforcement cooperation, bloc coordination, and responsible waste trade regulation,',
   ],
 };
-
-const NUDGE = 'Nudge the delegate toward deeper research on enforcement cooperation and conclude cleanly when the artifacts are substantive.';
-
-type ScriptedCall = { name: string; arguments: Record<string, unknown> };
-type ScriptedBatch = ScriptedCall[];
-
-/** Per-delegate scripted provider that distinguishes judge calls (correlationId
- * suffix `-judge`) from delegate calls. Judge usage is intentionally LARGE so
- * any leak of judge tokens into the delegate's budget is caught. */
-class LlmMonitorProvider implements ProviderAdapter {
-  readonly id = 'llm-monitor';
-  private readonly cursor = new Map<string, number>();
-  readonly delegateInputs: Array<{ delegateId: string; continuation: number; correlationId: string; judge: boolean; messages: unknown[] }> = [];
-  constructor(
-    private readonly script: ScriptedBatch[],
-    private readonly outputTokensPerCall: number,
-    private readonly judgeMode: 'nudge' | 'empty' | 'throw',
-    readonly perDelegate: Map<string, ScriptedBatch[]> = new Map(),
-  ) {}
-  async complete(input: ProviderCallInput): Promise<ProviderCallResult> {
-    const judge = input.correlationId?.endsWith('-judge') ?? false;
-    this.delegateInputs.push({ delegateId: input.delegateId, continuation: input.continuation, correlationId: input.correlationId ?? '', judge, messages: input.messages ?? [] });
-    if (judge) {
-      if (this.judgeMode === 'throw') throw new Error('judge transport failure');
-      return {
-        content: this.judgeMode === 'nudge' ? NUDGE : '',
-        toolCalls: [],
-        rawRequest: { adapter: 'llm-monitor', judge: true },
-        rawResponse: {},
-        usage: { inputTokens: 50, outputTokens: 5_000, cachedTokens: 0 },
-        finishReason: 'stop',
-        providerRequestId: 'judge_' + input.correlationId,
-      };
-    }
-    const cursor = this.cursor.get(input.delegateId) ?? 0;
-    this.cursor.set(input.delegateId, cursor + 1);
-    const batch = (this.perDelegate.get(input.delegateId) ?? this.script)[cursor] ?? [];
-    return {
-      content: '',
-      toolCalls: batch.map((call, index) => ({ id: `call_llm_${input.delegateId}_${cursor}_${index}`, ...call })),
-      rawRequest: { adapter: 'llm-monitor' },
-      rawResponse: { cursor },
-      usage: { inputTokens: 100, outputTokens: this.outputTokensPerCall, cachedTokens: 0 },
-      finishReason: batch.length ? 'tool_calls' : 'stop',
-      providerRequestId: 'delegate_' + input.delegateId + '_' + cursor,
-    };
-  }
-  countTokens(_input: { text: string }): Promise<{ tokens: number; method: TokenCountMethod }> {
-    return Promise.resolve({ tokens: 0, method: 'byte_estimated' });
-  }
-  probe(): Promise<Record<string, unknown>> { return Promise.resolve({}); }
-}
 
 async function rig(seed: string, provider: ProviderAdapter, limits: { preparationContinuations: number; preparationGeneratedTokens: number }) {
   const root = mkdtempSync(join(tmpdir(), 'mun-llm-monitor-'));

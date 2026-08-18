@@ -84,8 +84,9 @@ export class RunCoordinator {
   private async runLoop(runId: string): Promise<void> {
     // §16.2 worker acquisition: transactional, rejects unexpired owners,
     // increments worker_epoch, sets owner/expiry/heartbeat, emits
-    // technical.worker_acquired.
-    const owner = ['coordinator', String(process.pid), randomUUID(), runId, randomUUID()].join('-');
+    // technical.worker_acquired. Owner must fit the contract's OpaqueId cap
+    // (128 chars) — runId is omitted because leases are per-run rows already.
+    const owner = ['coordinator', String(process.pid), randomUUID(), randomUUID()].join('-');
     const ttlMs = this.opts.leaseTtlMs ?? DEFAULT_LEASE_TTL_MS;
     const lease = this.leases.acquire({ runId, owner, ttlMs, now: new Date().toISOString() });
     if (!lease.ok) return;

@@ -146,6 +146,21 @@ export class PreparationRepository {
     })();
   }
 
+  lastMonitorRead(runId: string, delegateId: string): { tokens: number; percent: number } | null {
+    const row = this.db.prepare("SELECT content FROM preparation_stream_segments WHERE run_id=? AND delegate_id=? AND channel='lifecycle' AND content LIKE 'mm.read.tokens=%' ORDER BY seq DESC LIMIT 1").get(runId, delegateId) as { content: string } | undefined;
+    if (!row) return null;
+    const tokens = Number(/tokens=(\d+)/.exec(row.content)?.[1] ?? NaN);
+    const percent = Number(/percent=(\d+)/.exec(row.content)?.[1] ?? NaN);
+    if (!Number.isFinite(tokens) || !Number.isFinite(percent)) return null;
+    return { tokens, percent };
+  }
+
+  /** Count of stream segments for one invocation+channel — used to assign
+   *  unique ordinals when several scheduler lines fire in one invocation. */
+  countSegments(runId: string, delegateId: string, invocationId: string, channel: string): number {
+    return (this.db.prepare('SELECT COUNT(*) AS n FROM preparation_stream_segments WHERE run_id=? AND delegate_id=? AND invocation_id=? AND channel=?').get(runId, delegateId, invocationId, channel) as { n: number }).n;
+  }
+
   recordFinding(input: { runId: string; delegateId: string; completionRequestId?: string | null; source: 'structural' | 'process' | 'semantic'; rule: string; severity: 'error' | 'warning' | 'review'; passage?: string | null; message: string }): void {
     this.db.prepare('INSERT INTO preparation_validation_findings(id,run_id,delegate_id,completion_request_id,source,rule,severity,passage,message,resolved,created_at) VALUES(?,?,?,?,?,?,?,?,?,0,?)')
       .run(`pvf_${randomUUID().replaceAll('-', '')}`, input.runId, input.delegateId, input.completionRequestId ?? null, input.source, input.rule, input.severity, input.passage ?? null, input.message, now());
@@ -225,6 +240,14 @@ export class PreparationRepository {
     const result = this.db.prepare('INSERT INTO preparation_stream_segments(id,run_id,delegate_id,invocation_id,channel,ordinal,content,status,content_start,content_end,relative_start_ms,relative_end_ms,created_at) VALUES(?,?,?,?,?,?,?,?,0,?,?,?,?)')
       .run(id, input.runId, input.delegateId, input.invocationId, input.channel, input.ordinal, input.content, input.status, input.content.length, input.relativeStartMs, input.relativeEndMs, now());
     return Number(result.lastInsertRowid);
+  }
+
+  /** Count of budget-reminder segments already recorded for a delegate —
+   *  reminders are monotonic (30 → 10 → 5% remaining), so the count is the
+   *  index of the next threshold owed. */
+  budgetAnnouncementCount(runId: string, delegateId: string): number {
+    const row = this.db.prepare("SELECT COUNT(*) AS n FROM preparation_stream_segments WHERE run_id=? AND delegate_id=? AND channel='scheduler' AND content LIKE 'Preparation budget: %'").get(runId, delegateId) as { n: number };
+    return Number(row.n);
   }
 
   feed(runId: string, delegateIds: string[], after: number, limit: number): PreparationFeedPage {

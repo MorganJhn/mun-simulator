@@ -101,6 +101,19 @@ export function registerCoreExtensions(registry: HarnessExtensionRegistry): Harn
   registry.registerSetting(webSearchSetting('firecrawl', 'Firecrawl', 'FIRECRAWL_API_KEY'));
   registry.registerSetting({ id: 'websearch.searxng.base-url', title: 'SearXNG base URL', description: 'Base URL of a self-hosted SearXNG instance (keyless).', kind: 'string', section: 'websearch', envKey: 'SEARXNG_BASE_URL', secret: false, minLength: 1, maxLength: 2048, version, apiVersion });
   registry.registerSetting({ id: 'provider.opencode-go-v1.api-key', title: 'Model provider API key', description: 'Server-held key for OpenCode Go provider runs and probes. Stored in settings (never echoed); only its presence, source, and updated-at are reported.', kind: 'secret', section: 'provider', envKey: 'OPENCODE_GO_API_KEY', secret: true, minLength: 1, maxLength: 4096, version, apiVersion });
+  // §LLM monitor: system-level configuration for the preparation monitor.
+  // deterministic = the built-in priority/task alternator (default, no cost);
+  // llm = an LLM judge nudges delegates when a trigger rule fires. Trigger
+  // rules are independent knobs (every N tokens used, every N% of the token
+  // budget) — either fires the first judge read once crossed, and again after
+  // the same delta from the previous read. The judge prompt and response
+  // format are operator-editable; judge reads never count against a delegate's
+  // generated-token budget.
+  registry.registerSetting({ id: 'monitor.mode', title: 'Monitor mode', description: 'Prepare delegates with the deterministic task monitor or an LLM judge.', kind: 'select', section: 'monitor', secret: false, options: [{ value: 'deterministic', label: 'Deterministic task monitor' }, { value: 'llm', label: 'LLM judge (nudges at trigger points)' }], minLength: 1, maxLength: 64, version, apiVersion });
+  registry.registerSetting({ id: 'monitor.trigger.every-tokens', title: 'Judge trigger: every N tokens used', description: 'Run a judge read after this many additional generated tokens per delegate (0 = off). Applies to the delegate token budget.', kind: 'integer', section: 'monitor', secret: false, minLength: 1, maxLength: 9, version, apiVersion });
+  registry.registerSetting({ id: 'monitor.trigger.every-percent', title: 'Judge trigger: every N% of budget used', description: 'Run a judge read after this many additional percent of the delegate token budget (0 = off).', kind: 'integer', section: 'monitor', secret: false, minLength: 1, maxLength: 3, version, apiVersion });
+  registry.registerSetting({ id: 'monitor.llm.prompt', title: 'Judge prompt', description: 'System prompt for the LLM monitor judge. Sees only meta-progress (status, task focus counts, token usage, artifact revision counts) — never the delegate material.', kind: 'string', section: 'monitor', secret: false, minLength: 1, maxLength: 4096, version, apiVersion });
+  registry.registerSetting({ id: 'monitor.llm.format', title: 'Judge response format', description: 'brief_nudge: instruct the judge to reply with a single short nudge, no preamble. freeform: pass the prompt through verbatim.', kind: 'select', section: 'monitor', secret: false, options: [{ value: 'brief_nudge', label: 'Brief nudge' }, { value: 'freeform', label: 'Freeform' }], minLength: 1, maxLength: 64, version, apiVersion });
 
   registry.registerTool({
     id: 'web.search',

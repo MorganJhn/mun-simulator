@@ -13,6 +13,8 @@ export default defineConfig({
   server: {
     host: '127.0.0.1',
     port: Number(process.env.MUN_WEB_PORT ?? 4311),
+    // tailscale serve presents the tailnet DNS name; allow any *.ts.net host
+    allowedHosts: ['.ts.net'],
     proxy: {
       '/api': {
         target: `http://127.0.0.1:${Number(process.env.MUN_API_PORT ?? 4310)}`,

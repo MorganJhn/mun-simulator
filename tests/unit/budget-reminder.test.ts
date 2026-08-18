@@ -31,4 +31,27 @@ describe('budgetReminderPercentRemaining', () => {
     expect(budgetReminderPercentRemaining(1000, NaN, 0)).toEqual([]);
     expect(budgetReminderPercentRemaining(1000, 48000, -1)).toEqual([]);
   });
+
+  it('§budget-precision: decides on the raw ratio, never a rounded percent', () => {
+    // Budget 1003 makes every boundary land on a non-round percentage, so
+    // these would misfire under a Math.round(usedPct) implementation:
+    // 702/1003 = 69.99% used -> old code rounded to 70 and announced.
+    expect(budgetReminderPercentRemaining(702, 1003, 0)).toEqual([]);
+    expect(budgetReminderPercentRemaining(703, 1003, 0)).toEqual([30]);
+    // 902/1003 = 89.93% used -> old code rounded to 90 and announced.
+    expect(budgetReminderPercentRemaining(902, 1003, 0)).toEqual([]);
+    expect(budgetReminderPercentRemaining(903, 1003, 0)).toEqual([30, 10]);
+    // 952/1003 = 94.92% used -> old code rounded to 95 and announced.
+    expect(budgetReminderPercentRemaining(952, 1003, 0)).toEqual([]);
+    expect(budgetReminderPercentRemaining(953, 1003, 0)).toEqual([30, 10, 5]);
+  });
+
+  it('§budget-precision: exact raw-ratio boundaries at each threshold fire; one below does not', () => {
+    expect(budgetReminderPercentRemaining(1399, 2000, 0)).toEqual([]); // 69.95% used
+    expect(budgetReminderPercentRemaining(1400, 2000, 0)).toEqual([30]); // exactly 70%
+    expect(budgetReminderPercentRemaining(1799, 2000, 1)).toEqual([]); // 89.95%
+    expect(budgetReminderPercentRemaining(1800, 2000, 1)).toEqual([10]); // exactly 90%
+    expect(budgetReminderPercentRemaining(1899, 2000, 2)).toEqual([]); // 94.95%
+    expect(budgetReminderPercentRemaining(1900, 2000, 2)).toEqual([5]); // exactly 95%
+  });
 });

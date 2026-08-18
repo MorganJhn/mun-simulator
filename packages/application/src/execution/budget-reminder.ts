@@ -11,12 +11,15 @@ export const BUDGET_THRESHOLDS_PERCENT_USED = [70, 90, 95] as const;
  */
 export function budgetReminderPercentRemaining(usedTokens: number, budget: number, announcedCount: number): number[] {
   if (budget <= 0 || !Number.isFinite(budget) || usedTokens < 0 || announcedCount < 0) return [];
-  const usedPct = Math.round((usedTokens / budget) * 100);
+  // §budget-precision: decide on the RAW ratio with integer arithmetic
+  // (usedTokens*100 vs threshold*budget), never on a rounded percent, so a
+  // 69.5%-used run cannot fire the 70% reminder and a 70.0%-used run always
+  // does. Rounding is display-only, downstream.
   const owed: number[] = [];
   for (let i = announcedCount; i < BUDGET_THRESHOLDS_PERCENT_USED.length; i += 1) {
     const threshold = BUDGET_THRESHOLDS_PERCENT_USED[i];
     if (threshold === undefined) break; // noUncheckedIndexedAccess guard
-    if (usedPct >= threshold) owed.push(100 - threshold);
+    if (usedTokens * 100 >= threshold * budget) owed.push(100 - threshold);
     else break; // thresholds ascend; nothing further can be crossed
   }
   return owed;

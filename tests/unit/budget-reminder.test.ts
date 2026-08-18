@@ -38,11 +38,13 @@ describe('budgetReminderPercentRemaining', () => {
     // 702/1003 = 69.99% used -> old code rounded to 70 and announced.
     expect(budgetReminderPercentRemaining(702, 1003, 0)).toEqual([]);
     expect(budgetReminderPercentRemaining(703, 1003, 0)).toEqual([30]);
-    // 902/1003 = 89.93% used -> old code rounded to 90 and announced.
-    expect(budgetReminderPercentRemaining(902, 1003, 0)).toEqual([]);
+    // 902/1003 = 89.93% used -> the 90% threshold is NOT crossed; only 70%
+    // is (old code rounded to 90 and announced both).
+    expect(budgetReminderPercentRemaining(902, 1003, 0)).toEqual([30]);
     expect(budgetReminderPercentRemaining(903, 1003, 0)).toEqual([30, 10]);
-    // 952/1003 = 94.92% used -> old code rounded to 95 and announced.
-    expect(budgetReminderPercentRemaining(952, 1003, 0)).toEqual([]);
+    // 952/1003 = 94.92% used -> the 95% threshold is NOT crossed (old code
+    // rounded to 95 and announced all three).
+    expect(budgetReminderPercentRemaining(952, 1003, 0)).toEqual([30, 10]);
     expect(budgetReminderPercentRemaining(953, 1003, 0)).toEqual([30, 10, 5]);
   });
 

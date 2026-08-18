@@ -1,12 +1,12 @@
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { HarnessDatabase } from './packages/persistence/src/index.js';
-import { HarnessApplication } from './packages/application/src/index.js';
-import { SimulationEngine } from './packages/application/src/simulation-engine.js';
-import { DeterministicMockAdapter } from './packages/providers/src/index.js';
-import { leasedAdvance } from './packages/test-support/src/leased-advance.js';
-import type { ProviderAdapter, ProviderCallInput, ProviderCallResult } from './packages/providers/src/types.js';
+import { HarnessDatabase } from '../packages/persistence/src/index.js';
+import { HarnessApplication } from '../packages/application/src/index.js';
+import { SimulationEngine } from '../packages/application/src/simulation-engine.js';
+import { DeterministicMockAdapter } from '../packages/providers/src/index.js';
+import { leasedAdvance } from '../packages/test-support/src/leased-advance.js';
+import type { ProviderAdapter, ProviderCallInput, ProviderCallResult } from '../packages/providers/src/types.js';
 
 function blockingAdapter(blockedDelegate: string): ProviderAdapter {
   const mock = new DeterministicMockAdapter('happy_path');
@@ -47,7 +47,7 @@ async function main() {
   console.log('A call in flight; blockCalls', (adapter as any).blockCalls());
   const v = app.getRun(run.id);
   console.log('run', v.status, v.phase, v.stepSeq);
-  const result = await app.preparationCommand(run.id, { commandId: 'pause-A', action: 'pause', delegateIds: [delegateA.id], expectedStepSeq: v.stepSeq, expectedPhase: v.phase });
+  const result = app.preparationCommand(run.id, { commandId: 'pause-A', action: 'pause', delegateIds: [delegateA.id], expectedStepSeq: v.stepSeq, expectedPhase: v.phase });
   console.log('paused statuses', result.delegates.map((d) => `${d.delegateId}:${d.status}`).join(', '));
   const r1 = await Promise.race([
     advancing.then((r) => ({ r }), (e) => ({ e: e.message })),

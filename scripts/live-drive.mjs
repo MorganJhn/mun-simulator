@@ -5,7 +5,7 @@
 //   --attach: resume driving an existing provider run instead of creating one.
 // Mutations happen ONLY via UI clicks; API GETs are for verification/status.
 import { chromium } from '@playwright/test';
-import { appendFileSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { appendFileSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const ROOT = resolve(import.meta.dirname, '..');
@@ -21,7 +21,11 @@ const API = 'http://127.0.0.1:4310';
 const args = process.argv.slice(2);
 const ATTACH = args.includes('--attach');
 const PREP_ONLY = args.includes('--prep-only');
-const maxMin = Number(args.find((a) => a.startsWith('--max-min'))?.split('=')[1] ?? 240);
+// Accept both documented `--max-min N` and `--max-min=N`; non-numeric input
+// (or absence) falls back to the default 240 minutes.
+const maxMinFlag = args.findIndex((a) => a.startsWith('--max-min'));
+const maxMinRaw = maxMinFlag === -1 ? undefined : (args[maxMinFlag].split('=')[1] ?? args[maxMinFlag + 1]);
+const maxMin = Number(maxMinRaw ?? 240) || 240;
 const deadline = Date.now() + maxMin * 60_000;
 
 function log(msg) { const line = `[${new Date().toISOString()}] ${msg}`; console.log(line); appendFileSync(LOG, line + '\n'); }
@@ -44,7 +48,7 @@ async function shot(page, name) {
   try { await page.screenshot({ path: p, fullPage: false }); log(`shot: ${name}`); } catch (e) { issue('low', 'screenshot', `failed ${name}`, e.message); }
 }
 
-const browser = await chromium.launch({ headless: true, executablePath: '/home/ubuntu/.cache/ms-playwright/chromium-1228/chrome-linux64/chrome' });
+const browser = await chromium.launch({ headless: true, ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}) });
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 page.__runId = null;
 const issues = [];
@@ -58,16 +62,6 @@ page.on('requestfailed', (req) => {
   issue('med', 'requestfailed', t);
 });
 page.on('response', (res) => { if (res.status() >= 500) issue('high', 'http5xx', `${res.status()} ${res.url()}`); });
-
-async function waitRun(predicate, what, timeoutMs) {
-  const t0 = Date.now();
-  while (Date.now() - t0 < timeoutMs) {
-    const run = await runStatus(page);
-    if (predicate(run)) return run;
-    await page.waitForTimeout(3000);
-  }
-  throw new Error(`timeout waiting for ${what}`);
-}
 
 async function syncToRun() {
   // Re-attach: pick the most recent non-mock run.

@@ -1,8 +1,7 @@
 // Diagnose the preparation_review page: console/pageerrors + rendered state.
 import { chromium } from '@playwright/test';
-import { writeFileSync } from 'node:fs';
 
-const browser = await chromium.launch({ headless: true, executablePath: '/home/ubuntu/.cache/ms-playwright/chromium-1228/chrome-linux64/chrome' });
+const browser = await chromium.launch({ headless: true, ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}) });
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 page.on('console', (msg) => { if (msg.type() === 'error') console.log('CONSOLE:', msg.text().slice(0, 300)); });
 page.on('pageerror', (err) => console.log('PAGEERROR:', err.message, '\n  ', (err.stack ?? '').split('\n').slice(0, 6).join('\n   ')));

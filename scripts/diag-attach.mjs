@@ -1,7 +1,7 @@
 // Verify attach flow: full run view in sessionStorage -> review surface renders.
 import { chromium } from '@playwright/test';
 
-const browser = await chromium.launch({ headless: true, executablePath: '/home/ubuntu/.cache/ms-playwright/chromium-1228/chrome-linux64/chrome' });
+const browser = await chromium.launch({ headless: true, ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}) });
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 page.on('pageerror', (err) => console.log('PAGEERROR:', err.message.slice(0, 200)));
 const res = await page.request.get('http://127.0.0.1:4310/api/v1/runs/run_2b6f29c930d44095bbcdb46b4cf34014', { headers: { Authorization: 'Bearer dev-operator-token' } });

@@ -380,16 +380,26 @@ export function App() {
   };
 
   const probeProvider = async () => {
-    const commandId = `web_probe_${crypto.randomUUID()}`;
     setPending('probe');
     setSettingsNotice(undefined);
     setProbeResult(undefined);
     try {
-      const result = await request<Record<string, unknown>>('/api/v1/provider-probe', { method: 'POST', headers: { 'Idempotency-Key': commandId }, body: JSON.stringify({ id: draft.provider.id, mode: 'provider', endpoint: draft.provider.endpoint, model: draft.provider.model, reasoningEffort: draft.provider.reasoningEffort }) });
-      setProbeResult(result);
-      setSettingsNotice(result.basicResponse === true && result.toolCall === true ? 'Provider probe passed.' : 'Provider probe found missing capabilities.');
+      const providerId=draft.provider.id??'opencode-go-v1';
+      const params=new URLSearchParams();
+      if(draft.provider.endpoint)params.set('endpoint',draft.provider.endpoint);
+      if(draft.provider.model)params.set('model',draft.provider.model);
+      const suffix=params.toString()?`?${params.toString()}`:'';
+      const result=await request<{connected:boolean;endpoint:string;models:string[];reasoningEfforts:string[];error?:string}>(`/api/v1/providers/${encodeURIComponent(providerId)}/connection${suffix}`);
+      setProbeResult(result as unknown as Record<string, unknown>);
+      if(result.connected){
+        const modelSummary=result.models.length?`${result.models.length} model(s) available`:`no model list`;
+        const reasoningSummary=result.reasoningEfforts.length?`reasoning: ${result.reasoningEfforts.join(', ')}`:`no reasoning levels advertised (provider-agnostic)`;
+        setSettingsNotice(`Connected to ${result.endpoint} — ${modelSummary}, ${reasoningSummary}.`);
+      }else{
+        setSettingsNotice(result.error?`Connection failed: ${result.error}`:'Provider connection failed.');
+      }
     } catch (error) {
-      setSettingsNotice(error instanceof Error ? error.message : 'The provider probe did not complete.');
+      setSettingsNotice(error instanceof Error ? error.message : 'The provider connection test did not complete.');
     } finally {
       setPending(undefined);
     }

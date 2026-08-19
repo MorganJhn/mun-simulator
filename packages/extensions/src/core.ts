@@ -100,7 +100,9 @@ export function registerCoreExtensions(registry: HarnessExtensionRegistry): Harn
   registry.registerSetting(webSearchSetting('serper', 'Serper', 'SERPER_API_KEY'));
   registry.registerSetting(webSearchSetting('firecrawl', 'Firecrawl', 'FIRECRAWL_API_KEY'));
   registry.registerSetting({ id: 'websearch.searxng.base-url', title: 'SearXNG base URL', description: 'Base URL of a self-hosted SearXNG instance (keyless).', kind: 'string', section: 'websearch', envKey: 'SEARXNG_BASE_URL', secret: false, minLength: 1, maxLength: 2048, version, apiVersion });
-  registry.registerSetting({ id: 'provider.opencode-go-v1.api-key', title: 'Model provider API key', description: 'Server-held key for OpenCode Go provider runs and probes. Stored in settings (never echoed); only its presence, source, and updated-at are reported.', kind: 'secret', section: 'provider', envKey: 'OPENCODE_GO_API_KEY', secret: true, minLength: 1, maxLength: 4096, version, apiVersion });
+  registry.registerSetting({ id: 'provider.opencode-go-v1.api-key', title: 'OpenCode Go API key', description: 'Server-held key for OpenCode Go (opencode.ai/zen/go). Stored in settings (never echoed); only its presence, source, and updated-at are reported.', kind: 'secret', section: 'provider', envKey: 'OPENCODE_GO_API_KEY', secret: true, minLength: 1, maxLength: 4096, version, apiVersion });
+  registry.registerSetting({ id: 'provider.opencode.api-key', title: 'OpenCode Zen API key', description: 'Server-held key for OpenCode Zen (opencode.ai/zen).', kind: 'secret', section: 'provider', envKey: 'OPENCODE_API_KEY', secret: true, minLength: 1, maxLength: 4096, version, apiVersion });
+  registry.registerSetting({ id: 'provider.generic-openai.api-key', title: 'Generic OpenAI API key', description: 'API key for generic OpenAI-compatible endpoint (Ollama uses dummy "ollama", LM Studio, vLLM, etc.).', kind: 'secret', section: 'provider', envKey: 'GENERIC_OPENAI_API_KEY', secret: true, minLength: 1, maxLength: 4096, version, apiVersion });
   // §LLM monitor: system-level configuration for the preparation monitor.
   // deterministic = the built-in priority/task alternator (default, no cost);
   // llm = an LLM judge nudges delegates when a trigger rule fires. Trigger
@@ -147,14 +149,40 @@ export function registerCoreExtensions(registry: HarnessExtensionRegistry): Harn
     }
   });
 
+  // Multi-provider system — adapted from pi's @earendil-works/pi-ai
+  // provider registry (see pi/packages/ai/src/providers). Each provider
+  // declares its baseUrl/api per model (pi's catalog), so opencode-go's
+  // per-model baseUrls (e.g. /v1 vs / for anthropic) are handled
+  // correctly. Models are fetched live from GET {baseUrl}/models and
+  // merged with the static catalog.
   registry.registerModelProvider({
-    id: 'opencode-go-v1', title: 'OpenCode Go', description: 'OpenAI-compatible provider currently bundled with the harness.', version, apiVersion,
-    defaultEndpoint: 'https://opencode.ai/zen/go/v1', defaultModel: 'deepseek-v4-flash', reasoningEfforts: ['low', 'medium', 'high'],
+    id: 'opencode-go-v1', title: 'OpenCode Go', description: 'OpenCode Go — 28+ open coding models via opencode.ai/zen/go (per-model baseUrl/api handled via pi catalog).', version, apiVersion,
+    defaultEndpoint: 'https://opencode.ai/zen/go/v1', defaultModel: 'deepseek-v4-flash', reasoningEfforts: ['low', 'medium', 'high', 'max'],
     capabilities: { streaming: true, toolCalls: true, strictSchema: true, exposedReasoning: true },
     fields: [
       { key: 'endpoint', label: 'Endpoint', kind: 'text', required: true },
       { key: 'model', label: 'Model', kind: 'text', required: true },
-      { key: 'reasoningEffort', label: 'Reasoning effort', kind: 'select', options: ['low', 'medium', 'high'].map((value) => ({ value, label: value })) },
+      { key: 'reasoningEffort', label: 'Reasoning effort', kind: 'select', options: ['low', 'medium', 'high', 'max', 'xhigh'].map((value) => ({ value, label: value })) },
+    ],
+  }, ({ apiKey, endpoint, model }) => new OpenCodeGoAdapter(apiKey, endpoint, model));
+  registry.registerModelProvider({
+    id: 'opencode', title: 'OpenCode Zen', description: 'OpenCode Zen — 75+ models via opencode.ai/zen (Claude, GPT, Gemini, etc., per-model baseUrl/api from pi catalog).', version, apiVersion,
+    defaultEndpoint: 'https://opencode.ai/zen/v1', defaultModel: 'claude-sonnet-4', reasoningEfforts: ['low', 'medium', 'high', 'max', 'xhigh'],
+    capabilities: { streaming: true, toolCalls: true, strictSchema: true, exposedReasoning: true },
+    fields: [
+      { key: 'endpoint', label: 'Endpoint', kind: 'text', required: true },
+      { key: 'model', label: 'Model', kind: 'text', required: true },
+      { key: 'reasoningEffort', label: 'Reasoning effort', kind: 'select', options: ['low', 'medium', 'high', 'max', 'xhigh', 'off'].map((value) => ({ value, label: value })) },
+    ],
+  }, ({ apiKey, endpoint, model }) => new OpenCodeGoAdapter(apiKey, endpoint, model));
+  registry.registerModelProvider({
+    id: 'generic-openai', title: 'Generic OpenAI Compatible', description: 'Any OpenAI-compatible endpoint (Ollama http://localhost:11434/v1, LM Studio, vLLM, etc.). Models fetched live from GET {endpoint}/models.', version, apiVersion,
+    defaultEndpoint: 'http://localhost:11434/v1', defaultModel: 'llama3.1:8b', reasoningEfforts: ['low', 'medium', 'high'],
+    capabilities: { streaming: true, toolCalls: true, strictSchema: false, exposedReasoning: false },
+    fields: [
+      { key: 'endpoint', label: 'Endpoint', kind: 'text', required: true },
+      { key: 'model', label: 'Model', kind: 'text', required: true },
+      { key: 'reasoningEffort', label: 'Reasoning effort', kind: 'select', options: ['low', 'medium', 'high', 'off'].map((value) => ({ value, label: value })) },
     ],
   }, ({ apiKey, endpoint, model }) => new OpenCodeGoAdapter(apiKey, endpoint, model));
   registry.registerPreset({ id: 'core.preset.conventional-mun', title: 'Conventional MUN', description: 'Moderated and unmoderated caucuses with draft-resolution presentation.', version, apiVersion, category: 'scenario', componentIds: ['core.motion.moderated-caucus', 'core.motion.unmoderated-caucus', 'core.motion.present-draft-resolution'] });

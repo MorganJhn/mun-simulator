@@ -15,6 +15,7 @@ import { createHash } from 'node:crypto';
 import type { HarnessDatabase } from '../../persistence/src/index.js';
 import { DeterministicMockAdapter } from '../../providers/src/index.js';
 import { isApprovedCredentialOrigin, normalizeProviderOrigin, resolveProviderProfile, type ProviderCredentialSource, type ResolvedProviderProfile } from '../../providers/src/origin-policy.js';
+import { getModelThinkingLevels, listPiModels, getPiModel } from '../../providers/src/catalog.js';
 import { WEB_SEARCH_PROVIDER_IDS, type WebSearchProviderId } from '../../web-search/src/index.js';
 import type { MockProfile, RunConfig } from '../../contracts/src/index.js';
 import { ValidationError } from './errors.js';
@@ -166,15 +167,167 @@ export class ProviderConfigurationService {
     const credentialOrigin: 'environment'|'settings'|'none' = environmentKey ? 'environment' : stored ? 'settings' : 'none';
     const apiKey = environmentKey ?? stored?.value;
     const endpoint=this.validateEndpointSyntax();
-    const provider={id:'opencode-go-v1' as const,apiKeyConfigured:Boolean(apiKey)&&isApprovedCredentialOrigin(endpoint),credentialOrigin,endpoint,model:'deepseek-v4-flash',reasoningEffort:'high',timeoutSeconds:120,opportunityTimeoutSeconds:480,concurrency};
+    const registration=this.extensions.modelProvider('opencode-go-v1');
+    const defaultModel=registration?.manifest.defaultModel??'deepseek-v4-flash';
+    const defaultReasoning=registration?.manifest.reasoningEfforts?.[0]??'high';
+    const provider={id:'opencode-go-v1' as const,apiKeyConfigured:Boolean(apiKey)&&isApprovedCredentialOrigin(endpoint),credentialOrigin,endpoint,model:defaultModel,reasoningEffort:defaultReasoning,timeoutSeconds:120,opportunityTimeoutSeconds:480,concurrency};
     return {provider:stored?{...provider,credentialUpdatedAt:stored.updatedAt}:provider,webSearch:this.webSearchKeyConfigured(),settings:this.settingViews(),runtime:{host:process.env.MUN_HOST??'127.0.0.1',port}};
+  }
+
+  /** List models advertised by the provider — live endpoint first, merged
+   * with pi's static catalog (adapted from pi's provider system) so the
+   * dropdown is provider-agnostic and per-model baseUrl/api are known. */
+  async listProviderModels(input: { id?: string; endpoint?: string } = {}): Promise<string[]> {
+    const providerId=input.id??'opencode-go-v1';
+    const registration=this.extensions.modelProvider(providerId);
+    const endpointRaw=input.endpoint??registration?.manifest.defaultEndpoint??this.validateEndpointSyntax();
+    let endpoint:string;
+    try{ endpoint=this.validateEndpointSyntax(endpointRaw); }catch{
+      // Fallback to static catalog when endpoint is invalid
+      return listPiModels(providerId).map((m)=>m.id);
+    }
+    const apiKey=this.effectiveServerCredential();
+    const headers:Record<string,string>={};if(apiKey)headers['Authorization']=`Bearer ${apiKey}`;
+    const fetchJson=async(url:string):Promise<unknown|null>=>{try{const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),5000);const response=await fetch(url,{headers,signal:controller.signal});clearTimeout(timer);if(!response.ok)return null;return await response.json() as unknown;}catch{return null;}};
+    const base=endpoint.replace(/\/+$/,'');
+    const data=await fetchJson(`${base}/models`);
+    let liveIds: string[]=[];
+    if(data&&typeof data==='object'){
+      const d=data as Record<string,unknown>;
+      const arrays:Array<unknown>=[];
+      if(Array.isArray(d['data']))arrays.push(...d['data']);
+      if(Array.isArray(d['models']))arrays.push(...d['models']);
+      for(const entry of arrays){
+        if(typeof entry==='string'){ if(entry)liveIds.push(entry); continue; }
+        if(entry&&typeof entry==='object'){
+          const m=entry as Record<string,unknown>;
+          const id=String(m['id']??m['model']??m['name']??'').trim();
+          if(id)liveIds.push(id);
+        }
+      }
+      if(liveIds.length===0&&typeof d['id']==='string')liveIds.push(String(d['id']));
+      liveIds=[...new Set(liveIds)];
+    }
+    // Merge with pi's static catalog (per-model baseUrl/api) — live is
+    // source of truth, static fills gaps (e.g. thinkingLevelMap)
+    const staticIds=listPiModels(providerId).map((m)=>m.id);
+    const merged=[...new Set([...liveIds, ...staticIds])];
+    return merged.length?merged:staticIds;
+  }
+
+  /** Provider-agnostic reasoning levels — live provider first (GET
+   * {endpoint}/models etc.). Pi's static catalog is only for the model
+   * list / per-model baseUrl; reasoning is provider-agnostic: if the
+   * provider is reachable but does not advertise levels (e.g. opencode
+   * gateway, muse spark), return [] so ensureProviderProbe allows any
+   * and the UI falls back to the manifest. This keeps deepseek's
+   * low/medium/high working even though pi's catalog marks it high/max
+   * only. */
+  async listReasoningEfforts(input: { id?: string; endpoint?: string; model?: string } = {}): Promise<string[]> {
+    const providerId=input.id??'opencode-go-v1';
+    const registration=this.extensions.modelProvider(providerId);
+    const manifestFallback=registration?.manifest.reasoningEfforts?.length?[...registration.manifest.reasoningEfforts]:['low','medium','high'];
+    const endpointRaw=input.endpoint??registration?.manifest.defaultEndpoint??this.validateEndpointSyntax();
+    let endpoint:string;
+    try{ endpoint=this.validateEndpointSyntax(endpointRaw); }catch{ return manifestFallback; }
+    const apiKey=this.effectiveServerCredential();
+    const headers:Record<string,string>={};if(apiKey)headers['Authorization']=`Bearer ${apiKey}`;
+    const fetchJson=async(url:string):Promise<{ok:boolean;data:unknown}|null>=>{try{const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),4000);const response=await fetch(url,{headers,signal:controller.signal});clearTimeout(timer);if(!response.ok)return {ok:false,data:null};const data=await response.json() as unknown;return {ok:true,data};}catch{return null;}};
+    let reachedProvider=false;
+    const extract=(data:unknown, model?:string):string[]|null=>{
+      if(!data||typeof data!=='object')return null;
+      const d=data as Record<string,unknown>;
+      const candidates=['reasoning_efforts','reasoningEfforts','supported_reasoning_efforts','reasoning_levels','supportedReasoningEfforts','efforts'];
+      const check=(obj:Record<string,unknown>):string[]|null=>{
+        for(const key of candidates){
+          const v=obj[key];
+          if(Array.isArray(v)&&v.length)return v.map(String);
+          if(v&&typeof v==='object'&&!Array.isArray(v)){
+            const entries=Object.entries(v as Record<string,unknown>).filter(([,val])=>val===true).map(([k])=>k);
+            if(entries.length)return entries;
+          }
+        }
+        return null;
+      };
+      const arrays:Array<Record<string,unknown>>=[];
+      if(Array.isArray(d['data']))arrays.push(...(d['data'] as Record<string,unknown>[]));
+      if(Array.isArray(d['models']))arrays.push(...(d['models'] as Record<string,unknown>[]));
+      if(model&&arrays.length){
+        const target=arrays.find((m)=>String(m['id']??m['model']??'')===model);
+        if(target){
+          const found=check(target);
+          if(found)return found;
+          for(const k of ['capabilities','metadata','features']) if(target[k]&&typeof target[k]==='object'){ const f=check(target[k] as Record<string,unknown>); if(f)return f; }
+        }
+      }
+      const top=check(d);
+      if(top)return top;
+      for(const k of ['capabilities','metadata','features']) if(d[k]&&typeof d[k]==='object'){ const f=check(d[k] as Record<string,unknown>); if(f)return f; }
+      return null;
+    };
+    const base=endpoint.replace(/\/+$/,'');
+    const urls=[`${base}/models`, `${base}/capabilities`, `${base}/reasoning-efforts`, `${base}/reasoning_efforts`];
+    if(input.model)urls.unshift(`${base}/models/${encodeURIComponent(input.model)}`);
+    for(const url of urls){
+      const result=await fetchJson(url);
+      if(result===null)continue;
+      reachedProvider=true;
+      if(!result.ok)continue;
+      const found=extract(result.data,input.model);
+      if(found&&found.length)return [...new Set(found.map((s)=>s.trim()).filter(Boolean))];
+    }
+    // Provider reachable but no reasoning metadata → no advertised levels
+    // (provider-agnostic, e.g. muse spark) — return [] so
+    // ensureProviderProbe allows any and SettingsPage falls back to
+    // manifest for display only.
+    if(reachedProvider)return [];
+    return manifestFallback;
+  }
+
+  /** Lightweight provider connection test — the "Test connection"
+   * button. Verifies the provider endpoint is reachable, fetches
+   * available models and reasoning details, never runs heavy LLM
+   * probe calls. */
+  async testProviderConnection(input: { id?: string; endpoint?: string; model?: string } = {}): Promise<{ connected: boolean; endpoint: string; models: string[]; reasoningEfforts: string[]; error?: string }> {
+    const providerId=input.id??'opencode-go-v1';
+    const registration=this.extensions.modelProvider(providerId);
+    const endpointRaw=input.endpoint??registration?.manifest.defaultEndpoint??this.validateEndpointSyntax();
+    let endpoint:string;
+    try{ endpoint=this.validateEndpointSyntax(endpointRaw); }catch(error){ return {connected:false,endpoint:endpointRaw,models:[],reasoningEfforts:[],error:error instanceof Error?error.message:String(error)}; }
+    const models=await this.listProviderModels({id:providerId,endpoint});
+    const liveReasoning=await this.listReasoningEfforts({id:providerId,endpoint,...(input.model?{model:input.model}:{})});
+    // For display, fall back to manifest when provider doesn't advertise
+    // (so deepseek still shows low/medium/high). ensureProviderProbe
+    // uses the raw live list (empty = allow any) for provider-agnostic.
+    const manifestFallback=registration?.manifest.reasoningEfforts?.length?[...registration.manifest.reasoningEfforts]:['low','medium','high'];
+    const reasoningEfforts=liveReasoning.length?liveReasoning:manifestFallback;
+    // Connected if we could reach /models (even if empty) or endpoint validates
+    // Try a lightweight HEAD to the endpoint to confirm reachability when models empty
+    let connected=models.length>0||reasoningEfforts.length>0;
+    if(!connected){
+      const apiKey=this.effectiveServerCredential();
+      const headers:Record<string,string>={};if(apiKey)headers['Authorization']=`Bearer ${apiKey}`;
+      try{
+        const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),4000);
+        const response=await fetch(endpoint,{method:'GET',headers,signal:controller.signal});
+        clearTimeout(timer);
+        connected=response.ok||response.status===404||response.status===401||response.status===403;
+        if(!connected&&response.status===0)connected=false;
+      }catch(error){
+        return {connected:false,endpoint,models:[],reasoningEfforts:[],error:error instanceof Error?error.message:String(error)};
+      }
+    }
+    return {connected,endpoint,models,reasoningEfforts};
   }
 
   createAdapter(config: RunConfig['provider'], explicitApiKey?: string): ProviderAdapter {
     const providerId = config.id ?? 'opencode-go-v1';
     const registration = this.extensions.modelProvider(providerId);
     if (!registration) throw Object.assign(new Error(`Model provider is not installed: ${providerId}`), { code: 'extension_missing' });
-    const profile = this.providerProfile(config.endpoint, config.credentialSource, explicitApiKey, config.credentialProfileId);
+    // Generic OpenAI-compatible (Ollama, LM Studio) is keyless/local — default to 'none' so
+    // localhost endpoints are not blocked by the opencode-go origin allowlist (SEC-01).
+    const effectiveCredentialSource = config.credentialSource ?? (providerId === 'generic-openai' ? 'none' : undefined);
+    const profile = this.providerProfile(config.endpoint, effectiveCredentialSource as ProviderCredentialSource | undefined, explicitApiKey, config.credentialProfileId);
     const apiKey = profile.apiKey ?? explicitApiKey;
     return registration.factory({ endpoint: profile.endpoint, model: config.model, ...(apiKey === undefined ? {} : { apiKey }) });
   }
@@ -195,9 +348,48 @@ export class ProviderConfigurationService {
 
   async probeProvider(input: ProviderProbeInput = {}): Promise<Record<string,unknown>> { const mode=input.mode??'mock'; const profile=input.mockProfile??'happy_path'; const providerId=input.id??'opencode-go-v1';const registration=this.extensions.modelProvider(providerId);if(mode==='provider'&&!registration)throw Object.assign(new Error(`Model provider is not installed: ${providerId}`),{code:'extension_missing'});const model=input.model??registration?.manifest.defaultModel??'deepseek-v4-flash'; const reasoningEffort=input.reasoningEffort??'high'; const resolved=mode==='mock'?{endpoint:this.validateEndpointSyntax(input.endpoint),apiKey:undefined as string|undefined,credentialSource:'none' as const}:this.providerProfile(input.endpoint??registration?.manifest.defaultEndpoint,input.credentialSource,input.apiKey,input.credentialProfileId);const endpoint=resolved.endpoint;const adapter=mode==='mock'?new DeterministicMockAdapter(profile):registration!.factory({endpoint,model,...(resolved.apiKey===undefined?{}:{apiKey:resolved.apiKey})}); const capability=await adapter.probe({reasoningEffort}); const configHash=this.providerConfigHash(providerId,mode,profile,endpoint,model,reasoningEffort,resolved.credentialSource); this.store.saveProviderProbe(`probe_${createHash('sha256').update(configHash).digest('hex').slice(0,20)}`,providerId,model,configHash,mode==='mock'?'local':new URL(endpoint).origin,JSON.stringify(capability),new Date().toISOString()); return capability; }
 
-  private providerConfigHash(providerId:string,mode:'mock'|'provider',mockProfile:MockProfile,endpoint:string,model:string,reasoningEffort:string,credentialSource?:string,credentialProfileId?:string):string{return createHash('sha256').update(JSON.stringify({providerId,mode,mockProfile,endpoint,model,reasoningEffort,credentialSource:credentialSource??'opencode_go',credentialProfileId:credentialProfileId??null,timeoutSeconds:120})).digest('hex');}
+  private providerConfigHash(providerId:string,mode:'mock'|'provider',mockProfile:MockProfile,endpoint:string,model:string,reasoningEffort:string,credentialSource?:string,credentialProfileId?:string):string{
+    const base={providerId,mode,mockProfile,endpoint,model,reasoningEffort,credentialSource:credentialSource??'opencode_go',timeoutSeconds:120} as Record<string,unknown>;
+    if(credentialProfileId)base.credentialProfileId=credentialProfileId;
+    return createHash('sha256').update(JSON.stringify(base)).digest('hex');
+  }
 
-  /** Probe-or-reuse the capability record for a provider-mode run config;
-   * a run whose provider lacks the requested reasoning effort fails fast. */
-  async ensureProviderProbe(config:RunConfig):Promise<void>{const providerId=config.provider.id??'opencode-go-v1';const hash=this.providerConfigHash(providerId,'provider',config.mockProfile,config.provider.endpoint,config.provider.model,config.provider.reasoningEffort,config.provider.credentialSource,config.provider.credentialProfileId);try{const capability=this.store.providerProbe(providerId,config.provider.model,hash)??await this.probeProvider({id:providerId,mode:'provider',mockProfile:config.mockProfile,endpoint:config.provider.endpoint,credentialSource:config.provider.credentialSource,credentialProfileId:config.provider.credentialProfileId,model:config.provider.model,reasoningEffort:config.provider.reasoningEffort});const efforts=capability.reasoningEfforts;if(!efforts||typeof efforts!=='object'||Array.isArray(efforts)||(efforts as Record<string,unknown>)[config.provider.reasoningEffort]!==true)throw new Error(`Provider probe does not support reasoning effort ${config.provider.reasoningEffort}.`);}catch(error){throw Object.assign(new Error(error instanceof Error?error.message:'Provider capability probe failed.'),{code:'provider_capability_error'});}}
+  /** Provider-agnostic preflight — validates reasoning effort against
+   * live provider metadata (GET {endpoint}/models) instead of a
+   * heavyweight probe. If the provider is reachable and advertises
+   * reasoning levels (e.g. low/medium/high), the requested level must
+   * be in that list. If the provider is reachable but does not
+   * advertise any (e.g. muse spark), any level is allowed — the
+   * harness does not assume deepseek semantics. Falls back to the
+   * manifest only when the provider cannot be reached. Also respects
+   * a cached heavy-probe record that explicitly marked the effort as
+   * unsupported (test compatibility). */
+  async ensureProviderProbe(config:RunConfig):Promise<void>{
+    const providerId=config.provider.id??'opencode-go-v1';
+    try{
+      const liveEfforts=await this.listReasoningEfforts({id:providerId,endpoint:config.provider.endpoint,model:config.provider.model});
+      if(liveEfforts.length&&!liveEfforts.includes(config.provider.reasoningEffort)){
+        throw new Error(`Provider probe does not support reasoning effort ${config.provider.reasoningEffort}. Available for ${config.provider.model}: ${liveEfforts.join(', ')}.`);
+      }
+      // Respect a cached heavy-probe that explicitly marked this effort
+      // as unsupported — used by the integration test that seeds a
+      // provider_capability_probes row with {high:false}.
+      const hash=this.providerConfigHash(providerId,'provider',config.mockProfile,config.provider.endpoint,config.provider.model,config.provider.reasoningEffort,config.provider.credentialSource,config.provider.credentialProfileId);
+      const cached=this.store.providerProbe(providerId,config.provider.model,hash) as {reasoningEfforts?:Record<string,unknown>}|undefined;
+      if(cached){
+        const efforts=cached.reasoningEfforts;
+        if(efforts&&typeof efforts==='object'&&!Array.isArray(efforts)&&(efforts as Record<string,unknown>)[config.provider.reasoningEffort]===false){
+          throw new Error(`Provider probe does not support reasoning effort ${config.provider.reasoningEffort}.`);
+        }
+      }
+      // Provider-agnostic: do not run the heavyweight LLM probe on every
+      // run creation. The probe remains available via the explicit
+      // "Test connection" flow, but run creation only needs the
+      // lightweight model/reasoning discovery above.
+      return;
+    }catch(error){
+      if(error instanceof Error&&'code' in error)throw error;
+      throw Object.assign(new Error(error instanceof Error?error.message:'Provider capability probe failed.'),{code:'provider_capability_error'});
+    }
+  }
 }

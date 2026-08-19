@@ -27,6 +27,24 @@ export function registerAdminRoutes(server: FastifyInstance, app: HarnessApplica
   // capability cache (provider_capability_probes).
   server.post('/api/v1/provider-probe',{config:{securityClass:'operator'},schema:{body:ProviderProbeSchema,response:{200:{type:'object',additionalProperties:true},400:ErrorResponseSchema,403:ErrorResponseSchema}}},async(request,reply)=>{return app.probeProvider(request.body as {id?:string;mode?:'mock'|'provider';mockProfile?:'happy_path'|'no_action'|'fault_injection';endpoint?:string;credentialSource?:'opencode_go'|'none'|'explicit_dev';apiKey?:string;model?:string;reasoningEffort?:string});});
   server.post('/api/v1/providers/:providerId/probes',{config:{securityClass:'operator'},schema:{params:ProviderParamsSchema,body:ProviderProbeSchema,response:{200:{type:'object',additionalProperties:true},403:ErrorResponseSchema}}},async(request,reply)=>{return app.probeProvider({...(request.body as {mode?:'mock'|'provider';mockProfile?:'happy_path'|'no_action'|'fault_injection';endpoint?:string;credentialSource?:'opencode_go'|'none'|'explicit_dev';apiKey?:string;model?:string;reasoningEffort?:string}),id:(request.params as {providerId:string}).providerId});});
+  server.get('/api/v1/providers/:providerId/reasoning-efforts',{config:{securityClass:'operator'},schema:{params:ProviderParamsSchema,querystring:{type:'object',properties:{endpoint:{type:'string',maxLength:2048},model:{type:'string',maxLength:256}},additionalProperties:false},response:{200:{type:'object',properties:{reasoningEfforts:{type:'array',items:{type:'string'}}},required:['reasoningEfforts'],additionalProperties:false},403:ErrorResponseSchema}}},async(request,reply)=>{
+    const providerId=(request.params as {providerId:string}).providerId;
+    const query=request.query as {endpoint?:string;model?:string} | undefined;
+    const reasoningEfforts=await app.listProviderReasoningEfforts({id:providerId,...(query?.endpoint?{endpoint:query.endpoint}:{}),...(query?.model?{model:query.model}:{})});
+    return {reasoningEfforts};
+  });
+  server.get('/api/v1/providers/:providerId/models',{config:{securityClass:'operator'},schema:{params:ProviderParamsSchema,querystring:{type:'object',properties:{endpoint:{type:'string',maxLength:2048}},additionalProperties:false},response:{200:{type:'object',properties:{models:{type:'array',items:{type:'string'}}},required:['models'],additionalProperties:false},403:ErrorResponseSchema}}},async(request,reply)=>{
+    const providerId=(request.params as {providerId:string}).providerId;
+    const query=request.query as {endpoint?:string} | undefined;
+    const models=await app.listProviderModels({id:providerId,...(query?.endpoint?{endpoint:query.endpoint}:{})});
+    return {models};
+  });
+  server.get('/api/v1/providers/:providerId/connection',{config:{securityClass:'operator'},schema:{params:ProviderParamsSchema,querystring:{type:'object',properties:{endpoint:{type:'string',maxLength:2048},model:{type:'string',maxLength:256}},additionalProperties:false},response:{200:{type:'object',properties:{connected:{type:'boolean'},endpoint:{type:'string'},models:{type:'array',items:{type:'string'}},reasoningEfforts:{type:'array',items:{type:'string'}},error:{type:'string'}},required:['connected','endpoint','models','reasoningEfforts'],additionalProperties:false},403:ErrorResponseSchema}}},async(request,reply)=>{
+    const providerId=(request.params as {providerId:string}).providerId;
+    const query=request.query as {endpoint?:string;model?:string} | undefined;
+    const result=await app.testProviderConnection({id:providerId,...(query?.endpoint?{endpoint:query.endpoint}:{}),...(query?.model?{model:query.model}:{})});
+    return result;
+  });
   server.get('/api/v1/providers/probes',{config:{securityClass:'operator'},schema:{response:{200:{type:'array'},403:ErrorResponseSchema}}},async(request,reply)=>{return app.listProviderProbes();});
   const TemplateIdParamsSchema={type:'object',properties:{templateId:{type:'string'}},required:['templateId'],additionalProperties:false};
   server.get('/api/v1/document-templates',{config:{securityClass:'operator'},schema:{response:{200:DocumentTemplateListSchema,403:ErrorResponseSchema}}},async(request,reply)=>{return app.listDocumentTemplates();});

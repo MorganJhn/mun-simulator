@@ -4,6 +4,7 @@ import { DefinitionList, InlineNotice, PageHeader, SectionHeader, StatusIndicato
 import type { DraftSettings, Limits, ProviderConfig, RuntimeSettings, SettingView } from '../types.js';
 import type { ModelProviderManifest } from '../../../../packages/contracts/src/extensions.js';
 import { Switch } from './ui/checkbox.js';
+import { request } from '../lib.js';
 import '../styles/settings.css';
 
 export type SettingsPageProps = {
@@ -29,11 +30,10 @@ export type SettingsPageProps = {
 /** How long the inline "saved" status stays visible before fading (§13.4). */
 const SAVE_NOTICE_MS = 5000;
 
-const REASONING_OPTIONS = [
-  { value: 'high', label: 'High' },
-  { value: 'medium', label: 'Medium' },
-  { value: 'low', label: 'Low' },
-];
+// REASONING_OPTIONS removed — reasoning levels are now retrieved from the
+// provider endpoint (GET /api/v1/providers/:id/reasoning-efforts) so the
+// harness is provider/model agnostic. The manifest's reasoningEfforts is
+// the fallback while the live fetch resolves.
 
 const NAV_SECTIONS = [
   { id: 'provider-settings', label: 'Provider' },
@@ -277,12 +277,70 @@ export function SettingsPage({ settings, modelProviders, draft, dirty, notice, p
     return () => window.clearTimeout(noticeTimer.current);
   }, [notice, dirty]);
 
+  // Reasoning levels are provider-driven — fetched from the provider
+  // endpoint (GET /api/v1/providers/:id/reasoning-efforts) so the harness
+  // never assumes deepseek's low/medium/high. Manifest is the fallback
+  // while the live fetch resolves.
+  const currentProviderId=draft.provider.id??settings?.provider.id??'opencode-go-v1';
+  const manifestEfforts=modelProviders.find((p)=>p.id===currentProviderId)?.reasoningEfforts??[];
+  const fallbackEfforts=manifestEfforts.length?manifestEfforts:['low','medium','high'];
+  const [remoteEfforts,setRemoteEfforts]=useState<string[]|null>(null);
+  const [reasoningLoading,setReasoningLoading]=useState(false);
+  useEffect(()=>{
+    let cancelled=false;
+    const endpoint=draft.provider.endpoint?.trim();
+    const model=draft.provider.model?.trim();
+    setReasoningLoading(true);
+    const params=new URLSearchParams();
+    if(endpoint)params.set('endpoint',endpoint);
+    if(model)params.set('model',model);
+    const suffix=params.toString()?`?${params.toString()}`:'';
+    request<{reasoningEfforts:string[]}>(`/api/v1/providers/${encodeURIComponent(currentProviderId)}/reasoning-efforts${suffix}`).then((data)=>{
+      if(cancelled)return;
+      if(Array.isArray(data.reasoningEfforts))setRemoteEfforts(data.reasoningEfforts);
+      else setRemoteEfforts(null);
+    }).catch(()=>{ if(!cancelled)setRemoteEfforts(null); }).finally(()=>{ if(!cancelled)setReasoningLoading(false); });
+    return()=>{ cancelled=true; };
+  },[currentProviderId,draft.provider.endpoint,draft.provider.model]);
+  const reasoningBase=remoteEfforts!==null && remoteEfforts.length ? remoteEfforts : fallbackEfforts;
+  const reasoningOptions=reasoningBase.map((value)=>({value,label:value}));
+  if(draft.provider.reasoningEffort&&!reasoningOptions.some((o)=>o.value===draft.provider.reasoningEffort)){
+    reasoningOptions.unshift({value:draft.provider.reasoningEffort,label:`${draft.provider.reasoningEffort} (current)`});
+  }
+
+  // Models are also provider-driven — fetched from GET /models so the
+  // harness never assumes deepseek-v4-flash. Falls back to free-text
+  // when the provider does not expose a list.
+  const [availableModels,setAvailableModels]=useState<string[]|null>(null);
+  useEffect(()=>{
+    let cancelled=false;
+    const endpoint=draft.provider.endpoint?.trim();
+    if(!endpoint){ setAvailableModels(null); return; }
+    const params=new URLSearchParams(); params.set('endpoint',endpoint);
+    request<{models:string[]}>(`/api/v1/providers/${encodeURIComponent(currentProviderId)}/models?${params.toString()}`).then((data)=>{
+      if(cancelled)return;
+      if(Array.isArray(data.models)&&data.models.length)setAvailableModels(data.models);
+      else setAvailableModels(null);
+    }).catch(()=>{ if(!cancelled)setAvailableModels(null); });
+    return()=>{ cancelled=true; };
+  },[currentProviderId,draft.provider.endpoint]);
+  const modelOptions=availableModels?[...availableModels.map((m)=>({value:m,label:m})), ...(!draft.provider.model||availableModels.includes(draft.provider.model)?[]:[{value:draft.provider.model,label:`${draft.provider.model} (current)`}])]:null;
+
+  const isConnectionResult=probeResult!==undefined&&probeResult!==null&&typeof probeResult==='object'&&'connected' in (probeResult as Record<string,unknown>);
   const providerProbe = probeResult ? (
-    <div className="settings-probe" role="status" aria-label="Connection probe results">
-      <ProbeRow ok={probeResult.basicResponse === true} label="Basic response" />
-      <ProbeRow ok={probeResult.toolCall === true} label="Tool calls" />
-      <ProbeRow ok={probeResult.strictSchema === true} label="Strict schema" />
-    </div>
+    isConnectionResult ? (
+      <div className="settings-probe" role="status" aria-label="Connection probe results">
+        <ProbeRow ok={(probeResult as unknown as {connected:boolean}).connected===true} label={(probeResult as unknown as {connected:boolean;endpoint:string;error?:string}).connected ? `Connected to ${(probeResult as unknown as {endpoint:string}).endpoint}` : `Connection failed${(probeResult as unknown as {error?:string}).error ? `: ${(probeResult as unknown as {error?:string}).error}` : ''}`} />
+        {Array.isArray((probeResult as unknown as {models:string[]}).models)&& (probeResult as unknown as {models:string[]}).models.length ? <ProbeRow ok={true} label={`Models: ${(probeResult as unknown as {models:string[]}).models.slice(0,5).join(', ')}${(probeResult as unknown as {models:string[]}).models.length>5 ? ` +${(probeResult as unknown as {models:string[]}).models.length-5} more` : ''}`} /> : <ProbeRow ok={(probeResult as unknown as {connected:boolean}).connected===true} label="No model list advertised" />}
+        <ProbeRow ok={true} label={Array.isArray((probeResult as unknown as {reasoningEfforts:string[]}).reasoningEfforts)&& (probeResult as unknown as {reasoningEfforts:string[]}).reasoningEfforts.length ? `Reasoning: ${(probeResult as unknown as {reasoningEfforts:string[]}).reasoningEfforts.join(', ')}` : 'No reasoning levels advertised (provider-agnostic)'} />
+      </div>
+    ) : (
+      <div className="settings-probe" role="status" aria-label="Connection probe results">
+        <ProbeRow ok={probeResult.basicResponse === true} label="Basic response" />
+        <ProbeRow ok={probeResult.toolCall === true} label="Tool calls" />
+        <ProbeRow ok={probeResult.strictSchema === true} label="Strict schema" />
+      </div>
+    )
   ) : null;
 
   const testConnection = (
@@ -324,7 +382,7 @@ export function SettingsPage({ settings, modelProviders, draft, dirty, notice, p
 
         <div className="settings-form" aria-label="Settings form">
           <section id="provider-settings" className="settings-section">
-            <SectionHeader title="Provider" detail="Connection and model defaults for provider-backed runs. A live probe runs several model calls and can take a minute or two." trailing={providerTrailing} />
+            <SectionHeader title="Provider" detail="Connection and model defaults for provider-backed runs. Test connection checks reachability and fetches available models and reasoning levels from the provider endpoint — no LLM calls, provider-agnostic." trailing={providerTrailing} />
 
             {configured === false ? (
               <InlineNotice tone="warning" title="Provider key unavailable">
@@ -339,8 +397,8 @@ export function SettingsPage({ settings, modelProviders, draft, dirty, notice, p
             <div className="field-grid settings-provider-grid">
               <SelectField label="Adapter" value={draft.provider.id ?? settings?.provider.id ?? 'opencode-go-v1'} options={modelProviders.map((provider) => ({ value: provider.id, label: provider.title }))} onChange={(value) => onProvider('id', value)} ariaLabel="Model provider adapter" />
               <TextField label="Endpoint" wide value={draft.provider.endpoint} onChange={(value) => onProvider('endpoint', value)} ariaLabel="Provider endpoint" />
-              <TextField label="Model" value={draft.provider.model} onChange={(value) => onProvider('model', value)} ariaLabel="Provider model" />
-              <SelectField label="Reasoning" value={draft.provider.reasoningEffort} options={REASONING_OPTIONS} onChange={(value) => onProvider('reasoningEffort', value)} ariaLabel="Reasoning effort" />
+              {modelOptions ? <SelectField label="Model" value={draft.provider.model} options={modelOptions} onChange={(value) => onProvider('model', value)} ariaLabel="Provider model" /> : <TextField label="Model" value={draft.provider.model} onChange={(value) => onProvider('model', value)} ariaLabel="Provider model" />}
+              <SelectField label={reasoningLoading ? 'Reasoning (loading…)' : 'Reasoning'} value={draft.provider.reasoningEffort} options={reasoningOptions} onChange={(value) => onProvider('reasoningEffort', value)} ariaLabel="Reasoning effort" />
               <NumericField label="Call timeout" value={draft.provider.timeoutSeconds} min={1} max={600} unit="seconds" onChange={(value) => onProvider('timeoutSeconds', value)} ariaLabel="Provider timeout seconds" />
               <NumericField label="Opportunity timeout" value={draft.provider.opportunityTimeoutSeconds} min={1} max={3600} unit="seconds" onChange={(value) => onProvider('opportunityTimeoutSeconds', value)} ariaLabel="Opportunity timeout seconds" />
               <NumericField label="Concurrency" value={draft.provider.concurrency} min={1} max={50} unit="parallel calls" onChange={(value) => onProvider('concurrency', value)} ariaLabel="Provider concurrency" />

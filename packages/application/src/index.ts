@@ -717,4 +717,7 @@ export class HarnessApplication {
   traces(runId:string):InvocationTrace[]{return this.diagnostics.traces(runId);}
   listProviderProbes():unknown[]{return this.providerConfig.listProviderProbes();}
   async probeProvider(input: ProviderProbeInput = {}): Promise<Record<string,unknown>> { return this.providerConfig.probeProvider(input); }
+  async listProviderReasoningEfforts(input: { id?: string; endpoint?: string; model?: string } = {}): Promise<string[]> { return this.providerConfig.listReasoningEfforts(input); }
+  async listProviderModels(input: { id?: string; endpoint?: string } = {}): Promise<string[]> { return this.providerConfig.listProviderModels(input); }
+  async testProviderConnection(input: { id?: string; endpoint?: string; model?: string } = {}): Promise<{ connected: boolean; endpoint: string; models: string[]; reasoningEfforts: string[]; error?: string }> { return this.providerConfig.testProviderConnection(input); }
 }

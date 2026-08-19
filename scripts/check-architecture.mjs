@@ -205,8 +205,11 @@ if (existsSync(join(ROOT, 'packages/engine'))) {
 // public, and no existing public route may switch to a mutating method, or
 // the deleted spectator/public_record mode is effectively reintroduced.
 const PUBLIC_ROUTE_ALLOW = new Set(['/health']);
-const API_ROUTES_DIR = join(ROOT, 'apps/api/src/routes');
-for (const file of collectTsFiles(API_ROUTES_DIR, [])) {
+// Scan the whole API source tree, not just src/routes: a public route
+// declared directly in server.ts (or any other API source file) must be
+// caught here, not assumed absent by directory layout.
+const API_SRC_DIR = join(ROOT, 'apps/api/src');
+for (const file of collectTsFiles(API_SRC_DIR, [])) {
   const lines = readFileSync(file, 'utf8').split('\n');
   for (const line of lines) {
     if (!/securityClass:\s*'public'/.test(line)) continue;

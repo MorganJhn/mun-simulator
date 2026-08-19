@@ -127,6 +127,17 @@ const publicMutatingRun = runChecker(publicMutating);
 check(!publicMutatingRun.ok, 'a mutating public route is rejected', publicMutatingRun.out);
 rmSync(publicMutating, { recursive: true, force: true });
 
+// §27.1: a public route declared OUTSIDE src/routes (e.g. directly in
+// server.ts) must also be rejected — the guard scans the whole API src tree.
+const publicOutsideRoutes = fixtureTree({
+  'apps/api/src/server.ts': "export function register(server: any) {\n  server.get('/api/v1/whoami',{config:{securityClass:'public'}},async()=>({}));\n}\n",
+  'apps/api/src/routes/admin.ts': "export function register(server: any) {\n  server.get('/health',{config:{securityClass:'public'}},async()=>({ok:true}));\n}\n",
+});
+const publicOutsideRoutesRun = runChecker(publicOutsideRoutes);
+check(!publicOutsideRoutesRun.ok, 'a public route outside src/routes is rejected', publicOutsideRoutesRun.out);
+check(publicOutsideRoutesRun.out.includes('/api/v1/whoami'), 'outside-routes rejection names the path', publicOutsideRoutesRun.out);
+rmSync(publicOutsideRoutes, { recursive: true, force: true });
+
 if (failures > 0) {
   console.error(`\narchitecture fixture: ${failures} failure(s).`);
   process.exit(1);

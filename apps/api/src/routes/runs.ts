@@ -29,11 +29,10 @@ export function registerRunsRoutes(server: FastifyInstance, app: HarnessApplicat
   server.get('/api/v1/runs/:runId/steps',{config:{securityClass:'operator'},schema:{params:RunIdParamsSchema,response:{403:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;return app.listSteps(runId);});
   server.get('/api/v1/runs/:runId/events',{config:{securityClass:'operator'},schema:{params:RunIdParamsSchema,response:{403:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;return app.store.events(runId);});
   // §committee-record: the transcript is the committee public record —
-  // public-visibility events only. §post-remediation Revision A: the route
-  // is public_record-class (anonymous → spectator principal); the
-  // visibility filter is domain semantics, and the payload is identical
-  // for every principal (operators never see more here than the public
-  // record contains).
+  // public-visibility events only. §post-remediation: Public View is
+  // removed, so this route is operator-only (no spectator principal); the
+  // visibility filter is domain semantics — operators see no more here
+  // than the public record contains.
   server.get('/api/v1/runs/:runId/transcript',{config:{securityClass:'operator'},schema:{params:RunIdParamsSchema,response:{403:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;return app.store.events(runId,'public');});
   // §post-remediation Revision A: the roster is committee-public record —
   // id/country/roster_position/speaking_count facts, no private state.

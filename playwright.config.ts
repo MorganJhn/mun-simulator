@@ -22,7 +22,7 @@ export default defineConfig({
       // reusing a lingering server would let the DB accumulate runs across
       // invocations and flood the API (see apps/api/src/e2e.ts).
       reuseExistingServer: false,
-      timeout: 30_000,
+      timeout: 60_000,
       // §remediation S3 (§20.2): the live-activity spec holds mock provider
       // calls for runs seeded 'hold-e2e' so the in-flight state is
       // observable; every other run is unaffected.
@@ -32,7 +32,7 @@ export default defineConfig({
       command: 'node node_modules/vite/bin/vite.js --config apps/web/vite.e2e.config.ts',
       url: 'http://127.0.0.1:4413',
       reuseExistingServer: false,
-      timeout: 30_000,
+      timeout: 60_000,
     },
   ],
 });

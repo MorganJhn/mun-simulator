@@ -15,7 +15,10 @@ function parseJson<T>(value: string): T {
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  return typeof value === 'object'
+    && value !== null
+    && !Array.isArray(value)
+    && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
 }
 
 function isStringRecord(value: unknown): value is Record<string, string> {
@@ -38,6 +41,55 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
+function isJsonValue(value: unknown, ancestors = new Set<object>()): boolean {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
+  if (isFiniteNumber(value)) return true;
+  if (Array.isArray(value)) {
+    if (ancestors.has(value)) return false;
+    ancestors.add(value);
+    const valid = value.every((item) => isJsonValue(item, ancestors));
+    ancestors.delete(value);
+    return valid;
+  }
+  if (!isRecord(value)) return false;
+  if (ancestors.has(value)) return false;
+  ancestors.add(value);
+  const valid = Object.values(value).every((item) => isJsonValue(item, ancestors));
+  ancestors.delete(value);
+  return valid;
+}
+
+function isModelCostRates(value: unknown): value is Record<'input' | 'output' | 'cacheRead' | 'cacheWrite', number> {
+  return isRecord(value)
+    && isFiniteNumber(value.input)
+    && isFiniteNumber(value.output)
+    && isFiniteNumber(value.cacheRead)
+    && isFiniteNumber(value.cacheWrite);
+}
+
+function isModelCostTier(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  const inputTokensAbove = value.inputTokensAbove;
+  return isModelCostRates(value) && isFiniteNumber(inputTokensAbove);
+}
+
+function isModelCost(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  const tiers = value.tiers;
+  return isModelCostRates(value) && (tiers === undefined || (Array.isArray(tiers) && tiers.every(isModelCostTier)));
+}
+
+const THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+const COMPATIBLE_APIS = new Set(['openai-completions', 'openai-responses', 'azure-openai-responses', 'openai-codex-responses', 'anthropic-messages', 'bedrock-converse-stream']);
+
+function isThinkingLevelMap(value: unknown): boolean {
+  return isRecord(value) && Object.entries(value).every(([level, mapped]) => THINKING_LEVELS.has(level) && (typeof mapped === 'string' || mapped === null));
+}
+
+function isCompatibility(value: unknown, api: string): boolean {
+  return COMPATIBLE_APIS.has(api) && isRecord(value) && isJsonValue(value);
+}
+
 function isModel(value: unknown): boolean {
   if (!isRecord(value)) return false;
   return typeof value.id === 'string'
@@ -48,13 +100,13 @@ function isModel(value: unknown): boolean {
     && typeof value.reasoning === 'boolean'
     && Array.isArray(value.input)
     && value.input.every((input) => input === 'text' || input === 'image')
-    && isRecord(value.cost)
-    && isFiniteNumber(value.cost.input)
-    && isFiniteNumber(value.cost.output)
-    && isFiniteNumber(value.cost.cacheRead)
-    && isFiniteNumber(value.cost.cacheWrite)
+    && isModelCost(value.cost)
     && isFiniteNumber(value.contextWindow)
-    && isFiniteNumber(value.maxTokens);
+    && isFiniteNumber(value.maxTokens)
+    && (value.thinkingLevelMap === undefined || isThinkingLevelMap(value.thinkingLevelMap))
+    && (value.samplingParams === undefined || (isRecord(value.samplingParams) && isJsonValue(value.samplingParams)))
+    && (value.headers === undefined || isStringRecord(value.headers))
+    && (value.compat === undefined || isCompatibility(value.compat, value.api));
 }
 
 function isModelsStoreEntry(value: unknown): value is ModelsStoreEntry {

@@ -39,9 +39,16 @@ describe('settings-backed Pi credential stores', () => {
         baseUrl: 'https://api.openai.com/v1',
         reasoning: true,
         input: ['text'],
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        cost: {
+          input: 0, output: 0, cacheRead: 0, cacheWrite: 0,
+          tiers: [{ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, inputTokensAbove: 128_000 }],
+        },
         contextWindow: 1_000_000,
         maxTokens: 32_768,
+        thinkingLevelMap: { off: null, high: 'high' },
+        samplingParams: { temperature: 0.2, responseFormat: { type: 'json_object' } },
+        headers: { authorization: 'Bearer token' },
+        compat: { supportsStrictMode: true },
       }],
       lastModified: 1_700_000_000,
       checkedAt: 1_700_000_100,
@@ -99,6 +106,32 @@ describe('settings-backed Pi credential stores', () => {
     await expect(models.read('openai')).rejects.toThrow(TypeError);
     await expect(models.write('anthropic', { models: null } as unknown as ModelsStoreEntry)).rejects.toThrow(TypeError);
     await expect(models.read('anthropic')).resolves.toBeUndefined();
+  });
+
+  it('rejects malformed optional Pi model fields before reading or writing them', async () => {
+    const store = freshStore();
+    const models = new SettingsModelsStore(store);
+    const model = {
+      id: 'gpt-4.1-mini', name: 'GPT-4.1 mini', api: 'openai-responses', provider: 'openai', baseUrl: 'https://api.openai.com/v1',
+      reasoning: true, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1_000_000, maxTokens: 32_768,
+    };
+    const invalidEntries = [
+      { models: [{ ...model, cost: { ...model.cost, tiers: null } }] },
+      { models: [{ ...model, headers: { authorization: 1 } }] },
+      { models: [{ ...model, thinkingLevelMap: { high: 1 } }] },
+      { models: [{ ...model, samplingParams: [] }] },
+      { models: [{ ...model, compat: [] }] },
+    ];
+
+    for (const [index, entry] of invalidEntries.entries()) {
+      store.setSetting(`provider.models.openai-${index}`, JSON.stringify(entry), new Date().toISOString());
+      await expect(models.read(`openai-${index}`)).rejects.toThrow(TypeError);
+      await expect(models.write(`anthropic-${index}`, entry as unknown as ModelsStoreEntry)).rejects.toThrow(TypeError);
+    }
+
+    await expect(models.write('custom', {
+      models: [{ ...model, samplingParams: { callback: () => undefined }, compat: { callback: () => undefined } }],
+    } as unknown as ModelsStoreEntry)).rejects.toThrow(TypeError);
   });
 
   it('rejects invalid provider IDs and pre-aborted operations', async () => {

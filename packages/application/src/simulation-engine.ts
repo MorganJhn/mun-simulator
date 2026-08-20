@@ -466,15 +466,16 @@ export class SimulationEngine {
     for (const answer of roundFailures) {
       const fc = answer.failureCount ?? this.store.preparation.overview(run.id).delegates.find((d)=>d.delegateId===answer.delegate.id)?.failureCount ?? 1;
       const fk = answer.failureKind ?? 'provider_transport';
-      // unchecked: ExecutionError shape carries optional code; narrative override is not schema-parsed here
       const typedFailure = answer.failure as unknown as { code?: string };
       const code = typeof typedFailure?.code === 'string' ? typedFailure.code : fk;
       const msg = answer.failure?.message ?? 'Provider failure';
-      const toolErrorMessage = `Delegate ${answer.delegate.country} (${answer.delegate.id}): attempt ${fc}/3 failed -- ${msg} [${fk}] -- will retry; 3 consecutive failures will pause for operator.`;
-      events.push(event('delegate_private','preparation.tool_error', toolErrorMessage, answer.delegate.id, {failureKind: fk, failureCode: code, failureMessage: msg, failureCount: fc}));
+      const currentTask = this.store.preparation.overview(run.id).delegates.find((d)=>d.delegateId===answer.delegate.id)?.currentTask ?? 'preparation';
+      const delegateLabel = `Delegate ${answer.delegate.country} — ${String(currentTask)} (${answer.delegate.id})`;
+      const toolErrorMessage = `${delegateLabel}: ${fk} attempt ${fc}/3 — ${msg} — will retry automatically${fc < 3 ? `; blocks on 3rd consecutive (nudge / extend_budget / accept_incomplete to resolve)` : ''}`;
+      events.push(event('delegate_private','preparation.tool_error', toolErrorMessage, answer.delegate.id, {failureKind: fk, failureCode: code, failureMessage: msg, failureCount: fc, currentTask: String(currentTask)}));
       if (answer.park) {
-        const parkedMessage = `Delegate ${answer.delegate.country} paused after 3 consecutive tool/provider failures: ${msg}`;
-        events.push(event('delegate_private','preparation.blocked_provider', parkedMessage, answer.delegate.id, {failureKind: fk, failureCode: code, failureMessage: msg, failureCount: fc}));
+        const parkedMessage = `${delegateLabel} blocked after 3/3 consecutive failures at ${String(currentTask)}: ${msg} [${fk}] — operator required (nudge to guide, extend_budget, or accept_incomplete)`;
+        events.push(event('delegate_private','preparation.blocked_provider', parkedMessage, answer.delegate.id, {failureKind: fk, failureCode: code, failureMessage: msg, failureCount: fc, currentTask: String(currentTask)}));
         try { this.store.preparation.appendSegment({runId: run.id, delegateId: answer.delegate.id, invocationId: null, channel: 'lifecycle', ordinal: 0, content: parkedMessage, status: 'failed', relativeStartMs: 0, relativeEndMs: 0}); } catch {}
       }
     }

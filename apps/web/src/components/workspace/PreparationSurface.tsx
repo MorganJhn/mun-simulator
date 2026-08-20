@@ -384,6 +384,7 @@ function AgentWindow({
   ready,
   active,
   prepStatus,
+  currentTask,
   controller,
   sourceReads,
   calls,
@@ -408,31 +409,21 @@ function AgentWindow({
   selected: boolean;
   ready: boolean;
   active: boolean;
-  /** §prep-verify: the durable preparation status, so the window can label
-   * a working-but-unverified delegate honestly instead of implying it is
-   * standing by or complete. */
   prepStatus?: string | undefined;
+  currentTask?: string | null | undefined;
   controller: 'agent' | 'human' | 'assisted';
   sourceReads: number;
   calls: number;
   failures: number;
   paused: boolean;
-  /** §73: live tool-loop phase from the preparation overview heartbeat. */
   activityState?: 'idle' | 'thinking' | 'executing';
-  /** §73: heartbeat timestamp (ISO) of the last activity transition. */
   activityUpdatedAt?: string | null | undefined;
-  /** The run is actively executing preparation steps right now. */
   prepRunning?: boolean;
-  /** Configured opportunity timeout (seconds) — the stall ceiling is derived
-   * from the provider's own timeout semantics, never a hard-coded constant. */
   opportunityTimeoutSeconds?: number | undefined;
   busy: boolean;
   canIntervene: boolean;
-  /** Generated (output) tokens used vs the per-delegate preparation budget. */
   tokensUsed: number;
   tokenBudget: number;
-  /** Prep phases keep thinking blocks expanded — they are the observable
-   * proxy for output tokens while monitoring. */
   prepPhase: boolean;
   onSelect: () => void;
   onEvent: (item: TimelineItem) => void;
@@ -474,7 +465,7 @@ function AgentWindow({
         <span className="prep-agent-window__identity">
           <strong>{delegate.country}</strong>
           <small className={stalled ? 'prep-agent-window__stalled' : stopped ? 'prep-agent-window__stopped' : prepStatus==='blocked_provider' ? 'prep-agent-window__blocked' : prepStatus==='validation_flagged' ? 'prep-agent-window__flagged' : undefined} style={prepStatus==='blocked_provider' ? {color:'var(--danger, #dc2626)',fontWeight:700} : prepStatus==='validation_flagged' ? {color:'var(--warning, #b54708)',fontWeight:600} : undefined}>
-            {prepStatus==='blocked_provider' ? `Paused — 3 failures: ${failures} ${[...items].reverse().find((i)=>/blocked_provider|tool_error|paused after/i.test(i.title + ' ' + String(i.summary ?? '')))?.title?.slice(0,80) ?? 'provider failures'}` : stalled ? `Stalled — waiting for a tool call (${Math.round((lastActivityMs ?? 0) / 1000)}s)` : activityState === 'thinking' ? 'Thinking — waiting for the next tool call' : activityState === 'executing' ? 'Executing tool calls' : ready ? 'Complete' : prepStatus === 'validation_flagged' ? `In preparation — completion not yet verified · ${failures} flagged` : stopped ? 'Stopped — no work in flight' : prepStatus==='working' ? 'Working — preparing' : 'Standing by'} · {sourceReads} sources · {calls} actions{failures > 0 ? ` · ${failures} flags` : ''}
+            {prepStatus==='blocked_provider' ? `Blocked — ${String(currentTask ?? 'prep')} ${failures}/3: ${[...items].reverse().find((i)=>/blocked_provider|tool_error|paused after/i.test(i.title + ' ' + String(i.summary ?? '')))?.title?.slice(0,70) ?? 'provider failures'} — operator: nudge / extend_budget / accept_incomplete` : stalled ? `Stalled — ${String(currentTask ?? 'prep')} ${Math.round((lastActivityMs ?? 0) / 1000)}s — provider call stuck` : activityState === 'thinking' ? `Thinking — ${String(currentTask ?? 'prep')} awaiting tool call` : activityState === 'executing' ? `Executing — ${String(currentTask ?? 'prep')} running tool calls` : ready ? `Ready — ${String(currentTask ?? 'prep')} verified, awaiting approve_review` : prepStatus === 'validation_flagged' ? (currentTask === 'final_readiness' ? `Needs revision — flagged at final_readiness (${failures}) — return_for_revision or nudge` : `Retrying — ${String(currentTask ?? 'prep')} ${failures}/3 — auto-retrying`) : prepStatus === 'incomplete_budget_exhausted' ? `Budget exhausted — ${String(currentTask ?? 'prep')} ${compactNumber(tokensUsed)}/${compactNumber(tokenBudget)} — extend or accept` : stopped ? `Paused — ${String(currentTask ?? 'prep')} no work in flight` : prepStatus==='working' ? `Working — ${String(currentTask ?? 'prep')}` : `Standing by — ${String(currentTask ?? 'prep')} idle`} · {sourceReads} sources · {calls} actions{failures > 0 && prepStatus !== 'blocked_provider' ? ` · ${failures} flagged` : ''}
           </small>
           <small className="prep-agent-window__tokens" title={`Generated tokens used / preparation token budget (${tokensUsed.toLocaleString()} / ${tokenBudget.toLocaleString()})`}><Zap size={9} />{compactNumber(tokensUsed)} / {compactNumber(tokenBudget)} tokens</small>
         </span>
@@ -905,10 +896,10 @@ export function PreparationSurface({
       </header>
       {preparation.data?.provider.state === 'open' ? (
         <div className="prep-provider-banner" role="alert" style={{display:'flex',flexDirection:'column',gap:'8px',margin:'12px 16px',padding:'12px 14px',border:'1px solid var(--danger, #dc2626)',borderLeft:'4px solid var(--danger, #dc2626)',background:'color-mix(in srgb, var(--danger, #dc2626) 8%, var(--surface, #fff))',borderRadius:'6px'}}>
-          <div style={{display:'flex',alignItems:'center',gap:'8px',color:'var(--danger, #dc2626)',fontWeight:700,fontSize:'12px'}}><AlertTriangle size={14} /> Provider paused — {preparation.data.provider.reason ?? 'Provider infrastructure failures crossed the preparation safety threshold.'}</div>
+          <div style={{display:'flex',alignItems:'center',gap:'8px',color:'var(--danger, #dc2626)',fontWeight:700,fontSize:'12px'}}><AlertTriangle size={14} /> Provider paused — {preparation.data.provider.reason ?? 'Provider infrastructure failures crossed the preparation safety threshold.'} · {preparation.data.delegates.filter((d)=>d.failureCount>0).length} delegates affected</div>
           <ul style={{margin:0,paddingLeft:'18px',fontSize:'11px',color:'var(--text-secondary)'}}>
             {preparation.data.delegates.filter((d)=>d.failureCount>0).map((d)=>(
-              <li key={d.delegateId}><strong>{d.country}</strong> — {d.failureCount} failure{d.failureCount!==1?'s':''} — status: {d.status}{d.status==='blocked_provider' ? ' (Paused — 3 failures)' : d.status==='validation_flagged' ? ' (needs review)' : ''}</li>
+              <li key={d.delegateId}><strong>{d.country}</strong> — {d.status === 'blocked_provider' ? `Blocked — ${d.failureCount}/3 at ${String(d.currentTask ?? 'preparation')} — operator required (nudge / extend_budget / accept_incomplete)` : d.status === 'validation_flagged' ? `Flagged — ${d.failureCount} issue(s) at ${String(d.currentTask ?? 'preparation')} — awaiting nudge / return_for_revision` : `${d.failureCount} failure(s) at ${String(d.currentTask ?? 'preparation')}`} — status: {d.status}</li>
             ))}
             {preparation.data.delegates.filter((d)=>d.failureCount>0).length===0 ? <li>No per-delegate failures recorded in this window.</li> : null}
           </ul>
@@ -940,7 +931,7 @@ export function PreparationSurface({
                   <span className="prep-delegate-row__flag"><FlagAvatar country={delegate.country} size={20} /></span>
                   <span className="prep-delegate-row__main">
                     <span className="prep-delegate-row__identity"><strong>{delegate.country}</strong>{controller !== 'agent' ? <ShieldOff size={12} /> : null}</span>
-                    {status === 'blocked_provider' ? <span style={{fontSize:'9px',fontWeight:700,color:'var(--danger, #dc2626)',background:'color-mix(in srgb, var(--danger, #dc2626) 12%, transparent)',padding:'2px 5px',borderRadius:'3px',whiteSpace:'nowrap'}}>Paused — 3 failures: {failures}</span> : status === 'validation_flagged' ? <span style={{fontSize:'9px',fontWeight:600,color:'var(--warning, #b54708)',background:'color-mix(in srgb, var(--warning, #b54708) 12%, transparent)',padding:'2px 5px',borderRadius:'3px',whiteSpace:'nowrap'}}>Flagged — {failures} {failures===1?'failure':'failures'}</span> : status === 'working' ? <span style={{fontSize:'9px',color:'var(--prep-accent, #6b7280)',display:'inline-flex',alignItems:'center',gap:'3px'}}><LoaderCircle size={9} className="prep-spinner" /> Working</span> : null}
+                    {status === 'blocked_provider' ? <span style={{fontSize:'9px',fontWeight:700,color:'var(--danger, #dc2626)',background:'color-mix(in srgb, var(--danger, #dc2626) 12%, transparent)',padding:'2px 5px',borderRadius:'3px',whiteSpace:'nowrap'}}>Blocked — {failures}/3 at {String(overviewDelegate?.currentTask ?? 'prep')} — needs operator</span> : status === 'validation_flagged' ? <span style={{fontSize:'9px',fontWeight:600,color:'var(--warning, #b54708)',background:'color-mix(in srgb, var(--warning, #b54708) 12%, transparent)',padding:'2px 5px',borderRadius:'3px',whiteSpace:'nowrap'}}>{overviewDelegate?.currentTask === 'final_readiness' ? `Needs revision — flagged at final_readiness` : `Retrying — ${failures}/3 at ${String(overviewDelegate?.currentTask ?? 'prep')}`}</span> : status === 'incomplete_budget_exhausted' ? <span style={{fontSize:'9px',fontWeight:600,color:'var(--warning, #b54708)',background:'color-mix(in srgb, var(--warning, #b54708) 12%, transparent)',padding:'2px 5px',borderRadius:'3px',whiteSpace:'nowrap'}}>Budget exhausted — {String(overviewDelegate?.currentTask ?? 'prep')}</span> : status === 'working' ? <span style={{fontSize:'9px',color:'var(--prep-accent, #6b7280)',display:'inline-flex',alignItems:'center',gap:'3px'}}><LoaderCircle size={10} className="prep-spinner" />Working — {String(overviewDelegate?.currentTask ?? 'prep')}</span> : status === 'ready' ? <span style={{fontSize:'9px',color:'var(--success, #16a34a)',fontWeight:600}}>Ready — {String(overviewDelegate?.currentTask ?? 'prep')}</span> : status === 'paused' ? <span style={{fontSize:'9px',color:'var(--text-secondary)'}}>Paused</span> : null}
                   </span>
                   <span className="prep-delegate-row__signals">
                     {activity?.active ? <LoaderCircle size={11} className="prep-spinner" /> : failures > 0 ? <b>{failures}</b> : ready ? <Check size={12} /> : paperFor(delegate.id) ? <FileText size={11} /> : <CirclePause size={11} />}
@@ -985,6 +976,7 @@ export function PreparationSurface({
                   selected={selectedDelegateId === delegate.id}
                   ready={prepared.has(delegate.id)}
                   prepStatus={preparationByDelegate.get(delegate.id)?.status}
+                  currentTask={preparationByDelegate.get(delegate.id)?.currentTask}
                   active={preparationByDelegate.get(delegate.id)?.status === 'working' || liveDelegateIds.has(delegate.id)}
                   activityState={preparationByDelegate.get(delegate.id)?.activityState ?? 'idle'}
                   activityUpdatedAt={preparationByDelegate.get(delegate.id)?.activityUpdatedAt}

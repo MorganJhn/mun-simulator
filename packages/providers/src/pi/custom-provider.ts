@@ -100,7 +100,7 @@ function keyOrKeylessAuth(): ProviderAuth {
   };
 }
 
-function originLockedFetch(baseUrl: string, delegate: typeof fetch): typeof fetch {
+function originLockedFetch(baseUrl: string, injectedKeylessApiKey: boolean, delegate: typeof fetch): typeof fetch {
   const allowedOrigin = new URL(baseUrl).origin;
   return async (input, init) => {
     const target = new URL(input instanceof Request ? input.url : input.toString());
@@ -113,7 +113,7 @@ function originLockedFetch(baseUrl: string, delegate: typeof fetch): typeof fetc
     if (init?.headers) {
       new Headers(init.headers).forEach((value, name) => headers.set(name, value));
     }
-    if (headers.get('authorization') === `Bearer ${KEYLESS_RUNTIME_API_KEY}`) {
+    if (injectedKeylessApiKey && headers.get('authorization') === `Bearer ${KEYLESS_RUNTIME_API_KEY}`) {
       headers.delete('authorization');
     }
     const response = await delegate(input, { ...init, headers, redirect: 'manual' });
@@ -128,21 +128,36 @@ function originLockedFetch(baseUrl: string, delegate: typeof fetch): typeof fetc
   };
 }
 
-function hasNonEmptyHeader(headers: StreamOptions['headers'], name: string): boolean {
-  const expectedName = name.toLowerCase();
-  return Object.entries(headers ?? {}).some(([headerName, value]) =>
-    headerName.toLowerCase() === expectedName && value !== null && value.trim().length > 0);
+function normalizeCallerAuthHeaders(headers: StreamOptions['headers']): {
+  headers: StreamOptions['headers'];
+  callerAuthorized: boolean;
+} {
+  if (!headers) return { headers, callerAuthorized: false };
+  const normalizedHeaders: NonNullable<StreamOptions['headers']> = {};
+  const authorizationValues = new Map<string, string>();
+  for (const [headerName, value] of Object.entries(headers)) {
+    const normalizedName = headerName.toLowerCase();
+    if (normalizedName === 'authorization' || normalizedName === 'cf-aig-authorization') {
+      if (value !== null && value.trim().length > 0) authorizationValues.set(normalizedName, value);
+    } else {
+      normalizedHeaders[headerName] = value;
+    }
+  }
+  for (const [headerName, value] of authorizationValues) normalizedHeaders[headerName] = value;
+  return { headers: normalizedHeaders, callerAuthorized: authorizationValues.size > 0 };
 }
 
 function runtimeOptions(baseUrl: string, options: StreamOptions | undefined): StreamOptions {
   const apiKey = options?.apiKey;
-  const callerAuthorized = hasNonEmptyHeader(options?.headers, 'authorization')
-    || hasNonEmptyHeader(options?.headers, 'cf-aig-authorization');
-  const keyless = !apiKey && !callerAuthorized;
+  const normalized = apiKey
+    ? { headers: options?.headers, callerAuthorized: false }
+    : normalizeCallerAuthHeaders(options?.headers);
+  const injectedKeylessApiKey = !apiKey && !normalized.callerAuthorized;
   return {
     ...options,
-    ...(keyless ? { apiKey: KEYLESS_RUNTIME_API_KEY } : {}),
-    fetch: originLockedFetch(baseUrl, options?.fetch ?? globalThis.fetch),
+    ...(!apiKey && normalized.headers ? { headers: normalized.headers } : {}),
+    ...(injectedKeylessApiKey ? { apiKey: KEYLESS_RUNTIME_API_KEY } : {}),
+    fetch: originLockedFetch(baseUrl, injectedKeylessApiKey, options?.fetch ?? globalThis.fetch),
   };
 }
 

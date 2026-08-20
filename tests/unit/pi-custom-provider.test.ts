@@ -476,6 +476,72 @@ describe('custom OpenAI-compatible Pi provider', () => {
     expect(authorizations).toEqual(['Bearer caller-token', undefined]);
   });
 
+  it.each([
+    { name: 'blank Authorization', headers: { Authorization: '   ' }, expected: undefined },
+    {
+      name: 'blank case-varied duplicates',
+      headers: { Authorization: '', authorization: '   ' },
+      expected: undefined,
+    },
+    {
+      name: 'a nonblank value before a blank duplicate',
+      headers: { Authorization: 'Bearer first-token', authorization: ' ' },
+      expected: 'Bearer first-token',
+    },
+    {
+      name: 'a nonblank value after a blank duplicate',
+      headers: { Authorization: ' ', authorization: 'Bearer second-token' },
+      expected: 'Bearer second-token',
+    },
+    {
+      name: 'case-varied nonblank duplicates',
+      headers: { Authorization: 'Bearer first-token', authorization: 'Bearer second-token' },
+      expected: 'Bearer second-token',
+    },
+  ])('normalizes $name before real Pi inference', async ({ headers, expected }) => {
+    let authorization: string | undefined;
+    const { baseUrl } = await fakeProvider(async (request, response) => {
+      authorization = request.headers.authorization;
+      await readJson(request);
+      writeEventStream(response, responseEvents);
+    });
+    const provider = createCustomOpenAIProvider({
+      baseUrl,
+      modelId: 'responses-model',
+      protocol: 'openai-responses',
+    });
+    const result = await provider.streamSimple(provider.getModels()[0]!, {
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'Respond.' }], timestamp: 0 }],
+    }, { headers }).result();
+
+    expect(result.stopReason).toBe('stop');
+    expect(authorization).toBe(expected);
+  });
+
+  it('does not strip caller Authorization that matches the internal keyless sentinel value', async () => {
+    const sentinelLookingValue = 'Bearer custom-openai-keyless-runtime';
+    let authorization: string | undefined;
+    const { baseUrl } = await fakeProvider(async (request, response) => {
+      authorization = request.headers.authorization;
+      await readJson(request);
+      writeEventStream(response, responseEvents);
+    });
+    const provider = createCustomOpenAIProvider({
+      baseUrl,
+      modelId: 'responses-model',
+      protocol: 'openai-responses',
+    });
+    const models = keylessModels();
+    models.setProvider(provider);
+
+    const result = await models.completeSimple(provider.getModels()[0]!, {
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'Respond.' }], timestamp: 0 }],
+    }, { headers: { Authorization: sentinelLookingValue } });
+
+    expect(result.stopReason).toBe('stop');
+    expect(authorization).toBe(sentinelLookingValue);
+  });
+
   it('runs keyless Chat inference through Pi with max_tokens and no Authorization header', async () => {
     let authorization: string | undefined;
     let body: Record<string, unknown> | undefined;

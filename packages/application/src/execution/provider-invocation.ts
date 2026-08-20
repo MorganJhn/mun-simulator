@@ -61,19 +61,28 @@ export class ProviderInvocationService {
       this.providerEvent(run, links, ctx, invocationId, 'provider.invocation_started', { reason, continuation });
     });
     let invocationNode: string | null = null; let contextNode: string | null = null; let result: ProviderCallResult | undefined;
-    try {
-      const allowedToolNames = availableToolNames;
-      let preparationTask: import('../../../contracts/src/index.js').PreparationTask | null = null;
-      const streamOrdinals = new Map<string, number>();
-      const streamBuffers = new Map<string, string>();
-      const flushStream = (channel: 'output' | 'reasoning' | 'tool', force = false): void => {
+    const streamOrdinals = new Map<string, number>();
+    const streamBuffers = new Map<string, string>();
+    const streamTimers = new Map<string, NodeJS.Timeout>();
+    const flushStream = (channel: 'output' | 'reasoning' | 'tool', force = false): void => {
         const content = streamBuffers.get(channel) ?? '';
-        if (!content || (!force && content.length < 200 && channel !== 'tool')) return;
+        if (!content || (!force && content.length < 40 && channel !== 'tool')) return;
+        const timer = streamTimers.get(channel);
+        if (timer) { clearTimeout(timer); streamTimers.delete(channel); }
         const ordinal = streamOrdinals.get(channel) ?? 0;
         this.store.preparation.appendSegment({ runId: run.id, delegateId: delegate.id, invocationId, channel, ordinal, content, status: 'recorded', relativeStartMs: 0, relativeEndMs: 0 });
         streamOrdinals.set(channel, ordinal + 1);
         streamBuffers.set(channel, '');
       };
+    const scheduleTimedFlush = (channel: 'output' | 'reasoning'): void => {
+        if (streamTimers.has(channel)) return;
+        const timer = setTimeout(() => { streamTimers.delete(channel); flushStream(channel, true); }, 85);
+        timer.unref?.();
+        streamTimers.set(channel, timer);
+      };
+    try {
+      const allowedToolNames = availableToolNames;
+      let preparationTask: import('../../../contracts/src/index.js').PreparationTask | null = null;
       const invocationMessages = [...messages];
       if (sessionPhase === 'preparation') {
         const assembled = await this.assemblePreparationInvocation({ run, delegate, reason, continuation, opportunityId, invocationId, ctx });
@@ -87,7 +96,7 @@ export class ProviderInvocationService {
       // reset and the system listener observations advance the notebook
       // revision outside the visible message history.
       const memoryRevisions = { research: this.store.readMemory('research', run.id, delegate.id).revision, notebook: this.store.readMemory('notebook', run.id, delegate.id).revision };
-      const input = { runSeed: run.seed, delegateId: delegate.id, country: delegate.country, reason, continuation, opportunityId, messages: invocationMessages, allowedToolNames, reasoningEffort: run.config.provider.reasoningEffort, signal, deadlineAt, perRequestTimeoutMs, correlationId: invocationId, maxAttempts: run.config.provider.maxAttempts ?? 3, streamingIdleTimeoutMs: (run.config.provider.streamingIdleTimeoutSeconds ?? 60) * 1000, memoryRevisions, ...(sessionPhase === 'preparation' ? { onEvent: (event: import('../../../providers/src/index.js').ProviderStreamEvent) => { streamBuffers.set(event.channel, (streamBuffers.get(event.channel) ?? '') + event.content); flushStream(event.channel); } } : {}), tools: allowedToolNames.map((name) => ({ type: 'function' as const, function: { name, strict: true, parameters: flattenUnionObjectSchema((ToolSchemas[name] ?? registry?.toolByName(name)?.manifest.inputSchema) as JsonSchema) } })) };
+      const input = { runSeed: run.seed, delegateId: delegate.id, country: delegate.country, reason, continuation, opportunityId, messages: invocationMessages, allowedToolNames, reasoningEffort: run.config.provider.reasoningEffort, signal, deadlineAt, perRequestTimeoutMs, correlationId: invocationId, maxAttempts: run.config.provider.maxAttempts ?? 3, streamingIdleTimeoutMs: (run.config.provider.streamingIdleTimeoutSeconds ?? 60) * 1000, memoryRevisions, ...(sessionPhase === 'preparation' ? { onEvent: (event: import('../../../providers/src/index.js').ProviderStreamEvent) => { const next = (streamBuffers.get(event.channel) ?? '') + event.content; streamBuffers.set(event.channel, next); if (event.channel === 'tool') flushStream(event.channel); else { flushStream(event.channel); if ((streamBuffers.get(event.channel) ?? '').length > 0) scheduleTimedFlush(event.channel as 'output' | 'reasoning'); } } } : {}), tools: allowedToolNames.map((name) => ({ type: 'function' as const, function: { name, strict: true, parameters: flattenUnionObjectSchema((ToolSchemas[name] ?? registry?.toolByName(name)?.manifest.inputSchema) as JsonSchema) } })) };
       this.store.setInvocationPayload(invocationId, JSON.stringify({ opportunityId, continuation, promptTemplateVersion: PROMPT_TEMPLATE_VERSION, messages: invocationMessages, allowedToolNames }));
       assertActive(signal);
       const counted = await this.provider.countTokens({ text: JSON.stringify(input) });
@@ -139,6 +148,7 @@ export class ProviderInvocationService {
       }
       if (ctx && links) this.trace.completeNode(ctx, invocationNode!, 'completed', { usage: result.usage, finishReason: result.finishReason ?? null }); return result;
     } catch (error) {
+      for (const t of streamTimers.values()) clearTimeout(t); streamTimers.clear();
       if (!(error && typeof error === 'object' && 'response' in error)) {
         this.store.failInvocation(invocationId);
         if (signal.aborted) this.providerEvent(run, links, ctx, invocationId, 'provider.invocation_cancelled', {});

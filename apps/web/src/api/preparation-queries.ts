@@ -9,7 +9,7 @@ export function usePreparationOverview(run: Run | undefined) {
     queryKey: workspaceKeys.preparation(run?.id ?? ''),
     queryFn: () => apiRequest<PreparationOverview>(`/api/v1/runs/${run?.id}/preparation`),
     enabled: Boolean(run?.id),
-    refetchInterval: run?.phase === 'preparation' || run?.phase === 'preparation_review' ? 1_500 : false,
+    refetchInterval: run?.phase === 'preparation' || run?.phase === 'preparation_review' ? 400 : false,
   });
 }
 
@@ -19,9 +19,10 @@ export function usePreparationFeed(run: Run | undefined, delegateIds: string[]) 
     queryKey: workspaceKeys.preparationFeed(run?.id ?? '', selected),
     queryFn: () => apiRequest<PreparationFeedPage>(`/api/v1/runs/${run?.id}/preparation/feed?delegateIds=${encodeURIComponent(selected.join(','))}&after=0&limit=300`),
     enabled: Boolean(run?.id && selected.length),
-    refetchInterval: run?.phase === 'preparation' || run?.phase === 'preparation_review' ? 750 : false,
+    refetchInterval: run?.phase === 'preparation' || run?.phase === 'preparation_review' ? 250 : false,
   });
 }
+
 
 export type PreparationCommand = {
   action: 'pause' | 'continue' | 'nudge' | 'extend_budget' | 'accept_incomplete' | 'return_for_revision' | 'approve_review';

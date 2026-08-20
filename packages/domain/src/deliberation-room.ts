@@ -438,8 +438,8 @@ export function roomMessageIdFor(roomId: string, roomSeq: number): string {
   return `rmsg_${roomId}_${String(roomSeq).padStart(10, '0')}`;
 }
 
-export function roomRuntimeIdFor(runId: string, delegateId: string): string {
-  return `rrt_${runId}_${delegateId}`;
+export function roomRuntimeIdFor(runId: string, roomId: string, delegateId: string): string {
+  return `rrt_${runId}_${roomId}_${delegateId}`;
 }
 
 export function roomCycleBudgetIdFor(roomId: string, cycle: number): string {

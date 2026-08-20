@@ -19,7 +19,7 @@ import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
 import { buildServer } from '../../apps/api/src/server.js';
 import { OpenCodeGoAdapter, type ProviderCallInput } from '../../packages/providers/src/index.js';
-import { resolveProviderProfile } from '../../packages/providers/src/origin-policy.js';
+import { assertProviderBaseUrlAllowed, resolveProviderProfile } from '../../packages/providers/src/origin-policy.js';
 
 const OPERATOR_TOKEN = 'provider-origin-operator-token';
 process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;
@@ -92,6 +92,27 @@ const basicInput = (runSeed = 'sec01'): ProviderCallInput => ({
   signal: new AbortController().signal,
   deadlineAt: Date.now() + 30_000,
   perRequestTimeoutMs: 10_000,
+});
+
+describe('generic provider base URL policy', () => {
+  it('allows and normalizes custom loopback HTTP independently', () => {
+    expect(assertProviderBaseUrlAllowed('http://127.0.0.1:11434/v1/')).toBe('http://127.0.0.1:11434/v1');
+    expect(assertProviderBaseUrlAllowed('http://[::1]:11434/v1/')).toBe('http://[::1]:11434/v1');
+  });
+
+  it('allows and normalizes external HTTPS independently', () => {
+    expect(assertProviderBaseUrlAllowed('https://Models.Example:443/v1/')).toBe('https://models.example/v1');
+  });
+
+  it('rejects non-HTTP protocols and embedded URL credentials', () => {
+    expect(() => assertProviderBaseUrlAllowed('ftp://models.example/v1')).toThrow('HTTP or HTTPS');
+    expect(() => assertProviderBaseUrlAllowed('https://user:secret@models.example/v1')).toThrow('embedded credentials');
+  });
+
+  it('requires an explicit insecure-provider opt-in for external HTTP', () => {
+    expect(() => assertProviderBaseUrlAllowed('http://models.example/v1')).toThrow('explicitly allowed');
+    expect(assertProviderBaseUrlAllowed('http://models.example/v1/', { allowInsecureHttp: true })).toBe('http://models.example/v1');
+  });
 });
 
 describe('provider credential origin policy (SEC-01)', () => {

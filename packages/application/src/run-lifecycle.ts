@@ -8,7 +8,7 @@
  * after construction: the coordinator's advance callback points back at
  * `advanceOneStep` here, so the two are mutually dependent by design.
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { loadScenario } from '../../scenario/src/index.js';
 import type { HarnessDatabase, CommandReservationLease } from '../../persistence/src/index.js';
 import { SimulationEngine, initialState } from './simulation-engine.js';
@@ -32,7 +32,7 @@ import { DelegateControlService } from './delegate-control-service.js';
 
 type ProviderOverride = Partial<RunConfig['provider']> & { /** §audit SEC-01: explicit credential for credentialSource 'explicit_dev' only. Never persisted. */ apiKey?: string };
 type LimitOverride = Partial<RunConfig['limits']>;
-export type CreateRunInput = { scenarioId: string; seed?: string; mode?: 'mock'|'provider'; mockProfile?: MockProfile; model?: string; reasoningEffort?: string; provider?:ProviderOverride; limits?:LimitOverride; messaging?:RunConfig['messaging']; diplomacy?:RunConfig['diplomacy']; documentTemplateIds?:Partial<Record<'position_paper'|'working_paper'|'draft_resolution',string>>; /** §Phase-4: deterministic mock scripting for API/CLI runs. */ mockScripting?: RunConfig['mockScripting'] };
+export type CreateRunInput = { scenarioId: string; seed?: string; mode?: 'mock'|'provider'; mockProfile?: MockProfile; model?: string; reasoningEffort?: string; provider?:ProviderOverride; limits?:LimitOverride; messaging?:RunConfig['messaging']; diplomacy?:RunConfig['diplomacy']; documentTemplateIds?:Partial<Record<'position_paper'|'working_paper'|'draft_resolution',string>>; /** §Phase-4: deterministic mock scripting for API/CLI runs. */ mockScripting?: RunConfig['mockScripting']; delegateModels?: Record<string,string>; roleModels?: { chair?: string; monitor?: string } };
 
 export interface RunLifecycleOptions {
   engineFactory?: (config: RunConfig) => SimulationEngine;
@@ -121,7 +121,35 @@ export class RunLifecycleService {
       // fallback to profile endpoint if no stored config
       if (!customProviderSnapshot && profile.endpoint) customProviderSnapshot = { baseUrl: profile.endpoint, protocol: 'openai-completions' as const } as unknown as NonNullable<RunConfig['provider']['customProvider']>;
     }
-    const config:RunConfig={scenarioId,seed:input.seed??scenario.defaultSeed,mode,mockProfile,rosterSize:scenario.delegations.length,...(mockScripting?{mockScripting}:{}),provider:{id:canonicalId,endpoint:profile.endpoint,credentialSource:profile.credentialSource,...(provider.credentialProfileId?{credentialProfileId:provider.credentialProfileId}:{}),...(customProviderSnapshot?{customProvider: customProviderSnapshot}:{}),model:provider.model??input.model??defaults.model,reasoningEffort:provider.reasoningEffort??input.reasoningEffort??defaults.reasoningEffort,timeoutSeconds:provider.timeoutSeconds??defaults.timeoutSeconds,opportunityTimeoutSeconds:provider.opportunityTimeoutSeconds??defaults.opportunityTimeoutSeconds,concurrency:provider.concurrency??defaults.concurrency,maxAttempts:provider.maxAttempts??scenario.runDefaults.providerResilience.maxAttempts,streamingIdleTimeoutSeconds:provider.streamingIdleTimeoutSeconds??scenario.runDefaults.providerResilience.streamingIdleTimeoutSeconds},limits,messaging,diplomacy};if(mode==='provider'){await this.providerConfig.ensureProviderProbe(config);const profileIds=new Set<string>();for(const delegateProfile of scenario.delegateProfiles){const type=scenario.delegationTypes.find((entry)=>entry.id===delegateProfile?.delegationTypeId);if(type?.providerProfileId)profileIds.add(type.providerProfileId);}for(const profileId of profileIds)this.providerConfig.createProfileAdapter(profileId,config.provider);}const id=`run_${randomUUID().replaceAll('-','')}`;const snapshotId=`snap_${randomUUID().replaceAll('-','')}`;
+    // Task 3: merge global model defaults for per-delegate/role models.
+    // Global settings may not yet be registered (Task 4) — reading them is best-effort.
+    const globalDefault = this.store.setting('model.default')?.value?.trim() || undefined;
+    const globalChair = this.store.setting('model.chair')?.value?.trim() || undefined;
+    const globalMonitor = this.store.setting('model.monitor')?.value?.trim() || undefined;
+    // Generate run id early so delegate ids can be derived deterministically (matches persistence's sha256(id) scheme).
+    const id = `run_${randomUUID().replaceAll('-','')}`;
+    const snapshotId = `snap_${randomUUID().replaceAll('-','')}`;
+    let effectiveDelegateModels: Record<string,string> | undefined;
+    if (input.delegateModels !== undefined) {
+      effectiveDelegateModels = Object.keys(input.delegateModels).length > 0 ? input.delegateModels : undefined;
+    } else if (globalDefault) {
+      const runHash = createHash('sha256').update(id).digest('hex').slice(0,24);
+      effectiveDelegateModels = Object.fromEntries(scenario.delegations.map((_, idx) => [`del_${runHash}_${String(idx+1).padStart(4,'0')}`, globalDefault]));
+    }
+    let effectiveRoleModels: { chair?: string; monitor?: string } | undefined;
+    if (input.roleModels !== undefined) {
+      const hasChair = typeof input.roleModels.chair === 'string' && input.roleModels.chair.trim() !== '';
+      const hasMonitor = typeof input.roleModels.monitor === 'string' && input.roleModels.monitor.trim() !== '';
+      if (hasChair || hasMonitor) effectiveRoleModels = { ...(hasChair ? { chair: input.roleModels.chair!.trim() } : {}), ...(hasMonitor ? { monitor: input.roleModels.monitor!.trim() } : {}) };
+      else if (Object.keys(input.roleModels).length > 0) effectiveRoleModels = input.roleModels as { chair?: string; monitor?: string };
+      else effectiveRoleModels = undefined;
+    } else {
+      const built: { chair?: string; monitor?: string } = {};
+      if (globalChair) built.chair = globalChair;
+      if (globalMonitor) built.monitor = globalMonitor;
+      if (Object.keys(built).length > 0) effectiveRoleModels = built;
+    }
+    const config:RunConfig={scenarioId,seed:input.seed??scenario.defaultSeed,mode,mockProfile,rosterSize:scenario.delegations.length,...(mockScripting?{mockScripting}:{}),...(effectiveDelegateModels ? { delegateModels: effectiveDelegateModels } : {}),...(effectiveRoleModels ? { roleModels: effectiveRoleModels } : {}),provider:{id:canonicalId,endpoint:profile.endpoint,credentialSource:profile.credentialSource,...(provider.credentialProfileId?{credentialProfileId:provider.credentialProfileId}:{}),...(customProviderSnapshot?{customProvider: customProviderSnapshot}:{}),model:provider.model??input.model??defaults.model,reasoningEffort:provider.reasoningEffort??input.reasoningEffort??defaults.reasoningEffort,timeoutSeconds:provider.timeoutSeconds??defaults.timeoutSeconds,opportunityTimeoutSeconds:provider.opportunityTimeoutSeconds??defaults.opportunityTimeoutSeconds,concurrency:provider.concurrency??defaults.concurrency,maxAttempts:provider.maxAttempts??scenario.runDefaults.providerResilience.maxAttempts,streamingIdleTimeoutSeconds:provider.streamingIdleTimeoutSeconds??scenario.runDefaults.providerResilience.streamingIdleTimeoutSeconds},limits,messaging,diplomacy};if(mode==='provider'){await this.providerConfig.ensureProviderProbe(config);const profileIds=new Set<string>();for(const delegateProfile of scenario.delegateProfiles){const type=scenario.delegationTypes.find((entry)=>entry.id===delegateProfile?.delegationTypeId);if(type?.providerProfileId)profileIds.add(type.providerProfileId);}for(const profileId of profileIds)this.providerConfig.createProfileAdapter(profileId,config.provider);}
     // §15.1: the ENTIRE bootstrap — run records, scenario sources + FTS,
     // preparation sessions, initial procedural snapshot, and (when given) the
     // create-run idempotency record — commits in ONE store transaction. No

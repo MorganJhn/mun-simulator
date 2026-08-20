@@ -1,8 +1,10 @@
+import { getSupportedThinkingLevels, type Provider } from '@earendil-works/pi-ai';
+import { builtinProviders } from '@earendil-works/pi-ai/providers/all';
 import { TOOL_NAMES, ToolSchemas } from '../../contracts/src/tools.js';
-import { HARNESS_EXTENSION_API_VERSION, type DelegationRights, type ProcedurePrimitiveManifest, type SettingManifest } from '../../contracts/src/extensions.js';
+import { HARNESS_EXTENSION_API_VERSION, type DelegationRights, type ModelProviderManifest, type ProcedurePrimitiveManifest, type SettingManifest } from '../../contracts/src/extensions.js';
 import { INVOCATIONS } from '../../domain/src/invocation-registry.js';
 import { toolError } from '../../domain/src/tools.js';
-import { OpenCodeGoAdapter } from '../../providers/src/opencode-go.js';
+import { isCuratedProvider, providerEnvironmentKey } from '../../providers/src/pi/provider-policy.js';
 import { createWebSearchClient, webSearchToolSchema, WebSearchConfigurationError, type WebSearchClient } from '../../web-search/src/index.js';
 import { HarnessExtensionRegistry } from './registry.js';
 
@@ -14,6 +16,56 @@ const apiVersion = HARNESS_EXTENSION_API_VERSION;
 // misclassifying them as 'write' and crashing the live note_passing phase
 // (run_290a29aa…: 'The batch executor answered 1 of 2 calls.').
 const canonicalTerminalTools = new Set<string>(Object.values(INVOCATIONS).flatMap((spec) => [...spec.terminalTools]));
+
+const providerFields: ModelProviderManifest['fields'] = [
+  { key: 'endpoint', label: 'Endpoint', kind: 'text', required: true },
+  { key: 'model', label: 'Model', kind: 'text', required: true },
+  { key: 'reasoningEffort', label: 'Reasoning effort', kind: 'text', required: true },
+];
+
+function piProviderManifest(provider: Provider): ModelProviderManifest {
+  const defaultModel = provider.getModels()[0];
+  if (!defaultModel) throw new Error(`Curated Pi provider ${provider.id} needs at least one model.`);
+  return {
+    id: provider.id,
+    title: provider.name,
+    description: `${provider.name} models provided by Pi.`,
+    version,
+    apiVersion,
+    defaultEndpoint: defaultModel.baseUrl,
+    defaultModel: defaultModel.id,
+    reasoningEfforts: getSupportedThinkingLevels(defaultModel),
+    capabilities: { streaming: true, toolCalls: true, strictSchema: false, exposedReasoning: defaultModel.reasoning },
+    fields: providerFields,
+  };
+}
+
+const customOpenAIManifest: ModelProviderManifest = {
+  id: 'custom-openai',
+  title: 'Custom OpenAI-compatible',
+  description: 'A configured OpenAI Responses or Chat Completions compatible endpoint.',
+  version,
+  apiVersion,
+  defaultEndpoint: 'http://localhost:11434/v1',
+  defaultModel: 'llama3.1:8b',
+  reasoningEfforts: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+  capabilities: { streaming: true, toolCalls: true, strictSchema: false, exposedReasoning: false },
+  fields: providerFields,
+};
+
+const providerSetting = (providerId: string, title: string, envKey: string): SettingManifest => ({
+  id: `provider.${providerId}.api-key`,
+  title: `${title} API key`,
+  description: `Server-held API key for ${title}.`,
+  kind: 'secret',
+  section: 'provider',
+  envKey,
+  secret: true,
+  minLength: 1,
+  maxLength: 4096,
+  version,
+  apiVersion,
+});
 
 const allRights = (overrides: Partial<DelegationRights> = {}): DelegationRights => ({
   speak: true, propose_motion: true, raise_point: true, join_informal_session: true,
@@ -27,6 +79,8 @@ const motion = (input: Pick<ProcedurePrimitiveManifest, 'id' | 'title' | 'descri
 });
 
 export function registerCoreExtensions(registry: HarnessExtensionRegistry): HarnessExtensionRegistry {
+  const curatedPiProviders = builtinProviders().filter(isCuratedProvider);
+
   registry.registerDelegationTypePreset({ id: 'core.delegation.member-state', title: 'Member state', description: 'Full conventional committee participation rights.', version, apiVersion, rights: allRights(), deniedToolIds: [] });
   registry.registerDelegationTypePreset({ id: 'core.delegation.observer', title: 'Observer', description: 'May participate in debate but cannot vote, sponsor, or veto.', version, apiVersion, rights: allRights({ procedural_vote: false, substantive_vote: false, sponsor_document: false, veto: false }), deniedToolIds: ['cast_vote'] });
   registry.registerDelegationTypePreset({ id: 'core.delegation.rapporteur', title: 'Rapporteur', description: 'Committee officer focused on the official record.', version, apiVersion, rights: allRights({ propose_motion: false, procedural_vote: false, substantive_vote: false, sponsor_document: false, sign_document: false, present_document: false, rapporteur_record: true }), deniedToolIds: ['raise_motion', 'cast_vote', 'set_draft_resolution_role'] });
@@ -100,8 +154,13 @@ export function registerCoreExtensions(registry: HarnessExtensionRegistry): Harn
   registry.registerSetting(webSearchSetting('serper', 'Serper', 'SERPER_API_KEY'));
   registry.registerSetting(webSearchSetting('firecrawl', 'Firecrawl', 'FIRECRAWL_API_KEY'));
   registry.registerSetting({ id: 'websearch.searxng.base-url', title: 'SearXNG base URL', description: 'Base URL of a self-hosted SearXNG instance (keyless).', kind: 'string', section: 'websearch', envKey: 'SEARXNG_BASE_URL', secret: false, minLength: 1, maxLength: 2048, version, apiVersion });
+  for (const provider of curatedPiProviders) {
+    registry.registerSetting(providerSetting(provider.id, provider.name, providerEnvironmentKey(provider.id)!));
+  }
+  registry.registerSetting(providerSetting(customOpenAIManifest.id, customOpenAIManifest.title, providerEnvironmentKey(customOpenAIManifest.id)!));
+  // Legacy setting rows remain available for compatibility migration. Their
+  // provider IDs are aliases only and are not duplicated in the catalog.
   registry.registerSetting({ id: 'provider.opencode-go-v1.api-key', title: 'OpenCode Go API key', description: 'Server-held key for OpenCode Go (opencode.ai/zen/go). Stored in settings (never echoed); only its presence, source, and updated-at are reported.', kind: 'secret', section: 'provider', envKey: 'OPENCODE_GO_API_KEY', secret: true, minLength: 1, maxLength: 4096, version, apiVersion });
-  registry.registerSetting({ id: 'provider.opencode.api-key', title: 'OpenCode Zen API key', description: 'Server-held key for OpenCode Zen (opencode.ai/zen).', kind: 'secret', section: 'provider', envKey: 'OPENCODE_API_KEY', secret: true, minLength: 1, maxLength: 4096, version, apiVersion });
   registry.registerSetting({ id: 'provider.generic-openai.api-key', title: 'Generic OpenAI API key', description: 'API key for generic OpenAI-compatible endpoint (Ollama uses dummy "ollama", LM Studio, vLLM, etc.).', kind: 'secret', section: 'provider', envKey: 'GENERIC_OPENAI_API_KEY', secret: true, minLength: 1, maxLength: 4096, version, apiVersion });
   // §LLM monitor: system-level configuration for the preparation monitor.
   // deterministic = the built-in priority/task alternator (default, no cost);
@@ -149,42 +208,8 @@ export function registerCoreExtensions(registry: HarnessExtensionRegistry): Harn
     }
   });
 
-  // Multi-provider system — adapted from pi's @earendil-works/pi-ai
-  // provider registry (see pi/packages/ai/src/providers). Each provider
-  // declares its baseUrl/api per model (pi's catalog), so opencode-go's
-  // per-model baseUrls (e.g. /v1 vs / for anthropic) are handled
-  // correctly. Models are fetched live from GET {baseUrl}/models and
-  // merged with the static catalog.
-  registry.registerModelProvider({
-    id: 'opencode-go-v1', title: 'OpenCode Go', description: 'OpenCode Go — 28+ open coding models via opencode.ai/zen/go (per-model baseUrl/api handled via pi catalog).', version, apiVersion,
-    defaultEndpoint: 'https://opencode.ai/zen/go/v1', defaultModel: 'deepseek-v4-flash', reasoningEfforts: ['low', 'medium', 'high', 'max'],
-    capabilities: { streaming: true, toolCalls: true, strictSchema: true, exposedReasoning: true },
-    fields: [
-      { key: 'endpoint', label: 'Endpoint', kind: 'text', required: true },
-      { key: 'model', label: 'Model', kind: 'text', required: true },
-      { key: 'reasoningEffort', label: 'Reasoning effort', kind: 'select', options: ['low', 'medium', 'high', 'max', 'xhigh'].map((value) => ({ value, label: value })) },
-    ],
-  }, ({ apiKey, endpoint, model }) => new OpenCodeGoAdapter(apiKey, endpoint, model));
-  registry.registerModelProvider({
-    id: 'opencode', title: 'OpenCode Zen', description: 'OpenCode Zen — 75+ models via opencode.ai/zen (Claude, GPT, Gemini, etc., per-model baseUrl/api from pi catalog).', version, apiVersion,
-    defaultEndpoint: 'https://opencode.ai/zen/v1', defaultModel: 'claude-sonnet-4', reasoningEfforts: ['low', 'medium', 'high', 'max', 'xhigh'],
-    capabilities: { streaming: true, toolCalls: true, strictSchema: true, exposedReasoning: true },
-    fields: [
-      { key: 'endpoint', label: 'Endpoint', kind: 'text', required: true },
-      { key: 'model', label: 'Model', kind: 'text', required: true },
-      { key: 'reasoningEffort', label: 'Reasoning effort', kind: 'select', options: ['low', 'medium', 'high', 'max', 'xhigh', 'off'].map((value) => ({ value, label: value })) },
-    ],
-  }, ({ apiKey, endpoint, model }) => new OpenCodeGoAdapter(apiKey, endpoint, model));
-  registry.registerModelProvider({
-    id: 'generic-openai', title: 'Generic OpenAI Compatible', description: 'Any OpenAI-compatible endpoint (Ollama http://localhost:11434/v1, LM Studio, vLLM, etc.). Models fetched live from GET {endpoint}/models.', version, apiVersion,
-    defaultEndpoint: 'http://localhost:11434/v1', defaultModel: 'llama3.1:8b', reasoningEfforts: ['low', 'medium', 'high'],
-    capabilities: { streaming: true, toolCalls: true, strictSchema: false, exposedReasoning: false },
-    fields: [
-      { key: 'endpoint', label: 'Endpoint', kind: 'text', required: true },
-      { key: 'model', label: 'Model', kind: 'text', required: true },
-      { key: 'reasoningEffort', label: 'Reasoning effort', kind: 'select', options: ['low', 'medium', 'high', 'off'].map((value) => ({ value, label: value })) },
-    ],
-  }, ({ apiKey, endpoint, model }) => new OpenCodeGoAdapter(apiKey, endpoint, model));
+  for (const provider of curatedPiProviders) registry.registerPiModelProvider(piProviderManifest(provider), provider);
+  registry.registerPiModelProviderCatalog(customOpenAIManifest);
   registry.registerPreset({ id: 'core.preset.conventional-mun', title: 'Conventional MUN', description: 'Moderated and unmoderated caucuses with draft-resolution presentation.', version, apiVersion, category: 'scenario', componentIds: ['core.motion.moderated-caucus', 'core.motion.unmoderated-caucus', 'core.motion.present-draft-resolution'] });
   return registry;
 }

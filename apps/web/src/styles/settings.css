@@ -360,3 +360,15 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* ---- Task 9 additions: provider actions, probe warning ---- */
+.settings-actions-row { display:flex; align-items:center; gap: var(--sp-3); margin-top: var(--sp-4); }
+.settings-probe-warning { margin-top: var(--sp-4); display:grid; gap: var(--sp-2); }
+.settings-probe-ack { display:flex; align-items:center; gap: 8px; font-size: var(--fs-body); color: var(--text); }
+.settings-probe-ack input { width:16px; height:16px; }
+.settings-credential__heading { display:flex; align-items:center; gap: 8px; margin-bottom: 4px; }
+.settings-credential__title { font-weight:600; color: var(--text); }
+.settings-credential__source { font-size: var(--fs-label); padding:2px 6px; border-radius: 999px; background: var(--surface-subtle); border:1px solid var(--line-subtle); }
+.settings-credential__source.is-environment { color: var(--warning); }
+.settings-credential__source.is-settings { color: var(--success); }
+.settings-credential__source.is-none { color: var(--text-muted); }

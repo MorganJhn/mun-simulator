@@ -51,6 +51,20 @@ export type DiplomacySettings = {
 // from contracts so the client type can never silently drift from the API.
 // (ProviderConfig/Limits below remain local: they are the SETTINGS form's
 // draft shape, not the run-wire shape.)
+/** Canonical provider DTOs (contracts/providers.ts), re-exported. */
+export type {
+  ProviderSummary,
+  ProviderModelSummary,
+  CustomProviderMutation,
+  ProviderCredentialMutation,
+  ProviderCapabilityProbeInput,
+  ProviderRefreshResult,
+  ProviderProbeResult,
+  ProviderErrorSummary,
+  ProviderCredentialSource,
+  CustomProviderProtocol,
+} from '../../../packages/contracts/src/providers.js';
+
 export type { RunConfigResponse as RunConfig, RunViewResponse as Run } from '../../../packages/contracts/src/index.js';
 
 /** §3.4/§3.5: persistent control state — canonical run-control domain

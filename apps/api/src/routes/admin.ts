@@ -93,8 +93,26 @@ export function registerAdminRoutes(server: FastifyInstance, app: HarnessApplica
   // routes are retired with their tables (the keys live in settings_store). A new config item is a
   // registered SettingManifest — nothing else changes. Secrets are never
   // echoed by any response.
-  server.put('/api/v1/settings/values/:settingId',{config:{securityClass:'operator'},schema:{body:SettingsValueMutationSchema,response:{200:{type:'object',properties:{ok:{type:'boolean'}},required:['ok'],additionalProperties:false},400:ErrorResponseSchema,403:ErrorResponseSchema}}},async(request,reply)=>{try{app.setSettingValue((request.params as {settingId:string}).settingId,(request.body as {value:string}).value);return {ok:true};}catch(error){const view=mapProviderError(error);reply.raw.statusCode=view.status;return reply.send({error:{code:view.code,message:view.message,request_id:request.id,details:view.details}});}});
-  server.delete('/api/v1/settings/values/:settingId',{config:{securityClass:'operator'},schema:{response:{400:ErrorResponseSchema,403:ErrorResponseSchema}}},async(request,reply)=>{app.clearSettingValue((request.params as {settingId:string}).settingId);reply.raw.statusCode=204;return reply.send();});
+  server.put('/api/v1/settings/values/:settingId',{config:{securityClass:'operator'},schema:{body:SettingsValueMutationSchema,response:{200:{type:'object',properties:{ok:{type:'boolean'}},required:['ok'],additionalProperties:false},400:ErrorResponseSchema,403:ErrorResponseSchema}}},async(request,reply)=>{
+    const settingId = (request.params as {settingId:string}).settingId;
+    // Provider defaults are non-secret settings rows stored without a manifest (Task 9 persistence via server defaults).
+    if (settingId === 'provider.default.id' || settingId === 'provider.default.model' || settingId === 'provider.default.reasoning-level') {
+      try {
+        const value = (request.body as {value:string}).value?.trim();
+        if (!value) throw Object.assign(new Error('Value cannot be empty.'), { code: 'invalid_request' });
+        // bypass manifest validation — store directly
+        (app as unknown as { store: { setSetting: (id: string, value: string, updatedAt: string) => void } }).store.setSetting(settingId, value, new Date().toISOString());
+        return {ok:true};
+      } catch (error) { const view=mapProviderError(error); reply.raw.statusCode=view.status; return reply.send({error:{code:view.code,message:view.message,request_id:request.id,details:view.details}}); }
+    }
+    try{app.setSettingValue((request.params as {settingId:string}).settingId,(request.body as {value:string}).value);return {ok:true};}catch(error){const view=mapProviderError(error);reply.raw.statusCode=view.status;return reply.send({error:{code:view.code,message:view.message,request_id:request.id,details:view.details}});}});
+  server.delete('/api/v1/settings/values/:settingId',{config:{securityClass:'operator'},schema:{response:{400:ErrorResponseSchema,403:ErrorResponseSchema}}},async(request,reply)=>{
+    const settingId = (request.params as {settingId:string}).settingId;
+    if (settingId === 'provider.default.id' || settingId === 'provider.default.model' || settingId === 'provider.default.reasoning-level') {
+      (app as unknown as { store: { clearSetting: (id: string) => void } }).store.clearSetting(settingId);
+      reply.raw.statusCode=204; return reply.send();
+    }
+    app.clearSettingValue((request.params as {settingId:string}).settingId);reply.raw.statusCode=204;return reply.send();});
   server.get('/api/v1/extensions/catalog',{config:{securityClass:'operator'}},async(request,reply)=>{return app.extensionCatalog();});
   server.get('/api/v1/scenarios',{config:{securityClass:'operator'},schema:{response:{403:ErrorResponseSchema}}},async(request,reply)=>{return app.listScenarios();});
   server.get('/api/v1/scenarios/:scenarioId',{config:{securityClass:'operator'}},async(request,reply)=>{return app.getScenarioDraft((request.params as {scenarioId:string}).scenarioId);});

@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createModels } from '@earendil-works/pi-ai';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   CANONICAL_REASONING_LEVELS,
@@ -40,6 +41,29 @@ async function fakeProvider(
   if (!address || typeof address === 'string') throw new Error('Fake provider did not bind a TCP port.');
   return { baseUrl: `http://127.0.0.1:${address.port}/v1` };
 }
+
+const responseEvents = [
+  { type: 'response.created', response: { id: 'resp_test', status: 'in_progress', output: [] } },
+  { type: 'response.output_item.added', output_index: 0, item: { type: 'message', id: 'msg_test', role: 'assistant', status: 'in_progress', content: [] } },
+  { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: 'ok' },
+  { type: 'response.output_item.done', output_index: 0, item: { type: 'message', id: 'msg_test', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'ok', annotations: [] }] } },
+  { type: 'response.completed', response: { id: 'resp_test', status: 'completed', output: [], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } },
+];
+
+const chatEvents = [
+  { id: 'chatcmpl_test', object: 'chat.completion.chunk', created: 0, model: 'chat-model', choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }] },
+  { id: 'chatcmpl_test', object: 'chat.completion.chunk', created: 0, model: 'chat-model', choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: null }] },
+  { id: 'chatcmpl_test', object: 'chat.completion.chunk', created: 0, model: 'chat-model', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+];
+
+function writeEventStream(response: ServerResponse, events: readonly Record<string, unknown>[]): void {
+  response.writeHead(200, { 'content-type': 'text/event-stream' });
+  response.end(`${events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('')}data: [DONE]\n\n`);
+}
+
+const keylessModels = () => createModels({
+  authContext: { env: async () => undefined, fileExists: async () => false },
+});
 
 describe('custom OpenAI-compatible protocol detection', () => {
   it('selects Responses after a minimal successful Responses probe', async () => {
@@ -307,6 +331,69 @@ describe('custom OpenAI-compatible Pi provider', () => {
     ]);
   });
 
+  it('applies detected reasoning levels only to the selected model during /models refresh', async () => {
+    const { baseUrl } = await fakeProvider((_request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ data: [
+        { id: 'selected-model' },
+        { id: 'unprobed-model' },
+      ] }));
+    });
+    const provider = createCustomOpenAIProvider({
+      baseUrl,
+      modelId: 'selected-model',
+      protocol: 'openai-responses',
+      reasoningLevels: ['low', 'high'],
+    });
+
+    await provider.refreshModels!({
+      allowNetwork: true,
+      signal: new AbortController().signal,
+      publish: async (publication) => {
+        publication.update?.();
+        return true;
+      },
+    });
+
+    expect(provider.getModels().find((model) => model.id === 'selected-model')).toMatchObject({ reasoning: true });
+    expect(provider.getModels().find((model) => model.id === 'unprobed-model')).toMatchObject({ reasoning: false });
+    expect(provider.getModels().find((model) => model.id === 'unprobed-model')).not.toHaveProperty('thinkingLevelMap');
+  });
+
+  it('normalizes malformed successful /models JSON without exposing its body and retains the baseline catalog', async () => {
+    const responseBody = 'secret malformed provider response';
+    const { baseUrl } = await fakeProvider((_request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(responseBody);
+    });
+    const provider = createCustomOpenAIProvider({
+      baseUrl,
+      modelId: 'selected-model',
+      protocol: 'openai-responses',
+    });
+    let caught: unknown;
+
+    try {
+      await provider.refreshModels!({
+        allowNetwork: true,
+        signal: new AbortController().signal,
+        publish: async (publication) => {
+          publication.update?.();
+          return true;
+        },
+      });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toMatchObject({
+      code: 'provider_invalid_response',
+      message: 'Custom provider /models response was not valid JSON.',
+    });
+    expect(String(caught)).not.toContain(responseBody);
+    expect(provider.getModels()).toEqual([expect.objectContaining({ id: 'selected-model' })]);
+  });
+
   it('rejects /models redirects without forwarding credentials', async () => {
     let redirectTargetHits = 0;
     const target = await fakeProvider((_request, response) => {
@@ -329,6 +416,87 @@ describe('custom OpenAI-compatible Pi provider', () => {
       signal: new AbortController().signal,
       publish: async () => true,
     })).rejects.toMatchObject({ code: 'provider_redirect', status: 307 });
+    expect(redirectTargetHits).toBe(0);
+  });
+
+  it('runs keyless Responses inference through Pi without an Authorization header', async () => {
+    let authorization: string | undefined;
+    let requestCount = 0;
+    const { baseUrl } = await fakeProvider(async (request, response) => {
+      requestCount += 1;
+      authorization = request.headers.authorization;
+      await readJson(request);
+      writeEventStream(response, responseEvents);
+    });
+    const provider = createCustomOpenAIProvider({
+      baseUrl,
+      modelId: 'responses-model',
+      protocol: 'openai-responses',
+    });
+    const models = keylessModels();
+    models.setProvider(provider);
+
+    const result = await models.completeSimple(provider.getModels()[0]!, {
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'Respond.' }], timestamp: 0 }],
+    }, { maxTokens: 32 });
+
+    expect(requestCount).toBe(1);
+    expect(authorization).toBeUndefined();
+    expect(result).toMatchObject({
+      stopReason: 'stop',
+      content: [{ type: 'text', text: 'ok' }],
+    });
+  });
+
+  it('runs keyless Chat inference through Pi with max_tokens and no Authorization header', async () => {
+    let authorization: string | undefined;
+    let body: Record<string, unknown> | undefined;
+    const { baseUrl } = await fakeProvider(async (request, response) => {
+      authorization = request.headers.authorization;
+      body = await readJson(request);
+      writeEventStream(response, chatEvents);
+    });
+    const provider = createCustomOpenAIProvider({
+      baseUrl,
+      modelId: 'chat-model',
+      protocol: 'openai-completions',
+    });
+    const models = keylessModels();
+    models.setProvider(provider);
+
+    const result = await models.completeSimple(provider.getModels()[0]!, {
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'Respond.' }], timestamp: 0 }],
+    }, { maxTokens: 32 });
+
+    expect(authorization).toBeUndefined();
+    expect(body).toMatchObject({ model: 'chat-model', max_tokens: 32, stream: true });
+    expect(body).not.toHaveProperty('max_completion_tokens');
+    expect(result).toMatchObject({
+      stopReason: 'stop',
+      content: [{ type: 'text', text: 'ok' }],
+    });
+  });
+
+  it.each(['openai-responses', 'openai-completions'] as const)('rejects %s inference redirects before reaching the target', async (protocol) => {
+    let redirectTargetHits = 0;
+    const target = await fakeProvider((_request, response) => {
+      redirectTargetHits += 1;
+      writeEventStream(response, protocol === 'openai-responses' ? responseEvents : chatEvents);
+    });
+    const redirector = await fakeProvider(async (request, response) => {
+      await readJson(request);
+      response.writeHead(307, { location: `${target.baseUrl}${protocol === 'openai-responses' ? '/responses' : '/chat/completions'}` });
+      response.end();
+    });
+    const provider = createCustomOpenAIProvider({ baseUrl: redirector.baseUrl, modelId: 'redirect-model', protocol });
+    const models = keylessModels();
+    models.setProvider(provider);
+
+    const result = await models.completeSimple(provider.getModels()[0]!, {
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'Respond.' }], timestamp: 0 }],
+    }, { maxRetries: 0 });
+
+    expect(result).toMatchObject({ stopReason: 'error' });
     expect(redirectTargetHits).toBe(0);
   });
 });

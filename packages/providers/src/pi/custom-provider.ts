@@ -3,6 +3,8 @@ import {
   type Model,
   type Provider,
   type ProviderAuth,
+  type ProviderStreams,
+  type StreamOptions,
 } from '@earendil-works/pi-ai';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
 import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.lazy';
@@ -75,6 +77,7 @@ export interface CustomReasoningProbeResult {
 
 const protocolCache = new Map<string, CustomProtocolDetectionResult>();
 const reasoningCache = new Map<string, CustomReasoningProbeResult>();
+const KEYLESS_RUNTIME_API_KEY = 'custom-openai-keyless-runtime';
 
 export function clearCustomProviderProbeCache(): void {
   protocolCache.clear();
@@ -94,6 +97,49 @@ function keyOrKeylessAuth(): ProviderAuth {
         return { auth: {}, source: 'keyless' };
       },
     },
+  };
+}
+
+function originLockedFetch(baseUrl: string, keyless: boolean, delegate: typeof fetch): typeof fetch {
+  const allowedOrigin = new URL(baseUrl).origin;
+  return async (input, init) => {
+    const target = new URL(input instanceof Request ? input.url : input.toString());
+    if (target.origin !== allowedOrigin) {
+      throw Object.assign(new Error('Custom provider inference cannot leave its configured origin.'), {
+        code: 'provider_origin_forbidden',
+      });
+    }
+    const headers = new Headers(input instanceof Request ? input.headers : undefined);
+    if (init?.headers) {
+      new Headers(init.headers).forEach((value, name) => headers.set(name, value));
+    }
+    if (keyless) headers.delete('authorization');
+    const response = await delegate(input, { ...init, headers, redirect: 'manual' });
+    if (response.status >= 300 && response.status < 400) {
+      void response.body?.cancel();
+      throw Object.assign(new Error('Custom provider inference redirects are not allowed.'), {
+        code: 'provider_redirect',
+        status: response.status,
+      });
+    }
+    return response;
+  };
+}
+
+function runtimeOptions(baseUrl: string, options: StreamOptions | undefined): StreamOptions {
+  const apiKey = options?.apiKey;
+  const keyless = !apiKey;
+  return {
+    ...options,
+    apiKey: apiKey ?? KEYLESS_RUNTIME_API_KEY,
+    fetch: originLockedFetch(baseUrl, keyless, options?.fetch ?? globalThis.fetch),
+  };
+}
+
+function originLockedApi(api: ProviderStreams, baseUrl: string): ProviderStreams {
+  return {
+    stream: (model, context, options) => api.stream(model, context, runtimeOptions(baseUrl, options)),
+    streamSimple: (model, context, options) => api.streamSimple(model, context, runtimeOptions(baseUrl, options)),
   };
 }
 
@@ -117,6 +163,11 @@ function customModel(config: CustomProviderConfig): Model<DetectedCustomProtocol
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: config.contextWindow ?? 32_768,
     maxTokens: config.maxTokens ?? 4_096,
+    ...(config.protocol === 'openai-completions' ? { compat: {
+      supportsStore: false,
+      supportsDeveloperRole: false,
+      maxTokensField: 'max_tokens' as const,
+    } } : {}),
   };
 }
 
@@ -147,32 +198,45 @@ async function fetchCustomModels(
       status: response.status,
     });
   }
-  const payload: unknown = await response.json();
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    signal.throwIfAborted();
+    throw Object.assign(new Error('Custom provider /models response was not valid JSON.'), {
+      code: 'provider_invalid_response',
+    });
+  }
   if (typeof payload !== 'object' || payload === null || !Array.isArray((payload as { data?: unknown }).data)) {
-    throw new Error('Custom provider /models response must contain a data array.');
+    throw Object.assign(new Error('Custom provider /models response must contain a data array.'), {
+      code: 'provider_invalid_response',
+    });
   }
   return (payload as { data: unknown[] }).data.flatMap((entry) => {
     if (typeof entry !== 'object' || entry === null) return [];
     const record = entry as Record<string, unknown>;
     if (typeof record.id !== 'string' || record.id.trim() === '') return [];
-    return [customModel({
+    const modelConfig: CustomProviderConfig = {
       ...config,
       modelId: record.id,
       modelName: typeof record.name === 'string' && record.name.trim() !== '' ? record.name : record.id,
       contextWindow: positiveInteger(record.context_window ?? record.context_length, config.contextWindow ?? 32_768),
       maxTokens: positiveInteger(record.max_output_tokens ?? record.max_tokens, config.maxTokens ?? 4_096),
-    })];
+    };
+    if (record.id !== config.modelId) delete modelConfig.reasoningLevels;
+    return [customModel(modelConfig)];
   });
 }
 
 export function createCustomOpenAIProvider(config: CustomProviderConfig): Provider<DetectedCustomProtocol> {
-  const api = config.protocol === 'openai-responses'
+  const baseUrl = normalizeCustomProviderBaseUrl(config.baseUrl, config.allowInsecureHttp);
+  const piApi = config.protocol === 'openai-responses'
     ? openAIResponsesApi()
     : openAICompletionsApi();
   return createProvider({
     id: 'custom-openai',
     name: 'Custom OpenAI-compatible',
-    baseUrl: normalizeCustomProviderBaseUrl(config.baseUrl, config.allowInsecureHttp),
+    baseUrl,
     auth: keyOrKeylessAuth(),
     models: [customModel(config)],
     fetchModels: (context) => fetchCustomModels(
@@ -180,7 +244,7 @@ export function createCustomOpenAIProvider(config: CustomProviderConfig): Provid
       context.credential?.type === 'api_key' ? context.credential.key : undefined,
       context.signal,
     ),
-    api,
+    api: originLockedApi(piApi, baseUrl),
   });
 }
 

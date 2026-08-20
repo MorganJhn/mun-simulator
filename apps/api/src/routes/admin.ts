@@ -1,3 +1,4 @@
+import { Type } from '@sinclair/typebox';
 import type { FastifyInstance } from 'fastify';
 import type { HarnessApplication } from '../../../../packages/application/src/index.js';
 import {
@@ -19,7 +20,9 @@ import {
   ProviderRefreshResultSchema,
   ProviderCapabilityProbeInputSchema,
   ProviderProbeResultSchema,
+  ProviderModelParamsSchema,
 } from '../../../../packages/contracts/src/index.js';
+import { canonicalProviderId } from '../../../../packages/providers/src/pi/provider-policy.js';
 import type { RouteContext } from './context.js';
 import type { ScenarioEditorDraft } from '../../../../packages/scenario/src/index.js';
 import { toHttpError } from '../../../../packages/application/src/errors.js';
@@ -43,6 +46,44 @@ function mapProviderError(error: unknown): { status: number; code: string; messa
   }
   return view;
 }
+
+// Shared helper for deterministic mock probe — deduplicates DeterministicMockAdapter branch
+// used by both POST /providers/:providerId/probes (canonical) and POST /provider-probe (wrapper).
+async function handleMockProbe(
+  app: HarnessApplication,
+  providerId: string,
+  body: { mockProfile?: string; reasoningEffort?: string },
+): Promise<Record<string, unknown>> {
+  const mockProfile = (body.mockProfile as string) ?? 'happy_path';
+  // dynamic import: DeterministicMockAdapter is test-only and not bundled statically — see ts-no-dynamic-import exception
+  const { DeterministicMockAdapter } = await import('../../../../packages/providers/src/index.js');
+  const adapter = new DeterministicMockAdapter(mockProfile as never);
+  const capability = await adapter.probe({ reasoningEffort: (body.reasoningEffort as string) ?? 'high' } as never);
+  try {
+    const hash = `mock_${providerId}_${mockProfile}`;
+    // HarnessApplication store is private — narrow via typed access for probe persistence
+    const anyApp = app as unknown as { store?: { saveProviderProbe?: (id: string, pid: string, model: string, hash: string, origin: string, json: string, ts: string) => void } };
+    const storeAny = anyApp.store;
+    if (storeAny && typeof storeAny.saveProviderProbe === 'function') {
+      storeAny.saveProviderProbe(`probe_${hash.slice(0, 20)}`, providerId, 'mock-model', hash, 'local', JSON.stringify(capability), new Date().toISOString());
+    }
+  } catch {}
+  return capability as unknown as Record<string, unknown>;
+}
+
+// Strict mock input for canonical probe — additionalProperties:false, wired to contract style.
+// Used as union with ProviderCapabilityProbeInputSchema so both shapes are validated at schema level
+// without the previous additionalProperties:true loophole.
+const MockProbeInputSchema = Type.Object(
+  {
+    mode: Type.Literal('mock'),
+    mockProfile: Type.Optional(Type.Union([Type.Literal('happy_path'), Type.Literal('no_action'), Type.Literal('fault_injection')])),
+    reasoningEffort: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+  },
+  { additionalProperties: false },
+);
+
+const ProbeBodySchema = Type.Union([ProviderCapabilityProbeInputSchema, MockProbeInputSchema]);
 
 export function registerAdminRoutes(server: FastifyInstance, app: HarnessApplication, ctx: RouteContext) {
   server.get('/health',{config:{securityClass:'public'},schema:{response:{200:{type:'object',properties:{ok:{type:'boolean'}},required:['ok'],additionalProperties:false}}}},async()=>({ok:true}));
@@ -84,16 +125,12 @@ export function registerAdminRoutes(server: FastifyInstance, app: HarnessApplica
     }
   });
 
-  // DELETE /api/v1/providers/:providerId/credential
-  server.delete('/api/v1/providers/:providerId/credential', { config:{securityClass:'operator'}, schema:{ params:ProviderParamsSchema, response:{200:ProviderSummarySchema,204:{type:'object'},403:ErrorResponseSchema,404:ErrorResponseSchema}}}, async (request, reply) => {
+  // DELETE /api/v1/providers/:providerId/credential — deterministic 204, uses canonicalProviderId
+  server.delete('/api/v1/providers/:providerId/credential', { config:{securityClass:'operator'}, schema:{ params:ProviderParamsSchema, response:{204:{type:'object'},403:ErrorResponseSchema,404:ErrorResponseSchema}}}, async (request, reply) => {
     try {
       const params = request.params as { providerId: string };
-      await app.providerConfig.deleteProviderCredential(params.providerId);
-      // try to return summary after delete for verification (not echoing secret)
-      try {
-        const summary = await app.providerConfig.listProviders().then((list)=> list.find((p)=> p.id === params.providerId || p.id === params.providerId.replace('-v1','')));
-        if (summary) return summary;
-      } catch {}
+      const canonical = canonicalProviderId(params.providerId);
+      await app.providerConfig.deleteProviderCredential(canonical);
       reply.raw.statusCode = 204; return reply.send();
     } catch (error) {
       const view = mapProviderError(error); reply.raw.statusCode = view.status; return reply.send({ error:{ code: view.code, message: view.message, request_id: request.id, details: view.details }});
@@ -115,19 +152,16 @@ export function registerAdminRoutes(server: FastifyInstance, app: HarnessApplica
   server.post('/api/v1/providers/:providerId/models/refresh', { config:{securityClass:'operator'}, schema:{ params:ProviderParamsSchema, response:{200:ProviderRefreshResultSchema,403:ErrorResponseSchema,404:ErrorResponseSchema}}}, async (request, reply) => {
     try {
       const params = request.params as { providerId: string };
-      // verify provider exists and canonicalize
-      await app.piRuntime.ready();
-      // trigger refresh with allowNetwork true, providers [canonical] — deterministic
-      // Validate provider exists — unknown should be 404
+      const canonical = canonicalProviderId(params.providerId);
       const allProviders = await app.providerConfig.listProviders();
-      const foundProvider = allProviders.find((p)=> p.id === params.providerId || (params.providerId === 'opencode-go-v1' && p.id === 'opencode-go') || (params.providerId === 'generic-openai' && p.id === 'custom-openai'));
+      const foundProvider = allProviders.find((p)=> p.id === canonical);
       if (!foundProvider) {
         throw Object.assign(new Error(`Provider is not installed: ${params.providerId}.`), { code: 'provider_configuration' });
       }
-      let canonical = foundProvider.id;
+      const canonicalId = foundProvider.id;
       let errorSummary: { code:string; message:string } | null = null;
       try {
-        await app.piRuntime.models.refresh({ allowNetwork: true, providers: [canonical] });
+        await app.piRuntime.models.refresh({ allowNetwork: true, providers: [canonicalId] });
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         const code = (e as Error & {code?:string}).code ?? 'refresh_failed';
@@ -146,7 +180,7 @@ export function registerAdminRoutes(server: FastifyInstance, app: HarnessApplica
   server.get('/api/v1/providers/:providerId/models/:modelId/reasoning-levels', {
     config:{securityClass:'operator'},
     schema:{
-      params:{ type:'object', properties:{ providerId:{type:'string', minLength:1, maxLength:128}, modelId:{type:'string', minLength:1, maxLength:256}}, required:['providerId','modelId'], additionalProperties:false},
+      params: ProviderModelParamsSchema,
       response:{200:ProviderReasoningLevelsSchema,403:ErrorResponseSchema,404:ErrorResponseSchema}
     }
   }, async (request, reply) => {
@@ -170,43 +204,22 @@ export function registerAdminRoutes(server: FastifyInstance, app: HarnessApplica
     }
   });
 
-  // POST /api/v1/providers/:providerId/probes — ONLY route that may do inference (billable) — supports canonical {modelId} and legacy mock {mode} for backward compat
-  server.post('/api/v1/providers/:providerId/probes', { config:{securityClass:'operator'}, schema:{ params:ProviderParamsSchema, body:{ type:'object', additionalProperties:true, properties:{ modelId:{type:'string'}, mode:{type:'string'}, mockProfile:{type:'string'}, endpoint:{type:'string'}, credentialSource:{type:'string'}, apiKey:{type:'string'}, model:{type:'string'}, reasoningEffort:{type:'string'} } }, response:{200:{type:'object',additionalProperties:true},400:ErrorResponseSchema,403:ErrorResponseSchema,404:ErrorResponseSchema}}}, async (request, reply) => {
+  // POST /api/v1/providers/:providerId/probes — ONLY route that may do inference (billable)
+  // Canonical input is {modelId} validated strictly via ProviderCapabilityProbeInputSchema (additionalProperties:false).
+  // Legacy mock {mode:'mock'} is validated via MockProbeInputSchema and shares handleMockProbe helper.
+  // Response uses ProviderProbeResultSchema for canonical; mock returns DeterministicMockAdapter shape (permissive union).
+  server.post('/api/v1/providers/:providerId/probes', { config:{securityClass:'operator'}, schema:{ params:ProviderParamsSchema, body: ProbeBodySchema, response:{200: Type.Union([ProviderProbeResultSchema, Type.Object({ basicResponse: Type.Boolean() }, { additionalProperties: true })]),400:ErrorResponseSchema,403:ErrorResponseSchema,404:ErrorResponseSchema}}}, async (request, reply) => {
     try {
       const params = request.params as { providerId: string };
-      const body = request.body as { modelId?: string; mode?: string; mockProfile?: string; endpoint?: string; credentialSource?: string; apiKey?: string; model?: string; reasoningEffort?: string };
-      if (body.modelId) {
-        const extra = Object.keys(body).filter((k) => !["modelId"].includes(k));
-        if (extra.length) { reply.raw.statusCode = 400; return reply.send({ error:{ code:"invalid_request", message:`Unexpected property: ${extra[0]}`, request_id: request.id, details:{} }}); }
+      const body = request.body as { modelId?: string; mode?: string; mockProfile?: string; reasoningEffort?: string };
+      if (typeof body.modelId === 'string') {
         const result = await app.providerConfig.probeProviderCapabilities(params.providerId, { modelId: body.modelId });
         return result;
       }
-      if (body.mode === "mock") {
-        // Direct mock without piRuntime credential check (deterministic-mock-v1 is not a Pi provider)
-        if (params.providerId === "deterministic-mock-v1" || body.mockProfile) {
-          const mockProfile = (body.mockProfile as string) ?? "happy_path";
-          // Use DeterministicMockAdapter directly to avoid piRuntime credentialRevision throwing for non-Pi provider
-          const { DeterministicMockAdapter } = await import('../../../../packages/providers/src/index.js');
-          const adapter = new DeterministicMockAdapter(mockProfile as never);
-          const capability = await adapter.probe({ reasoningEffort: (body.reasoningEffort as string) ?? "high" } as never);
-          // Persist mock probe for compatibility with original test's list check
-          try {
-            const hash = `mock_${params.providerId}_${mockProfile}`;
-            const storeAny = (app as unknown as { store: { saveProviderProbe: (id:string, pid:string, model:string, hash:string, origin:string, json:string, ts:string)=>void } }).store;
-            if (storeAny && typeof storeAny.saveProviderProbe === 'function') {
-              storeAny.saveProviderProbe(`probe_${hash.slice(0,20)}`, params.providerId, "mock-model", hash, "local", JSON.stringify(capability), new Date().toISOString());
-            }
-          } catch {}
-          return capability as unknown as Record<string, unknown>;
-        }
-        const legacy = await app.probeProvider({ ...(body as unknown as Record<string, unknown>), id: params.providerId } as never);
-        return legacy;
+      if (body.mode === 'mock') {
+        return await handleMockProbe(app, params.providerId, body);
       }
-      if (body.model) {
-        const result = await app.providerConfig.probeProviderCapabilities(params.providerId, { modelId: body.model });
-        return result;
-      }
-      reply.raw.statusCode = 400; return reply.send({ error:{ code:"invalid_request", message:"modelId is required", request_id: request.id, details:{} }});
+      reply.raw.statusCode = 400; return reply.send({ error:{ code:'invalid_request', message:'modelId is required', request_id: request.id, details:{} }});
     } catch (error) {
       const view = mapProviderError(error); reply.raw.statusCode = view.status; return reply.send({ error:{ code: view.code, message: view.message, request_id: request.id, details: view.details }});
     }
@@ -214,30 +227,16 @@ export function registerAdminRoutes(server: FastifyInstance, app: HarnessApplica
 
   // --- Compatibility wrappers ---
 
-  // Legacy POST /api/v1/provider-probe — delegates to canonical probe
+  // Legacy POST /api/v1/provider-probe — delegates to canonical probe, shares handleMockProbe
   server.post('/api/v1/provider-probe',{config:{securityClass:'operator'},schema:{body:ProviderProbeSchema,response:{200:{type:'object',additionalProperties:true},400:ErrorResponseSchema,403:ErrorResponseSchema}}},async(request,reply)=>{
     try {
       const body = request.body as { id?:string; mode?:'mock'|'provider'; mockProfile?:string; endpoint?:string; credentialSource?:string; apiKey?:string; model?:string; reasoningEffort?:string };
-      // If mock mode or missing model, delegate to legacy mock probe path
       if (body.mode === 'mock' || !body.model) {
-        // Direct mock for deterministic-mock to avoid piRuntime check
         if (body.id === 'deterministic-mock-v1' || body.mode === 'mock') {
-          const mockProfile = (body.mockProfile as string) ?? "happy_path";
-          const { DeterministicMockAdapter } = await import('../../../../packages/providers/src/index.js');
-          const adapter = new DeterministicMockAdapter(mockProfile as never);
-          const capability = await adapter.probe({ reasoningEffort: (body.reasoningEffort as string) ?? "high" } as never);
-          try {
-            const hash = `mock_${body.id ?? 'deterministic-mock-v1'}_${mockProfile}`;
-            const storeAny = (app as unknown as { store: { saveProviderProbe: (id:string, pid:string, model:string, hash:string, origin:string, json:string, ts:string)=>void } }).store;
-            if (storeAny && typeof storeAny.saveProviderProbe === 'function') {
-              storeAny.saveProviderProbe(`probe_${hash.slice(0,20)}`, body.id ?? 'deterministic-mock-v1', body.model ?? "mock-model", hash, "local", JSON.stringify(capability), new Date().toISOString());
-            }
-          } catch {}
-          return capability as unknown as Record<string, unknown>;
+          return await handleMockProbe(app, body.id ?? 'deterministic-mock-v1', body);
         }
         return await app.probeProvider(body as never);
       }
-      // Otherwise canonical probe
       const providerId = body.id ?? 'opencode-go';
       const modelId = body.model;
       const result = await app.providerConfig.probeProviderCapabilities(providerId, { modelId });
@@ -246,15 +245,6 @@ export function registerAdminRoutes(server: FastifyInstance, app: HarnessApplica
       const view = mapProviderError(error); reply.raw.statusCode = view.status; return reply.send({ error:{ code: view.code, message: view.message, request_id: request.id, details: view.details }});
     }
   });
-
-  // Legacy POST /api/v1/providers/:providerId/probes (plural) — keep alias if needed (already handled above with singular? Keep compatibility)
-  // Note: canonical is /probes, but we also support plural alias via same handler if someone calls plural
-  // We have already defined singular /probes canonical; the double-registration of plural is handled by keeping old route if needed
-  // To retain backward compat with existing plural route that used ProviderProbeSchema, we register an alias that delegates to canonical:
-  // (If canonical already registered as singular, this extra registration ensures old clients still work)
-  try {
-    server.post('/api/v1/providers/:providerId/probes-alias-compat', { config:{securityClass:'operator'}, schema:{ params:ProviderParamsSchema, body:ProviderProbeSchema, response:{200:{type:'object',additionalProperties:true}}}}, async()=>({}));
-  } catch {}
 
   // Legacy GET /api/v1/providers/:providerId/reasoning-efforts — delegates to canonical reasoning levels
   server.get('/api/v1/providers/:providerId/reasoning-efforts',{config:{securityClass:'operator'},schema:{params:ProviderParamsSchema,querystring:{type:'object',properties:{endpoint:{type:'string',maxLength:2048},model:{type:'string',maxLength:256}},additionalProperties:false},response:{200:{type:'object',properties:{reasoningEfforts:{type:'array',items:{type:'string'}}},required:['reasoningEfforts'],additionalProperties:false},403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request,reply)=>{
@@ -269,15 +259,11 @@ export function registerAdminRoutes(server: FastifyInstance, app: HarnessApplica
     }
   });
 
-  // Legacy GET /api/v1/providers/:providerId/models — already handled as canonical, but keep alias behavior
-  // (canonical already covers it, so wrapper is the canonical itself)
-
   // GET /api/v1/providers/:providerId/connection — metadata/auth readiness only (does NOT infer)
   server.get('/api/v1/providers/:providerId/connection',{config:{securityClass:'operator'},schema:{params:ProviderParamsSchema,querystring:{type:'object',properties:{endpoint:{type:'string',maxLength:2048},model:{type:'string',maxLength:256}},additionalProperties:false},response:{200:{type:'object',properties:{connected:{type:'boolean'},endpoint:{type:'string'},models:{type:'array',items:{type:'string'}},reasoningEfforts:{type:'array',items:{type:'string'}},error:{type:'string'}},required:['connected','endpoint','models','reasoningEfforts'],additionalProperties:false},403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request,reply)=>{
     try {
       const providerId=(request.params as {providerId:string}).providerId;
       const query=request.query as {endpoint?:string;model?:string} | undefined;
-      // Do NOT call probe; just listModels / credentialStatus / reasoningLevels
       const result=await app.testProviderConnection({id:providerId,...(query?.endpoint?{endpoint:query.endpoint}:{}),...(query?.model?{model:query.model}:{})});
       return result;
     } catch (error) {

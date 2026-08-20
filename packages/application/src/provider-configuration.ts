@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import type { HarnessDatabase } from '../../persistence/src/index.js';
 import { isApprovedCredentialOrigin, normalizeProviderOrigin, resolveProviderProfile, type ProviderCredentialSource, type ResolvedProviderProfile } from '../../providers/src/origin-policy.js';
 import { WEB_SEARCH_PROVIDER_IDS, type WebSearchProviderId } from '../../web-search/src/index.js';
-import type { MockProfile, RunConfig } from '../../contracts/src/index.js';
+import type { MockProfile, RunConfig, RunView, InvocationReason } from '../../contracts/src/index.js';
 import { ValidationError } from './errors.js';
 import type { HarnessExtensionRegistry } from '../../extensions/src/registry.js';
 import type { ProviderAdapter } from '../../providers/src/types.js';
@@ -19,6 +19,13 @@ import { canonicalProviderId, providerEnvironmentKey } from '../../providers/src
 import type { CustomProviderMutation, ProviderCapabilityProbeInput, ProviderModelSummary, ProviderProbeResult, ProviderSummary } from '../../contracts/src/providers.js';
 import type { PiProviderRuntime } from './provider-runtime/pi-provider-runtime.js';
 import { createCustomOpenAIProvider } from '../../providers/src/pi/custom-provider.js';
+
+export function reasonToRole(reason?: string): 'chair' | 'monitor' | null {
+  if (!reason) return null;
+  if (reason === 'chair' || reason.startsWith('chair_')) return 'chair';
+  if (reason === 'monitor') return 'monitor';
+  return null;
+}
 
 export type ProviderProbeInput = { id?: string; mode?: 'mock'|'provider'; mockProfile?: MockProfile; endpoint?: string | undefined; credentialSource?: ProviderCredentialSource | undefined; apiKey?: string | undefined; credentialProfileId?: string | undefined; model?: string | undefined; reasoningEffort?: string | undefined };
 
@@ -513,5 +520,15 @@ export class ProviderConfigurationService {
       if (error instanceof Error && 'code' in error) throw error;
       throw Object.assign(new Error(error instanceof Error ? error.message : 'Provider capability probe failed.'), { code: 'provider_capability_error' });
     }
+  }
+
+  resolveModelFor(run: RunView, delegateId?: string, reason?: string): string {
+    if (delegateId && run.config.delegateModels?.[delegateId]) {
+      return run.config.delegateModels[delegateId]!;
+    }
+    const role = reasonToRole(reason);
+    if (role === 'chair' && run.config.roleModels?.chair) return run.config.roleModels.chair;
+    if (role === 'monitor' && run.config.roleModels?.monitor) return run.config.roleModels.monitor;
+    return run.config.provider.model;
   }
 }

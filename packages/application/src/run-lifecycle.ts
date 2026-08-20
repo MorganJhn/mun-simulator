@@ -159,9 +159,9 @@ export class RunLifecycleService {
 
   private engineFor(config:RunConfig, explicitApiKey?: string, runId?: string):SimulationEngine {
     if (this.engineFactory) return this.engineFactory(config);
-    if (config.mode === 'mock') return new SimulationEngine(this.store, new DeterministicMockAdapter(config.mockProfile, { ...(config.mockScripting ?? {}), ...(process.env.MUN_E2E_HOLD_SEED ? { holdSeed: process.env.MUN_E2E_HOLD_SEED, holdMs: Number(process.env.MUN_E2E_HOLD_MS ?? 3000) } : {}) }), this.spine, undefined, this.extensions);
+    if (config.mode === 'mock') return new SimulationEngine(this.store, new DeterministicMockAdapter(config.mockProfile, { ...(config.mockScripting ?? {}), ...(process.env.MUN_E2E_HOLD_SEED ? { holdSeed: process.env.MUN_E2E_HOLD_SEED, holdMs: Number(process.env.MUN_E2E_HOLD_MS ?? 3000) } : {}) }), this.spine, undefined, this.extensions, this.providerConfig);
     const fallback = this.providerConfig.createAdapter(config.provider, explicitApiKey);
-    if (!runId) return new SimulationEngine(this.store, fallback, this.spine, undefined, this.extensions);
+    if (!runId) return new SimulationEngine(this.store, fallback, this.spine, undefined, this.extensions, this.providerConfig);
     const scenario = this.store.scenario(runId);
     const routes = new Map<string, import('../../providers/src/types.js').ProviderAdapter>();
     const adapters = new Map<string, import('../../providers/src/types.js').ProviderAdapter>();
@@ -173,7 +173,7 @@ export class RunLifecycleService {
       if (!adapter) { adapter = this.providerConfig.createProfileAdapter(type.providerProfileId, config.provider); adapters.set(type.providerProfileId, adapter); }
       routes.set(delegate.id, adapter);
     }
-    return new SimulationEngine(this.store, new DelegationRoutingAdapter(fallback, routes), this.spine, undefined, this.extensions);
+    return new SimulationEngine(this.store, new DelegationRoutingAdapter(fallback, routes), this.spine, undefined, this.extensions, this.providerConfig);
   }
   private engine(run:RunView):SimulationEngine { const cached=this.engines.get(run.id);if(cached)return cached;const engine=this.engineFor(run.config,undefined,run.id);this.engines.set(run.id,engine);return engine; }
 

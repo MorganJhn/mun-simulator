@@ -16,6 +16,7 @@ import { reasonForActivityType, windowKindForReason } from '../../domain/src/inv
 import { settleActivities, STOP_NOW_REASON, type ActivitySettlement } from './execution.js';
 import type { RuntimeEventService } from './runtime-event-service.js';
 import type { HarnessExtensionRegistry } from '../../extensions/src/index.js';
+import type { ProviderConfigurationService } from './provider-configuration.js';
 import type { ProviderAdapter, ProviderCallResult, ProviderMessage } from '../../providers/src/index.js';
 import type { DelegateControlService } from './delegate-control-service.js';
 import { AttemptLifecycleService, type AttemptContext } from './execution/attempt-lifecycle.js';
@@ -53,6 +54,7 @@ export class ActivityExecutor {
     private readonly provider: ProviderAdapter,
     private readonly delegateControl: DelegateControlService | undefined = undefined,
     extensions?: HarnessExtensionRegistry,
+    providerConfig?: ProviderConfigurationService,
   ) {
     const repo = new SqliteActivityRepository(store.db);
     const documents = new SqliteDocumentRepository(store.db);
@@ -66,7 +68,7 @@ export class ActivityExecutor {
     this.attempts = attempts;
     this.memory = new MemoryWriteService(store, spine);
     this.prompts = new PromptContextBuilder(store, documents, () => this.roomContextOverride);
-    this.providerInvocation = new ProviderInvocationService(store, spine, provider, this.trace, extensions);
+    this.providerInvocation = new ProviderInvocationService(store, spine, provider, this.trace, extensions, providerConfig);
     // The tool-loop↔participation cycle is broken the same way: the loop
     // opens windows through a call-time callback into this service.
     let participation!: ParticipationExecutionService;

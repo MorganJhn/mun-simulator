@@ -25,6 +25,7 @@ import type { TraceLifecycleService } from './trace-lifecycle.js';
 import { choosePreparationTask } from '../preparation-orchestration.js';
 import type { HarnessExtensionRegistry } from '../../../extensions/src/index.js';
 import { toolCatalogView } from './tool-catalog-view.js';
+import type { ProviderConfigurationService } from '../provider-configuration.js';
 import { delegationTypeFor } from '../../../domain/src/scenario-policy.js';
 
 export type ActivityLinks = { attemptId: string; activityId: string; invocationId?: string };
@@ -38,6 +39,7 @@ export class ProviderInvocationService {
   /** §18: the immutable catalog view for domain classification (undefined
    * = core-only); the registry itself stays app-owned for handler dispatch. */
   private readonly catalog: import('../../../domain/src/tools.js').ToolCatalogView | undefined;
+  private readonly providerConfig: ProviderConfigurationService | undefined;
 
   constructor(
     private readonly store: HarnessDatabase,
@@ -45,8 +47,10 @@ export class ProviderInvocationService {
     private readonly provider: ProviderAdapter,
     private readonly trace: TraceLifecycleService,
     private readonly extensions?: HarnessExtensionRegistry,
+    providerConfig?: ProviderConfigurationService,
   ) {
     this.catalog = toolCatalogView(this.extensions);
+    this.providerConfig = providerConfig;
   }
 
   async invoke(run: RunView, delegate: DelegateView, reason: InvocationReason, continuation: number, opportunityId: string, messages: ProviderMessage[], executed: Set<string>, availableToolNames = toolsFor(reason), perRequestTimeoutMs = run.config.provider.timeoutSeconds * 1000, links?: ActivityLinks, ctx?: AttemptContext): Promise<ProviderCallResult> {
@@ -96,7 +100,8 @@ export class ProviderInvocationService {
       // reset and the system listener observations advance the notebook
       // revision outside the visible message history.
       const memoryRevisions = { research: this.store.readMemory('research', run.id, delegate.id).revision, notebook: this.store.readMemory('notebook', run.id, delegate.id).revision };
-      const input = { runSeed: run.seed, delegateId: delegate.id, country: delegate.country, reason, continuation, opportunityId, messages: invocationMessages, allowedToolNames, reasoningEffort: run.config.provider.reasoningEffort, signal, deadlineAt, perRequestTimeoutMs, correlationId: invocationId, maxAttempts: run.config.provider.maxAttempts ?? 3, streamingIdleTimeoutMs: (run.config.provider.streamingIdleTimeoutSeconds ?? 60) * 1000, memoryRevisions, ...(sessionPhase === 'preparation' ? { onEvent: (event: import('../../../providers/src/index.js').ProviderStreamEvent) => { const next = (streamBuffers.get(event.channel) ?? '') + event.content; streamBuffers.set(event.channel, next); if (event.channel === 'tool') flushStream(event.channel); else { flushStream(event.channel); if ((streamBuffers.get(event.channel) ?? '').length > 0) scheduleTimedFlush(event.channel as 'output' | 'reasoning'); } } } : {}), tools: allowedToolNames.map((name) => ({ type: 'function' as const, function: { name, strict: true, parameters: flattenUnionObjectSchema((ToolSchemas[name] ?? registry?.toolByName(name)?.manifest.inputSchema) as JsonSchema) } })) };
+      const resolvedModel = this.providerConfig?.resolveModelFor(run, delegate.id, reason) ?? run.config.provider.model;
+      const input = { runSeed: run.seed, delegateId: delegate.id, country: delegate.country, reason, continuation, opportunityId, messages: invocationMessages, allowedToolNames, model: resolvedModel, reasoningEffort: run.config.provider.reasoningEffort, signal, deadlineAt, perRequestTimeoutMs, correlationId: invocationId, maxAttempts: run.config.provider.maxAttempts ?? 3, streamingIdleTimeoutMs: (run.config.provider.streamingIdleTimeoutSeconds ?? 60) * 1000, memoryRevisions, ...(sessionPhase === 'preparation' ? { onEvent: (event: import('../../../providers/src/index.js').ProviderStreamEvent) => { const next = (streamBuffers.get(event.channel) ?? '') + event.content; streamBuffers.set(event.channel, next); if (event.channel === 'tool') flushStream(event.channel); else { flushStream(event.channel); if ((streamBuffers.get(event.channel) ?? '').length > 0) scheduleTimedFlush(event.channel as 'output' | 'reasoning'); } } } : {}), tools: allowedToolNames.map((name) => ({ type: 'function' as const, function: { name, strict: true, parameters: flattenUnionObjectSchema((ToolSchemas[name] ?? registry?.toolByName(name)?.manifest.inputSchema) as JsonSchema) } })) };
       this.store.setInvocationPayload(invocationId, JSON.stringify({ opportunityId, continuation, promptTemplateVersion: PROMPT_TEMPLATE_VERSION, messages: invocationMessages, allowedToolNames }));
       assertActive(signal);
       const counted = await this.provider.countTokens({ text: JSON.stringify(input) });
@@ -107,7 +112,7 @@ export class ProviderInvocationService {
       // too — the engine settles a hard-stopped preparation delegate to the
       // review hold instead of failing the run.
       if (level === 'hard_stop') throw Object.assign(new Error(`The ${sessionPhase === 'conference' ? 'conference session' : 'preparation session'} reached the recall limit.`), { code: 'context_hard_stop', delegateId: delegate.id });
-      invocationNode = ctx && links ? this.trace.invocationNode(ctx, links.activityId, `Provider invocation ${continuation + 1}`, { invocationId, model: run.config.provider.model, reason }) : null;
+      invocationNode = ctx && links ? this.trace.invocationNode(ctx, links.activityId, `Provider invocation ${continuation + 1}`, { invocationId, model: resolvedModel, reason }) : null;
       if (invocationNode && links) this.invocationNodes.set(links.activityId, invocationNode);
       contextNode = ctx && links && invocationNode ? this.trace.childNode(ctx, links.activityId, invocationNode, 'context_delivery', 'Context delivered', { estimatedTokens, level }) : null;
       assertActive(signal);
@@ -259,13 +264,14 @@ export class ProviderInvocationService {
         try {
           const signal = ctx?.signal ?? new AbortController().signal;
           const deadlineAt = ctx?.deadlineAt ?? Date.now() + run.config.provider.opportunityTimeoutSeconds * 1000;
+          const judgeModel = this.providerConfig?.resolveModelFor(run, delegate.id, 'monitor') ?? run.config.provider.model;
           const judge = await this.provider.complete({
             runSeed: run.seed, delegateId: delegate.id, country: delegate.country, reason, continuation, opportunityId,
             // §LLM-monitor: NEVER pass tools (even an empty array) — the
             // opencode gateway treats `tools: []` + `tool_choice: auto` as
             // tool-required mode and streams reasoning with NO content.
             messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: survey }],
-            reasoningEffort: 'low', maxOutputTokens: judgeFormat === 'freeform' ? 600 : 400, correlationId: `${invocationId}-judge`,
+            model: judgeModel, reasoningEffort: 'low', maxOutputTokens: judgeFormat === 'freeform' ? 600 : 400, correlationId: `${invocationId}-judge`,
             signal, deadlineAt, perRequestTimeoutMs: Math.min(run.config.provider.timeoutSeconds * 1000, 30_000), maxAttempts: 1,
           });
           const nudge = judge.content.trim();

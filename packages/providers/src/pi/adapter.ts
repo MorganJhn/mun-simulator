@@ -345,11 +345,12 @@ export class PiProviderAdapter implements ProviderAdapter {
   }
 
   async complete(input: ProviderCallInput): Promise<ProviderCallResult> {
-    const model = this.options.models.getModel(this.options.providerId, this.options.modelId);
+    const effectiveModelId = input.model ?? this.options.modelId;
+    const model = this.options.models.getModel(this.options.providerId, effectiveModelId);
     if (!model) {
       throw new ProviderHttpError(
         PROVIDER_FAILURE_CODES.configuration,
-        `Provider model is not installed: ${this.options.providerId}/${this.options.modelId}.`,
+        `Provider model is not installed: ${this.options.providerId}/${effectiveModelId}.`,
       );
     }
     const provider = this.options.models.getProvider(this.options.providerId);

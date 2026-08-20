@@ -3,19 +3,22 @@ import { ChevronRight } from 'lucide-react';
 import { FilesIcon } from '@phosphor-icons/react/dist/csr/Files';
 import type { CommitteeDocumentView, Delegate } from '../../types.js';
 import { documentStatusTone, toDocumentSummary } from '../../view-models/documents.js';
-import { StatusIndicator } from '../primitives.js';
+import { prefetchDocument } from '../../api/workspace-queries.js';
+import { SkeletonRows, StatusIndicator } from '../primitives.js';
 import { WorkspaceQuietState } from './WorkspaceQuietState.js';
 
 export type DocumentsSurfaceProps = {
   documents: CommitteeDocumentView[];
   delegates: Delegate[];
   onSelectDocument: (documentId: string) => void;
+  isLoading?: boolean;
+  runId?: string | undefined;
 };
 
 /** Documents landing surface (ui-revamp §9.5): grouped dense rows with
  * status, revision, visibility, sponsors — a first-class workspace, not a
  * left-rail list. Public View renders only backend-visible documents. */
-export function DocumentsSurface({ documents, delegates, onSelectDocument }: DocumentsSurfaceProps) {
+export function DocumentsSurface({ documents, delegates, onSelectDocument, isLoading, runId }: DocumentsSurfaceProps) {
   const groups = useMemo(() => {
     const byStatus = new Map<string, CommitteeDocumentView[]>();
     for (const document of documents) {
@@ -34,6 +37,14 @@ export function DocumentsSurface({ documents, delegates, onSelectDocument }: Doc
 
   const countryOf = (delegateId: string | null): string =>
     delegates.find((delegate) => delegate.id === delegateId)?.country ?? '—';
+
+  if (isLoading) {
+    return (
+      <div className="ws-surface ws-surface--documents">
+        <SkeletonRows rows={5} />
+      </div>
+    );
+  }
 
   if (documents.length === 0) {
     return (
@@ -58,7 +69,7 @@ export function DocumentsSurface({ documents, delegates, onSelectDocument }: Doc
               const vm = toDocumentSummary(document);
               const tone = documentStatusTone(document);
               return (
-                <button key={document.id} type="button" className="documents-surface__row" onClick={() => onSelectDocument(document.id)}>
+                <button key={document.id} type="button" className="documents-surface__row" onClick={() => onSelectDocument(document.id)} onMouseEnter={() => { if (runId) prefetchDocument(runId, document.id); }}>
                   <div className="documents-surface__identity">
                     <span className="documents-surface__title">{vm.typeLabel}</span>
                     <span className="documents-surface__type">{vm.workflowLabel} · created step {document.createdStepSeq}</span>

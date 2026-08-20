@@ -26,6 +26,7 @@ export type ProceedingsSurfaceProps = {
   onSelectMotion: (motionId: string) => void;
   onSelectDelegate: (delegateId: string) => void;
   onSelectStep: (stepId: string, step: number) => void;
+  onSelectCorrespondence?: (step: number, stepId: string) => void;
   jumpRequest: { step: number; nonce: number } | undefined;
   /** §audit PERF-15: paged stream — "load earlier" appends the previous
    * page of stream moments to the workspace's loaded set. */
@@ -56,7 +57,7 @@ export type ProceedingsSurfaceProps = {
 /** The Proceedings center surface (ui-revamp §9.2): session bar + toolbar +
  * step-grouped stream. The stream remains the official narrative center. */
 function ProceedingsSurfaceInner(props: ProceedingsSurfaceProps) {
-  const { run, stepsVm, moments, delegates, live, density, expandedSteps, onToggleStep, selectedActivityId, selectedEventId, cursor, session, sessionCount, onReturnLive, onSelectActivity, onSelectPublicEvent, onSelectMotion, onSelectDelegate, onSelectStep, jumpRequest } = props;
+  const { run, stepsVm, moments, delegates, live, density, expandedSteps, onToggleStep, selectedActivityId, selectedEventId, cursor, session, sessionCount, onReturnLive, onSelectActivity, onSelectPublicEvent, onSelectMotion, onSelectDelegate, onSelectStep, onSelectCorrespondence, jumpRequest } = props;
 
   // Local follow-latest (per run); the caller is notified on change.
   const [followLatest, setFollowLatest] = useState(true);
@@ -107,6 +108,7 @@ function ProceedingsSurfaceInner(props: ProceedingsSurfaceProps) {
         onSelectMotion={onSelectMotion}
         onSelectDelegate={onSelectDelegate}
         onSelectStep={onSelectStep}
+        onSelectCorrespondence={onSelectCorrespondence}
         jumpRequest={jumpRequest}
         hasEarlier={props.hasEarlier}
         historyCapReached={props.historyCapReached}

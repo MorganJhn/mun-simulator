@@ -1,6 +1,6 @@
 import { History, X } from 'lucide-react';
 import { sessionCloseReasonLabel, type SessionHistoryEntry } from '../../view-models/sessionHistory.js';
-import { DefinitionList, EmptyState, SectionHeader, StatusIndicator } from '../primitives.js';
+import { DefinitionList, EmptyState, SectionHeader, SkeletonRows, StatusIndicator } from '../primitives.js';
 import '../../styles/workspace.css';
 
 /** Right-inspector surface for previous committee sessions (ui-revamp
@@ -11,6 +11,7 @@ import '../../styles/workspace.css';
 export type SessionHistoryPanelProps = {
   sessions: SessionHistoryEntry[];
   onClose: () => void;
+  isLoading?: boolean;
 };
 
 function formatDuration(totalSeconds: number): string {
@@ -48,7 +49,7 @@ function SessionRow({ entry }: { entry: SessionHistoryEntry }) {
 }
 
 /** Session history inspector: opens via the workspace header Sessions entry. */
-export function SessionHistoryPanel({ sessions, onClose }: SessionHistoryPanelProps) {
+export function SessionHistoryPanel({ sessions, onClose, isLoading }: SessionHistoryPanelProps) {
   const openCount = sessions.reduce((total, entry) => total + (entry.status === 'open' ? 1 : 0), 0);
   return (
     <section className="inspector" aria-label="Session history inspector">
@@ -61,7 +62,9 @@ export function SessionHistoryPanel({ sessions, onClose }: SessionHistoryPanelPr
         </span>
       </header>
       <div className="inspector__body">
-        {sessions.length === 0 ? (
+        {isLoading ? (
+          <SkeletonRows rows={5} />
+        ) : sessions.length === 0 ? (
           <EmptyState
             icon={<History size={22} />}
             title="No sessions yet"

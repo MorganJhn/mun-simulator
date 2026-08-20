@@ -25,7 +25,7 @@ import { useRunHealth } from '../api/runs-queries.js';
 import { workspaceFamily, workspaceKeys } from '../api/query-keys.js';
 import { useChairCapabilities } from '../api/chair-queries.js';
 import { useDocuments } from '../api/document-queries.js';
-import { useGrantOptions, useParticipation } from '../api/participation-queries.js';
+import { useDirectNotes, useGrantOptions, useParticipation } from '../api/participation-queries.js';
 import { useSubstream, useSubstreams } from '../api/substream-queries.js';
 import { traceStatus, type TraceNodeVm, type ActivityTraceVm } from '../committeeWorkspace.model.js';
 import { activityTraceSummary, buildV2TraceTree } from '../traceTree.v2.js';
@@ -54,6 +54,7 @@ import { MotionInspector } from './MotionInspector.js';
 import { DocumentInspector } from './DocumentInspector.js';
 import { ParticipationInspector } from './ParticipationInspector.js';
 import { SideSheet } from './primitives.js';
+import { EmptyState, SkeletonRows } from './primitives.js';
 import { Button } from './ui/button.js';
 import { WorkspaceResourceNav } from './workspace/WorkspaceResourceNav.js';
 import { ParticipationSummary } from './workspace/ParticipationSummary.js';
@@ -66,6 +67,7 @@ import { DocumentWorkspaceSurface } from './workspace/DocumentWorkspaceSurface.j
 import { PreparationSurface } from './workspace/PreparationSurface.js';
 import { WorkspaceHeader } from './workspace/WorkspaceHeader.js';
 import { JourneySurface } from './workspace/JourneySurface.js';
+import { CorrespondenceThread } from './workspace/CorrespondenceThread.js';
 import '../styles/workspace.css';
 import '../styles/app-workspace.css';
 
@@ -193,6 +195,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const [expandedSteps, setExpandedSteps] = useState<Set<number>>(new Set());
   const [collapsedSteps, setCollapsedSteps] = useState<Set<number>>(new Set());
   const [jumpRequest, setJumpRequest] = useState<{ step: number; nonce: number } | undefined>(undefined);
+  const [correspondenceStep, setCorrespondenceStep] = useState<{ step: number; stepId: string } | undefined>(undefined);
   const previousActivityRef = useRef<string | undefined>(undefined);
   const pendingFocusRef = useRef<string | undefined>(undefined);
   const pendingReasoningFocusRef = useRef<string | undefined>(undefined);
@@ -619,7 +622,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
       return <ParticipationInspector item={item} loading={participation.loading} runId={runId ?? ''} stepSeq={run?.stepSeq ?? 0} phase={run?.phase ?? ''} activeSessionId={stateQ.data?.activeSession?.id ?? null} onClose={closeInspector} />;
     }
     if (selection.kind === 'sessions') {
-      return <SessionHistoryPanel sessions={sessionHistory} onClose={closeInspector} />;
+      return <SessionHistoryPanel sessions={sessionHistory} onClose={closeInspector} isLoading={eventsQ.isLoading} />;
     }
     return <EmptyInspectorState />;
   })();
@@ -761,6 +764,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
               onSelectionChange({ kind: 'step', stepId });
               setControlsOpen(false);
             }}
+            onSelectCorrespondence={(step, stepId) => setCorrespondenceStep({ step, stepId })}
             jumpRequest={jumpRequest}
             hasEarlier={pagedStream.hasEarlier}
             historyCapReached={pagedStream.historyCapReached}
@@ -813,7 +817,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
         );
       }
       case 'documents':
-        return <DocumentsSurface documents={documents} delegates={delegates} onSelectDocument={(documentId) => navigateSurface({ kind: 'document', documentId })} />;
+        return <DocumentsSurface documents={documents} delegates={delegates} onSelectDocument={(documentId) => navigateSurface({ kind: 'document', documentId })} isLoading={documentsQ.isLoading} runId={runId ?? undefined} />;
       case 'document':
         return (
           <DocumentWorkspaceSurface
@@ -902,6 +906,8 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
         </SideSheet>
       ) : null}
 
+      <CorrespondenceSheet runId={runId} step={correspondenceStep} delegates={delegates} onClose={() => setCorrespondenceStep(undefined)} />
+
       {narrow && !preparing ? (
         <SideSheet
           open={controlsOpen}
@@ -940,6 +946,16 @@ type InvocationShim = {
   created_at: string;
   step_seq?: number;
 };
+
+function CorrespondenceSheet({ runId, step, delegates, onClose }: { runId: string | undefined; step: { step: number; stepId: string } | undefined; delegates: import('../types.js').Delegate[]; onClose: () => void }) {
+  const notesQ = useDirectNotes(runId);
+  const notes = useMemo(() => (notesQ.data ?? []).filter((n) => n.committed_step_id === step?.stepId), [notesQ.data, step?.stepId]);
+  return (
+    <SideSheet open={step !== undefined} onClose={onClose} title={step ? `Correspondence · Step ${step.step}` : 'Correspondence'} subtitle={step ? `Private notes committed in this interval` : undefined}>
+      {notesQ.isLoading ? <SkeletonRows rows={3} /> : notes.length === 0 ? <EmptyState title="No correspondence in this interval" text="No private notes were committed during this step." /> : <CorrespondenceThread notes={notes} delegates={delegates} />}
+    </SideSheet>
+  );
+}
 
 function surfaceActionFor(next: WorkspaceSurface): Parameters<typeof workspaceSurfaceReducer>[1] {
   switch (next.kind) {

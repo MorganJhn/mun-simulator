@@ -11,6 +11,7 @@ export function useDocuments(runId: string | undefined) {
     queryKey: workspaceKeys.documents(runId ?? ''),
     queryFn: () => apiRequest<CommitteeDocumentView[]>(`/api/v2/runs/${runId}/documents`),
     enabled: Boolean(runId),
+    staleTime: 30_000,
     refetchInterval: 2000,
   });
 }

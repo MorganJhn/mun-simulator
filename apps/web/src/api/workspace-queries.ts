@@ -3,6 +3,8 @@ import { useQuery, useQueries, type UseQueryResult } from '@tanstack/react-query
 import type {
   ActivityDetail,
   ActivityTraceResponse,
+  CommitteeDocumentRevisionView,
+  CommitteeDocumentView,
   ContextReading,
   Delegate,
   DelegateDebug,
@@ -525,6 +527,22 @@ export function prefetchActivityInspector(runId: string, activityId: string): vo
     queryClient.prefetchQuery({
       queryKey: workspaceKeys.activityTrace(runId, activityId),
       queryFn: () => apiRequest<ActivityTraceResponse>(`/api/v2/runs/${runId}/activities/${activityId}/trace`),
+      staleTime: 30_000,
+    }),
+  ]);
+}
+
+/** Warm document + revisions before selection (hover prefetch). */
+export function prefetchDocument(runId: string, documentId: string): void {
+  void Promise.all([
+    queryClient.prefetchQuery({
+      queryKey: workspaceKeys.document(runId, documentId),
+      queryFn: () => apiRequest<CommitteeDocumentView>(`/api/v2/runs/${runId}/documents/${documentId}`),
+      staleTime: 30_000,
+    }),
+    queryClient.prefetchQuery({
+      queryKey: workspaceKeys.documentRevisions(runId, documentId),
+      queryFn: () => apiRequest<CommitteeDocumentRevisionView[]>(`/api/v2/runs/${runId}/documents/${documentId}/revisions`),
       staleTime: 30_000,
     }),
   ]);

@@ -39,6 +39,7 @@ export function useDirectNotes(runId: string | undefined, delegateId?: string) {
     queryKey: workspaceKeys.notes(runId ?? '', delegateId),
     queryFn: () => apiRequest<DirectNoteView[]>(`/api/v2/runs/${runId}/notes${delegateId ? `?delegateId=${encodeURIComponent(delegateId)}` : ''}`),
     enabled: Boolean(runId),
+    staleTime: 10_000,
     refetchInterval: 2_000,
   });
 }

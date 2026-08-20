@@ -75,8 +75,8 @@ export class ProviderConfigurationService {
     const envValue = envKey ? process.env[envKey]?.trim() || undefined : undefined;
     if (envValue) return envValue;
     if (canonical === 'opencode-go') {
-      const legacy = process.env.OPENCODE_GO_API_KEY?.trim() || undefined;
-      if (legacy) return legacy;
+      const legacyAlias = process.env.OPENCODE_API_KEY?.trim() || undefined;
+      if (legacyAlias) return legacyAlias;
     }
     return this.store.setting(`provider.credential.${canonical}`)?.value ?? (canonical === 'opencode-go' ? this.store.setting('provider.opencode-go-v1.api-key')?.value : undefined) ?? (canonical === 'custom-openai' ? this.store.setting('provider.generic-openai.api-key')?.value : undefined);
   }
@@ -249,9 +249,9 @@ export class ProviderConfigurationService {
     const envKeyName = providerEnvironmentKey(canonical);
     const envValue = envKeyName ? process.env[envKeyName]?.trim() || undefined : undefined;
     const storedCred = this.store.setting(`provider.credential.${canonical}`) ?? (canonical === 'opencode-go' ? this.store.setting('provider.opencode-go-v1.api-key') : undefined) ?? (canonical === 'custom-openai' ? this.store.setting('provider.generic-openai.api-key') : undefined);
-    // Also check legacy alias for env var OPENCODE_GO_API_KEY for opencode-go
-    const legacyEnv = canonical === 'opencode-go' ? process.env.OPENCODE_GO_API_KEY?.trim() || undefined : undefined;
-    const effectiveEnv = envValue ?? legacyEnv;
+    // Legacy alias: OPENCODE_API_KEY still authenticates opencode-go (primary is OPENCODE_GO_API_KEY)
+    const legacyAliasEnv = canonical === 'opencode-go' && envKeyName !== 'OPENCODE_API_KEY' ? process.env.OPENCODE_API_KEY?.trim() || undefined : undefined;
+    const effectiveEnv = envValue ?? legacyAliasEnv;
     const credentialOrigin: 'environment' | 'settings' | 'none' = effectiveEnv ? 'environment' : storedCred ? 'settings' : 'none';
     const apiKey = effectiveEnv ?? storedCred?.value;
     const apiKeyConfigured = Boolean(apiKey) && isApprovedCredentialOrigin(endpoint);

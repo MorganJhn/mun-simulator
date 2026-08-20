@@ -55,7 +55,8 @@ describeOrSkip('Pi bridge overhead (RUN_PERF=1)', () => {
     const p95 = durations[Math.floor(durations.length * 0.95)]!;
     const avg = durations.reduce((a, b) => a + b, 0) / durations.length;
     console.log(`Pi bridge overhead: ${iterations} conversions of 100 messages`);
-    console.log(`  p50=${p50!.toFixed(3)}ms p95=${p95!.toFixed(3)}ms avg=${avg.toFixed(3)}ms min=${durations[0]!.toFixed(3)}ms max=${durations[durations.length - 1]!.toFixed(3)}ms`);
+    // performance is global in Node 20+ and vitest; no import needed
+    console.log(`  p50=${p50.toFixed(3)}ms p95=${p95.toFixed(3)}ms avg=${avg.toFixed(3)}ms min=${durations[0]!.toFixed(3)}ms max=${durations[durations.length - 1]!.toFixed(3)}ms`);
     console.log(`  target p95 ≤10 ms: ${p95 <= 10 ? 'PASS' : 'EXCEEDS (investigate)'}`);
     // No assertion — opt-in benchmark only; CI must not flake on timing.
   });

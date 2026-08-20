@@ -57,9 +57,8 @@ class EnvironmentFirstCredentialStore implements CredentialStore {
 
   async read(providerId: string, options?: AuthOperationOptions): Promise<Credential | undefined> {
     options?.signal?.throwIfAborted();
-    const environmentKey = providerEnvironmentKey(providerId);
-    const environmentValue = environmentKey === undefined ? undefined : process.env[environmentKey];
-    if (environmentValue?.trim()) return { type: 'api_key', key: environmentValue };
+    const envValue = resolveProviderEnvValue(providerId);
+    if (envValue) return { type: 'api_key', key: envValue };
     return this.stored.read(providerId, options);
   }
 
@@ -79,6 +78,20 @@ class EnvironmentFirstCredentialStore implements CredentialStore {
     return this.stored.delete(providerId, options);
   }
 }
+
+function resolveProviderEnvValue(providerId: string): string | undefined {
+  const canonical = canonicalProviderId(providerId);
+  const environmentKey = providerEnvironmentKey(canonical);
+  const primary = environmentKey === undefined ? undefined : process.env[environmentKey]?.trim() || undefined;
+  if (primary) return primary;
+  // Legacy alias: OPENCODE_API_KEY still authenticates opencode-go (canonical env is OPENCODE_GO_API_KEY)
+  if (canonical === 'opencode-go') {
+    const legacy = process.env.OPENCODE_API_KEY?.trim() || undefined;
+    if (legacy) return legacy;
+  }
+  return undefined;
+}
+
 
 function configurationError(message: string): ProviderHttpError {
   return new ProviderHttpError(PROVIDER_FAILURE_CODES.configuration, message);
@@ -199,8 +212,7 @@ export class PiProviderRuntime {
 
   async credentialStatus(providerId: string): Promise<CredentialStatus> {
     const canonical = this.canonicalInstalledProviderId(providerId);
-    const environmentKey = providerEnvironmentKey(canonical);
-    const environmentValue = environmentKey === undefined ? undefined : process.env[environmentKey];
+    const environmentValue = resolveProviderEnvValue(canonical);
     const row = this.storedCredentialRow(canonical);
     const stored = await this.credentials.read(canonical);
     const source: ProviderCredentialSource = environmentValue?.trim()
@@ -220,9 +232,8 @@ export class PiProviderRuntime {
 
   private async effectiveCredential(providerId: string, signal: AbortSignal): Promise<string | undefined> {
     signal.throwIfAborted();
-    const environmentKey = providerEnvironmentKey(providerId);
-    const environmentValue = environmentKey === undefined ? undefined : process.env[environmentKey];
-    if (environmentValue?.trim()) return environmentValue;
+    const envValue = resolveProviderEnvValue(providerId);
+    if (envValue) return envValue;
     const credential = await this.credentials.read(providerId, { signal });
     signal.throwIfAborted();
     if (credential?.type === 'api_key' && credential.key?.trim()) return credential.key;

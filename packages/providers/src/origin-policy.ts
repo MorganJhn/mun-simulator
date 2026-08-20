@@ -12,7 +12,7 @@
  *      - 'explicit_dev' — caller-supplied apiKey, loopback/dev origins only,
  *                         never persisted by the application layer.
  * 3. Redirects never forward privileged credentials (the adapter rejects all
- *    redirects with `redirect: 'error'` — see OpenCodeGoAdapter).
+ *    redirects with `redirect: 'manual'` — see `originLockedFetch` in `pi/custom-provider.ts`).
  * 4. The final endpoint used for a credentialed request satisfies the
  *    allowlist at request-construction time.
  */

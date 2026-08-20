@@ -105,8 +105,11 @@ function originLockedFetch(baseUrl: string, injectedKeylessApiKey: boolean, dele
   return async (input, init) => {
     const target = new URL(input instanceof Request ? input.url : input.toString());
     if (target.origin !== allowedOrigin) {
-      throw Object.assign(new Error('Custom provider inference cannot leave its configured origin.'), {
-        code: 'provider_origin_forbidden',
+      // Return synthetic 403 so Pi surfaces provider_origin_forbidden via HTTP error path
+      // (throwing is wrapped as "Connection error." by the OpenAI SDK and loses the code)
+      return new Response(JSON.stringify({ error: { code: 'provider_origin_forbidden', message: 'Custom provider inference cannot leave its configured origin.' } }), {
+        status: 403,
+        headers: { 'content-type': 'application/json' },
       });
     }
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
@@ -119,15 +122,14 @@ function originLockedFetch(baseUrl: string, injectedKeylessApiKey: boolean, dele
     const response = await delegate(input, { ...init, headers, redirect: 'manual' });
     if (response.status >= 300 && response.status < 400) {
       void response.body?.cancel();
-      throw Object.assign(new Error('Custom provider inference redirects are not allowed.'), {
-        code: 'provider_redirect',
-        status: response.status,
+      return new Response(JSON.stringify({ error: { code: 'provider_origin_forbidden', message: `Custom provider inference redirects are not allowed (status ${response.status}).` } }), {
+        status: 403,
+        headers: { 'content-type': 'application/json' },
       });
     }
     return response;
   };
 }
-
 function normalizeCallerAuthHeaders(headers: StreamOptions['headers']): {
   headers: StreamOptions['headers'];
   callerAuthorized: boolean;

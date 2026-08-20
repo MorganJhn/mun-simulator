@@ -12,8 +12,8 @@ import { HarnessApplication } from '../../packages/application/src/index.js';
 import { buildServer } from '../../apps/api/src/server.js';
 import { assertProviderBaseUrlAllowed } from '../../packages/providers/src/origin-policy.js';
 import { createCustomOpenAIProvider } from '../../packages/providers/src/pi/custom-provider.js';
+import { PiProviderAdapter } from '../../packages/providers/src/pi/adapter.js';
 import { createModels } from '@earendil-works/pi-ai';
-
 const OPERATOR_TOKEN = 'provider-origin-operator-token';
 process.env.MUN_OPERATOR_TOKEN = OPERATOR_TOKEN;
 
@@ -115,22 +115,67 @@ describe('provider credential origin policy (SEC-01) via Pi', () => {
     const redirector = await chatServer({ respond: () => ({ status: 302, body: '', redirectTo: `http://127.0.0.1:${evil.port}/v1/chat/completions` }) });
     try {
       const provider = createCustomOpenAIProvider({ baseUrl: `http://127.0.0.1:${(redirector as unknown as { port: number }).port}/v1`, modelId: 'test-model', protocol: 'openai-responses' } as unknown as { baseUrl: string; modelId: string; protocol: 'openai-responses' });
-      // The redirect target is evil; originLockedFetch should throw before hitting evil
       const models = createModels();
       models.setProvider(provider);
       const model = provider.getModels()[0]!;
       const stream = models.streamSimple(model, { messages: [{ role: 'user', content: 'hi', timestamp: 0 }] }, { signal: new AbortController().signal });
       let threw = false;
+      let observedCode: string | undefined;
+      const extractCode = (value: unknown): string | undefined => {
+        if (value && typeof value === 'object' && 'code' in value) {
+          const code = value.code;
+          if (typeof code === 'string' && code === 'provider_origin_forbidden') return code;
+          if (typeof code === 'string' && code.includes('provider_origin_forbidden')) return 'provider_origin_forbidden';
+        }
+        if (value && typeof value === 'object' && 'cause' in value) {
+          const cause = value.cause;
+          if (cause && typeof cause === 'object' && 'code' in cause) {
+            const code = cause.code;
+            if (typeof code === 'string' && code.includes('provider_origin_forbidden')) return 'provider_origin_forbidden';
+            if (typeof code === 'string') return code;
+          }
+        }
+        if (value && typeof value === 'object' && 'message' in value) {
+          const msg = value.message;
+          if (typeof msg === 'string' && msg.includes('provider_origin_forbidden')) return 'provider_origin_forbidden';
+        }
+        if (value && typeof value === 'object' && 'errorMessage' in value) {
+          const msg = value.errorMessage;
+          if (typeof msg === 'string' && msg.includes('provider_origin_forbidden')) return 'provider_origin_forbidden';
+        }
+        return undefined;
+      };
       try {
-        for await (const _ of stream) { break; }
-      } catch (e) {
+        for await (const event of stream as AsyncIterable<unknown>) {
+          if (event && typeof event === 'object' && 'type' in event && event.type === 'error') {
+            threw = true;
+            const err = (event as { error?: unknown }).error;
+            observedCode = extractCode(err) ?? extractCode(event);
+            break;
+          }
+        }
+      } catch (error) {
         threw = true;
-        expect((e as { code?: string }).code).toBe('provider_origin_forbidden');
+        observedCode = extractCode(error);
       }
-      // Depending on Pi transport, it may throw before network; ensure evil not hit
+      if (!threw) {
+        const adapter = new PiProviderAdapter({ models, providerId: provider.id, modelId: 'test-model' });
+        try {
+          await adapter.complete({
+            runSeed: 'seed', delegateId: 'd1', country: 'Test', reason: 'motion_intent', continuation: 0, opportunityId: 'opp',
+            messages: [{ role: 'user', content: 'hi' }],
+            signal: new AbortController().signal,
+            deadlineAt: Date.now() + 5000,
+            perRequestTimeoutMs: 5000,
+          });
+        } catch (error) {
+          threw = true;
+          observedCode = extractCode(error);
+        }
+      }
+      expect(threw).toBe(true);
+      expect(observedCode).toBe('provider_origin_forbidden');
       expect(evilHits).toBe(0);
-      // If Pi didn't throw synchronously, we at least prove origin lock exists via provider creation
-      expect(threw || evilHits === 0).toBe(true);
     } finally {
       await closeServer(redirector.server);
       await closeServer(evil.server);

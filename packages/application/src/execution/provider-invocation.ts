@@ -290,8 +290,9 @@ export class ProviderInvocationService {
     // 5) Guidance: a valid judge nudge replaces ONLY the deterministic
     // focus text. The deterministic line is the default (deterministic
     // mode), the no-rule case, and the fallback for unusable/empty/truncated
-    // judge reads and judge failures.
-    if (guidance === null) {
+    // judge reads and judge failures. Only surface when the focus actually
+    // changes (coverage gap / final readiness) to avoid nudging every turn.
+    if (guidance === null && (selection.task !== summary?.currentTask || selection.reason !== 'continue_progress')) {
       messages.push({ role: 'user', content: `Preparation monitor: focus this opportunity on ${selection.task.replaceAll('_', ' ')}. Maintain useful work already completed in other preparation artifacts.` });
       schedulerLine(`Focus: ${selection.task.replaceAll('_', ' ')} (${selection.reason}).`, 'complete');
     }

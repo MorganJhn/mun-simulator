@@ -324,7 +324,7 @@ export class SimulationEngine {
     // generated-token budgets still apply, and the context gate still
     // bounds the rounds.
     const preparationRound=this.store.preparation.beginRound(run.id,pending.map((delegate)=>delegate.id));
-    type PreparationSettlement = { delegate: DelegateView; result?: Awaited<ReturnType<ActivityExecutor['runToolLoop']>>; reason: 'preparation_research'|'preparation_finalize'; continuation: number; finalization: number; sourceReads: number; failure?: Error; failureKind?: string; skipped?: boolean };
+    type PreparationSettlement = { delegate: DelegateView; result?: ToolLoopResult; reason: 'preparation_research'|'preparation_finalize'; continuation: number; finalization: number; sourceReads: number; failure?: Error & { code?: string; http?: { status?: number } }; failureKind?: string; failureCount?: number; park?: boolean; skipped?: boolean };
     const {answers,cancelled} = await this.executeParallel<DelegateView,PreparationSettlement>(pending,run,async(delegate)=>{
       const summary=summaries.get(delegate.id);
       const continuation=state.preparationContinuations[delegate.id]??0;
@@ -425,7 +425,7 @@ export class SimulationEngine {
         const failureCount=this.store.preparation.overview(run.id).delegates.find((item)=>item.delegateId===delegate.id)?.failureCount??1;
         const park=preparationParkDecision(disposition,failureCount);
         this.store.preparation.setDelegateStatus(run.id,delegate.id,park?'blocked_provider':'validation_flagged',null);
-        return {delegate,reason,continuation,finalization,sourceReads,failure,failureKind:incidentKind};
+        return {delegate,reason,continuation,finalization,sourceReads,failure,failureKind:incidentKind,failureCount,park};
       }finally{
         clearInterval(pauseWatcher);
       }
@@ -460,6 +460,24 @@ export class SimulationEngine {
     // resumed run again.
     const roundFailures=answers.filter((answer)=>answer.failure!==undefined);
     if (roundFailures.length === 0) this.store.preparation.setProviderState(run.id, 'closed', null);
+    // §stream-feedback: every failure emits a per-delegate tool_error so the
+    // operator sees the specific message in the stream even when the circuit
+    // stays closed (transient noise retries). Parked delegates additionally
+    for (const answer of roundFailures) {
+      const fc = answer.failureCount ?? this.store.preparation.overview(run.id).delegates.find((d)=>d.delegateId===answer.delegate.id)?.failureCount ?? 1;
+      const fk = answer.failureKind ?? 'provider_transport';
+      // unchecked: ExecutionError shape carries optional code; narrative override is not schema-parsed here
+      const typedFailure = answer.failure as unknown as { code?: string };
+      const code = typeof typedFailure?.code === 'string' ? typedFailure.code : fk;
+      const msg = answer.failure?.message ?? 'Provider failure';
+      const toolErrorMessage = `Delegate ${answer.delegate.country} (${answer.delegate.id}): attempt ${fc}/3 failed -- ${msg} [${fk}] -- will retry; 3 consecutive failures will pause for operator.`;
+      events.push(event('delegate_private','preparation.tool_error', toolErrorMessage, answer.delegate.id, {failureKind: fk, failureCode: code, failureMessage: msg, failureCount: fc}));
+      if (answer.park) {
+        const parkedMessage = `Delegate ${answer.delegate.country} paused after 3 consecutive tool/provider failures: ${msg}`;
+        events.push(event('delegate_private','preparation.blocked_provider', parkedMessage, answer.delegate.id, {failureKind: fk, failureCode: code, failureMessage: msg, failureCount: fc}));
+        try { this.store.preparation.appendSegment({runId: run.id, delegateId: answer.delegate.id, invocationId: null, channel: 'lifecycle', ordinal: 0, content: parkedMessage, status: 'failed', relativeStartMs: 0, relativeEndMs: 0}); } catch {}
+      }
+    }
     const circuitOpen=preparationCircuitDecision(roundFailures.map((answer)=>({kind:answer.failureKind??'provider_transport',delegateId:answer.delegate.id})),pending.length);
     if(circuitOpen){
       const reason=roundFailures.some((answer)=>answer.failureKind==='provider_configuration')?'Provider configuration or capability mismatch.':'Provider infrastructure failures crossed the preparation safety threshold.';

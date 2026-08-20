@@ -25,7 +25,7 @@ import {
   Wrench,
   Zap,
 } from 'lucide-react';
-import type { CommitteeDocumentView, Delegate, Invocation, InvocationTrace, PreparationTask, ProceduralState, Run, ToolCallRecord } from '../../types.js';
+import type { CommitteeDocumentView, Delegate, Invocation, InvocationTrace, PreparationStreamSegmentView, PreparationTask, ProceduralState, Run, ToolCallRecord } from '../../types.js';
 import { useDocumentRevisions } from '../../api/document-queries.js';
 import {
   useChangeController,
@@ -218,29 +218,38 @@ function buildTimeline(traces: InvocationTrace[], liveActivities: LivePreparatio
   return items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
-function streamedTimeline(items: import('../../types.js').PreparationStreamSegmentView[]): TimelineItem[] {
-  return items.map((item) => ({
-    id: `segment:${item.id}`,
-    delegateId: item.delegateId,
-    createdAt: item.createdAt,
-    kind: item.channel === 'tool' ? 'tool' : item.channel === 'reasoning' ? 'reasoning' : item.channel === 'operator' ? 'guidance' : 'activity',
-    channel: item.channel === 'output' ? 'model' : item.channel === 'validation' || item.channel === 'lifecycle' ? 'scheduler' : item.channel,
-    title: item.channel === 'scheduler' ? item.content : item.channel === 'tool' ? `Tool · ${item.content}` : item.channel === 'reasoning' ? 'Reasoning stream' : item.channel === 'operator' ? 'Operator intervention' : 'Model output',
-    status: item.status,
-    summary: ['scheduler', 'tool'].includes(item.channel) ? undefined : item.content,
-    detail: { channel: item.channel, content: item.content, invocationId: item.invocationId },
-    live: item.status === 'streaming',
-  }));
+function streamedTimeline(items: PreparationStreamSegmentView[]): TimelineItem[] {
+  return items.map((item) => {
+    const isLifecycle = item.channel === 'lifecycle' || item.channel === 'validation';
+    const failedLifecycle = isLifecycle && /fail|blocked_provider|tool_error|paused after/i.test(item.status + ' ' + item.content);
+    const kind = item.channel === 'tool' ? 'tool' : item.channel === 'reasoning' ? 'reasoning' : item.channel === 'operator' ? 'guidance' : failedLifecycle ? 'tool' : 'activity';
+    const channel = item.channel === 'output' ? 'model' : item.channel === 'validation' || item.channel === 'lifecycle' ? 'scheduler' : item.channel;
+    const isErrorContent = /tool_error|blocked_provider|paused after 3/i.test(item.content);
+    const title = item.channel === 'scheduler' ? item.content : item.channel === 'lifecycle' && isErrorContent ? item.content : item.channel === 'tool' ? `Tool · ${item.content}` : item.channel === 'reasoning' ? 'Reasoning stream' : item.channel === 'operator' ? 'Operator intervention' : item.channel === 'lifecycle' ? item.content : 'Model output';
+    const status = failedLifecycle || isErrorContent ? 'failed' : item.status;
+    return {
+      id: `segment:${item.id}`,
+      delegateId: item.delegateId,
+      createdAt: item.createdAt,
+      kind,
+      channel,
+      title,
+      status,
+      summary: ['scheduler', 'tool'].includes(item.channel) || isLifecycle ? undefined : item.content,
+      detail: { channel: item.channel, content: item.content, invocationId: item.invocationId, status: item.status },
+      live: item.status === 'streaming',
+    };
+  });
 }
 
 function activityIcon(item: TimelineItem): ReactNode {
   if (item.live && item.channel === 'model') return <LoaderCircle size={14} className="prep-spinner" />;
+  if (/preparation\.(tool_error|blocked_provider)/i.test(item.title) || /tool_error|blocked_provider|paused after/i.test(item.title + ' ' + String(item.summary ?? ''))) return <AlertTriangle size={14} />;
   if (item.kind === 'tool') return <Wrench size={14} />;
   if (item.kind === 'reasoning') return <Brain size={14} />;
   if (item.channel === 'model') return <Bot size={14} />;
   return null;
 }
-
 function DocumentReading({ content, empty }: { content: string | undefined; empty: string }) {
   if (!content?.trim()) return <p className="prep-empty">{empty}</p>;
   return <pre className="prep-document__text">{content}</pre>;
@@ -343,7 +352,9 @@ function TimelineRow({ item, delegate, expanded, onToggle }: {
   expanded: boolean;
   onToggle: () => void;
 }) {
-  const failed = /fail|error|reject|invalid/i.test(item.status);
+  const detailContent = detailRecord(item.detail)?.content;
+  const detailText = typeof detailContent === 'string' ? detailContent : '';
+  const failed = /fail|error|reject|invalid|tool_error|blocked_provider/i.test(item.status) || /preparation\.(tool_error|blocked_provider)|paused after 3/i.test(item.title + ' ' + String(item.summary ?? '') + ' ' + detailText);
   const icon = activityIcon(item);
   return (
     <article className={`prep-event${item.live ? ' is-live' : ''}${failed ? ' is-attention' : ''}`}>
@@ -457,18 +468,18 @@ function AgentWindow({
   }, [items.length, latestItem?.status, latestItem?.summary]);
 
   return (
-    <article className={`prep-agent-window${selected ? ' is-selected' : ''}${failures > 0 && !ready ? ' is-attention' : ''}${stalled ? ' is-stalled' : ''}${stopped ? ' is-stopped' : ''}`}>
+    <article className={`prep-agent-window${selected ? ' is-selected' : ''}${failures > 0 && !ready ? ' is-attention' : ''}${stalled ? ' is-stalled' : ''}${stopped ? ' is-stopped' : ''}${prepStatus==='blocked_provider' ? ' is-blocked-provider' : ''}${prepStatus==='validation_flagged' ? ' is-flagged' : ''}`}>
       <button type="button" className="prep-agent-window__header" onClick={onSelect}>
         <FlagAvatar country={delegate.country} size={22} />
         <span className="prep-agent-window__identity">
           <strong>{delegate.country}</strong>
-          <small className={stalled ? 'prep-agent-window__stalled' : stopped ? 'prep-agent-window__stopped' : undefined}>
-            {stalled ? `Stalled — waiting for a tool call (${Math.round((lastActivityMs ?? 0) / 1000)}s)` : activityState === 'thinking' ? 'Thinking — waiting for the next tool call' : activityState === 'executing' ? 'Executing tool calls' : ready ? 'Complete' : prepStatus === 'validation_flagged' ? 'In preparation — completion not yet verified' : stopped ? 'Stopped — no work in flight' : 'Standing by'} · {sourceReads} sources · {calls} actions{failures > 0 ? ` · ${failures} flags` : ''}
+          <small className={stalled ? 'prep-agent-window__stalled' : stopped ? 'prep-agent-window__stopped' : prepStatus==='blocked_provider' ? 'prep-agent-window__blocked' : prepStatus==='validation_flagged' ? 'prep-agent-window__flagged' : undefined} style={prepStatus==='blocked_provider' ? {color:'var(--danger, #dc2626)',fontWeight:700} : prepStatus==='validation_flagged' ? {color:'var(--warning, #b54708)',fontWeight:600} : undefined}>
+            {prepStatus==='blocked_provider' ? `Paused — 3 failures: ${failures} ${[...items].reverse().find((i)=>/blocked_provider|tool_error|paused after/i.test(i.title + ' ' + String(i.summary ?? '')))?.title?.slice(0,80) ?? 'provider failures'}` : stalled ? `Stalled — waiting for a tool call (${Math.round((lastActivityMs ?? 0) / 1000)}s)` : activityState === 'thinking' ? 'Thinking — waiting for the next tool call' : activityState === 'executing' ? 'Executing tool calls' : ready ? 'Complete' : prepStatus === 'validation_flagged' ? `In preparation — completion not yet verified · ${failures} flagged` : stopped ? 'Stopped — no work in flight' : prepStatus==='working' ? 'Working — preparing' : 'Standing by'} · {sourceReads} sources · {calls} actions{failures > 0 ? ` · ${failures} flags` : ''}
           </small>
           <small className="prep-agent-window__tokens" title={`Generated tokens used / preparation token budget (${tokensUsed.toLocaleString()} / ${tokenBudget.toLocaleString()})`}><Zap size={9} />{compactNumber(tokensUsed)} / {compactNumber(tokenBudget)} tokens</small>
         </span>
-        <span className={`prep-agent-window__state${active || activityState === 'thinking' || activityState === 'executing' ? ' is-live' : ''}${stalled ? ' is-stalled' : ''}${stopped ? ' is-stopped' : ''}${controller !== 'agent' ? ' is-blocked' : ''}`}>
-          {controller !== 'agent' ? <ShieldOff size={12} /> : stalled || active ? <LoaderCircle size={12} className="prep-spinner" /> : ready ? <Check size={12} /> : stopped ? <AlertTriangle size={12} /> : <CirclePause size={12} />}
+        <span className={`prep-agent-window__state${active || activityState === 'thinking' || activityState === 'executing' ? ' is-live' : ''}${stalled ? ' is-stalled' : ''}${stopped ? ' is-stopped' : ''}${controller !== 'agent' ? ' is-blocked' : ''}${prepStatus==='blocked_provider' ? ' is-blocked-provider' : ''}`}>
+          {prepStatus==='blocked_provider' ? <AlertTriangle size={12} /> : controller !== 'agent' ? <ShieldOff size={12} /> : stalled || active ? <LoaderCircle size={12} className="prep-spinner" /> : ready ? <Check size={12} /> : stopped ? <AlertTriangle size={12} /> : <CirclePause size={12} />}
         </span>
       </button>
       <div
@@ -892,6 +903,17 @@ export function PreparationSurface({
           )}
         </div>
       </header>
+      {preparation.data?.provider.state === 'open' ? (
+        <div className="prep-provider-banner" role="alert" style={{display:'flex',flexDirection:'column',gap:'8px',margin:'12px 16px',padding:'12px 14px',border:'1px solid var(--danger, #dc2626)',borderLeft:'4px solid var(--danger, #dc2626)',background:'color-mix(in srgb, var(--danger, #dc2626) 8%, var(--surface, #fff))',borderRadius:'6px'}}>
+          <div style={{display:'flex',alignItems:'center',gap:'8px',color:'var(--danger, #dc2626)',fontWeight:700,fontSize:'12px'}}><AlertTriangle size={14} /> Provider paused — {preparation.data.provider.reason ?? 'Provider infrastructure failures crossed the preparation safety threshold.'}</div>
+          <ul style={{margin:0,paddingLeft:'18px',fontSize:'11px',color:'var(--text-secondary)'}}>
+            {preparation.data.delegates.filter((d)=>d.failureCount>0).map((d)=>(
+              <li key={d.delegateId}><strong>{d.country}</strong> — {d.failureCount} failure{d.failureCount!==1?'s':''} — status: {d.status}{d.status==='blocked_provider' ? ' (Paused — 3 failures)' : d.status==='validation_flagged' ? ' (needs review)' : ''}</li>
+            ))}
+            {preparation.data.delegates.filter((d)=>d.failureCount>0).length===0 ? <li>No per-delegate failures recorded in this window.</li> : null}
+          </ul>
+        </div>
+      ) : null}
 
       <div className="prep-workspace">
         <aside className="prep-roster" aria-label="Delegate monitoring index">
@@ -908,14 +930,17 @@ export function PreparationSurface({
             {visibleDelegates.map((delegate) => {
               const activity = latestPreparationActivity(delegate.id, invocations, liveActivities);
               const controller = activeController(delegate.id);
-              const failures = failuresFor(delegate.id);
+              const overviewDelegate = preparationByDelegate.get(delegate.id);
+              const failures = overviewDelegate?.failureCount ?? failuresFor(delegate.id);
+              const status = overviewDelegate?.status;
               const ready = prepared.has(delegate.id);
               const selected = selectedDelegateId === delegate.id;
               return (
-                <button key={delegate.id} type="button" className={`prep-delegate-row${selected ? ' is-selected' : ''}${monitoredIds.includes(delegate.id) ? ' is-monitored' : ''}`} onClick={() => showDelegate(delegate.id)}>
+                <button key={delegate.id} type="button" className={`prep-delegate-row${selected ? ' is-selected' : ''}${monitoredIds.includes(delegate.id) ? ' is-monitored' : ''}${status==='blocked_provider' ? ' is-blocked' : ''}${status==='validation_flagged' ? ' is-flagged' : ''}`} onClick={() => showDelegate(delegate.id)}>
                   <span className="prep-delegate-row__flag"><FlagAvatar country={delegate.country} size={20} /></span>
                   <span className="prep-delegate-row__main">
                     <span className="prep-delegate-row__identity"><strong>{delegate.country}</strong>{controller !== 'agent' ? <ShieldOff size={12} /> : null}</span>
+                    {status === 'blocked_provider' ? <span style={{fontSize:'9px',fontWeight:700,color:'var(--danger, #dc2626)',background:'color-mix(in srgb, var(--danger, #dc2626) 12%, transparent)',padding:'2px 5px',borderRadius:'3px',whiteSpace:'nowrap'}}>Paused — 3 failures: {failures}</span> : status === 'validation_flagged' ? <span style={{fontSize:'9px',fontWeight:600,color:'var(--warning, #b54708)',background:'color-mix(in srgb, var(--warning, #b54708) 12%, transparent)',padding:'2px 5px',borderRadius:'3px',whiteSpace:'nowrap'}}>Flagged — {failures} {failures===1?'failure':'failures'}</span> : status === 'working' ? <span style={{fontSize:'9px',color:'var(--prep-accent, #6b7280)',display:'inline-flex',alignItems:'center',gap:'3px'}}><LoaderCircle size={9} className="prep-spinner" /> Working</span> : null}
                   </span>
                   <span className="prep-delegate-row__signals">
                     {activity?.active ? <LoaderCircle size={11} className="prep-spinner" /> : failures > 0 ? <b>{failures}</b> : ready ? <Check size={12} /> : paperFor(delegate.id) ? <FileText size={11} /> : <CirclePause size={11} />}

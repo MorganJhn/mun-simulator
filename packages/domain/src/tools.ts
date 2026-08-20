@@ -50,7 +50,38 @@ export function validateToolBatch(calls: ToolCallInput[], reason: InvocationReas
   if (calls.some((call) => !TOOL_NAMES.includes(call.name) && !registrationFor(call.name))) return toolError('tool_unavailable','The Chair cannot receive that action at this time.',true);
   if (calls.some((call) => previouslyExecuted.has(call.id))) return toolError('duplicate_tool_call','This action has already received a ruling.',false);
   if (calls.some((call) => !availableTools.includes(call.name))) return toolError('tool_unavailable','That action is not available during this opportunity.',true);
-  if (calls.some((call) => { const schema=TOOL_NAMES.includes(call.name)?ToolSchemas[call.name]:registrationFor(call.name)?.inputSchema;return !schema||!Value.Check(gateSchemaFor(schema) as never, call.arguments); })) return toolError('invalid_arguments','Please provide the requested action in the required form.',true);
+  const invalidCall = calls.find((call) => {
+    const schema = TOOL_NAMES.includes(call.name) ? ToolSchemas[call.name] : registrationFor(call.name)?.inputSchema;
+    return !schema || !Value.Check(gateSchemaFor(schema) as never, call.arguments);
+  });
+  if (invalidCall) {
+    const schema = TOOL_NAMES.includes(invalidCall.name as ToolName) ? ToolSchemas[invalidCall.name as ToolName] : registrationFor(invalidCall.name)?.inputSchema;
+    let detail = 'Please provide the requested action in the required form.';
+    try {
+      const gated = gateSchemaFor(schema) as never;
+      let first: unknown;
+      for (const err of (Value.Errors(gated, invalidCall.arguments) as unknown as Iterable<unknown>)) { first = err; break; }
+      if (first && typeof first === 'object' && 'path' in first && 'message' in first && 'value' in first) {
+        const rawPath = typeof (first as { path: unknown }).path === 'string' ? (first as { path: string }).path : '';
+        const prettyPath = rawPath.replace(/^\//, '').replaceAll('/', '.');
+        const gotValue = (first as { value: unknown }).value;
+        const got = JSON.stringify(gotValue);
+        const typeName = typeof gotValue;
+        const msg = typeof (first as { message: unknown }).message === 'string' ? (first as { message: string }).message : 'invalid value';
+        const field = prettyPath ? `${invalidCall.name}.${prettyPath}` : invalidCall.name;
+        detail = `${field}: ${msg} (got ${got} (${typeName}))`;
+        if ((invalidCall.name as string) === 'web_search' && prettyPath.includes('max_results')) detail += ' -- expected integer 1-10';
+        if ((invalidCall.name as string) === 'web_search' && prettyPath.includes('include_content')) detail += ' -- expected boolean';
+      } else if (first) {
+        detail = `${invalidCall.name}: invalid arguments ${JSON.stringify(invalidCall.arguments)}`;
+      } else {
+        detail = `${invalidCall.name}: invalid arguments ${JSON.stringify(invalidCall.arguments)}`;
+      }
+    } catch {
+      detail = `${invalidCall.name}: invalid arguments`;
+    }
+    return toolError('invalid_arguments', detail, true);
+  }
   if (calls.some((call) => isTerminal(call.name)) && calls.length !== 1) return toolError('invalid_arguments','A public or terminal action must stand alone.',true);
   // §parallel mutations: multiple writes in one batch are ALLOWED — the
   // tool loop applies them sequentially against the staged view, and

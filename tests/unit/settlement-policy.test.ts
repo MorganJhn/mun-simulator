@@ -143,9 +143,9 @@ describe('preparation failure disposition (§20)', () => {
     expect(preparationParkDecision(transient, 4)).toBe(true);
     expect(() => preparationParkDecision(preparationFailureDisposition(failure('validation_failure')), 1)).toThrow();
   });
-  it('circuit decision: config opens; meltdown opens; majority-of-pending opens; a clean round re-arms', () => {
-    const t = (delegateId: string) => ({ kind: 'provider_transport', delegateId });
-    const c = (delegateId: string) => ({ kind: 'provider_configuration', delegateId });
+  it('circuit decision: config opens; meltdown opens; a clean round re-arms', () => {
+    const t = (delegateId: string) => ({ kind: 'provider_transport' as const, delegateId });
+    const c = (delegateId: string) => ({ kind: 'provider_configuration' as const, delegateId });
     // A clean round never opens the circuit.
     expect(preparationCircuitDecision([], 5)).toBe(false);
     // A single transient failure never opens it either.
@@ -154,14 +154,10 @@ describe('preparation failure disposition (§20)', () => {
     expect(preparationCircuitDecision([c('a')], 5)).toBe(true);
     // ≥3 failures across ≥2 delegates (infrastructure meltdown) opens.
     expect(preparationCircuitDecision([t('a'), t('a'), t('b')], 5)).toBe(true);
-    // A delegate fails at most once per round, so ≥3 failures always span
-    // ≥3 distinct delegates — the "3 on one delegate" input is impossible.
-    // Majority of still-pending delegates (ceil): 2 failures with 2 or 3
-    // pending opens; 2 with 4 pending opens (half, rounding up); 2 with 5
-    // pending stays below the majority.
-    expect(preparationCircuitDecision([t('a'), t('b')], 2)).toBe(true);
-    expect(preparationCircuitDecision([t('a'), t('b')], 3)).toBe(true);
-    expect(preparationCircuitDecision([t('a'), t('b')], 4)).toBe(true);
+    // Two failures (even a majority of pending) no longer open -- requires 3 across 2 delegates to trip.
+    expect(preparationCircuitDecision([t('a'), t('b')], 2)).toBe(false);
+    expect(preparationCircuitDecision([t('a'), t('b')], 3)).toBe(false);
+    expect(preparationCircuitDecision([t('a'), t('b')], 4)).toBe(false);
     expect(preparationCircuitDecision([t('a'), t('b')], 5)).toBe(false);
     expect(preparationCircuitDecision([t('a'), t('b')], 0)).toBe(false);
   });

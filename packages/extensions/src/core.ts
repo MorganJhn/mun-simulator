@@ -193,11 +193,16 @@ export function registerCoreExtensions(registry: HarnessExtensionRegistry): Harn
     const client = provider as WebSearchClient;
     const args = input.arguments as { query?: unknown; max_results?: unknown; include_content?: unknown; recency?: unknown };
     try {
+      const maxResults = args.max_results === undefined ? undefined : Number(args.max_results);
+      const includeContent = args.include_content === true || String(args.include_content).toLowerCase() === 'true';
+      const recencyRaw = args.recency === undefined ? undefined : String(args.recency).toLowerCase();
+      const recency = recencyRaw === undefined ? undefined : (['day', 'week', 'month', 'year'].includes(recencyRaw) ? (recencyRaw as 'day' | 'week' | 'month' | 'year') : undefined);
+      if (args.recency !== undefined && recency === undefined) throw new Error(`recency must be one of day, week, month, year, got '${String(args.recency)}'`);
       const response = await client.search({
         query: String(args.query ?? ''),
-        ...(args.max_results === undefined ? {} : { maxResults: Number(args.max_results) }),
-        includeContent: args.include_content === true,
-        ...(args.recency === undefined ? {} : { recency: String(args.recency) as 'day' | 'week' | 'month' | 'year' }),
+        ...(maxResults === undefined ? {} : { maxResults }),
+        includeContent,
+        ...(recency === undefined ? {} : { recency }),
         signal: input.signal,
       });
       return { ok: true, data: { query: String(args.query ?? ''), provider: response.provider, results: response.results, ...(response.providerNote === undefined ? {} : { providerNote: response.providerNote }) } };

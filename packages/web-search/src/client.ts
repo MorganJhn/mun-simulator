@@ -9,9 +9,17 @@ import { WEB_SEARCH_PROVIDER_IDS, WebSearchConfigurationError, type WebSearchAda
 export const webSearchToolSchema = Type.Object(
   {
     query: Type.String({ minLength: 1, maxLength: 300 }),
-    max_results: Type.Optional(Type.Integer({ minimum: 1, maximum: 10 })),
-    include_content: Type.Optional(Type.Boolean()),
-    recency: Type.Optional(Type.Union([Type.Literal('day'), Type.Literal('week'), Type.Literal('month'), Type.Literal('year')])),
+    max_results: Type.Optional(Type.Union([Type.Integer({ minimum: 1, maximum: 10 }), Type.String({ pattern: "^[0-9]+$" })])),
+    include_content: Type.Optional(Type.Union([Type.Boolean(), Type.String({ pattern: "^(true|false|True|False|TRUE|FALSE)$" })])),
+    recency: Type.Optional(
+      Type.Union([
+        Type.Literal('day'),
+        Type.Literal('week'),
+        Type.Literal('month'),
+        Type.Literal('year'),
+        Type.String({ pattern: "^([Dd][Aa][Yy]|[Ww][Ee][Ee][Kk]|[Mm][Oo][Nn][Tt][Hh]|[Yy][Ee][Aa][Rr])$" }),
+      ]),
+    ),
   },
   { additionalProperties: false },
 );

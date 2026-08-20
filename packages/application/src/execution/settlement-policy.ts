@@ -137,12 +137,13 @@ export function preparationParkDecision(disposition: PreparationFailureDispositi
  * re-arms it, and only THIS round's failures can open it. Opens on:
  *  - any provider_configuration failure (retrying cannot fix auth/capability
  *    mismatches — the operator must intervene);
- *  - ≥3 failures spread across ≥2 delegates (infrastructure meltdown);
- *  - majority failure when delegates are still pending (threshold scales
- *    with the remaining work so a small roster cannot be silently throttled). */
+ *  - ≥3 failures spread across ≥2 delegates (infrastructure meltdown).
+ *  Two failures (even a majority of pending) no longer open the circuit —
+ *  transient noise requires 3 across 2 delegates to trip. */
 export function preparationCircuitDecision(roundFailures: Array<{ kind: string; delegateId: string }>, pendingCount: number): boolean {
+  void pendingCount;
   if (roundFailures.length === 0) return false;
   const configFailure = roundFailures.some((f) => f.kind === 'provider_configuration');
   const affected = new Set(roundFailures.map((f) => f.delegateId)).size;
-  return configFailure || (roundFailures.length >= 3 && affected >= 2) || (roundFailures.length >= 2 && pendingCount > 0 && roundFailures.length >= Math.ceil(pendingCount / 2));
+  return configFailure || (roundFailures.length >= 3 && affected >= 2);
 }

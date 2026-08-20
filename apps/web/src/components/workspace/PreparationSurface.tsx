@@ -394,8 +394,6 @@ function AgentWindow({
   canIntervene,
   tokensUsed,
   tokenBudget,
-  continuationsUsed,
-  continuationsBudget,
   activityState,
   activityUpdatedAt,
   prepRunning,
@@ -426,8 +424,6 @@ function AgentWindow({
   canIntervene: boolean;
   tokensUsed: number;
   tokenBudget: number;
-  continuationsUsed: number;
-  continuationsBudget: number;
   prepPhase: boolean;
   onSelect: () => void;
   onEvent: (item: TimelineItem) => void;
@@ -469,9 +465,9 @@ function AgentWindow({
         <span className="prep-agent-window__identity">
           <strong>{delegate.country}</strong>
           <small className={stalled ? 'prep-agent-window__stalled' : stopped ? 'prep-agent-window__stopped' : prepStatus==='blocked_provider' ? 'prep-agent-window__blocked' : prepStatus==='validation_flagged' ? 'prep-agent-window__flagged' : undefined} style={prepStatus==='blocked_provider' ? {color:'var(--danger, #dc2626)',fontWeight:700} : prepStatus==='validation_flagged' ? {color:'var(--warning, #b54708)',fontWeight:600} : undefined}>
-            {prepStatus==='blocked_provider' ? `Blocked — ${String(currentTask ?? 'prep')} ${failures}/3: ${[...items].reverse().find((i)=>/blocked_provider|tool_error|paused after/i.test(i.title + ' ' + String(i.summary ?? '')))?.title?.slice(0,70) ?? 'provider failures'} — operator: nudge / extend_budget / accept_incomplete` : stalled ? `Stalled — ${String(currentTask ?? 'prep')} ${Math.round((lastActivityMs ?? 0) / 1000)}s — provider call stuck` : activityState === 'thinking' ? `Thinking — ${String(currentTask ?? 'prep')} awaiting tool call` : activityState === 'executing' ? `Executing — ${String(currentTask ?? 'prep')} running tool calls` : ready ? `Ready — ${String(currentTask ?? 'prep')} verified, awaiting approve_review` : prepStatus === 'validation_flagged' ? (currentTask === 'final_readiness' ? `Needs revision — flagged at final_readiness (${failures}) — return_for_revision or nudge` : `Retrying — ${String(currentTask ?? 'prep')} ${failures}/3 — auto-retrying`) : prepStatus === 'incomplete_budget_exhausted' ? (continuationsUsed >= continuationsBudget ? `Turns exhausted — ${String(currentTask ?? 'prep')} ${continuationsUsed}/${continuationsBudget} turns (tokens ${compactNumber(tokensUsed)}/${compactNumber(tokenBudget)}) — accept or extend` : `Token budget exhausted — ${String(currentTask ?? 'prep')} ${compactNumber(tokensUsed)}/${compactNumber(tokenBudget)} tok · ${continuationsUsed}/${continuationsBudget} turns — extend or accept`) : stopped ? `Paused — ${String(currentTask ?? 'prep')} no work in flight` : prepStatus==='working' ? `Working — ${String(currentTask ?? 'prep')}` : `Standing by — ${String(currentTask ?? 'prep')} idle`} · {sourceReads} sources · {calls} actions{failures > 0 && prepStatus !== 'blocked_provider' ? ` · ${failures} flagged` : ''}
+            {prepStatus==='blocked_provider' ? `Blocked — ${String(currentTask ?? 'prep')} ${failures}/3: ${[...items].reverse().find((i)=>/blocked_provider|tool_error|paused after/i.test(i.title + ' ' + String(i.summary ?? '')))?.title?.slice(0,70) ?? 'provider failures'} — operator: nudge / extend_budget / accept_incomplete` : stalled ? `Stalled — ${String(currentTask ?? 'prep')} ${Math.round((lastActivityMs ?? 0) / 1000)}s — provider call stuck` : activityState === 'thinking' ? `Thinking — ${String(currentTask ?? 'prep')} awaiting tool call` : activityState === 'executing' ? `Executing — ${String(currentTask ?? 'prep')} running tool calls` : ready ? `Ready — ${String(currentTask ?? 'prep')} verified, awaiting approve_review` : prepStatus === 'validation_flagged' ? (currentTask === 'final_readiness' ? `Needs revision — flagged at final_readiness (${failures}) — return_for_revision or nudge` : `Retrying — ${String(currentTask ?? 'prep')} ${failures}/3 — auto-retrying`) : prepStatus === 'incomplete_budget_exhausted' ? `Budget exhausted — ${String(currentTask ?? 'prep')} ${compactNumber(tokensUsed)}/${compactNumber(tokenBudget)} — extend or accept` : stopped ? `Paused — ${String(currentTask ?? 'prep')} no work in flight` : prepStatus==='working' ? `Working — ${String(currentTask ?? 'prep')}` : `Standing by — ${String(currentTask ?? 'prep')} idle`} · {sourceReads} sources · {calls} actions{failures > 0 && prepStatus !== 'blocked_provider' ? ` · ${failures} flagged` : ''}
           </small>
-          <small className="prep-agent-window__tokens" title={`Tokens ${tokensUsed.toLocaleString()}/${tokenBudget.toLocaleString()} · turns ${continuationsUsed}/${continuationsBudget}`}><Zap size={9} />{compactNumber(tokensUsed)}/{compactNumber(tokenBudget)} tok · {continuationsUsed}/{continuationsBudget} turns</small>
+          <small className="prep-agent-window__tokens" title={`Generated tokens used / preparation token budget (${tokensUsed.toLocaleString()} / ${tokenBudget.toLocaleString()})`}><Zap size={9} />{compactNumber(tokensUsed)} / {compactNumber(tokenBudget)} tokens</small>
         </span>
         <span className={`prep-agent-window__state${active || activityState === 'thinking' || activityState === 'executing' ? ' is-live' : ''}${stalled ? ' is-stalled' : ''}${stopped ? ' is-stopped' : ''}${controller !== 'agent' ? ' is-blocked' : ''}${prepStatus==='blocked_provider' ? ' is-blocked-provider' : ''}`}>
           {prepStatus==='blocked_provider' ? <AlertTriangle size={12} /> : controller !== 'agent' ? <ShieldOff size={12} /> : stalled || active ? <LoaderCircle size={12} className="prep-spinner" /> : ready ? <Check size={12} /> : stopped ? <AlertTriangle size={12} /> : <CirclePause size={12} />}
@@ -995,8 +991,6 @@ export function PreparationSurface({
                   canIntervene={run?.phase === 'preparation' && activeController(delegate.id) === 'agent'}
                   tokensUsed={preparationByDelegate.get(delegate.id)?.generatedTokensUsed ?? 0}
                   tokenBudget={preparationByDelegate.get(delegate.id)?.generatedTokenBudget ?? run?.config.limits.preparationGeneratedTokens ?? 0}
-                  continuationsUsed={state?.preparationContinuations?.[delegate.id] ?? 0}
-                  continuationsBudget={run?.config.limits.preparationContinuations ?? 24}
                   prepPhase={run?.phase === 'preparation' || run?.phase === 'preparation_review'}
                   onSelect={() => { setSelectedDelegateId(delegate.id); setTraceSelection(undefined); setInspectorOpen(true); }}
                   onEvent={openTimelineItem}

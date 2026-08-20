@@ -100,7 +100,7 @@ function keyOrKeylessAuth(): ProviderAuth {
   };
 }
 
-function originLockedFetch(baseUrl: string, keyless: boolean, delegate: typeof fetch): typeof fetch {
+function originLockedFetch(baseUrl: string, delegate: typeof fetch): typeof fetch {
   const allowedOrigin = new URL(baseUrl).origin;
   return async (input, init) => {
     const target = new URL(input instanceof Request ? input.url : input.toString());
@@ -113,7 +113,9 @@ function originLockedFetch(baseUrl: string, keyless: boolean, delegate: typeof f
     if (init?.headers) {
       new Headers(init.headers).forEach((value, name) => headers.set(name, value));
     }
-    if (keyless) headers.delete('authorization');
+    if (headers.get('authorization') === `Bearer ${KEYLESS_RUNTIME_API_KEY}`) {
+      headers.delete('authorization');
+    }
     const response = await delegate(input, { ...init, headers, redirect: 'manual' });
     if (response.status >= 300 && response.status < 400) {
       void response.body?.cancel();
@@ -126,13 +128,21 @@ function originLockedFetch(baseUrl: string, keyless: boolean, delegate: typeof f
   };
 }
 
+function hasNonEmptyHeader(headers: StreamOptions['headers'], name: string): boolean {
+  const expectedName = name.toLowerCase();
+  return Object.entries(headers ?? {}).some(([headerName, value]) =>
+    headerName.toLowerCase() === expectedName && value !== null && value.trim().length > 0);
+}
+
 function runtimeOptions(baseUrl: string, options: StreamOptions | undefined): StreamOptions {
   const apiKey = options?.apiKey;
-  const keyless = !apiKey;
+  const callerAuthorized = hasNonEmptyHeader(options?.headers, 'authorization')
+    || hasNonEmptyHeader(options?.headers, 'cf-aig-authorization');
+  const keyless = !apiKey && !callerAuthorized;
   return {
     ...options,
-    apiKey: apiKey ?? KEYLESS_RUNTIME_API_KEY,
-    fetch: originLockedFetch(baseUrl, keyless, options?.fetch ?? globalThis.fetch),
+    ...(keyless ? { apiKey: KEYLESS_RUNTIME_API_KEY } : {}),
+    fetch: originLockedFetch(baseUrl, options?.fetch ?? globalThis.fetch),
   };
 }
 

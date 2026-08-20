@@ -448,6 +448,34 @@ describe('custom OpenAI-compatible Pi provider', () => {
     });
   });
 
+  it('preserves a caller Authorization header while later keyless inference sends none', async () => {
+    const authorizations: Array<string | undefined> = [];
+    const { baseUrl } = await fakeProvider(async (request, response) => {
+      authorizations.push(request.headers.authorization);
+      await readJson(request);
+      writeEventStream(response, responseEvents);
+    });
+    const provider = createCustomOpenAIProvider({
+      baseUrl,
+      modelId: 'responses-model',
+      protocol: 'openai-responses',
+    });
+    const models = keylessModels();
+    models.setProvider(provider);
+    const model = provider.getModels()[0]!;
+
+    const authorized = await models.completeSimple(model, {
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'Respond.' }], timestamp: 0 }],
+    }, { headers: { AuThOrIzAtIoN: 'Bearer caller-token' } });
+    const keyless = await models.completeSimple(model, {
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'Respond.' }], timestamp: 0 }],
+    });
+
+    expect(authorized.stopReason).toBe('stop');
+    expect(keyless.stopReason).toBe('stop');
+    expect(authorizations).toEqual(['Bearer caller-token', undefined]);
+  });
+
   it('runs keyless Chat inference through Pi with max_tokens and no Authorization header', async () => {
     let authorization: string | undefined;
     let body: Record<string, unknown> | undefined;

@@ -164,7 +164,9 @@ export class ToolLoopService {
     // incomplete (observed live: research rev 5, paper rev 5, notes rev 2,
     // status still incomplete_budget_exhausted).
     const allowanceExit = this.safeExit(run, delegate, reason, opportunityId, ctx?.staged, memoryWrites, sourceReads);
-    return { ...allowanceExit, modelContinuations: maxContinuations, sourceReads: sourceReads - sourceReadsStart, memoryWrites, ...(allowanceExit.rawResponse.safeOutcome === false ? {} : { budgetExhausted: true }) };
+    const summary = this.store.preparation.overview(run.id).delegates.find((item) => item.delegateId === delegate.id);
+    const tokenExhausted = summary ? summary.generatedTokensUsed >= summary.generatedTokenBudget : false;
+    return { ...allowanceExit, modelContinuations: maxContinuations, sourceReads: sourceReads - sourceReadsStart, memoryWrites, ...(allowanceExit.rawResponse.safeOutcome === false || !tokenExhausted ? {} : { budgetExhausted: true }) };
   }
 
   /** §7: the batch executor. Classifies every call from canonical metadata

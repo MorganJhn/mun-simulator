@@ -231,7 +231,7 @@ run_defaults:
     interval_turns: 8
     delegates_per_round: 3
   limits:
-    preparation_continuations: 16
+    preparation_continuations: 24
     preparation_generated_tokens: 48000
     source_reads: 12
     bank_code_points: 16000

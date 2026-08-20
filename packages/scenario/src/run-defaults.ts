@@ -22,7 +22,7 @@ export const DEFAULT_SCENARIO_RUN_DEFAULTS: ScenarioRunDefaults = {
   messaging: { enabled: true, mode: 'round_robin', intervalTurns: 6 },
   diplomacy: { enabled: true, intervalTurns: 8, delegatesPerRound: 3 },
   limits: {
-    preparationContinuations: 16,
+    preparationContinuations: 24,
     preparationGeneratedTokens: 48000,
     sourceReads: 12,
     bankCodePoints: 16000,

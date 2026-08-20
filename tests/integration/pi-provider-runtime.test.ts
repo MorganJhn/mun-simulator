@@ -92,6 +92,18 @@ function providerInput(overrides: Partial<ProviderCallInput> = {}): ProviderCall
   };
 }
 
+function causeChainText(value: unknown): string {
+  const seen = new Set<unknown>();
+  const messages: string[] = [];
+  let current = value;
+  while (current instanceof Error && !seen.has(current)) {
+    seen.add(current);
+    messages.push(current.message);
+    current = current.cause;
+  }
+  return messages.join('\n');
+}
+
 describe('application-owned Pi provider runtime', () => {
   it('restores credential status and provider state from real SQLite after an application restart', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-pi-restart-'));
@@ -227,6 +239,8 @@ describe('application-owned Pi provider runtime', () => {
     });
     expect((error as Error).message).not.toContain(responseBodySecret);
     expect(JSON.stringify(error)).not.toContain(responseBodySecret);
+    expect(error).not.toHaveProperty('cause');
+    expect(causeChainText(error)).not.toContain(responseBodySecret);
   });
 
   it('replaces and restores custom non-secret configuration while preserving its separate credential', async () => {

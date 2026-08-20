@@ -1,18 +1,24 @@
 import {
   ModelsError,
   createAssistantMessageEventStream,
+  createModels,
+  createProvider,
   type Api,
   type AssistantMessage,
+  type AssistantMessageEvent,
   type AssistantMessageEventStream,
   type Context,
   type Model,
   type Models,
   type ModelsSimpleStreamOptions,
 } from '@earendil-works/pi-ai';
+import { googleProvider } from '@earendil-works/pi-ai/providers/google';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  PiAssistantMessageError,
   PiProviderAdapter,
   ProviderHttpError,
+  toProviderCallResult,
   type ProviderCallInput,
 } from '../../packages/providers/src/index.js';
 
@@ -58,8 +64,12 @@ type FakeStream = (
   options: ModelsSimpleStreamOptions | undefined,
 ) => AssistantMessageEventStream;
 
-function fakeModels(streamSimple: FakeStream, selectedModel: Model<Api> | null = MODEL): Pick<Models, 'getModel' | 'streamSimple'> {
+function fakeModels(
+  streamSimple: FakeStream,
+  selectedModel: Model<Api> | null = MODEL,
+): Pick<Models, 'getAuth' | 'getModel' | 'streamSimple'> {
   return {
+    getAuth: async () => ({ auth: { apiKey: 'fake-test-key' }, source: 'fake test auth' }),
     getModel: (providerId, modelId) => providerId === 'test-provider' && modelId === 'test-model' ? selectedModel ?? undefined : undefined,
     streamSimple,
   };
@@ -69,6 +79,21 @@ function successfulStream(finalMessage = message()): AssistantMessageEventStream
   const stream = createAssistantMessageEventStream();
   stream.push({ type: 'done', reason: 'stop', message: finalMessage });
   return stream;
+}
+
+const setupStreams = {
+  stream: () => successfulStream(),
+  streamSimple: () => successfulStream(),
+};
+
+function setupModel(provider: string, api: string): Model<Api> {
+  return {
+    ...MODEL,
+    id: 'setup-model',
+    name: 'Setup model',
+    provider,
+    api,
+  };
 }
 
 function baseInput(overrides: Partial<ProviderCallInput> = {}): ProviderCallInput {
@@ -87,7 +112,215 @@ function baseInput(overrides: Partial<ProviderCallInput> = {}): ProviderCallInpu
   };
 }
 
+function causeChainText(value: unknown): string {
+  const seen = new Set<unknown>();
+  const messages: string[] = [];
+  let current = value;
+  while (current instanceof Error && !seen.has(current)) {
+    seen.add(current);
+    messages.push(current.message);
+    current = current.cause;
+  }
+  return messages.join('\n');
+}
+
 describe('PiProviderAdapter', () => {
+  it('does not pass an incompatible fetch through the real pinned Pi Google transport', async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn<typeof fetch>(async () => {
+      const event = {
+        responseId: 'google-response-id',
+        candidates: [{
+          content: { role: 'model', parts: [{ text: 'google-ok' }] },
+          finishReason: 'STOP',
+        }],
+        usageMetadata: { promptTokenCount: 2, candidatesTokenCount: 1, totalTokenCount: 3 },
+      };
+      return new Response(`data: ${JSON.stringify(event)}\n\n`, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    });
+    try {
+      const provider = googleProvider();
+      const googleModel = provider.getModels()[0];
+      if (googleModel === undefined) throw new Error('The pinned Google provider needs a model fixture.');
+      const models = createModels();
+      models.setProvider(provider);
+      const adapter = new PiProviderAdapter({
+        models,
+        providerId: provider.id,
+        modelId: googleModel.id,
+        resolveCredential: async () => 'google-test-key',
+      });
+
+      const result = await adapter.complete(baseInput({ maxAttempts: 1 }));
+
+      expect(result).toMatchObject({
+        content: 'google-ok',
+        providerRequestId: 'google-response-id',
+        finishReason: 'stop',
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('maps a real Pi Models missing-auth setup failure to provider configuration', async () => {
+    const providerId = 'missing-auth-provider';
+    const model = setupModel(providerId, 'setup-api');
+    const models = createModels();
+    models.setProvider(createProvider({
+      id: providerId,
+      auth: { apiKey: { name: 'Missing test key', resolve: async () => undefined } },
+      models: [model],
+      api: setupStreams,
+    }));
+    const adapter = new PiProviderAdapter({ models, providerId, modelId: model.id });
+
+    await expect(adapter.complete(baseInput())).rejects.toMatchObject({ code: 'provider_configuration' });
+  });
+
+  it('maps a real Pi Models provider setup race to provider configuration', async () => {
+    const providerId = 'removed-provider';
+    const model = setupModel(providerId, 'setup-api');
+    const models = createModels();
+    models.setProvider(createProvider({
+      id: providerId,
+      auth: {
+        apiKey: {
+          name: 'Test key',
+          resolve: async ({ credential }) => credential?.key
+            ? { auth: { apiKey: credential.key }, source: 'test key' }
+            : undefined,
+        },
+      },
+      models: [model],
+      api: setupStreams,
+    }));
+    const adapter = new PiProviderAdapter({
+      models,
+      providerId,
+      modelId: model.id,
+      resolveCredential: async () => {
+        models.deleteProvider(providerId);
+        return 'test-key';
+      },
+    });
+
+    await expect(adapter.complete(baseInput())).rejects.toMatchObject({ code: 'provider_configuration' });
+  });
+
+  it('maps a real Pi Models missing-API setup failure to request rejection', async () => {
+    const providerId = 'missing-api-provider';
+    const model = setupModel(providerId, 'missing-api');
+    const models = createModels();
+    models.setProvider(createProvider({
+      id: providerId,
+      auth: { apiKey: { name: 'Keyless test', resolve: async () => ({ auth: {}, source: 'keyless' }) } },
+      models: [model],
+      api: { 'implemented-api': setupStreams },
+    }));
+    const adapter = new PiProviderAdapter({ models, providerId, modelId: model.id });
+
+    await expect(adapter.complete(baseInput())).rejects.toMatchObject({ code: 'provider_request_rejected' });
+  });
+
+  it('preserves only safe terminal fields and diagnostic codes from a real Pi Models stream', async () => {
+    const providerId = 'diagnostic-provider';
+    const model = setupModel(providerId, 'diagnostic-api');
+    const secret = 'SENTINEL_DIAGNOSTIC_BODY';
+    const terminal = message({
+      api: model.api,
+      provider: providerId,
+      model: model.id,
+      stopReason: 'error',
+      rawStopReason: 'MODEL_INVALID',
+      errorMessage: secret,
+      diagnostics: [{
+        type: 'models_setup_failure',
+        timestamp: 1,
+        error: { name: 'ModelsError', message: secret, stack: secret, code: 'stream' },
+        details: { body: secret },
+      }],
+    });
+    const diagnosticStreams = {
+      stream: () => {
+        const stream = createAssistantMessageEventStream();
+        stream.push({ type: 'error' as const, reason: 'error' as const, error: terminal });
+        return stream;
+      },
+      streamSimple: () => {
+        const stream = createAssistantMessageEventStream();
+        stream.push({ type: 'error' as const, reason: 'error' as const, error: terminal });
+        return stream;
+      },
+    };
+    const models = createModels();
+    models.setProvider(createProvider({
+      id: providerId,
+      auth: { apiKey: { name: 'Keyless test', resolve: async () => ({ auth: {}, source: 'keyless' }) } },
+      models: [model],
+      api: diagnosticStreams,
+    }));
+    const result = await models.streamSimple(model, { messages: [] }).result();
+
+    const error = (() => {
+      try {
+        toProviderCallResult(result);
+        return undefined;
+      } catch (caught) {
+        return caught;
+      }
+    })();
+
+    expect(error).toBeInstanceOf(PiAssistantMessageError);
+    expect(error).toMatchObject({
+      api: 'diagnostic-api',
+      provider: providerId,
+      model: model.id,
+      rawStopReason: 'MODEL_INVALID',
+      diagnostics: [{ type: 'models_setup_failure', code: 'stream' }],
+    });
+    expect(JSON.stringify((error as PiAssistantMessageError).diagnostics)).not.toContain(secret);
+  });
+
+  it('maps a terminal Models diagnostic code without reading its provider message text', async () => {
+    const providerId = 'diagnostic-auth-provider';
+    const model = setupModel(providerId, 'diagnostic-auth-api');
+    const secret = 'SENTINEL_DIAGNOSTIC_AUTH_BODY';
+    const terminal = message({
+      api: model.api,
+      provider: providerId,
+      model: model.id,
+      stopReason: 'error',
+      errorMessage: secret,
+      diagnostics: [{
+        type: 'models_setup_failure',
+        timestamp: 1,
+        error: { name: 'ModelsError', message: secret, code: 'auth' },
+      }],
+    });
+    const errorStream = (): AssistantMessageEventStream => {
+      const stream = createAssistantMessageEventStream();
+      stream.push({ type: 'error', reason: 'error', error: terminal });
+      return stream;
+    };
+    const models = createModels();
+    models.setProvider(createProvider({
+      id: providerId,
+      auth: { apiKey: { name: 'Keyless test', resolve: async () => ({ auth: {}, source: 'keyless' }) } },
+      models: [model],
+      api: { stream: errorStream, streamSimple: errorStream },
+    }));
+    const adapter = new PiProviderAdapter({ models, providerId, modelId: model.id });
+
+    const error = await adapter.complete(baseInput()).catch((caught: unknown) => caught);
+
+    expect(error).toMatchObject({ code: 'provider_configuration' });
+    expect(causeChainText(error)).not.toContain(secret);
+  });
+
   it('selects the configured model and passes one Pi-owned retry budget with a deadline-clamped request', async () => {
     let nowMs = 10_000;
     const now = vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
@@ -199,6 +432,60 @@ describe('PiProviderAdapter', () => {
     });
   });
 
+  it('aborts the Pi request and closes the iterator when the stream consumer throws', async () => {
+    const partial = message({
+      content: [{ type: 'text', text: 'first' }],
+      stopReason: 'pending',
+    });
+    let requestSignal: AbortSignal | undefined;
+    let iteratorClosed = false;
+    let laterRetryStarted = false;
+    const delivered: string[] = [];
+    const models = fakeModels((_model, _context, options) => {
+      requestSignal = options?.signal;
+      const retryTimer = setTimeout(() => {
+        laterRetryStarted = true;
+      }, 20);
+      options?.signal?.addEventListener('abort', () => clearTimeout(retryTimer), { once: true });
+      let nextCalls = 0;
+      const iterator: AsyncIterator<AssistantMessageEvent> = {
+        next: async () => {
+          nextCalls += 1;
+          if (nextCalls === 1) {
+            return {
+              done: false,
+              value: { type: 'text_delta', contentIndex: 0, delta: 'first', partial },
+            };
+          }
+          return new Promise<IteratorResult<AssistantMessageEvent>>(() => undefined);
+        },
+        return: async () => {
+          iteratorClosed = true;
+          return { done: true, value: undefined };
+        },
+      };
+      return {
+        [Symbol.asyncIterator]: () => iterator,
+        result: () => new Promise<AssistantMessage>(() => undefined),
+      } as AssistantMessageEventStream;
+    });
+    const adapter = new PiProviderAdapter({ models, providerId: 'test-provider', modelId: 'test-model' });
+
+    const error = await adapter.complete(baseInput({
+      onEvent: (event) => {
+        delivered.push(event.content);
+        throw new Error('consumer callback failed');
+      },
+    })).catch((caught: unknown) => caught);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    expect(error).toMatchObject({ code: 'provider_transport' });
+    expect(delivered).toEqual(['first']);
+    expect(requestSignal?.aborted).toBe(true);
+    expect(iteratorClosed).toBe(true);
+    expect(laterRetryStarted).toBe(false);
+  });
+
   it('stores only normalized redacted request and response audit metadata', async () => {
     const secret = 'SENTINEL_PROVIDER_SECRET';
     const keylessSentinel = 'custom-openai-keyless-runtime';
@@ -274,6 +561,33 @@ describe('PiProviderAdapter', () => {
     expect(error).toBeInstanceOf(ProviderHttpError);
     expect(error).toMatchObject({ code, status, providerRequestId: 'request-error', retryAfterSeconds: 12 });
     expect((error as Error).message).not.toContain('SENTINEL_HTTP_BODY');
+    expect(error).not.toHaveProperty('cause');
+    expect(causeChainText(error)).not.toContain('SENTINEL_HTTP_BODY');
+  });
+
+  it('sanitizes an already typed provider error instead of retaining its unsafe cause', async () => {
+    const secret = 'SENTINEL_TYPED_PROVIDER_CAUSE';
+    const failure = new ProviderHttpError(
+      'provider_unavailable',
+      'safe outer message',
+      { status: 503, providerRequestId: 'typed-request-id' },
+      { cause: new Error(secret) },
+    );
+    const adapter = new PiProviderAdapter({
+      models: fakeModels(() => { throw failure; }),
+      providerId: 'test-provider',
+      modelId: 'test-model',
+    });
+
+    const error = await adapter.complete(baseInput()).catch((caught: unknown) => caught);
+
+    expect(error).toMatchObject({
+      code: 'provider_unavailable',
+      status: 503,
+      providerRequestId: 'typed-request-id',
+    });
+    expect(error).not.toHaveProperty('cause');
+    expect(causeChainText(error)).not.toContain(secret);
   });
 
   it('classifies a non-2xx response captured at the Pi fetch boundary when Pi omits onResponse', async () => {
@@ -388,6 +702,17 @@ describe('PiProviderAdapter', () => {
 
     await expect(adapter.complete(baseInput())).rejects.toMatchObject({ code: 'provider_configuration' });
     expect(streamSimple).not.toHaveBeenCalled();
+  });
+
+  it('keeps a terminal Pi abort timeout-classified even when no request payload was observed', async () => {
+    const models = fakeModels(() => {
+      const stream = createAssistantMessageEventStream();
+      stream.push({ type: 'error', reason: 'aborted', error: message({ stopReason: 'aborted' }) });
+      return stream;
+    });
+    const adapter = new PiProviderAdapter({ models, providerId: 'test-provider', modelId: 'test-model' });
+
+    await expect(adapter.complete(baseInput())).rejects.toMatchObject({ code: 'provider_timeout' });
   });
 
   it('propagates external cancellation and aborts the signal handed to Pi', async () => {

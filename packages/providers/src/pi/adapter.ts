@@ -5,6 +5,7 @@ import {
   type AssistantMessageEvent,
   type Model,
   type Models,
+  type ModelsErrorCode,
   type ModelsSimpleStreamOptions,
   type ProviderResponse,
   type ThinkingLevel,
@@ -37,11 +38,12 @@ import {
 const DEFAULT_STREAMING_IDLE_TIMEOUT_MS = 60_000;
 const KEYLESS_RUNTIME_SENTINEL = 'custom-openai-keyless-runtime';
 const AUDIT_RESPONSE_HEADERS = new Set(['content-type', 'request-id', 'retry-after', 'x-request-id']);
+const FETCH_INCOMPATIBLE_APIS = new Set<Api>(['google-generative-ai', 'google-vertex']);
 const STABLE_PROVIDER_CODES = new Set<string>(Object.values(PROVIDER_FAILURE_CODES));
 const THINKING_LEVELS = new Set<ThinkingLevel>(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 
 export interface PiProviderAdapterOptions {
-  models: Pick<Models, 'getModel' | 'streamSimple'>;
+  models: Pick<Models, 'getAuth' | 'getModel' | 'streamSimple'>;
   providerId: string;
   modelId: string;
   resolveCredential?: (input: { providerId: string; signal: AbortSignal }) => string | undefined | Promise<string | undefined>;
@@ -92,6 +94,10 @@ function modelAudit(model: Model<Api>): Record<string, unknown> {
     api: model.api,
     baseUrl: safeBaseUrl(model.baseUrl),
   };
+}
+
+function supportsFetchInstrumentation(model: Model<Api>): boolean {
+  return !FETCH_INCOMPATIBLE_APIS.has(model.api);
 }
 
 function responseAudit(response: ProviderResponse): { status: number; headers: Record<string, string> } {
@@ -148,9 +154,9 @@ function structuredStatus(error: unknown): number | undefined {
 function providerError(
   code: ProviderFailureCode,
   response: { status: number; headers: Record<string, string> } | undefined,
-  cause: unknown,
+  error: unknown,
 ): ProviderHttpError {
-  const status = response?.status ?? structuredStatus(cause);
+  const status = response?.status ?? structuredStatus(error);
   const providerRequestId = requestId(response);
   const retryAfter = retryAfterSeconds(response);
   return new ProviderHttpError(
@@ -161,8 +167,35 @@ function providerError(
       ...(providerRequestId === undefined ? {} : { providerRequestId }),
       ...(retryAfter === undefined ? {} : { retryAfterSeconds: retryAfter }),
     },
-    { cause },
   );
+}
+
+function sanitizeProviderHttpError(error: ProviderHttpError): ProviderHttpError {
+  return new ProviderHttpError(
+    error.code,
+    error.status === undefined ? 'Provider request failed.' : `Provider request failed with HTTP ${error.status}.`,
+    {
+      ...(error.status === undefined ? {} : { status: error.status }),
+      ...(error.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: error.retryAfterSeconds }),
+      ...(error.providerRequestId === undefined ? {} : { providerRequestId: error.providerRequestId }),
+    },
+  );
+}
+
+function codeForModelsError(code: ModelsErrorCode): ProviderFailureCode {
+  if (code === 'auth' || code === 'oauth' || code === 'provider') return PROVIDER_FAILURE_CODES.configuration;
+  if (code === 'model_validation' || code === 'stream') return PROVIDER_FAILURE_CODES.rejected;
+  return PROVIDER_FAILURE_CODES.transport;
+}
+
+function terminalModelsErrorCode(error: PiAssistantMessageError): ModelsErrorCode | undefined {
+  const known = new Set<ModelsErrorCode>(['auth', 'oauth', 'provider', 'model_validation', 'stream', 'model_source']);
+  for (const diagnostic of error.diagnostics) {
+    if (typeof diagnostic.code === 'string' && known.has(diagnostic.code as ModelsErrorCode)) {
+      return diagnostic.code as ModelsErrorCode;
+    }
+  }
+  return undefined;
 }
 
 function mapProviderError(
@@ -170,6 +203,7 @@ function mapProviderError(
   inputSignal: AbortSignal,
   deadlineSignal: AbortSignal,
   response: { status: number; headers: Record<string, string> } | undefined,
+  requestPayloadObserved: boolean,
 ): unknown {
   if (inputSignal.aborted) return abortReason(inputSignal);
   if (deadlineSignal.aborted) {
@@ -177,18 +211,13 @@ function mapProviderError(
     return reason instanceof OpportunityDeadlineExceededError ? deadlineError(reason) : reason;
   }
   if (error instanceof OpportunityDeadlineExceededError) return deadlineError(error);
-  if (error instanceof ProviderHttpError) return error;
+  if (error instanceof ProviderHttpError) return sanitizeProviderHttpError(error);
 
   if (isRecord(error) && typeof error.code === 'string' && STABLE_PROVIDER_CODES.has(error.code)) {
     return providerError(error.code as ProviderFailureCode, response, error);
   }
   if (error instanceof ModelsError) {
-    const code = error.code === 'auth' || error.code === 'oauth' || error.code === 'provider'
-      ? PROVIDER_FAILURE_CODES.configuration
-      : error.code === 'model_validation' || error.code === 'stream'
-        ? PROVIDER_FAILURE_CODES.rejected
-        : PROVIDER_FAILURE_CODES.transport;
-    return providerError(code, response, error);
+    return providerError(codeForModelsError(error.code), response, error);
   }
 
   const status = response?.status !== undefined && response.status >= 300
@@ -196,13 +225,17 @@ function mapProviderError(
     : structuredStatus(error);
   if (status !== undefined) return providerError(providerFailureCodeForStatus(status), response, error);
 
+  if (error instanceof PiAssistantMessageError) {
+    if (error.stopReason === 'aborted') return providerError(PROVIDER_FAILURE_CODES.timeout, response, error);
+    const modelsCode = terminalModelsErrorCode(error);
+    if (modelsCode !== undefined) return providerError(codeForModelsError(modelsCode), response, error);
+    if (!requestPayloadObserved) return providerError(PROVIDER_FAILURE_CODES.rejected, response, error);
+  }
+
   if (isRecord(error) && (error.code === 'provider_origin_forbidden' || error.code === 'provider_redirect')) {
     return providerError(PROVIDER_FAILURE_CODES.rejected, response, error);
   }
   if (error instanceof Error && error.name === 'TimeoutError') {
-    return providerError(PROVIDER_FAILURE_CODES.timeout, response, error);
-  }
-  if (error instanceof PiAssistantMessageError && error.stopReason === 'aborted') {
     return providerError(PROVIDER_FAILURE_CODES.timeout, response, error);
   }
   if (error instanceof Error && error.name === 'AbortError') {
@@ -266,16 +299,41 @@ async function consumeStream(
   input: ProviderCallInput,
   signal: AbortSignal,
   idleController: AbortController,
+  consumerController: AbortController,
 ): Promise<AssistantMessage> {
   const iterator = stream[Symbol.asyncIterator]();
   const idleTimeoutMs = Math.max(1, input.streamingIdleTimeoutMs ?? DEFAULT_STREAMING_IDLE_TIMEOUT_MS);
-  while (true) {
-    const next = await nextStreamEvent(iterator, idleTimeoutMs, signal, idleController);
-    if (next.done) break;
-    const converted = toProviderStreamEvent(next.value);
-    if (converted !== undefined) input.onEvent?.(converted);
+  let terminal = false;
+  try {
+    while (true) {
+      const next = await nextStreamEvent(iterator, idleTimeoutMs, signal, idleController);
+      if (next.done) break;
+      const converted = toProviderStreamEvent(next.value);
+      if (converted !== undefined) input.onEvent?.(converted);
+    }
+    const result = await raceWithSignal(stream.result(), signal);
+    terminal = true;
+    return result;
+  } catch (error) {
+    if (!consumerController.signal.aborted) consumerController.abort(error);
+    throw error;
+  } finally {
+    if (!terminal) {
+      if (!consumerController.signal.aborted) {
+        consumerController.abort(new DOMException('The stream consumer exited before the provider completed.', 'AbortError'));
+      }
+      try {
+        stream.end();
+      } catch {
+        // The consumer failure remains authoritative over source cleanup.
+      }
+      try {
+        await iterator.return?.();
+      } catch {
+        // The consumer failure remains authoritative over iterator cleanup.
+      }
+    }
   }
-  return raceWithSignal(stream.result(), signal);
 }
 
 export class PiProviderAdapter implements ProviderAdapter {
@@ -298,19 +356,32 @@ export class PiProviderAdapter implements ProviderAdapter {
     if (remaining <= 0) throw deadlineError();
     const deadline = requestSignal(input.signal, remaining);
     const idleController = new AbortController();
-    const signal = AbortSignal.any([input.signal, deadline.signal, idleController.signal]);
+    const consumerController = new AbortController();
+    const signal = AbortSignal.any([input.signal, deadline.signal, idleController.signal, consumerController.signal]);
     let rawRequest: Record<string, unknown> = {
       provider: this.options.providerId,
       model: modelAudit(model),
     };
     let responseMeta: { status: number; headers: Record<string, string> } | undefined;
     let fetchFailure: unknown;
+    let requestPayloadObserved = false;
 
     try {
       const effectiveCredential = await this.options.resolveCredential?.({ providerId: this.options.providerId, signal });
       signal.throwIfAborted();
+      const auth = await this.options.models.getAuth(model, {
+        ...(effectiveCredential === undefined ? {} : { apiKey: effectiveCredential }),
+        signal,
+      });
+      if (auth === undefined) {
+        throw new ProviderHttpError(
+          PROVIDER_FAILURE_CODES.configuration,
+          `Provider is not configured: ${this.options.providerId}.`,
+        );
+      }
       const requestRemaining = remainingMs(input.deadlineAt);
       if (requestRemaining <= 0) throw deadlineError();
+      const requestApiKey = effectiveCredential ?? auth.auth.apiKey;
       const reasoning = normalizeThinkingLevel(input.reasoningEffort);
       const sessionId = input.correlationId ?? `${input.runSeed}-${input.delegateId}-${input.opportunityId}`;
       const delegateFetch = this.options.fetch ?? globalThis.fetch;
@@ -330,15 +401,16 @@ export class PiProviderAdapter implements ProviderAdapter {
         }
       };
       const streamOptions: ModelsSimpleStreamOptions = {
-        ...(effectiveCredential === undefined ? {} : { apiKey: effectiveCredential }),
+        ...(requestApiKey === undefined ? {} : { apiKey: requestApiKey }),
         ...(reasoning === undefined ? {} : { reasoning }),
         ...(input.maxOutputTokens === undefined ? {} : { maxTokens: input.maxOutputTokens }),
         maxRetries: Math.max(0, (input.maxAttempts ?? 3) - 1),
         timeoutMs: Math.min(input.perRequestTimeoutMs, requestRemaining),
         signal,
         sessionId,
-        fetch: auditedFetch,
+        ...(supportsFetchInstrumentation(model) ? { fetch: auditedFetch } : {}),
         onPayload: (payload, requestModel) => {
+          requestPayloadObserved = true;
           responseMeta = undefined;
           fetchFailure = undefined;
           rawRequest = redactProviderAudit({
@@ -358,7 +430,7 @@ export class PiProviderAdapter implements ProviderAdapter {
       const stream = this.options.models.streamSimple(model, context, streamOptions);
       const finalMessage = input.onEvent === undefined
         ? await raceWithSignal(stream.result(), signal)
-        : await consumeStream(stream, input, signal, idleController);
+        : await consumeStream(stream, input, signal, idleController, consumerController);
       const rawResponse = redactProviderAudit({
         ...(responseMeta ?? {}),
         assistant: assistantAudit(finalMessage),
@@ -371,7 +443,7 @@ export class PiProviderAdapter implements ProviderAdapter {
       return result;
     } catch (error) {
       const source = error instanceof PiAssistantMessageError && fetchFailure !== undefined ? fetchFailure : error;
-      throw mapProviderError(source, input.signal, deadline.signal, responseMeta);
+      throw mapProviderError(source, input.signal, deadline.signal, responseMeta, requestPayloadObserved);
     } finally {
       deadline.dispose();
     }

@@ -87,14 +87,29 @@ export function toPiContext(messages: ProviderMessage[], tools?: Array<Record<st
 }
 
 export class PiAssistantMessageError extends Error {
+  readonly api: string;
+  readonly provider: string;
+  readonly model: string;
   readonly stopReason: 'error' | 'aborted';
   readonly responseId: string | undefined;
+  readonly rawStopReason: string | undefined;
+  readonly diagnostics: Array<{ type: string; code?: string | number }>;
 
   constructor(message: AssistantMessage & { stopReason: 'error' | 'aborted' }) {
     super(message.errorMessage ?? `Pi assistant stopped with reason ${message.stopReason}.`);
     this.name = 'PiAssistantMessageError';
+    this.api = message.api;
+    this.provider = message.provider;
+    this.model = message.model;
     this.stopReason = message.stopReason;
     this.responseId = message.responseId;
+    this.rawStopReason = message.rawStopReason;
+    this.diagnostics = (message.diagnostics ?? []).map((diagnostic) => ({
+      type: diagnostic.type,
+      ...(typeof diagnostic.error?.code === 'string' || typeof diagnostic.error?.code === 'number'
+        ? { code: diagnostic.error.code }
+        : {}),
+    }));
   }
 }
 

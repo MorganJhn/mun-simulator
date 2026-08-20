@@ -364,7 +364,8 @@ export class HarnessApplication {
     expectedPhase: string;
   }): PreparationOverview {
     const run = this.getRun(runId);
-    if (run.stepSeq !== input.expectedStepSeq || run.phase !== input.expectedPhase) throw new ConflictError('The run advanced since this preparation command was composed.', 'stale_execution');
+    const isSteering = input.action === 'nudge' || input.action === 'extend_budget' || input.action === 'pause' || input.action === 'continue';
+    if ((isSteering ? run.phase !== input.expectedPhase : run.stepSeq !== input.expectedStepSeq || run.phase !== input.expectedPhase)) throw new ConflictError('The run advanced since this preparation command was composed.', 'stale_execution');
     if (run.phase !== 'preparation' && run.phase !== 'preparation_review') throw new ValidationError('Preparation controls are only available during preparation and its review hold.', 'invalid_request');
     const roster = this.store.delegates(runId);
     const selected = input.delegateIds?.length ? roster.filter((delegate) => input.delegateIds!.includes(delegate.id)) : roster;

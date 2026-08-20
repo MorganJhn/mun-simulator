@@ -353,7 +353,7 @@ export class SimulationEngine {
       // §prep-revision: the allowance-exhausted skip never applies to a
       // revision delegate — it keeps working with the feedback instead of
       // being force-closed at the allowance edge.
-      if(continuation>=run.config.limits.preparationContinuations&&finalization>=2&&!revisionPendingIds.has(delegate.id)){
+      if(continuation>=run.config.limits.preparationContinuations&&finalization>=2&&!revisionPendingIds.has(delegate.id)&&summary&&summary.generatedTokensUsed>=summary.generatedTokenBudget){
         this.executor.startActivity(this.attempt!,activity);
         this.executor.completeActivity(this.attempt!,activity,{type:'terminal_action',summary:'Preparation allowance exhausted.'});
         return {delegate,reason,continuation,finalization,sourceReads};

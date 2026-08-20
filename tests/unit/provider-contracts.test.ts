@@ -9,6 +9,8 @@ import {
   ProviderProbeResultSchema,
   ProviderReasoningLevelsSchema,
   ProviderRefreshResultSchema,
+  RunConfigResponseSchema,
+  RunConfigSchema,
   toRunConfigResponse,
   type RunConfig,
 } from '../../packages/contracts/src/index.js';
@@ -96,7 +98,12 @@ describe('canonical provider contracts', () => {
   });
 
   it('preserves a non-secret custom-provider snapshot without exposing credentials', () => {
-    const config: RunConfig & { provider: RunConfig['provider'] & { apiKey: string } } = {
+    const config: RunConfig & {
+      provider: RunConfig['provider'] & {
+        apiKey: string;
+        customProvider: NonNullable<RunConfig['provider']['customProvider']> & { apiKey: string };
+      };
+    } = {
       scenarioId: 'scenario_1',
       seed: 'seed_1',
       mode: 'provider',
@@ -112,6 +119,7 @@ describe('canonical provider contracts', () => {
         customProvider: {
           baseUrl: 'http://127.0.0.1:11434/v1',
           protocol: 'openai-completions',
+          apiKey: 'nested-secret',
         },
         apiKey: 'must-not-leave-the-server',
       },
@@ -132,5 +140,40 @@ describe('canonical provider contracts', () => {
       protocol: 'openai-completions',
     });
     expect(response.provider).not.toHaveProperty('apiKey');
+    expect(response.provider.customProvider).not.toHaveProperty('apiKey');
+  });
+
+  it('rejects secrets from closed run-provider envelopes', () => {
+    const runConfigWithSecrets = {
+      scenarioId: 'scenario_1',
+      seed: 'seed_1',
+      mode: 'provider',
+      mockProfile: 'happy_path',
+      rosterSize: 1,
+      provider: {
+        endpoint: 'https://legacy.example/v1',
+        model: 'llama3.1:8b',
+        reasoningEffort: 'medium',
+        timeoutSeconds: 30,
+        opportunityTimeoutSeconds: 60,
+        concurrency: 1,
+        apiKey: 'provider-secret',
+        customProvider: {
+          baseUrl: 'http://127.0.0.1:11434/v1',
+          protocol: 'openai-completions',
+        },
+      },
+      limits: {
+        preparationContinuations: 0,
+        sourceReads: 0,
+        bankCodePoints: 1,
+        notebookCodePoints: 1,
+        conferenceContinuations: 1,
+        speechRate: 1,
+      },
+    };
+
+    expect(Value.Check(RunConfigSchema, runConfigWithSecrets)).toBe(false);
+    expect(Value.Check(RunConfigResponseSchema, runConfigWithSecrets)).toBe(false);
   });
 });

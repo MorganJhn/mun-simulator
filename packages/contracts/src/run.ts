@@ -99,7 +99,7 @@ const CustomProviderRunSnapshotSchema = Type.Object({
 
 export const RunConfigSchema = Type.Object({
   scenarioId: Type.String({ minLength: 1, maxLength: 128 }), seed: Type.String({ minLength: 1, maxLength: 128 }), mode: Type.Union([Type.Literal('mock'), Type.Literal('provider')]), mockProfile: Type.Union([Type.Literal('happy_path'), Type.Literal('no_action'), Type.Literal('fault_injection')]), rosterSize: Type.Integer({ minimum: 1 }),
-  provider: Type.Object({ id: Type.Optional(Type.String()), endpoint: Type.String(), model: Type.String(), reasoningEffort: Type.String(), timeoutSeconds: Type.Integer(), opportunityTimeoutSeconds: Type.Integer(), concurrency: Type.Integer(), maxAttempts: Type.Optional(Type.Integer()), streamingIdleTimeoutSeconds: Type.Optional(Type.Integer()), customProvider: Type.Optional(CustomProviderRunSnapshotSchema), credentialSource: Type.Optional(Type.Union([Type.Literal('opencode_go'), Type.Literal('none'), Type.Literal('explicit_dev')])), credentialProfileId: Type.Optional(Type.String({ minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9_-]+$' })) }),
+  provider: Type.Object({ id: Type.Optional(Type.String()), endpoint: Type.String(), model: Type.String(), reasoningEffort: Type.String(), timeoutSeconds: Type.Integer(), opportunityTimeoutSeconds: Type.Integer(), concurrency: Type.Integer(), maxAttempts: Type.Optional(Type.Integer()), streamingIdleTimeoutSeconds: Type.Optional(Type.Integer()), customProvider: Type.Optional(CustomProviderRunSnapshotSchema), credentialSource: Type.Optional(Type.Union([Type.Literal('opencode_go'), Type.Literal('none'), Type.Literal('explicit_dev')])), credentialProfileId: Type.Optional(Type.String({ minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9_-]+$' })) }, { additionalProperties: false }),
   limits: Type.Object({ preparationContinuations: Type.Integer(), preparationGeneratedTokens: Type.Optional(Type.Integer()), sourceReads: Type.Integer(), bankCodePoints: Type.Integer(), notebookCodePoints: Type.Integer(), conferenceContinuations: Type.Integer(), speechRate: Type.Integer() }),
   messaging: Type.Optional(MessagingScheduleSchema),
   diplomacy: Type.Optional(DiplomacyScheduleSchema)
@@ -121,7 +121,7 @@ export interface RunConfigResponse {
 export type RunViewResponse = Omit<RunView, 'config'> & { config: RunConfigResponse };
 export const RunConfigResponseSchema = Type.Object({
   scenarioId: Type.String({ minLength: 1, maxLength: 128 }), seed: Type.String({ minLength: 1, maxLength: 128 }), mode: Type.Union([Type.Literal('mock'), Type.Literal('provider')]), mockProfile: Type.Union([Type.Literal('happy_path'), Type.Literal('no_action'), Type.Literal('fault_injection')]), rosterSize: Type.Integer({ minimum: 1 }),
-  provider: Type.Object({ id: Type.Optional(Type.String()), endpoint: Type.String(), model: Type.String(), reasoningEffort: Type.String(), timeoutSeconds: Type.Integer(), opportunityTimeoutSeconds: Type.Integer(), concurrency: Type.Integer(), maxAttempts: Type.Optional(Type.Integer()), streamingIdleTimeoutSeconds: Type.Optional(Type.Integer()), customProvider: Type.Optional(CustomProviderRunSnapshotSchema), credentialSource: Type.Optional(Type.Union([Type.Literal('opencode_go'), Type.Literal('none'), Type.Literal('explicit_dev')])), credentialProfileId: Type.Optional(Type.String({ minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9_-]+$' })) }),
+  provider: Type.Object({ id: Type.Optional(Type.String()), endpoint: Type.String(), model: Type.String(), reasoningEffort: Type.String(), timeoutSeconds: Type.Integer(), opportunityTimeoutSeconds: Type.Integer(), concurrency: Type.Integer(), maxAttempts: Type.Optional(Type.Integer()), streamingIdleTimeoutSeconds: Type.Optional(Type.Integer()), customProvider: Type.Optional(CustomProviderRunSnapshotSchema), credentialSource: Type.Optional(Type.Union([Type.Literal('opencode_go'), Type.Literal('none'), Type.Literal('explicit_dev')])), credentialProfileId: Type.Optional(Type.String({ minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9_-]+$' })) }, { additionalProperties: false }),
   limits: Type.Object({ preparationContinuations: Type.Integer(), preparationGeneratedTokens: Type.Optional(Type.Integer()), sourceReads: Type.Integer(), bankCodePoints: Type.Integer(), notebookCodePoints: Type.Integer(), conferenceContinuations: Type.Integer(), speechRate: Type.Integer() }),
   messaging: Type.Optional(MessagingScheduleSchema),
   diplomacy: Type.Optional(DiplomacyScheduleSchema)
@@ -136,7 +136,12 @@ export function toRunConfigResponse(config: RunConfig): RunConfigResponse {
       timeoutSeconds: config.provider.timeoutSeconds, opportunityTimeoutSeconds: config.provider.opportunityTimeoutSeconds, concurrency: config.provider.concurrency,
       ...(config.provider.maxAttempts === undefined ? {} : { maxAttempts: config.provider.maxAttempts }),
       ...(config.provider.streamingIdleTimeoutSeconds === undefined ? {} : { streamingIdleTimeoutSeconds: config.provider.streamingIdleTimeoutSeconds }),
-      ...(config.provider.customProvider === undefined ? {} : { customProvider: { ...config.provider.customProvider } }),
+      ...(config.provider.customProvider === undefined ? {} : {
+        customProvider: {
+          baseUrl: config.provider.customProvider.baseUrl,
+          protocol: config.provider.customProvider.protocol,
+        },
+      }),
       ...(config.provider.credentialSource === undefined ? {} : { credentialSource: config.provider.credentialSource }),
       ...(config.provider.credentialProfileId === undefined ? {} : { credentialProfileId: config.provider.credentialProfileId }),
     },

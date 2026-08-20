@@ -39,6 +39,7 @@ import {
 import type { ActiveSession, Delegate, MotionInput, Run, StreamMoment, TraceEvent } from '../../types.js';
 import { useExpandedActivityToolRows, type StreamWindowMode } from '../../api/workspace-queries.js';
 import { compactId, copyText, formatClock, motionLabel } from '../../lib.js';
+import { motionTypeLabel } from '../../view-models/motions.js';
 import { activityCopy, reasoningCopy, renderMarkdown, toolCopy } from '../../present.js';
 import { parseReasoningTrace } from '../../view-models/reasoningTrace.js';
 import { useNow } from '../../lib/useNow.js';
@@ -90,6 +91,7 @@ export type ProceedingsStreamProps = {
   onSelectMotion: (motionId: string) => void;
   onSelectDelegate: (delegateId: string) => void;
   onSelectStep: (stepId: string, step: number) => void;
+  onSelectCorrespondence?: ((step: number, stepId: string) => void) | undefined;
   jumpRequest: { step: number; nonce: number } | undefined;
   /** §35/§36: explicit "Load earlier" paging — the stream NEVER walks the
    * run automatically; older history loads one page per click. */
@@ -263,19 +265,28 @@ export function EventTime({ value }: { value: string }) {
 /** Speech card: the strongest stream element (§10.4). A COTW speech (inside
  * a consultation window, preceded by a cotw.* recognition) carries a compact
  * context chip (§16.4). */
-function SpeechRecordCard({ event, delegates, run, live, selected, cotw, onSelect, onSelectDelegate }: {
+function SpeechRecordCard({ event, delegates, run, live, selected, cotw, session, onSelect, onSelectDelegate }: {
   event: TraceEvent;
   delegates: Delegate[];
   run: Run | undefined;
   live: boolean;
   selected: boolean;
   cotw: boolean;
+  session?: ActiveSession | null | undefined;
   onSelect: () => void;
   onSelectDelegate: (id: string) => void;
 }) {
   const delegate = delegates.find((item) => item.id === event.actorId);
   const country = delegate?.country ?? 'Chair';
   const isLive = live && run?.phase === 'session_execution';
+  const motionId = session?.origin?.type === 'passed_motion' ? (session.origin as { motionId: string }).motionId : null;
+  const motionQ = useMotion(run?.id, motionId ?? undefined);
+  const motion = motionQ.data;
+  const motionChip = motion
+    ? `${motionTypeLabel(motion.payload.motionType as MotionInput['motionType'])} · ${motionLabel(motion.payload)}`
+    : session
+      ? `${session.kind.replaceAll('_', ' ')} · ${session.topic}`
+      : null;
   return (
     <article
       className={`stream-speech${selected ? ' is-selected' : ''}${isLive ? ' stream-speech--live' : ''}`}
@@ -286,6 +297,7 @@ function SpeechRecordCard({ event, delegates, run, live, selected, cotw, onSelec
         <div className="stream-speech__head">
           <DelegateIdentityLink delegateId={event.actorId ?? ''} country={country} onSelect={onSelectDelegate} />
           {cotw ? <span className="speech-card__cotw-mark">Consultation of the whole</span> : null}
+          {motionChip ? <span className="speech-card__motion-chip">{motionChip}</span> : null}
           {isLive ? (
             <span className="stream-speech__tag"><Mic size={12} />SPEAKING</span>
           ) : (
@@ -812,7 +824,7 @@ function QuestionQueueModule({ run, session, delegates }: {
  * container keeps its own scroll, and follow-latest / rewind-jump / roving
  * focus keep their existing semantics. */
 export function ProceedingsStream(props: ProceedingsStreamProps) {
-  const { run, stepsVm, moments, delegates, live, followLatest, density, expandedSteps, selectedActivityId, selectedEventId, session, historicalBanner, onFollowLatest, onSelectActivity, onSelectPublicEvent, onSelectMotion, onSelectDelegate, onSelectStep, jumpRequest, hasEarlier, historyCapReached, loadingEarlier, onLoadEarlier, mode, historicalAnchorStep, historicalLoading, historicalError, hasHistoricalEarlier, hasHistoricalLater, loadingHistoricalPage, onLoadHistoricalEarlier, onLoadHistoricalNewer, onReturnLive, onHistoricalRetry, sessionsActive = false, onOpenSessions, onOpenWorkspaceControls, onPreviewActivity } = props;
+  const { run, stepsVm, moments, delegates, live, followLatest, density, expandedSteps, selectedActivityId, selectedEventId, session, historicalBanner, onFollowLatest, onSelectActivity, onSelectPublicEvent, onSelectMotion, onSelectDelegate, onSelectStep, onSelectCorrespondence, jumpRequest, hasEarlier, historyCapReached, loadingEarlier, onLoadEarlier, mode, historicalAnchorStep, historicalLoading, historicalError, hasHistoricalEarlier, hasHistoricalLater, loadingHistoricalPage, onLoadHistoricalEarlier, onLoadHistoricalNewer, onReturnLive, onHistoricalRetry, sessionsActive = false, onOpenSessions, onOpenWorkspaceControls, onPreviewActivity } = props;
 
   const regionRef = useRef<HTMLDivElement>(null);
   const preludeRef = useRef<HTMLDivElement>(null);
@@ -1361,6 +1373,7 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
             live={live}
             selected={selectedEventId === event.id}
             cotw={item.kind === 'speech_card' && item.cotw === true}
+            session={session}
             onSelect={() => onSelectCard(card)}
             onSelectDelegate={onSelectDelegate}
           />
@@ -1660,13 +1673,17 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
             tabIndex={stepVm.stepId ? 0 : -1}
             ref={(el) => { rowRefs.current[stepIndex] = el; }}
             onClick={() => {
-              if (stepVm.stepId) onSelectStep(stepVm.stepId, step);
+              if (!stepVm.stepId) return;
+              if (stepVm.stepContext === 'Private note interval') onSelectCorrespondence?.(stepVm.step, stepVm.stepId);
+              else onSelectStep(stepVm.stepId, step);
             }}
             onKeyDown={(keyEvent) => {
               if (keyEvent.key === 'Enter' || keyEvent.key === ' ') {
                 keyEvent.preventDefault();
                 keyEvent.stopPropagation();
-                if (stepVm.stepId) onSelectStep(stepVm.stepId, step);
+                if (!stepVm.stepId) return;
+                if (stepVm.stepContext === 'Private note interval') onSelectCorrespondence?.(stepVm.step, stepVm.stepId);
+                else onSelectStep(stepVm.stepId, step);
               }
             }}
           >

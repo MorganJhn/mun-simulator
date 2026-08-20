@@ -15,9 +15,23 @@ export function usePreparationOverview(run: Run | undefined) {
 
 export function usePreparationFeed(run: Run | undefined, delegateIds: string[]) {
   const selected = [...delegateIds].sort();
+  const key = workspaceKeys.preparationFeed(run?.id ?? '', selected);
   return useQuery({
-    queryKey: workspaceKeys.preparationFeed(run?.id ?? '', selected),
-    queryFn: () => apiRequest<PreparationFeedPage>(`/api/v1/runs/${run?.id}/preparation/feed?delegateIds=${encodeURIComponent(selected.join(','))}&after=0&limit=300`),
+    queryKey: key,
+    queryFn: async () => {
+      const prev = queryClient.getQueryData<PreparationFeedPage>(key);
+      const after = prev?.nextAfter ?? 0;
+      const limit = 1000;
+      const page = await apiRequest<PreparationFeedPage>(`/api/v1/runs/${run?.id}/preparation/feed?delegateIds=${encodeURIComponent(selected.join(','))}&after=${after}&limit=${limit}`);
+      if (prev && after !== 0 && page.items.length) {
+        const seen = new Set(prev.items.map((i) => i.id));
+        const merged = [...prev.items];
+        for (const item of page.items) if (!seen.has(item.id)) merged.push(item);
+        return { items: merged, nextAfter: page.nextAfter ?? prev.nextAfter };
+      }
+      if (prev && after !== 0 && !page.items.length) return prev;
+      return page;
+    },
     enabled: Boolean(run?.id && selected.length),
     refetchInterval: run?.phase === 'preparation' || run?.phase === 'preparation_review' ? 250 : false,
   });

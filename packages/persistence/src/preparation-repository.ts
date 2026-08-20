@@ -252,7 +252,7 @@ export class PreparationRepository {
 
   feed(runId: string, delegateIds: string[], after: number, limit: number): PreparationFeedPage {
     if (delegateIds.length === 0) return { items: [], nextAfter: null };
-    const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+    const safeLimit = Math.max(1, Math.min(1000, Math.floor(limit)));
     const placeholders = delegateIds.map(() => '?').join(',');
     const rows = this.db.prepare(`SELECT * FROM preparation_stream_segments WHERE run_id=? AND seq>? AND delegate_id IN (${placeholders}) ORDER BY seq LIMIT ?`).all(runId, after, ...delegateIds, safeLimit) as Array<Record<string, unknown>>;
     return {

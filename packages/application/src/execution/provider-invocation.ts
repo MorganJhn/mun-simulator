@@ -126,7 +126,18 @@ export class ProviderInvocationService {
         if (toolNode && ctx) this.trace.completeNode(ctx, toolNode, validation.ok ? 'completed' : 'failed', { validation: validation.ok ? undefined : validation.error });
         if (toolNode && ctx) this.trace.node(ctx, links!.activityId, toolNode, this.trace.takeOrdinal(ctx, links!.activityId, toolNode), 'tool_result', validation.ok ? 'completed' : 'failed', 'validation', { providerCallId: call.id, code: validation.ok ? null : validation.error.code, message: validation.ok ? null : validation.error.message });
       }
-      if (!validation.ok) throw Object.assign(new Error(validation.error.message), { code: validation.error.code, response: result, toolResult: validation }); if (ctx && links) this.trace.completeNode(ctx, invocationNode!, 'completed', { usage: result.usage, finishReason: result.finishReason ?? null }); return result;
+      // §transcript invariant: a validation-failed batch must still emit a tool
+      // result message for every rejected call (echoing the error) before the
+      // throw — otherwise the committed assistant message carries unpaired
+      // tool_calls and the next resume sends a malformed 400, and the repair
+      // ledger flags the imbalance. Mirrors executeBatch's validation echo.
+      if (!validation.ok) {
+        const echo = JSON.stringify(validation);
+        for (const call of result.toolCalls) { if (executed.has(call.id)) continue;
+          this.store.saveProviderMessage(`pmsg_tool_${invocationId}_${call.id}`, run.id, activeSession?.id ?? null, invocationId, 1, 'tool', echo, JSON.stringify(toolMessage(call.id, echo)), null, null, links?.attemptId ?? null, links?.activityId ?? null, 'staged', new Date().toISOString()); }
+        throw Object.assign(new Error(validation.error.message), { code: validation.error.code, response: result, toolResult: validation });
+      }
+      if (ctx && links) this.trace.completeNode(ctx, invocationNode!, 'completed', { usage: result.usage, finishReason: result.finishReason ?? null }); return result;
     } catch (error) {
       if (!(error && typeof error === 'object' && 'response' in error)) {
         this.store.failInvocation(invocationId);

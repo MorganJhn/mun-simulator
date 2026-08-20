@@ -60,13 +60,11 @@ describe('task 7: provider configuration through pi', () => {
     const app = new HarnessApplication(store, resolve(process.cwd(), 'tests/fixtures/scenarios'), join(root, 'exports'));
     const providerInput = { id: 'opencode-go-v1', model: 'deepseek-v4-flash', reasoningEffort: 'high' } as unknown as { id: string; model: string; reasoningEffort: string };
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'provider', provider: providerInput });
-    expect(['opencode-go', 'opencode-go-v1']).toContain(run.config.provider.id);
-    if (run.config.provider.id === 'opencode-go-v1') {
-      const levels = await app.providerConfig.listProviderReasoningLevels('opencode-go-v1', 'deepseek-v4-flash');
-      expect(levels.length).toBeGreaterThan(0);
-    } else {
-      expect(run.config.provider.id).toBe('opencode-go');
-    }
+    expect(run.config.provider.id).toBe('opencode-go');
+    const aliasAdapter = app.providerConfig.createAdapter({ id: 'opencode-go-v1', model: 'deepseek-v4-flash', reasoningEffort: 'high', endpoint: run.config.provider.endpoint } as unknown as import('../../packages/contracts/src/index.js').RunConfig['provider']);
+    expect(aliasAdapter).toBeDefined();
+    const levels = await app.providerConfig.listProviderReasoningLevels('opencode-go-v1', 'deepseek-v4-flash');
+    expect(levels.length).toBeGreaterThan(0);
     store.close();
   });
   it('generic-openai snapshots the current custom base URL/protocol', async () => {

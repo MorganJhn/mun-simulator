@@ -6,7 +6,6 @@
  */
 import { createHash } from 'node:crypto';
 import type { HarnessDatabase } from '../../persistence/src/index.js';
-import { DeterministicMockAdapter } from '../../providers/src/index.js';
 import { isApprovedCredentialOrigin, normalizeProviderOrigin, resolveProviderProfile, type ProviderCredentialSource, type ResolvedProviderProfile } from '../../providers/src/origin-policy.js';
 import { WEB_SEARCH_PROVIDER_IDS, type WebSearchProviderId } from '../../web-search/src/index.js';
 import type { MockProfile, RunConfig } from '../../contracts/src/index.js';
@@ -20,7 +19,6 @@ import { canonicalProviderId, providerEnvironmentKey } from '../../providers/src
 import type { CustomProviderMutation, ProviderCapabilityProbeInput, ProviderModelSummary, ProviderProbeResult, ProviderSummary } from '../../contracts/src/providers.js';
 import type { PiProviderRuntime } from './provider-runtime/pi-provider-runtime.js';
 import { createCustomOpenAIProvider } from '../../providers/src/pi/custom-provider.js';
-import { PiProviderAdapter } from '../../providers/src/pi/adapter.js';
 
 export type ProviderProbeInput = { id?: string; mode?: 'mock'|'provider'; mockProfile?: MockProfile; endpoint?: string | undefined; credentialSource?: ProviderCredentialSource | undefined; apiKey?: string | undefined; credentialProfileId?: string | undefined; model?: string | undefined; reasoningEffort?: string | undefined };
 
@@ -71,12 +69,16 @@ export class ProviderConfigurationService {
     return resolveProviderProfile({ endpoint, credentialSource, apiKey, credentialProfileId, serverApiKey: this.effectiveServerCredential() });
   }
 
-  /** Environment wins; the settings-stored credential is the restart-safe
-   * fallback the operator manages from the Settings page. */
-  private effectiveServerCredential(): string | undefined {
-    const environmentKey = process.env.OPENCODE_GO_API_KEY?.trim() || undefined;
-    if (environmentKey) return environmentKey;
-    return this.store.setting('provider.opencode-go-v1.api-key')?.value;
+  private effectiveServerCredential(providerId = 'opencode-go'): string | undefined {
+    const canonical = canonicalProviderId(providerId);
+    const envKey = providerEnvironmentKey(canonical);
+    const envValue = envKey ? process.env[envKey]?.trim() || undefined : undefined;
+    if (envValue) return envValue;
+    if (canonical === 'opencode-go') {
+      const legacy = process.env.OPENCODE_GO_API_KEY?.trim() || undefined;
+      if (legacy) return legacy;
+    }
+    return this.store.setting(`provider.credential.${canonical}`)?.value ?? (canonical === 'opencode-go' ? this.store.setting('provider.opencode-go-v1.api-key')?.value : undefined) ?? (canonical === 'custom-openai' ? this.store.setting('provider.generic-openai.api-key')?.value : undefined);
   }
 
   private storedSetting(settingId: string): { value: string; updatedAt: string } | undefined {
@@ -241,7 +243,7 @@ export class ProviderConfigurationService {
       }
     }
 
-    try { endpoint = this.validateEndpointSyntax(endpoint); } catch { /* keep raw if invalid */ }
+    try { endpoint = this.validateEndpointSyntax(endpoint); } catch (error) { console.warn(`[provider-configuration] invalid endpoint '${endpoint}': ${error instanceof Error ? error.message : String(error)}`); }
 
     const canonical = canonicalProviderId(providerId);
     const envKeyName = providerEnvironmentKey(canonical);
@@ -362,10 +364,8 @@ export class ProviderConfigurationService {
     const piInstalled = this.extensions.piModelProvider(canonical) !== undefined || canonical === 'custom-openai';
     const legacyRegistration = this.extensions.modelProvider(canonical) ?? this.extensions.modelProvider(rawId);
     if (piInstalled) {
-      // Handle alias snapshot for custom-openai: if run snapshot has customProvider, ensure adapter uses snapshot baseUrl
       if (canonical === 'custom-openai' && config.customProvider) {
         const snap = config.customProvider;
-        // Create a snapshot-specific provider and adapter without mutating global runtime
         const snapshotConfig = {
           baseUrl: snap.baseUrl,
           modelId: config.model,
@@ -373,26 +373,8 @@ export class ProviderConfigurationService {
           protocol: snap.protocol,
           allowInsecureHttp: snap.baseUrl.startsWith('http://localhost') || snap.baseUrl.startsWith('http://127.0.0.1'),
         };
-        // Validate baseUrl? createCustomOpenAIProvider will validate via normalize
         const provider = createCustomOpenAIProvider(snapshotConfig as unknown as Parameters<typeof createCustomOpenAIProvider>[0]);
-        // Create isolated models for this snapshot
-        // We still need credential resolution via piRuntime credential store (env wins)
-        // Reuse piRuntime's credential resolution by creating a one-off adapter using PiProviderAdapter with a temporary Models object
-        // Simplest: create a temporary PiProviderRuntime-like adapter using the snapshot provider directly
-        // We can create a minimal Models stub, but easier: use PiProviderAdapter with piRuntime's models after temporarily installing snapshot provider
-        // For correctness without race, create a dedicated adapter using PiProviderAdapter with a custom fetch that points to snapshot baseUrl
-        // Instead, construct adapter via piRuntime.createAdapter but ensure custom provider is installed from snapshot first
-        // To avoid global mutation, we create provider directly and use PiProviderAdapter with a synthetic Models containing only this provider
-        // We need a Models object; create via Pi's createModels with same stores but temporary provider
-        // For simplicity, reuse piRuntime.models but temporarily set provider, create adapter, then restore
-        const previousCustom = this.piRuntime.models.getProvider('custom-openai');
-        try {
-          this.piRuntime.models.setProvider(provider);
-          return this.piRuntime.createAdapter(canonical, config.model, {});
-        } finally {
-          if (previousCustom) this.piRuntime.models.setProvider(previousCustom);
-          else this.piRuntime.models.deleteProvider('custom-openai');
-        }
+        return this.piRuntime.createAdapterForProvider(provider, config.model);
       }
       return this.piRuntime.createAdapter(canonical, config.model, {});
     }

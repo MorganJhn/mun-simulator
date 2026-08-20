@@ -724,14 +724,14 @@ export class HarnessApplication {
   async listProviderReasoningEfforts(input: { id?: string; endpoint?: string; model?: string } = {}): Promise<string[]> {
     const providerId = input.id ?? 'opencode-go';
     const modelId = input.model ?? this.providerConfig.runtimeSettings().provider.model;
-    try { return await this.providerConfig.listProviderReasoningLevels(providerId, modelId); } catch { return []; }
+    try { return await this.providerConfig.listProviderReasoningLevels(providerId, modelId); } catch (error) { console.warn(`[HarnessApplication] listProviderReasoningLevels failed for ${providerId}/${modelId}: ${error instanceof Error ? error.message : String(error)}`); return []; }
   }
   async listProviderModels(input: { id?: string; endpoint?: string } = {}): Promise<string[]> {
     const providerId = input.id ?? 'opencode-go';
     try {
       const models = await this.providerConfig.listProviderModels(providerId);
       return models.map((m) => m.id);
-    } catch { return []; }
+    } catch (error) { console.warn(`[HarnessApplication] listProviderModels failed for ${providerId}: ${error instanceof Error ? error.message : String(error)}`); return []; }
   }
   async testProviderConnection(input: { id?: string; endpoint?: string; model?: string } = {}): Promise<{ connected: boolean; endpoint: string; models: string[]; reasoningEfforts: string[]; error?: string }> { return this.providerConfig.testProviderConnection(input); }
 }

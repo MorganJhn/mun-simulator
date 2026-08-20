@@ -1,11 +1,15 @@
 import {
   createModels,
   getSupportedThinkingLevels,
+  type Api,
   type AuthOperationOptions,
   type Credential,
   type CredentialInfo,
   type CredentialStore,
+  type Model,
+  type Models,
   type MutableModels,
+  type Provider,
 } from '@earendil-works/pi-ai';
 import type {
   CustomProviderMutation,
@@ -322,6 +326,38 @@ export class PiProviderRuntime {
       providerId: canonical,
       modelId,
       resolveCredential: ({ signal }) => this.effectiveCredential(canonical, signal),
+      ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+    });
+  }
+
+  createAdapterForProvider(
+    provider: Provider,
+    modelId: string,
+    options: Pick<PiProviderAdapterOptions, 'fetch'> = {},
+  ): PiProviderAdapter {
+    const providerId = provider.id;
+    if (provider.getModels().every((m) => m.id !== modelId)) {
+      throw configurationError(`Provider model is not installed: ${providerId}/${modelId}.`);
+    }
+    const snapshotModels: Pick<Models, 'getAuth' | 'getModel' | 'getProvider'> = {
+      getAuth: this.models.getAuth.bind(this.models) as Models['getAuth'],
+      getModel: (pid: string, mid: string) => {
+        if (pid === provider.id) {
+          const found = provider.getModels().find((m) => m.id === mid);
+          if (found) return found as unknown as Model<Api>;
+        }
+        return this.models.getModel(pid, mid);
+      },
+      getProvider: (pid: string) => {
+        if (pid === provider.id) return provider as unknown as Provider<Api>;
+        return this.models.getProvider(pid);
+      },
+    };
+    return new PiProviderAdapter({
+      models: snapshotModels,
+      providerId,
+      modelId,
+      resolveCredential: ({ signal }) => this.effectiveCredential(providerId, signal),
       ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
     });
   }

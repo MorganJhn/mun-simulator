@@ -88,7 +88,7 @@ function isThinkingLevelMap(value: unknown): boolean {
 type ValueValidator = (value: unknown) => boolean;
 
 function isObjectWith(value: unknown, validators: Record<string, ValueValidator>): boolean {
-  return isRecord(value) && Object.entries(value).every(([key, entry]) => validators[key]?.(entry) ?? false);
+  return isRecord(value) && Object.entries(value).every(([key, entry]) => Object.hasOwn(validators, key) && (validators[key]?.(entry) ?? false));
 }
 
 function oneOf(values: readonly string[]): ValueValidator {

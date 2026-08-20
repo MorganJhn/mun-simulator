@@ -155,6 +155,25 @@ describe('settings-backed Pi credential stores', () => {
     }
   });
 
+  it.each([
+    ['the compatibility root', 'inherited-root', { toString: 1 }],
+    ['nested OpenRouter routing', 'inherited-routing', { openRouterRouting: { toString: 1 } }],
+  ])('rejects inherited object names at %s before reading or writing them', async (_location, providerId, compat) => {
+    const store = freshStore();
+    const models = new SettingsModelsStore(store);
+    const entry = {
+      models: [{
+        id: 'gpt-4.1-mini', name: 'GPT-4.1 mini', api: 'openai-completions', provider: 'openai', baseUrl: 'https://api.openai.com/v1',
+        reasoning: true, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1_000_000, maxTokens: 32_768,
+        compat,
+      }],
+    };
+
+    store.setSetting(`provider.models.${providerId}`, JSON.stringify(entry), new Date().toISOString());
+    await expect(models.read(providerId)).rejects.toThrow(TypeError);
+    await expect(models.write(`${providerId}-write`, entry as unknown as ModelsStoreEntry)).rejects.toThrow(TypeError);
+  });
+
   it('round-trips legal Pi compatibility fields for every supported API family', async () => {
     const store = freshStore();
     const models = new SettingsModelsStore(store);

@@ -39,3 +39,123 @@ describe('capability probe',()=>{
     await expect(app.createRun({scenarioId:'smoke-paros',mode:'provider',model:'test-model',reasoningEffort:'high'})).rejects.toMatchObject({code:'provider_capability_error'});store.close();
   });
 });
+describe('task 7: provider configuration through pi', () => {
+  it('new provider runs resolve selected provider/model/reasoning defaults from settings', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-pi-defaults-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'tests/fixtures/scenarios'), join(root, 'exports'));
+    store.setSetting('provider.default.id', 'opencode-go', new Date().toISOString());
+    store.setSetting('provider.default.model', 'deepseek-v4-flash', new Date().toISOString());
+    store.setSetting('provider.default.reasoning-level', 'high', new Date().toISOString());
+    const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'provider' });
+    expect(run.config.provider.id).toBe('opencode-go');
+    expect(run.config.provider.model).toBe('deepseek-v4-flash');
+    expect(run.config.provider.reasoningEffort).toBe('high');
+    expect(run.config.provider.id).not.toBe('opencode-go-v1');
+    store.close();
+  });
+  it('opencode-go-v1 snapshots canonical opencode-go or remains resolvable as alias', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-pi-alias-opencode-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'tests/fixtures/scenarios'), join(root, 'exports'));
+    const providerInput = { id: 'opencode-go-v1', model: 'deepseek-v4-flash', reasoningEffort: 'high' } as unknown as { id: string; model: string; reasoningEffort: string };
+    const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'provider', provider: providerInput });
+    expect(['opencode-go', 'opencode-go-v1']).toContain(run.config.provider.id);
+    if (run.config.provider.id === 'opencode-go-v1') {
+      const levels = await app.providerConfig.listProviderReasoningLevels('opencode-go-v1', 'deepseek-v4-flash');
+      expect(levels.length).toBeGreaterThan(0);
+    } else {
+      expect(run.config.provider.id).toBe('opencode-go');
+    }
+    store.close();
+  });
+  it('generic-openai snapshots the current custom base URL/protocol', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-pi-alias-generic-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'tests/fixtures/scenarios'), join(root, 'exports'));
+    await app.providerConfig.configureCustomProvider({ baseUrl: 'http://127.0.0.1:11434/v1', modelId: 'llama3.1:8b', protocol: 'openai-completions' });
+    const providerInput = { id: 'generic-openai', model: 'llama3.1:8b', reasoningEffort: 'off' } as unknown as { id: string; model: string; reasoningEffort: string };
+    const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'provider', provider: providerInput });
+    expect(run.config.provider.id).toBe('custom-openai');
+    expect(run.config.provider.customProvider?.baseUrl).toBe('http://127.0.0.1:11434/v1');
+    expect(run.config.provider.customProvider?.protocol).toBe('openai-completions');
+    expect(run.config.provider.endpoint).toBeDefined();
+    store.close();
+  });
+  it('changing custom settings does not change an existing run snapshot', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-pi-snapshot-immutable-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'tests/fixtures/scenarios'), join(root, 'exports'));
+    await app.providerConfig.configureCustomProvider({ baseUrl: 'http://127.0.0.1:11434/v1', modelId: 'llama3.1:8b', protocol: 'openai-completions' });
+    const providerInput = { id: 'custom-openai', model: 'llama3.1:8b', reasoningEffort: 'off' } as unknown as { id: string; model: string; reasoningEffort: string };
+    const first = await app.createRun({ scenarioId: 'smoke-paros', mode: 'provider', provider: providerInput });
+    const firstBaseUrl = first.config.provider.customProvider?.baseUrl;
+    await app.providerConfig.configureCustomProvider({ baseUrl: 'http://127.0.0.1:9999/v1', modelId: 'changed-model', protocol: 'openai-responses' });
+    const fetched = app.getRun(first.id);
+    expect(fetched.config.provider.customProvider?.baseUrl).toBe(firstBaseUrl);
+    expect(fetched.config.provider.customProvider?.baseUrl).not.toBe('http://127.0.0.1:9999/v1');
+    store.close();
+  });
+  it('credentials never enter the run JSON', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-pi-secrets-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'tests/fixtures/scenarios'), join(root, 'exports'));
+    await app.providerConfig.putProviderCredential('opencode-go', 'super-secret-key-123');
+    const providerInput = { id: 'opencode-go', model: 'deepseek-v4-flash', reasoningEffort: 'high' } as unknown as { id: string; model: string; reasoningEffort: string };
+    const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'provider', provider: providerInput });
+    const json = JSON.stringify(run);
+    expect(json).not.toContain('super-secret-key-123');
+    expect((run.config.provider as unknown as Record<string, unknown>).apiKey).toBeUndefined();
+    const row = store.db.prepare('SELECT config_json FROM runs WHERE id=?').get(run.id) as { config_json: string };
+    expect(row.config_json).not.toContain('super-secret-key-123');
+    store.close();
+  });
+  it('unsupported model/reasoning combinations fail preflight deterministically', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-pi-preflight-unsupported-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'tests/fixtures/scenarios'), join(root, 'exports'));
+    const badModel = { id: 'opencode-go', model: 'nonexistent-model-xyz', reasoningEffort: 'high' } as unknown as { id: string; model: string; reasoningEffort: string };
+    await expect(app.createRun({ scenarioId: 'smoke-paros', mode: 'provider', provider: badModel })).rejects.toMatchObject({ code: expect.stringMatching(/provider_capability|configuration/) });
+    const badReasoning = { id: 'opencode-go', model: 'deepseek-v4-flash', reasoningEffort: 'nonsense-level' } as unknown as { id: string; model: string; reasoningEffort: string };
+    await expect(app.createRun({ scenarioId: 'smoke-paros', mode: 'provider', provider: badReasoning })).rejects.toMatchObject({ code: expect.stringMatching(/provider_capability|configuration/) });
+    await expect(app.createRun({ scenarioId: 'smoke-paros', mode: 'provider', provider: badModel })).rejects.toMatchObject({ code: expect.stringMatching(/provider_capability|configuration/) });
+    store.close();
+  });
+  it('mock runs remain credential-free and unchanged', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-pi-mock-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'tests/fixtures/scenarios'), join(root, 'exports'));
+    const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path' });
+    expect(run.mode).toBe('mock');
+    const json = JSON.stringify(run);
+    expect(json).not.toMatch(/super-secret|apiKey/);
+    expect((run.config.provider as unknown as Record<string, unknown>).apiKey).toBeUndefined();
+    app.store.db.prepare("UPDATE runs SET status='running' WHERE id=?").run(run.id);
+    await app.advanceOneStep(run.id);
+    expect(app.getRun(run.id).stepSeq).toBe(1);
+    store.close();
+  });
+  it('exposes canonical pi provider methods', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-pi-canonical-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'tests/fixtures/scenarios'), join(root, 'exports'));
+    expect(typeof app.providerConfig.listProviders).toBe('function');
+    expect(typeof app.providerConfig.putProviderCredential).toBe('function');
+    expect(typeof app.providerConfig.deleteProviderCredential).toBe('function');
+    expect(typeof app.providerConfig.listProviderModels).toBe('function');
+    expect(typeof app.providerConfig.listProviderReasoningLevels).toBe('function');
+    expect(typeof app.providerConfig.configureCustomProvider).toBe('function');
+    expect(typeof app.providerConfig.probeProviderCapabilities).toBe('function');
+    const providers = await app.providerConfig.listProviders();
+    expect(providers.some((p) => p.id === 'opencode-go')).toBe(true);
+    const models = await app.providerConfig.listProviderModels('opencode-go');
+    expect(models.length).toBeGreaterThan(0);
+    const firstModel = models[0];
+    if (firstModel) {
+      const levels = await app.providerConfig.listProviderReasoningLevels('opencode-go', firstModel.id);
+      expect(Array.isArray(levels)).toBe(true);
+    }
+    store.close();
+  });
+});
+

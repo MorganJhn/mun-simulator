@@ -13,7 +13,7 @@ export const fallbackDraft = (): DraftSettings => ({
     concurrency: 5,
   },
   limits: {
-    preparationContinuations: 16,
+    preparationContinuations: 64,
     preparationGeneratedTokens: 48000,
     sourceReads: 12,
     bankCodePoints: 16000,

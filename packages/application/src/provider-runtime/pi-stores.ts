@@ -80,14 +80,126 @@ function isModelCost(value: unknown): boolean {
 }
 
 const THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
-const COMPATIBLE_APIS = new Set(['openai-completions', 'openai-responses', 'azure-openai-responses', 'openai-codex-responses', 'anthropic-messages', 'bedrock-converse-stream']);
 
 function isThinkingLevelMap(value: unknown): boolean {
   return isRecord(value) && Object.entries(value).every(([level, mapped]) => THINKING_LEVELS.has(level) && (typeof mapped === 'string' || mapped === null));
 }
 
+type ValueValidator = (value: unknown) => boolean;
+
+function isObjectWith(value: unknown, validators: Record<string, ValueValidator>): boolean {
+  return isRecord(value) && Object.entries(value).every(([key, entry]) => validators[key]?.(entry) ?? false);
+}
+
+function oneOf(values: readonly string[]): ValueValidator {
+  return (value) => typeof value === 'string' && values.includes(value);
+}
+
+const isBoolean: ValueValidator = (value) => typeof value === 'boolean';
+const isString: ValueValidator = (value) => typeof value === 'string';
+const isFiniteNumberOrString: ValueValidator = (value) => isFiniteNumber(value) || typeof value === 'string';
+const isStringArray: ValueValidator = (value) => Array.isArray(value) && value.every((item) => typeof item === 'string');
+const isSessionAffinityFormat = oneOf(['openai', 'openai-nosession', 'openrouter']);
+
+function isChatTemplateKwargValue(value: unknown): boolean {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean' || isFiniteNumber(value)) return true;
+  return isObjectWith(value, {
+    $var: oneOf(['thinking.enabled', 'thinking.effort']),
+    omitWhenOff: isBoolean,
+  }) && isRecord(value) && '$var' in value;
+}
+
+function isChatTemplateKwargs(value: unknown): boolean {
+  return isRecord(value) && Object.values(value).every(isChatTemplateKwargValue);
+}
+
+function isOpenRouterRouting(value: unknown): boolean {
+  const isSort: ValueValidator = (entry) => typeof entry === 'string' || isObjectWith(entry, { by: isString, partition: (partition) => typeof partition === 'string' || partition === null });
+  const isPrice: ValueValidator = (entry) => isObjectWith(entry, { prompt: isFiniteNumberOrString, completion: isFiniteNumberOrString, image: isFiniteNumberOrString, audio: isFiniteNumberOrString, request: isFiniteNumberOrString });
+  const isPercentile: ValueValidator = (entry) => isFiniteNumber(entry) || isObjectWith(entry, { p50: isFiniteNumber, p75: isFiniteNumber, p90: isFiniteNumber, p99: isFiniteNumber });
+  return isObjectWith(value, {
+    allow_fallbacks: isBoolean,
+    require_parameters: isBoolean,
+    data_collection: oneOf(['deny', 'allow']),
+    zdr: isBoolean,
+    enforce_distillable_text: isBoolean,
+    order: isStringArray,
+    only: isStringArray,
+    ignore: isStringArray,
+    quantizations: isStringArray,
+    sort: isSort,
+    max_price: isPrice,
+    preferred_min_throughput: isPercentile,
+    preferred_max_latency: isPercentile,
+  });
+}
+
+function isVercelGatewayRouting(value: unknown): boolean {
+  return isObjectWith(value, { only: isStringArray, order: isStringArray });
+}
+
+function isOpenAICompletionsCompatibility(value: unknown): boolean {
+  return isObjectWith(value, {
+    supportsStore: isBoolean,
+    supportsDeveloperRole: isBoolean,
+    supportsReasoningEffort: isBoolean,
+    supportsUsageInStreaming: isBoolean,
+    supportsFinishReason: isBoolean,
+    maxTokensField: oneOf(['max_completion_tokens', 'max_tokens']),
+    requiresToolResultName: isBoolean,
+    requiresAssistantAfterToolResult: isBoolean,
+    requiresThinkingAsText: isBoolean,
+    requiresReasoningContentOnAssistantMessages: isBoolean,
+    thinkingFormat: oneOf(['openai', 'openrouter', 'deepseek', 'together', 'baseten', 'zai', 'qwen', 'chat-template', 'qwen-chat-template', 'string-thinking', 'ant-ling']),
+    chatTemplateKwargs: isChatTemplateKwargs,
+    chatTemplateArgs: isChatTemplateKwargs,
+    openRouterRouting: isOpenRouterRouting,
+    vercelGatewayRouting: isVercelGatewayRouting,
+    zaiToolStream: isBoolean,
+    supportsThinkingTokenBudget: isBoolean,
+    supportsOpenAIGrammarTools: isBoolean,
+    supportsStrictMode: isBoolean,
+    cacheControlFormat: oneOf(['anthropic']),
+    sendSessionAffinityHeaders: isBoolean,
+    deferredToolsMode: oneOf(['kimi']),
+    sessionAffinityFormat: isSessionAffinityFormat,
+    supportsLongCacheRetention: isBoolean,
+  });
+}
+
+function isOpenAIResponsesCompatibility(value: unknown): boolean {
+  return isObjectWith(value, {
+    supportsDeveloperRole: isBoolean,
+    sessionAffinityFormat: isSessionAffinityFormat,
+    supportsLongCacheRetention: isBoolean,
+    supportsStrictMode: isBoolean,
+    supportsOpenAIGrammarTools: isBoolean,
+    supportsAdditionalTools: isBoolean,
+    supportsToolSearch: isBoolean,
+    supportsExplicitPromptCacheMode: isBoolean,
+  });
+}
+
+function isAnthropicCompatibility(value: unknown): boolean {
+  return isObjectWith(value, {
+    supportsEagerToolInputStreaming: isBoolean,
+    supportsLongCacheRetention: isBoolean,
+    sendSessionAffinityHeaders: isBoolean,
+    supportsCacheControlOnTools: isBoolean,
+    supportsTemperature: isBoolean,
+    forceAdaptiveThinking: isBoolean,
+    allowEmptySignature: isBoolean,
+    supportsStrictTools: isBoolean,
+    supportsToolReferences: isBoolean,
+  });
+}
+
 function isCompatibility(value: unknown, api: string): boolean {
-  return COMPATIBLE_APIS.has(api) && isRecord(value) && isJsonValue(value);
+  if (api === 'openai-completions') return isOpenAICompletionsCompatibility(value);
+  if (api === 'openai-responses' || api === 'azure-openai-responses' || api === 'openai-codex-responses') return isOpenAIResponsesCompatibility(value);
+  if (api === 'anthropic-messages') return isAnthropicCompatibility(value);
+  if (api === 'bedrock-converse-stream') return isObjectWith(value, { supportsStrictMode: isBoolean });
+  return false;
 }
 
 function isModel(value: unknown): boolean {

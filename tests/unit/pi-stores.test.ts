@@ -134,6 +134,56 @@ describe('settings-backed Pi credential stores', () => {
     } as unknown as ModelsStoreEntry)).rejects.toThrow(TypeError);
   });
 
+  it('rejects API-incompatible Pi compatibility fields before reading or writing them', async () => {
+    const store = freshStore();
+    const models = new SettingsModelsStore(store);
+    const model = {
+      id: 'gpt-4.1-mini', name: 'GPT-4.1 mini', api: 'openai-responses', provider: 'openai', baseUrl: 'https://api.openai.com/v1',
+      reasoning: true, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1_000_000, maxTokens: 32_768,
+    };
+    const invalidEntries = [
+      { models: [{ ...model, compat: { supportsStrictMode: 'yes' } }] },
+      { models: [{ ...model, compat: { sessionAffinityFormat: 'unknown' } }] },
+      { models: [{ ...model, api: 'openai-completions', compat: { openRouterRouting: { only: [1] } } }] },
+      { models: [{ ...model, compat: { unknown: true } }] },
+    ];
+
+    for (const [index, entry] of invalidEntries.entries()) {
+      store.setSetting(`provider.models.compat-${index}`, JSON.stringify(entry), new Date().toISOString());
+      await expect(models.read(`compat-${index}`)).rejects.toThrow(TypeError);
+      await expect(models.write(`compat-write-${index}`, entry as unknown as ModelsStoreEntry)).rejects.toThrow(TypeError);
+    }
+  });
+
+  it('round-trips legal Pi compatibility fields for every supported API family', async () => {
+    const store = freshStore();
+    const models = new SettingsModelsStore(store);
+    const model = {
+      id: 'model', name: 'Model', provider: 'provider', baseUrl: 'https://provider.example/v1', reasoning: true,
+      input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1_000, maxTokens: 100,
+    };
+    const entry = {
+      models: [
+        {
+          ...model, api: 'openai-completions', compat: {
+            supportsStore: true, maxTokensField: 'max_tokens', thinkingFormat: 'chat-template',
+            chatTemplateKwargs: { thinking: { $var: 'thinking.enabled', omitWhenOff: true } },
+            openRouterRouting: { data_collection: 'deny', only: ['openai'], sort: { by: 'latency', partition: null }, max_price: { prompt: '1' }, preferred_min_throughput: { p50: 1 } },
+            vercelGatewayRouting: { only: ['openai'] },
+          },
+        },
+        { ...model, id: 'responses', api: 'openai-responses', compat: { supportsStrictMode: true, sessionAffinityFormat: 'openai' } },
+        { ...model, id: 'azure', api: 'azure-openai-responses', compat: { supportsToolSearch: true } },
+        { ...model, id: 'codex', api: 'openai-codex-responses', compat: { supportsAdditionalTools: true } },
+        { ...model, id: 'anthropic', api: 'anthropic-messages', compat: { supportsStrictTools: true } },
+        { ...model, id: 'bedrock', api: 'bedrock-converse-stream', compat: { supportsStrictMode: true } },
+      ],
+    } as unknown as ModelsStoreEntry;
+
+    await models.write('compat-valid', entry);
+    await expect(models.read('compat-valid')).resolves.toEqual(entry);
+  });
+
   it('rejects invalid provider IDs and pre-aborted operations', async () => {
     const store = freshStore();
     const credentials = new SettingsCredentialStore(store);

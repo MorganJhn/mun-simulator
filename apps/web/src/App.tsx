@@ -14,13 +14,16 @@ import { fallbackDraft, request, settingsStorageKey } from './lib.js';
 import { useRun, useRunsRegistry, useScenarios, useSettings } from './api/runs-queries.js';
 import { useDocumentTemplates } from './api/template-queries.js';
 import { useExtensionCatalog } from './api/extension-queries.js';
+import { useProviders, providerKeys } from './api/provider-queries.js';
 import { runKeys, workspaceFamily, workspaceKeys } from './api/query-keys.js';
 import { useLiveRun } from './api/use-live-run.js';
 import type {
   ControlAction,
+  CustomProviderMutation,
   DiagTab,
   DraftSettings,
   Page,
+  ProviderProbeResult,
   Run,
   RuntimeSettings,
   ScenarioEditorDraft,
@@ -113,7 +116,7 @@ export function App() {
   const [hasSavedDraft, setHasSavedDraft] = useState(Boolean(savedDraft));
   const [savedBaseline, setSavedBaseline] = useState<DraftSettings | undefined>(savedDraft);
   const [settingsNotice, setSettingsNotice] = useState<string | undefined>();
-  const [probeResult, setProbeResult] = useState<Record<string, unknown> | undefined>();
+  const [probeResult, setProbeResult] = useState<ProviderProbeResult | Record<string, unknown> | undefined>();
   const [createError, setCreateError] = useState<string | undefined>();
   const [commandError, setCommandError] = useState<string | undefined>();
   const [pending, setPending] = useState<string | undefined>();
@@ -147,7 +150,6 @@ export function App() {
   const [scenarioEditorPending, setScenarioEditorPending] = useState(false);
   const [scenarioEditorLoading, setScenarioEditorLoading] = useState(false);
   const [scenarioEditorError, setScenarioEditorError] = useState<string | undefined>();
-
   // §audit PERF-12: the App shell owns ONLY the runs registry, scenarios,
   // settings, and the selected-run identity. All workspace/audit data lives
   // in the workspace (CommitteeWorkspacePage) and the diagnostics page —
@@ -157,6 +159,7 @@ export function App() {
   const settings = useSettings();
   const documentTemplates = useDocumentTemplates();
   const extensionCatalog = useExtensionCatalog();
+  const providersQuery = useProviders();
   const run = useRun(runId);
 
   const activeRun = run.data ?? selectedRun;
@@ -364,42 +367,111 @@ export function App() {
     }
   };
 
-  const saveDefaults = () => {
+  const saveDefaults = async () => {
     localStorage.setItem(settingsStorageKey, JSON.stringify(draft));
     setHasSavedDraft(true);
     setSavedBaseline(draft);
     setSettingsNotice('Defaults saved for new runs.');
+    // Persist provider selection to server defaults (provider.default.*) — not browser-local only.
+    // These are generic settings rows; the server now accepts them even without a manifest.
+    try {
+      const providerId = draft.provider.id ?? 'opencode-go';
+      await request('/api/v1/settings/values/provider.default.id', { method: 'PUT', body: JSON.stringify({ value: providerId }) });
+      await request('/api/v1/settings/values/provider.default.model', { method: 'PUT', body: JSON.stringify({ value: draft.provider.model }) });
+      await request('/api/v1/settings/values/provider.default.reasoning-level', { method: 'PUT', body: JSON.stringify({ value: draft.provider.reasoningEffort }) });
+      void queryClient.invalidateQueries({ queryKey: runKeys.settings });
+    } catch {}
   };
 
-  const resetDefaults = () => {
+  const resetDefaults = async () => {
     localStorage.removeItem(settingsStorageKey);
     setHasSavedDraft(false);
     setSavedBaseline(undefined);
+    try {
+      await request('/api/v1/settings/values/provider.default.id', { method: 'DELETE' });
+      await request('/api/v1/settings/values/provider.default.model', { method: 'DELETE' });
+      await request('/api/v1/settings/values/provider.default.reasoning-level', { method: 'DELETE' });
+      void queryClient.invalidateQueries({ queryKey: runKeys.settings });
+    } catch {}
     setDraft(settings.data ? draftFromRuntime(settings.data) : fallbackDraft());
     setSettingsNotice('Server defaults restored.');
   };
 
-  const probeProvider = async () => {
+  const probeProvider = async (providerId: string, modelId: string) => {
     setPending('probe');
     setSettingsNotice(undefined);
     setProbeResult(undefined);
     try {
-      const providerId=draft.provider.id??'opencode-go-v1';
-      const params=new URLSearchParams();
-      if(draft.provider.endpoint)params.set('endpoint',draft.provider.endpoint);
-      if(draft.provider.model)params.set('model',draft.provider.model);
-      const suffix=params.toString()?`?${params.toString()}`:'';
-      const result=await request<{connected:boolean;endpoint:string;models:string[];reasoningEfforts:string[];error?:string}>(`/api/v1/providers/${encodeURIComponent(providerId)}/connection${suffix}`);
-      setProbeResult(result as unknown as Record<string, unknown>);
-      if(result.connected){
-        const modelSummary=result.models.length?`${result.models.length} model(s) available`:`no model list`;
-        const reasoningSummary=result.reasoningEfforts.length?`reasoning: ${result.reasoningEfforts.join(', ')}`:`no reasoning levels advertised (provider-agnostic)`;
-        setSettingsNotice(`Connected to ${result.endpoint} — ${modelSummary}, ${reasoningSummary}.`);
-      }else{
-        setSettingsNotice(result.error?`Connection failed: ${result.error}`:'Provider connection failed.');
+      const result = await request<ProviderProbeResult>(`/api/v1/providers/${encodeURIComponent(providerId)}/probes`, { method: 'POST', body: JSON.stringify({ modelId }) });
+      setProbeResult(result);
+      if (result.connected) {
+        setSettingsNotice(`Probe connected via ${result.protocol} — ${result.models.length} model(s), reasoning: ${result.reasoningLevels.join(', ') || 'none'}.`);
+      } else {
+        setSettingsNotice(result.error ? `Probe failed: ${result.error.message}` : 'Probe failed.');
       }
     } catch (error) {
-      setSettingsNotice(error instanceof Error ? error.message : 'The provider connection test did not complete.');
+      setSettingsNotice(error instanceof Error ? error.message : 'The provider probe did not complete.');
+    } finally {
+      setPending(undefined);
+    }
+  };
+
+  const saveCredential = async (providerId: string, apiKey: string) => {
+    setPending('credential');
+    setSettingsNotice(undefined);
+    try {
+      await request(`/api/v1/providers/${encodeURIComponent(providerId)}/credential`, { method: 'PUT', body: JSON.stringify({ apiKey }) });
+      setSettingsNotice('Credential saved.');
+      void queryClient.invalidateQueries({ queryKey: providerKeys.all });
+      void queryClient.invalidateQueries({ queryKey: runKeys.settings });
+    } catch (error) {
+      setSettingsNotice(error instanceof Error ? error.message : 'The credential could not be saved.');
+    } finally {
+      setPending(undefined);
+    }
+  };
+
+  const deleteCredential = async (providerId: string) => {
+    setPending('credential');
+    setSettingsNotice(undefined);
+    try {
+      await request(`/api/v1/providers/${encodeURIComponent(providerId)}/credential`, { method: 'DELETE' });
+      setSettingsNotice('Credential removed.');
+      void queryClient.invalidateQueries({ queryKey: providerKeys.all });
+      void queryClient.invalidateQueries({ queryKey: runKeys.settings });
+    } catch (error) {
+      setSettingsNotice(error instanceof Error ? error.message : 'The credential could not be removed.');
+    } finally {
+      setPending(undefined);
+    }
+  };
+
+  const configureCustomProvider = async (input: CustomProviderMutation) => {
+    setPending('custom');
+    setSettingsNotice(undefined);
+    try {
+      await request('/api/v1/providers/custom-openai', { method: 'PUT', body: JSON.stringify(input) });
+      setSettingsNotice('Custom provider saved.');
+      void queryClient.invalidateQueries({ queryKey: providerKeys.all });
+      void queryClient.invalidateQueries({ queryKey: runKeys.settings });
+    } catch (error) {
+      setSettingsNotice(error instanceof Error ? error.message : 'The custom provider could not be saved.');
+    } finally {
+      setPending(undefined);
+    }
+  };
+
+  const refreshModels = async (providerId: string) => {
+    setPending('refresh');
+    setSettingsNotice(undefined);
+    try {
+      const result = await request<{ models: unknown[]; refreshedAt: string; stale: boolean; error: { code: string; message: string } | null }>(`/api/v1/providers/${encodeURIComponent(providerId)}/models/refresh`, { method: 'POST' });
+      if (result.error) setSettingsNotice(`Refresh completed with error: ${result.error.message}`);
+      else setSettingsNotice(`Models refreshed — ${result.models.length} model(s).`);
+      void queryClient.invalidateQueries({ queryKey: providerKeys.models(providerId) });
+      void queryClient.invalidateQueries({ queryKey: providerKeys.list });
+    } catch (error) {
+      setSettingsNotice(error instanceof Error ? error.message : 'Model refresh failed.');
     } finally {
       setPending(undefined);
     }
@@ -564,7 +636,7 @@ export function App() {
           <div className="route-page__inner">
             <SettingsPage
               settings={settings.data}
-              modelProviders={extensionCatalog.data?.modelProviders ?? []}
+              providers={providersQuery.data ?? []}
               draft={draft}
               dirty={draftIsDirty(draft, savedBaseline, settings.data)}
               notice={settingsNotice}
@@ -573,9 +645,13 @@ export function App() {
               onProvider={(name, value) => setDraft((current) => ({ ...current, provider: { ...current.provider, [name]: value } }))}
               onLimit={(name, value) => setDraft((current) => ({ ...current, limits: { ...current.limits, [name]: value } }))}
               onMessaging={(patch) => setDraft((current) => ({ ...current, messaging: { ...current.messaging, ...patch } }))}
-              onSave={saveDefaults}
-              onReset={resetDefaults}
-              onProbe={() => void probeProvider()}
+              onSave={() => void saveDefaults()}
+              onReset={() => void resetDefaults()}
+              onProbe={(providerId, modelId) => void probeProvider(providerId, modelId)}
+              onSaveCredential={(providerId, apiKey) => void saveCredential(providerId, apiKey)}
+              onDeleteCredential={(providerId) => void deleteCredential(providerId)}
+              onConfigureCustom={(input) => void configureCustomProvider(input)}
+              onRefreshModels={(providerId) => void refreshModels(providerId)}
               onSaveSettingValue={(settingId, value) => void saveSettingValue(settingId, value)}
               onClearSettingValue={(settingId) => void clearSettingValue(settingId)}
             />

@@ -1,39 +1,35 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
-import { Check, Eye, EyeOff, Radio, RotateCcw, Save, Trash2, X } from 'lucide-react';
+import { Check, Eye, EyeOff, Radio, RotateCcw, Save, Trash2, X, RefreshCw } from 'lucide-react';
 import { DefinitionList, InlineNotice, PageHeader, SectionHeader, StatusIndicator, Tip } from './primitives.js';
-import type { DraftSettings, Limits, ProviderConfig, RuntimeSettings, SettingView } from '../types.js';
-import type { ModelProviderManifest } from '../../../../packages/contracts/src/extensions.js';
+import type { CustomProviderMutation, DraftSettings, Limits, ProviderConfig, ProviderModelSummary, ProviderProbeResult, ProviderSummary, RuntimeSettings, SettingView } from '../types.js';
 import { Switch } from './ui/checkbox.js';
-import { request } from '../lib.js';
+import { useProviderModels, useReasoningLevels } from '../api/provider-queries.js';
 import '../styles/settings.css';
 
 export type SettingsPageProps = {
   settings?: RuntimeSettings | undefined;
-  modelProviders: ModelProviderManifest[];
+  providers: ProviderSummary[];
   draft: DraftSettings;
   dirty: boolean;
   notice?: string | undefined;
-  probeResult?: Record<string, unknown> | undefined;
+  probeResult?: ProviderProbeResult | Record<string, unknown> | undefined;
   pending?: string | undefined;
   onProvider: (name: keyof ProviderConfig, value: string | number) => void;
   onLimit: (name: keyof Limits, value: number) => void;
   onMessaging: (patch: Partial<DraftSettings['messaging']>) => void;
   onSave: () => void;
   onReset: () => void;
-  onProbe: () => void;
-  /** §settings (first-class): generic save/remove for any registered
-   * SettingManifest; the value never enters App state. */
+  onProbe: (providerId: string, modelId: string) => void;
+  onSaveCredential: (providerId: string, apiKey: string) => void;
+  onDeleteCredential: (providerId: string) => void;
+  onConfigureCustom: (input: CustomProviderMutation) => void;
+  onRefreshModels: (providerId: string) => void;
   onSaveSettingValue: (settingId: string, value: string) => void;
   onClearSettingValue: (settingId: string) => void;
 };
 
 /** How long the inline "saved" status stays visible before fading (§13.4). */
 const SAVE_NOTICE_MS = 5000;
-
-// REASONING_OPTIONS removed — reasoning levels are now retrieved from the
-// provider endpoint (GET /api/v1/providers/:id/reasoning-efforts) so the
-// harness is provider/model agnostic. The manifest's reasoningEfforts is
-// the fallback while the live fetch resolves.
 
 const NAV_SECTIONS = [
   { id: 'provider-settings', label: 'Provider' },
@@ -90,20 +86,20 @@ const LIMIT_GROUPS: LimitGroup[] = [
   },
 ];
 
-function TextField({ label, value, wide, onChange, ariaLabel }: { label: string; value: string; wide?: boolean; onChange: (value: string) => void; ariaLabel?: string }) {
+function TextField({ label, value, wide, onChange, ariaLabel, testId, readOnly, placeholder }: { label: string; value: string; wide?: boolean; onChange?: (value: string) => void; ariaLabel?: string; testId?: string; readOnly?: boolean; placeholder?: string }) {
   return (
     <label className={`field settings-field${wide ? ' field--wide' : ''}`}>
       <span className="settings-field__label">{label}</span>
-      <input value={value} aria-label={ariaLabel ?? label} onChange={(event) => onChange(event.target.value)} />
+      <input value={value} aria-label={ariaLabel ?? label} data-testid={testId} readOnly={readOnly} placeholder={placeholder} onChange={readOnly ? undefined : (event) => onChange?.(event.target.value)} />
     </label>
   );
 }
 
-function SelectField({ label, value, options, onChange, ariaLabel }: { label: string; value: string; options: Array<{ value: string; label: string }>; onChange: (value: string) => void; ariaLabel?: string }) {
+function SelectField({ label, value, options, onChange, ariaLabel, testId }: { label: string; value: string; options: Array<{ value: string; label: string }>; onChange: (value: string) => void; ariaLabel?: string; testId?: string }) {
   return (
     <label className="field settings-field">
       <span className="settings-field__label">{label}</span>
-      <select value={value} aria-label={ariaLabel ?? label} onChange={(event) => onChange(event.target.value)}>
+      <select value={value} aria-label={ariaLabel ?? label} data-testid={testId} onChange={(event) => onChange(event.target.value)}>
         {options.map((option) => (
           <option key={option.value} value={option.value}>{option.label}</option>
         ))}
@@ -112,13 +108,13 @@ function SelectField({ label, value, options, onChange, ariaLabel }: { label: st
   );
 }
 
-function NumericField({ label, value, min, max, unit, onChange, ariaLabel }: { label: string; value: number; min: number; max: number; unit: string; onChange: (value: number) => void; ariaLabel?: string }) {
+function NumericField({ label, value, min, max, unit, onChange, ariaLabel, testId }: { label: string; value: number; min: number; max: number; unit: string; onChange: (value: number) => void; ariaLabel?: string; testId?: string }) {
   const displayValue = Number.isFinite(value) ? value : 0;
   return (
     <label className="field settings-field">
       <span className="settings-field__label">{label}</span>
       <span className="settings-field__control">
-        <input type="number" min={min} max={max} value={displayValue} aria-label={ariaLabel ?? label} onChange={(event) => onChange(Number(event.target.value))} />
+        <input type="number" min={min} max={max} value={displayValue} aria-label={ariaLabel ?? label} data-testid={testId} onChange={(event) => onChange(Number(event.target.value))} />
         <span className="settings-field__unit">{unit}</span>
       </span>
       <span className="settings-field__meta">Range {min}&ndash;{max}</span>
@@ -159,10 +155,7 @@ function ProbeRow({ ok, label }: { ok: boolean; label: string }) {
   );
 }
 
-/** §settings (first-class): one generic row per registered SettingManifest.
- * The manifest drives everything — kind (secret/string), source badge,
- * placeholder, and save/remove. No per-setting code exists in this page;
- * adding a config is a manifest registration on the server. */
+/** §settings (first-class): one generic row per registered SettingManifest. */
 function SettingRow({ setting, pending, onSave, onClear }: { setting: SettingView; pending: string | undefined; onSave: (settingId: string, value: string) => void; onClear: (settingId: string) => void }) {
   const [input, setInput] = useState('');
   const [visible, setVisible] = useState(false);
@@ -202,7 +195,7 @@ function SettingRow({ setting, pending, onSave, onClear }: { setting: SettingVie
       </label>
       <div className="settings-credential__actions">
         <button type="button" className="btn" disabled={input.trim() === '' || saving} onClick={() => { onSave(setting.id, input); setInput(''); setVisible(false); }}>
-          <Save size={14} />{saving ? 'Saving\u2026' : 'Save value'}
+          <Save size={14} />{saving ? 'Saving…' : 'Save value'}
         </button>
         {setting.source === 'settings' ? (
           <button type="button" className="btn" disabled={saving} onClick={() => onClear(setting.id)}>
@@ -214,12 +207,7 @@ function SettingRow({ setting, pending, onSave, onClear }: { setting: SettingVie
   );
 }
 
-export function SettingsPage({ settings, modelProviders, draft, dirty, notice, probeResult, pending, onProvider, onLimit, onMessaging, onSave, onReset, onProbe, onSaveSettingValue, onClearSettingValue }: SettingsPageProps) {
-  const configured = settings?.provider.apiKeyConfigured;
-
-  // §probe UX: a live probe runs several sequential model calls at the
-  // selected reasoning effort and routinely takes a minute or two — show
-  // elapsed seconds so the pending state never looks stuck.
+export function SettingsPage({ settings, providers, draft, dirty, notice, probeResult, pending, onProvider, onLimit, onMessaging, onSave, onReset, onProbe, onSaveCredential, onDeleteCredential, onConfigureCustom, onRefreshModels, onSaveSettingValue, onClearSettingValue }: SettingsPageProps) {
   const [probeElapsed, setProbeElapsed] = useState(0);
   useEffect(() => {
     if (pending !== 'probe') {
@@ -231,20 +219,13 @@ export function SettingsPage({ settings, modelProviders, draft, dirty, notice, p
     return () => window.clearInterval(timer);
   }, [pending]);
 
-  // §settings (first-class): rows are grouped by the manifest's section id
-  // — 'provider' (model provider key) and 'websearch' (search provider
-  // keys + SearXNG base URL).
   const settingsRows = (section: string) => (settings?.settings ?? []).filter((setting) => setting.section === section);
-  const providerSettings = settingsRows('provider');
   const webSearchSettings = settingsRows('websearch');
 
   const [activeSection, setActiveSection] = useState<string>(DEFAULT_SECTION_ID);
   const [noticeVisible, setNoticeVisible] = useState(false);
   const noticeTimer = useRef<number | undefined>(undefined);
 
-  // Scroll-spy: keep the nav's active link on the section currently under it.
-  // Element scroll events do not reach a window listener, so attach to the
-  // route scroll container directly (it is stable for the settings route).
   useEffect(() => {
     const scroller = document.querySelector('.route-page') ?? window;
     const onScroll = () => {
@@ -253,8 +234,6 @@ export function SettingsPage({ settings, modelProviders, draft, dirty, notice, p
         const el = document.getElementById(item.id);
         if (el && el.getBoundingClientRect().top <= 88) current = item.id;
       }
-      // The last section is short, so it never crosses the threshold;
-      // pin it once the scrollport can go no further.
       if (scroller instanceof HTMLElement && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4) {
         current = LAST_SECTION_ID;
       }
@@ -265,7 +244,6 @@ export function SettingsPage({ settings, modelProviders, draft, dirty, notice, p
     return () => scroller.removeEventListener('scroll', onScroll);
   }, []);
 
-  // The inline saved-status lives no longer than 5 s (§13.4); App may clear it sooner.
   useEffect(() => {
     window.clearTimeout(noticeTimer.current);
     if (!notice || dirty) {
@@ -277,82 +255,118 @@ export function SettingsPage({ settings, modelProviders, draft, dirty, notice, p
     return () => window.clearTimeout(noticeTimer.current);
   }, [notice, dirty]);
 
-  // Reasoning levels are provider-driven — fetched from the provider
-  // endpoint (GET /api/v1/providers/:id/reasoning-efforts) so the harness
-  // never assumes deepseek's low/medium/high. Manifest is the fallback
-  // while the live fetch resolves.
-  const currentProviderId=draft.provider.id??settings?.provider.id??'opencode-go-v1';
-  const manifestEfforts=modelProviders.find((p)=>p.id===currentProviderId)?.reasoningEfforts??[];
-  const fallbackEfforts=manifestEfforts.length?manifestEfforts:['low','medium','high'];
-  const [remoteEfforts,setRemoteEfforts]=useState<string[]|null>(null);
-  const [reasoningLoading,setReasoningLoading]=useState(false);
-  useEffect(()=>{
-    let cancelled=false;
-    const endpoint=draft.provider.endpoint?.trim();
-    const model=draft.provider.model?.trim();
-    setReasoningLoading(true);
-    const params=new URLSearchParams();
-    if(endpoint)params.set('endpoint',endpoint);
-    if(model)params.set('model',model);
-    const suffix=params.toString()?`?${params.toString()}`:'';
-    request<{reasoningEfforts:string[]}>(`/api/v1/providers/${encodeURIComponent(currentProviderId)}/reasoning-efforts${suffix}`).then((data)=>{
-      if(cancelled)return;
-      if(Array.isArray(data.reasoningEfforts))setRemoteEfforts(data.reasoningEfforts);
-      else setRemoteEfforts(null);
-    }).catch(()=>{ if(!cancelled)setRemoteEfforts(null); }).finally(()=>{ if(!cancelled)setReasoningLoading(false); });
-    return()=>{ cancelled=true; };
-  },[currentProviderId,draft.provider.endpoint,draft.provider.model]);
-  const reasoningBase=remoteEfforts!==null && remoteEfforts.length ? remoteEfforts : fallbackEfforts;
-  const reasoningOptions=reasoningBase.map((value)=>({value,label:value}));
-  if(draft.provider.reasoningEffort&&!reasoningOptions.some((o)=>o.value===draft.provider.reasoningEffort)){
-    reasoningOptions.unshift({value:draft.provider.reasoningEffort,label:`${draft.provider.reasoningEffort} (current)`});
+  // Canonical provider selection
+  const selectedProviderId = draft.provider.id ?? settings?.provider.id ?? providers[0]?.id ?? 'opencode-go';
+  const selectedProvider = providers.find((p) => p.id === selectedProviderId) ?? providers[0];
+  const isCustom = selectedProviderId === 'custom-openai';
+
+  // Credential per selected provider
+  const credentialSource = selectedProvider?.credential.source ?? 'none';
+  const credentialConfigured = selectedProvider?.credential.configured ?? false;
+  const [credentialInput, setCredentialInput] = useState('');
+  const [credentialVisible, setCredentialVisible] = useState(false);
+  // clear input when switching provider
+  useEffect(() => { setCredentialInput(''); setCredentialVisible(false); }, [selectedProviderId]);
+
+  // Models via canonical GET /models
+  const modelsQuery = useProviderModels(selectedProviderId);
+  const availableModels: ProviderModelSummary[] | undefined = modelsQuery.data;
+  const modelOptions = availableModels?.length ? availableModels.map((m) => ({ value: m.id, label: `${m.name} (${m.id})` })) : null;
+
+  // Reasoning via canonical GET /models/:id/reasoning-levels
+  const reasoningQuery = useReasoningLevels(selectedProviderId, draft.provider.model || availableModels?.[0]?.id);
+  const reasoningLevels = reasoningQuery.data;
+  const reasoningOptions = (reasoningLevels && reasoningLevels.length ? reasoningLevels : (isCustom ? ['off', 'minimal', 'low', 'medium', 'high'] : ['low', 'medium', 'high'])).map((v) => ({ value: v, label: v }));
+  // ensure current reasoning is present
+  if (draft.provider.reasoningEffort && !reasoningOptions.some((o) => o.value === draft.provider.reasoningEffort)) {
+    reasoningOptions.unshift({ value: draft.provider.reasoningEffort, label: `${draft.provider.reasoningEffort} (current)` });
+  }
+  if (isCustom && modelOptions && draft.provider.model && !modelOptions.some((o) => o.value === draft.provider.model)) {
+    modelOptions.push({ value: draft.provider.model, label: `${draft.provider.model} (current)` });
+  } else if (!isCustom && modelOptions && draft.provider.model && !modelOptions.some((o) => o.value === draft.provider.model)) {
+    // keep current model even if not in list
+    modelOptions.push({ value: draft.provider.model, label: `${draft.provider.model} (current)` });
   }
 
-  // Models are also provider-driven — fetched from GET /models so the
-  // harness never assumes deepseek-v4-flash. Falls back to free-text
-  // when the provider does not expose a list.
-  const [availableModels,setAvailableModels]=useState<string[]|null>(null);
-  useEffect(()=>{
-    let cancelled=false;
-    const endpoint=draft.provider.endpoint?.trim();
-    if(!endpoint){ setAvailableModels(null); return; }
-    const params=new URLSearchParams(); params.set('endpoint',endpoint);
-    request<{models:string[]}>(`/api/v1/providers/${encodeURIComponent(currentProviderId)}/models?${params.toString()}`).then((data)=>{
-      if(cancelled)return;
-      if(Array.isArray(data.models)&&data.models.length)setAvailableModels(data.models);
-      else setAvailableModels(null);
-    }).catch(()=>{ if(!cancelled)setAvailableModels(null); });
-    return()=>{ cancelled=true; };
-  },[currentProviderId,draft.provider.endpoint]);
-  const modelOptions=availableModels?[...availableModels.map((m)=>({value:m,label:m})), ...(!draft.provider.model||availableModels.includes(draft.provider.model)?[]:[{value:draft.provider.model,label:`${draft.provider.model} (current)`}])]:null;
+  // Custom provider local state
+  const [customBaseUrl, setCustomBaseUrl] = useState(selectedProvider?.baseUrl ?? 'http://localhost:11434/v1');
+  const [customModelId, setCustomModelId] = useState(draft.provider.model || 'llama3.1:8b');
+  const [customModelName, setCustomModelName] = useState(draft.provider.model || 'llama3.1:8b');
+  const [customProtocol, setCustomProtocol] = useState<CustomProviderMutation['protocol']>('auto');
+  const [customApiKey, setCustomApiKey] = useState('');
+  const [customApiKeyVisible, setCustomApiKeyVisible] = useState(false);
 
-  const isConnectionResult=probeResult!==undefined&&probeResult!==null&&typeof probeResult==='object'&&'connected' in (probeResult as Record<string,unknown>);
+  useEffect(() => {
+    if (isCustom) {
+      setCustomBaseUrl(selectedProvider?.baseUrl ?? 'http://localhost:11434/v1');
+      // if draft model differs from provider model, reflect
+      if (draft.provider.model) {
+        setCustomModelId(draft.provider.model);
+        setCustomModelName(draft.provider.model);
+      }
+    }
+  }, [isCustom, selectedProvider?.baseUrl, draft.provider.model]);
+
+  // Probe acknowledgment
+  const [probeAck, setProbeAck] = useState(false);
+  useEffect(() => { setProbeAck(false); }, [selectedProviderId, draft.provider.model]);
+  const effectiveModels = availableModels;
+  const draftModelValid = effectiveModels?.some((m) => m.id === draft.provider.model);
+  const probeModelId = isCustom ? customModelId.trim() || draft.provider.model || effectiveModels?.[0]?.id || '' : draftModelValid ? draft.provider.model : effectiveModels?.[0]?.id || draft.provider.model || '';
+
+  const handleProbe = () => {
+    if (!probeAck) return;
+    onProbe(selectedProviderId, probeModelId);
+  };
+
+  const handleRefresh = () => {
+    onRefreshModels(selectedProviderId);
+  };
+
+  const handleSaveCustom = () => {
+    const trimmedName = customModelName.trim();
+    const input: CustomProviderMutation = {
+      baseUrl: customBaseUrl.trim(),
+      modelId: customModelId.trim(),
+      ...(trimmedName ? { modelName: trimmedName } : {}),
+      protocol: customProtocol,
+      ...(customApiKey.trim() ? { apiKey: customApiKey.trim() } : {}),
+    };
+    onConfigureCustom(input);
+    // also update draft to reflect custom selection
+    onProvider('id', 'custom-openai');
+    onProvider('model', input.modelId);
+  };
+
+  const isConnectionResult = probeResult !== undefined && probeResult !== null && typeof probeResult === 'object' && 'connected' in (probeResult as Record<string, unknown>);
   const providerProbe = probeResult ? (
     isConnectionResult ? (
-      <div className="settings-probe" role="status" aria-label="Connection probe results">
-        <ProbeRow ok={(probeResult as unknown as {connected:boolean}).connected===true} label={(probeResult as unknown as {connected:boolean;endpoint:string;error?:string}).connected ? `Connected to ${(probeResult as unknown as {endpoint:string}).endpoint}` : `Connection failed${(probeResult as unknown as {error?:string}).error ? `: ${(probeResult as unknown as {error?:string}).error}` : ''}`} />
-        {Array.isArray((probeResult as unknown as {models:string[]}).models)&& (probeResult as unknown as {models:string[]}).models.length ? <ProbeRow ok={true} label={`Models: ${(probeResult as unknown as {models:string[]}).models.slice(0,5).join(', ')}${(probeResult as unknown as {models:string[]}).models.length>5 ? ` +${(probeResult as unknown as {models:string[]}).models.length-5} more` : ''}`} /> : <ProbeRow ok={(probeResult as unknown as {connected:boolean}).connected===true} label="No model list advertised" />}
-        <ProbeRow ok={true} label={Array.isArray((probeResult as unknown as {reasoningEfforts:string[]}).reasoningEfforts)&& (probeResult as unknown as {reasoningEfforts:string[]}).reasoningEfforts.length ? `Reasoning: ${(probeResult as unknown as {reasoningEfforts:string[]}).reasoningEfforts.join(', ')}` : 'No reasoning levels advertised (provider-agnostic)'} />
+      <div className="settings-probe" role="status" aria-label="Connection probe results" data-testid="probe-result">
+        <ProbeRow ok={(probeResult as unknown as { connected: boolean }).connected === true} label={(probeResult as unknown as { connected: boolean; endpoint: string; error?: string }).connected ? `Connected to ${(probeResult as unknown as { endpoint: string }).endpoint}` : `Connection failed${(probeResult as unknown as { error?: string }).error ? `: ${(probeResult as unknown as { error?: string }).error}` : ''}`} />
+        {Array.isArray((probeResult as unknown as { models: string[] }).models) && (probeResult as unknown as { models: string[] }).models.length ? <ProbeRow ok={true} label={`Models: ${(probeResult as unknown as { models: string[] }).models.slice(0,5).join(', ')}${(probeResult as unknown as { models: string[] }).models.length > 5 ? ` +${(probeResult as unknown as { models: string[] }).models.length - 5} more` : ''}`} /> : <ProbeRow ok={(probeResult as unknown as { connected: boolean }).connected === true} label="No model list advertised" />}
+        <ProbeRow ok={true} label={Array.isArray((probeResult as unknown as { reasoningLevels: string[] }).reasoningLevels) && (probeResult as unknown as { reasoningLevels: string[] }).reasoningLevels.length ? `Reasoning: ${(probeResult as unknown as { reasoningLevels: string[] }).reasoningLevels.join(', ')}` : Array.isArray((probeResult as unknown as { reasoningEfforts: string[] }).reasoningEfforts) && (probeResult as unknown as { reasoningEfforts: string[] }).reasoningEfforts.length ? `Reasoning: ${(probeResult as unknown as { reasoningEfforts: string[] }).reasoningEfforts.join(', ')}` : 'No reasoning levels advertised (provider-agnostic)'} />
       </div>
     ) : (
-      <div className="settings-probe" role="status" aria-label="Connection probe results">
-        <ProbeRow ok={probeResult.basicResponse === true} label="Basic response" />
-        <ProbeRow ok={probeResult.toolCall === true} label="Tool calls" />
-        <ProbeRow ok={probeResult.strictSchema === true} label="Strict schema" />
+      <div className="settings-probe" role="status" aria-label="Connection probe results" data-testid="probe-result">
+        <ProbeRow ok={(probeResult as unknown as { connected?: boolean }).connected === true || (probeResult as ProviderProbeResult).connected === true} label={(probeResult as ProviderProbeResult).connected ? `Connected (${(probeResult as ProviderProbeResult).protocol})` : (probeResult as ProviderProbeResult).error ? `Probe failed: ${(probeResult as ProviderProbeResult).error?.message}` : 'Probe result'} />
+        {Array.isArray((probeResult as ProviderProbeResult).models) && (probeResult as ProviderProbeResult).models.length ? <ProbeRow ok={true} label={`Models: ${(probeResult as ProviderProbeResult).models.slice(0,3).map((m) => m.id).join(', ')}${(probeResult as ProviderProbeResult).models.length > 3 ? ` +${(probeResult as ProviderProbeResult).models.length - 3} more` : ''}`} /> : null}
+        {Array.isArray((probeResult as ProviderProbeResult).reasoningLevels) && (probeResult as ProviderProbeResult).reasoningLevels.length ? <ProbeRow ok={true} label={`Reasoning: ${(probeResult as ProviderProbeResult).reasoningLevels.join(', ')}`} /> : null}
       </div>
     )
   ) : null;
 
-  const testConnection = (
-    <button type="button" className="btn" onClick={onProbe} disabled={pending === 'probe' || !configured}>
-      <Radio size={14} />{pending === 'probe' ? `Testing\u2026 ${probeElapsed}s` : 'Test connection'}
+  // For non-custom, probe requires credential unless keyless custom; for custom, probe always allowed (keyless)
+  const probeRequiresCredential = !isCustom && !credentialConfigured && selectedProvider?.credential.source !== 'environment';
+  // But we still allow probe to be attempted? Spec says keyless custom can probe without credential, builtin may still probe but UI may disable? We'll allow builtin probe only if configured, otherwise disabled tooltip.
+  const probeButton = (
+    <button type="button" className="btn" data-testid="probe-button" onClick={handleProbe} disabled={pending === 'probe' || !probeAck || (probeRequiresCredential && !isCustom)}>
+      <Radio size={14} />{pending === 'probe' ? `Testing… ${probeElapsed}s` : 'Test connection'}
     </button>
   );
 
-  // §13.3: while the key is unavailable the button stays disabled with a tooltip.
-  const providerTrailing = configured ? testConnection : (
-    <Tip label="Provider key unavailable — add a key below or set OPENCODE_GO_API_KEY on the API process.">{testConnection}</Tip>
-  );
+  const providerTrailing = probeRequiresCredential && !isCustom ? (
+    <Tip label="Provider key unavailable — add a key below or set the environment variable.">{probeButton}</Tip>
+  ) : probeButton;
 
   return (
     <section className="settings-page" aria-labelledby="settings-title">
@@ -382,26 +396,110 @@ export function SettingsPage({ settings, modelProviders, draft, dirty, notice, p
 
         <div className="settings-form" aria-label="Settings form">
           <section id="provider-settings" className="settings-section">
-            <SectionHeader title="Provider" detail="Connection and model defaults for provider-backed runs. Test connection checks reachability and fetches available models and reasoning levels from the provider endpoint — no LLM calls, provider-agnostic." trailing={providerTrailing} />
+            <SectionHeader title="Provider" detail="Connection and model defaults for provider-backed runs. Refresh fetches models via POST /models/refresh; Test connection may incur provider charges." trailing={providerTrailing} />
 
-            {configured === false ? (
+            {credentialConfigured === false && !isCustom ? (
               <InlineNotice tone="warning" title="Provider key unavailable">
-                Enter an API key below, or provide OPENCODE_GO_API_KEY to the API process, before starting provider runs.
+                Enter an API key below, or provide the environment variable for {selectedProvider?.title ?? selectedProviderId} before starting provider runs.
               </InlineNotice>
             ) : null}
 
-            {providerSettings.map((setting) => (
-              <SettingRow key={setting.id} setting={setting} pending={pending} onSave={onSaveSettingValue} onClear={onClearSettingValue} />
-            ))}
-
             <div className="field-grid settings-provider-grid">
-              <SelectField label="Adapter" value={draft.provider.id ?? settings?.provider.id ?? 'opencode-go-v1'} options={modelProviders.map((provider) => ({ value: provider.id, label: provider.title }))} onChange={(value) => onProvider('id', value)} ariaLabel="Model provider adapter" />
-              <TextField label="Endpoint" wide value={draft.provider.endpoint} onChange={(value) => onProvider('endpoint', value)} ariaLabel="Provider endpoint" />
-              {modelOptions ? <SelectField label="Model" value={draft.provider.model} options={modelOptions} onChange={(value) => onProvider('model', value)} ariaLabel="Provider model" /> : <TextField label="Model" value={draft.provider.model} onChange={(value) => onProvider('model', value)} ariaLabel="Provider model" />}
-              <SelectField label={reasoningLoading ? 'Reasoning (loading…)' : 'Reasoning'} value={draft.provider.reasoningEffort} options={reasoningOptions} onChange={(value) => onProvider('reasoningEffort', value)} ariaLabel="Reasoning effort" />
-              <NumericField label="Call timeout" value={draft.provider.timeoutSeconds} min={1} max={600} unit="seconds" onChange={(value) => onProvider('timeoutSeconds', value)} ariaLabel="Provider timeout seconds" />
-              <NumericField label="Opportunity timeout" value={draft.provider.opportunityTimeoutSeconds} min={1} max={3600} unit="seconds" onChange={(value) => onProvider('opportunityTimeoutSeconds', value)} ariaLabel="Opportunity timeout seconds" />
-              <NumericField label="Concurrency" value={draft.provider.concurrency} min={1} max={50} unit="parallel calls" onChange={(value) => onProvider('concurrency', value)} ariaLabel="Provider concurrency" />
+              <SelectField label="Adapter" value={selectedProviderId} options={providers.map((p) => ({ value: p.id, label: p.title }))} onChange={(value) => onProvider('id', value)} ariaLabel="Model provider adapter" testId="provider-select" />
+              {!isCustom ? (
+                <TextField label="Endpoint" wide value={selectedProvider?.baseUrl ?? settings?.provider.endpoint ?? ''} readOnly ariaLabel="Provider endpoint" testId="builtin-endpoint" />
+              ) : null}
+              {isCustom ? (
+                <>
+                  <TextField label="Base URL" wide value={customBaseUrl} onChange={setCustomBaseUrl} ariaLabel="Custom base URL" testId="custom-base-url" />
+                  <TextField label="Model ID" value={customModelId} onChange={setCustomModelId} ariaLabel="Custom model ID" testId="custom-model-id" />
+                  <TextField label="Model name" value={customModelName} onChange={setCustomModelName} ariaLabel="Custom model name" testId="custom-model-name" placeholder="Optional display name" />
+                  <SelectField label="Protocol" value={customProtocol} options={[{ value: 'auto', label: 'auto' }, { value: 'openai-responses', label: 'openai-responses (Responses)' }, { value: 'openai-completions', label: 'openai-completions (Chat Completions)' }]} onChange={(v) => setCustomProtocol(v as CustomProviderMutation['protocol'])} ariaLabel="Custom protocol" testId="custom-protocol-select" />
+                  <label className="field settings-field">
+                    <span className="settings-field__label">API key (optional)</span>
+                    <span className="settings-field__control settings-field__control--secret">
+                      <input type={customApiKeyVisible ? 'text' : 'password'} value={customApiKey} placeholder="Optional — leave empty for keyless" aria-label="Custom API key" data-testid="custom-api-key-input" autoComplete="off" spellCheck={false} onChange={(e) => setCustomApiKey(e.target.value)} />
+                      <button type="button" className="settings-credential__reveal" aria-label={customApiKeyVisible ? 'Hide value' : 'Show value'} onClick={() => setCustomApiKeyVisible((c) => !c)}>
+                        {customApiKeyVisible ? <EyeOff size={15} /> : <Eye size={15} />}
+                      </button>
+                    </span>
+                  </label>
+                  <div className="settings-credential__actions" style={{ alignSelf: 'end' }}>
+                    <button type="button" className="btn btn--primary" data-testid="custom-save" onClick={handleSaveCustom}><Save size={14} />Save custom provider</button>
+                  </div>
+                </>
+              ) : null}
+              {/* Model selection */}
+              {isCustom ? (
+                <TextField label="Model" value={draft.provider.model} onChange={(v) => onProvider('model', v)} ariaLabel="Provider model" testId="model-input" />
+              ) : modelOptions ? (
+                <SelectField label="Model" value={draft.provider.model || modelOptions[0]?.value || ''} options={modelOptions} onChange={(v) => onProvider('model', v)} ariaLabel="Provider model" testId="model-select" />
+              ) : (
+                <TextField label="Model" value={draft.provider.model} onChange={(v) => onProvider('model', v)} ariaLabel="Provider model" testId="model-input" />
+              )}
+              <SelectField label={reasoningQuery.isLoading ? 'Reasoning (loading…)' : 'Reasoning'} value={draft.provider.reasoningEffort} options={reasoningOptions} onChange={(v) => onProvider('reasoningEffort', v)} ariaLabel="Reasoning effort" testId="reasoning-select" />
+              <NumericField label="Call timeout" value={draft.provider.timeoutSeconds} min={1} max={600} unit="seconds" onChange={(v) => onProvider('timeoutSeconds', v)} ariaLabel="Provider timeout seconds" testId="timeout-input" />
+              <NumericField label="Opportunity timeout" value={draft.provider.opportunityTimeoutSeconds} min={1} max={3600} unit="seconds" onChange={(v) => onProvider('opportunityTimeoutSeconds', v)} ariaLabel="Opportunity timeout seconds" testId="opportunity-timeout-input" />
+              <NumericField label="Concurrency" value={draft.provider.concurrency} min={1} max={50} unit="parallel calls" onChange={(v) => onProvider('concurrency', v)} ariaLabel="Provider concurrency" testId="concurrency-input" />
+            </div>
+
+            {/* Per-selected provider credential */}
+            <div className="settings-credential" aria-label={`Credential for ${selectedProvider?.title ?? selectedProviderId}`}>
+              <div className="settings-credential__heading">
+                <span className="settings-credential__title">Credential for {selectedProvider?.title ?? selectedProviderId}</span>
+                {credentialSource !== 'none' ? (
+                  <span className={`settings-credential__source is-${credentialSource}`}>{credentialSource === 'environment' ? 'Environment' : 'Settings'}</span>
+                ) : <span className="settings-credential__source is-none">Not configured</span>}
+              </div>
+              <p className="settings-credential__description">
+                {credentialSource === 'environment' ? 'Configured via API process environment — value not shown. Save to override with settings-stored key.' : credentialSource === 'settings' ? 'Configured in settings — value not shown.' : 'No credential configured for this provider.'}
+              </p>
+              <label className="field settings-field settings-field--credential">
+                <span className="settings-field__label">API key</span>
+                <span className="settings-field__control settings-field__control--secret">
+                  <input
+                    type={credentialVisible ? 'text' : 'password'}
+                    value={credentialInput}
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder={isCustom ? 'Optional — leave empty for keyless' : `Enter ${selectedProvider?.title ?? selectedProviderId} API key`}
+                    aria-label="Provider credential"
+                    data-testid="credential-input"
+                    onChange={(e) => setCredentialInput(e.target.value)}
+                  />
+                  <button type="button" className="settings-credential__reveal" aria-label={credentialVisible ? 'Hide value' : 'Show value'} onClick={() => setCredentialVisible((c) => !c)}>
+                    {credentialVisible ? <EyeOff size={15} /> : <Eye size={15} />}
+                  </button>
+                </span>
+              </label>
+              <div className="settings-credential__actions">
+                <button type="button" className="btn btn--primary" data-testid="credential-save" disabled={credentialInput.trim() === '' || pending === 'credential'} onClick={() => { onSaveCredential(selectedProviderId, credentialInput.trim()); setCredentialInput(''); setCredentialVisible(false); }}>
+                  <Save size={14} />{pending === 'credential' ? 'Saving…' : 'Save credential'}
+                </button>
+                {credentialSource === 'settings' ? (
+                  <button type="button" className="btn" data-testid="credential-remove" disabled={pending === 'credential'} onClick={() => onDeleteCredential(selectedProviderId)}>
+                    <Trash2 size={14} />Remove credential
+                  </button>
+                ) : null}
+              </div>
+            </div>
+
+            <div className="settings-actions-row">
+              <button type="button" className="btn" data-testid="model-refresh" onClick={handleRefresh} disabled={pending === 'refresh'}>
+                <RefreshCw size={14} />{pending === 'refresh' ? 'Refreshing…' : 'Refresh models'}
+              </button>
+              <span className="settings-field__helper">Calls POST /api/v1/providers/:id/models/refresh</span>
+            </div>
+
+            {/* Billable probe warning */}
+            <div className="settings-probe-warning" data-testid="probe-warning">
+              <InlineNotice tone="warning" title="Billable probe">
+                Test connection calls the provider with a minimal inference request and may incur provider charges. Check the box to acknowledge.
+              </InlineNotice>
+              <label className="settings-probe-ack">
+                <input type="checkbox" data-testid="probe-acknowledge" checked={probeAck} onChange={(e) => setProbeAck(e.target.checked)} />
+                <span>I understand this may incur charges</span>
+              </label>
             </div>
 
             {providerProbe}
@@ -440,15 +538,15 @@ export function SettingsPage({ settings, modelProviders, draft, dirty, notice, p
 
             <DefinitionList
               items={[
-                { term: 'API address', detail: settings ? `${settings.runtime.host}:${settings.runtime.port}` : '\u2014', mono: true },
-                { term: 'Provider adapter', detail: settings?.provider.id ?? '\u2014', mono: true },
-                { term: 'Credential status', detail: configured ? (settings?.provider.credentialOrigin === 'environment' ? 'Environment variable ready' : 'Stored in settings') : 'Credential missing' },
-                { term: 'Endpoint origin', detail: settings?.provider.endpoint ?? '\u2014', mono: true },
-                ...(settings?.provider.credentialOrigin === 'settings' && settings?.provider.credentialUpdatedAt ? [{ term: 'Credential updated', detail: new Date(settings.provider.credentialUpdatedAt).toLocaleString() }] : []),
+                { term: 'API address', detail: settings ? `${settings.runtime.host}:${settings.runtime.port}` : '—', mono: true },
+                { term: 'Provider adapter', detail: settings?.provider.id ?? selectedProviderId, mono: true },
+                { term: 'Credential status', detail: credentialConfigured ? (credentialSource === 'environment' ? 'Environment variable ready' : 'Stored in settings') : 'Credential missing' },
+                { term: 'Endpoint origin', detail: selectedProvider?.baseUrl ?? settings?.provider.endpoint ?? '—', mono: true },
+                ...(credentialSource === 'settings' && selectedProvider?.credential.updatedAt ? [{ term: 'Credential updated', detail: new Date(selectedProvider.credential.updatedAt).toLocaleString() }] : []),
               ]}
             />
             <div className="settings-runtime__note">
-              {configured ? (
+              {credentialConfigured || isCustom ? (
                 <StatusIndicator tone="success" label="Provider ready" />
               ) : (
                 <StatusIndicator tone="warning" label="Key required" detail="Save an API key above to enable provider runs." />

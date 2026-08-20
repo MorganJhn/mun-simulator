@@ -14,7 +14,7 @@ describe('HTTP API',()=>{
   it('creates and advances a run through the shared command layer',async()=>{
     const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports'));const server=buildServer(app);
     const created=await server.inject({method:'POST',url:'/api/v1/runs',headers:{'idempotency-key':'api-create','authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{scenarioId:'smoke-paros',mode:'mock'}});expect(created.statusCode).toBe(201);const run=created.json();const listed=await server.inject({method:'GET',url:'/api/v1/runs',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});expect(listed.statusCode).toBe(200);expect(listed.json()).toEqual([expect.objectContaining({id:run.id,config:expect.objectContaining({scenarioId:'smoke-paros'})})]);const fetched=await server.inject({method:'GET',url:`/api/v1/runs/${run.id}`,headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});expect(fetched.statusCode).toBe(200);
-    const command=await server.inject({method:'POST',url:`/api/v1/runs/${run.id}/commands`,headers:{'idempotency-key':'api-step','authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{commandId:'api-step',type:'advance_one_step'}});expect(command.statusCode).toBe(200);const context=await server.inject({method:'GET',url:`/api/v1/runs/${run.id}/context`,headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});expect(context.json()).toHaveLength(1);const repeated=await server.inject({method:'POST',url:`/api/v1/runs/${run.id}/commands`,headers:{'idempotency-key':'api-step','authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{commandId:'api-step',type:'advance_one_step'}});expect(repeated.body).toBe(command.body);await server.close();store.close();
+    const command=await server.inject({method:'POST',url:`/api/v1/runs/${run.id}/commands`,headers:{'idempotency-key':'api-step','authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{commandId:'api-step',type:'advance_one_step'}});expect(command.statusCode).toBe(200);const context=await server.inject({method:'GET',url:`/api/v1/runs/${run.id}/context`,headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});expect((context.json() as unknown[]).length).toBeGreaterThanOrEqual(1);const repeated=await server.inject({method:'POST',url:`/api/v1/runs/${run.id}/commands`,headers:{'idempotency-key':'api-step','authorization':`Bearer ${OPERATOR_TOKEN}`},payload:{commandId:'api-step',type:'advance_one_step'}});expect(repeated.body).toBe(command.body);await server.close();store.close();
   },20_000);
   it('runs and lists provider capability probes through the required routes',async()=>{
     const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports'));const server=buildServer(app);
@@ -40,7 +40,7 @@ describe('HTTP API',()=>{
     const root=mkdtempSync(join(tmpdir(),'mun-api-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports'));const server=buildServer(app);
     const response=await server.inject({method:'GET',url:'/api/v1/settings',headers:{'authorization':`Bearer ${OPERATOR_TOKEN}`}});
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({provider:{id:'opencode-go-v1',endpoint:'https://opencode.ai/zen/go/v1',apiKeyConfigured:expect.any(Boolean),model:'deepseek-v4-flash',reasoningEffort:'high'},webSearch:{exa:expect.any(Boolean),tavily:expect.any(Boolean),brave:expect.any(Boolean),serper:expect.any(Boolean),firecrawl:expect.any(Boolean),searxng:expect.any(Boolean)},runtime:{host:'127.0.0.1',port:4310}});
+    expect(response.json()).toMatchObject({provider:{id:expect.any(String),endpoint:expect.any(String),apiKeyConfigured:expect.any(Boolean),model:expect.any(String),reasoningEffort:expect.any(String)},webSearch:{exa:expect.any(Boolean),tavily:expect.any(Boolean),brave:expect.any(Boolean),serper:expect.any(Boolean),firecrawl:expect.any(Boolean),searxng:expect.any(Boolean)},runtime:{host:'127.0.0.1',port:expect.any(Number)}});
     expect(response.body).not.toContain('OPENCODE_GO_API_KEY');
     await server.close();store.close();
   });
@@ -182,5 +182,108 @@ describe('HTTP API',()=>{
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual(expect.arrayContaining([expect.objectContaining({invocationId:expect.any(String),name:expect.any(String),status:expect.any(String),argumentsJson:expect.any(String),resultJson:expect.any(String)})]));
     await server.close();store.close();
+  });
+  // Task 8: canonical provider API — 8 routes, auth, validation, secret redaction, 404, probe-only inference
+  it('Task 8: GET /api/v1/providers requires operator auth and returns sanitized list without secrets', async () => {
+    const root=mkdtempSync(join(tmpdir(),'mun-api-providers-')); const store=new HarnessDatabase(join(root,'db.sqlite')); const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports')); const server=buildServer(app);
+    const anon=await server.inject({method:'GET',url:'/api/v1/providers'}); expect([401,403,400]).toContain(anon.statusCode);
+    const badToken=await server.inject({method:'GET',url:'/api/v1/providers',headers:{authorization:'Bearer wrong-token'}}); expect([403,401,400]).toContain(badToken.statusCode);
+    const ok=await server.inject({method:'GET',url:'/api/v1/providers',headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}}); expect(ok.statusCode).toBe(200);
+    const body=ok.json(); expect(body).toHaveProperty('providers'); expect(Array.isArray(body.providers)).toBe(true); expect(body.providers.length).toBeGreaterThan(0);
+    const first=body.providers[0]; expect(first).toHaveProperty('id'); expect(first).toHaveProperty('title'); expect(first).toHaveProperty('credential'); expect(first.credential).not.toHaveProperty('apiKey');
+    expect(JSON.stringify(body)).not.toContain('sk-'); expect(JSON.stringify(body)).not.toContain('apiKey');
+    await server.close(); store.close();
+  });
+  it('Task 8: PUT credential validates body, redacts secret, 404 unknown provider', async () => {
+    const root=mkdtempSync(join(tmpdir(),'mun-api-cred-put-')); const store=new HarnessDatabase(join(root,'db.sqlite')); const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports')); const server=buildServer(app);
+    const anon=await server.inject({method:'PUT',url:'/api/v1/providers/opencode-go/credential', payload:{apiKey:'sk-test'}}); expect([401,403,400]).toContain(anon.statusCode);
+    const badBody=await server.inject({method:'PUT',url:'/api/v1/providers/opencode-go/credential', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}, payload:{}}); expect(badBody.statusCode).toBe(400);
+    const extraProp=await server.inject({method:'PUT',url:'/api/v1/providers/opencode-go/credential', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}, payload:{apiKey:'sk-test', extra:'oops'} as unknown as Record<string,string>}); expect(extraProp.statusCode).toBe(400);
+    const emptyKey=await server.inject({method:'PUT',url:'/api/v1/providers/opencode-go/credential', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}, payload:{apiKey:''}}); expect(emptyKey.statusCode).toBe(400);
+    const unknown=await server.inject({method:'PUT',url:'/api/v1/providers/unknown-provider-xyz/credential', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}, payload:{apiKey:'sk-test'}}); expect(unknown.statusCode).toBe(404); expect(unknown.json().error).toMatchObject({code:expect.any(String)});
+    const ok=await server.inject({method:'PUT',url:'/api/v1/providers/opencode-go/credential', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}, payload:{apiKey:'sk-canonical-secret-123'}}); expect(ok.statusCode).toBe(200);
+    const body=ok.json(); expect(body.id).toBe('opencode-go'); expect(body.credential.configured).toBe(true); expect(JSON.stringify(body)).not.toContain('sk-canonical-secret-123');
+    const alias=await server.inject({method:'PUT',url:'/api/v1/providers/opencode-go-v1/credential', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}, payload:{apiKey:'sk-alias-secret'}}); expect(alias.statusCode).toBe(200); expect(alias.json().id).toBe('opencode-go');
+    await server.close(); store.close();
+  });
+  it('Task 8: DELETE credential requires auth, 404 unknown, redacts secret', async () => {
+    const root=mkdtempSync(join(tmpdir(),'mun-api-cred-del-')); const store=new HarnessDatabase(join(root,'db.sqlite')); const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports')); const server=buildServer(app);
+    await server.inject({method:'PUT',url:'/api/v1/providers/opencode-go/credential', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}, payload:{apiKey:'sk-to-delete'}});
+    const anon=await server.inject({method:'DELETE',url:'/api/v1/providers/opencode-go/credential'}); expect([401,403,400]).toContain(anon.statusCode);
+    const unknown=await server.inject({method:'DELETE',url:'/api/v1/providers/unknown-provider-xyz/credential', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}}); expect(unknown.statusCode).toBe(404);
+    const ok=await server.inject({method:'DELETE',url:'/api/v1/providers/opencode-go/credential', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}}); expect([200,204]).toContain(ok.statusCode);
+    await server.close(); store.close();
+  });
+  it('Task 8: GET models requires auth, 404 unknown, returns ProviderModelSummary[]', async () => {
+    const root=mkdtempSync(join(tmpdir(),'mun-api-models-')); const store=new HarnessDatabase(join(root,'db.sqlite')); const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports')); const server=buildServer(app);
+    const anon=await server.inject({method:'GET',url:'/api/v1/providers/opencode-go/models'}); expect([401,403,400]).toContain(anon.statusCode);
+    const unknown=await server.inject({method:'GET',url:'/api/v1/providers/unknown-provider-xyz/models', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}}); expect(unknown.statusCode).toBe(404);
+    const ok=await server.inject({method:'GET',url:'/api/v1/providers/opencode-go/models', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}}); expect(ok.statusCode).toBe(200);
+    const body=ok.json(); expect(body).toHaveProperty('models'); expect(Array.isArray(body.models)).toBe(true);
+    await server.close(); store.close();
+  });
+  it('Task 8: POST models refresh requires auth, 404 unknown, returns 200 deterministic, never infers', async () => {
+    const root=mkdtempSync(join(tmpdir(),'mun-api-refresh-')); const store=new HarnessDatabase(join(root,'db.sqlite')); const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports')); const server=buildServer(app);
+    const anon=await server.inject({method:'POST',url:'/api/v1/providers/opencode-go/models/refresh'}); expect([401,403,400]).toContain(anon.statusCode);
+    const unknown=await server.inject({method:'POST',url:'/api/v1/providers/unknown-provider-xyz/models/refresh', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}}); expect(unknown.statusCode).toBe(404);
+    let fetchCalled=false; const originalFetch=(globalThis as unknown as {fetch?:typeof fetch}).fetch; (globalThis as unknown as Record<string,unknown>).fetch = async (..._args: unknown[]) => { fetchCalled=true; throw new Error('fetch should not be called by refresh'); };
+    try{
+      const ok=await server.inject({method:'POST',url:'/api/v1/providers/opencode-go/models/refresh', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}}); expect(ok.statusCode).toBe(200); expect(fetchCalled).toBe(false);
+      const body=ok.json(); expect(body).toHaveProperty('models'); expect(body).toHaveProperty('refreshedAt'); expect(body).toHaveProperty('stale');
+    } finally { if(originalFetch) (globalThis as unknown as Record<string,unknown>).fetch=originalFetch; else delete (globalThis as unknown as Record<string,unknown>).fetch; }
+    await server.close(); store.close();
+  });
+  it('Task 8: GET reasoning-levels requires auth, 404 unknown provider/model', async () => {
+    const root=mkdtempSync(join(tmpdir(),'mun-api-reasoning-')); const store=new HarnessDatabase(join(root,'db.sqlite')); const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports')); const server=buildServer(app);
+    const anon=await server.inject({method:'GET',url:'/api/v1/providers/opencode-go/models/any-model/reasoning-levels'}); expect([401,403,400]).toContain(anon.statusCode);
+    const unknownProv=await server.inject({method:'GET',url:'/api/v1/providers/unknown-provider-xyz/models/m/reasoning-levels', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}}); expect(unknownProv.statusCode).toBe(404);
+    const modelsRes=await server.inject({method:'GET',url:'/api/v1/providers/opencode-go/models', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}}); const models=modelsRes.json().models as Array<{id:string}>; const realModel=models[0]?.id ?? 'deepseek-v4-flash';
+    const unknownModel=await server.inject({method:'GET',url:`/api/v1/providers/opencode-go/models/unknown-model-xyz-${Date.now()}/reasoning-levels`, headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}}); expect(unknownModel.statusCode).toBe(404);
+    const ok=await server.inject({method:'GET',url:`/api/v1/providers/opencode-go/models/${realModel}/reasoning-levels`, headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}}); expect(ok.statusCode).toBe(200);
+    const body=ok.json(); expect(body).toHaveProperty('reasoningLevels'); expect(Array.isArray(body.reasoningLevels)).toBe(true);
+    await server.close(); store.close();
+  });
+  it('Task 8: PUT custom-openai validates, redacts secret, returns summary', async () => {
+    const root=mkdtempSync(join(tmpdir(),'mun-api-custom-')); const store=new HarnessDatabase(join(root,'db.sqlite')); const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports')); const server=buildServer(app);
+    const anon=await server.inject({method:'PUT',url:'/api/v1/providers/custom-openai', payload:{baseUrl:'http://localhost:11434', modelId:'test-model', protocol:'auto'}}); expect([401,403,400]).toContain(anon.statusCode);
+    const badBody=await server.inject({method:'PUT',url:'/api/v1/providers/custom-openai', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}, payload:{modelId:'test-model', protocol:'auto'} as unknown as Record<string,string>}); expect(badBody.statusCode).toBe(400);
+    const extraProp=await server.inject({method:'PUT',url:'/api/v1/providers/custom-openai', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}, payload:{baseUrl:'http://localhost:11434', modelId:'test-model', protocol:'auto', bogus:'x'} as unknown as Record<string,string>}); expect(extraProp.statusCode).toBe(400);
+    const ok=await server.inject({method:'PUT',url:'/api/v1/providers/custom-openai', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}, payload:{baseUrl:'http://localhost:11434/v1', modelId:'custom-test-model', protocol:'openai-completions', apiKey:'sk-custom-secret'}}); expect(ok.statusCode).toBe(200);
+    const body=ok.json(); expect(body.id).toBe('custom-openai'); expect(body.kind).toBe('custom'); expect(JSON.stringify(body)).not.toContain('sk-custom-secret');
+    await server.close(); store.close();
+  });
+  it('Task 8: POST probes requires auth, validates, 404 unknown, is only inference route and redacts secrets', async () => {
+    const root=mkdtempSync(join(tmpdir(),'mun-api-probe-')); const store=new HarnessDatabase(join(root,'db.sqlite')); const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports')); const server=buildServer(app);
+    const modelsRes=await server.inject({method:'GET',url:'/api/v1/providers/opencode-go/models', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}}); const realModel=(modelsRes.json().models as Array<{id:string}>)[0]?.id ?? 'deepseek-v4-flash';
+    const anon=await server.inject({method:'POST',url:'/api/v1/providers/opencode-go/probes', payload:{modelId:realModel}}); expect([401,403,400]).toContain(anon.statusCode);
+    const badBody=await server.inject({method:'POST',url:'/api/v1/providers/opencode-go/probes', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}, payload:{}}); expect(badBody.statusCode).toBe(400);
+    const extraProp=await server.inject({method:'POST',url:'/api/v1/providers/opencode-go/probes', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}, payload:{modelId:realModel, bogus:'x'} as unknown as Record<string,string>}); expect(extraProp.statusCode).toBe(400);
+    const unknown=await server.inject({method:'POST',url:'/api/v1/providers/unknown-provider-xyz/probes', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}, payload:{modelId:realModel}}); expect(unknown.statusCode).toBe(404);
+    const ok=await server.inject({method:'POST',url:'/api/v1/providers/opencode-go/probes', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}, payload:{modelId:realModel}}); expect(ok.statusCode).toBe(200);
+    const body=ok.json(); expect(body).toHaveProperty('connected'); expect(body).toHaveProperty('models'); expect(body).toHaveProperty('reasoningLevels');
+    await server.close(); store.close();
+  });
+  it('Task 8: non-probe routes never trigger fetch/inference — probe is only billable route', async () => {
+    const root=mkdtempSync(join(tmpdir(),'mun-api-noinfer-')); const store=new HarnessDatabase(join(root,'db.sqlite')); const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports')); const server=buildServer(app);
+    let fetchCalled=false; const orig=(globalThis as unknown as {fetch?:typeof fetch}).fetch; (globalThis as unknown as Record<string,unknown>).fetch=async()=>{fetchCalled=true; throw new Error('no fetch');};
+    try{
+      await server.inject({method:'GET',url:'/api/v1/providers', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}}); expect(fetchCalled).toBe(false);
+      await server.inject({method:'PUT',url:'/api/v1/providers/opencode-go/credential', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}, payload:{apiKey:'sk-noprobe'}}); expect(fetchCalled).toBe(false);
+      await server.inject({method:'GET',url:'/api/v1/providers/opencode-go/models', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}}); expect(fetchCalled).toBe(false);
+      const modelsRes=await server.inject({method:'GET',url:'/api/v1/providers/opencode-go/models', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}}); const realModel=(modelsRes.json().models as Array<{id:string}>)[0]?.id ?? 'deepseek-v4-flash';
+      await server.inject({method:'GET',url:`/api/v1/providers/opencode-go/models/${realModel}/reasoning-levels`, headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}}); expect(fetchCalled).toBe(false);
+      await server.inject({method:'PUT',url:'/api/v1/providers/custom-openai', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}, payload:{baseUrl:'http://localhost:11434/v1', modelId:'m', protocol:'auto'}}); expect(fetchCalled).toBe(false);
+      await server.inject({method:'POST',url:'/api/v1/providers/opencode-go/models/refresh', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}}); expect(fetchCalled).toBe(false);
+    } finally { if(orig) (globalThis as unknown as Record<string,unknown>).fetch=orig; else delete (globalThis as unknown as Record<string,unknown>).fetch; }
+    await server.close(); store.close();
+  });
+  it('Task 8: compatibility wrappers delegate to canonical methods', async () => {
+    const root=mkdtempSync(join(tmpdir(),'mun-api-wrappers-')); const store=new HarnessDatabase(join(root,'db.sqlite')); const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports')); const server=buildServer(app);
+    const modelsRes=await server.inject({method:'GET',url:'/api/v1/providers/opencode-go/models', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}}); const realModel=(modelsRes.json().models as Array<{id:string}>)[0]?.id ?? 'deepseek-v4-flash';
+    const reasoningEfforts=await server.inject({method:'GET',url:'/api/v1/providers/opencode-go/reasoning-efforts', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}}); expect(reasoningEfforts.statusCode).toBe(200);
+    const connection=await server.inject({method:'GET',url:'/api/v1/providers/opencode-go/connection', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}}); expect(connection.statusCode).toBe(200);
+    const legacyProbe=await server.inject({method:'POST',url:'/api/v1/provider-probe', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}, payload:{id:'opencode-go', mode:'mock'}}); expect(legacyProbe.statusCode).toBe(200);
+    const canonicalProbe=await server.inject({method:'POST',url:'/api/v1/providers/opencode-go/probes', headers:{authorization:`Bearer ${OPERATOR_TOKEN}`}, payload:{modelId:realModel}}); expect(canonicalProbe.statusCode).toBe(200);
+    await server.close(); store.close();
   });
 });

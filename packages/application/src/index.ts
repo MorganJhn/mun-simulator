@@ -22,6 +22,7 @@ import { RecoveryService } from './recovery-service.js';
 import { RunCoordinator, type AdvanceOptions } from './coordinator.js';
 import { SubstreamService } from './substream-service.js';
 import { RunLifecycleService, type CreateRunInput } from './run-lifecycle.js';
+import { PiProviderRuntime } from './provider-runtime/pi-provider-runtime.js';
 import { ProviderConfigurationService, type ProviderProbeInput, type SettingView } from './provider-configuration.js';
 import { createCoreExtensionRegistry, type HarnessExtensionRegistry } from '../../extensions/src/index.js';
 import type { ExtensionCatalog } from '../../contracts/src/extensions.js';
@@ -132,6 +133,8 @@ export class HarnessApplication {
   readonly leases: WorkerLeaseRepository;
   /** §14 Phase 9: run lifecycle + engine cache + control-facing run ops. */
   readonly runs: RunLifecycleService;
+  /** Pi provider runtime - app-owned, not process-global */
+  readonly piRuntime: PiProviderRuntime;
   /** §14 Phase 9: provider credential/endpoint resolution + capability probes. */
   readonly providerConfig: ProviderConfigurationService;
   /** §14 Phase 9: export generation/list/read facade. */
@@ -172,7 +175,8 @@ export class HarnessApplication {
     this.recovery = new RecoveryService(store, this.spine, new SqliteRunControlRepository(store.db));
     this.control = new ControlService(store, this.spine, new SqliteRunControlRepository(store.db), this.recovery, (runId) => this.participation.deferredWakeAllowed(runId));
     this.documents = new DocumentService(store, new SqliteDocumentRepository(store.db));
-    this.providerConfig = new ProviderConfigurationService(store, this.extensions);
+    this.piRuntime = new PiProviderRuntime(store, this.extensions);
+    this.providerConfig = new ProviderConfigurationService(store, this.extensions, this.piRuntime);
     this.exports = new ExportService(store, exportRoot);
     this.diagnostics = new DiagnosticsQueryService(store, scenarioRoot, exportRoot, this.extensions);
     this.runs = new RunLifecycleService(store, scenarioRoot, this.spine, this.control, this.recovery, this.leases, this.providerConfig, { ...(options?.engineFactory === undefined ? {} : { engineFactory: options.engineFactory }), extensions: this.extensions });
@@ -239,7 +243,7 @@ export class HarnessApplication {
   createRunIdempotent(commandId: string, input: CreateRunInput): Promise<RunView> {
     return this.runs.createRunIdempotent(commandId, input);
   }
-  runtimeSettings(): {provider:{id:'opencode-go-v1';apiKeyConfigured:boolean;credentialOrigin:'environment'|'settings'|'none';credentialUpdatedAt?:string;endpoint:string;model:string;reasoningEffort:string;timeoutSeconds:number;opportunityTimeoutSeconds:number;concurrency:number};webSearch:{exa:boolean;tavily:boolean;brave:boolean;serper:boolean;firecrawl:boolean;searxng:boolean};settings:SettingView[];runtime:{host:string;port:number}} {
+  runtimeSettings(): {provider:{id:string;apiKeyConfigured:boolean;credentialOrigin:'environment'|'settings'|'none';credentialUpdatedAt?:string;endpoint:string;model:string;reasoningEffort:string;timeoutSeconds:number;opportunityTimeoutSeconds:number;concurrency:number};webSearch:{exa:boolean;tavily:boolean;brave:boolean;serper:boolean;firecrawl:boolean;searxng:boolean};settings:SettingView[];runtime:{host:string;port:number}} {
     return this.providerConfig.runtimeSettings();
   }
   /** §settings (first-class): generic value routes over registered
@@ -717,7 +721,17 @@ export class HarnessApplication {
   traces(runId:string):InvocationTrace[]{return this.diagnostics.traces(runId);}
   listProviderProbes():unknown[]{return this.providerConfig.listProviderProbes();}
   async probeProvider(input: ProviderProbeInput = {}): Promise<Record<string,unknown>> { return this.providerConfig.probeProvider(input); }
-  async listProviderReasoningEfforts(input: { id?: string; endpoint?: string; model?: string } = {}): Promise<string[]> { return this.providerConfig.listReasoningEfforts(input); }
-  async listProviderModels(input: { id?: string; endpoint?: string } = {}): Promise<string[]> { return this.providerConfig.listProviderModels(input); }
+  async listProviderReasoningEfforts(input: { id?: string; endpoint?: string; model?: string } = {}): Promise<string[]> {
+    const providerId = input.id ?? 'opencode-go';
+    const modelId = input.model ?? this.providerConfig.runtimeSettings().provider.model;
+    try { return await this.providerConfig.listProviderReasoningLevels(providerId, modelId); } catch (error) { console.warn(`[HarnessApplication] listProviderReasoningLevels failed for ${providerId}/${modelId}: ${error instanceof Error ? error.message : String(error)}`); return []; }
+  }
+  async listProviderModels(input: { id?: string; endpoint?: string } = {}): Promise<string[]> {
+    const providerId = input.id ?? 'opencode-go';
+    try {
+      const models = await this.providerConfig.listProviderModels(providerId);
+      return models.map((m) => m.id);
+    } catch (error) { console.warn(`[HarnessApplication] listProviderModels failed for ${providerId}: ${error instanceof Error ? error.message : String(error)}`); return []; }
+  }
   async testProviderConnection(input: { id?: string; endpoint?: string; model?: string } = {}): Promise<{ connected: boolean; endpoint: string; models: string[]; reasoningEfforts: string[]; error?: string }> { return this.providerConfig.testProviderConnection(input); }
 }

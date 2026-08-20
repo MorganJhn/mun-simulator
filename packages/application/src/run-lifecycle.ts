@@ -26,6 +26,7 @@ import type { RuntimeEventService } from './runtime-event-service.js';
 import type { ControlService } from './control-service.js';
 import type { RecoveryService } from './recovery-service.js';
 import type { RunCoordinator, AdvanceOptions } from './coordinator.js';
+import { canonicalProviderId } from '../../providers/src/pi/provider-policy.js';
 import { ProviderConfigurationService } from './provider-configuration.js';
 import { DelegateControlService } from './delegate-control-service.js';
 
@@ -107,8 +108,20 @@ export class RunLifecycleService {
     if (mode === 'provider' && provider.credentialSource === 'explicit_dev' && provider.credentialProfileId === undefined) {
       throw Object.assign(new Error('Persistent explicit_dev runs require a credentialProfileId — a raw API key cannot be persisted for restart-safe runs.'), { code: 'invalid_request' });
     }
-    const effectiveCredentialSource=provider.credentialSource??(provider.id==='generic-openai'?'none' as const:undefined);
-    const profile=mode==='provider'?this.providerConfig.providerProfile(provider.endpoint,effectiveCredentialSource,undefined,provider.credentialProfileId):{endpoint:this.providerConfig.validateEndpointSyntax(provider.endpoint),apiKey:undefined as string|undefined,credentialSource:'none' as const};const config:RunConfig={scenarioId,seed:input.seed??scenario.defaultSeed,mode,mockProfile,rosterSize:scenario.delegations.length,...(mockScripting?{mockScripting}:{}),provider:{id:provider.id??'opencode-go-v1',endpoint:profile.endpoint,credentialSource:profile.credentialSource,...(provider.credentialProfileId?{credentialProfileId:provider.credentialProfileId}:{}),model:provider.model??input.model??defaults.model,reasoningEffort:provider.reasoningEffort??input.reasoningEffort??defaults.reasoningEffort,timeoutSeconds:provider.timeoutSeconds??defaults.timeoutSeconds,opportunityTimeoutSeconds:provider.opportunityTimeoutSeconds??defaults.opportunityTimeoutSeconds,concurrency:provider.concurrency??defaults.concurrency,maxAttempts:provider.maxAttempts??scenario.runDefaults.providerResilience.maxAttempts,streamingIdleTimeoutSeconds:provider.streamingIdleTimeoutSeconds??scenario.runDefaults.providerResilience.streamingIdleTimeoutSeconds},limits,messaging,diplomacy};if(mode==='provider'){await this.providerConfig.ensureProviderProbe(config);const profileIds=new Set<string>();for(const delegateProfile of scenario.delegateProfiles){const type=scenario.delegationTypes.find((entry)=>entry.id===delegateProfile?.delegationTypeId);if(type?.providerProfileId)profileIds.add(type.providerProfileId);}for(const profileId of profileIds)this.providerConfig.createProfileAdapter(profileId,config.provider);}const id=`run_${randomUUID().replaceAll('-','')}`;const snapshotId=`snap_${randomUUID().replaceAll('-','')}`;
+    // Canonicalize provider id (aliases opencode-go-v1->opencode-go, generic-openai->custom-openai)
+    const requestedId = provider.id ?? (defaults as unknown as { id: string }).id ?? 'opencode-go';
+    const canonicalId = canonicalProviderId(requestedId);
+    const effectiveCredentialSource=provider.credentialSource??(canonicalId==='custom-openai'?'none' as const:undefined);
+    const profile=mode==='provider'?this.providerConfig.providerProfile(provider.endpoint,effectiveCredentialSource,undefined,provider.credentialProfileId):{endpoint:this.providerConfig.validateEndpointSyntax(provider.endpoint),apiKey:undefined as string|undefined,credentialSource:'none' as const};
+    // For custom-openai, snapshot non-secret config at creation time for immutability
+    let customProviderSnapshot: RunConfig['provider']['customProvider'] | undefined;
+    if (mode==='provider' && canonicalId==='custom-openai') {
+      const stored = await this.providerConfig.piRuntime.customProviderConfiguration().catch(()=>undefined);
+      if (stored) customProviderSnapshot = { baseUrl: stored.baseUrl, protocol: stored.protocol as unknown as NonNullable<RunConfig['provider']['customProvider']>['protocol'] };
+      // fallback to profile endpoint if no stored config
+      if (!customProviderSnapshot && profile.endpoint) customProviderSnapshot = { baseUrl: profile.endpoint, protocol: 'openai-completions' as const } as unknown as NonNullable<RunConfig['provider']['customProvider']>;
+    }
+    const config:RunConfig={scenarioId,seed:input.seed??scenario.defaultSeed,mode,mockProfile,rosterSize:scenario.delegations.length,...(mockScripting?{mockScripting}:{}),provider:{id:canonicalId,endpoint:profile.endpoint,credentialSource:profile.credentialSource,...(provider.credentialProfileId?{credentialProfileId:provider.credentialProfileId}:{}),...(customProviderSnapshot?{customProvider: customProviderSnapshot}:{}),model:provider.model??input.model??defaults.model,reasoningEffort:provider.reasoningEffort??input.reasoningEffort??defaults.reasoningEffort,timeoutSeconds:provider.timeoutSeconds??defaults.timeoutSeconds,opportunityTimeoutSeconds:provider.opportunityTimeoutSeconds??defaults.opportunityTimeoutSeconds,concurrency:provider.concurrency??defaults.concurrency,maxAttempts:provider.maxAttempts??scenario.runDefaults.providerResilience.maxAttempts,streamingIdleTimeoutSeconds:provider.streamingIdleTimeoutSeconds??scenario.runDefaults.providerResilience.streamingIdleTimeoutSeconds},limits,messaging,diplomacy};if(mode==='provider'){await this.providerConfig.ensureProviderProbe(config);const profileIds=new Set<string>();for(const delegateProfile of scenario.delegateProfiles){const type=scenario.delegationTypes.find((entry)=>entry.id===delegateProfile?.delegationTypeId);if(type?.providerProfileId)profileIds.add(type.providerProfileId);}for(const profileId of profileIds)this.providerConfig.createProfileAdapter(profileId,config.provider);}const id=`run_${randomUUID().replaceAll('-','')}`;const snapshotId=`snap_${randomUUID().replaceAll('-','')}`;
     // §15.1: the ENTIRE bootstrap — run records, scenario sources + FTS,
     // preparation sessions, initial procedural snapshot, and (when given) the
     // create-run idempotency record — commits in ONE store transaction. No

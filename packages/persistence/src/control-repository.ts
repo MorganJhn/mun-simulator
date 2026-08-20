@@ -77,6 +77,10 @@ export class ControlRepository {
     this.db.prepare('DELETE FROM settings_store WHERE setting_id=?').run(settingId);
   }
 
+  listSettingsByPrefix(prefix: string): Array<{ settingId: string; value: string }> {
+    return this.db.prepare('SELECT setting_id AS settingId, value FROM settings_store WHERE setting_id LIKE ? ORDER BY setting_id').all(`${prefix}%`) as Array<{ settingId: string; value: string }>;
+  }
+
   controlRevision(runId: string): number | undefined {
     return (this.db.prepare('SELECT control_revision FROM run_control WHERE run_id=?').get(runId) as { control_revision: number } | undefined)?.control_revision;
   }

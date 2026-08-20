@@ -1,5 +1,6 @@
 import {
   CORE_PROCEDURE_RUNTIME_HANDLERS,
+  HARNESS_EXTENSION_API_VERSION,
   type DelegationTypePresetManifest,
   type ExtensionCatalog,
   type ExtensionPresetManifest,
@@ -11,7 +12,7 @@ import {
   type ToolExtensionManifest,
   type ToolProviderManifest,
 } from '../../contracts/src/extensions.js';
-import { HARNESS_EXTENSION_API_VERSION } from '../../contracts/src/extensions.js';
+import type { Provider } from '@earendil-works/pi-ai';
 import type { ProviderAdapter } from '../../providers/src/types.js';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -30,6 +31,7 @@ export type ModelProviderFactory = (configuration: { endpoint?: string; model?: 
 type ToolRegistration = { manifest: ToolExtensionManifest; handler?: ToolExtensionHandler };
 type ToolProviderRegistration = { manifest: ToolProviderManifest; factory: ToolProviderFactory };
 export type ModelProviderRegistration = { manifest: ModelProviderManifest; factory: ModelProviderFactory };
+export type PiModelProviderRegistration = { manifest: ModelProviderManifest; provider: Provider };
 
 const ID = /^[a-z0-9][a-z0-9._-]{2,127}$/;
 const VERSION = /^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?$/i;
@@ -59,6 +61,8 @@ export class HarnessExtensionRegistry {
   private readonly tools = new Map<string, ToolRegistration>();
   private readonly toolProviders = new Map<string, ToolProviderRegistration>();
   private readonly modelProviders = new Map<string, ModelProviderRegistration>();
+  private readonly piModelProviderRegistrations = new Map<string, PiModelProviderRegistration>();
+  private readonly piModelProviderCatalogManifests = new Map<string, ModelProviderManifest>();
   private readonly delegationTypes = new Map<string, DelegationTypePresetManifest>();
   private readonly presets = new Map<string, ExtensionPresetManifest>();
   private readonly settingManifests = new Map<string, SettingManifest>();
@@ -100,6 +104,24 @@ export class HarnessExtensionRegistry {
     this.modelProviders.set(manifest.id, { manifest, factory });
   }
 
+  registerPiModelProvider(manifest: ModelProviderManifest, provider: Provider): void {
+    validateBase(manifest);
+    if (provider.id !== manifest.id) throw new Error(`Pi provider id ${provider.id} does not match manifest id ${manifest.id}.`);
+    if (this.piModelProviderRegistrations.has(manifest.id)) throw new Error(`Extension id is already registered: ${manifest.id}`);
+    if (this.globalIds.has(manifest.id)) throw new Error(`Extension id is already registered in another kind: ${manifest.id}`);
+    this.globalIds.add(manifest.id);
+    this.piModelProviderRegistrations.set(manifest.id, { manifest, provider });
+  }
+
+  registerPiModelProviderCatalog(manifest: ModelProviderManifest): void {
+    if (manifest.id !== 'custom-openai') throw new Error('Only custom-openai may be registered without a concrete Pi provider.');
+    validateBase(manifest);
+    if (this.piModelProviderCatalogManifests.has(manifest.id)) throw new Error(`Extension id is already registered: ${manifest.id}`);
+    if (this.globalIds.has(manifest.id)) throw new Error(`Extension id is already registered in another kind: ${manifest.id}`);
+    this.globalIds.add(manifest.id);
+    this.piModelProviderCatalogManifests.set(manifest.id, manifest);
+  }
+
   /** §settings: declarative operator-facing configuration. Storage, routes,
    * and the Settings-page renderer are all generic — the manifest is the
    * only per-setting code. */
@@ -122,6 +144,8 @@ export class HarnessExtensionRegistry {
   toolByName(name: string): ToolRegistration | undefined { return [...this.tools.values()].find((entry) => entry.manifest.name === name); }
   toolProvider(id: string): ToolProviderRegistration | undefined { return this.toolProviders.get(id); }
   modelProvider(id: string): ModelProviderRegistration | undefined { return this.modelProviders.get(id); }
+  piModelProvider(id: string): PiModelProviderRegistration | undefined { return this.piModelProviderRegistrations.get(id); }
+  piModelProviders(): PiModelProviderRegistration[] { return [...this.piModelProviderRegistrations.values()].sort((a, b) => a.manifest.id.localeCompare(b.manifest.id)); }
   delegationType(id: string): DelegationTypePresetManifest | undefined { return this.delegationTypes.get(id); }
 
   catalog(): ExtensionCatalog {
@@ -130,7 +154,11 @@ export class HarnessExtensionRegistry {
       procedurePrimitives: byId(this.procedures.values()),
       tools: byId([...this.tools.values()].map((entry) => entry.manifest)),
       toolProviders: byId([...this.toolProviders.values()].map((entry) => entry.manifest)),
-      modelProviders: byId([...this.modelProviders.values()].map((entry) => entry.manifest)),
+      modelProviders: byId([
+        ...[...this.modelProviders.values()].map((entry) => entry.manifest),
+        ...[...this.piModelProviderRegistrations.values()].map((entry) => entry.manifest),
+        ...this.piModelProviderCatalogManifests.values(),
+      ]),
       delegationTypePresets: byId(this.delegationTypes.values()),
       settings: byId(this.settingManifests.values()),
       presets: byId(this.presets.values()),

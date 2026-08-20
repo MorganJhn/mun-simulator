@@ -12,7 +12,7 @@
  *      - 'explicit_dev' — caller-supplied apiKey, loopback/dev origins only,
  *                         never persisted by the application layer.
  * 3. Redirects never forward privileged credentials (the adapter rejects all
- *    redirects with `redirect: 'error'` — see OpenCodeGoAdapter).
+ *    redirects with `redirect: 'manual'` — see `originLockedFetch` in `pi/custom-provider.ts`).
  * 4. The final endpoint used for a credentialed request satisfies the
  *    allowlist at request-construction time.
  */
@@ -31,13 +31,32 @@ export interface ResolvedProviderProfile {
   credentialSource: ProviderCredentialSource;
 }
 
-/** Protocol check: HTTPS anywhere; HTTP only on loopback. */
-export function normalizeProviderOrigin(endpoint: string): string {
+export interface ProviderBaseUrlPolicy {
+  /** Explicit operator opt-in for non-loopback HTTP providers. */
+  allowInsecureHttp?: boolean;
+}
+
+const isLoopbackHostname = (hostname: string): boolean =>
+  hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '[::1]';
+
+/** Generic provider URL check: HTTPS anywhere; HTTP only on loopback unless explicitly opted in. */
+export function assertProviderBaseUrlAllowed(endpoint: string, policy: ProviderBaseUrlPolicy = {}): string {
   const url = new URL(endpoint);
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && (url.hostname === '127.0.0.1' || url.hostname === 'localhost'))) {
-    throw new Error('Provider endpoint must use HTTPS, or HTTP on localhost.');
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error('Provider endpoint must use HTTP or HTTPS.');
   }
-  return url.origin;
+  if (url.username !== '' || url.password !== '') {
+    throw new Error('Provider endpoint must not contain embedded credentials.');
+  }
+  if (url.protocol === 'http:' && !isLoopbackHostname(url.hostname) && policy.allowInsecureHttp !== true) {
+    throw new Error('Provider endpoint must use HTTPS, or HTTP on loopback unless insecure HTTP is explicitly allowed.');
+  }
+  return url.toString().replace(/\/+$/, '');
+}
+
+/** Backward-compatible origin normalizer for credential allowlists. */
+export function normalizeProviderOrigin(endpoint: string): string {
+  return new URL(assertProviderBaseUrlAllowed(endpoint)).origin;
 }
 
 /** Origins allowed to receive the server-held credential. */

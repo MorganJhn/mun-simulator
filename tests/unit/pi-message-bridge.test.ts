@@ -136,6 +136,32 @@ describe('Pi message bridge', () => {
     });
   });
 
+  it('redacts nested request and response audit secrets at the result boundary', () => {
+    const sentinel = 'SENTINEL_BRIDGE_SECRET';
+
+    const result = toProviderCallResult(
+      assistant(),
+      {
+        headers: { Authorization: `Bearer ${sentinel}` },
+        body: { nested: { apiKey: sentinel }, safeRequest: 'visible' },
+      },
+      {
+        headers: { cookie: sentinel, 'set-cookie': sentinel },
+        body: { nested: { access_token: sentinel }, safeResponse: 'visible' },
+      },
+    );
+
+    expect(JSON.stringify({ rawRequest: result.rawRequest, rawResponse: result.rawResponse })).not.toContain(sentinel);
+    expect(result.rawRequest).toEqual({
+      headers: { Authorization: '[REDACTED]' },
+      body: { nested: { apiKey: '[REDACTED]' }, safeRequest: 'visible' },
+    });
+    expect(result.rawResponse).toEqual({
+      headers: { cookie: '[REDACTED]', 'set-cookie': '[REDACTED]' },
+      body: { nested: { access_token: '[REDACTED]' }, safeResponse: 'visible' },
+    });
+  });
+
   it.each([
     ['error' as const, 'Provider rejected the request.'],
     ['aborted' as const, 'Provider request was aborted.'],

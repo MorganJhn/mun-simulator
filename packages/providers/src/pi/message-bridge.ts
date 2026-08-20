@@ -1,5 +1,6 @@
 import type { AssistantMessage, AssistantMessageEvent, Context, Message, Tool, Usage } from '@earendil-works/pi-ai';
 import type { ProviderCallResult, ProviderMessage, ProviderStreamEvent } from '../types.js';
+import { redactSecrets } from '../redaction.js';
 
 const PERSISTED_TIMESTAMP = 0;
 
@@ -122,8 +123,8 @@ export function toProviderCallResult(
   return {
     content,
     toolCalls,
-    rawRequest,
-    rawResponse,
+    rawRequest: redactSecrets(rawRequest) as Record<string, unknown>,
+    rawResponse: redactSecrets(rawResponse) as Record<string, unknown>,
     usage: {
       inputTokens: message.usage.input,
       outputTokens: message.usage.output,

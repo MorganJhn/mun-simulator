@@ -81,6 +81,26 @@ describe('settings-backed Pi credential stores', () => {
     await expect(models.read('openai')).rejects.toThrow(SyntaxError);
   });
 
+  it('rejects valid JSON that is not a Pi credential before reading or writing it', async () => {
+    const store = freshStore();
+    const credentials = new SettingsCredentialStore(store);
+    store.setSetting('provider.credential.openai', '{"type":"unknown"}', new Date().toISOString());
+
+    await expect(credentials.read('openai')).rejects.toThrow(TypeError);
+    await expect(credentials.modify('anthropic', async () => ({ type: 'api_key', key: 1 } as unknown as import('@earendil-works/pi-ai').Credential))).rejects.toThrow(TypeError);
+    await expect(credentials.read('anthropic')).resolves.toBeUndefined();
+  });
+
+  it('rejects valid JSON that is not a Pi model entry before reading or writing it', async () => {
+    const store = freshStore();
+    const models = new SettingsModelsStore(store);
+    store.setSetting('provider.models.openai', '{"models":[{}]}', new Date().toISOString());
+
+    await expect(models.read('openai')).rejects.toThrow(TypeError);
+    await expect(models.write('anthropic', { models: null } as unknown as ModelsStoreEntry)).rejects.toThrow(TypeError);
+    await expect(models.read('anthropic')).resolves.toBeUndefined();
+  });
+
   it('rejects invalid provider IDs and pre-aborted operations', async () => {
     const store = freshStore();
     const credentials = new SettingsCredentialStore(store);
@@ -117,5 +137,35 @@ describe('settings-backed Pi credential stores', () => {
     await Promise.all([first, second]);
 
     await expect(credentials.read('openai')).resolves.toEqual({ type: 'api_key', key: 'ab' });
+  });
+
+  it('rejects an aborted credential operation while it is queued', async () => {
+    const store = freshStore();
+    const credentials = new SettingsCredentialStore(store);
+    let releaseGate!: () => void;
+    let markFirstStarted!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseGate = resolve; });
+    const firstStarted = new Promise<void>((resolve) => { markFirstStarted = resolve; });
+    const controller = new AbortController();
+
+    const first = credentials.modify('openai', async () => {
+      markFirstStarted();
+      await gate;
+      return { type: 'api_key', key: 'first' };
+    });
+    await firstStarted;
+    const queued = credentials.modify('openai', async () => ({ type: 'api_key', key: 'second' }), { signal: controller.signal });
+    let queuedState = 'pending';
+    void queued.then(() => { queuedState = 'resolved'; }, () => { queuedState = 'rejected'; });
+
+    controller.abort(new Error('cancelled'));
+    await Promise.resolve();
+    await Promise.resolve();
+    const queuedStateBeforeRelease = queuedState;
+    releaseGate();
+    await first;
+    await expect(queued).rejects.toThrow('cancelled');
+
+    expect(queuedStateBeforeRelease).toBe('rejected');
   });
 });

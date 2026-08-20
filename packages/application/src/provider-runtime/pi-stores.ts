@@ -14,6 +14,103 @@ function parseJson<T>(value: string): T {
   return JSON.parse(value) as T;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isStringRecord(value: unknown): value is Record<string, string> {
+  return isRecord(value) && Object.values(value).every((item) => typeof item === 'string');
+}
+
+function isCredential(value: unknown): value is Credential {
+  if (!isRecord(value)) return false;
+  if (value.type === 'api_key') return (value.key === undefined || typeof value.key === 'string') && (value.env === undefined || isStringRecord(value.env));
+  return value.type === 'oauth' && typeof value.refresh === 'string' && typeof value.access === 'string' && typeof value.expires === 'number' && Number.isFinite(value.expires);
+}
+
+function parseCredential(value: string): Credential {
+  const credential = parseJson<unknown>(value);
+  if (!isCredential(credential)) throw new TypeError('Stored Pi credential is invalid.');
+  return credential;
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isModel(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return typeof value.id === 'string'
+    && typeof value.name === 'string'
+    && typeof value.api === 'string'
+    && typeof value.provider === 'string'
+    && typeof value.baseUrl === 'string'
+    && typeof value.reasoning === 'boolean'
+    && Array.isArray(value.input)
+    && value.input.every((input) => input === 'text' || input === 'image')
+    && isRecord(value.cost)
+    && isFiniteNumber(value.cost.input)
+    && isFiniteNumber(value.cost.output)
+    && isFiniteNumber(value.cost.cacheRead)
+    && isFiniteNumber(value.cost.cacheWrite)
+    && isFiniteNumber(value.contextWindow)
+    && isFiniteNumber(value.maxTokens);
+}
+
+function isModelsStoreEntry(value: unknown): value is ModelsStoreEntry {
+  if (!isRecord(value) || !Array.isArray(value.models) || !value.models.every(isModel)) return false;
+  return (value.lastModified === undefined || isFiniteNumber(value.lastModified))
+    && (value.checkedAt === undefined || isFiniteNumber(value.checkedAt))
+    && (value.etag === undefined || typeof value.etag === 'string');
+}
+
+function parseModelsStoreEntry(value: string): ModelsStoreEntry {
+  const entry = parseJson<unknown>(value);
+  if (!isModelsStoreEntry(entry)) throw new TypeError('Stored Pi model entry is invalid.');
+  return entry;
+}
+
+function abortReason(signal: AbortSignal): unknown {
+  if (signal.reason !== undefined) return signal.reason;
+  const error = new Error('The operation was aborted.');
+  error.name = 'AbortError';
+  return error;
+}
+
+function raceWithAbortSignal<T>(operation: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return operation;
+  if (signal.aborted) {
+    void operation.catch(() => undefined);
+    return Promise.reject(abortReason(signal));
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => signal.removeEventListener('abort', onAbort);
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(abortReason(signal));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    void operation.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(value);
+      },
+      (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      },
+    );
+    if (signal.aborted) onAbort();
+  });
+}
+
 function stringifyJson(value: unknown): string {
   const serialized = JSON.stringify(value);
   if (serialized === undefined) throw new TypeError('Pi store values must be JSON-serializable.');
@@ -30,7 +127,7 @@ export class SettingsCredentialStore implements CredentialStore {
     options?.signal?.throwIfAborted();
     const row = this.store.setting(settingKey('credential', providerId));
     if (!row) return undefined;
-    return parseJson<Credential>(row.value);
+    return parseCredential(row.value);
   }
 
   async list(options?: AuthOperationOptions): Promise<readonly CredentialInfo[]> {
@@ -42,7 +139,7 @@ export class SettingsCredentialStore implements CredentialStore {
     for (const row of rows) {
       const providerId = row.settingId.slice('provider.credential.'.length);
       if (!PROVIDER_ID_PATTERN.test(providerId)) continue;
-      const credential = parseJson<Credential>(row.value);
+      const credential = parseCredential(row.value);
       credentials.push({ providerId, type: credential.type });
     }
     return credentials;
@@ -54,13 +151,15 @@ export class SettingsCredentialStore implements CredentialStore {
     return this.enqueue(providerId, async () => {
       options?.signal?.throwIfAborted();
       const current = this.store.setting(key);
-      const next = await fn(current ? parseJson<Credential>(current.value) : undefined);
+      const currentCredential = current ? parseCredential(current.value) : undefined;
+      const next = await fn(currentCredential);
       options?.signal?.throwIfAborted();
       if (next !== undefined) {
+        if (!isCredential(next)) throw new TypeError('Pi credential is invalid.');
         this.store.setSetting(key, stringifyJson(next), new Date().toISOString());
       }
-      return next ?? (current ? parseJson<Credential>(current.value) : undefined);
-    });
+      return next ?? currentCredential;
+    }, options?.signal);
   }
 
   delete(providerId: string, options?: AuthOperationOptions): Promise<void> {
@@ -69,10 +168,10 @@ export class SettingsCredentialStore implements CredentialStore {
     return this.enqueue(providerId, async () => {
       options?.signal?.throwIfAborted();
       this.store.clearSetting(key);
-    });
+    }, options?.signal);
   }
 
-  private enqueue<T>(providerId: string, task: () => Promise<T>): Promise<T> {
+  private enqueue<T>(providerId: string, task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     const previous = this.chains.get(providerId) ?? Promise.resolve();
     const queued = (async () => {
       await previous.catch(() => undefined);
@@ -83,7 +182,7 @@ export class SettingsCredentialStore implements CredentialStore {
     void tail.then(() => {
       if (this.chains.get(providerId) === tail) this.chains.delete(providerId);
     });
-    return queued;
+    return raceWithAbortSignal(queued, signal);
   }
 }
 
@@ -94,11 +193,12 @@ export class SettingsModelsStore implements ModelsStore {
   async read(providerId: string, options?: ModelsStoreOperationOptions): Promise<ModelsStoreEntry | undefined> {
     options?.signal?.throwIfAborted();
     const row = this.store.setting(settingKey('models', providerId));
-    return row ? parseJson<ModelsStoreEntry>(row.value) : undefined;
+    return row ? parseModelsStoreEntry(row.value) : undefined;
   }
 
   async write(providerId: string, entry: ModelsStoreEntry, options?: ModelsStoreOperationOptions): Promise<void> {
     options?.signal?.throwIfAborted();
+    if (!isModelsStoreEntry(entry)) throw new TypeError('Pi model entry is invalid.');
     this.store.setSetting(settingKey('models', providerId), stringifyJson(entry), new Date().toISOString());
   }
 

@@ -1,9 +1,10 @@
-import { ArrowLeft, ArrowRight, Dices, FileText, Handshake, MessageCircleMore, Play, Settings2 } from 'lucide-react';
-import { useEffect, useState, type ReactNode } from 'react';
+import { ArrowLeft, ArrowRight, Dices, FileText, Handshake, MessageCircleMore, Play, Settings2, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { DocumentTemplateView, DraftSettings, RuntimeSettings, ScenarioSummary } from '../types.js';
 import { SectionHeader, SideSheet, StatusIndicator } from './primitives.js';
 import { RunStartReview } from './RunStartReview.js';
 import { Switch } from './ui/checkbox.js';
+import { useProviderModels, useProviders } from '../api/provider-queries.js';
 import '../styles/runs.css';
 
 export type CreateRunSheetProps = {
@@ -30,7 +31,7 @@ export type CreateRunSheetProps = {
   onMessaging: (patch: Partial<DraftSettings['messaging']>) => void;
   onDiplomacy: (patch: Partial<DraftSettings['diplomacy']>) => void;
   onLimit: (name: keyof DraftSettings['limits'], value: number) => void;
-  onCreate: () => void;
+  onCreate: (overrides?: { delegateModels?: Record<string, string>; roleModels?: { chair?: string; monitor?: string } }) => void;
   onSettings: () => void;
 };
 
@@ -65,7 +66,7 @@ function randomSeed(): string {
 }
 
 /** Create-run form in a 560px side sheet (§8.5). */
-export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mode, mockProfile, documentTemplates, documentTemplateIds, templateWarnings, draft, providerReady, pending, error, onScenario, onSeed, onMode, onMockProfile, onDocumentTemplate, onMessaging, onDiplomacy, onLimit, onCreate, onSettings }: CreateRunSheetProps) {
+export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mode, mockProfile, documentTemplates, documentTemplateIds, templateWarnings, draft, providerReady, runtime, pending, error, onScenario, onSeed, onMode, onMockProfile, onDocumentTemplate, onMessaging, onDiplomacy, onLimit, onCreate, onSettings }: CreateRunSheetProps) {
   const [step, setStep] = useState<'configure' | 'review'>('configure');
   const selectedScenario = scenarios.find((item) => item.id === scenarioId);
   const scenarioOk = scenarios.some((item) => item.id === scenarioId);
@@ -75,7 +76,71 @@ export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mod
   const invalid = !scenarioOk || !seedOk || providerBlocked || !templatesOk;
   const effectiveSeed = seed.trim() || selectedScenario?.defaultSeed || '';
 
+  const [delegateModels, setDelegateModels] = useState<Record<string, string>>({});
+  const [roleModels, setRoleModels] = useState<{ chair?: string; monitor?: string }>({});
+
+  const globalDefaultModel = runtime?.settings.find((s) => s.id === 'model.default')?.value ?? draft.provider.model;
+  const globalChairModel = runtime?.settings.find((s) => s.id === 'model.chair')?.value;
+  const globalMonitorModel = runtime?.settings.find((s) => s.id === 'model.monitor')?.value;
+
+  const providersQuery = useProviders();
+  const providerId = draft.provider.id ?? runtime?.provider.id ?? providersQuery.data?.[0]?.id ?? 'opencode-go';
+  const modelsQuery = useProviderModels(providerId);
+  const availableModels = modelsQuery.data;
+  const modelOptions = useMemo(() => {
+    if (!availableModels?.length) return null;
+    return availableModels.map((m) => ({ value: m.id, label: `${m.name} (${m.id})` }));
+  }, [availableModels]);
+
+  const delegations = selectedScenario?.delegations ?? [];
+
   useEffect(() => { setStep('configure'); }, [open, scenarioId]);
+
+  useEffect(() => {
+    setDelegateModels({});
+    setRoleModels({});
+  }, [scenarioId]);
+
+  useEffect(() => {
+    if (!open) {
+      setDelegateModels({});
+      setRoleModels({});
+    }
+  }, [open]);
+
+  const buildModelOptions = (includeGlobalDefaultLabel = true) => {
+    const base = modelOptions ? [...modelOptions] : [];
+    const extras: string[] = [];
+    if (globalDefaultModel && !base.some((o) => o.value === globalDefaultModel)) extras.push(globalDefaultModel);
+    if (globalChairModel && !base.some((o) => o.value === globalChairModel)) extras.push(globalChairModel);
+    if (globalMonitorModel && !base.some((o) => o.value === globalMonitorModel)) extras.push(globalMonitorModel);
+    for (const v of Object.values(delegateModels)) if (v && !base.some((o) => o.value === v) && !extras.includes(v)) extras.push(v);
+    if (roleModels.chair && !base.some((o) => o.value === roleModels.chair) && !extras.includes(roleModels.chair)) extras.push(roleModels.chair);
+    if (roleModels.monitor && !base.some((o) => o.value === roleModels.monitor) && !extras.includes(roleModels.monitor)) extras.push(roleModels.monitor);
+    for (const v of extras) base.push({ value: v, label: `${v} (current)` });
+    if (includeGlobalDefaultLabel) {
+      return [{ value: '', label: `— Global default (${globalDefaultModel || draft.provider.model || 'provider default'}) —` }, ...base];
+    }
+    return base;
+  };
+
+  const delegateSelectOptions = buildModelOptions(true);
+  const roleSelectOptions = buildModelOptions(false);
+  const roleSelectOptionsWithDefault = [{ value: '', label: '— Global default —' }, ...roleSelectOptions];
+
+  const handleCreate = () => {
+    const delegatePayload = Object.fromEntries(Object.entries(delegateModels).filter(([, v]) => v && v.trim() !== ''));
+    const rolePayload: { chair?: string; monitor?: string } = {};
+    if (roleModels.chair && roleModels.chair.trim() !== '') rolePayload.chair = roleModels.chair.trim();
+    if (roleModels.monitor && roleModels.monitor.trim() !== '') rolePayload.monitor = roleModels.monitor.trim();
+    const hasDelegate = Object.keys(delegatePayload).length > 0;
+    const hasRole = Object.keys(rolePayload).length > 0;
+    if (hasDelegate || hasRole) {
+      onCreate({ ...(hasDelegate ? { delegateModels: delegatePayload } : {}), ...(hasRole ? { roleModels: rolePayload } : {}) });
+    } else {
+      onCreate();
+    }
+  };
 
   let footerStatus: ReactNode;
   let footerClass = '';
@@ -108,7 +173,7 @@ export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mod
           {step === 'configure' ? (
             <button type="button" className="btn btn--primary" onClick={() => setStep('review')} disabled={invalid}><ArrowRight size={16} />Review run</button>
           ) : (
-            <button type="button" className="btn btn--primary" onClick={onCreate} disabled={invalid || pending}><Play size={16} />{pending ? 'Starting…' : 'Start preparation'}</button>
+            <button type="button" className="btn btn--primary" onClick={handleCreate} disabled={invalid || pending}><Play size={16} />{pending ? 'Starting…' : 'Start preparation'}</button>
           )}
         </>
       }
@@ -192,6 +257,45 @@ export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mod
           </section>
         )}
 
+        {selectedScenario && delegations.length > 0 ? (
+          <section className="create-section" aria-label="Delegate models">
+            <SectionHeader title="Delegate models" detail="Override the global delegate model per country. Endpoint and credentials stay global; only the model varies. Clear to use the global default." />
+            <div className="create-delegate-models">
+              {delegations.map((country) => (
+                <div key={country} className="create-delegate-row">
+                  <span className="create-delegate-flag" aria-hidden="true">{country.trim().slice(0, 2).toUpperCase()}</span>
+                  <span className="create-delegate-country">{country}</span>
+                  <select
+                    value={delegateModels[country] ?? ''}
+                    aria-label={`Model for ${country}`}
+                    data-testid={`delegate-model-${country}`}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setDelegateModels((prev) => {
+                        if (v === '') {
+                          const next = { ...prev };
+                          delete next[country];
+                          return next;
+                        }
+                        return { ...prev, [country]: v };
+                      });
+                    }}
+                  >
+                    {delegateSelectOptions.map((o) => (
+                      <option key={`${country}-${o.value || '__global'}`} value={o.value}>{o.label}</option>
+                    ))}
+                  </select>
+                  {delegateModels[country] ? (
+                    <button type="button" className="btn btn--ghost btn--sm" aria-label={`Clear model for ${country}`} data-testid={`delegate-model-clear-${country}`} onClick={() => setDelegateModels((prev) => { const next = { ...prev }; delete next[country]; return next; })}>
+                      <Trash2 size={12} />Clear
+                    </button>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          </section>
+        ) : null}
+
         <section className="create-section" aria-label="Seed">
           <SectionHeader title="Seed" />
           <div className="create-seed">
@@ -269,6 +373,40 @@ export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mod
                   <label key={field.key} className="field"><span>{field.label}</span><input type="number" min={field.min} max={field.max} value={draft.limits[field.key]} onChange={(event) => onLimit(field.key, Math.max(field.min, Math.min(field.max, Number(event.target.value) || field.min)))} /></label>
                 ))}
               </div>
+            </div>
+          </details>
+        </section>
+
+        <section className="create-section" aria-label="Role models">
+          <details className="create-disclosure" data-testid="role-models-disclosure">
+            <summary className="create-disclosure__summary"><span>Advanced — Role models</span><span className="create-disclosure__summary--count">{roleModels.chair || globalChairModel || 'default'} / {roleModels.monitor || globalMonitorModel || 'default'}</span></summary>
+            <div className="create-disclosure__body">
+              <p className="create-role-help">Override models for chair and monitor. Defaults come from Settings → Models. Clear to use the global default.</p>
+              <div className="create-role-grid">
+                <label className="field">
+                  <span>Chair model</span>
+                  <select value={roleModels.chair ?? ''} aria-label="Chair model" data-testid="role-model-chair" onChange={(e) => {
+                    const v = e.target.value;
+                    setRoleModels((prev) => v === '' ? (() => { const n = { ...prev }; delete n.chair; return n; })() : { ...prev, chair: v });
+                  }}>
+                    {roleSelectOptionsWithDefault.map((o) => <option key={`chair-${o.value || '__global'}`} value={o.value}>{o.label}</option>)}
+                  </select>
+                  {globalChairModel ? <small>Global: {globalChairModel}</small> : <small>Global: {globalDefaultModel || draft.provider.model}</small>}
+                </label>
+                <label className="field">
+                  <span>Monitor model</span>
+                  <select value={roleModels.monitor ?? ''} aria-label="Monitor model" data-testid="role-model-monitor" onChange={(e) => {
+                    const v = e.target.value;
+                    setRoleModels((prev) => v === '' ? (() => { const n = { ...prev }; delete n.monitor; return n; })() : { ...prev, monitor: v });
+                  }}>
+                    {roleSelectOptionsWithDefault.map((o) => <option key={`monitor-${o.value || '__global'}`} value={o.value}>{o.label}</option>)}
+                  </select>
+                  {globalMonitorModel ? <small>Global: {globalMonitorModel}</small> : <small>Global: {globalDefaultModel || draft.provider.model}</small>}
+                </label>
+              </div>
+              {(roleModels.chair || roleModels.monitor) ? (
+                <button type="button" className="btn btn--ghost btn--sm" onClick={() => setRoleModels({})}><Trash2 size={12} />Clear role overrides</button>
+              ) : null}
             </div>
           </details>
         </section>

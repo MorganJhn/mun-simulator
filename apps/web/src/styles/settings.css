@@ -361,8 +361,13 @@
   }
 }
 
+/* ---- Task 5: Settings tabs (Providers / Models) ---- */
+.settings-tabs { display:flex; gap: 8px; margin-bottom: var(--sp-4); border-bottom: 1px solid var(--line-subtle); padding-bottom: 8px; }
+.settings-tabs button { padding: 6px 14px; border: 1px solid var(--line-subtle); border-radius: var(--r-s); background: var(--surface-subtle); color: var(--text-secondary); font-size: var(--fs-body); font-weight: 600; cursor: pointer; }
+.settings-tabs button.is-active { background: var(--surface); border-color: var(--line); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
+.settings-tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
 /* ---- Task 9 additions: provider actions, probe warning ---- */
-.settings-actions-row { display:flex; align-items:center; gap: var(--sp-3); margin-top: var(--sp-4); }
 .settings-probe-warning { margin-top: var(--sp-4); display:grid; gap: var(--sp-2); }
 .settings-probe-ack { display:flex; align-items:center; gap: 8px; font-size: var(--fs-body); color: var(--text); }
 .settings-probe-ack input { width:16px; height:16px; }

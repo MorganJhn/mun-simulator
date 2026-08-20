@@ -293,15 +293,17 @@ export function App() {
     if (runId) void runCommand(runId, type);
   };
 
-  const create = async () => {
+  const create = async (overrides?: { delegateModels?: Record<string, string>; roleModels?: { chair?: string; monitor?: string } }) => {
     setCreateError(undefined);
     const commandId = `web_${crypto.randomUUID()}`;
     setPending('create');
     try {
-      const item = await request<Run>('/api/v1/runs', { method: 'POST', headers: { 'Idempotency-Key': commandId }, body: JSON.stringify({ scenarioId, ...(seed.trim() ? { seed: seed.trim() } : {}), mode, mockProfile, provider: draft.provider, limits: draft.limits, messaging: draft.messaging, diplomacy: draft.diplomacy, documentTemplateIds }) });
+      const body: Record<string, unknown> = { scenarioId, ...(seed.trim() ? { seed: seed.trim() } : {}), mode, mockProfile, provider: draft.provider, limits: draft.limits, messaging: draft.messaging, diplomacy: draft.diplomacy, documentTemplateIds };
+      if (overrides?.delegateModels && Object.keys(overrides.delegateModels).length > 0) body.delegateModels = overrides.delegateModels;
+      if (overrides?.roleModels && Object.keys(overrides.roleModels).length > 0) body.roleModels = overrides.roleModels;
+      const item = await request<Run>('/api/v1/runs', { method: 'POST', headers: { 'Idempotency-Key': commandId }, body: JSON.stringify(body) });
       setRunId(item.id);
       setSelectedRun(item);
-      setCursor({ mode: 'live' });
       setCreateSheetOpen(false);
       setSelection({ kind: 'none' });
       void queryClient.invalidateQueries({ queryKey: runKeys.all });
@@ -559,7 +561,7 @@ export function App() {
       onMessaging={(patch) => setDraft((current) => ({ ...current, messaging: { ...current.messaging, ...patch } }))}
       onDiplomacy={(patch) => setDraft((current) => ({ ...current, diplomacy: { ...current.diplomacy, ...patch } }))}
       onLimit={(name,value) => setDraft((current) => ({ ...current, limits: { ...current.limits, [name]: value } }))}
-      onCreate={() => void create()}
+      onCreate={(overrides) => void create(overrides)}
       onSettings={() => navigate('settings')}
     />
   );

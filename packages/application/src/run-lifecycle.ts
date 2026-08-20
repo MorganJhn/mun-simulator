@@ -129,25 +129,56 @@ export class RunLifecycleService {
     // Generate run id early so delegate ids can be derived deterministically (matches persistence's sha256(id) scheme).
     const id = `run_${randomUUID().replaceAll('-','')}`;
     const snapshotId = `snap_${randomUUID().replaceAll('-','')}`;
+    const runHash = createHash('sha256').update(id).digest('hex').slice(0,24);
+    const normalizeDelegateModels = (raw: Record<string,string> | undefined): Record<string,string> | undefined => {
+      if (!raw || Object.keys(raw).length === 0) return undefined;
+      const out: Record<string,string> = {};
+      const byCountry = new Map<string, number>();
+      scenario.delegations.forEach((c, idx) => byCountry.set(c.toLowerCase(), idx));
+      for (const [k, v] of Object.entries(raw)) {
+        const model = v?.trim();
+        if (!model) continue;
+        if (k.startsWith('del_')) { out[k] = model; continue; }
+        const idxFromCountry = byCountry.get(k.toLowerCase());
+        if (idxFromCountry !== undefined) {
+          const delegateId = `del_${runHash}_${String(idxFromCountry+1).padStart(4,'0')}`;
+          out[delegateId] = model; continue;
+        }
+        const asIdx = Number(k);
+        if (!Number.isNaN(asIdx) && asIdx >=1 && asIdx <= scenario.delegations.length) {
+          const delegateId = `del_${runHash}_${String(asIdx).padStart(4,'0')}`;
+          out[delegateId] = model; continue;
+        }
+        out[k] = model;
+      }
+      return Object.keys(out).length ? out : undefined;
+    };
+    const baseDelegateModels = globalDefault ? Object.fromEntries(scenario.delegations.map((_, idx) => [`del_${runHash}_${String(idx+1).padStart(4,'0')}`, globalDefault])) : undefined;
+    const normalizedInputDelegates = normalizeDelegateModels(input.delegateModels);
     let effectiveDelegateModels: Record<string,string> | undefined;
-    if (input.delegateModels !== undefined) {
-      effectiveDelegateModels = Object.keys(input.delegateModels).length > 0 ? input.delegateModels : undefined;
-    } else if (globalDefault) {
-      const runHash = createHash('sha256').update(id).digest('hex').slice(0,24);
-      effectiveDelegateModels = Object.fromEntries(scenario.delegations.map((_, idx) => [`del_${runHash}_${String(idx+1).padStart(4,'0')}`, globalDefault]));
+    if (baseDelegateModels || normalizedInputDelegates) {
+      effectiveDelegateModels = { ...(baseDelegateModels ?? {}), ...(normalizedInputDelegates ?? {}) };
     }
     let effectiveRoleModels: { chair?: string; monitor?: string } | undefined;
+    const baseRole: { chair?: string; monitor?: string } = {};
+    if (globalChair) baseRole.chair = globalChair;
+    if (globalMonitor) baseRole.monitor = globalMonitor;
     if (input.roleModels !== undefined) {
       const hasChair = typeof input.roleModels.chair === 'string' && input.roleModels.chair.trim() !== '';
       const hasMonitor = typeof input.roleModels.monitor === 'string' && input.roleModels.monitor.trim() !== '';
-      if (hasChair || hasMonitor) effectiveRoleModels = { ...(hasChair ? { chair: input.roleModels.chair!.trim() } : {}), ...(hasMonitor ? { monitor: input.roleModels.monitor!.trim() } : {}) };
-      else if (Object.keys(input.roleModels).length > 0) effectiveRoleModels = input.roleModels as { chair?: string; monitor?: string };
-      else effectiveRoleModels = undefined;
-    } else {
-      const built: { chair?: string; monitor?: string } = {};
-      if (globalChair) built.chair = globalChair;
-      if (globalMonitor) built.monitor = globalMonitor;
-      if (Object.keys(built).length > 0) effectiveRoleModels = built;
+      const inputRole: { chair?: string; monitor?: string } = {};
+      if (hasChair) inputRole.chair = input.roleModels.chair!.trim();
+      if (hasMonitor) inputRole.monitor = input.roleModels.monitor!.trim();
+      // Merge base and input; input takes precedence for provided keys; empty object keeps base
+      if (Object.keys(input.roleModels).length === 0) {
+        effectiveRoleModels = Object.keys(baseRole).length ? baseRole : undefined;
+      } else {
+        const merged = { ...baseRole, ...inputRole };
+        // if input explicitly set a key to undefined/empty, we should not keep base for that key? But our trimming already handled
+        effectiveRoleModels = Object.keys(merged).length ? merged : undefined;
+      }
+    } else if (Object.keys(baseRole).length) {
+      effectiveRoleModels = baseRole;
     }
     const config:RunConfig={scenarioId,seed:input.seed??scenario.defaultSeed,mode,mockProfile,rosterSize:scenario.delegations.length,...(mockScripting?{mockScripting}:{}),...(effectiveDelegateModels ? { delegateModels: effectiveDelegateModels } : {}),...(effectiveRoleModels ? { roleModels: effectiveRoleModels } : {}),provider:{id:canonicalId,endpoint:profile.endpoint,credentialSource:profile.credentialSource,...(provider.credentialProfileId?{credentialProfileId:provider.credentialProfileId}:{}),...(customProviderSnapshot?{customProvider: customProviderSnapshot}:{}),model:provider.model??input.model??defaults.model,reasoningEffort:provider.reasoningEffort??input.reasoningEffort??defaults.reasoningEffort,timeoutSeconds:provider.timeoutSeconds??defaults.timeoutSeconds,opportunityTimeoutSeconds:provider.opportunityTimeoutSeconds??defaults.opportunityTimeoutSeconds,concurrency:provider.concurrency??defaults.concurrency,maxAttempts:provider.maxAttempts??scenario.runDefaults.providerResilience.maxAttempts,streamingIdleTimeoutSeconds:provider.streamingIdleTimeoutSeconds??scenario.runDefaults.providerResilience.streamingIdleTimeoutSeconds},limits,messaging,diplomacy};if(mode==='provider'){await this.providerConfig.ensureProviderProbe(config);const profileIds=new Set<string>();for(const delegateProfile of scenario.delegateProfiles){const type=scenario.delegationTypes.find((entry)=>entry.id===delegateProfile?.delegationTypeId);if(type?.providerProfileId)profileIds.add(type.providerProfileId);}for(const profileId of profileIds)this.providerConfig.createProfileAdapter(profileId,config.provider);}
     // §15.1: the ENTIRE bootstrap — run records, scenario sources + FTS,

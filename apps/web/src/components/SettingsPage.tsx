@@ -33,6 +33,7 @@ const SAVE_NOTICE_MS = 5000;
 
 const NAV_SECTIONS = [
   { id: 'provider-settings', label: 'Provider' },
+  { id: 'models-settings', label: 'Models' },
   { id: 'web-search-settings', label: 'Web search' },
   { id: 'simulation-settings', label: 'Simulation limits' },
   { id: 'runtime-settings', label: 'Runtime' },
@@ -222,6 +223,8 @@ export function SettingsPage({ settings, providers, draft, dirty, notice, probeR
   const settingsRows = (section: string) => (settings?.settings ?? []).filter((setting) => setting.section === section);
   const webSearchSettings = settingsRows('websearch');
 
+  const [settingsTab, setSettingsTab] = useState<'providers' | 'models'>('providers');
+
   const [activeSection, setActiveSection] = useState<string>(DEFAULT_SECTION_ID);
   const [noticeVisible, setNoticeVisible] = useState(false);
   const noticeTimer = useRef<number | undefined>(undefined);
@@ -385,8 +388,11 @@ export function SettingsPage({ settings, providers, draft, dirty, notice, probeR
               className={activeSection === item.id ? 'is-active' : undefined}
               aria-current={activeSection === item.id ? 'true' : undefined}
               onClick={() => {
+                if (item.id === 'provider-settings') setSettingsTab('providers');
+                else if (item.id === 'models-settings') setSettingsTab('models');
                 setActiveSection(item.id);
-                document.getElementById(item.id)?.scrollIntoView({ block: 'start' });
+                // allow tab-driven conditional render to mount before scrolling
+                requestAnimationFrame(() => document.getElementById(item.id)?.scrollIntoView({ block: 'start' }));
               }}
             >
               {item.label}
@@ -395,6 +401,11 @@ export function SettingsPage({ settings, providers, draft, dirty, notice, probeR
         </nav>
 
         <div className="settings-form" aria-label="Settings form">
+          <div className="settings-tabs" role="tablist" aria-label="Settings tabs">
+            <button type="button" role="tab" aria-selected={settingsTab === 'providers'} className={settingsTab === 'providers' ? 'is-active' : undefined} data-testid="settings-tab-providers" onClick={() => setSettingsTab('providers')}>Providers</button>
+            <button type="button" role="tab" aria-selected={settingsTab === 'models'} className={settingsTab === 'models' ? 'is-active' : undefined} data-testid="settings-tab-models" onClick={() => setSettingsTab('models')}>Models</button>
+          </div>
+          {settingsTab === 'providers' ? (
           <section id="provider-settings" className="settings-section">
             <SectionHeader title="Provider" detail="Connection and model defaults for provider-backed runs. Refresh fetches models via POST /models/refresh; Test connection may incur provider charges." trailing={providerTrailing} />
 
@@ -501,9 +512,53 @@ export function SettingsPage({ settings, providers, draft, dirty, notice, probeR
                 <span>I understand this may incur charges</span>
               </label>
             </div>
-
             {providerProbe}
           </section>
+          ) : (
+            <section id="models-settings" className="settings-section" aria-label="Model defaults">
+              <SectionHeader title="Models" detail="Default models for new runs — delegates, chair, and monitor. Each run can override these per-delegate or per-role at creation. Provider endpoint and credentials stay global; only the model varies." />
+              {(() => {
+                const modelDefault = settings?.settings.find((s) => s.id === 'model.default');
+                const modelChair = settings?.settings.find((s) => s.id === 'model.chair');
+                const modelMonitor = settings?.settings.find((s) => s.id === 'model.monitor');
+                const saving = pending === 'setting';
+                const buildOptions = (currentValue?: string) => {
+                  const base = modelOptions ? [...modelOptions] : [];
+                  if (currentValue && !base.some((o) => o.value === currentValue)) base.push({ value: currentValue, label: `${currentValue} (current)` });
+                  return [{ value: '', label: '— Use provider default —' }, ...base];
+                };
+                const renderPicker = (setting: typeof modelDefault, fallbackLabel: string) => {
+                  const sid = setting?.id ?? fallbackLabel;
+                  const value = setting?.value ?? '';
+                  const options = buildOptions(setting?.value);
+                  return (
+                    <div className="settings-credential" aria-label={setting?.title ?? fallbackLabel}>
+                      <div className="settings-credential__heading">
+                        <span className="settings-credential__title">{setting?.title ?? fallbackLabel}</span>
+                        {setting?.source && setting.source !== 'none' ? <span className={`settings-credential__source is-${setting.source}`}>{setting.source === 'environment' ? 'Environment' : 'Settings'}</span> : <span className="settings-credential__source is-none">Not configured</span>}
+                      </div>
+                      <p className="settings-credential__description">{setting?.description ?? fallbackLabel}</p>
+                      <label className="field">
+                        <span>Model</span>
+                        <select value={value} aria-label={setting?.title ?? fallbackLabel} data-testid={`model-setting-${sid}`} disabled={saving} onChange={(e) => { const v = e.target.value; if (v === '') onClearSettingValue(sid); else onSaveSettingValue(sid, v); }}>
+                          {options.map((o) => <option key={o.value || '__empty'} value={o.value}>{o.label}</option>)}
+                        </select>
+                      </label>
+                      {setting?.source === 'settings' ? <div className="settings-credential__actions"><button type="button" className="btn" disabled={saving} onClick={() => onClearSettingValue(sid)}><Trash2 size={14} />Clear to default</button></div> : null}
+                    </div>
+                  );
+                };
+                return (
+                  <>
+                    {renderPicker(modelDefault, 'model.default')}
+                    {renderPicker(modelChair, 'model.chair')}
+                    {renderPicker(modelMonitor, 'model.monitor')}
+                    {modelOptions === null ? <InlineNotice tone="warning" title="No models discovered">Refresh models in the Providers tab to populate the dropdowns, or enter a model ID via the provider settings.</InlineNotice> : null}
+                  </>
+                );
+              })()}
+            </section>
+          )}
 
           <section id="web-search-settings" className="settings-section">
             <SectionHeader title="Web search" detail="Server-held keys for the web_search delegate tool. Keys are stored on the API process, never echoed back to this page or exported; the environment variable wins when both are set." />

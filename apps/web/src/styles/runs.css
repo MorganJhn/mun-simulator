@@ -557,7 +557,15 @@
   color: var(--text-muted);
   font-size: var(--fs-label);
 }
-
+/* Task 5: per-delegate model rows + role models */
+.create-delegate-models { display:flex; flex-direction:column; gap:8px; margin-top:10px; }
+.create-delegate-row { display:grid; grid-template-columns: 36px minmax(0,1fr) minmax(0,1.2fr) auto; align-items:center; gap:8px; padding:6px 8px; border:1px solid var(--line-subtle); border-radius: var(--r-s); background: var(--surface-subtle); }
+.create-delegate-flag { width:28px; height:28px; display:grid; place-items:center; background: var(--surface); border:1px solid var(--line); border-radius: var(--r-s); font-size:10px; font-weight:700; color: var(--text-secondary); }
+.create-delegate-country { font-size:12px; font-weight:600; color: var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.create-delegate-row select { height: 32px; border:1px solid var(--line); border-radius: var(--r-s); background: var(--surface); color: var(--text); font-size:11px; padding:0 6px; }
+.create-role-grid { display:grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap:12px; margin-top:10px; }
+.create-role-grid select { width:100%; }
+.create-role-help { color: var(--text-muted); font-size:10.5px; line-height:1.4; }
 /* footer: validation status left, actions right (§8.5) */
 .create-sheet__footer-status {
   margin-right: auto;

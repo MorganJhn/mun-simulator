@@ -3,6 +3,24 @@ import type { ExportArtifact, IntegrityReport, Run, RuntimeSettings, ScenarioEdi
 import { apiRequest } from './client.js';
 import { runKeys } from './query-keys.js';
 
+export type CreateRunInput = {
+  scenarioId: string;
+  seed?: string;
+  mode?: 'mock' | 'provider';
+  mockProfile?: 'happy_path' | 'no_action' | 'fault_injection';
+  model?: string;
+  reasoningEffort?: string;
+  provider?: Record<string, unknown>;
+  limits?: Record<string, unknown>;
+  messaging?: Record<string, unknown>;
+  diplomacy?: Record<string, unknown>;
+  documentTemplateIds?: Partial<Record<'position_paper' | 'working_paper' | 'draft_resolution', string>>;
+  mockScripting?: Record<string, unknown>;
+  delegateModels?: Record<string, string>;
+  roleModels?: { chair?: string; monitor?: string };
+};
+
+
 /** §audit PERF-12: the App shell owns the runs REGISTRY — the run list,
  * per-run fast health, export artifacts, scenarios, settings, and the
  * selected-run detail. The workspace never fetches these; it consumes

@@ -198,7 +198,7 @@ export class ProviderConfigurationService {
         let levels: string[] = [];
         try {
           const piModel = this.piRuntime.models.getModel(providerId, model);
-          if (piModel) levels = getSupportedThinkingLevels(piModel as unknown as Parameters<typeof getSupportedThinkingLevels>[0]);
+          if (piModel) levels = getSupportedThinkingLevels(piModel);
         } catch {}
         if (levels.length) reasoningEffort = levels[levels.length - 1] as string;
         else {
@@ -232,7 +232,7 @@ export class ProviderConfigurationService {
         let levels: string[] = [];
         try {
           const piModel = this.piRuntime.models.getModel(providerId, model);
-          if (piModel) levels = getSupportedThinkingLevels(piModel as unknown as Parameters<typeof getSupportedThinkingLevels>[0]);
+          if (piModel) levels = getSupportedThinkingLevels(piModel);
         } catch {}
         if (levels.length) reasoningEffort = levels[levels.length - 1] as string;
         else {
@@ -304,7 +304,7 @@ export class ProviderConfigurationService {
     await this.piRuntime.ready();
     const model = this.piRuntime.models.getModel(canonical, input.modelId);
     if (!model) throw Object.assign(new Error(`Provider model is not installed: ${canonical}/${input.modelId}.`), { code: 'configuration' });
-    const levels = getSupportedThinkingLevels(model as unknown as Parameters<typeof getSupportedThinkingLevels>[0]);
+    const levels = getSupportedThinkingLevels(model);
     const models = await this.piRuntime.listModels(canonical);
     return {
       connected: true,
@@ -331,7 +331,6 @@ export class ProviderConfigurationService {
   }
 
   // Keep deprecated getters for tests that call old signatures via alias
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   async listReasoningEfforts(input: { id?: string; endpoint?: string; model?: string } = {}): Promise<string[]> {
     const providerId = canonicalProviderId(input.id ?? 'opencode-go');
     const modelId = input.model ?? this.runtimeSettings().provider.model;
@@ -380,7 +379,7 @@ export class ProviderConfigurationService {
     }
     // Legacy fallback only for third-party extensions not registered as Pi Provider
     if (legacyRegistration) {
-      const effectiveCredentialSource = (config.credentialSource ?? (canonical === 'generic-openai' || rawId === 'generic-openai' ? 'none' : undefined)) as ProviderCredentialSource | undefined;
+      const effectiveCredentialSource = (config.credentialSource ?? (canonical === 'generic-openai' || rawId === 'generic-openai' ? 'none' : undefined));
       const profile = this.providerProfile(config.endpoint, effectiveCredentialSource, explicitApiKey, config.credentialProfileId);
       const apiKey = profile.apiKey ?? explicitApiKey;
       return legacyRegistration.factory({ endpoint: profile.endpoint, model: config.model, ...(apiKey === undefined ? {} : { apiKey }) });
@@ -414,10 +413,10 @@ export class ProviderConfigurationService {
       // Persist mock probe for test compatibility (credential-free)
       try {
         const { DeterministicMockAdapter } = await import('../../providers/src/index.js');
-        const adapter = new DeterministicMockAdapter(mockProfile as unknown as MockProfile);
-        const capability = await adapter.probe({ reasoningEffort } as unknown as { reasoningEffort: string });
+        const adapter = new DeterministicMockAdapter(mockProfile);
+        const capability = await adapter.probe({ reasoningEffort });
         this.store.saveProviderProbe(`probe_${hash.slice(0,20)}`, providerId, model, hash, 'local', JSON.stringify(capability), new Date().toISOString());
-        return capability as unknown as Record<string, unknown>;
+        return capability;
       } catch {
         this.store.saveProviderProbe(`probe_${hash.slice(0,20)}`, providerId, model, hash, 'local', JSON.stringify({ basicResponse: true, toolCall: true }), new Date().toISOString());
         return { basicResponse: true, toolCall: true, hash };
@@ -475,7 +474,7 @@ export class ProviderConfigurationService {
         if (!model) {
           throw Object.assign(new Error(`Provider model is not installed: ${canonical}/${config.provider.model}.`), { code: 'provider_capability_error' });
         }
-        const levels = getSupportedThinkingLevels(model as unknown as Parameters<typeof getSupportedThinkingLevels>[0]);
+        const levels = getSupportedThinkingLevels(model);
         if (levels.length && !levels.includes(config.provider.reasoningEffort as unknown as typeof levels[number])) {
           throw Object.assign(new Error(`Provider probe does not support reasoning effort ${config.provider.reasoningEffort}. Available for ${config.provider.model}: ${levels.join(', ')}.`), { code: 'provider_capability_error' });
         }
@@ -484,7 +483,7 @@ export class ProviderConfigurationService {
         const cached = this.store.providerProbe(canonical, config.provider.model, hash) as { reasoningEfforts?: Record<string, unknown> } | undefined;
         if (cached) {
           const efforts = cached.reasoningEfforts;
-          if (efforts && typeof efforts === 'object' && !Array.isArray(efforts) && (efforts as Record<string, unknown>)[config.provider.reasoningEffort] === false) {
+          if (efforts && typeof efforts === 'object' && !Array.isArray(efforts) && (efforts)[config.provider.reasoningEffort] === false) {
             throw Object.assign(new Error(`Provider probe does not support reasoning effort ${config.provider.reasoningEffort}.`), { code: 'provider_capability_error' });
           }
         }
@@ -494,7 +493,7 @@ export class ProviderConfigurationService {
           const aliasCached = this.store.providerProbe(rawId, config.provider.model, aliasHash) as { reasoningEfforts?: Record<string, unknown> } | undefined;
           if (aliasCached) {
             const efforts = aliasCached.reasoningEfforts;
-            if (efforts && typeof efforts === 'object' && !Array.isArray(efforts) && (efforts as Record<string, unknown>)[config.provider.reasoningEffort] === false) {
+            if (efforts && typeof efforts === 'object' && !Array.isArray(efforts) && (efforts)[config.provider.reasoningEffort] === false) {
               throw Object.assign(new Error(`Provider probe does not support reasoning effort ${config.provider.reasoningEffort}.`), { code: 'provider_capability_error' });
             }
           }

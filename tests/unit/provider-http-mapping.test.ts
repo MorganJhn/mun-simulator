@@ -1,12 +1,14 @@
 /**
- * §corrective S7: the provider adapter maps HTTP outcomes to a
- * deterministic failure taxonomy — HTTP 4xx → `provider_request_rejected`
- * (no retry), transport/network → `provider_transport` (502 analog),
- * per-request timeout → `provider_timeout` (504 analog).
+ * Pi HTTP failure taxonomy — Pi maps transport, auth, rate-limit and timeout
+ * to deterministic ProviderHttpError codes. Replaces §corrective S7 OpenCodeGoAdapter mapping.
  */
 import { describe, expect, it } from 'vitest';
 import { createServer, type Server } from 'node:http';
-import { OpenCodeGoAdapter, type ProviderCallInput } from '../../packages/providers/src/index.js';
+import type { AddressInfo } from 'node:net';
+import { createModels } from '@earendil-works/pi-ai';
+import { createCustomOpenAIProvider } from '../../packages/providers/src/pi/custom-provider.js';
+import { PiProviderAdapter } from '../../packages/providers/src/pi/adapter.js';
+import type { ProviderCallInput } from '../../packages/providers/src/types.js';
 
 const baseInput = (perRequestTimeoutMs = 5000): ProviderCallInput => ({
   runSeed: 'map-test',
@@ -21,6 +23,15 @@ const baseInput = (perRequestTimeoutMs = 5000): ProviderCallInput => ({
   perRequestTimeoutMs,
 });
 
+
+function piAdapterForBaseUrl(baseUrl: string): PiProviderAdapter {
+  // Use custom provider so Pi actually fetches the test server
+  const provider = createCustomOpenAIProvider({ baseUrl, modelId: 'test-model', protocol: 'openai-responses' });
+  const models = createModels();
+  models.setProvider(provider);
+  return new PiProviderAdapter({ models, providerId: provider.id, modelId: 'test-model' });
+}
+
 function serverWith(status: number, body = '{"error":"rejected"}'): Promise<{ server: Server; port: number }> {
   return new Promise((done) => {
     const server = createServer((_request, response) => {
@@ -29,57 +40,65 @@ function serverWith(status: number, body = '{"error":"rejected"}'): Promise<{ se
       response.end(body);
     });
     server.listen(0, '127.0.0.1', () => {
-      done({ server, port: (server.address() as { port: number }).port });
+      done({ server, port: (server.address() as AddressInfo).port });
     });
   });
 }
 
 async function close(server: Server): Promise<void> {
-  await new Promise((resolve) => server.close(resolve));
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  server.closeAllConnections();
 }
 
-describe('provider HTTP failure taxonomy (§corrective S7)', () => {
-  it('maps an HTTP 4xx rejection to the deterministic taxonomy without retrying', async () => {
-    const { server, port } = await serverWith(401);
+describe('Pi HTTP failure taxonomy', () => {
+  it('maps an HTTP 401/403 rejection to provider_configuration without leaking body', async () => {
+    const { server, port } = await serverWith(401, JSON.stringify({ error: { message: 'SENTINEL_SECRET_BODY' } }));
     try {
-      let requests = 0;
-      const adapter = new OpenCodeGoAdapter('key', `http://127.0.0.1:${port}`, 'test-model');
-      const original = globalThis.fetch;
-      globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
-        requests += 1;
-        return original(input, init);
-      });
-      try {
-        // §17: 401/403 classify as provider_configuration (not the generic
-        // provider_request_rejected) — either way they never retry.
-        await expect(adapter.complete(baseInput())).rejects.toMatchObject({ code: 'provider_configuration' });
-        expect(requests).toBe(1); // 4xx is NOT retried.
-      } finally {
-        globalThis.fetch = original;
-      }
+      const adapter = piAdapterForBaseUrl(`http://127.0.0.1:${port}/v1`);
+      const error = await adapter.complete(baseInput()).catch((e: unknown) => e) as { code?: string; status?: number };
+      expect(error.code).toBe('provider_configuration');
+      expect(error.status).toBe(401);
+      expect(JSON.stringify(error)).not.toContain('SENTINEL_SECRET_BODY');
     } finally {
       await close(server);
     }
   });
 
-  // §5: transport failures now retry to the base budget (3 attempts with
-  // the real exponential backoff), so this test needs room beyond the
-  // default 5s timeout.
   it('maps a transport failure (connection refused) to provider_transport', async () => {
-    const adapter = new OpenCodeGoAdapter('key', 'http://127.0.0.1:1/v1', 'test-model');
-    await expect(adapter.complete(baseInput())).rejects.toMatchObject({ code: 'provider_transport' });
+    const adapter = piAdapterForBaseUrl('http://127.0.0.1:1/v1');
+    const error = await adapter.complete({ ...baseInput(), maxAttempts: 1 }).catch((e: unknown) => e) as { code?: string };
+    expect(error.code).toBe('provider_transport');
   }, 15_000);
 
-  it('maps a per-request timeout to provider_timeout (504 analog)', async () => {
-    // A server that never answers; the per-request AbortSignal.timeout fires.
+  it('maps a per-request timeout to provider_timeout', async () => {
     const server = createServer(() => { /* hang */ });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    const port = (server.address() as { port: number }).port;
+    const port = (server.address() as AddressInfo).port;
     try {
-      const adapter = new OpenCodeGoAdapter('key', `http://127.0.0.1:${port}`, 'test-model');
-      await expect(adapter.complete(baseInput(50))).rejects.toMatchObject({ code: 'provider_timeout' });
+      const adapter = piAdapterForBaseUrl(`http://127.0.0.1:${port}/v1`);
+      const error = await adapter.complete(baseInput(50)).catch((e: unknown) => e) as { code?: string };
+      expect(error.code).toBe('provider_timeout');
     } finally {
       await close(server);
     }
   }, 15_000);
+
+  it('preserves request-id and retry-after without leaking headers', async () => {
+    const { server, port } = await serverWith(429, JSON.stringify({ error: 'rate' }));
+    // Replace handler to add retry-after and request-id
+    server.removeAllListeners('request');
+    server.on('request', (_req, res) => {
+      res.writeHead(429, { 'content-type': 'application/json', 'x-request-id': 'rid-123', 'retry-after': '7', 'x-secret-header': 'SENTINEL' });
+      res.end(JSON.stringify({ error: 'rate' }));
+    });
+    try {
+      const adapter = piAdapterForBaseUrl(`http://127.0.0.1:${port}/v1`);
+      const error = await adapter.complete({ ...baseInput(), maxAttempts: 1 }).catch((e: unknown) => e) as { providerRequestId?: string; retryAfterSeconds?: number };
+      expect(error.providerRequestId).toBe('rid-123');
+      expect(error.retryAfterSeconds).toBe(7);
+      expect(JSON.stringify(error)).not.toContain('SENTINEL');
+    } finally {
+      await close(server);
+    }
+  });
 });

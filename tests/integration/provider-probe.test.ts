@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { HarnessApplication } from '../../packages/application/src/index.js';
-import { OpenCodeGoAdapter } from '../../packages/providers/src/index.js';
+import { createCustomOpenAIProvider, detectCustomProtocol } from '../../packages/providers/src/pi/custom-provider.js';
+import { createModels } from '@earendil-works/pi-ai';
 
 describe('capability probe',()=>{
   it('persists a credential-free mock capability record',async()=>{
@@ -19,19 +20,45 @@ describe('capability probe',()=>{
     const root=mkdtempSync(join(tmpdir(),'mun-probe-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports'));const run=await app.createRun({scenarioId:'smoke-paros',provider:{endpoint:'http://127.0.0.1:9876',model:'local-model',reasoningEffort:'low',timeoutSeconds:30,opportunityTimeoutSeconds:90,concurrency:2},limits:{preparationContinuations:4,sourceReads:3,bankCodePoints:9000,notebookCodePoints:4000,conferenceContinuations:4,speechRate:100}});
     expect(run.config).toMatchObject({provider:{endpoint:'http://127.0.0.1:9876',model:'local-model',reasoningEffort:'low',timeoutSeconds:30,opportunityTimeoutSeconds:90,concurrency:2},limits:{preparationContinuations:4,sourceReads:3,bankCodePoints:9000,notebookCodePoints:4000,conferenceContinuations:4,speechRate:100}});store.close();
   });
-  it('runs every provider probe check against a compatible local server',async()=>{
-    const server=createServer((request,response)=>{void(async()=>{
-      const chunks:Buffer[]=[];for await(const chunk of request)chunks.push(Buffer.from(chunk));
-      const body=JSON.parse(Buffer.concat(chunks).toString('utf8')) as {messages?:unknown[];tools?:Array<{function:{name:string}}> ;stream?:boolean};
-      response.setHeader('content-type',body.stream?'text/event-stream':'application/json');response.setHeader('x-request-id','fake-request');
-      if(!body.messages?.length){response.statusCode=400;response.end(JSON.stringify({error:{message:'messages required'}}));return;}
-      if(body.stream){response.end('data: [DONE]\n\n');return;}
-      const calls=(body.tools??[]).map((tool,index)=>({id:`call-${index}`,type:'function',function:{name:tool.function.name,arguments:JSON.stringify({value:`value-${index}`})}}));
-      response.end(JSON.stringify({choices:[{message:{content:'ok',tool_calls:calls},finish_reason:calls.length?'tool_calls':'stop'}],usage:{prompt_tokens:3,completion_tokens:2,prompt_tokens_details:{cached_tokens:1}}}));
-    })();
+  it('runs a Pi custom provider detection against a compatible local server', async () => {
+    const server = createServer((request, response) => {
+      void (async () => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        const _body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+        // Responses probe: return minimal valid response
+        const url = request.url ?? '';
+        if (url.includes('/responses')) {
+          response.writeHead(200, { 'content-type': 'application/json' });
+          response.end(JSON.stringify({ id: 'resp_test', output: [] }));
+          return;
+        }
+        if (url.includes('/chat/completions')) {
+          response.writeHead(200, { 'content-type': 'application/json' });
+          response.end(JSON.stringify({ id: 'chatcmpl_test', object: 'chat.completion', created: 0, model: 'test-model', choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }] }));
+          return;
+        }
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ id: 'resp_test', output: [] }));
+      })();
     });
-    await new Promise<void>((done)=>server.listen(0,'127.0.0.1',done));const address=server.address();if(!address||typeof address==='string')throw new Error('The fake server did not listen.');
-    try{const result=await new OpenCodeGoAdapter('test-key',`http://127.0.0.1:${address.port}`,'test-model').probe();expect(result).toMatchObject({basicResponse:true,toolCall:true,sequentialTools:true,multipleReadOnlyTools:true,strictSchema:true,reasoningEfforts:{high:true},providerRequestIds:true,invalidRequest:{rejected:true,status:400},streaming:{supported:true}});}finally{await new Promise<void>((done,fail)=>server.close((error)=>error?fail(error):done()));}
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('The fake server did not listen.');
+    try {
+      const baseUrl = `http://127.0.0.1:${(address as { port: number }).port}/v1`;
+      const result = await detectCustomProtocol({ baseUrl, modelId: 'test-model', credentialRevision: 'rev1' });
+      expect(result.protocol).toBeDefined();
+      expect(['openai-responses', 'openai-completions']).toContain(result.protocol);
+      // Also verify Pi can stream via custom provider (keyless)
+      const provider = createCustomOpenAIProvider({ baseUrl, modelId: 'test-model', protocol: result.protocol as 'openai-responses' | 'openai-completions' });
+      const models = createModels();
+      models.setProvider(provider);
+      const model = provider.getModels()[0];
+      expect(model).toBeDefined();
+    } finally {
+      await new Promise<void>((done, fail) => server.close((error) => error ? fail(error) : done()));
+    }
   });
   it('rejects a cached provider probe that does not support the requested reasoning effort',async()=>{
     const root=mkdtempSync(join(tmpdir(),'mun-probe-'));const store=new HarnessDatabase(join(root,'db.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports'));const configHash=createHash('sha256').update(JSON.stringify({providerId:'opencode-go-v1',mode:'provider',mockProfile:'happy_path',endpoint:'https://opencode.ai/zen/go/v1',model:'test-model',reasoningEffort:'high',credentialSource:'opencode_go',timeoutSeconds:120})).digest('hex');
@@ -58,7 +85,7 @@ describe('task 7: provider configuration through pi', () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-pi-alias-opencode-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const app = new HarnessApplication(store, resolve(process.cwd(), 'tests/fixtures/scenarios'), join(root, 'exports'));
-    const providerInput = { id: 'opencode-go-v1', model: 'deepseek-v4-flash', reasoningEffort: 'high' } as unknown as { id: string; model: string; reasoningEffort: string };
+    const providerInput = { id: 'opencode-go-v1', model: 'deepseek-v4-flash', reasoningEffort: 'high' };
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'provider', provider: providerInput });
     expect(run.config.provider.id).toBe('opencode-go');
     const aliasAdapter = app.providerConfig.createAdapter({ id: 'opencode-go-v1', model: 'deepseek-v4-flash', reasoningEffort: 'high', endpoint: run.config.provider.endpoint } as unknown as import('../../packages/contracts/src/index.js').RunConfig['provider']);
@@ -72,7 +99,7 @@ describe('task 7: provider configuration through pi', () => {
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const app = new HarnessApplication(store, resolve(process.cwd(), 'tests/fixtures/scenarios'), join(root, 'exports'));
     await app.providerConfig.configureCustomProvider({ baseUrl: 'http://127.0.0.1:11434/v1', modelId: 'llama3.1:8b', protocol: 'openai-completions' });
-    const providerInput = { id: 'generic-openai', model: 'llama3.1:8b', reasoningEffort: 'off' } as unknown as { id: string; model: string; reasoningEffort: string };
+    const providerInput = { id: 'generic-openai', model: 'llama3.1:8b', reasoningEffort: 'off' };
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'provider', provider: providerInput });
     expect(run.config.provider.id).toBe('custom-openai');
     expect(run.config.provider.customProvider?.baseUrl).toBe('http://127.0.0.1:11434/v1');
@@ -85,7 +112,7 @@ describe('task 7: provider configuration through pi', () => {
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const app = new HarnessApplication(store, resolve(process.cwd(), 'tests/fixtures/scenarios'), join(root, 'exports'));
     await app.providerConfig.configureCustomProvider({ baseUrl: 'http://127.0.0.1:11434/v1', modelId: 'llama3.1:8b', protocol: 'openai-completions' });
-    const providerInput = { id: 'custom-openai', model: 'llama3.1:8b', reasoningEffort: 'off' } as unknown as { id: string; model: string; reasoningEffort: string };
+    const providerInput = { id: 'custom-openai', model: 'llama3.1:8b', reasoningEffort: 'off' };
     const first = await app.createRun({ scenarioId: 'smoke-paros', mode: 'provider', provider: providerInput });
     const firstBaseUrl = first.config.provider.customProvider?.baseUrl;
     await app.providerConfig.configureCustomProvider({ baseUrl: 'http://127.0.0.1:9999/v1', modelId: 'changed-model', protocol: 'openai-responses' });
@@ -99,7 +126,7 @@ describe('task 7: provider configuration through pi', () => {
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const app = new HarnessApplication(store, resolve(process.cwd(), 'tests/fixtures/scenarios'), join(root, 'exports'));
     await app.providerConfig.putProviderCredential('opencode-go', 'super-secret-key-123');
-    const providerInput = { id: 'opencode-go', model: 'deepseek-v4-flash', reasoningEffort: 'high' } as unknown as { id: string; model: string; reasoningEffort: string };
+    const providerInput = { id: 'opencode-go', model: 'deepseek-v4-flash', reasoningEffort: 'high' };
     const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'provider', provider: providerInput });
     const json = JSON.stringify(run);
     expect(json).not.toContain('super-secret-key-123');
@@ -112,9 +139,9 @@ describe('task 7: provider configuration through pi', () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-pi-preflight-unsupported-'));
     const store = new HarnessDatabase(join(root, 'db.sqlite'));
     const app = new HarnessApplication(store, resolve(process.cwd(), 'tests/fixtures/scenarios'), join(root, 'exports'));
-    const badModel = { id: 'opencode-go', model: 'nonexistent-model-xyz', reasoningEffort: 'high' } as unknown as { id: string; model: string; reasoningEffort: string };
+    const badModel = { id: 'opencode-go', model: 'nonexistent-model-xyz', reasoningEffort: 'high' };
     await expect(app.createRun({ scenarioId: 'smoke-paros', mode: 'provider', provider: badModel })).rejects.toMatchObject({ code: expect.stringMatching(/provider_capability|configuration/) });
-    const badReasoning = { id: 'opencode-go', model: 'deepseek-v4-flash', reasoningEffort: 'nonsense-level' } as unknown as { id: string; model: string; reasoningEffort: string };
+    const badReasoning = { id: 'opencode-go', model: 'deepseek-v4-flash', reasoningEffort: 'nonsense-level' };
     await expect(app.createRun({ scenarioId: 'smoke-paros', mode: 'provider', provider: badReasoning })).rejects.toMatchObject({ code: expect.stringMatching(/provider_capability|configuration/) });
     await expect(app.createRun({ scenarioId: 'smoke-paros', mode: 'provider', provider: badModel })).rejects.toMatchObject({ code: expect.stringMatching(/provider_capability|configuration/) });
     store.close();

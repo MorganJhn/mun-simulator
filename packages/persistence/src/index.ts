@@ -269,6 +269,7 @@ export class HarnessDatabase {
   setting(settingId: string): { value: string; updatedAt: string } | undefined  { return this.control.setting(settingId); }
   setSetting(settingId: string, value: string, nowIso: string): void  { return this.control.setSetting(settingId, value, nowIso); }
   clearSetting(settingId: string): void  { return this.control.clearSetting(settingId); }
+  listSettingsByPrefix(prefix: string): Array<{ settingId: string; value: string }> { return this.control.listSettingsByPrefix(prefix); }
   scenarioSnapshot(runId: string): { id: string; scenario_id: string; hash: string; content: unknown }  { return this.scenarios.scenarioSnapshot(runId); }
   sourceDocuments(snapshotId: string): Array<{ id: string; title: string; text: string; hash: string }>  { return this.scenarios.sourceDocuments(snapshotId); }
   recordExport(runId: string, exportId: string, fileHashes: Map<string, string>, createdAt: string, audience: 'public' | 'operator_audit' | 'delegate_private' = 'operator_audit'): void  { return this.exportRows.recordExport(runId, exportId, fileHashes, createdAt, audience); }

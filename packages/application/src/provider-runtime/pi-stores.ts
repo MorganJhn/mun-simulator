@@ -1,7 +1,7 @@
 import type { AuthOperationOptions, Credential, CredentialInfo, CredentialStore, ModelsStore, ModelsStoreEntry, ModelsStoreOperationOptions } from '@earendil-works/pi-ai';
 import type { HarnessDatabase } from '../../../persistence/src/index.js';
 
-type SettingsStore = Pick<HarnessDatabase, 'db' | 'setting' | 'setSetting' | 'clearSetting'>;
+type SettingsStore = Pick<HarnessDatabase, 'setting' | 'setSetting' | 'clearSetting' | 'listSettingsByPrefix'>;
 
 const PROVIDER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
@@ -297,9 +297,7 @@ export class SettingsCredentialStore implements CredentialStore {
   async list(options?: AuthOperationOptions): Promise<readonly CredentialInfo[]> {
     options?.signal?.throwIfAborted();
     const credentials: CredentialInfo[] = [];
-    const rows = this.store.db
-      .prepare("SELECT setting_id AS settingId, value FROM settings_store WHERE setting_id LIKE 'provider.credential.%' ORDER BY setting_id")
-      .all() as Array<{ settingId: string; value: string }>;
+    const rows = this.store.listSettingsByPrefix('provider.credential.');
     for (const row of rows) {
       const providerId = row.settingId.slice('provider.credential.'.length);
       if (!PROVIDER_ID_PATTERN.test(providerId)) continue;

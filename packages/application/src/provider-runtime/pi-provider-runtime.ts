@@ -149,7 +149,7 @@ export class PiProviderRuntime {
   private customConfiguration: StoredCustomProviderConfig | undefined;
 
   constructor(
-    private readonly store: Pick<HarnessDatabase, 'db' | 'setting' | 'setSetting' | 'clearSetting'>,
+    private readonly store: Pick<HarnessDatabase, 'setting' | 'setSetting' | 'clearSetting' | 'listSettingsByPrefix'>,
     private readonly extensions: HarnessExtensionRegistry,
   ) {
     this.credentials = new SettingsCredentialStore(store);
@@ -340,16 +340,16 @@ export class PiProviderRuntime {
       throw configurationError(`Provider model is not installed: ${providerId}/${modelId}.`);
     }
     const snapshotModels: Pick<Models, 'getAuth' | 'getModel' | 'getProvider'> = {
-      getAuth: this.models.getAuth.bind(this.models) as Models['getAuth'],
+      getAuth: this.models.getAuth.bind(this.models),
       getModel: (pid: string, mid: string) => {
         if (pid === provider.id) {
           const found = provider.getModels().find((m) => m.id === mid);
-          if (found) return found as unknown as Model<Api>;
+          if (found) return found;
         }
         return this.models.getModel(pid, mid);
       },
       getProvider: (pid: string) => {
-        if (pid === provider.id) return provider as unknown as Provider<Api>;
+        if (pid === provider.id) return provider;
         return this.models.getProvider(pid);
       },
     };

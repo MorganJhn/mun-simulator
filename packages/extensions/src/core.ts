@@ -123,7 +123,7 @@ export function registerCoreExtensions(registry: HarnessExtensionRegistry): Harn
     title: tool.replaceAll('_', ' '),
     description: `Built-in harness tool: ${tool}.`,
     version, apiVersion, category: 'core',
-    inputSchema: ToolSchemas[tool] as unknown as Record<string, unknown>,
+    inputSchema: ToolSchemas[tool],
     sideEffect: tool.startsWith('read_') || tool === 'search_sources' || tool === 'inspect_current_state' ? 'read' : canonicalTerminalTools.has(tool) ? 'terminal' : 'write',
     resultVisibility: 'delegate_private', invocationReasons: reasonsByTool.get(tool) ?? [], defaultEnabled: true,
     cost: { unit: 'calls', amount: 1, scenarioLimitConfigurable: true },

@@ -34,6 +34,12 @@ import {
   ExportsListResponseSchema,
   ChairCapabilitiesResponseSchema,
   ErrorResponseSchema,
+  ProviderListSchema,
+  ProviderSummarySchema,
+  ProviderModelListSchema,
+  ProviderReasoningLevelsSchema,
+  ProviderRefreshResultSchema,
+  ProviderProbeResultSchema,
 } from '../../packages/contracts/src/index.js';
 
 const OPERATOR_TOKEN = 'api-response-operator-token';
@@ -226,6 +232,43 @@ describe('API response schemas (§API-04)', () => {
     expect(capabilities.statusCode).toBe(200);
     expect(Value.Check(ChairCapabilitiesResponseSchema, capabilities.json())).toBe(true);
 
+    await server.close();
+  });
+
+  it('Task 8: provider canonical responses match their contracts via Value.Check', async () => {
+    const { server, operator } = await boot();
+    const listRes = await server.inject({ method: 'GET', url: '/api/v1/providers', headers: operator });
+    expect(listRes.statusCode).toBe(200);
+    expect(Value.Check(ProviderListSchema, listRes.json())).toBe(true);
+    const providers = listRes.json().providers as Array<{ id: string }>; expect(providers.length).toBeGreaterThan(0);
+    for (const p of providers) expect(Value.Check(ProviderSummarySchema, p)).toBe(true);
+    const firstId = providers[0]!.id;
+    const modelsRes = await server.inject({ method: 'GET', url: `/api/v1/providers/${firstId}/models`, headers: operator });
+    expect(modelsRes.statusCode).toBe(200);
+    expect(Value.Check(ProviderModelListSchema, modelsRes.json())).toBe(true);
+    const models = modelsRes.json().models as Array<{ id: string }>;
+    const refreshRes = await server.inject({ method: 'POST', url: `/api/v1/providers/${firstId}/models/refresh`, headers: operator });
+    expect(refreshRes.statusCode).toBe(200);
+    expect(Value.Check(ProviderRefreshResultSchema, refreshRes.json())).toBe(true);
+    if (models.length) {
+      const modelId = models[0]!.id;
+      const levelsRes = await server.inject({ method: 'GET', url: `/api/v1/providers/${firstId}/models/${modelId}/reasoning-levels`, headers: operator });
+      expect(levelsRes.statusCode).toBe(200);
+      expect(Value.Check(ProviderReasoningLevelsSchema, levelsRes.json())).toBe(true);
+    }
+    const customRes = await server.inject({ method: 'PUT', url: '/api/v1/providers/custom-openai', headers: operator, payload: { baseUrl: 'http://localhost:11434/v1', modelId: 'schema-check-model', protocol: 'auto' } });
+    expect(customRes.statusCode).toBe(200);
+    expect(Value.Check(ProviderSummarySchema, customRes.json())).toBe(true);
+    if (models.length) {
+      const modelId = models[0]!.id;
+      const probeRes = await server.inject({ method: 'POST', url: `/api/v1/providers/${firstId}/probes`, headers: operator, payload: { modelId } });
+      expect(probeRes.statusCode).toBe(200);
+      expect(Value.Check(ProviderProbeResultSchema, probeRes.json())).toBe(true);
+    }
+    const credRes = await server.inject({ method: 'PUT', url: `/api/v1/providers/${firstId}/credential`, headers: operator, payload: { apiKey: 'sk-schema-check-secret' } });
+    expect(credRes.statusCode).toBe(200);
+    expect(Value.Check(ProviderSummarySchema, credRes.json())).toBe(true);
+    expect(JSON.stringify(credRes.body)).not.toContain('sk-schema-check-secret');
     await server.close();
   });
 });

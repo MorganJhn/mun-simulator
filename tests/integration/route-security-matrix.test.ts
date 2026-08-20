@@ -132,4 +132,33 @@ describe('API route-security matrix (§26)', () => {
     expect(anonymous.statusCode).toBe(403);
     await server.close();
   });
+  it('Task 8: canonical provider routes are operator-only and listed in the security matrix', async () => {
+    const { server } = await boot();
+    const routes = parseRouteTable(server.printRoutes()).filter((route) => !SSE_PATHS.has(route.path));
+    const expected = [
+      'GET /api/v1/providers',
+      'PUT /api/v1/providers/:providerId/credential',
+      'DELETE /api/v1/providers/:providerId/credential',
+      'GET /api/v1/providers/:providerId/models',
+      'POST /api/v1/providers/:providerId/models/refresh',
+      'GET /api/v1/providers/:providerId/models/:modelId/reasoning-levels',
+      'PUT /api/v1/providers/custom-openai',
+      'POST /api/v1/providers/:providerId/probes',
+    ];
+    for (const entry of expected) {
+      const parts = entry.split(' ') as [string, string];
+      const method = parts[0]!;
+      const path = parts[1]!;
+      expect(routes.some((r) => r.method === method && r.path === path), `missing route ${entry}`).toBe(true);
+      const anon = method === 'GET'
+        ? await server.inject({ method: 'GET', url: concreteUrl(path), headers: { 'idempotency-key': 'matrix-key' } })
+        : await server.inject({ method: method as 'PUT'|'POST'|'DELETE', url: concreteUrl(path), payload: {}, headers: { 'idempotency-key': 'matrix-key' } });
+      expect([403,400], `${entry} anonymous`).toContain(anon.statusCode);
+      const authed = method === 'GET'
+        ? await server.inject({ method: 'GET', url: concreteUrl(path), headers: { 'idempotency-key': 'matrix-key', authorization: `Bearer ${OPERATOR_TOKEN}` } })
+        : await server.inject({ method: method as 'PUT'|'POST'|'DELETE', url: concreteUrl(path), payload: {}, headers: { 'idempotency-key': 'matrix-key', authorization: `Bearer ${OPERATOR_TOKEN}` } });
+      expect(authed.statusCode).not.toBe(403);
+    }
+    await server.close();
+  });
 });

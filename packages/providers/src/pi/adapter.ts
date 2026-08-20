@@ -34,6 +34,7 @@ import {
   toProviderCallResult,
   toProviderStreamEvent,
 } from './message-bridge.js';
+import { withGoogleResponseDiagnostics } from './google-http-diagnostics.js';
 
 const DEFAULT_STREAMING_IDLE_TIMEOUT_MS = 60_000;
 const KEYLESS_RUNTIME_SENTINEL = 'custom-openai-keyless-runtime';
@@ -43,7 +44,7 @@ const STABLE_PROVIDER_CODES = new Set<string>(Object.values(PROVIDER_FAILURE_COD
 const THINKING_LEVELS = new Set<ThinkingLevel>(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 
 export interface PiProviderAdapterOptions {
-  models: Pick<Models, 'getAuth' | 'getModel' | 'streamSimple'>;
+  models: Pick<Models, 'getAuth' | 'getModel' | 'getProvider'>;
   providerId: string;
   modelId: string;
   resolveCredential?: (input: { providerId: string; signal: AbortSignal }) => string | undefined | Promise<string | undefined>;
@@ -351,7 +352,13 @@ export class PiProviderAdapter implements ProviderAdapter {
         `Provider model is not installed: ${this.options.providerId}/${this.options.modelId}.`,
       );
     }
-
+    const provider = this.options.models.getProvider(this.options.providerId);
+    if (!provider) {
+      throw new ProviderHttpError(
+        PROVIDER_FAILURE_CODES.configuration,
+        `Provider is not installed: ${this.options.providerId}.`,
+      );
+    }
     const remaining = remainingMs(input.deadlineAt);
     if (remaining <= 0) throw deadlineError();
     const deadline = requestSignal(input.signal, remaining);
@@ -382,6 +389,7 @@ export class PiProviderAdapter implements ProviderAdapter {
       const requestRemaining = remainingMs(input.deadlineAt);
       if (requestRemaining <= 0) throw deadlineError();
       const requestApiKey = effectiveCredential ?? auth.auth.apiKey;
+      const requestModel = auth.auth.baseUrl === undefined ? model : { ...model, baseUrl: auth.auth.baseUrl };
       const reasoning = normalizeThinkingLevel(input.reasoningEffort);
       const sessionId = input.correlationId ?? `${input.runSeed}-${input.delegateId}-${input.opportunityId}`;
       const delegateFetch = this.options.fetch ?? globalThis.fetch;
@@ -402,13 +410,15 @@ export class PiProviderAdapter implements ProviderAdapter {
       };
       const streamOptions: ModelsSimpleStreamOptions = {
         ...(requestApiKey === undefined ? {} : { apiKey: requestApiKey }),
+        ...(auth.auth.headers === undefined ? {} : { headers: auth.auth.headers }),
+        ...(auth.env === undefined ? {} : { env: auth.env }),
         ...(reasoning === undefined ? {} : { reasoning }),
         ...(input.maxOutputTokens === undefined ? {} : { maxTokens: input.maxOutputTokens }),
         maxRetries: Math.max(0, (input.maxAttempts ?? 3) - 1),
         timeoutMs: Math.min(input.perRequestTimeoutMs, requestRemaining),
         signal,
         sessionId,
-        ...(supportsFetchInstrumentation(model) ? { fetch: auditedFetch } : {}),
+        ...(supportsFetchInstrumentation(requestModel) ? { fetch: auditedFetch } : {}),
         onPayload: (payload, requestModel) => {
           requestPayloadObserved = true;
           responseMeta = undefined;
@@ -427,10 +437,25 @@ export class PiProviderAdapter implements ProviderAdapter {
         role: 'user',
         content: `You are a human MUN delegate. Use the available tool protocol for ${input.reason}.`,
       }], input.tools);
-      const stream = this.options.models.streamSimple(model, context, streamOptions);
-      const finalMessage = input.onEvent === undefined
-        ? await raceWithSignal(stream.result(), signal)
-        : await consumeStream(stream, input, signal, idleController, consumerController);
+      const execute = async (): Promise<AssistantMessage> => {
+        const stream = provider.streamSimple(requestModel, context, streamOptions);
+        return input.onEvent === undefined
+          ? raceWithSignal(stream.result(), signal)
+          : consumeStream(stream, input, signal, idleController, consumerController);
+      };
+      const finalMessage = supportsFetchInstrumentation(requestModel)
+        ? await execute()
+        : await withGoogleResponseDiagnostics({
+          api: requestModel.api,
+          baseUrl: requestModel.baseUrl,
+          start: () => {
+            responseMeta = undefined;
+            fetchFailure = undefined;
+          },
+          record: (response) => {
+            responseMeta = redactProviderAudit(responseAudit(response)) as { status: number; headers: Record<string, string> };
+          },
+        }, execute);
       const rawResponse = redactProviderAudit({
         ...(responseMeta ?? {}),
         assistant: assistantAudit(finalMessage),

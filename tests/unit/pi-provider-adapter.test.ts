@@ -1,4 +1,7 @@
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import {
+  InMemoryCredentialStore,
   ModelsError,
   createAssistantMessageEventStream,
   createModels,
@@ -11,8 +14,10 @@ import {
   type Model,
   type Models,
   type ModelsSimpleStreamOptions,
+  type Provider,
 } from '@earendil-works/pi-ai';
 import { googleProvider } from '@earendil-works/pi-ai/providers/google';
+import { googleVertexProvider } from '@earendil-works/pi-ai/providers/google-vertex';
 import { describe, expect, it, vi } from 'vitest';
 import {
   PiAssistantMessageError,
@@ -67,11 +72,24 @@ type FakeStream = (
 function fakeModels(
   streamSimple: FakeStream,
   selectedModel: Model<Api> | null = MODEL,
-): Pick<Models, 'getAuth' | 'getModel' | 'streamSimple'> {
+): Pick<Models, 'getAuth' | 'getModel' | 'getProvider'> {
+  const provider: Provider = {
+    id: 'test-provider',
+    name: 'Test provider',
+    auth: {
+      apiKey: {
+        name: 'Fake test key',
+        resolve: async () => ({ auth: { apiKey: 'fake-test-key' }, source: 'fake test auth' }),
+      },
+    },
+    getModels: () => selectedModel === null ? [] : [selectedModel],
+    stream: (model, context, options) => streamSimple(model, context, options),
+    streamSimple: (model, context, options) => streamSimple(model, context, options),
+  };
   return {
     getAuth: async () => ({ auth: { apiKey: 'fake-test-key' }, source: 'fake test auth' }),
     getModel: (providerId, modelId) => providerId === 'test-provider' && modelId === 'test-model' ? selectedModel ?? undefined : undefined,
-    streamSimple,
+    getProvider: (providerId) => providerId === provider.id ? provider : undefined,
   };
 }
 
@@ -124,6 +142,72 @@ function causeChainText(value: unknown): string {
   return messages.join('\n');
 }
 
+interface LocalFailureServer {
+  baseUrl: string;
+  close(): Promise<void>;
+}
+
+async function startFailureServer(input: {
+  status: number;
+  requestId: string;
+  bodySecret: string;
+  headerSecret: string;
+  retryAfter?: string;
+  delayMs?: number;
+}): Promise<LocalFailureServer> {
+  const server = createServer((_request, response) => {
+    setTimeout(() => {
+      response.writeHead(input.status, {
+        'content-type': 'application/json',
+        'x-request-id': input.requestId,
+        'x-private-provider-header': input.headerSecret,
+        ...(input.retryAfter === undefined ? {} : { 'retry-after': input.retryAfter }),
+      });
+      response.end(JSON.stringify({
+        error: {
+          code: input.status,
+          status: 'LOCAL_TEST_FAILURE',
+          message: input.bodySecret,
+        },
+      }));
+    }, input.delayMs ?? 0);
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const address = server.address() as AddressInfo;
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}`,
+    close: () => closeServer(server),
+  };
+}
+
+async function closeServer(server: Server): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    server.close((error) => error ? reject(error) : resolve());
+    server.closeAllConnections();
+  });
+}
+
+function adapterForLocalProvider(provider: Provider, baseUrl: string): PiProviderAdapter {
+  const selected = provider.getModels()[0];
+  if (selected === undefined) throw new Error(`Provider ${provider.id} needs a model fixture.`);
+  const localModel = { ...selected, baseUrl };
+  const localProvider: Provider = {
+    ...provider,
+    getModels: () => [localModel],
+  };
+  const models = createModels();
+  models.setProvider(localProvider);
+  return new PiProviderAdapter({
+    models,
+    providerId: localProvider.id,
+    modelId: localModel.id,
+    resolveCredential: async () => 'local-test-key',
+  });
+}
+
 describe('PiProviderAdapter', () => {
   it('does not pass an incompatible fetch through the real pinned Pi Google transport', async () => {
     const originalFetch = globalThis.fetch;
@@ -164,6 +248,170 @@ describe('PiProviderAdapter', () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+
+  it('captures concurrent real Google and Vertex HTTP failures without global fetch mutation or context leakage', async () => {
+    const servers = await Promise.all([
+      startFailureServer({
+        status: 401,
+        requestId: 'google-auth-request',
+        bodySecret: 'SENTINEL_GOOGLE_401_BODY',
+        headerSecret: 'SENTINEL_GOOGLE_401_HEADER',
+        delayMs: 35,
+      }),
+      startFailureServer({
+        status: 429,
+        requestId: 'google-rate-request',
+        bodySecret: 'SENTINEL_GOOGLE_429_BODY',
+        headerSecret: 'SENTINEL_GOOGLE_429_HEADER',
+        retryAfter: '13',
+        delayMs: 25,
+      }),
+      startFailureServer({
+        status: 403,
+        requestId: 'vertex-auth-request',
+        bodySecret: 'SENTINEL_VERTEX_403_BODY',
+        headerSecret: 'SENTINEL_VERTEX_403_HEADER',
+        delayMs: 15,
+      }),
+      startFailureServer({
+        status: 503,
+        requestId: 'vertex-down-request',
+        bodySecret: 'SENTINEL_VERTEX_503_BODY',
+        headerSecret: 'SENTINEL_VERTEX_503_HEADER',
+        retryAfter: '17',
+      }),
+    ]);
+    const originalFetch = globalThis.fetch;
+    try {
+      const adapters = [
+        adapterForLocalProvider(googleProvider(), servers[0].baseUrl),
+        adapterForLocalProvider(googleProvider(), servers[1].baseUrl),
+        adapterForLocalProvider(googleVertexProvider(), servers[2].baseUrl),
+        adapterForLocalProvider(googleVertexProvider(), servers[3].baseUrl),
+      ];
+
+      const errors = await Promise.all(adapters.map(async (adapter) => adapter.complete(baseInput({ maxAttempts: 1 }))
+        .catch((error: unknown) => error)));
+
+      expect(globalThis.fetch).toBe(originalFetch);
+      expect(errors[0]).toMatchObject({
+        code: 'provider_configuration',
+        status: 401,
+        providerRequestId: 'google-auth-request',
+      });
+      expect(errors[1]).toMatchObject({
+        code: 'provider_rate_limited',
+        status: 429,
+        providerRequestId: 'google-rate-request',
+        retryAfterSeconds: 13,
+      });
+      expect(errors[2]).toMatchObject({
+        code: 'provider_configuration',
+        status: 403,
+        providerRequestId: 'vertex-auth-request',
+      });
+      expect(errors[3]).toMatchObject({
+        code: 'provider_unavailable',
+        status: 503,
+        providerRequestId: 'vertex-down-request',
+        retryAfterSeconds: 17,
+      });
+      const serialized = JSON.stringify(errors);
+      expect(serialized).not.toContain('SENTINEL_');
+      for (const error of errors) {
+        expect(error).not.toHaveProperty('cause');
+        expect(causeChainText(error)).not.toContain('SENTINEL_');
+      }
+    } finally {
+      await Promise.all(servers.map(async (server) => server.close()));
+    }
+  });
+
+  it('does not reuse an earlier Google HTTP response when its final Pi retry fails at transport', async () => {
+    let attempts = 0;
+    const server = createServer((_request, response) => {
+      attempts += 1;
+      if (attempts === 1) {
+        response.writeHead(429, {
+          'content-type': 'application/json',
+          'x-request-id': 'stale-google-request',
+        });
+        response.end(JSON.stringify({
+          error: {
+            code: 429,
+            status: 'RESOURCE_EXHAUSTED',
+            message: 'SENTINEL_STALE_GOOGLE_BODY',
+          },
+        }));
+        return;
+      }
+      response.destroy();
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', () => resolve());
+    });
+    const address = server.address() as AddressInfo;
+    const adapter = adapterForLocalProvider(googleProvider(), `http://127.0.0.1:${address.port}`);
+    try {
+      const error = await adapter.complete(baseInput({ maxAttempts: 2 })).catch((caught: unknown) => caught);
+
+      expect(attempts).toBe(2);
+      expect(error).toMatchObject({
+        code: 'provider_transport',
+        status: undefined,
+        providerRequestId: undefined,
+      });
+      expect(error).not.toHaveProperty('cause');
+      expect(causeChainText(error)).not.toContain('SENTINEL_STALE_GOOGLE_BODY');
+    } finally {
+      await closeServer(server);
+    }
+  });
+
+  it('resolves and refreshes real Pi OAuth auth exactly once per adapter request', async () => {
+    const providerId = 'oauth-refresh-provider';
+    const model = setupModel(providerId, 'setup-api');
+    const credentials = new InMemoryCredentialStore();
+    await credentials.modify(providerId, async () => ({
+      type: 'oauth',
+      refresh: 'refresh-token',
+      access: 'expired-access',
+      expires: 0,
+    }));
+    let refreshCalls = 0;
+    let toAuthCalls = 0;
+    const models = createModels({ credentials });
+    models.setProvider(createProvider({
+      id: providerId,
+      auth: {
+        oauth: {
+          name: 'Test OAuth',
+          login: async () => { throw new Error('Login is not used by this test.'); },
+          refresh: async (credential) => {
+            refreshCalls += 1;
+            return {
+              ...credential,
+              access: `refreshed-access-${refreshCalls}`,
+              expires: Date.now() + 60_000,
+            };
+          },
+          toAuth: async (credential) => {
+            toAuthCalls += 1;
+            return { apiKey: credential.access };
+          },
+        },
+      },
+      models: [model],
+      api: setupStreams,
+    }));
+    const adapter = new PiProviderAdapter({ models, providerId, modelId: model.id });
+
+    await expect(adapter.complete(baseInput())).resolves.toMatchObject({ content: 'ok' });
+    await expect(credentials.read(providerId)).resolves.toMatchObject({ access: 'refreshed-access-1' });
+    expect(refreshCalls).toBe(1);
+    expect(toAuthCalls).toBe(1);
   });
 
   it('maps a real Pi Models missing-auth setup failure to provider configuration', async () => {

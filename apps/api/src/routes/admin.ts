@@ -1,6 +1,7 @@
 import { Type } from '@sinclair/typebox';
 import type { FastifyInstance } from 'fastify';
 import type { HarnessApplication } from '../../../../packages/application/src/index.js';
+import type { ProviderModelSummary } from '../../../../packages/contracts/src/providers.js';
 import {
   DocumentTemplateListSchema,
   DocumentTemplateMutationSchema,
@@ -138,6 +139,12 @@ export function registerAdminRoutes(server: FastifyInstance, app: HarnessApplica
       const params = request.params as { providerId: string };
       const body = request.body as { apiKey: string };
       const summary = await app.providerConfig.putProviderCredential(params.providerId, body.apiKey);
+      // §catalog: log models to catalog immediately on authentication (spec 2026-08-22)
+      try {
+        const canonical = canonicalProviderId(params.providerId);
+        const models = await app.providerConfig.listProviderModels(canonical);
+        if (models.length) app.catalog.upsert(canonical, models);
+      } catch {}
       return summary;
     } catch (error) {
       const view = mapProviderError(error); reply.raw.statusCode = view.status; return reply.send({ error:{ code: view.code, message: view.message, request_id: request.id, details: view.details }});
@@ -145,12 +152,12 @@ export function registerAdminRoutes(server: FastifyInstance, app: HarnessApplica
   });
 
   // DELETE /api/v1/providers/:providerId/credential — deterministic 204, uses canonicalProviderId
-  server.delete('/api/v1/providers/:providerId/credential', { config:{securityClass:'operator'}, schema:{ params:ProviderParamsSchema, response:{204:{type:'object'},403:ErrorResponseSchema,404:ErrorResponseSchema}}}, async (request, reply) => {
+  server.delete('/api/v1/providers/:providerId/credential', { config:{securityClass:'operator'}, schema:{ params:ProviderParamsSchema, response:{204:{type:'null'},403:ErrorResponseSchema,404:ErrorResponseSchema}}}, async (request, reply) => {
     try {
       const params = request.params as { providerId: string };
       const canonical = canonicalProviderId(params.providerId);
       await app.providerConfig.deleteProviderCredential(canonical);
-      reply.raw.statusCode = 204; return reply.send();
+      return reply.code(204).send();
     } catch (error) {
       const view = mapProviderError(error); reply.raw.statusCode = view.status; return reply.send({ error:{ code: view.code, message: view.message, request_id: request.id, details: view.details }});
     }
@@ -189,15 +196,9 @@ export function registerAdminRoutes(server: FastifyInstance, app: HarnessApplica
       let models: Array<{ id:string; name:string; api:string; contextWindow:number; maxTokens:number; reasoning:boolean }> = [];
       try { models = await app.providerConfig.listProviderModels(params.providerId); } catch {}
       const refreshedAt = new Date().toISOString();
-      // §catalog: if provider is authenticated, refresh should also sync catalog
+      // §catalog: if provider is authenticated, refresh should also sync catalog via service
       if (models.length && app.providerConfig.isAuthenticated(canonicalId)) {
-        try {
-          const raw = app.store.setting('model.catalog')?.value ?? '{}';
-          let catalog: Record<string, typeof models> = {};
-          try { const parsed = JSON.parse(raw); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) catalog = parsed as Record<string, typeof models>; } catch {}
-          catalog[canonicalId] = models;
-          app.store.setSetting('model.catalog', JSON.stringify(catalog), new Date().toISOString());
-        } catch {}
+        try { app.catalog.upsert(canonicalId, models as unknown as ProviderModelSummary[]); } catch {}
       }
       return { models, refreshedAt, stale: errorSummary !== null, error: errorSummary };
     } catch (error) {
@@ -237,6 +238,18 @@ export function registerAdminRoutes(server: FastifyInstance, app: HarnessApplica
     try {
       const body = request.body as { baseUrl:string; modelId:string; modelName?:string; protocol:'auto'|'openai-responses'|'openai-completions'; apiKey?:string };
       const summary = await app.providerConfig.configureCustomProvider(body);
+      // §catalog: custom provider's model is explicit, not discovered — upsert single entry
+      try {
+        const model: ProviderModelSummary = {
+          id: body.modelId,
+          name: body.modelName ?? body.modelId,
+          api: body.protocol === 'openai-completions' ? 'openai-completions' : 'openai-responses',
+          contextWindow: 128_000,
+          maxTokens: 4096,
+          reasoning: false,
+        };
+        app.catalog.upsert('custom-openai', [model]);
+      } catch {}
       return summary;
     } catch (error) {
       const view = mapProviderError(error); reply.raw.statusCode = view.status; return reply.send({ error:{ code: view.code, message: view.message, request_id: request.id, details: view.details }});
@@ -253,6 +266,16 @@ export function registerAdminRoutes(server: FastifyInstance, app: HarnessApplica
       const body = request.body as { modelId?: string; mode?: string; mockProfile?: string; reasoningEffort?: string };
       if (typeof body.modelId === 'string') {
         const result = await app.providerConfig.probeProviderCapabilities(params.providerId, { modelId: body.modelId });
+        // §catalog: explicit probes also log models to catalog on success
+        try {
+          if ((result as { connected?: boolean; models?: ProviderModelSummary[] }).connected) {
+            const probedModels = (result as { models?: ProviderModelSummary[] }).models;
+            if (probedModels?.length) {
+              const canonical = canonicalProviderId(params.providerId);
+              app.catalog.upsert(canonical, probedModels);
+            }
+          }
+        } catch {}
         return result;
       }
       if (body.mode === 'mock') {

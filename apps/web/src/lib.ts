@@ -49,7 +49,12 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   // a build without VITE_OPERATOR_TOKEN fails closed at bootstrap
   // (main.tsx). There is no view header: no public application mode exists.
   const token = operatorToken();
-  const headers = { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(init?.headers as Record<string, string> | undefined) };
+  const hasBody = init?.body !== undefined && init.body !== null && String(init.body).length > 0;
+  const headers: Record<string, string> = {
+    ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...((init?.headers as Record<string, string> | undefined) ?? {}),
+  };
   const response = await fetch(path, { ...init, headers });
   if (!response.ok) {
     const raw = await response.text();
@@ -62,7 +67,9 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new Error(message);
   }
-  return response.json() as Promise<T>;
+  if (response.status === 204 || response.headers.get('content-length') === '0') return undefined as T;
+  const text = await response.text();
+  return (text ? (JSON.parse(text) as T) : (undefined as T));
 }
 
 export function title(value: string | undefined): string {

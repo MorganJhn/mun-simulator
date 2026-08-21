@@ -258,74 +258,86 @@ export function SettingsPage({ settings, providers, draft, dirty, notice, probeR
     return () => window.clearTimeout(noticeTimer.current);
   }, [notice, dirty]);
 
-  // Canonical provider selection
-  const selectedProviderId = draft.provider.id ?? settings?.provider.id ?? providers[0]?.id ?? 'opencode-go';
-  const selectedProvider = providers.find((p) => p.id === selectedProviderId) ?? providers[0];
-  const isCustom = selectedProviderId === 'custom-openai';
-
-  // Credential per selected provider
-  const credentialSource = selectedProvider?.credential.source ?? 'none';
-  const credentialConfigured = selectedProvider?.credential.configured ?? false;
-  const [credentialInput, setCredentialInput] = useState('');
-  const [credentialVisible, setCredentialVisible] = useState(false);
-  // clear input when switching provider
-  useEffect(() => { setCredentialInput(''); setCredentialVisible(false); }, [selectedProviderId]);
-
-  // Models via canonical GET /models (legacy per-provider) and catalog (authenticated grouped)
-  const modelsQuery = useProviderModels(selectedProviderId);
-  const availableModels: ProviderModelSummary[] | undefined = modelsQuery.data;
-  const modelOptions = availableModels?.length ? availableModels.map((m) => ({ value: m.id, label: `${m.name} (${m.id})` })) : null;
+  // ---- Provider auth: authenticated list + authenticate new ----
+  // Derive authenticated vs unauthenticated from provider summaries.
+  // Custom provider is handled separately (form always visible).
+  const builtinProviders = providers.filter((p) => p.id !== 'custom-openai');
+  const authenticated = builtinProviders.filter((p) => p.credential.configured);
+  const unauthenticated = builtinProviders.filter((p) => !p.credential.configured);
+  const customProvider = providers.find((p) => p.id === 'custom-openai');
+  // Catalog for model counts
   const catalogQuery = useModelCatalog();
   const catalogProviders = catalogQuery.data?.providers ?? [];
   const catalogFlat = catalogProviders.flatMap((p) => p.models.map((m) => ({ value: m.id, label: `${p.providerName} — ${m.name} (${m.id})`, providerId: p.providerId })));
-  // Reasoning via canonical GET /models/:id/reasoning-levels
-  const reasoningQuery = useReasoningLevels(selectedProviderId, draft.provider.model || availableModels?.[0]?.id);
+  const catalogByProvider = new Map(catalogProviders.map((p) => [p.providerId, p.models]));
+
+  // For invocation defaults we keep a legacy selectedProviderId for reasoning endpoint.
+  // Default to draft provider, then first authenticated, then first builtin.
+  const selectedProviderId = draft.provider.id ?? settings?.provider.id ?? authenticated[0]?.id ?? builtinProviders[0]?.id ?? 'opencode-go';
+  const selectedProvider = providers.find((p) => p.id === selectedProviderId) ?? providers[0];
+  const isCustomSelected = selectedProviderId === 'custom-openai';
+
+  // Reasoning for legacy global defaults
+  const modelsQuery = useProviderModels(isCustomSelected ? undefined : selectedProviderId);
+  const availableModels: ProviderModelSummary[] | undefined = modelsQuery.data;
+  const reasoningQuery = useReasoningLevels(isCustomSelected ? undefined : selectedProviderId, draft.provider.model || availableModels?.[0]?.id);
   const reasoningLevels = reasoningQuery.data;
-  const reasoningOptions = (reasoningLevels && reasoningLevels.length ? reasoningLevels : (isCustom ? ['off', 'minimal', 'low', 'medium', 'high'] : ['low', 'medium', 'high'])).map((v) => ({ value: v, label: v }));
-  // ensure current reasoning is present
+  const reasoningOptions = (reasoningLevels && reasoningLevels.length ? reasoningLevels : (isCustomSelected ? ['off', 'minimal', 'low', 'medium', 'high'] : ['low', 'medium', 'high'])).map((v) => ({ value: v, label: v }));
   if (draft.provider.reasoningEffort && !reasoningOptions.some((o) => o.value === draft.provider.reasoningEffort)) {
     reasoningOptions.unshift({ value: draft.provider.reasoningEffort, label: `${draft.provider.reasoningEffort} (current)` });
   }
-  if (isCustom && modelOptions && draft.provider.model && !modelOptions.some((o) => o.value === draft.provider.model)) {
-    modelOptions.push({ value: draft.provider.model, label: `${draft.provider.model} (current)` });
-  } else if (!isCustom && modelOptions && draft.provider.model && !modelOptions.some((o) => o.value === draft.provider.model)) {
-    // keep current model even if not in list
-    modelOptions.push({ value: draft.provider.model, label: `${draft.provider.model} (current)` });
-  }
 
-  // Custom provider local state
-  const [customBaseUrl, setCustomBaseUrl] = useState(selectedProvider?.baseUrl ?? 'http://localhost:11434/v1');
+  // Authenticate new provider local state
+  const [newProviderId, setNewProviderId] = useState<string>(unauthenticated[0]?.id ?? builtinProviders[0]?.id ?? 'openai');
+  const [newCredentialInput, setNewCredentialInput] = useState('');
+  const [newCredentialVisible, setNewCredentialVisible] = useState(false);
+  useEffect(() => {
+    // keep dropdown in sync when provider list changes (e.g., after auth)
+    if (unauthenticated.length && !unauthenticated.some((p) => p.id === newProviderId)) {
+      const next = unauthenticated[0]?.id;
+      if (next) setNewProviderId(next);
+    }
+  }, [unauthenticated, newProviderId]);
+  useEffect(() => { setNewCredentialInput(''); setNewCredentialVisible(false); }, [newProviderId]);
+  // Per-provider credential update state for authenticated cards
+  const [updateInputs, setUpdateInputs] = useState<Record<string, string>>({});
+  const [updateVisible, setUpdateVisible] = useState<Record<string, boolean>>({});
+
+  // Per-provider probe ack
+  const [probeAckByProvider, setProbeAckByProvider] = useState<Record<string, boolean>>({});
+
+
+  // Custom provider local state (always visible, not tied to adapter selection)
+  const [customBaseUrl, setCustomBaseUrl] = useState(customProvider?.baseUrl ?? 'http://localhost:11434/v1');
   const [customModelId, setCustomModelId] = useState(draft.provider.model || 'llama3.1:8b');
   const [customModelName, setCustomModelName] = useState(draft.provider.model || 'llama3.1:8b');
   const [customProtocol, setCustomProtocol] = useState<CustomProviderMutation['protocol']>('auto');
   const [customApiKey, setCustomApiKey] = useState('');
   const [customApiKeyVisible, setCustomApiKeyVisible] = useState(false);
-
   useEffect(() => {
-    if (isCustom) {
-      setCustomBaseUrl(selectedProvider?.baseUrl ?? 'http://localhost:11434/v1');
-      // if draft model differs from provider model, reflect
-      if (draft.provider.model) {
-        setCustomModelId(draft.provider.model);
-        setCustomModelName(draft.provider.model);
-      }
-    }
-  }, [isCustom, selectedProvider?.baseUrl, draft.provider.model]);
+    if (customProvider?.baseUrl) setCustomBaseUrl(customProvider.baseUrl);
+  }, [customProvider?.baseUrl]);
 
-  // Probe acknowledgment
-  const [probeAck, setProbeAck] = useState(false);
-  useEffect(() => { setProbeAck(false); }, [selectedProviderId, draft.provider.model]);
-  const effectiveModels = availableModels;
-  const draftModelValid = effectiveModels?.some((m) => m.id === draft.provider.model);
-  const probeModelId = isCustom ? customModelId.trim() || draft.provider.model || effectiveModels?.[0]?.id || '' : draftModelValid ? draft.provider.model : effectiveModels?.[0]?.id || draft.provider.model || '';
-
-  const handleProbe = () => {
-    if (!probeAck) return;
-    onProbe(selectedProviderId, probeModelId);
+  const handleSaveNewCredential = () => {
+    const key = newCredentialInput.trim();
+    if (!key) return;
+    onSaveCredential(newProviderId, key);
+    setNewCredentialInput('');
+    setNewCredentialVisible(false);
   };
 
-  const handleRefresh = () => {
-    onRefreshModels(selectedProviderId);
+  const handleProbeFor = (providerId: string) => {
+    const ack = probeAckByProvider[providerId];
+    if (!ack) return;
+    // pick model to probe: first catalog model for that provider, else draft model, else first available
+    const catalogModels = catalogByProvider.get(providerId);
+    const probeModelId = catalogModels?.[0]?.id ?? (selectedProviderId === providerId ? draft.provider.model : undefined) ?? availableModels?.[0]?.id ?? '';
+    if (!probeModelId) return;
+    onProbe(providerId, probeModelId);
+  };
+
+  const handleRefreshFor = (providerId: string) => {
+    onRefreshModels(providerId);
   };
 
   const handleSaveCustom = () => {
@@ -338,7 +350,6 @@ export function SettingsPage({ settings, providers, draft, dirty, notice, probeR
       ...(customApiKey.trim() ? { apiKey: customApiKey.trim() } : {}),
     };
     onConfigureCustom(input);
-    // also update draft to reflect custom selection
     onProvider('id', 'custom-openai');
     onProvider('model', input.modelId);
   };
@@ -360,18 +371,8 @@ export function SettingsPage({ settings, providers, draft, dirty, notice, probeR
     )
   ) : null;
 
-  // For non-custom, probe requires credential unless keyless custom; for custom, probe always allowed (keyless)
-  const probeRequiresCredential = !isCustom && !credentialConfigured && selectedProvider?.credential.source !== 'environment';
-  // But we still allow probe to be attempted? Spec says keyless custom can probe without credential, builtin may still probe but UI may disable? We'll allow builtin probe only if configured, otherwise disabled tooltip.
-  const probeButton = (
-    <button type="button" className="btn" data-testid="probe-button" onClick={handleProbe} disabled={pending === 'probe' || !probeAck || (probeRequiresCredential && !isCustom)}>
-      <Radio size={14} />{pending === 'probe' ? `Testing… ${probeElapsed}s` : 'Test connection'}
-    </button>
-  );
-
-  const providerTrailing = probeRequiresCredential && !isCustom ? (
-    <Tip label="Provider key unavailable — add a key below or set the environment variable.">{probeButton}</Tip>
-  ) : probeButton;
+  // For non-custom, probe requires credential unless keyless custom
+  const anyAuthenticated = authenticated.length > 0;
 
   return (
     <section className="settings-page" aria-labelledby="settings-title">
@@ -401,106 +402,150 @@ export function SettingsPage({ settings, providers, draft, dirty, notice, probeR
 
         <div className="settings-form" aria-label="Settings form">
           <section id="provider-settings" className="settings-section">
-            <SectionHeader title="Provider" detail="Connection details for provider-backed runs. Refresh fetches models via POST /api/v1/providers/:id/models/refresh; Test connection may incur provider charges. Models are configured in the Models section below." trailing={providerTrailing} />
+            <SectionHeader title="Provider" detail="Manage authenticated providers. Authenticating a provider immediately saves its models to the catalog — they appear in Models below without a separate refresh. Refresh re-fetches; Test connection may incur provider charges." />
 
-            {credentialConfigured === false && !isCustom ? (
-              <InlineNotice tone="warning" title="Provider key unavailable">
-                Enter an API key below, or provide the environment variable for {selectedProvider?.title ?? selectedProviderId} before starting provider runs.
-              </InlineNotice>
-            ) : null}
+            {/* Authenticated list */}
+            <div className="settings-subsection">
+              <h3 className="settings-subsection__title">Authenticated providers</h3>
+              <p className="settings-subsection__description">Providers with a saved credential. Their models are in the catalog and available for runs. Remove a credential to de-authenticate — catalog entries remain but are filtered from pickers.</p>
+              {authenticated.length === 0 ? (
+                <InlineNotice tone="info" title="No authenticated providers">Authenticate a provider below to populate the catalog.</InlineNotice>
+              ) : (
+                <div className="settings-provider-cards" data-testid="authenticated-list">
+                  {authenticated.map((p) => {
+                    const models = catalogByProvider.get(p.id) ?? [];
+                    const updateKey = updateInputs[p.id] ?? '';
+                    const visible = updateVisible[p.id] ?? false;
+                    const ack = probeAckByProvider[p.id] ?? false;
+                    return (
+                      <div key={p.id} className="settings-credential settings-provider-card" aria-label={`Provider ${p.title}`}>
+                        <div className="settings-credential__heading">
+                          <span className="settings-credential__title">{p.title} <span className="settings-provider-card__id">({p.id})</span></span>
+                          <span className={`settings-credential__source is-${p.credential.source}`}>{p.credential.source === 'environment' ? 'Environment' : 'Settings'}</span>
+                        </div>
+                        <p className="settings-credential__description" style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+                          <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--text-muted)' }}>{p.baseUrl || '—'}</span>
+                          <span>{models.length} model(s) in catalog</span>
+                          {p.credential.updatedAt ? <span>Updated {new Date(p.credential.updatedAt).toLocaleDateString()}</span> : null}
+                        </p>
+                        {models.length ? <p className="settings-credential__description" style={{ fontSize: 12 }}>{models.slice(0, 4).map((m) => m.name).join(', ')}{models.length > 4 ? ` +${models.length - 4} more` : ''}</p> : <p className="settings-credential__description" style={{ fontSize: 12, fontStyle: 'italic' }}>No catalog models yet — refresh to fetch.</p>}
+                        <div className="settings-credential__actions" style={{ flexWrap: 'wrap' }}>
+                          <button type="button" className="btn" data-testid={`refresh-${p.id}`} onClick={() => handleRefreshFor(p.id)} disabled={pending === 'refresh'}><RefreshCw size={14} />{pending === 'refresh' ? 'Refreshing…' : 'Refresh models'}</button>
+                          {p.credential.source === 'settings' ? (
+                            <button type="button" className="btn" data-testid={`credential-remove-${p.id}`} disabled={pending === 'credential'} onClick={() => onDeleteCredential(p.id)}><Trash2 size={14} />Remove credential</button>
+                          ) : null}
+                          <label className="settings-probe-ack" style={{ marginLeft: 8 }}>
+                            <input type="checkbox" data-testid={`probe-acknowledge-${p.id}`} checked={ack} onChange={(e) => setProbeAckByProvider((prev) => ({ ...prev, [p.id]: e.target.checked }))} />
+                            <span>Charge ack</span>
+                          </label>
+                          <button type="button" className="btn" data-testid={`probe-${p.id}`} onClick={() => handleProbeFor(p.id)} disabled={pending === 'probe' || !ack}><Radio size={14} />{pending === 'probe' ? `Testing… ${probeElapsed}s` : 'Test connection'}</button>
+                        </div>
+                        {/* Update credential inline */}
+                        <label className="field settings-field settings-field--credential" style={{ marginTop: 8 }}>
+                          <span className="settings-field__label">Update API key</span>
+                          <span className="settings-field__control settings-field__control--secret">
+                            <input
+                              type={visible ? 'text' : 'password'}
+                              value={updateKey}
+                              autoComplete="off"
+                              spellCheck={false}
+                              placeholder={`New ${p.title} API key`}
+                              aria-label={`Update credential for ${p.title}`}
+                              data-testid={`credential-input-${p.id}`}
+                              onChange={(e) => setUpdateInputs((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                            />
+                            <button type="button" className="settings-credential__reveal" aria-label={visible ? 'Hide value' : 'Show value'} onClick={() => setUpdateVisible((prev) => ({ ...prev, [p.id]: !prev[p.id] }))}>
+                              {visible ? <EyeOff size={15} /> : <Eye size={15} />}
+                            </button>
+                          </span>
+                        </label>
+                        <div className="settings-credential__actions">
+                          <button type="button" className="btn btn--primary" data-testid={`credential-save-${p.id}`} disabled={updateKey.trim() === '' || pending === 'credential'} onClick={() => { onSaveCredential(p.id, updateKey.trim()); setUpdateInputs((prev) => ({ ...prev, [p.id]: '' })); }}><Save size={14} />{pending === 'credential' ? 'Saving…' : 'Save new key'}</button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
 
-            <div className="field-grid settings-provider-grid">
-              <SelectField label="Adapter" value={selectedProviderId} options={providers.map((p) => ({ value: p.id, label: p.title }))} onChange={(value) => onProvider('id', value)} ariaLabel="Model provider adapter" testId="provider-select" />
-              {!isCustom ? (
-                <TextField label="Endpoint" wide value={selectedProvider?.baseUrl ?? settings?.provider.endpoint ?? ''} readOnly ariaLabel="Provider endpoint" testId="builtin-endpoint" />
-              ) : null}
-              {isCustom ? (
-                <>
-                  <TextField label="Base URL" wide value={customBaseUrl} onChange={setCustomBaseUrl} ariaLabel="Custom base URL" testId="custom-base-url" />
-                  <TextField label="Model ID" value={customModelId} onChange={setCustomModelId} ariaLabel="Custom model ID" testId="custom-model-id" />
-                  <TextField label="Model name" value={customModelName} onChange={setCustomModelName} ariaLabel="Custom model name" testId="custom-model-name" placeholder="Optional display name" />
-                  <SelectField label="Protocol" value={customProtocol} options={[{ value: 'auto', label: 'auto' }, { value: 'openai-responses', label: 'openai-responses (Responses)' }, { value: 'openai-completions', label: 'openai-completions (Chat Completions)' }]} onChange={(v) => setCustomProtocol(v as CustomProviderMutation['protocol'])} ariaLabel="Custom protocol" testId="custom-protocol-select" />
-                  <label className="field settings-field">
-                    <span className="settings-field__label">API key (optional)</span>
-                    <span className="settings-field__control settings-field__control--secret">
-                      <input type={customApiKeyVisible ? 'text' : 'password'} value={customApiKey} placeholder="Optional — leave empty for keyless" aria-label="Custom API key" data-testid="custom-api-key-input" autoComplete="off" spellCheck={false} onChange={(e) => setCustomApiKey(e.target.value)} />
-                      <button type="button" className="settings-credential__reveal" aria-label={customApiKeyVisible ? 'Hide value' : 'Show value'} onClick={() => setCustomApiKeyVisible((c) => !c)}>
-                        {customApiKeyVisible ? <EyeOff size={15} /> : <Eye size={15} />}
-                      </button>
-                    </span>
-                  </label>
-                  <div className="settings-credential__actions" style={{ alignSelf: 'end' }}>
-                    <button type="button" className="btn btn--primary" data-testid="custom-save" onClick={handleSaveCustom}><Save size={14} />Save custom provider</button>
+            {/* Authenticate new */}
+            <div className="settings-subsection" style={{ marginTop: 24 }}>
+              <h3 className="settings-subsection__title">Authenticate new provider</h3>
+              {unauthenticated.length === 0 && anyAuthenticated ? (
+                <InlineNotice tone="info" title="All installed providers authenticated">Every known provider already has a credential. Add a custom OpenAI-compatible provider below if you need another.</InlineNotice>
+              ) : (
+                <div className="settings-credential" aria-label="Authenticate provider">
+                  <div className="field-grid" style={{ gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                    <SelectField label="Provider" value={newProviderId} options={unauthenticated.length ? unauthenticated.map((p) => ({ value: p.id, label: p.title })) : builtinProviders.map((p) => ({ value: p.id, label: p.title }))} onChange={(v) => setNewProviderId(v)} ariaLabel="Provider to authenticate" testId="provider-select" />
+                    <label className="field settings-field">
+                      <span className="settings-field__label">API key</span>
+                      <span className="settings-field__control settings-field__control--secret">
+                        <input
+                          type={newCredentialVisible ? 'text' : 'password'}
+                          value={newCredentialInput}
+                          autoComplete="off"
+                          spellCheck={false}
+                          placeholder={`Enter ${builtinProviders.find((p) => p.id === newProviderId)?.title ?? newProviderId} API key`}
+                          aria-label="New provider credential"
+                          data-testid="credential-input"
+                          onChange={(e) => setNewCredentialInput(e.target.value)}
+                        />
+                        <button type="button" className="settings-credential__reveal" aria-label={newCredentialVisible ? 'Hide value' : 'Show value'} onClick={() => setNewCredentialVisible((c) => !c)}>
+                          {newCredentialVisible ? <EyeOff size={15} /> : <Eye size={15} />}
+                        </button>
+                      </span>
+                    </label>
                   </div>
-                </>
-              ) : null}
-              {isCustom ? (
-                <TextField label="Model" value={draft.provider.model} onChange={(v) => onProvider('model', v)} ariaLabel="Provider model" testId="model-input" />
-              ) : null}
-              <SelectField label={reasoningQuery.isLoading ? 'Reasoning (loading…)' : 'Reasoning'} value={draft.provider.reasoningEffort} options={reasoningOptions} onChange={(v) => onProvider('reasoningEffort', v)} ariaLabel="Reasoning effort" testId="reasoning-select" />
-              <NumericField label="Call timeout" value={draft.provider.timeoutSeconds} min={1} max={600} unit="seconds" onChange={(v) => onProvider('timeoutSeconds', v)} ariaLabel="Provider timeout seconds" testId="timeout-input" />
-              <NumericField label="Opportunity timeout" value={draft.provider.opportunityTimeoutSeconds} min={1} max={3600} unit="seconds" onChange={(v) => onProvider('opportunityTimeoutSeconds', v)} ariaLabel="Opportunity timeout seconds" testId="opportunity-timeout-input" />
+                  <div className="settings-credential__actions" style={{ marginTop: 8 }}>
+                    <button type="button" className="btn btn--primary" data-testid="credential-save" disabled={newCredentialInput.trim() === '' || pending === 'credential'} onClick={handleSaveNewCredential}><Save size={14} />{pending === 'credential' ? 'Authenticating…' : 'Authenticate'}</button>
+                    <Tip label="Saves the key and logs models to the catalog. The provider will appear in Authenticated providers immediately."><span className="settings-field__helper">Auth saves models to catalog</span></Tip>
+                  </div>
+                  {unauthenticated.find((p) => p.id === newProviderId) ? <p className="settings-credential__description">Will authenticate {builtinProviders.find((p) => p.id === newProviderId)?.title ?? newProviderId} and cache its models.</p> : null}
+                </div>
+              )}
             </div>
 
-            {/* Per-selected provider credential */}
-            <div className="settings-credential" aria-label={`Credential for ${selectedProvider?.title ?? selectedProviderId}`}>
-              <div className="settings-credential__heading">
-                <span className="settings-credential__title">Credential for {selectedProvider?.title ?? selectedProviderId}</span>
-                {credentialSource !== 'none' ? (
-                  <span className={`settings-credential__source is-${credentialSource}`}>{credentialSource === 'environment' ? 'Environment' : 'Settings'}</span>
-                ) : <span className="settings-credential__source is-none">Not configured</span>}
+            {/* Custom provider — always visible, independent of adapter selection */}
+            <div className="settings-subsection" style={{ marginTop: 24 }}>
+              <h3 className="settings-subsection__title">Custom OpenAI-compatible provider</h3>
+              <p className="settings-subsection__description">Optional single custom endpoint. Saving it authenticates custom-openai and logs its model to the catalog. Leave empty if you don’t need it.</p>
+              <div className="field-grid settings-provider-grid">
+                <TextField label="Base URL" wide value={customBaseUrl} onChange={setCustomBaseUrl} ariaLabel="Custom base URL" testId="custom-base-url" />
+                <TextField label="Model ID" value={customModelId} onChange={setCustomModelId} ariaLabel="Custom model ID" testId="custom-model-id" />
+                <TextField label="Model name" value={customModelName} onChange={setCustomModelName} ariaLabel="Custom model name" testId="custom-model-name" placeholder="Optional display name" />
+                <SelectField label="Protocol" value={customProtocol} options={[{ value: 'auto', label: 'auto' }, { value: 'openai-responses', label: 'openai-responses (Responses)' }, { value: 'openai-completions', label: 'openai-completions (Chat Completions)' }]} onChange={(v) => setCustomProtocol(v as CustomProviderMutation['protocol'])} ariaLabel="Custom protocol" testId="custom-protocol-select" />
+                <label className="field settings-field">
+                  <span className="settings-field__label">API key (optional)</span>
+                  <span className="settings-field__control settings-field__control--secret">
+                    <input type={customApiKeyVisible ? 'text' : 'password'} value={customApiKey} placeholder="Optional — leave empty for keyless" aria-label="Custom API key" data-testid="custom-api-key-input" autoComplete="off" spellCheck={false} onChange={(e) => setCustomApiKey(e.target.value)} />
+                    <button type="button" className="settings-credential__reveal" aria-label={customApiKeyVisible ? 'Hide value' : 'Show value'} onClick={() => setCustomApiKeyVisible((c) => !c)}>
+                      {customApiKeyVisible ? <EyeOff size={15} /> : <Eye size={15} />}
+                    </button>
+                  </span>
+                </label>
+                <div className="settings-credential__actions" style={{ alignSelf: 'end' }}>
+                  <button type="button" className="btn btn--primary" data-testid="custom-save" onClick={handleSaveCustom}><Save size={14} />Save custom provider</button>
+                </div>
               </div>
-              <p className="settings-credential__description">
-                {credentialSource === 'environment' ? 'Configured via API process environment — value not shown. Save to override with settings-stored key.' : credentialSource === 'settings' ? 'Configured in settings — value not shown.' : 'No credential configured for this provider.'}
-              </p>
-              <label className="field settings-field settings-field--credential">
-                <span className="settings-field__label">API key</span>
-                <span className="settings-field__control settings-field__control--secret">
-                  <input
-                    type={credentialVisible ? 'text' : 'password'}
-                    value={credentialInput}
-                    autoComplete="off"
-                    spellCheck={false}
-                    placeholder={isCustom ? 'Optional — leave empty for keyless' : `Enter ${selectedProvider?.title ?? selectedProviderId} API key`}
-                    aria-label="Provider credential"
-                    data-testid="credential-input"
-                    onChange={(e) => setCredentialInput(e.target.value)}
-                  />
-                  <button type="button" className="settings-credential__reveal" aria-label={credentialVisible ? 'Hide value' : 'Show value'} onClick={() => setCredentialVisible((c) => !c)}>
-                    {credentialVisible ? <EyeOff size={15} /> : <Eye size={15} />}
-                  </button>
-                </span>
-              </label>
-              <div className="settings-credential__actions">
-                <button type="button" className="btn btn--primary" data-testid="credential-save" disabled={credentialInput.trim() === '' || pending === 'credential'} onClick={() => { onSaveCredential(selectedProviderId, credentialInput.trim()); setCredentialInput(''); setCredentialVisible(false); }}>
-                  <Save size={14} />{pending === 'credential' ? 'Saving…' : 'Save credential'}
-                </button>
-                {credentialSource === 'settings' ? (
-                  <button type="button" className="btn" data-testid="credential-remove" disabled={pending === 'credential'} onClick={() => onDeleteCredential(selectedProviderId)}>
-                    <Trash2 size={14} />Remove credential
-                  </button>
-                ) : null}
+              {customProvider?.credential.configured ? <p className="settings-credential__description" style={{ marginTop: 8 }}>Custom provider is authenticated — its model is in the catalog.</p> : null}
+            </div>
+
+            {/* Invocation defaults — kept for compatibility, not tied to adapter selection */}
+            <div className="settings-subsection" style={{ marginTop: 24 }}>
+              <h3 className="settings-subsection__title">Invocation defaults</h3>
+              <p className="settings-subsection__description">Global provider invocation settings for new runs. Per-provider model selection is in Models below.</p>
+              <div className="field-grid settings-provider-grid">
+                <SelectField label="Default adapter (for timeout context)" value={selectedProviderId} options={providers.map((p) => ({ value: p.id, label: `${p.title} ${p.credential.configured ? '✓' : ''}`.trim() }))} onChange={(value) => onProvider('id', value)} ariaLabel="Model provider adapter" testId="default-provider-select" />
+                <SelectField label={reasoningQuery.isLoading ? 'Reasoning (loading…)' : 'Reasoning'} value={draft.provider.reasoningEffort} options={reasoningOptions} onChange={(v) => onProvider('reasoningEffort', v)} ariaLabel="Reasoning effort" testId="reasoning-select" />
+                <NumericField label="Call timeout" value={draft.provider.timeoutSeconds} min={1} max={600} unit="seconds" onChange={(v) => onProvider('timeoutSeconds', v)} ariaLabel="Provider timeout seconds" testId="timeout-input" />
+                <NumericField label="Opportunity timeout" value={draft.provider.opportunityTimeoutSeconds} min={1} max={3600} unit="seconds" onChange={(v) => onProvider('opportunityTimeoutSeconds', v)} ariaLabel="Opportunity timeout seconds" testId="opportunity-timeout-input" />
               </div>
+              {selectedProvider?.baseUrl ? <p className="settings-credential__description">Endpoint for {selectedProvider.title}: <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}>{selectedProvider.baseUrl}</span></p> : null}
             </div>
 
-            <div className="settings-actions-row">
-              <button type="button" className="btn" data-testid="model-refresh" onClick={handleRefresh} disabled={pending === 'refresh'}>
-                <RefreshCw size={14} />{pending === 'refresh' ? 'Refreshing…' : 'Refresh models'}
-              </button>
-              <span className="settings-field__helper">Calls POST /api/v1/providers/:id/models/refresh</span>
-            </div>
-
-            {/* Billable probe warning */}
-            <div className="settings-probe-warning" data-testid="probe-warning">
-              <InlineNotice tone="warning" title="Billable probe">
-                Test connection calls the provider with a minimal inference request and may incur provider charges. Check the box to acknowledge.
-              </InlineNotice>
-              <label className="settings-probe-ack">
-                <input type="checkbox" data-testid="probe-acknowledge" checked={probeAck} onChange={(e) => setProbeAck(e.target.checked)} />
-                <span>I understand this may incur charges</span>
-              </label>
-            </div>
-            {providerProbe}
+            {/* Global probe result */}
+            {providerProbe ? <div style={{ marginTop: 12 }}>{providerProbe}</div> : null}
           </section>
             <section id="models-settings" className="settings-section" aria-label="Model defaults">
               <SectionHeader title="Models" detail="Default models for new runs — delegates, chair, and monitor. Each run can override these per-delegate or per-role at creation. Provider endpoint and credentials stay global; only the model varies." />
@@ -586,16 +631,16 @@ export function SettingsPage({ settings, providers, draft, dirty, notice, probeR
               items={[
                 { term: 'API address', detail: settings ? `${settings.runtime.host}:${settings.runtime.port}` : '—', mono: true },
                 { term: 'Provider adapter', detail: settings?.provider.id ?? selectedProviderId, mono: true },
-                { term: 'Credential status', detail: credentialConfigured ? (credentialSource === 'environment' ? 'Environment variable ready' : 'Stored in settings') : 'Credential missing' },
-                { term: 'Endpoint origin', detail: selectedProvider?.baseUrl ?? settings?.provider.endpoint ?? '—', mono: true },
-                ...(credentialSource === 'settings' && selectedProvider?.credential.updatedAt ? [{ term: 'Credential updated', detail: new Date(selectedProvider.credential.updatedAt).toLocaleString() }] : []),
+                { term: 'Credential status', detail: authenticated.length ? `${authenticated.length} authenticated` : (customProvider?.credential.configured ? 'Custom only' : 'No credential'), mono: false },
+                { term: 'Catalog models', detail: String(catalogFlat.length), mono: true },
+                ...(selectedProvider?.baseUrl ? [{ term: 'Default endpoint', detail: selectedProvider.baseUrl, mono: true }] : []),
               ]}
             />
             <div className="settings-runtime__note">
-              {credentialConfigured || isCustom ? (
-                <StatusIndicator tone="success" label="Provider ready" />
+              {authenticated.length || customProvider?.credential.configured ? (
+                <StatusIndicator tone="success" label="Provider ready" detail={`${catalogFlat.length} catalog model(s) from ${catalogProviders.length} provider(s)`} />
               ) : (
-                <StatusIndicator tone="warning" label="Key required" detail="Save an API key above to enable provider runs." />
+                <StatusIndicator tone="warning" label="Key required" detail="Authenticate a provider above to enable provider runs." />
               )}
             </div>
           </section>

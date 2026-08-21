@@ -15,6 +15,7 @@ import { useRun, useRunsRegistry, useScenarios, useSettings } from './api/runs-q
 import { useDocumentTemplates } from './api/template-queries.js';
 import { useExtensionCatalog } from './api/extension-queries.js';
 import { useProviders, providerKeys } from './api/provider-queries.js';
+import { catalogKeys } from './api/catalog-queries.js';
 import { runKeys, workspaceFamily, workspaceKeys } from './api/query-keys.js';
 import { useLiveRun } from './api/use-live-run.js';
 import type {
@@ -408,6 +409,8 @@ export function App() {
       setProbeResult(result);
       if (result.connected) {
         setSettingsNotice(`Probe connected via ${result.protocol} — ${result.models.length} model(s), reasoning: ${result.reasoningLevels.join(', ') || 'none'}.`);
+        void queryClient.invalidateQueries({ queryKey: catalogKeys.all });
+        void queryClient.invalidateQueries({ queryKey: providerKeys.models(providerId) });
       } else {
         setSettingsNotice(result.error ? `Probe failed: ${result.error.message}` : 'Probe failed.');
       }
@@ -425,6 +428,7 @@ export function App() {
       await request(`/api/v1/providers/${encodeURIComponent(providerId)}/credential`, { method: 'PUT', body: JSON.stringify({ apiKey }) });
       setSettingsNotice('Credential saved.');
       void queryClient.invalidateQueries({ queryKey: providerKeys.all });
+      void queryClient.invalidateQueries({ queryKey: catalogKeys.all });
       void queryClient.invalidateQueries({ queryKey: runKeys.settings });
     } catch (error) {
       setSettingsNotice(error instanceof Error ? error.message : 'The credential could not be saved.');
@@ -432,14 +436,14 @@ export function App() {
       setPending(undefined);
     }
   };
-
   const deleteCredential = async (providerId: string) => {
     setPending('credential');
     setSettingsNotice(undefined);
     try {
-      await request(`/api/v1/providers/${encodeURIComponent(providerId)}/credential`, { method: 'DELETE' });
+      await request<void>(`/api/v1/providers/${encodeURIComponent(providerId)}/credential`, { method: 'DELETE' });
       setSettingsNotice('Credential removed.');
       void queryClient.invalidateQueries({ queryKey: providerKeys.all });
+      void queryClient.invalidateQueries({ queryKey: catalogKeys.all });
       void queryClient.invalidateQueries({ queryKey: runKeys.settings });
     } catch (error) {
       setSettingsNotice(error instanceof Error ? error.message : 'The credential could not be removed.');
@@ -447,7 +451,6 @@ export function App() {
       setPending(undefined);
     }
   };
-
   const configureCustomProvider = async (input: CustomProviderMutation) => {
     setPending('custom');
     setSettingsNotice(undefined);
@@ -455,6 +458,7 @@ export function App() {
       await request('/api/v1/providers/custom-openai', { method: 'PUT', body: JSON.stringify(input) });
       setSettingsNotice('Custom provider saved.');
       void queryClient.invalidateQueries({ queryKey: providerKeys.all });
+      void queryClient.invalidateQueries({ queryKey: catalogKeys.all });
       void queryClient.invalidateQueries({ queryKey: runKeys.settings });
     } catch (error) {
       setSettingsNotice(error instanceof Error ? error.message : 'The custom provider could not be saved.');
@@ -472,6 +476,7 @@ export function App() {
       else setSettingsNotice(`Models refreshed — ${result.models.length} model(s).`);
       void queryClient.invalidateQueries({ queryKey: providerKeys.models(providerId) });
       void queryClient.invalidateQueries({ queryKey: providerKeys.list });
+      void queryClient.invalidateQueries({ queryKey: catalogKeys.all });
     } catch (error) {
       setSettingsNotice(error instanceof Error ? error.message : 'Model refresh failed.');
     } finally {

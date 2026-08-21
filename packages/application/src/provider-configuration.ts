@@ -142,6 +142,32 @@ export class ProviderConfigurationService {
       throw Object.assign(new Error(`The ${definition.title.toLowerCase()} must be true or false.`), { code: 'invalid_request' });
     }
     this.store.setSetting(settingId, normalized, new Date().toISOString());
+    // §catalog: if a provider credential was just saved via generic settings, log its models
+    let credentialProviderId: string | undefined;
+    if (settingId.startsWith('provider.credential.')) {
+      credentialProviderId = settingId.slice('provider.credential.'.length);
+    } else if (settingId.startsWith('provider.') && settingId.endsWith('.api-key')) {
+      const rawId = settingId.slice('provider.'.length, -'.api-key'.length);
+      credentialProviderId = rawId;
+    }
+    if (credentialProviderId) {
+      const canonical = canonicalProviderId(credentialProviderId);
+      void this.syncCatalogInBackground(canonical);
+    }
+  }
+
+  private async syncCatalogInBackground(providerId: string): Promise<void> {
+    try {
+      const models = await this.piRuntime.listModels(providerId);
+      const raw = this.store.setting('model.catalog')?.value ?? '{}';
+      let catalog: Record<string, ProviderModelSummary[]>;
+      try {
+        catalog = JSON.parse(raw) as Record<string, ProviderModelSummary[]>;
+        if (!catalog || typeof catalog !== 'object' || Array.isArray(catalog)) catalog = {};
+      } catch { catalog = {}; }
+      catalog[providerId] = models;
+      this.store.setSetting('model.catalog', JSON.stringify(catalog), new Date().toISOString());
+    } catch {}
   }
 
   clearSettingValue(settingId: string): void {
@@ -302,7 +328,21 @@ export class ProviderConfigurationService {
   }
 
   async putProviderCredential(providerId: string, apiKey: string): Promise<ProviderSummary> {
-    return this.piRuntime.setCredential(canonicalProviderId(providerId), apiKey);
+    const canonical = canonicalProviderId(providerId);
+    const summary = await this.piRuntime.setCredential(canonical, apiKey);
+    // §catalog: immediately log models for this provider into model.catalog
+    try {
+      const models = await this.piRuntime.listModels(canonical);
+      const raw = this.store.setting('model.catalog')?.value ?? '{}';
+      let catalog: Record<string, ProviderModelSummary[]>;
+      try {
+        catalog = JSON.parse(raw) as Record<string, ProviderModelSummary[]>;
+        if (!catalog || typeof catalog !== 'object' || Array.isArray(catalog)) catalog = {};
+      } catch { catalog = {}; }
+      catalog[canonical] = models;
+      this.store.setSetting('model.catalog', JSON.stringify(catalog), new Date().toISOString());
+    } catch {}
+    return summary;
   }
 
   async deleteProviderCredential(providerId: string): Promise<void> {
@@ -318,7 +358,19 @@ export class ProviderConfigurationService {
   }
 
   async configureCustomProvider(input: CustomProviderMutation): Promise<ProviderSummary> {
-    return this.piRuntime.configureCustomProvider(input);
+    const summary = await this.piRuntime.configureCustomProvider(input);
+    try {
+      const models = await this.piRuntime.listModels('custom-openai');
+      const raw = this.store.setting('model.catalog')?.value ?? '{}';
+      let catalog: Record<string, ProviderModelSummary[]>;
+      try {
+        catalog = JSON.parse(raw) as Record<string, ProviderModelSummary[]>;
+        if (!catalog || typeof catalog !== 'object' || Array.isArray(catalog)) catalog = {};
+      } catch { catalog = {}; }
+      catalog['custom-openai'] = models;
+      this.store.setSetting('model.catalog', JSON.stringify(catalog), new Date().toISOString());
+    } catch {}
+    return summary;
   }
 
   async probeProviderCapabilities(providerId: string, input: ProviderCapabilityProbeInput): Promise<ProviderProbeResult> {

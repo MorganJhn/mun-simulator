@@ -24,6 +24,7 @@ import { SubstreamService } from './substream-service.js';
 import { RunLifecycleService, type CreateRunInput } from './run-lifecycle.js';
 import { PiProviderRuntime } from './provider-runtime/pi-provider-runtime.js';
 import { ProviderConfigurationService, type ProviderProbeInput, type SettingView } from './provider-configuration.js';
+import { CatalogService } from './catalog-service.js';
 import { createCoreExtensionRegistry, type HarnessExtensionRegistry } from '../../extensions/src/index.js';
 import type { ExtensionCatalog } from '../../contracts/src/extensions.js';
 import { ExportService } from './export-service.js';
@@ -36,6 +37,7 @@ export { CreateRunIdempotency } from './create-run-idempotency.js';
 export { RunLifecycleService } from './run-lifecycle.js';
 export type { CreateRunInput } from './run-lifecycle.js';
 export { ProviderConfigurationService } from './provider-configuration.js';
+export { CatalogService } from './catalog-service.js';
 export type { ProviderProbeInput } from './provider-configuration.js';
 export { ExportService } from './export-service.js';
 export type { GeneratedExport } from './export-service.js';
@@ -137,6 +139,8 @@ export class HarnessApplication {
   readonly piRuntime: PiProviderRuntime;
   /** §14 Phase 9: provider credential/endpoint resolution + capability probes. */
   readonly providerConfig: ProviderConfigurationService;
+  /** Model catalog logged on authentication (grouped by provider). */
+  readonly catalog: CatalogService;
   /** §14 Phase 9: export generation/list/read facade. */
   readonly exports: ExportService;
   /** §14 Phase 9: health/integrity/run inspection queries. */
@@ -177,6 +181,7 @@ export class HarnessApplication {
     this.documents = new DocumentService(store, new SqliteDocumentRepository(store.db));
     this.piRuntime = new PiProviderRuntime(store, this.extensions);
     this.providerConfig = new ProviderConfigurationService(store, this.extensions, this.piRuntime);
+    this.catalog = new CatalogService(store, this.providerConfig);
     this.exports = new ExportService(store, exportRoot);
     this.diagnostics = new DiagnosticsQueryService(store, scenarioRoot, exportRoot, this.extensions);
     this.runs = new RunLifecycleService(store, scenarioRoot, this.spine, this.control, this.recovery, this.leases, this.providerConfig, { ...(options?.engineFactory === undefined ? {} : { engineFactory: options.engineFactory }), extensions: this.extensions });

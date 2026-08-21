@@ -16,6 +16,7 @@ import {
   ProviderCredentialMutationSchema,
   CustomProviderMutationSchema,
   ProviderModelListSchema,
+  ProviderModelSummarySchema,
   ProviderReasoningLevelsSchema,
   ProviderRefreshResultSchema,
   ProviderCapabilityProbeInputSchema,
@@ -188,7 +189,27 @@ export function registerAdminRoutes(server: FastifyInstance, app: HarnessApplica
       let models: Array<{ id:string; name:string; api:string; contextWindow:number; maxTokens:number; reasoning:boolean }> = [];
       try { models = await app.providerConfig.listProviderModels(params.providerId); } catch {}
       const refreshedAt = new Date().toISOString();
+      // §catalog: if provider is authenticated, refresh should also sync catalog
+      if (models.length && app.providerConfig.isAuthenticated(canonicalId)) {
+        try {
+          const raw = app.store.setting('model.catalog')?.value ?? '{}';
+          let catalog: Record<string, typeof models> = {};
+          try { const parsed = JSON.parse(raw); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) catalog = parsed as Record<string, typeof models>; } catch {}
+          catalog[canonicalId] = models;
+          app.store.setSetting('model.catalog', JSON.stringify(catalog), new Date().toISOString());
+        } catch {}
+      }
       return { models, refreshedAt, stale: errorSummary !== null, error: errorSummary };
+    } catch (error) {
+      const view = mapProviderError(error); reply.raw.statusCode = view.status; return reply.send({ error:{ code: view.code, message: view.message, request_id: request.id, details: view.details }});
+    }
+  });
+
+  // GET /api/v1/models/catalog — grouped authenticated catalog (source of truth for pickers)
+  server.get('/api/v1/models/catalog', { config:{securityClass:'operator'}, schema:{ response:{200: Type.Object({ providers: Type.Array(Type.Object({ providerId: Type.String(), providerName: Type.String(), models: Type.Array(ProviderModelSummarySchema) }, { additionalProperties: false }))}, { additionalProperties: false }), 403: ErrorResponseSchema}}}, async (request, reply) => {
+    try {
+      const providers = app.catalog.listAuthenticated();
+      return { providers };
     } catch (error) {
       const view = mapProviderError(error); reply.raw.statusCode = view.status; return reply.send({ error:{ code: view.code, message: view.message, request_id: request.id, details: view.details }});
     }

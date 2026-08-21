@@ -110,6 +110,7 @@ export class SqliteDatabaseKernel {
     72: '072_command_reservations.sql',
     73: '073_preparation_delegate_activity.sql',
     74: '074_preparation_unverified_round.sql',
+    75: '075_increase_settings_store_length.sql',
   };
 
   private applyMigrations(): void {

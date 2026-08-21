@@ -149,6 +149,25 @@ export class ProviderConfigurationService {
     this.store.clearSetting(settingId);
   }
 
+  isAuthenticated(providerId: string): boolean {
+    const canonical = canonicalProviderId(providerId);
+    const envKey = providerEnvironmentKey(canonical);
+    const envValue = envKey ? process.env[envKey]?.trim() || undefined : undefined;
+    const legacyAliasEnv = canonical === 'opencode-go' && envKey !== 'OPENCODE_API_KEY' ? process.env.OPENCODE_API_KEY?.trim() || undefined : undefined;
+    if (envValue || legacyAliasEnv) return true;
+    const stored = this.store.setting(`provider.credential.${canonical}`) ?? (canonical === 'opencode-go' ? this.store.setting('provider.opencode-go-v1.api-key') : undefined) ?? (canonical === 'custom-openai' ? this.store.setting('provider.generic-openai.api-key') : undefined);
+    return Boolean(stored?.value?.trim());
+  }
+
+  getProviderName(providerId: string): string {
+    const canonical = canonicalProviderId(providerId);
+    const piEntry = this.extensions.piModelProvider(canonical);
+    if (piEntry) return piEntry.manifest.title;
+    const catalogEntry = this.extensions.catalog().modelProviders.find((entry) => entry.id === canonical);
+    if (catalogEntry) return catalogEntry.title;
+    return providerId;
+  }
+
   webSearchKeyConfigured(): Record<WebSearchProviderId, boolean> {
     const result = {} as Record<WebSearchProviderId, boolean>;
     for (const providerId of WEB_SEARCH_PROVIDER_IDS) {

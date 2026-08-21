@@ -178,6 +178,7 @@ export function registerCoreExtensions(registry: HarnessExtensionRegistry): Harn
   registry.registerSetting({ id: 'model.default', title: 'Default delegate model', description: 'Default model for delegates in new runs (overridden per-run if set).', kind: 'string', section: 'models', secret: false, minLength: 1, maxLength: 256, version, apiVersion });
   registry.registerSetting({ id: 'model.chair', title: 'Chair model', description: 'Default model for the chair in new runs (overridden per-run if set).', kind: 'string', section: 'models', secret: false, minLength: 1, maxLength: 256, version, apiVersion });
   registry.registerSetting({ id: 'model.monitor', title: 'Monitor model', description: 'Default model for the monitor judge in new runs (overridden per-run if set).', kind: 'string', section: 'models', secret: false, minLength: 1, maxLength: 256, version, apiVersion });
+  registry.registerSetting({ id: 'model.catalog', title: 'Model catalog', description: 'JSON catalog of models per provider, populated on authentication.', kind: 'string', section: 'models', secret: false, minLength: 1, maxLength: 65536, version, apiVersion });
 
   registry.registerTool({
     id: 'web.search',

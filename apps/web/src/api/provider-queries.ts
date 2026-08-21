@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { CustomProviderMutation, ProviderModelSummary, ProviderProbeResult, ProviderRefreshResult, ProviderSummary } from '../types.js';
 import { apiRequest } from './client.js';
-
+import { catalogKeys } from './catalog-queries.js';
 export const providerKeys = {
   all: ['providers'] as const,
   list: ['providers', 'list'] as const,
@@ -39,10 +39,10 @@ export function useSaveCredential() {
       apiRequest<ProviderSummary>(`/api/v1/providers/${encodeURIComponent(providerId)}/credential`, { method: 'PUT', body: JSON.stringify({ apiKey }) }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: providerKeys.all });
+      void qc.invalidateQueries({ queryKey: catalogKeys.all });
     },
   });
 }
-
 export function useDeleteCredential() {
   const qc = useQueryClient();
   return useMutation({
@@ -50,10 +50,10 @@ export function useDeleteCredential() {
       apiRequest<void>(`/api/v1/providers/${encodeURIComponent(providerId)}/credential`, { method: 'DELETE' }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: providerKeys.all });
+      void qc.invalidateQueries({ queryKey: catalogKeys.all });
     },
   });
 }
-
 export function useConfigureCustomProvider() {
   const qc = useQueryClient();
   return useMutation({
@@ -61,10 +61,10 @@ export function useConfigureCustomProvider() {
       apiRequest<ProviderSummary>('/api/v1/providers/custom-openai', { method: 'PUT', body: JSON.stringify(input) }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: providerKeys.all });
+      void qc.invalidateQueries({ queryKey: catalogKeys.all });
     },
   });
 }
-
 export function useRefreshModels() {
   const qc = useQueryClient();
   return useMutation({
@@ -73,6 +73,7 @@ export function useRefreshModels() {
     onSuccess: (_data, vars) => {
       void qc.invalidateQueries({ queryKey: providerKeys.models(vars.providerId) });
       void qc.invalidateQueries({ queryKey: providerKeys.list });
+      void qc.invalidateQueries({ queryKey: catalogKeys.all });
     },
   });
 }

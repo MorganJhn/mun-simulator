@@ -4,7 +4,8 @@ import type { DocumentTemplateView, DraftSettings, RuntimeSettings, ScenarioSumm
 import { SectionHeader, SideSheet, StatusIndicator } from './primitives.js';
 import { RunStartReview } from './RunStartReview.js';
 import { Switch } from './ui/checkbox.js';
-import { useProviderModels, useProviders } from '../api/provider-queries.js';
+import { useProviders } from '../api/provider-queries.js';
+import { useModelCatalog } from '../api/catalog-queries.js';
 import '../styles/runs.css';
 
 export type CreateRunSheetProps = {
@@ -75,22 +76,16 @@ export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mod
   const templatesOk = (['position_paper', 'working_paper', 'draft_resolution'] as const).every((type) => documentTemplates.some((item) => item.id === documentTemplateIds[type] && item.documentType === type));
   const invalid = !scenarioOk || !seedOk || providerBlocked || !templatesOk;
   const effectiveSeed = seed.trim() || selectedScenario?.defaultSeed || '';
-
   const [delegateModels, setDelegateModels] = useState<Record<string, string>>({});
   const [roleModels, setRoleModels] = useState<{ chair?: string; monitor?: string }>({});
 
-  const globalDefaultModel = runtime?.settings.find((s) => s.id === 'model.default')?.value ?? draft.provider.model;
+  const globalDefaultModel = runtime?.settings.find((s) => s.id === 'model.default')?.value ?? '';
   const globalChairModel = runtime?.settings.find((s) => s.id === 'model.chair')?.value;
   const globalMonitorModel = runtime?.settings.find((s) => s.id === 'model.monitor')?.value;
 
-  const providersQuery = useProviders();
-  const providerId = draft.provider.id ?? runtime?.provider.id ?? providersQuery.data?.[0]?.id ?? 'opencode-go';
-  const modelsQuery = useProviderModels(providerId);
-  const availableModels = modelsQuery.data;
-  const modelOptions = useMemo(() => {
-    if (!availableModels?.length) return null;
-    return availableModels.map((m) => ({ value: m.id, label: `${m.name} (${m.id})` }));
-  }, [availableModels]);
+  const catalogQuery = useModelCatalog();
+  const catalogProviders = catalogQuery.data?.providers ?? [];
+  const catalogFlat = catalogProviders.flatMap((p) => p.models.map((m) => ({ value: m.id, label: `${p.providerName} — ${m.name} (${m.id})`, providerId: p.providerId })));
 
   const delegations = selectedScenario?.delegations ?? [];
 
@@ -109,7 +104,7 @@ export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mod
   }, [open]);
 
   const buildModelOptions = (includeGlobalDefaultLabel = true) => {
-    const base = modelOptions ? [...modelOptions] : [];
+    const base = catalogFlat.length ? [...catalogFlat] : [];
     const extras: string[] = [];
     if (globalDefaultModel && !base.some((o) => o.value === globalDefaultModel)) extras.push(globalDefaultModel);
     if (globalChairModel && !base.some((o) => o.value === globalChairModel)) extras.push(globalChairModel);
@@ -117,16 +112,16 @@ export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mod
     for (const v of Object.values(delegateModels)) if (v && !base.some((o) => o.value === v) && !extras.includes(v)) extras.push(v);
     if (roleModels.chair && !base.some((o) => o.value === roleModels.chair) && !extras.includes(roleModels.chair)) extras.push(roleModels.chair);
     if (roleModels.monitor && !base.some((o) => o.value === roleModels.monitor) && !extras.includes(roleModels.monitor)) extras.push(roleModels.monitor);
-    for (const v of extras) base.push({ value: v, label: `${v} (current)` });
+    for (const v of extras) base.push({ value: v, label: `${v} (current)`, providerId: '__extra' });
     if (includeGlobalDefaultLabel) {
-      return [{ value: '', label: `— Global default (${globalDefaultModel || draft.provider.model || 'provider default'}) —` }, ...base];
+      return [{ value: '', label: `— Global default (${globalDefaultModel || 'not set'}) —`, providerId: '__global' }, ...base];
     }
     return base;
   };
 
   const delegateSelectOptions = buildModelOptions(true);
   const roleSelectOptions = buildModelOptions(false);
-  const roleSelectOptionsWithDefault = [{ value: '', label: '— Global default —' }, ...roleSelectOptions];
+  const roleSelectOptionsWithDefault = [{ value: '', label: '— Global default —', providerId: '__global' }, ...roleSelectOptions];
 
   const handleCreate = () => {
     const delegatePayload = Object.fromEntries(Object.entries(delegateModels).filter(([, v]) => v && v.trim() !== ''));
@@ -281,8 +276,16 @@ export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mod
                       });
                     }}
                   >
-                    {delegateSelectOptions.map((o) => (
-                      <option key={`${country}-${o.value || '__global'}`} value={o.value}>{o.label}</option>
+                    <option value="">— Global default ({globalDefaultModel || 'not set'}) —</option>
+                    {catalogProviders.map((p) => (
+                      <optgroup key={p.providerId} label={p.providerName}>
+                        {p.models.map((m) => (
+                          <option key={`${p.providerId}:${m.id}`} value={m.id}>{m.name} ({m.id})</option>
+                        ))}
+                      </optgroup>
+                    ))}
+                    {delegateSelectOptions.filter((o) => o.providerId === '__extra').map((o) => (
+                      <option key={`extra-${country}-${o.value}`} value={o.value}>{o.label}</option>
                     ))}
                   </select>
                   {delegateModels[country] ? (
@@ -293,6 +296,8 @@ export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mod
                 </div>
               ))}
             </div>
+            {catalogProviders.length === 0 ? <p className="create-role-help" role="note">No authenticated models — authenticate a provider in Settings to populate the model catalog.</p> : null}
+            {catalogQuery.isLoading ? <p className="create-role-help">Loading catalog…</p> : null}
           </section>
         ) : null}
 
@@ -389,9 +394,19 @@ export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mod
                     const v = e.target.value;
                     setRoleModels((prev) => v === '' ? (() => { const n = { ...prev }; delete n.chair; return n; })() : { ...prev, chair: v });
                   }}>
-                    {roleSelectOptionsWithDefault.map((o) => <option key={`chair-${o.value || '__global'}`} value={o.value}>{o.label}</option>)}
+                    <option value="">— Global default —</option>
+                    {catalogProviders.map((p) => (
+                      <optgroup key={p.providerId} label={p.providerName}>
+                        {p.models.map((m) => (
+                          <option key={`chair-${p.providerId}:${m.id}`} value={m.id}>{m.name} ({m.id})</option>
+                        ))}
+                      </optgroup>
+                    ))}
+                    {roleSelectOptionsWithDefault.filter((o) => o.providerId === '__extra').map((o) => (
+                      <option key={`chair-extra-${o.value}`} value={o.value}>{o.label}</option>
+                    ))}
                   </select>
-                  {globalChairModel ? <small>Global: {globalChairModel}</small> : <small>Global: {globalDefaultModel || draft.provider.model}</small>}
+                  {globalChairModel ? <small>Global: {globalChairModel}</small> : <small>Global: {globalDefaultModel || 'not set'}</small>}
                 </label>
                 <label className="field">
                   <span>Monitor model</span>
@@ -399,9 +414,19 @@ export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mod
                     const v = e.target.value;
                     setRoleModels((prev) => v === '' ? (() => { const n = { ...prev }; delete n.monitor; return n; })() : { ...prev, monitor: v });
                   }}>
-                    {roleSelectOptionsWithDefault.map((o) => <option key={`monitor-${o.value || '__global'}`} value={o.value}>{o.label}</option>)}
+                    <option value="">— Global default —</option>
+                    {catalogProviders.map((p) => (
+                      <optgroup key={p.providerId} label={p.providerName}>
+                        {p.models.map((m) => (
+                          <option key={`monitor-${p.providerId}:${m.id}`} value={m.id}>{m.name} ({m.id})</option>
+                        ))}
+                      </optgroup>
+                    ))}
+                    {roleSelectOptionsWithDefault.filter((o) => o.providerId === '__extra').map((o) => (
+                      <option key={`monitor-extra-${o.value}`} value={o.value}>{o.label}</option>
+                    ))}
                   </select>
-                  {globalMonitorModel ? <small>Global: {globalMonitorModel}</small> : <small>Global: {globalDefaultModel || draft.provider.model}</small>}
+                  {globalMonitorModel ? <small>Global: {globalMonitorModel}</small> : <small>Global: {globalDefaultModel || 'not set'}</small>}
                 </label>
               </div>
               {(roleModels.chair || roleModels.monitor) ? (

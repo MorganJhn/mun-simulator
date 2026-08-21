@@ -4,7 +4,7 @@ import { DefinitionList, InlineNotice, PageHeader, SectionHeader, StatusIndicato
 import type { CustomProviderMutation, DraftSettings, Limits, ProviderConfig, ProviderModelSummary, ProviderProbeResult, ProviderSummary, RuntimeSettings, SettingView } from '../types.js';
 import { Switch } from './ui/checkbox.js';
 import { useProviderModels, useReasoningLevels } from '../api/provider-queries.js';
-import '../styles/settings.css';
+import { useModelCatalog } from '../api/catalog-queries.js';
 
 export type SettingsPageProps = {
   settings?: RuntimeSettings | undefined;
@@ -271,11 +271,13 @@ export function SettingsPage({ settings, providers, draft, dirty, notice, probeR
   // clear input when switching provider
   useEffect(() => { setCredentialInput(''); setCredentialVisible(false); }, [selectedProviderId]);
 
-  // Models via canonical GET /models
+  // Models via canonical GET /models (legacy per-provider) and catalog (authenticated grouped)
   const modelsQuery = useProviderModels(selectedProviderId);
   const availableModels: ProviderModelSummary[] | undefined = modelsQuery.data;
   const modelOptions = availableModels?.length ? availableModels.map((m) => ({ value: m.id, label: `${m.name} (${m.id})` })) : null;
-
+  const catalogQuery = useModelCatalog();
+  const catalogProviders = catalogQuery.data?.providers ?? [];
+  const catalogFlat = catalogProviders.flatMap((p) => p.models.map((m) => ({ value: m.id, label: `${p.providerName} — ${m.name} (${m.id})`, providerId: p.providerId })));
   // Reasoning via canonical GET /models/:id/reasoning-levels
   const reasoningQuery = useReasoningLevels(selectedProviderId, draft.provider.model || availableModels?.[0]?.id);
   const reasoningLevels = reasoningQuery.data;
@@ -440,18 +442,12 @@ export function SettingsPage({ settings, providers, draft, dirty, notice, probeR
                   </div>
                 </>
               ) : null}
-              {/* Model selection */}
               {isCustom ? (
                 <TextField label="Model" value={draft.provider.model} onChange={(v) => onProvider('model', v)} ariaLabel="Provider model" testId="model-input" />
-              ) : modelOptions ? (
-                <SelectField label="Model" value={draft.provider.model || modelOptions[0]?.value || ''} options={modelOptions} onChange={(v) => onProvider('model', v)} ariaLabel="Provider model" testId="model-select" />
-              ) : (
-                <TextField label="Model" value={draft.provider.model} onChange={(v) => onProvider('model', v)} ariaLabel="Provider model" testId="model-input" />
-              )}
+              ) : null}
               <SelectField label={reasoningQuery.isLoading ? 'Reasoning (loading…)' : 'Reasoning'} value={draft.provider.reasoningEffort} options={reasoningOptions} onChange={(v) => onProvider('reasoningEffort', v)} ariaLabel="Reasoning effort" testId="reasoning-select" />
               <NumericField label="Call timeout" value={draft.provider.timeoutSeconds} min={1} max={600} unit="seconds" onChange={(v) => onProvider('timeoutSeconds', v)} ariaLabel="Provider timeout seconds" testId="timeout-input" />
               <NumericField label="Opportunity timeout" value={draft.provider.opportunityTimeoutSeconds} min={1} max={3600} unit="seconds" onChange={(v) => onProvider('opportunityTimeoutSeconds', v)} ariaLabel="Opportunity timeout seconds" testId="opportunity-timeout-input" />
-              <NumericField label="Concurrency" value={draft.provider.concurrency} min={1} max={50} unit="parallel calls" onChange={(v) => onProvider('concurrency', v)} ariaLabel="Provider concurrency" testId="concurrency-input" />
             </div>
 
             {/* Per-selected provider credential */}
@@ -522,15 +518,11 @@ export function SettingsPage({ settings, providers, draft, dirty, notice, probeR
                 const modelChair = settings?.settings.find((s) => s.id === 'model.chair');
                 const modelMonitor = settings?.settings.find((s) => s.id === 'model.monitor');
                 const saving = pending === 'setting';
-                const buildOptions = (currentValue?: string) => {
-                  const base = modelOptions ? [...modelOptions] : [];
-                  if (currentValue && !base.some((o) => o.value === currentValue)) base.push({ value: currentValue, label: `${currentValue} (current)` });
-                  return [{ value: '', label: '— Use provider default —' }, ...base];
-                };
+                const isCatalogEmpty = catalogProviders.length === 0;
                 const renderPicker = (setting: typeof modelDefault, fallbackLabel: string) => {
                   const sid = setting?.id ?? fallbackLabel;
                   const value = setting?.value ?? '';
-                  const options = buildOptions(setting?.value);
+                  const hasValueInCatalog = catalogFlat.some((o) => o.value === value);
                   return (
                     <div className="settings-credential" aria-label={setting?.title ?? fallbackLabel}>
                       <div className="settings-credential__heading">
@@ -541,7 +533,15 @@ export function SettingsPage({ settings, providers, draft, dirty, notice, probeR
                       <label className="field">
                         <span>Model</span>
                         <select value={value} aria-label={setting?.title ?? fallbackLabel} data-testid={`model-setting-${sid}`} disabled={saving} onChange={(e) => { const v = e.target.value; if (v === '') onClearSettingValue(sid); else onSaveSettingValue(sid, v); }}>
-                          {options.map((o) => <option key={o.value || '__empty'} value={o.value}>{o.label}</option>)}
+                          <option value="">— Not set —</option>
+                          {catalogProviders.map((p) => (
+                            <optgroup key={p.providerId} label={p.providerName}>
+                              {p.models.map((m) => (
+                                <option key={`${p.providerId}:${m.id}`} value={m.id}>{m.name} ({m.id})</option>
+                              ))}
+                            </optgroup>
+                          ))}
+                          {value && !hasValueInCatalog ? <option value={value}>{value} (current)</option> : null}
                         </select>
                       </label>
                       {setting?.source === 'settings' ? <div className="settings-credential__actions"><button type="button" className="btn" disabled={saving} onClick={() => onClearSettingValue(sid)}><Trash2 size={14} />Clear to default</button></div> : null}
@@ -553,7 +553,8 @@ export function SettingsPage({ settings, providers, draft, dirty, notice, probeR
                     {renderPicker(modelDefault, 'model.default')}
                     {renderPicker(modelChair, 'model.chair')}
                     {renderPicker(modelMonitor, 'model.monitor')}
-                    {modelOptions === null ? <InlineNotice tone="warning" title="No models discovered">Refresh models in the Providers tab to populate the dropdowns, or enter a model ID via the provider settings.</InlineNotice> : null}
+                    {isCatalogEmpty ? <InlineNotice tone="warning" title="No authenticated models">Authenticate a provider in the Providers tab to populate the catalog — models appear here automatically after authentication.</InlineNotice> : null}
+                    {catalogQuery.isLoading ? <InlineNotice tone="info" title="Loading catalog">Fetching authenticated models…</InlineNotice> : null}
                   </>
                 );
               })()}

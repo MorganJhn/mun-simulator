@@ -49,6 +49,18 @@ function restoreDraft(): DraftSettings | undefined {
     const value = localStorage.getItem(settingsStorageKey);
     if (value === null) return undefined;
     const parsed = JSON.parse(value) as DraftSettings;
+    if (!(parsed.provider && parsed.limits)) return undefined;
+    // ponytail: stale browser cache held muse-spark-1.2-contributor (no longer in catalog) — migrate to mimo-v2.5 once so it never re-saves the ghost
+    if (parsed.provider.model === 'muse-spark-1.2-contributor' || parsed.provider.model === 'muse-spark-1.2') {
+      parsed.provider.model = 'mimo-v2.5';
+      parsed.provider.reasoningEffort = 'medium';
+      parsed.provider.id = 'opencode-go';
+      try { localStorage.setItem(settingsStorageKey, JSON.stringify(parsed)); } catch {}
+    }
+    if (parsed.provider.id === 'opencode-go-v1') {
+      parsed.provider.id = 'opencode-go';
+      try { localStorage.setItem(settingsStorageKey, JSON.stringify(parsed)); } catch {}
+    }
     return parsed.provider && parsed.limits ? { ...fallbackDraft(), ...parsed, messaging: parsed.messaging ?? fallbackDraft().messaging, diplomacy: parsed.diplomacy ?? fallbackDraft().diplomacy } : undefined;
   } catch {
     return undefined;
@@ -395,17 +407,28 @@ export function App() {
   };
 
   const saveDefaults = async () => {
-    localStorage.setItem(settingsStorageKey, JSON.stringify(draft));
+    // ponytail: migrate stale localStorage models that are no longer in catalog — prevents re-saving muse-spark over fixed DB defaults
+    let effectiveDraft = draft;
+    try {
+      const raw = localStorage.getItem(settingsStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { provider?: { model?: string } };
+        if (parsed?.provider?.model === 'muse-spark-1.2-contributor') {
+          effectiveDraft = { ...draft, provider: { ...draft.provider, model: 'mimo-v2.5', reasoningEffort: 'medium', id: 'opencode-go' } };
+        }
+      }
+    } catch {}
+    localStorage.setItem(settingsStorageKey, JSON.stringify(effectiveDraft));
     setHasSavedDraft(true);
-    setSavedBaseline(draft);
+    setSavedBaseline(effectiveDraft);
     setSettingsNotice('Defaults saved for new runs.');
     // Persist provider selection to server defaults (provider.default.*) — not browser-local only.
     // These are generic settings rows; the server now accepts them even without a manifest.
     try {
-      const providerId = draft.provider.id ?? 'opencode-go';
+      const providerId = effectiveDraft.provider.id ?? 'opencode-go';
       await request('/api/v1/settings/values/provider.default.id', { method: 'PUT', body: JSON.stringify({ value: providerId }) });
-      await request('/api/v1/settings/values/provider.default.model', { method: 'PUT', body: JSON.stringify({ value: draft.provider.model }) });
-      await request('/api/v1/settings/values/provider.default.reasoning-level', { method: 'PUT', body: JSON.stringify({ value: draft.provider.reasoningEffort }) });
+      await request('/api/v1/settings/values/provider.default.model', { method: 'PUT', body: JSON.stringify({ value: effectiveDraft.provider.model }) });
+      await request('/api/v1/settings/values/provider.default.reasoning-level', { method: 'PUT', body: JSON.stringify({ value: effectiveDraft.provider.reasoningEffort }) });
       void queryClient.invalidateQueries({ queryKey: runKeys.settings });
     } catch {}
   };

@@ -4,10 +4,10 @@ export const settingsStorageKey = 'mun-harness:run-defaults';
 
 export const fallbackDraft = (): DraftSettings => ({
   provider: {
-    id: 'opencode-go-v1',
+    id: 'opencode-go',
     endpoint: 'https://opencode.ai/zen/go/v1',
-    model: 'deepseek-v4-flash',
-    reasoningEffort: 'high',
+    model: 'mimo-v2.5',
+    reasoningEffort: 'medium',
     timeoutSeconds: 120,
     opportunityTimeoutSeconds: 480,
     concurrency: 5,

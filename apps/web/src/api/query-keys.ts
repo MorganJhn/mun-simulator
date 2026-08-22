@@ -94,34 +94,37 @@ export function workspaceFamily(runId: string, family: string): readonly string[
 }
 
 export const workspaceKeys = {
-  /** v2 server moments (paged snapshot + live SSE patches). The live edge
-   * cache holds the LATEST page; older pages are per-(offset, limit). */
-  stream: (runId: string) => ['workspace', runId, 'stream'] as const,
+  /** v2 server moments (paged snapshot + live SSE patches). Branch-aware: branchId after family so prefix still matches. */
+  stream: (runId: string, branchId?: string | null) => ['workspace', runId, 'stream', branchId ?? ''] as const,
 
   /** One bounded page of the materialized stream snapshot (§corrective F2).
    * Pages are addressed by an OPAQUE KEYSET CURSOR (never a numeric offset):
    * the live tail grows while older pages stay anchored, and offsets would
-   * shift underneath already-loaded pages. */
-  streamPage: (runId: string, cursor: string, limit: number) => ['workspace', runId, 'stream-page', cursor, limit] as const,
+   * shift underneath already-loaded pages. Branch-aware. */
+  streamPage: (runId: string, branchId: string | null | undefined, cursor: string, limit: number) => ['workspace', runId, 'stream-page', branchId ?? '', cursor, limit] as const,
 
   /** §revision 2.0 D: the direct historical anchor — one committed step
    * resolved to its first stream moment (persisted lookup; the response
-   * also carries the bounded anchor page ending at that moment). */
-  streamAnchor: (runId: string, stepSeq: number) => ['workspace', runId, 'stream-anchor', stepSeq] as const,
+   * also carries the bounded anchor page ending at that moment). Branch-aware. */
+  streamAnchor: (runId: string, branchId: string | null | undefined, stepSeq: number) => ['workspace', runId, 'stream-anchor', branchId ?? '', stepSeq] as const,
 
   /** §revision 2.0 D: one page of the HISTORICAL window. A separate family
    * from `stream-page` so live SSE patches and live signal invalidations
    * never mutate the historical viewport — historical pages are immutable
-   * snapshots that only change through explicit earlier/newer paging. */
-  historicalStreamPage: (runId: string, cursor: string, limit: number) => ['workspace', runId, 'historical-stream-page', cursor, limit] as const,
+   * snapshots that only change through explicit earlier/newer paging. Branch-aware. */
+  historicalStreamPage: (runId: string, branchId: string | null | undefined, cursor: string, limit: number) => ['workspace', runId, 'historical-stream-page', branchId ?? '', cursor, limit] as const,
 
   /** Provider call records (Diagnostics · Calls tab only). */
   calls: (runId: string) => ['workspace', runId, 'calls'] as const,
 
-  /** v1 committed record layer the stream view model reads. */
-  events: (runId: string) => ['workspace', runId, 'events'] as const,
-  steps: (runId: string) => ['workspace', runId, 'steps'] as const,
-  state: (runId: string, stepSeq?: number) => ['workspace', runId, 'state', stepSeq ?? 0] as const,
+  /** v1 committed record layer the stream view model reads. Branch-aware for active projection; audit keeps raw run_id. */
+  events: (runId: string, branchId?: string | null) => ['workspace', runId, 'events', branchId ?? ''] as const,
+  steps: (runId: string, branchId?: string | null) => ['workspace', runId, 'steps', branchId ?? ''] as const,
+  state: ((runId: string, branchIdOrStepSeq?: string | number | null, stepSeq?: number) => {
+    if (typeof branchIdOrStepSeq === 'number') return ['workspace', runId, 'state', '', branchIdOrStepSeq] as const;
+    return ['workspace', runId, 'state', (branchIdOrStepSeq as string | null) ?? '', stepSeq ?? 0] as const;
+  }) as unknown as (runId: string, branchId?: string | null, stepSeq?: number) => readonly [string, string, string, string, number],
+
   control: (runId: string) => ['workspace', runId, 'control'] as const,
   delegates: (runId: string) => ['workspace', runId, 'delegates'] as const,
   preparation: (runId: string) => ['workspace', runId, 'preparation'] as const,

@@ -105,6 +105,24 @@ export class AttemptLifecycleService {
     // abandoned row can be relinked by a racing branch.
     this.store.abandonAttemptRecords(ctx.runId, ctx.attemptId);
     this.store.abandonAttemptInvocations(ctx.runId, ctx.attemptId);
+    // §interrupt (§SIGINT): discard immediate observatory segments for this
+    // attempt so incomplete streamed work never surfaces as if committed.
+    // This is the rollback of the preparation observatory — the last
+    // committed step remains authoritative, and the UI feed will not contain
+    // ghost partial segments from the aborted attempt.
+    try {
+      this.store.preparation.discardSegmentsForAttempt(ctx.runId, ctx.attemptId);
+      this.store.preparation.abandonRunningRound(ctx.runId);
+      // Reset delegate live activity — an aborted provider loop left the
+      // delegate in `thinking`/`executing`; `idle` is the safe quiescent
+      // state for a rolled-back attempt so the next retry starts clean.
+      const run = this.store.getRun(ctx.runId);
+      if (run?.phase === 'preparation') {
+        for (const delegate of this.store.delegates(ctx.runId)) {
+          try { this.store.preparation.setDelegateActivity(ctx.runId, delegate.id, 'idle'); } catch {}
+        }
+      }
+    } catch {}
     const open = this.store.openActivities(ctx.attemptId, ['scheduled', 'running', 'waiting']);
     for (const activity of open) {
       // §9.4/§9.6.3: open trace nodes are cancelled with the activity.

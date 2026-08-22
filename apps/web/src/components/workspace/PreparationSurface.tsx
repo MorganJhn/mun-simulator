@@ -20,6 +20,7 @@ import {
   ShieldCheck,
   Sparkles,
   Rows3,
+  Square,
   X,
   UserRoundCog,
   Wrench,
@@ -91,6 +92,7 @@ export type PreparationSurfaceProps = {
   pending?: string | undefined;
   onRunPreparation: () => void;
   onPausePreparation: () => void;
+  onInterruptPreparation: () => void;
   onStartConference: () => void;
 };
 
@@ -219,15 +221,19 @@ function buildTimeline(traces: InvocationTrace[], liveActivities: LivePreparatio
 }
 
 function streamedTimeline(items: PreparationStreamSegmentView[]): TimelineItem[] {
-  return items.map((item) => {
-    const isLifecycle = item.channel === 'lifecycle' || item.channel === 'validation';
-    const failedLifecycle = isLifecycle && /fail|blocked_provider|tool_error|paused after/i.test(item.status + ' ' + item.content);
-    const kind = item.channel === 'tool' ? 'tool' : item.channel === 'reasoning' ? 'reasoning' : item.channel === 'operator' ? 'guidance' : failedLifecycle ? 'tool' : 'activity';
-    const channel = item.channel === 'output' ? 'model' : item.channel === 'validation' || item.channel === 'lifecycle' ? 'scheduler' : item.channel;
-    const isErrorContent = /tool_error|blocked_provider|paused after 3/i.test(item.content);
-    const title = item.channel === 'scheduler' ? item.content : item.channel === 'lifecycle' && isErrorContent ? item.content : item.channel === 'tool' ? `Tool · ${item.content}` : item.channel === 'reasoning' ? 'Reasoning stream' : item.channel === 'operator' ? 'Operator intervention' : item.channel === 'lifecycle' ? item.content : 'Model output';
-    const status = failedLifecycle || isErrorContent ? 'failed' : item.status;
-    return {
+  return items.flatMap((item) => {
+    if (item.channel === 'lifecycle' && item.content.startsWith('mm.read.tokens=')) return [];
+    const isMonitorFailure = item.channel === 'lifecycle' && item.content.startsWith('mm.read.failed=');
+    const channelForDisplay = isMonitorFailure ? 'scheduler' : item.channel;
+    const contentForDisplay = isMonitorFailure ? `Monitor: judge failed — fell back to deterministic (${item.content.slice('mm.read.failed='.length).slice(0, 160)})` : item.content;
+    const isLifecycle = channelForDisplay === 'lifecycle' || channelForDisplay === 'validation';
+    const failedLifecycle = isLifecycle && /fail|blocked_provider|tool_error|paused after/i.test(item.status + ' ' + contentForDisplay);
+    const kind = channelForDisplay === 'tool' ? 'tool' : channelForDisplay === 'reasoning' ? 'reasoning' : channelForDisplay === 'operator' ? 'guidance' : failedLifecycle ? 'tool' : 'activity';
+    const channel = channelForDisplay === 'output' ? 'model' : channelForDisplay === 'lifecycle' || channelForDisplay === 'validation' ? 'scheduler' : channelForDisplay;
+    const isErrorContent = /tool_error|blocked_provider|paused after 3/i.test(contentForDisplay);
+    const title = channelForDisplay === 'scheduler' ? contentForDisplay : isLifecycle && isErrorContent ? contentForDisplay : channelForDisplay === 'tool' ? `Tool · ${contentForDisplay}` : channelForDisplay === 'reasoning' ? 'Reasoning stream' : channelForDisplay === 'operator' ? 'Operator intervention' : isLifecycle ? contentForDisplay : 'Model output';
+    const status = isMonitorFailure ? 'failed' : failedLifecycle || isErrorContent ? 'failed' : item.status;
+    return [{
       id: `segment:${item.id}`,
       delegateId: item.delegateId,
       createdAt: item.createdAt,
@@ -235,20 +241,23 @@ function streamedTimeline(items: PreparationStreamSegmentView[]): TimelineItem[]
       channel,
       title,
       status,
-      summary: ['scheduler', 'tool'].includes(item.channel) || isLifecycle ? undefined : item.content,
-      detail: { channel: item.channel, content: item.content, invocationId: item.invocationId, status: item.status },
+      summary: ['scheduler', 'tool'].includes(channelForDisplay) || isLifecycle ? undefined : contentForDisplay,
+      detail: { channel: item.channel, content: item.content, invocationId: item.invocationId, status: item.status, displayContent: contentForDisplay },
       live: item.status === 'streaming',
-    };
+    }];
   });
 }
 
 function activityIcon(item: TimelineItem): ReactNode {
   if (item.live && item.channel === 'model') return <LoaderCircle size={14} className="prep-spinner" />;
+  if (item.channel === 'scheduler') {
+    if (item.title.startsWith('Monitor: judge failed')) return <AlertTriangle size={14} />;
+    if (item.title.startsWith('Monitor:')) return <Brain size={14} />;
+    if (item.title.startsWith('Focus:')) return <Sparkles size={14} />;
+    if (item.title.startsWith('Preparation budget:')) return <Zap size={14} />;
+    return <Sparkles size={14} />;
+  }
   if (/preparation\.(tool_error|blocked_provider)/i.test(item.title) || /tool_error|blocked_provider|paused after/i.test(item.title + ' ' + String(item.summary ?? ''))) return <AlertTriangle size={14} />;
-  if (item.kind === 'tool') return <Wrench size={14} />;
-  if (item.kind === 'reasoning') return <Brain size={14} />;
-  if (item.channel === 'model') return <Bot size={14} />;
-  return null;
 }
 function DocumentReading({ content, empty }: { content: string | undefined; empty: string }) {
   if (!content?.trim()) return <p className="prep-empty">{empty}</p>;
@@ -282,11 +291,27 @@ function transcriptFor(items: TimelineItem[]): TranscriptEntry[] {
     if (item.kind === 'tool' && typeof detailRecord(item.detail)?.providerCallId === 'string') tracedTools.add(invocationId);
   }
 
+  // Within an invocation, reasoning (thinking) must precede tool actions —
+  // provider streaming interleaves thinking_delta and toolcall_start, but the
+  // delegate's thinking block should complete before tool activity is shown.
+  // Sort stably: same invocationId → reasoning first, otherwise chronological.
+  const sorted = [...items].sort((a, b) => {
+    const aInv = invocationIdFor(a);
+    const bInv = invocationIdFor(b);
+    if (aInv && bInv && aInv === bInv) {
+      const aIsReasoning = a.kind === 'reasoning';
+      const bIsReasoning = b.kind === 'reasoning';
+      if (aIsReasoning && !bIsReasoning) return -1;
+      if (!aIsReasoning && bIsReasoning) return 1;
+    }
+    return a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
+  });
+
   const entries: TranscriptEntry[] = [];
-  for (const item of items) {
+  for (const item of sorted) {
     const invocationId = invocationIdFor(item);
     const isStreamSegment = item.id.startsWith('segment:');
-    if (item.channel === 'scheduler') continue;
+    if (item.channel === 'scheduler' && !/^(Monitor:|Focus:|Preparation budget:)/.test(item.title)) continue;
     if (item.kind === 'reasoning' && !isStreamSegment && invocationId && streamedChannels.get(invocationId)?.has('reasoning')) continue;
     if (item.kind === 'tool' && isStreamSegment && invocationId && tracedTools.has(invocationId)) continue;
     if (item.channel === 'model' && !isStreamSegment && invocationId && streamedChannels.get(invocationId)?.has('model')) continue;
@@ -356,8 +381,10 @@ function TimelineRow({ item, delegate, expanded, onToggle }: {
   const detailText = typeof detailContent === 'string' ? detailContent : '';
   const failed = /fail|error|reject|invalid|tool_error|blocked_provider/i.test(item.status) || /preparation\.(tool_error|blocked_provider)|paused after 3/i.test(item.title + ' ' + String(item.summary ?? '') + ' ' + detailText);
   const icon = activityIcon(item);
+  const isMonitor = item.channel === 'scheduler';
+  const monitorTone = isMonitor && item.title.startsWith('Monitor: judge failed') ? 'failure' : isMonitor && item.title.startsWith('Monitor:') ? 'llm' : isMonitor && item.title.startsWith('Focus:') ? 'deterministic' : isMonitor && item.title.startsWith('Preparation budget:') ? 'budget' : undefined;
   return (
-    <article className={`prep-event${item.live ? ' is-live' : ''}${failed ? ' is-attention' : ''}`}>
+    <article className={`prep-event${item.live ? ' is-live' : ''}${failed ? ' is-attention' : ''}${isMonitor ? ' is-monitor' : ''}${monitorTone ? ` is-monitor--${monitorTone}` : ''}`}>
       <button type="button" className="prep-event__trigger" aria-expanded={expanded} onClick={onToggle}>
         <span className="prep-event__time">{formatClock(item.createdAt)}</span>
         <span className="prep-event__rail">{icon ? <span className="prep-event__icon">{icon}</span> : null}</span>
@@ -365,7 +392,7 @@ function TimelineRow({ item, delegate, expanded, onToggle }: {
           <span className="prep-event__identity">
             {delegate ? <FlagAvatar country={delegate.country} size={17} /> : null}
             <strong>{delegate?.country ?? item.delegateId}</strong>
-            <small>{item.kind === 'guidance' ? 'intervention' : item.kind}</small>
+            <small>{isMonitor ? `monitor${monitorTone ? ` · ${monitorTone}` : ''}` : item.kind === 'guidance' ? 'intervention' : item.kind}</small>
           </span>
           <span className="prep-event__title">{item.title}</span>
           {item.summary ? <span className="prep-event__summary">{item.summary}</span> : null}
@@ -465,12 +492,12 @@ function AgentWindow({
         <span className="prep-agent-window__identity">
           <strong>{delegate.country}</strong>
           <small className={stalled ? 'prep-agent-window__stalled' : stopped ? 'prep-agent-window__stopped' : prepStatus==='blocked_provider' ? 'prep-agent-window__blocked' : prepStatus==='validation_flagged' ? 'prep-agent-window__flagged' : undefined} style={prepStatus==='blocked_provider' ? {color:'var(--danger, #dc2626)',fontWeight:700} : prepStatus==='validation_flagged' ? {color:'var(--warning, #b54708)',fontWeight:600} : undefined}>
-            {prepStatus==='blocked_provider' ? `Blocked — ${String(currentTask ?? 'prep')} ${failures}/3: ${[...items].reverse().find((i)=>/blocked_provider|tool_error|paused after/i.test(i.title + ' ' + String(i.summary ?? '')))?.title?.slice(0,70) ?? 'provider failures'} — operator: nudge / extend_budget / accept_incomplete` : stalled ? `Stalled — ${String(currentTask ?? 'prep')} ${Math.round((lastActivityMs ?? 0) / 1000)}s — provider call stuck` : activityState === 'thinking' ? `Thinking — ${String(currentTask ?? 'prep')} awaiting tool call` : activityState === 'executing' ? `Executing — ${String(currentTask ?? 'prep')} running tool calls` : ready ? `Ready — ${String(currentTask ?? 'prep')} verified, awaiting approve_review` : prepStatus === 'validation_flagged' ? (currentTask === 'final_readiness' ? `Needs revision — flagged at final_readiness (${failures}) — return_for_revision or nudge` : `Retrying — ${String(currentTask ?? 'prep')} ${failures}/3 — auto-retrying`) : prepStatus === 'incomplete_budget_exhausted' ? `Budget exhausted — ${String(currentTask ?? 'prep')} ${compactNumber(tokensUsed)}/${compactNumber(tokenBudget)} — extend or accept` : stopped ? `Paused — ${String(currentTask ?? 'prep')} no work in flight` : prepStatus==='working' ? `Working — ${String(currentTask ?? 'prep')}` : `Standing by — ${String(currentTask ?? 'prep')} idle`} · {sourceReads} sources · {calls} actions{failures > 0 && prepStatus !== 'blocked_provider' ? ` · ${failures} flagged` : ''}
+            {prepStatus==='blocked_provider' ? `Blocked — ${String(currentTask ?? 'prep')} ${failures}/3: ${[...items].reverse().find((i)=>/blocked_provider|tool_error|paused after/i.test(i.title + ' ' + String(i.summary ?? '')))?.title?.slice(0,70) ?? 'provider failures'} — operator: nudge / extend_budget / accept_incomplete` : stalled ? `Stalled — ${String(currentTask ?? 'prep')} ${Math.round((lastActivityMs ?? 0) / 1000)}s — provider call stuck` : activityState === 'thinking' ? `Thinking — ${String(currentTask ?? 'prep')} awaiting tool call` : activityState === 'executing' ? `Executing — ${String(currentTask ?? 'prep')} running tool calls` : ready ? `Ready — ${String(currentTask ?? 'prep')} verified, awaiting approve_review` : prepStatus === 'validation_flagged' ? (currentTask === 'final_readiness' ? `Needs revision — flagged at final_readiness (${failures}) — return_for_revision or nudge` : `Retrying — ${String(currentTask ?? 'prep')} ${failures}/3 — auto-retrying`) : prepStatus === 'incomplete_budget_exhausted' ? `Budget exhausted — ${String(currentTask ?? 'prep')} ${compactNumber(tokensUsed)}/${compactNumber(tokenBudget)} — extend or accept` : prepStatus === 'coverage_met' ? `Verifying — ${String(currentTask ?? 'prep')} completion check` : stopped ? `Paused — ${String(currentTask ?? 'prep')} no work in flight` : prepStatus==='working' ? `Working — ${String(currentTask ?? 'prep')}` : `Standing by — ${String(currentTask ?? 'prep')} idle`} · {sourceReads} sources · {calls} actions{failures > 0 && prepStatus !== 'blocked_provider' ? ` · ${failures} flagged` : ''}
           </small>
           <small className="prep-agent-window__tokens" title={`Generated tokens used / preparation token budget (${tokensUsed.toLocaleString()} / ${tokenBudget.toLocaleString()})`}><Zap size={9} />{compactNumber(tokensUsed)} / {compactNumber(tokenBudget)} tokens</small>
         </span>
         <span className={`prep-agent-window__state${active || activityState === 'thinking' || activityState === 'executing' ? ' is-live' : ''}${stalled ? ' is-stalled' : ''}${stopped ? ' is-stopped' : ''}${controller !== 'agent' ? ' is-blocked' : ''}${prepStatus==='blocked_provider' ? ' is-blocked-provider' : ''}`}>
-          {prepStatus==='blocked_provider' ? <AlertTriangle size={12} /> : controller !== 'agent' ? <ShieldOff size={12} /> : stalled || active ? <LoaderCircle size={12} className="prep-spinner" /> : ready ? <Check size={12} /> : stopped ? <AlertTriangle size={12} /> : <CirclePause size={12} />}
+          {prepStatus==='blocked_provider' ? <AlertTriangle size={12} /> : controller !== 'agent' ? <ShieldOff size={12} /> : stalled || active || prepStatus==='coverage_met' ? <LoaderCircle size={12} className="prep-spinner" /> : ready ? <Check size={12} /> : stopped ? <AlertTriangle size={12} /> : <CirclePause size={12} />}
         </span>
       </button>
       <div
@@ -511,6 +538,46 @@ function AgentWindow({
               <div className="prep-transcript-turn__operator-copy">{entry.content}</div>
             </article>
           );
+          // §monitor-display: scheduler lines are monitor behavior — deterministic focus or LLM judge nudge — surfaced distinctly in the delegate's own transcript. Both modes use the same storage (scheduler channel) and are correlated per-invocation via streamedTimeline; deterministic is `Focus:` and LLM is `Monitor:`.
+          const firstChannel = entry.items[0]?.channel;
+          if (firstChannel === 'scheduler') {
+            const raw = entry.content ?? entry.items[0]?.title ?? '';
+            let tone: 'deterministic' | 'llm' | 'budget' | 'failure' | 'generic' = 'generic';
+            let label = 'Monitor';
+            let icon: ReactNode = <Sparkles size={12} />;
+            let body = raw;
+            if (raw.startsWith('Monitor: judge failed')) {
+              tone = 'failure';
+              label = 'Monitor — LLM judge failed';
+              icon = <AlertTriangle size={12} />;
+              body = raw.slice('Monitor:'.length).trim();
+            } else if (raw.startsWith('Monitor:')) {
+              tone = 'llm';
+              label = 'Monitor — LLM judge';
+              icon = <Brain size={12} />;
+              body = raw.slice('Monitor:'.length).trim();
+            } else if (raw.startsWith('Focus:')) {
+              tone = 'deterministic';
+              label = 'Monitor — deterministic';
+              icon = <Sparkles size={12} />;
+              body = raw.slice('Focus:'.length).trim();
+            } else if (raw.startsWith('Preparation budget:')) {
+              tone = 'budget';
+              label = 'Budget reminder';
+              icon = <Zap size={12} />;
+              body = raw;
+            }
+            return (
+              <button key={entry.id} type="button" className={`prep-transcript-monitor prep-transcript-monitor--${tone}${entry.items[0]?.status === 'failed' ? ' is-attention' : ''}`} onClick={() => onEvent(entry.items[0]!)}>
+                <span className="prep-transcript-monitor__icon">{icon}</span>
+                <span className="prep-transcript-monitor__body">
+                  <strong className="prep-transcript-monitor__label">{label}</strong>
+                  <span className="prep-transcript-monitor__text">{body}</span>
+                </span>
+                <ChevronRight size={11} />
+              </button>
+            );
+          }
           return (
             <button key={entry.id} type="button" className="prep-transcript-notice" onClick={() => onEvent(entry.items[0]!)}>
               <AlertTriangle size={12} /><span>{entry.content}</span><ChevronRight size={11} />
@@ -596,6 +663,7 @@ export function PreparationSurface({
   pending,
   onRunPreparation,
   onPausePreparation,
+  onInterruptPreparation,
   onStartConference,
 }: PreparationSurfaceProps) {
   const [selectedDelegateId, setSelectedDelegateId] = useState<string | undefined>(delegates[0]?.id);
@@ -658,9 +726,7 @@ export function PreparationSurface({
       ...(summary.committedAt !== undefined ? { committedAt: summary.committedAt } : {}),
     };
   }, [selectedTraceReasoning, traceActivity.data, traceActivityDetail.data]);
-  // §operator control: preparation NEVER auto-starts — the operator must
-  // press "Start preparation" explicitly. No effect here; the run sits
-  // paused at step 0 until the operator decides.
+
   const positionPaper = useMemo(
     () => documents.find((document) => document.documentType === 'position_paper' && document.ownerDelegateId === selectedDelegateId),
     [documents, selectedDelegateId],
@@ -731,6 +797,24 @@ export function PreparationSurface({
   const activeCount = preparation.data?.delegates.filter((delegate) => delegate.status === 'working').length ?? liveDelegateIds.size;
   const attentionCount = delegates.filter((delegate) => (preparationByDelegate.get(delegate.id)?.failureCount ?? failuresFor(delegate.id)) > 0 || ['validation_flagged', 'incomplete_budget_exhausted', 'blocked_provider'].includes(preparationByDelegate.get(delegate.id)?.status ?? '') || activeController(delegate.id) !== 'agent').length;
   const blockedCount = delegates.filter((delegate) => activeController(delegate.id) !== 'agent').length;
+  // §prep-auto: preparation is always auto - never stop per round.
+  const prepAutoKey = useRef<string | null>(null);
+  useEffect(() => {
+    if (run?.phase !== 'preparation') {
+      prepAutoKey.current = null;
+      return;
+    }
+    if (run.status !== 'paused' || !preparation.data || pending !== undefined) return;
+    if (preparationClosed) return;
+    if (preparation.data.provider.state === 'open') return;
+    if ((preparation.data.delegates.filter((d) => d.status === 'working').length ?? 0) === 0) return;
+    if (blockedCount > 0) return;
+    const key = `${run.id}:${run.stepSeq}:${preparation.data.delegates.map((d) => d.delegateId + ':' + d.status).join(',')}`;
+    if (prepAutoKey.current === key) return;
+    prepAutoKey.current = key;
+    onRunPreparation();
+  }, [run?.id, run?.phase, run?.status, run?.stepSeq, preparation.data, preparationClosed, blockedCount, pending, onRunPreparation]);
+
   const reviewReady = delegates.length > 0 && prepared.size === delegates.length;
   const totalCalls = traces.filter((trace) => trace.phase === 'preparation').reduce((total, trace) => total + trace.summary.toolCallCount, 0);
 
@@ -866,15 +950,20 @@ export function PreparationSurface({
         </div>
         <div className="prep-commandbar__actions">
           {run?.status === 'running' ? (
-            <Tip label="Pause all delegate work after the current safe step">
-              <IconButton label="Pause preparation" variant="outline" onClick={onPausePreparation}><CirclePause size={16} /></IconButton>
-            </Tip>
+            <>
+              <Tip label="Pause after current safe step — lets the active delegates finish, then pauses before next step">
+                <IconButton label="Pause after step" variant="outline" onClick={onPausePreparation}><CirclePause size={16} /></IconButton>
+              </Tip>
+              <Tip label="Interrupt now — instantly abort current step, discard incomplete work & roll back to last complete action (SIGINT)">
+                <IconButton label="Interrupt — discard & rollback" variant="ghost" onClick={onInterruptPreparation}><Square size={16} /></IconButton>
+              </Tip>
+            </>
           ) : null}
           {run?.phase === 'preparation' ? (
-            <Tip label={blockedCount > 0 ? `Release ${blockedCount} blocked ${blockedCount === 1 ? 'delegate' : 'delegates'} before preparation continues` : 'Run preparation continuously until review or a safety pause'}>
+            <Tip label={blockedCount > 0 ? `Release ${blockedCount} blocked ${blockedCount === 1 ? 'delegate' : 'delegates'} before preparation continues` : run.status === 'paused' && run.stepSeq === 0 ? 'Start preparation — run preparation continuously until review or a safety pause' : 'Run preparation continuously until review or a safety pause'}>
               <span>
                 <Button size="sm" loading={pending !== undefined} disabled={prepared.size >= delegates.length || blockedCount > 0} icon={<Play size={15} />} onClick={onRunPreparation}>
-                  {blockedCount > 0 ? `${blockedCount} blocked` : run.status === 'paused' ? 'Continue preparation' : 'Run preparation'}
+                  {blockedCount > 0 ? `${blockedCount} blocked` : run.status === 'paused' && run.stepSeq === 0 ? 'Start preparation' : run.status === 'paused' ? 'Continue preparation' : 'Run preparation'}
                 </Button>
               </span>
             </Tip>
@@ -931,10 +1020,10 @@ export function PreparationSurface({
                   <span className="prep-delegate-row__flag"><FlagAvatar country={delegate.country} size={20} /></span>
                   <span className="prep-delegate-row__main">
                     <span className="prep-delegate-row__identity"><strong>{delegate.country}</strong>{controller !== 'agent' ? <ShieldOff size={12} /> : null}</span>
-                    {status === 'blocked_provider' ? <span style={{fontSize:'9px',fontWeight:700,color:'var(--danger, #dc2626)',background:'color-mix(in srgb, var(--danger, #dc2626) 12%, transparent)',padding:'2px 5px',borderRadius:'3px',whiteSpace:'nowrap'}}>Blocked — {failures}/3 at {String(overviewDelegate?.currentTask ?? 'prep')} — needs operator</span> : status === 'validation_flagged' ? <span style={{fontSize:'9px',fontWeight:600,color:'var(--warning, #b54708)',background:'color-mix(in srgb, var(--warning, #b54708) 12%, transparent)',padding:'2px 5px',borderRadius:'3px',whiteSpace:'nowrap'}}>{overviewDelegate?.currentTask === 'final_readiness' ? `Needs revision — flagged at final_readiness` : `Retrying — ${failures}/3 at ${String(overviewDelegate?.currentTask ?? 'prep')}`}</span> : status === 'incomplete_budget_exhausted' ? <span style={{fontSize:'9px',fontWeight:600,color:'var(--warning, #b54708)',background:'color-mix(in srgb, var(--warning, #b54708) 12%, transparent)',padding:'2px 5px',borderRadius:'3px',whiteSpace:'nowrap'}}>Budget exhausted — {String(overviewDelegate?.currentTask ?? 'prep')}</span> : status === 'working' ? <span style={{fontSize:'9px',color:'var(--prep-accent, #6b7280)',display:'inline-flex',alignItems:'center',gap:'3px'}}><LoaderCircle size={10} className="prep-spinner" />Working — {String(overviewDelegate?.currentTask ?? 'prep')}</span> : status === 'ready' ? <span style={{fontSize:'9px',color:'var(--success, #16a34a)',fontWeight:600}}>Ready — {String(overviewDelegate?.currentTask ?? 'prep')}</span> : status === 'paused' ? <span style={{fontSize:'9px',color:'var(--text-secondary)'}}>Paused</span> : null}
+                    {status === 'coverage_met' ? <span style={{fontSize:'9px',fontWeight:600,color:'#4f46e5',background:'color-mix(in srgb, #6366f1 12%, transparent)',padding:'2px 5px',borderRadius:'3px',whiteSpace:'nowrap'}}>Verifying — {String(overviewDelegate?.currentTask ?? 'prep')} completion check</span> : status === 'blocked_provider' ? <span style={{fontSize:'9px',fontWeight:700,color:'var(--danger, #dc2626)',background:'color-mix(in srgb, var(--danger, #dc2626) 12%, transparent)',padding:'2px 5px',borderRadius:'3px',whiteSpace:'nowrap'}}>Blocked — {failures}/3 at {String(overviewDelegate?.currentTask ?? 'prep')} — needs operator</span> : status === 'validation_flagged' ? <span style={{fontSize:'9px',fontWeight:600,color:'var(--warning, #b54708)',background:'color-mix(in srgb, var(--warning, #b54708) 12%, transparent)',padding:'2px 5px',borderRadius:'3px',whiteSpace:'nowrap'}}>{overviewDelegate?.currentTask === 'final_readiness' ? `Needs revision — flagged at final_readiness` : `Retrying — ${failures}/3 at ${String(overviewDelegate?.currentTask ?? 'prep')}`}</span> : status === 'incomplete_budget_exhausted' ? <span style={{fontSize:'9px',fontWeight:600,color:'var(--warning, #b54708)',background:'color-mix(in srgb, var(--warning, #b54708) 12%, transparent)',padding:'2px 5px',borderRadius:'3px',whiteSpace:'nowrap'}}>Budget exhausted — {String(overviewDelegate?.currentTask ?? 'prep')}</span> : status === 'working' ? <span style={{fontSize:'9px',color:'var(--prep-accent, #6b7280)',display:'inline-flex',alignItems:'center',gap:'3px'}}><LoaderCircle size={10} className="prep-spinner" />Working — {String(overviewDelegate?.currentTask ?? 'prep')}</span> : status === 'ready' ? <span style={{fontSize:'9px',color:'var(--success, #16a34a)',fontWeight:600}}>Ready — {String(overviewDelegate?.currentTask ?? 'prep')}</span> : status === 'paused' ? <span style={{fontSize:'9px',color:'var(--text-secondary)'}}>Paused</span> : null}
                   </span>
                   <span className="prep-delegate-row__signals">
-                    {activity?.active ? <LoaderCircle size={11} className="prep-spinner" /> : failures > 0 ? <b>{failures}</b> : ready ? <Check size={12} /> : paperFor(delegate.id) ? <FileText size={11} /> : <CirclePause size={11} />}
+                    {status === 'coverage_met' ? <LoaderCircle size={11} className="prep-spinner" /> : activity?.active ? <LoaderCircle size={11} className="prep-spinner" /> : failures > 0 ? <b>{failures}</b> : ready ? <Check size={12} /> : paperFor(delegate.id) ? <FileText size={11} /> : <CirclePause size={11} />}
                   </span>
                 </button>
               );
@@ -977,7 +1066,7 @@ export function PreparationSurface({
                   ready={prepared.has(delegate.id)}
                   prepStatus={preparationByDelegate.get(delegate.id)?.status}
                   currentTask={preparationByDelegate.get(delegate.id)?.currentTask}
-                  active={preparationByDelegate.get(delegate.id)?.status === 'working' || liveDelegateIds.has(delegate.id)}
+                  active={['working','coverage_met'].includes(preparationByDelegate.get(delegate.id)?.status ?? '') || liveDelegateIds.has(delegate.id)}
                   activityState={preparationByDelegate.get(delegate.id)?.activityState ?? 'idle'}
                   activityUpdatedAt={preparationByDelegate.get(delegate.id)?.activityUpdatedAt}
                   prepRunning={run?.status === 'running' && run?.phase === 'preparation'}

@@ -93,7 +93,7 @@ describe('applyMomentBatchToCaches (§15.2)', () => {
 
   it('patches older loaded pages by moment id with a revision guard', () => {
     const client = newClient();
-    const pageKey = workspaceKeys.streamPage(RUN, 'cursor-a', 200);
+    const pageKey = workspaceKeys.streamPage(RUN, null, 'cursor-a', 200);
     const m5 = moment('m5', 5, 5, 1);
     const m7 = moment('m7', 7, 7, 1);
     client.setQueryData(pageKey, snapshot([m5, m7], 7));
@@ -110,7 +110,7 @@ describe('applyMomentBatchToCaches (§15.2)', () => {
 
   it('applies the NEWEST revision when a batch carries the same moment twice', () => {
     const client = newClient();
-    const pageKey = workspaceKeys.streamPage(RUN, 'cursor-a', 200);
+    const pageKey = workspaceKeys.streamPage(RUN, null, 'cursor-a', 200);
     client.setQueryData(pageKey, snapshot([moment('m5', 5, 5, 1)], 5));
 
     applyMomentBatchToCaches(client, RUN, [moment('m5', 5, 5, 2), moment('m5', 5, 5, 3)]);
@@ -121,8 +121,8 @@ describe('applyMomentBatchToCaches (§15.2)', () => {
 
   it('patches every loaded page and leaves unrelated caches alone', () => {
     const client = newClient();
-    const pageA = workspaceKeys.streamPage(RUN, 'cursor-a', 200);
-    const pageB = workspaceKeys.streamPage(RUN, 'cursor-b', 200);
+    const pageA = workspaceKeys.streamPage(RUN, null, 'cursor-a', 200);
+    const pageB = workspaceKeys.streamPage(RUN, null, 'cursor-b', 200);
     client.setQueryData(pageA, snapshot([moment('m5', 5, 5, 1)], 5));
     client.setQueryData(pageB, snapshot([moment('m6', 6, 6, 1)], 6));
     client.setQueryData(workspaceKeys.documents(RUN), { docs: true });

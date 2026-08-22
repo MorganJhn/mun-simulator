@@ -15,10 +15,11 @@ import { toolError, toolsFor, validateToolBatch } from '../../../domain/src/tool
 import { flattenUnionObjectSchema, type JsonSchema } from '../../../domain/src/provider-schema.js';
 import { PROMPT_TEMPLATE_VERSION } from '../../../prompts/src/index.js';
 import type { ProviderAdapter, ProviderCallResult, ProviderMessage } from '../../../providers/src/index.js';
-import { DelegateToolExecutor } from '../tool-executor.js';
 import { budgetReminderPercentRemaining } from './budget-reminder.js';
 import { DEFAULT_JUDGE_PROMPT, judgeProgressSurvey, judgeSystemPrompt, monitorReadPoint, shouldJudgeRead } from './monitor-rules.js';
+import { resolveMonitorConfig } from './monitor-defaults.js';
 import { assertActive, toExecutionError } from '../execution.js';
+import { DelegateToolExecutor } from '../tool-executor.js';
 import type { RuntimeEventService } from '../runtime-event-service.js';
 import type { AttemptContext } from './attempt-lifecycle.js';
 import type { TraceLifecycleService } from './trace-lifecycle.js';
@@ -101,7 +102,7 @@ export class ProviderInvocationService {
       // revision outside the visible message history.
       const memoryRevisions = { research: this.store.readMemory('research', run.id, delegate.id).revision, notebook: this.store.readMemory('notebook', run.id, delegate.id).revision };
       const resolvedModel = this.providerConfig?.resolveModelFor(run, delegate.id, reason) ?? run.config.provider.model;
-      const input = { runSeed: run.seed, delegateId: delegate.id, country: delegate.country, reason, continuation, opportunityId, messages: invocationMessages, allowedToolNames, model: resolvedModel, reasoningEffort: run.config.provider.reasoningEffort, signal, deadlineAt, perRequestTimeoutMs, correlationId: invocationId, maxAttempts: run.config.provider.maxAttempts ?? 3, streamingIdleTimeoutMs: (run.config.provider.streamingIdleTimeoutSeconds ?? 60) * 1000, memoryRevisions, ...(sessionPhase === 'preparation' ? { onEvent: (event: import('../../../providers/src/index.js').ProviderStreamEvent) => { const next = (streamBuffers.get(event.channel) ?? '') + event.content; streamBuffers.set(event.channel, next); if (event.channel === 'tool') flushStream(event.channel); else { flushStream(event.channel); if ((streamBuffers.get(event.channel) ?? '').length > 0) scheduleTimedFlush(event.channel as 'output' | 'reasoning'); } } } : {}), tools: allowedToolNames.map((name) => ({ type: 'function' as const, function: { name, strict: true, parameters: flattenUnionObjectSchema((ToolSchemas[name] ?? registry?.toolByName(name)?.manifest.inputSchema) as JsonSchema) } })) };
+      const input = { runSeed: run.seed, delegateId: delegate.id, country: delegate.country, reason, continuation, opportunityId, messages: invocationMessages, allowedToolNames, model: resolvedModel, reasoningEffort: run.config.provider.reasoningEffort, signal, deadlineAt, perRequestTimeoutMs, correlationId: invocationId, maxAttempts: run.config.provider.maxAttempts ?? 3, streamingIdleTimeoutMs: (run.config.provider.streamingIdleTimeoutSeconds ?? 60) * 1000, memoryRevisions, ...(sessionPhase === 'preparation' ? { onEvent: (event: import('../../../providers/src/index.js').ProviderStreamEvent) => { const next = (streamBuffers.get(event.channel) ?? '') + event.content; streamBuffers.set(event.channel, next); if (event.channel === 'tool') { flushStream('reasoning', true); flushStream(event.channel); } else { flushStream(event.channel); if ((streamBuffers.get(event.channel) ?? '').length > 0) scheduleTimedFlush(event.channel as 'output' | 'reasoning'); } } } : {}), tools: allowedToolNames.map((name) => ({ type: 'function' as const, function: { name, strict: true, parameters: flattenUnionObjectSchema((ToolSchemas[name] ?? registry?.toolByName(name)?.manifest.inputSchema) as JsonSchema) } })) };
       this.store.setInvocationPayload(invocationId, JSON.stringify({ opportunityId, continuation, promptTemplateVersion: PROMPT_TEMPLATE_VERSION, messages: invocationMessages, allowedToolNames }));
       assertActive(signal);
       const counted = await this.provider.countTokens({ text: JSON.stringify(input) });
@@ -117,7 +118,7 @@ export class ProviderInvocationService {
       contextNode = ctx && links && invocationNode ? this.trace.childNode(ctx, links.activityId, invocationNode, 'context_delivery', 'Context delivered', { estimatedTokens, level }) : null;
       assertActive(signal);
       result = await this.provider.complete(input);
-      for (const channel of ['output', 'reasoning', 'tool'] as const) flushStream(channel, true);
+      for (const channel of ['reasoning', 'output', 'tool'] as const) flushStream(channel, true);
       if (preparationTask) this.store.preparation.addGeneratedUsage(run.id, delegate.id, preparationTask, result.usage.outputTokens);
       assertActive(signal);
       this.providerEvent(run, links, ctx, invocationId, 'provider.invocation_completed', { usage: result.usage, finishReason: result.finishReason ?? null });
@@ -243,15 +244,18 @@ export class ProviderInvocationService {
     // below; llm = an LLM judge nudges the delegate when a trigger rule
     // fires (every N tokens, every N% of the budget).
     let guidance: string | null = null;
-    const monitorMode = this.store.setting('monitor.mode')?.value ?? 'deterministic';
-    const everyTokens = Number(this.store.setting('monitor.trigger.every-tokens')?.value ?? 0) || 0;
-    const everyPercent = Number(this.store.setting('monitor.trigger.every-percent')?.value ?? 0) || 0;
-    if (monitorMode === 'llm' && (everyTokens > 0 || everyPercent > 0)) {
+    const monitorConfig = resolveMonitorConfig({
+      mode: this.store.setting('monitor.mode')?.value,
+      everyTokens: this.store.setting('monitor.trigger.every-tokens')?.value,
+      everyPercent: this.store.setting('monitor.trigger.every-percent')?.value,
+      format: this.store.setting('monitor.llm.format')?.value,
+      prompt: this.store.setting('monitor.llm.prompt')?.value,
+    });
+    if (monitorConfig.mode === 'llm' && (monitorConfig.everyTokens > 0 || monitorConfig.everyPercent > 0)) {
       const lastRead = this.store.preparation.lastMonitorRead(run.id, delegate.id);
-      if (shouldJudgeRead(lastRead, usedTokens, tokenBudget, everyTokens, everyPercent)) {
-        const judgePromptSetting = this.store.setting('monitor.llm.prompt')?.value?.trim();
-        const judgeFormat = (this.store.setting('monitor.llm.format')?.value ?? 'brief_nudge') as 'brief_nudge' | 'freeform';
-        const systemPrompt = judgeSystemPrompt({ prompt: judgePromptSetting || DEFAULT_JUDGE_PROMPT, format: judgeFormat });
+      if (shouldJudgeRead(lastRead, usedTokens, tokenBudget, monitorConfig.everyTokens, monitorConfig.everyPercent)) {
+        const systemPrompt = judgeSystemPrompt({ prompt: monitorConfig.prompt, format: monitorConfig.format });
+        const judgeFormat = monitorConfig.format;
         const survey = judgeProgressSurvey({
           country: delegate.country, status: summary?.status ?? 'unknown', currentTask: summary?.currentTask ?? null,
           tasks: summary?.tasks.map((task) => ({ task: task.task, focusCount: task.consecutiveFocusCount })) ?? [],
@@ -293,14 +297,17 @@ export class ProviderInvocationService {
         }
       }
     }
-    // 5) Guidance: a valid judge nudge replaces ONLY the deterministic
-    // focus text. The deterministic line is the default (deterministic
-    // mode), the no-rule case, and the fallback for unusable/empty/truncated
-    // judge reads and judge failures. Only surface when the focus actually
-    // changes (coverage gap / final readiness) to avoid nudging every turn.
-    if (guidance === null && (selection.task !== summary?.currentTask || selection.reason !== 'continue_progress')) {
-      messages.push({ role: 'user', content: `Preparation monitor: focus this opportunity on ${selection.task.replaceAll('_', ' ')}. Maintain useful work already completed in other preparation artifacts.` });
-      schedulerLine(`Focus: ${selection.task.replaceAll('_', ' ')} (${selection.reason}).`, 'complete');
+    // 5) Guidance: LLM mode suppresses deterministic focus — only the
+    // initial preparation instruction is deterministic in both modes (first
+    // opportunity before any monitor state, when currentTask is still null);
+    // all later guidance in llm mode comes solely from the judge (or
+    // nothing when the judge is not yet due, empty, or mm.read.failed).
+    // Deterministic mode still uses Focus on task change.
+    const isInitialPreparation = !summary || summary.currentTask == null;
+    if (guidance === null && (monitorConfig.mode === 'deterministic' || isInitialPreparation) && (selection.task !== summary?.currentTask || selection.reason !== 'continue_progress')) {
+      const prompt = `Preparation monitor: focus this opportunity on ${selection.task.replaceAll('_', ' ')}. Maintain useful work already completed in other preparation artifacts.`;
+      messages.push({ role: 'user', content: prompt });
+      schedulerLine(`Focus: ${prompt}`, 'complete');
     }
     return { messages, preparationTask };
   }

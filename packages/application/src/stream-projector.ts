@@ -104,7 +104,17 @@ export class CommitteeStreamProjector {
     if (event.branchId === undefined) return true;
     const entry = lineage.find((item) => item.branchId === event.branchId);
     if (entry === undefined) return false;
-    if (event.committedStepId === undefined) return true;
+    if (event.committedStepId === undefined) {
+      if (event.branchId === lineage[0]?.branchId) return true;
+      // Parent-branch live event (no committed step): visible only if its streamSeq is at or before the fork's last streamSeq.
+      // This keeps pre-fork live activity (prep) visible while filtering post-fork live activity (old branch's abandoned attempt).
+      const throughStepSeq = entry.throughStepSeq;
+      try {
+        const row = (this.store as any).db?.prepare?.('SELECT last_stream_seq AS lastStreamSeq FROM resolution_steps WHERE run_id=? AND step_seq=?').get(event.runId, throughStepSeq) as { lastStreamSeq: number } | undefined;
+        if (row && typeof row.lastStreamSeq === 'number' && event.streamSeq > row.lastStreamSeq) return false;
+      } catch { /* fallback: if lookup fails, allow */ }
+      return true;
+    }
     const stepSeq = this.stepSeqOfStep(event.runId, event.committedStepId);
     if (stepSeq === undefined || stepSeq === null) return true;
     // A parent-branch event committed after the child fork point is not

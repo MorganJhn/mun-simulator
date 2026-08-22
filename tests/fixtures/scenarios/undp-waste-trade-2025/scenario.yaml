@@ -70,6 +70,10 @@ allowed_tools:
   - present_draft_resolution
   - ask_draft_resolution_question
   - answer_draft_resolution_question
+  - submit_roll_call
+  - request_gsl
+  - cancel_gsl_request
+  - give_gsl_speech
 
 delegation_types:
   - id: member-state
@@ -177,6 +181,10 @@ tool_policy:
     - core.tool.present-draft-resolution
     - core.tool.ask-draft-resolution-question
     - core.tool.answer-draft-resolution-question
+    - core.tool.submit-roll-call
+    - core.tool.request-gsl
+    - core.tool.cancel-gsl-request
+    - core.tool.give-gsl-speech
     - web.search
   budgets:
     web.search: 20

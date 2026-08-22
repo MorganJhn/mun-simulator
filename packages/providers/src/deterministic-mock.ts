@@ -157,6 +157,21 @@ export class DeterministicMockAdapter implements ProviderAdapter {
         input.signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
       });
     }
+    // §LLM-monitor: synthetic judge — when the preparation monitor calls the
+    // provider as a judge (correlationId ends with '-judge', no tools), return
+    // a brief deterministic nudge instead of a preparation tool call.
+    if (input.correlationId?.endsWith('-judge')) {
+      const nudge = `Consider strengthening ${input.country}'s ${input.reason === 'preparation_finalize' ? 'final readiness' : 'research foundation'} with an additional diverse source and a clearer link to the token budget — you have used ${Math.floor(100 + (input.continuation * 17))} tokens in this opportunity.`;
+      return {
+        content: nudge,
+        toolCalls: [],
+        rawRequest: { adapter: 'deterministic-mock', reason: input.reason, judge: true, correlationId: input.correlationId },
+        rawResponse: { judgeNudge: nudge },
+        usage: { inputTokens: 80, outputTokens: 40, cachedTokens: 0 },
+        finishReason: 'stop',
+        providerRequestId: `mock_judge_${input.delegateId}_${input.continuation}`,
+      };
+    }
         // Roster-position detection is id-format agnostic: legacy (`del_1`) and
     // run-scoped (`del_<hash>_0001`) delegate ids both end in the position.
     const leadDelegate=input.delegateId==='del_1'||input.delegateId.endsWith('_del_1')||input.delegateId.endsWith('_0001');
@@ -278,6 +293,19 @@ export class DeterministicMockAdapter implements ProviderAdapter {
       if (this.profile === 'fault_injection' && leadDelegate) return call(input,'end_turn',{opportunity_id:input.opportunityId,outcome:'no_action'});
       const cited = (context?.clauseIds as string[] | undefined)?.slice(0, 2) ?? [];
       return call(input,'answer_draft_resolution_question',{opportunity_id:input.opportunityId,draft_resolution_id:draftResolutionId,question_id:questionId,text:'The sponsors propose a jointly administered inspection fund with verified contributions.',cited_clause_ids:cited});
+    }
+    if (input.reason === 'roll_call') {
+      if (this.profile === 'fault_injection' && leadDelegate && input.continuation === 0) return call(input, 'submit_roll_call', { attendance_type_id: 'present' });
+      return call(input, 'submit_roll_call', { attendance_type_id: 'present' });
+    }
+    if (input.reason === 'gsl_request') {
+      if (this.profile === 'no_action') return call(input, 'end_turn', { opportunity_id: input.opportunityId, outcome: 'no_action' });
+      if (this.profile === 'fault_injection' && leadDelegate && input.continuation === 0) return call(input, 'end_turn', { opportunity_id: input.opportunityId, outcome: 'no_action' });
+      return call(input, 'request_gsl', { opportunity_id: input.opportunityId });
+    }
+    if (input.reason === 'gsl_speech') {
+      if (this.profile === 'fault_injection' && leadDelegate) return call(input, 'give_gsl_speech', { opportunity_id: input.opportunityId, text: 'synthetic '.repeat(20_000) });
+      return call(input, 'give_gsl_speech', { opportunity_id: input.opportunityId, text: `The delegate of ${input.country} welcomes the opportunity to address the General Speakers List and urges concrete verification language on outer space.` });
     }
     return call(input,'end_turn',{ opportunity_id:input.opportunityId,outcome:'observation_complete' });
   }

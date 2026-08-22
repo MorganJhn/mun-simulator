@@ -9,9 +9,11 @@ import { RunsPage } from './components/RunsPage.js';
 import { CreateRunSheet } from './components/CreateRunSheet.js';
 import { RunDetailsSheet } from './components/RunDetailsSheet.js';
 import { SettingsPage } from './components/SettingsPage.js';
+import { RuntimePage } from './components/RuntimePage.js';
 import { newScenarioDraft, normalizeScenarioDraft, ScenarioEditor } from './components/ScenarioEditor.js';
 import { fallbackDraft, request, settingsStorageKey } from './lib.js';
 import { useRun, useRunsRegistry, useScenarios, useSettings } from './api/runs-queries.js';
+import { useJourney } from './api/journey-queries.js';
 import { useDocumentTemplates } from './api/template-queries.js';
 import { useExtensionCatalog } from './api/extension-queries.js';
 import { useProviders, providerKeys } from './api/provider-queries.js';
@@ -58,6 +60,7 @@ function pageFromHash(): Page {
   if (window.location.hash === '#scenarios') return 'scenarios';
   if (window.location.hash === '#preparation') return 'preparation';
   if (window.location.hash === '#conference' || window.location.hash === '#workspace') return 'conference';
+  if (window.location.hash === '#runtime') return 'runtime';
   if (window.location.hash === '#settings') return 'settings';
   if (window.location.hash === '#diagnostics') return 'diagnostics';
   return 'runs';
@@ -166,6 +169,20 @@ export function App() {
   const activeRun = run.data ?? selectedRun;
   const scenario = scenarios.data?.find((item) => item.id === activeRun?.config.scenarioId);
   const latestStep = activeRun?.stepSeq ?? 0;
+  const journeyForHeader = useJourney(activeRun?.id);
+  const conferenceOffsetForHeader = useMemo(() => {
+    const fromJourney = journeyForHeader.data?.checkpoints.find((c) => c.kind === 'preparation')?.stepSeq;
+    if (typeof fromJourney === 'number') return fromJourney;
+    return 0;
+  }, [journeyForHeader.data]);
+  const displayStepForHeader = useMemo(() => {
+    if (!activeRun) return null;
+    const isConferencePhase = activeRun.phase !== 'preparation' && activeRun.phase !== 'preparation_review';
+    if (conferenceOffsetForHeader > 0 && isConferencePhase && activeRun.stepSeq > conferenceOffsetForHeader) {
+      return activeRun.stepSeq - conferenceOffsetForHeader;
+    }
+    return activeRun.stepSeq;
+  }, [activeRun, conferenceOffsetForHeader]);
 
   useEffect(() => {
     const sync = () => {
@@ -225,7 +242,7 @@ export function App() {
   useLiveRun({ runId, queryClient });
 
   const navigate = (next: Page) => {
-    window.location.hash = next === 'runs' ? 'runs' : next === 'scenarios' ? 'scenarios' : next === 'preparation' ? 'preparation' : next === 'conference' ? 'conference' : next === 'settings' ? 'settings' : 'diagnostics';
+    window.location.hash = next === 'runs' ? 'runs' : next === 'scenarios' ? 'scenarios' : next === 'preparation' ? 'preparation' : next === 'conference' ? 'conference' : next === 'runtime' ? 'runtime' : next === 'settings' ? 'settings' : 'diagnostics';
     setPage(next);
     setCreateSheetOpen(false);
     setSelection({ kind: 'none' });
@@ -262,10 +279,10 @@ export function App() {
       void queryClient.invalidateQueries({ queryKey: runKeys.all });
       const keys: Array<readonly unknown[]> = [
         runKeys.run(targetRunId),
-        workspaceKeys.events(targetRunId),
-        workspaceKeys.steps(targetRunId),
-        workspaceKeys.stream(targetRunId),
-        workspaceKeys.state(targetRunId),
+        workspaceFamily(targetRunId, 'events'),
+        workspaceFamily(targetRunId, 'steps'),
+        workspaceFamily(targetRunId, 'stream'),
+        workspaceFamily(targetRunId, 'state'),
         workspaceKeys.delegates(targetRunId),
         workspaceKeys.invocations(targetRunId),
         workspaceKeys.toolCalls(targetRunId),
@@ -294,11 +311,18 @@ export function App() {
     if (runId) void runCommand(runId, type);
   };
 
-  const create = async (overrides?: { delegateModels?: Record<string, string>; roleModels?: { chair?: string; monitor?: string } }) => {
+  const create = async (overrides?: { delegateModels?: Record<string, string>; roleModels?: { chair?: string; monitor?: string }; monitorMode?: string }) => {
     setCreateError(undefined);
     const commandId = `web_${crypto.randomUUID()}`;
     setPending('create');
     try {
+      if (overrides?.monitorMode) {
+        const current = settings.data?.settings.find((s) => s.id === 'monitor.mode')?.value ?? 'deterministic';
+        if (overrides.monitorMode !== current) {
+          await request('/api/v1/settings/values/monitor.mode', { method: 'PUT', body: JSON.stringify({ value: overrides.monitorMode }) });
+          void queryClient.invalidateQueries({ queryKey: runKeys.settings });
+        }
+      }
       const body: Record<string, unknown> = { scenarioId, ...(seed.trim() ? { seed: seed.trim() } : {}), mode, mockProfile, provider: draft.provider, limits: draft.limits, messaging: draft.messaging, diplomacy: draft.diplomacy, documentTemplateIds };
       if (overrides?.delegateModels && Object.keys(overrides.delegateModels).length > 0) body.delegateModels = overrides.delegateModels;
       if (overrides?.roleModels && Object.keys(overrides.roleModels).length > 0) body.roleModels = overrides.roleModels;
@@ -519,6 +543,20 @@ export function App() {
     }
   };
 
+  const applyLlmMonitorDefaults = async () => {
+    setPending('setting');
+    setSettingsNotice(undefined);
+    try {
+      await request('/api/v1/settings/monitor/apply-llm-defaults', { method: 'POST' });
+      setSettingsNotice('LLM judge defaults applied — mode llm, every 25% of budget, brief_nudge, default prompt.');
+      void queryClient.invalidateQueries({ queryKey: runKeys.settings });
+    } catch (error) {
+      setSettingsNotice(error instanceof Error ? error.message : 'The LLM defaults could not be applied.');
+    } finally {
+      setPending(undefined);
+    }
+  };
+
   // The workspace is always omniscient (public view removed); no mode toggle.
 
   useEffect(() => {
@@ -596,10 +634,10 @@ export function App() {
         <div className="app-context-bar__state">
           <span className={`app-context-bar__dot app-context-bar__dot--${activeRun?.status ?? 'none'}`} aria-hidden="true" />
           <span>{runStatusLabel(activeRun)}</span>
-          {activeRun ? <span className="app-context-bar__step">Step {activeRun.stepSeq}</span> : null}
+          {activeRun ? <span className="app-context-bar__step">Step {displayStepForHeader ?? activeRun.stepSeq}</span> : null}
         </div>
       </div> : null}
-      <main id="main-content" className={page === 'runs' || page === 'settings' || page === 'diagnostics' ? 'route-page' : 'route-main'}>
+      <main id="main-content" className={page === 'runs' || page === 'settings' || page === 'runtime' || page === 'diagnostics' ? 'route-page' : 'route-main'}>
         {page === 'runs' ? (
           <div className="route-page__inner">
             <RunsPage
@@ -650,8 +688,6 @@ export function App() {
               probeResult={probeResult}
               pending={pending}
               onProvider={(name, value) => setDraft((current) => ({ ...current, provider: { ...current.provider, [name]: value } }))}
-              onLimit={(name, value) => setDraft((current) => ({ ...current, limits: { ...current.limits, [name]: value } }))}
-              onMessaging={(patch) => setDraft((current) => ({ ...current, messaging: { ...current.messaging, ...patch } }))}
               onSave={() => void saveDefaults()}
               onReset={() => void resetDefaults()}
               onProbe={(providerId, modelId) => void probeProvider(providerId, modelId)}
@@ -659,8 +695,25 @@ export function App() {
               onDeleteCredential={(providerId) => void deleteCredential(providerId)}
               onConfigureCustom={(input) => void configureCustomProvider(input)}
               onRefreshModels={(providerId) => void refreshModels(providerId)}
+            />
+          </div>
+        ) : null}
+        {page === 'runtime' ? (
+          <div className="route-page__inner">
+            <RuntimePage
+              settings={settings.data}
+              providers={providersQuery.data ?? []}
+              draft={draft}
+              dirty={draftIsDirty(draft, savedBaseline, settings.data)}
+              notice={settingsNotice}
+              pending={pending}
+              onLimit={(name, value) => setDraft((current) => ({ ...current, limits: { ...current.limits, [name]: value } }))}
+              onMessaging={(patch) => setDraft((current) => ({ ...current, messaging: { ...current.messaging, ...patch } }))}
+              onSave={() => void saveDefaults()}
+              onReset={() => void resetDefaults()}
               onSaveSettingValue={(settingId, value) => void saveSettingValue(settingId, value)}
               onClearSettingValue={(settingId) => void clearSettingValue(settingId)}
+              onApplyLlmDefaults={() => void applyLlmMonitorDefaults()}
             />
           </div>
         ) : null}

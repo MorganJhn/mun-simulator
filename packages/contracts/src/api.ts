@@ -57,6 +57,7 @@ export const SettingViewSchema = Type.Object({
   configured: Type.Boolean(),
   updatedAt: Type.Optional(Type.String()),
   value: Type.Optional(Type.String()),
+  options: Type.Optional(Type.Array(Type.Object({ value: Type.String(), label: Type.String() }))),
 }, { additionalProperties: false });
 export const RuntimeSettingsSchema = Type.Object({
   provider: Type.Object({

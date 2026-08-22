@@ -24,7 +24,17 @@ import type { LiveSignal, StreamMoment, StreamSnapshot } from '../types.js';
  * demand.
  */
 export function applyMomentBatchToCaches(queryClient: QueryClient, runId: string, batch: StreamMoment[]): void {
-  queryClient.setQueryData<StreamSnapshot | undefined>(workspaceKeys.stream(runId), (current) => {
+  // Branch-aware live-edge patch: only the active branch's stream should receive new moments.
+  // The SSE batch is already filtered to the active lineage (projector rebuild), so patching
+  // inactive branches would incorrectly show new moments on preserved history.
+  const journey = queryClient.getQueryData(['journey', runId]) as { activeBranchId?: string | null } | undefined;
+  const activeBranchId = journey?.activeBranchId ?? null;
+  const streamKeys = (activeBranchId
+    ? [workspaceKeys.stream(runId, activeBranchId)]
+    : queryClient.getQueriesData<StreamSnapshot | undefined>({ queryKey: ['workspace', runId, 'stream'] }).map(([k]) => k as readonly unknown[])) as (readonly unknown[])[];
+  const targetKeys = streamKeys.length ? streamKeys : [workspaceKeys.stream(runId, activeBranchId)] as (readonly unknown[])[];
+  for (const streamKey of targetKeys) {
+  queryClient.setQueryData<StreamSnapshot | undefined>(streamKey as any, (current) => {
     if (!current) return current;
     let next = current.moments.slice();
     let latest = current.latestStreamSeq;
@@ -62,6 +72,7 @@ export function applyMomentBatchToCaches(queryClient: QueryClient, runId: string
     }
     return { ...current, moments: next, latestStreamSeq: latest };
   });
+  }
   // §15.3: index the batch by moment id ONCE — the page patch used to call
   // batch.find(...) per page moment (O(pages × moments × batch)). When the
   // batch carries two revisions of the same moment, the NEWEST wins (the

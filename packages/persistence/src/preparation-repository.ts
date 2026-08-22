@@ -270,4 +270,28 @@ export class PreparationRepository {
     const cutoff = new Date(Date.now() - windowMs).toISOString();
     return this.db.prepare("SELECT * FROM preparation_provider_incidents WHERE run_id=? AND created_at>=? AND failure_kind IN ('provider_timeout','provider_transport','provider_rate_limited','provider_unavailable','provider_configuration') ORDER BY created_at,id").all(runId, cutoff) as Array<Record<string, unknown>>;
   }
+
+  /** §interrupt: discard incomplete streamed work for one attempt — SIGINT semantics.
+   * Deletes preparation_stream_segments whose invocation belongs to the attempt.
+   * Abandoned invocations are already marked, but the observatory segments are
+   * immediate and need explicit pruning so the UI rolls back to the last
+   * committed action's stream. */
+  discardSegmentsForAttempt(runId: string, attemptId: string): number {
+    return this.db.transaction(() => {
+      const invocations = this.db.prepare('SELECT id FROM invocations WHERE run_id=? AND step_attempt_id=?').all(runId, attemptId) as Array<{ id: string }>;
+      if (invocations.length === 0) return 0;
+      const ids = invocations.map((r) => r.id);
+      const placeholders = ids.map(() => '?').join(',');
+      const result = this.db.prepare(`DELETE FROM preparation_stream_segments WHERE run_id=? AND invocation_id IN (${placeholders})`).run(runId, ...ids);
+      return Number(result.changes);
+    })();
+  }
+
+  /** §interrupt: abandon any still-running preparation round — the attempt
+   * that created it never completed, so the round is incomplete and should
+   * not survive the rollback. */
+  abandonRunningRound(runId: string): number {
+    const result = this.db.prepare("UPDATE preparation_rounds SET status='failed',completed_at=? WHERE run_id=? AND status='running'").run(now(), runId);
+    return Number(result.changes);
+  }
 }

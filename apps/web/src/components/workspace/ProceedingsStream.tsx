@@ -127,6 +127,7 @@ export type ProceedingsStreamProps = {
   onOpenSessions?: (() => void) | undefined;
   onOpenWorkspaceControls?: (() => void) | undefined;
   onPreviewActivity?: ((activityId: string) => void) | undefined;
+  conferenceOffset?: number | undefined;
 };
 
 /** Public floor events that open a public-event detail panel. */
@@ -824,7 +825,7 @@ function QuestionQueueModule({ run, session, delegates }: {
  * container keeps its own scroll, and follow-latest / rewind-jump / roving
  * focus keep their existing semantics. */
 export function ProceedingsStream(props: ProceedingsStreamProps) {
-  const { run, stepsVm, moments, delegates, live, followLatest, density, expandedSteps, selectedActivityId, selectedEventId, session, historicalBanner, onFollowLatest, onSelectActivity, onSelectPublicEvent, onSelectMotion, onSelectDelegate, onSelectStep, onSelectCorrespondence, jumpRequest, hasEarlier, historyCapReached, loadingEarlier, onLoadEarlier, mode, historicalAnchorStep, historicalLoading, historicalError, hasHistoricalEarlier, hasHistoricalLater, loadingHistoricalPage, onLoadHistoricalEarlier, onLoadHistoricalNewer, onReturnLive, onHistoricalRetry, sessionsActive = false, onOpenSessions, onOpenWorkspaceControls, onPreviewActivity } = props;
+  const { run, stepsVm, moments, delegates, live, followLatest, density, expandedSteps, selectedActivityId, selectedEventId, session, historicalBanner, onFollowLatest, onSelectActivity, onSelectPublicEvent, onSelectMotion, onSelectDelegate, onSelectStep, onSelectCorrespondence, jumpRequest, hasEarlier, historyCapReached, loadingEarlier, onLoadEarlier, mode, historicalAnchorStep, historicalLoading, historicalError, hasHistoricalEarlier, hasHistoricalLater, loadingHistoricalPage, onLoadHistoricalEarlier, onLoadHistoricalNewer, onReturnLive, onHistoricalRetry, sessionsActive = false, onOpenSessions, onOpenWorkspaceControls, onPreviewActivity, conferenceOffset } = props;
 
   const regionRef = useRef<HTMLDivElement>(null);
   const preludeRef = useRef<HTMLDivElement>(null);
@@ -1787,7 +1788,7 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
               </div>
             ) : (
               <div className="committee-stream__paging committee-stream__paging--historical">
-                <span className="committee-stream__historical-label">Step {historicalAnchorStep ?? '—'} · historical</span>
+                <span className="committee-stream__historical-label">Step {historicalAnchorStep !== null ? (conferenceOffset && conferenceOffset > 0 ? Math.max(1, historicalAnchorStep - conferenceOffset) : historicalAnchorStep) : '—'} · historical</span>
                 <button
                   type="button"
                   className="btn btn--ghost btn--sm committee-stream__older"

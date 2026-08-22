@@ -107,6 +107,26 @@ export class PromptContextBuilder {
         guidance: 'Propose a motion within these bounds; the Chair rules disallowed or out-of-bounds motions out of order.',
       })}\n\n`;
     }
+    if (reason === 'roll_call') {
+      const rollCall = scenario.procedure.rollCall;
+      const types = rollCall.attendanceTypes.map((t) => ({ id: t.id, label: t.label, canAbstain: t.canAbstain, canVote: t.canVote, description: t.description ?? '' }));
+      roomContextLine += `ROLL_CALL_CONTEXT ${JSON.stringify({
+        attendanceTypes: types,
+        guidance: 'Roll call is open. You MUST declare attendance via submit_roll_call with one of the listed attendance_type_id values. Conference notes, transcript, and private messages are empty at this stage — do not waste reads. The only action that advances the conference is submit_roll_call.',
+      })}\n\n`;
+    }
+    if (reason === 'gsl_request') {
+      const gsl = scenario.procedure.gsl;
+      roomContextLine += `GSL_CONTEXT ${JSON.stringify({
+        gsl,
+        guidance: 'The General Speakers List is open. If you wish to speak, request the floor via request_gsl; otherwise you may end_turn. Notes and transcript contain no useful information until speeches begin.',
+      })}\n\n`;
+    }
+    if (reason === 'gsl_speech') {
+      roomContextLine += `GSL_SPEECH_CONTEXT ${JSON.stringify({
+        guidance: 'You are recognized on the GSL. Deliver your speech now via give_gsl_speech. Keep within the speaker time limit.',
+      })}\n\n`;
+    }
     // §speech-budget: the simulated speech clock is seconds of speaking time
     // (evaluateSpeech enforces targetWords = seconds × speechRate/60; >1× is
     // cut off, >2× is rejected). The delegate must be told the concrete word

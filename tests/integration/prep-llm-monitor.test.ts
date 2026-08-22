@@ -229,9 +229,11 @@ describe('§LLM-monitor: judge reads never change accounting, operator intent, b
       const reads = lifecycleTokens(store, runId, delegateId);
       expect(reads).toEqual([4_000, 8_000]); // read marker still advances
       expect(segments(store, runId, delegateId, 'scheduler').filter((s) => s.content.startsWith('Monitor: '))).toHaveLength(0);
-      // Deterministic guidance used on every round.
+      // In LLM mode deterministic is suppressed after the initial instruction — only the first round carries focus, empty judge reads produce no monitor line.
       const delegateInputs = provider.delegateInputs.filter((i) => i.delegateId === delegateId && !i.judge);
-      for (const input of delegateInputs) expect(JSON.stringify(input.messages)).toContain('focus this opportunity on');
+      const withFocus = delegateInputs.filter((i) => JSON.stringify(i.messages).includes('focus this opportunity on'));
+      expect(withFocus).toHaveLength(1);
+      expect(JSON.stringify(delegateInputs[0]!.messages)).toContain('focus this opportunity on');
       // Accounting unchanged.
       expect(store.preparation.overview(runId).delegates.find((d) => d.delegateId === delegateId)!.generatedTokensUsed).toBe(12_000);
     }
@@ -247,7 +249,9 @@ describe('§LLM-monitor: judge reads never change accounting, operator intent, b
       const failed = segments(store, runId, delegateId, 'lifecycle').filter((s) => s.content.startsWith('mm.read.failed='));
       expect(failed.length).toBeGreaterThanOrEqual(2);
       const delegateInputs = provider.delegateInputs.filter((i) => i.delegateId === delegateId && !i.judge);
-      for (const input of delegateInputs) expect(JSON.stringify(input.messages)).toContain('focus this opportunity on');
+      const withFocus = delegateInputs.filter((i) => JSON.stringify(i.messages).includes('focus this opportunity on'));
+      expect(withFocus).toHaveLength(1);
+      expect(JSON.stringify(delegateInputs[0]!.messages)).toContain('focus this opportunity on');
       expect(store.preparation.overview(runId).delegates.find((d) => d.delegateId === delegateId)!.generatedTokensUsed).toBe(12_000);
     }
     store.close();

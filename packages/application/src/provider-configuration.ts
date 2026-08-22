@@ -5,7 +5,7 @@
  * runtimeSettings wire-compatibility and legacy extension fallback.
  */
 import { createHash } from 'node:crypto';
-import type { HarnessDatabase } from '../../persistence/src/index.js';
+import { HarnessDatabase } from '../../persistence/src/index.js';
 import { isApprovedCredentialOrigin, normalizeProviderOrigin, resolveProviderProfile, type ProviderCredentialSource, type ResolvedProviderProfile } from '../../providers/src/origin-policy.js';
 import { WEB_SEARCH_PROVIDER_IDS, type WebSearchProviderId } from '../../web-search/src/index.js';
 import type { MockProfile, RunConfig, RunView, InvocationReason } from '../../contracts/src/index.js';
@@ -19,7 +19,7 @@ import { canonicalProviderId, providerEnvironmentKey } from '../../providers/src
 import type { CustomProviderMutation, ProviderCapabilityProbeInput, ProviderModelSummary, ProviderProbeResult, ProviderSummary } from '../../contracts/src/providers.js';
 import type { PiProviderRuntime } from './provider-runtime/pi-provider-runtime.js';
 import { createCustomOpenAIProvider } from '../../providers/src/pi/custom-provider.js';
-
+import { DEFAULT_LLM_MONITOR_SETTINGS, resolveMonitorConfig, type ResolvedMonitorConfig } from './execution/monitor-defaults.js';
 export function reasonToRole(reason?: string): 'chair' | 'monitor' | null {
   if (!reason) return null;
   if (reason === 'chair' || reason.startsWith('chair_')) return 'chair';
@@ -108,6 +108,7 @@ export class ProviderConfigurationService {
         configured: source !== 'none',
       };
       if (stored) view.updatedAt = stored.updatedAt;
+      if (definition.options) view.options = definition.options.map((o) => ({ value: o.value, label: o.label }));
       if (!definition.secret) {
         const value = environmentValue ?? stored?.value;
         if (value !== undefined) view.value = value;
@@ -115,6 +116,7 @@ export class ProviderConfigurationService {
       return view;
     });
   }
+
 
   setSettingValue(settingId: string, value: string): void {
     const definition = this.extensions.setting(settingId);
@@ -174,6 +176,26 @@ export class ProviderConfigurationService {
     if (!this.extensions.setting(settingId)) return;
     this.store.clearSetting(settingId);
   }
+
+  /** §LLM monitor: effective monitor config (unset triggers fall back to the LLM preset). */
+  effectiveMonitorConfig(): ResolvedMonitorConfig {
+    return resolveMonitorConfig({
+      mode: this.store.setting('monitor.mode')?.value,
+      everyTokens: this.store.setting('monitor.trigger.every-tokens')?.value,
+      everyPercent: this.store.setting('monitor.trigger.every-percent')?.value,
+      format: this.store.setting('monitor.llm.format')?.value,
+      prompt: this.store.setting('monitor.llm.prompt')?.value,
+    });
+  }
+
+  /** §LLM monitor: one-click preset — persists the canonical LLM judge defaults. */
+  applyDefaultLlmMonitorConfig(): void {
+    const now = new Date().toISOString();
+    for (const [id, value] of Object.entries(DEFAULT_LLM_MONITOR_SETTINGS)) {
+      this.store.setSetting(id, value, now);
+    }
+  }
+
 
   isAuthenticated(providerId: string): boolean {
     const canonical = canonicalProviderId(providerId);

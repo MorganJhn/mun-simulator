@@ -17,4 +17,5 @@ export type SettingView = {
   configured: boolean;
   updatedAt?: string;
   value?: string;
+  options?: Array<{ value: string; label: string }>;
 };

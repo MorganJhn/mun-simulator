@@ -2,6 +2,7 @@ import { BankIcon } from '@phosphor-icons/react/dist/csr/Bank';
 import { BookOpenTextIcon } from '@phosphor-icons/react/dist/csr/BookOpenText';
 import { BooksIcon } from '@phosphor-icons/react/dist/csr/Books';
 import { CommandIcon } from '@phosphor-icons/react/dist/csr/Command';
+import { CpuIcon } from '@phosphor-icons/react/dist/csr/Cpu';
 import { DatabaseIcon } from '@phosphor-icons/react/dist/csr/Database';
 import { DotsThreeVerticalIcon } from '@phosphor-icons/react/dist/csr/DotsThreeVertical';
 import { DownloadSimpleIcon } from '@phosphor-icons/react/dist/csr/DownloadSimple';
@@ -11,7 +12,6 @@ import { SlidersHorizontalIcon } from '@phosphor-icons/react/dist/csr/SlidersHor
 import { WrenchIcon } from '@phosphor-icons/react/dist/csr/Wrench';
 import { Badge, Menu, Tip } from './primitives.js';
 import type { Page, Run, ScenarioSummary } from '../types.js';
-
 export type AppHeaderProps = {
   page: Page;
   onNavigate: (page: Page) => void;
@@ -79,6 +79,9 @@ export function AppHeader({ page, onNavigate, run, scenario, onPalette, onMore }
           })}
           <span className="app-rail__rule" />
           <span className="app-rail__label">System</span>
+          <button type="button" className={`app-rail__link${page === 'runtime' ? ' is-active' : ''}`} onClick={() => onNavigate('runtime')}>
+            <CpuIcon size={19} weight={page === 'runtime' ? 'duotone' : 'regular'} /><span>Runtime</span>
+          </button>
           <button type="button" className={`app-rail__link${page === 'diagnostics' ? ' is-active' : ''}`} disabled={!run} onClick={() => onNavigate('diagnostics')}>
             <WrenchIcon size={19} /><span>Diagnostics</span>
           </button>

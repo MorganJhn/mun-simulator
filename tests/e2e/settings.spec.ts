@@ -101,7 +101,7 @@ test.describe('settings provider (canonical §task9)', () => {
   });
 
   test('catalog models are grouped by provider', async ({ page }) => {
-    await page.goto('/#settings');
+    await page.goto('/#runtime');
     const defaultModel = page.getByTestId('model-setting-model.default');
     await expect(defaultModel).toBeVisible({ timeout: 10_000 });
     const emptyCatalogNotice = page.getByText(/No authenticated models/i);

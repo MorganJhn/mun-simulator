@@ -22,6 +22,7 @@ import {
   useWorkspaceState,
 } from '../api/workspace-queries.js';
 import { useRunHealth } from '../api/runs-queries.js';
+import { useJourney } from '../api/journey-queries.js';
 import { workspaceFamily, workspaceKeys } from '../api/query-keys.js';
 import { useChairCapabilities } from '../api/chair-queries.js';
 import { useDocuments } from '../api/document-queries.js';
@@ -42,6 +43,7 @@ import {
   type WorkspaceSurface,
 } from '../workspace-model.js';
 import { buildProceedings, proceedingsDefaultOpenStep, proceedingsMomentStep, toolCallRecordsFromTrace, toolReasoningRowsFromTrace } from '../view-models/proceedings.js';
+import { getConferenceOffset, isPreparationStep, toDisplayStep } from '../lib/conference-steps.js';
 import { buildSessionHistory } from '../view-models/sessionHistory.js';
 import { isParticipationOutstanding } from '../view-models/participation.js';
 import { inspectorSheetMeta, workspaceStatusLabel } from '../view-models/workspace.js';
@@ -214,18 +216,18 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const delegateOpen = selection.kind === 'delegate';
   const publicEventOpen = selection.kind === 'public_event';
   const activityOpen = selection.kind === 'activity';
-  const eventsQ = useWorkspaceEvents(sessionsOpen || delegateOpen || publicEventOpen || activityOpen ? runId : undefined);
+  const activeBranchId = run?.activeBranchId ?? null;
+  const eventsQ = useWorkspaceEvents(sessionsOpen || delegateOpen || publicEventOpen || activityOpen ? runId : undefined, activeBranchId);
   // §15.5: SSE signals invalidate live state/control on every change; the
   // poll is anti-entropy only — 10s running / 30s paused, disabled for
   // terminal runs and immutable historical snapshots.
-  const stateQ = useWorkspaceState(runId, cursor.mode === 'historical' ? cursor.stepSeq : undefined, {
+  const stateQ = useWorkspaceState(runId, activeBranchId, cursor.mode === 'historical' ? cursor.stepSeq : undefined, {
     refetchInterval: cursor.mode === 'historical' ? false : antiEntropyPollInterval(run?.status),
   });
   const delegatesQ = useWorkspaceDelegates(runId);
   const controlQ = useWorkspaceControl(runId, { refetchInterval: antiEntropyPollInterval(run?.status) });
   const integrityQ = useRunHealth(runId);
-  const pagedStream = usePagedWorkspaceStream(runId);
-
+  const pagedStream = usePagedWorkspaceStream(runId, activeBranchId);
   // §35: NO automatic full-history walk. The proceedings initially render
   // ONLY the live page; older history loads via the explicit "Load earlier"
   // button or the explicit rewind-jump loader below. The stream never walks
@@ -267,17 +269,34 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const substreamQ = useSubstream(runId, selectedRoomId, representedDelegateId);
 
   const participation = useParticipation(runId, delegates);
+  const journeyForOffset = useJourney(runId);
 
-  // -- Proceedings view model -------------------------------------------------
   const moments = pagedStream.moments;
   // §38/§39: bundles are built tool-less — buildProceedings never receives
   // the run-wide record layer. Full-detail tool/reasoning rows for EXPANDED
   // activities are enriched in ProceedingsStream from the focused per-activity
   // trace (useExpandedActivityToolRows), never run-wide arrays.
-  const stepsVm = useMemo(
+  const rawStepsVm = useMemo(
     () => buildProceedings({ moments, delegates }),
     [moments, delegates],
   );
+  // Conference phase starts at step 1; preparation steps are not shown in conference view.
+  const conferenceOffset = useMemo(() => {
+    const fromJourney = journeyForOffset.data?.checkpoints.find((c) => c.kind === 'preparation')?.stepSeq;
+    if (typeof fromJourney === 'number') return fromJourney;
+    return getConferenceOffset(rawStepsVm);
+  }, [journeyForOffset.data, rawStepsVm]);
+  const stepsVm = useMemo(() => {
+    if (run?.phase === 'preparation' || run?.phase === 'preparation_review') return rawStepsVm;
+    // In conference (including conference_reset, roll_call, gsl, etc.) hide preparation steps.
+    // The preparing phaseView also governs the preparation surface, but phaseView is page-based;
+    // we keep filtering based on rawStepsVm's preparation context so the stream never shows prep.
+    const filtered = rawStepsVm.filter((vm) => !isPreparationStep(vm));
+    return filtered.length > 0 ? filtered : rawStepsVm.filter((vm) => !isPreparationStep(vm));
+  }, [rawStepsVm, run?.phase]);
+  // For preparation page we show all; for conference we already filtered.
+  // To respect the page's phaseView (preparation vs conference) when the run is still in prep,
+  // the parent gates the center; this memo stays consistent.
   const publicEvents = useMemo(() => events.filter((item) => item.visibility === 'public'), [events]);
   const proceedingsRows = useMemo(() => flattenProceedings(stepsVm, density), [density, stepsVm]);
 
@@ -303,12 +322,18 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   // anchor retrieval makes every committed step retrievable (the persisted
   // step→moment lookup resolves any step ≤ stepSeq), so the picker never
   // advertises an unretrievable target — for live AND terminal runs.
+  // For conference, display steps start at 1 (prep hidden), but the underlying global seq is preserved.
   const stepNumbers = useMemo(() => {
     const numbers = new Set(stepsVm.map((stepVm) => stepVm.step));
     const committed = run?.stepSeq ?? 0;
     for (let step = 1; step <= committed; step += 1) numbers.add(step);
-    return [...numbers].sort((a, b) => a - b);
-  }, [stepsVm, run?.stepSeq]);
+    const sorted = [...numbers].sort((a, b) => a - b);
+    // When in conference, hide preparation steps from the picker as well.
+    if (conferenceOffset > 0 && run?.phase !== 'preparation' && run?.phase !== 'preparation_review') {
+      return sorted.filter((n) => n > conferenceOffset);
+    }
+    return sorted;
+  }, [stepsVm, run?.stepSeq, conferenceOffset, run?.phase]);
   const liveActivityFor = useCallback(
     (delegateId: string) => liveActivities.find((item) => item.delegateId === delegateId) ?? undefined,
     [liveActivities],
@@ -650,6 +675,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
           pending={pending}
           historical={cursor.mode === 'historical'}
           blockingItemsCount={participation.items.filter((item) => isParticipationOutstanding(item)).length}
+          conferenceOffset={conferenceOffset}
           onCommand={onCommand}
           onOpenRunDetails={() => {
             setControlsOpen(false);
@@ -819,6 +845,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
                 setControlsOpen(true);
                 closeInspector();
               } : undefined}
+              conferenceOffset={conferenceOffset}
             />
           </>
         );

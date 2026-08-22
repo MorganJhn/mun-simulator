@@ -115,6 +115,15 @@ export function registerAdminRoutes(server: FastifyInstance, app: HarnessApplica
       reply.raw.statusCode=204; return reply.send();
     }
     app.clearSettingValue((request.params as {settingId:string}).settingId);reply.raw.statusCode=204;return reply.send();});
+  // §LLM monitor: one-click preset — persists canonical LLM judge defaults (mode llm, every 20% of budget, brief_nudge, default prompt).
+  server.post('/api/v1/settings/monitor/apply-llm-defaults', { config:{securityClass:'operator'} }, async (request, reply) => {
+    try {
+      app.providerConfig.applyDefaultLlmMonitorConfig();
+      return { ok: true, settings: app.runtimeSettings().settings };
+    } catch (error) {
+      const view = mapProviderError(error); reply.raw.statusCode = view.status; return reply.send({ error:{ code: view.code, message: view.message, request_id: request.id, details: view.details }});
+    }
+  });
   server.get('/api/v1/extensions/catalog',{config:{securityClass:'operator'}},async(request,reply)=>{return app.extensionCatalog();});
   server.get('/api/v1/scenarios',{config:{securityClass:'operator'},schema:{response:{403:ErrorResponseSchema}}},async(request,reply)=>{return app.listScenarios();});
   server.get('/api/v1/scenarios/:scenarioId',{config:{securityClass:'operator'}},async(request,reply)=>{return app.getScenarioDraft((request.params as {scenarioId:string}).scenarioId);});

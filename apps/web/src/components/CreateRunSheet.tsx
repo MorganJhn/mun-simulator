@@ -32,7 +32,7 @@ export type CreateRunSheetProps = {
   onMessaging: (patch: Partial<DraftSettings['messaging']>) => void;
   onDiplomacy: (patch: Partial<DraftSettings['diplomacy']>) => void;
   onLimit: (name: keyof DraftSettings['limits'], value: number) => void;
-  onCreate: (overrides?: { delegateModels?: Record<string, string>; roleModels?: { chair?: string; monitor?: string } }) => void;
+  onCreate: (overrides?: { delegateModels?: Record<string, string>; roleModels?: { chair?: string; monitor?: string }; monitorMode?: string }) => void;
   onSettings: () => void;
 };
 
@@ -78,11 +78,16 @@ export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mod
   const effectiveSeed = seed.trim() || selectedScenario?.defaultSeed || '';
   const [delegateModels, setDelegateModels] = useState<Record<string, string>>({});
   const [roleModels, setRoleModels] = useState<{ chair?: string; monitor?: string }>({});
+  const globalMonitorMode = runtime?.settings.find((s) => s.id === 'monitor.mode')?.value ?? 'deterministic';
+  const [monitorMode, setMonitorMode] = useState<string>(globalMonitorMode);
+
+  useEffect(() => {
+    setMonitorMode(globalMonitorMode);
+  }, [globalMonitorMode]);
 
   const globalDefaultModel = runtime?.settings.find((s) => s.id === 'model.default')?.value ?? '';
   const globalChairModel = runtime?.settings.find((s) => s.id === 'model.chair')?.value;
   const globalMonitorModel = runtime?.settings.find((s) => s.id === 'model.monitor')?.value;
-
   const catalogQuery = useModelCatalog();
   const catalogProviders = catalogQuery.data?.providers ?? [];
   const catalogFlat = catalogProviders.flatMap((p) => p.models.map((m) => ({ value: m.id, label: `${p.providerName} — ${m.name} (${m.id})`, providerId: p.providerId })));
@@ -130,8 +135,13 @@ export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mod
     if (roleModels.monitor && roleModels.monitor.trim() !== '') rolePayload.monitor = roleModels.monitor.trim();
     const hasDelegate = Object.keys(delegatePayload).length > 0;
     const hasRole = Object.keys(rolePayload).length > 0;
-    if (hasDelegate || hasRole) {
-      onCreate({ ...(hasDelegate ? { delegateModels: delegatePayload } : {}), ...(hasRole ? { roleModels: rolePayload } : {}) });
+    const monitorChanged = monitorMode !== globalMonitorMode;
+    if (hasDelegate || hasRole || monitorChanged) {
+      onCreate({
+        ...(hasDelegate ? { delegateModels: delegatePayload } : {}),
+        ...(hasRole ? { roleModels: rolePayload } : {}),
+        ...(monitorChanged ? { monitorMode } : {}),
+      });
     } else {
       onCreate();
     }
@@ -174,7 +184,23 @@ export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mod
       }
     >
       {step === 'review' && selectedScenario ? (
-        <RunStartReview scenario={selectedScenario} seed={effectiveSeed} mode={mode} mockProfile={mockProfile} draft={draft} documentTemplates={documentTemplates} documentTemplateIds={documentTemplateIds} templateWarnings={templateWarnings} />
+        <>
+          <RunStartReview scenario={selectedScenario} seed={effectiveSeed} mode={mode} mockProfile={mockProfile} draft={draft} documentTemplates={documentTemplates} documentTemplateIds={documentTemplateIds} templateWarnings={templateWarnings} />
+          <section className="create-section" aria-label="Monitor confirmation" style={{ marginTop: 16 }}>
+            <SectionHeader title="Monitor confirmation" detail="Confirm preparation monitor for this run. This updates the global Monitor mode if changed." />
+            <div className="create-choices" role="radiogroup" aria-label="Monitor mode confirmation" data-testid="monitor-mode-toggle-review">
+              <label className={`radio-row${monitorMode === 'deterministic' ? ' is-selected' : ''}`}>
+                <input className="radio-row__input" type="radio" name="monitor-mode-review" value="deterministic" checked={monitorMode === 'deterministic'} onChange={() => setMonitorMode('deterministic')} data-testid="monitor-mode-deterministic-review" />
+                <span className="radio-row__body"><span className="radio-row__title">Deterministic</span><span className="radio-row__desc">Task alternator only</span></span>
+              </label>
+              <label className={`radio-row${monitorMode === 'llm' ? ' is-selected' : ''}`}>
+                <input className="radio-row__input" type="radio" name="monitor-mode-review" value="llm" checked={monitorMode === 'llm'} onChange={() => setMonitorMode('llm')} data-testid="monitor-mode-llm-review" />
+                <span className="radio-row__body"><span className="radio-row__title">LLM judge</span><span className="radio-row__desc">At trigger points</span></span>
+              </label>
+            </div>
+            {monitorMode !== globalMonitorMode ? <small className="create-role-help" style={{ color: 'var(--amber-600)' }}>Will update global <code>monitor.mode</code> to <code>{monitorMode}</code> on Start</small> : <small className="create-role-help">Using global <code>{globalMonitorMode}</code></small>}
+          </section>
+        </>
       ) : <div className="create-sections">
         <section className="create-section" aria-label="Scenario">
           <SectionHeader title="Scenario" />
@@ -434,6 +460,27 @@ export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mod
               ) : null}
             </div>
           </details>
+        </section>
+
+        <section className="create-section" aria-label="Monitor mode">
+          <SectionHeader title="Monitor" detail="Preparation monitor — deterministic task alternator or LLM judge. Global setting is in Settings → Monitor; this toggle confirms the mode for the run about to start and updates the global if changed." />
+          <div className="create-choices" role="radiogroup" aria-label="Monitor mode" data-testid="monitor-mode-toggle">
+            <label className={`radio-row${monitorMode === 'deterministic' ? ' is-selected' : ''}`}>
+              <input className="radio-row__input" type="radio" name="monitor-mode" value="deterministic" checked={monitorMode === 'deterministic'} onChange={() => setMonitorMode('deterministic')} data-testid="monitor-mode-deterministic" />
+              <span className="radio-row__body">
+                <span className="radio-row__title">Deterministic</span>
+                <span className="radio-row__desc">Built-in priority alternator — no extra LLM cost, reproducible.</span>
+              </span>
+            </label>
+            <label className={`radio-row${monitorMode === 'llm' ? ' is-selected' : ''}`}>
+              <input className="radio-row__input" type="radio" name="monitor-mode" value="llm" checked={monitorMode === 'llm'} onChange={() => setMonitorMode('llm')} data-testid="monitor-mode-llm" />
+              <span className="radio-row__body">
+                <span className="radio-row__title">LLM judge</span>
+                <span className="radio-row__desc">Nudges delegates at trigger points (Settings → Monitor). Incurs judge model cost.</span>
+              </span>
+            </label>
+          </div>
+          <small className="create-role-help">Global: <code>{globalMonitorMode}</code> {monitorMode !== globalMonitorMode ? <span style={{ color: 'var(--amber-600)' }}>→ will update to <code>{monitorMode}</code> on Start</span> : null} · Triggers: {runtime?.settings.find((s) => s.id === 'monitor.trigger.every-tokens')?.value ?? '0'} tokens / {runtime?.settings.find((s) => s.id === 'monitor.trigger.every-percent')?.value ?? '0'}% · <button type="button" className="btn btn--ghost btn--sm" onClick={onSettings} style={{ padding: 0, height: 'auto' }}>Open Monitor settings</button></small>
         </section>
       </div>}
     </SideSheet>

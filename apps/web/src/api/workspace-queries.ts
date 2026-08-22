@@ -64,9 +64,9 @@ export function antiEntropyPollInterval(runStatus: string | undefined): number |
  * it fresh. The server returns the TAIL page directly — no offset probe —
  * with `olderCursor`/`hasEarlier` telling the paged view whether history
  * exists before it (§corrective F2). */
-export function useWorkspaceStream(runId: string | undefined) {
+export function useWorkspaceStream(runId: string | undefined, branchId?: string | null) {
   return useQuery({
-    queryKey: workspaceKeys.stream(runId ?? ''),
+    queryKey: workspaceKeys.stream(runId ?? '', branchId ?? null),
     queryFn: () => apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?limit=${STREAM_PAGE_SIZE}`),
     enabled: Boolean(runId),
   });
@@ -153,8 +153,8 @@ export function mergeStreamPages(pages: StreamSnapshot[], live: StreamSnapshot |
  * NOTE ON THE VIEW MODEL: the proceedings timeline (buildProceedings) is
  * rendered from THESE stream moments (§remediation S2) — the v1 committed
  * record layer is fetched only on demand for detail surfaces. */
-export function usePagedWorkspaceStream(runId: string | undefined): PagedStreamView {
-  const live = useWorkspaceStream(runId);
+export function usePagedWorkspaceStream(runId: string | undefined, branchId?: string | null): PagedStreamView {
+  const live = useWorkspaceStream(runId, branchId);
   // §post-remediation Revision B: the loaded-window model. Cursors alone
   // encoded order-by-position; the explicit LoadedStreamWindow carries the
   // page refs (cursor + olderCursor chain) and NEVER evicts an
@@ -185,7 +185,7 @@ export function usePagedWorkspaceStream(runId: string | undefined): PagedStreamV
     setHistorical(null);
     setHistoricalError(null);
     setLoadingHistoricalPage(false);
-  }, [runId]);
+  }, [runId, branchId]);
 
   // Observe every loaded LIVE page from the query cache: the App-level SSE
   // patch updates these entries in place, and the rendered rows follow.
@@ -197,7 +197,7 @@ export function usePagedWorkspaceStream(runId: string | undefined): PagedStreamV
   // observed — only the bounded historical viewport is active.
   const livePageQueries = useQueries({
     queries: mode === 'live' ? window.olderPages.map((page) => ({
-      queryKey: workspaceKeys.streamPage(runId ?? '', page.cursor, STREAM_PAGE_SIZE),
+      queryKey: workspaceKeys.streamPage(runId ?? '', branchId ?? null, page.cursor, STREAM_PAGE_SIZE),
       queryFn: () => apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?before=${encodeURIComponent(page.cursor)}&limit=${STREAM_PAGE_SIZE}`),
       enabled: Boolean(runId),
       staleTime: Infinity,
@@ -214,7 +214,7 @@ export function usePagedWorkspaceStream(runId: string | undefined): PagedStreamV
   // viewport stays stable until the user pages or returns live (§8).
   const historicalQueries = useQueries({
     queries: mode === 'historical' && historical !== null ? historicalPageRefs(historical).map((page, index) => ({
-      queryKey: workspaceKeys.historicalStreamPage(runId ?? '', page.cursor, STREAM_PAGE_SIZE),
+      queryKey: workspaceKeys.historicalStreamPage(runId ?? '', branchId ?? null, page.cursor, STREAM_PAGE_SIZE),
       queryFn: index === 0 && page.cursor === historical.anchorCursor
         ? () => apiRequest<StreamAnchorResponse>(`/api/v2/runs/${runId}/stream-anchor?stepSeq=${historical.anchorStep}&limit=${STREAM_PAGE_SIZE}`).then((response) => response.page)
         : () => apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?before=${encodeURIComponent(page.cursor)}&limit=${STREAM_PAGE_SIZE}`),
@@ -241,14 +241,14 @@ export function usePagedWorkspaceStream(runId: string | undefined): PagedStreamV
     setLoadingEarlier(true);
     void queryClient
       .fetchQuery({
-        queryKey: workspaceKeys.streamPage(runId, nextBefore, STREAM_PAGE_SIZE),
+        queryKey: workspaceKeys.streamPage(runId, branchId ?? null, nextBefore, STREAM_PAGE_SIZE),
         queryFn: () => apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?before=${encodeURIComponent(nextBefore)}&limit=${STREAM_PAGE_SIZE}`),
       })
       .then((snapshot) => {
         setWindow((current) => appendOlderPage(current, nextBefore, snapshot, MAX_RETAINED_OLDER_PAGES));
       })
       .finally(() => setLoadingEarlier(false));
-  }, [runId, loadingEarlier, nextBefore, window]);
+  }, [runId, branchId, loadingEarlier, nextBefore, window]);
 
   // §revision 2.0 D: enter the historical viewport at a committed step.
   // Direct anchor lookup (persisted, one request) — never a page walk.
@@ -260,7 +260,7 @@ export function usePagedWorkspaceStream(runId: string | undefined): PagedStreamV
     setPendingAnchorStep(step);
     void queryClient
       .fetchQuery({
-        queryKey: workspaceKeys.streamAnchor(runId, step),
+        queryKey: workspaceKeys.streamAnchor(runId, branchId ?? null, step),
         queryFn: () => apiRequest<StreamAnchorResponse>(`/api/v2/runs/${runId}/stream-anchor?stepSeq=${step}&limit=${STREAM_PAGE_SIZE}`),
         staleTime: Infinity,
       })
@@ -268,7 +268,7 @@ export function usePagedWorkspaceStream(runId: string | undefined): PagedStreamV
         // Materialize the anchor page into the historical cache so the
         // observer below renders it (the anchor endpoint's page ENDS at
         // the anchor — it is not reachable through before=/after=).
-        queryClient.setQueryData(workspaceKeys.historicalStreamPage(runId, response.cursor, STREAM_PAGE_SIZE), response.page);
+        queryClient.setQueryData(workspaceKeys.historicalStreamPage(runId, branchId ?? null, response.cursor, STREAM_PAGE_SIZE), response.page);
         setHistorical(historicalAnchorPage(response.stepSeq, response.cursor, response.page));
         setMode('historical');
       })
@@ -276,7 +276,7 @@ export function usePagedWorkspaceStream(runId: string | undefined): PagedStreamV
         setHistoricalError(`Step ${step} could not be located in the stream record. Try again or rewind to a different step.`);
       })
       .finally(() => setHistoricalLoading(false));
-  }, [runId]);
+  }, [runId, branchId]);
 
   const historicalRetry = useCallback(() => {
     if (historicalError !== null && pendingAnchorStep !== null) {
@@ -295,14 +295,14 @@ export function usePagedWorkspaceStream(runId: string | undefined): PagedStreamV
     setLoadingHistoricalPage(true);
     void queryClient
       .fetchQuery({
-        queryKey: workspaceKeys.historicalStreamPage(runId, cursor, STREAM_PAGE_SIZE),
+        queryKey: workspaceKeys.historicalStreamPage(runId, branchId ?? null, cursor, STREAM_PAGE_SIZE),
         queryFn: () => apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?before=${encodeURIComponent(cursor)}&limit=${STREAM_PAGE_SIZE}`),
       })
       .then((snapshot) => {
         setHistorical((current) => current === null ? current : pushHistoricalOlder(current, cursor, snapshot, MAX_HISTORICAL_WINDOW_PAGES));
       })
       .finally(() => setLoadingHistoricalPage(false));
-  }, [runId, historical, loadingHistoricalPage]);
+  }, [runId, branchId, historical, loadingHistoricalPage]);
 
   const loadHistoricalNewer = useCallback(() => {
     if (!runId || historical === null || loadingHistoricalPage) return;
@@ -311,21 +311,21 @@ export function usePagedWorkspaceStream(runId: string | undefined): PagedStreamV
     setLoadingHistoricalPage(true);
     void queryClient
       .fetchQuery({
-        queryKey: workspaceKeys.historicalStreamPage(runId, cursor, STREAM_PAGE_SIZE),
+        queryKey: workspaceKeys.historicalStreamPage(runId, branchId ?? null, cursor, STREAM_PAGE_SIZE),
         queryFn: () => apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?after=${encodeURIComponent(cursor)}&limit=${STREAM_PAGE_SIZE}`),
       })
       .then((snapshot) => {
         setHistorical((current) => current === null ? current : pushHistoricalNewer(current, cursor, snapshot, MAX_HISTORICAL_WINDOW_PAGES));
       })
       .finally(() => setLoadingHistoricalPage(false));
-  }, [runId, historical, loadingHistoricalPage]);
+  }, [runId, branchId, historical, loadingHistoricalPage]);
 
   const returnLive = useCallback(() => {
     if (!runId) return;
     // Discard the historical viewport: its pages are immutable snapshots
     // and must not linger in the active cache (bounded memory).
-    queryClient.removeQueries({ queryKey: workspaceFamily(runId, 'historical-stream-page') });
-    queryClient.removeQueries({ queryKey: workspaceFamily(runId, 'stream-anchor') });
+    queryClient.removeQueries({ queryKey: ['workspace', runId, 'historical-stream-page', branchId ?? ''] });
+    queryClient.removeQueries({ queryKey: ['workspace', runId, 'stream-anchor', branchId ?? ''] });
     setHistorical(null);
     setHistoricalError(null);
     setHistoricalLoading(false);
@@ -334,8 +334,8 @@ export function usePagedWorkspaceStream(runId: string | undefined): PagedStreamV
     setMode('live');
     // Revalidate the live edge (the SSE patch usually has it fresh; the
     // revalidation covers a reconnect gap).
-    void queryClient.invalidateQueries({ queryKey: workspaceKeys.stream(runId) });
-  }, [runId]);
+    void queryClient.invalidateQueries({ queryKey: workspaceKeys.stream(runId, branchId ?? null) });
+  }, [runId, branchId]);
 
   // `useQueries` returns a new result array on every caller render. Preserve
   // the page-data arrays when their members did not change, or an
@@ -396,29 +396,47 @@ export function usePagedWorkspaceStream(runId: string | undefined): PagedStreamV
   };
 }
 
-export function useWorkspaceEvents(runId: string | undefined): UseQueryResult<TraceEvent[]> {
+export function useWorkspaceEvents(runId: string | undefined, branchId?: string | null): UseQueryResult<TraceEvent[]> {
   return useQuery({
-    queryKey: workspaceKeys.events(runId ?? ''),
+    queryKey: workspaceKeys.events(runId ?? '', branchId ?? null),
     queryFn: () => apiRequest<TraceEvent[]>(`/api/v1/runs/${runId}/events`),
     enabled: Boolean(runId),
   });
 }
 
-export function useWorkspaceState(runId: string | undefined, stepSeq: number | undefined, options?: { refetchInterval?: number | false }) {
+export function useWorkspaceState(runId: string | undefined, branchIdOrStepSeq?: string | number | null, stepSeqOrOptions?: number | { refetchInterval?: number | false }, maybeOptions?: { refetchInterval?: number | false }) {
+  let branchId: string | null | undefined;
+  let stepSeq: number | undefined;
+  let options: { refetchInterval?: number | false } | undefined;
+  if (typeof branchIdOrStepSeq === 'number') {
+    branchId = null;
+    stepSeq = branchIdOrStepSeq;
+    options = stepSeqOrOptions as { refetchInterval?: number | false } | undefined;
+  } else if (branchIdOrStepSeq === null || typeof branchIdOrStepSeq === 'string') {
+    branchId = branchIdOrStepSeq;
+    if (typeof stepSeqOrOptions === 'number') {
+      stepSeq = stepSeqOrOptions;
+      options = maybeOptions;
+    } else {
+      stepSeq = undefined;
+      options = stepSeqOrOptions as { refetchInterval?: number | false } | undefined;
+    }
+  } else {
+    branchId = undefined;
+    stepSeq = undefined;
+    options = undefined;
+  }
   return useQuery({
-    queryKey: workspaceKeys.state(runId ?? '', stepSeq),
+    queryKey: workspaceKeys.state(runId ?? '', branchId ?? null, stepSeq),
     queryFn: () => apiRequest<ProceduralState>(`/api/v1/runs/${runId}/state${stepSeq === undefined ? '' : `?stepSeq=${stepSeq}`}`),
     enabled: Boolean(runId),
-    // §15.5: SSE signals invalidate the live state on every change; the poll
-    // is anti-entropy only. Callers pass antiEntropyPollInterval(run?.status)
-    // for live views and false for immutable historical snapshots.
     refetchInterval: options?.refetchInterval ?? false,
   });
 }
 
-export function useWorkspaceSteps(runId: string | undefined) {
+export function useWorkspaceSteps(runId: string | undefined, branchId?: string | null) {
   return useQuery({
-    queryKey: workspaceKeys.steps(runId ?? ''),
+    queryKey: workspaceKeys.steps(runId ?? '', branchId ?? null),
     queryFn: () => apiRequest<ResolutionStep[]>(`/api/v1/runs/${runId}/steps`),
     enabled: Boolean(runId),
   });

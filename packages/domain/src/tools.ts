@@ -30,8 +30,33 @@ export function classifyTool(name: string, catalog?: ToolCatalogView): ToolClass
   if (writes.has(name as ToolName)) return 'write';
   return 'terminal';
 }
-
 export function toolError(code: Extract<ToolResult,{ok:false}>['error']['code'], message: string, retryable = true): ToolResult { return { ok:false,error:{code,message,retryable} }; }
+/** Coerce common LLM argument quirks before strict validation.
+ * - String integers ("600") → numbers for integer fields
+ * - Sentinel strings ("None", "null", "") for optional OpaqueId → absent
+ * - Case-insensitive motion_type
+ * Value.Convert via the gated schema handles most numeric coercion, but
+ * we also do a fast-path for the known integer keys so the fix applies even
+ * when the schema is not yet gated or the value is an extra field. */
+function normalizeToolArguments(name: string, args: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...args };
+  for (const key of ['draft_resolution_id', 'draft_resolutionId']) {
+    if (out[key] === 'None' || out[key] === 'null' || out[key] === '') delete out[key];
+  }
+  for (const key of ['total_duration_seconds', 'speaker_time_seconds', 'turn_duration_seconds', 'expected_revision', 'max_results', 'chunk_index', 'max_messages', 'max_messages_per_channel', 'revision']) {
+    if (typeof out[key] === 'string' && /^-?\d+$/.test(out[key] as string)) {
+      const n = Number(out[key]);
+      if (Number.isFinite(n)) out[key] = n;
+    }
+  }
+  if (typeof out.motion_type === 'string') {
+    const lower = (out.motion_type as string).toLowerCase().trim();
+    for (const v of ['moderated_caucus', 'unmoderated_caucus', 'consultation_of_whole', 'present_draft_resolution'] as const) {
+      if (lower === v || lower.replace(/[\s-]+/g, '_') === v) { out.motion_type = v; break; }
+    }
+  }
+  return out;
+}
 /** The engine's format gate for a tool schema: union schemas (raise_motion)
  * are checked in their PERMISSIVE form — per-variant required fields stay
  * enforced, cross-variant extras are tolerated and ruled on semantically.
@@ -50,6 +75,22 @@ export function validateToolBatch(calls: ToolCallInput[], reason: InvocationReas
   if (calls.some((call) => !TOOL_NAMES.includes(call.name) && !registrationFor(call.name))) return toolError('tool_unavailable','The Chair cannot receive that action at this time.',true);
   if (calls.some((call) => previouslyExecuted.has(call.id))) return toolError('duplicate_tool_call','This action has already received a ruling.',false);
   if (calls.some((call) => !availableTools.includes(call.name))) return toolError('tool_unavailable','That action is not available during this opportunity.',true);
+  // Normalize LLM quirks before the strict gate — string integers, sentinel
+  // "None" ids, case-insensitive motion_type, plus TypeBox Convert for any
+  // remaining schema-driven coercion. Mutates call.arguments in place so the
+  // reducer and persistence see the coerced values.
+  for (const call of calls) {
+    const schema = TOOL_NAMES.includes(call.name) ? ToolSchemas[call.name] : registrationFor(call.name)?.inputSchema;
+    if (!schema) continue;
+    const gated = gateSchemaFor(schema);
+    call.arguments = normalizeToolArguments(call.name, call.arguments as Record<string, unknown>);
+    try {
+      const converted = Value.Convert(gated as never, call.arguments);
+      // Adopt converted even if it still fails — it at least fixes the
+      // integer string cases, giving a more accurate error path.
+      call.arguments = converted as Record<string, unknown>;
+    } catch {}
+  }
   const invalidCall = calls.find((call) => {
     const schema = TOOL_NAMES.includes(call.name) ? ToolSchemas[call.name] : registrationFor(call.name)?.inputSchema;
     return !schema || !Value.Check(gateSchemaFor(schema) as never, call.arguments);

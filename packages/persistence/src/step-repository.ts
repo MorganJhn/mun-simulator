@@ -10,6 +10,7 @@ import { sha256Canonical } from '../../domain/src/canonical-json.js';
 import { canTransitionStatus, type CommitteeDocumentStatus } from '../../domain/src/documents.js';
 import { SqliteRuntimeEventStore, type Sqlite } from './repositories.js';
 import { now } from './database.js';
+import { visibleLineageOf, visibleLineagePredicate } from './visible-lineage.js';
 import type { CommitEffects } from '../../domain/src/resolution-outcome.js';
 import type { NewRuntimeEvent } from '../../domain/src/runtime-event.js';
 import type { ProceduralPhase, RunStatus, TraceEvent } from '../../contracts/src/index.js';
@@ -451,8 +452,18 @@ for (const change of effects.documentStatusChanges ?? []) {
     if (!snapshot) throw new Error('State snapshot not found');
     return JSON.parse(snapshot.state_json) as Record<string, unknown>;
   }
-
-  listSteps(runId: string): unknown[] { return this.db.prepare('SELECT id,step_seq AS stepSeq,type,status,summary,created_at AS createdAt,completed_at AS completedAt FROM resolution_steps WHERE run_id=? ORDER BY step_seq').all(runId); }
+  listSteps(runId: string): unknown[] {
+    // Branch-aware active projection: only steps on visible lineage (root→active with fork cutoffs) are visible.
+    // Audit/history reads (exports, journey) use raw queries directly; this is the active proceedings path.
+    try {
+      const lineage = visibleLineageOf(this.db as unknown as import('./repositories.js').Sqlite, runId);
+      if (lineage.length > 0) {
+        const pred = visibleLineagePredicate('s', lineage);
+        return this.db.prepare(`SELECT s.id,s.step_seq AS stepSeq,s.type,s.status,s.summary,s.created_at AS createdAt,s.completed_at AS completedAt FROM resolution_steps s WHERE s.run_id=? AND (${pred.sql}) ORDER BY s.step_seq`).all(runId, ...pred.params) as unknown[];
+      }
+    } catch { /* fallback to global if lineage unavailable */ }
+    return this.db.prepare('SELECT id,step_seq AS stepSeq,type,status,summary,created_at AS createdAt,completed_at AS completedAt FROM resolution_steps WHERE run_id=? ORDER BY step_seq').all(runId) as unknown[];
+  }
 
   stepRow(runId: string, stepId: string): Record<string, unknown> | undefined { return this.db.prepare('SELECT * FROM resolution_steps WHERE run_id=? AND id=?').get(runId, stepId) as Record<string, unknown> | undefined; }
 

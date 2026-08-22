@@ -34,6 +34,7 @@ export type PlayByPlayControlPanelProps = {
   /** §18.6: open required participation items (from the participation
    * windows query) shown in the blocking banner. */
   blockingItemsCount?: number | undefined;
+  conferenceOffset?: number | undefined;
 };
 
 /** Elapsed time of the step currently executing, from the earliest live
@@ -59,12 +60,21 @@ function StepElapsed({ startedAt }: { startedAt: string | undefined }) {
  * matrix follows §3.6. Boundary execution (start_auto + boundary) is a
  * distinct action, never labeled "Pause after current step".
  */
-export function PlayByPlayControlPanel({ run, control, state, delegates, stepNumbers, liveActivities, pending, historical, onCommand, onOpenRunDetails, onRewind, blockingItemsCount }: PlayByPlayControlPanelProps) {
+export function PlayByPlayControlPanel({ run, control, state, delegates, stepNumbers, liveActivities, pending, historical, onCommand, onOpenRunDetails, onRewind, blockingItemsCount, conferenceOffset }: PlayByPlayControlPanelProps) {
   // §19.4/§19.6.6: while the inspector is on a historical step, every control
   // is disabled — history is read-only and never mutates the run.
   const blocked = historical;
+  const toDisplay = (n: number) => (conferenceOffset && conferenceOffset > 0 ? Math.max(1, n - conferenceOffset) : n);
   const snapshot = deriveRunSnapshot(run, control, state, delegates, pending, liveActivities.length);
   const lifecycle = snapshot.lifecycleState;
+  // Conference phase restarts numbering at 1; derive display labels from conferenceOffset.
+  const displaySnapshot = (() => {
+    if (!conferenceOffset || conferenceOffset === 0) return snapshot;
+    const displayCurrent = snapshot.currentStep !== null ? toDisplay(snapshot.currentStep) : snapshot.currentStep;
+    const displayNext = snapshot.nextStep !== null ? toDisplay(snapshot.nextStep) : snapshot.nextStep;
+    const currentLabel = snapshot.currentStepLabel.replace(/Step \d+/, displayCurrent !== null ? `Step ${displayCurrent}` : 'Step —');
+    return { ...snapshot, currentStep: displayCurrent, nextStep: displayNext, currentStepLabel: currentLabel };
+  })();
   const enablement = selectControlEnablement(lifecycle, snapshot.nextStep !== null);
   const modeLabel = run ? (run.mode === 'provider' ? 'Provider' : 'Mock') : '—';
   const modeDetail = run ? (run.seed ? `· ${run.seed}` : '') : '';
@@ -121,7 +131,7 @@ export function PlayByPlayControlPanel({ run, control, state, delegates, stepNum
       <div className="pbp__sequence">
         <div className="pbp__block pbp__block--current">
           <span className="pbp__label">CURRENT</span>
-          <span className="pbp__value">{snapshot.currentStepLabel}</span>
+          <span className="pbp__value">{displaySnapshot.currentStepLabel}</span>
           <span className="pbp__status">
             <StatusIndicator tone={statusToneFor(lifecycle)} label={currentStatus} />
             {lifecycle === 'running' && run ? <StepElapsed startedAt={stepStartedAt} /> : null}
@@ -130,9 +140,9 @@ export function PlayByPlayControlPanel({ run, control, state, delegates, stepNum
         <span className="pbp__connector" aria-hidden="true">↓</span>
         <div className="pbp__block pbp__block--next">
           <span className="pbp__label">NEXT</span>
-          <span className="pbp__value">{snapshot.nextStep === null ? snapshot.nextStepLabel ?? 'No further step' : `Step ${snapshot.nextStep} · ${snapshot.nextStepLabel ?? '—'}`}</span>
+          <span className="pbp__value">{displaySnapshot.nextStep === null ? displaySnapshot.nextStepLabel ?? 'No further step' : `Step ${displaySnapshot.nextStep} · ${displaySnapshot.nextStepLabel ?? '—'}`}</span>
           <span className="pbp__status">
-            <StatusIndicator tone={snapshot.nextStep === null ? 'neutral' : lifecycle === 'failed' ? 'danger' : 'active'} label={nextStatus} />
+            <StatusIndicator tone={displaySnapshot.nextStep === null ? 'neutral' : lifecycle === 'failed' ? 'danger' : 'active'} label={nextStatus} />
           </span>
         </div>
       </div>
@@ -207,10 +217,10 @@ export function PlayByPlayControlPanel({ run, control, state, delegates, stepNum
       {lifecycle === 'completed' || lifecycle === 'failed' ? (
         <div className="pbp__terminal">
           <p className="pbp__terminal-summary">
-            Run {lifecycle === 'completed' ? 'completed' : 'failed'} · {snapshot.currentStep ?? 0} steps · {runElapsed(run)}
+            Run {lifecycle === 'completed' ? 'completed' : 'failed'} · {displaySnapshot.currentStep ?? 0} steps · {runElapsed(run)}
           </p>
           <div className="pbp__terminal-actions">
-            {onRewind ? <TerminalRewind stepNumbers={stepNumbers} onRewind={onRewind} /> : null}
+            {onRewind ? <TerminalRewind stepNumbers={stepNumbers} onRewind={onRewind} conferenceOffset={conferenceOffset} /> : null}
             <Tip label="Export the run record (events, snapshots, messages, tool calls)">
               <button type="button" className="btn btn--ghost btn--sm pbp__terminal-icon" aria-label="Export run record" onClick={() => onCommand('export')}>
                 <Download size={14} />
@@ -238,7 +248,7 @@ function runElapsed(run: Run | undefined): string {
 }
 
 /** Compact step picker for rewinding the stream view (§16.2). */
-function TerminalRewind({ stepNumbers, onRewind }: { stepNumbers: number[]; onRewind: (step: number) => void }) {
+function TerminalRewind({ stepNumbers, onRewind, conferenceOffset }: { stepNumbers: number[]; onRewind: (step: number) => void; conferenceOffset?: number | undefined }) {
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -250,6 +260,7 @@ function TerminalRewind({ stepNumbers, onRewind }: { stepNumbers: number[]; onRe
     return () => document.removeEventListener('mousedown', onDown);
   }, [open]);
   const ordered = [...stepNumbers].sort((a, b) => a - b);
+  const toDisplay = (n: number) => (conferenceOffset && conferenceOffset > 0 ? Math.max(1, n - conferenceOffset) : n);
   return (
     <div className="pbp__rewind" ref={anchorRef}>
       <button
@@ -275,7 +286,7 @@ function TerminalRewind({ stepNumbers, onRewind }: { stepNumbers: number[]; onRe
                 setOpen(false);
               }}
             >
-              Step {step}
+              Step {toDisplay(step)}
             </button>
           ))}
         </div>

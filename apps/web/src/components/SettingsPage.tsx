@@ -1,6 +1,6 @@
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, Eye, EyeOff, Radio, RotateCcw, Save, Trash2, X, RefreshCw } from 'lucide-react';
-import { DefinitionList, InlineNotice, PageHeader, SectionHeader, StatusIndicator, Tip } from './primitives.js';
+import { InlineNotice, PageHeader, SectionHeader, Tip } from './primitives.js';
 import type { CustomProviderMutation, DraftSettings, Limits, ProviderConfig, ProviderModelSummary, ProviderProbeResult, ProviderSummary, RuntimeSettings, SettingView } from '../types.js';
 import { Switch } from './ui/checkbox.js';
 import { useProviderModels, useReasoningLevels } from '../api/provider-queries.js';
@@ -16,8 +16,6 @@ export type SettingsPageProps = {
   probeResult?: ProviderProbeResult | Record<string, unknown> | undefined;
   pending?: string | undefined;
   onProvider: (name: keyof ProviderConfig, value: string | number) => void;
-  onLimit: (name: keyof Limits, value: number) => void;
-  onMessaging: (patch: Partial<DraftSettings['messaging']>) => void;
   onSave: () => void;
   onReset: () => void;
   onProbe: (providerId: string, modelId: string) => void;
@@ -25,8 +23,6 @@ export type SettingsPageProps = {
   onDeleteCredential: (providerId: string) => void;
   onConfigureCustom: (input: CustomProviderMutation) => void;
   onRefreshModels: (providerId: string) => void;
-  onSaveSettingValue: (settingId: string, value: string) => void;
-  onClearSettingValue: (settingId: string) => void;
 };
 
 /** How long the inline "saved" status stays visible before fading (§13.4). */
@@ -34,16 +30,11 @@ const SAVE_NOTICE_MS = 5000;
 
 const NAV_SECTIONS = [
   { id: 'provider-settings', label: 'Provider' },
-  { id: 'models-settings', label: 'Models' },
-  { id: 'web-search-settings', label: 'Web search' },
-  { id: 'simulation-settings', label: 'Simulation limits' },
-  { id: 'runtime-settings', label: 'Runtime' },
 ];
 
 const DEFAULT_SECTION_ID = 'provider-settings';
-const LAST_SECTION_ID = 'runtime-settings';
-
-type LimitField = {
+const LAST_SECTION_ID = 'provider-settings';
+export type LimitField = {
   key: keyof Limits;
   label: string;
   unit?: string;
@@ -52,9 +43,9 @@ type LimitField = {
   helper: string;
 };
 
-type LimitGroup = { id: string; label: string; fields: LimitField[] };
+export type LimitGroup = { id: string; label: string; fields: LimitField[] };
 
-const LIMIT_GROUPS: LimitGroup[] = [
+export const LIMIT_GROUPS: LimitGroup[] = [
   {
     id: 'continuations',
     label: 'Continuations',
@@ -87,8 +78,7 @@ const LIMIT_GROUPS: LimitGroup[] = [
     ],
   },
 ];
-
-function TextField({ label, value, wide, onChange, ariaLabel, testId, readOnly, placeholder }: { label: string; value: string; wide?: boolean; onChange?: (value: string) => void; ariaLabel?: string; testId?: string; readOnly?: boolean; placeholder?: string }) {
+export function TextField({ label, value, wide, onChange, ariaLabel, testId, readOnly, placeholder }: { label: string; value: string; wide?: boolean; onChange?: (value: string) => void; ariaLabel?: string; testId?: string; readOnly?: boolean; placeholder?: string }) {
   return (
     <label className={`field settings-field${wide ? ' field--wide' : ''}`}>
       <span className="settings-field__label">{label}</span>
@@ -97,7 +87,7 @@ function TextField({ label, value, wide, onChange, ariaLabel, testId, readOnly, 
   );
 }
 
-function SelectField({ label, value, options, onChange, ariaLabel, testId }: { label: string; value: string; options: Array<{ value: string; label: string }>; onChange: (value: string) => void; ariaLabel?: string; testId?: string }) {
+export function SelectField({ label, value, options, onChange, ariaLabel, testId }: { label: string; value: string; options: Array<{ value: string; label: string }>; onChange: (value: string) => void; ariaLabel?: string; testId?: string }) {
   return (
     <label className="field settings-field">
       <span className="settings-field__label">{label}</span>
@@ -110,7 +100,7 @@ function SelectField({ label, value, options, onChange, ariaLabel, testId }: { l
   );
 }
 
-function NumericField({ label, value, min, max, unit, onChange, ariaLabel, testId }: { label: string; value: number; min: number; max: number; unit: string; onChange: (value: number) => void; ariaLabel?: string; testId?: string }) {
+export function NumericField({ label, value, min, max, unit, onChange, ariaLabel, testId }: { label: string; value: number; min: number; max: number; unit: string; onChange: (value: number) => void; ariaLabel?: string; testId?: string }) {
   const displayValue = Number.isFinite(value) ? value : 0;
   return (
     <label className="field settings-field">
@@ -124,7 +114,7 @@ function NumericField({ label, value, min, max, unit, onChange, ariaLabel, testI
   );
 }
 
-function LimitFieldRow({ field, value, onChange }: { field: LimitField; value: number; onChange: (name: keyof Limits, value: number) => void }) {
+export function LimitFieldRow({ field, value, onChange }: { field: LimitField; value: number; onChange: (name: keyof Limits, value: number) => void }) {
   const outOfRange = !Number.isFinite(value) || value < field.min || value > field.max;
   const displayValue = Number.isFinite(value) ? value : 0;
   return (
@@ -148,7 +138,7 @@ function LimitFieldRow({ field, value, onChange }: { field: LimitField; value: n
   );
 }
 
-function ProbeRow({ ok, label }: { ok: boolean; label: string }) {
+export function ProbeRow({ ok, label }: { ok: boolean; label: string }) {
   return (
     <div className={`settings-probe__row${ok ? ' is-ok' : ' is-bad'}`}>
       {ok ? <Check size={14} /> : <X size={14} />}
@@ -156,60 +146,196 @@ function ProbeRow({ ok, label }: { ok: boolean; label: string }) {
     </div>
   );
 }
-
 /** §settings (first-class): one generic row per registered SettingManifest. */
-function SettingRow({ setting, pending, onSave, onClear }: { setting: SettingView; pending: string | undefined; onSave: (settingId: string, value: string) => void; onClear: (settingId: string) => void }) {
-  const [input, setInput] = useState('');
-  const [visible, setVisible] = useState(false);
+export function SettingRow({ setting, pending, onSave, onClear }: { setting: SettingView; pending: string | undefined; onSave: (settingId: string, value: string) => void; onClear: (settingId: string) => void }) {
   const saving = pending === 'setting';
-  const placeholder = setting.source === 'environment'
-    ? 'Configured via API process environment — value not shown'
-    : setting.source === 'settings'
-      ? 'Configured in settings — value not shown'
-      : `Enter ${setting.title.toLowerCase()}`;
-  return (
-    <div className="settings-credential" aria-label={setting.title}>
-      <div className="settings-credential__heading">
-        <span className="settings-credential__title">{setting.title}</span>
-        {setting.source !== 'none' ? (
-          <span className={`settings-credential__source is-${setting.source}`}>{setting.source === 'environment' ? 'Environment' : 'Settings'}</span>
-        ) : null}
-      </div>
-      <p className="settings-credential__description">{setting.description}</p>
-      <label className="field settings-field settings-field--credential">
-        <span className="settings-field__label">{setting.kind === 'secret' ? 'Secret value' : 'Value'}</span>
-        <span className="settings-field__control settings-field__control--secret">
-          <input
-            type={setting.kind === 'secret' && !visible ? 'password' : 'text'}
-            value={input}
-            autoComplete="off"
-            spellCheck={false}
-            placeholder={placeholder}
+  const [secretInput, setSecretInput] = useState('');
+  const [visible, setVisible] = useState(false);
+  const [textValue, setTextValue] = useState(setting.value ?? '');
+  const [numberValue, setNumberValue] = useState(setting.value ?? '');
+  useEffect(() => {
+    setTextValue(setting.value ?? '');
+    setNumberValue(setting.value ?? '');
+  }, [setting.value, setting.id]);
+
+  const sourceBadge =
+    setting.source !== 'none' ? (
+      <span className={`settings-row__badge is-${setting.source}`}>{setting.source === 'environment' ? 'Env' : 'Set'}</span>
+    ) : null;
+
+  const isLong = setting.id === 'monitor.llm.prompt' || setting.id === 'model.catalog' || setting.title.toLowerCase().includes('prompt');
+
+  // Long string: vertical block with textarea
+  if (setting.kind === 'string' && isLong) {
+    return (
+      <div className="settings-credential settings-row settings-row--long" aria-label={setting.title} data-kind="string">
+        <div className="settings-row__header">
+          <span className="settings-row__title">{setting.title}</span>
+          {sourceBadge}
+        </div>
+        <p className="settings-row__desc">{setting.description}</p>
+        <div className="settings-row__control settings-row__control--full">
+          <textarea
+            className="ui-textarea"
+            rows={4}
+            value={textValue}
+            placeholder={setting.source === 'none' ? `Enter ${setting.title.toLowerCase()}` : ''}
             aria-label={`${setting.title} value`}
-            onChange={(event) => setInput(event.target.value)}
+            data-testid={`setting-${setting.id}`}
+            disabled={saving}
+            onChange={(event) => setTextValue(event.target.value)}
           />
-          {setting.kind === 'secret' ? (
-            <button type="button" className="settings-credential__reveal" aria-label={visible ? 'Hide value' : 'Show value'} onClick={() => setVisible((current) => !current)}>
-              {visible ? <EyeOff size={15} /> : <Eye size={15} />}
+          <div className="settings-row__actions">
+            <button type="button" className="btn btn--primary btn--sm" disabled={textValue.trim() === '' || textValue === (setting.value ?? '') || saving} onClick={() => onSave(setting.id, textValue)}>
+              <Save size={13} />{saving ? 'Saving…' : 'Save'}
             </button>
-          ) : null}
-        </span>
-      </label>
-      <div className="settings-credential__actions">
-        <button type="button" className="btn" disabled={input.trim() === '' || saving} onClick={() => { onSave(setting.id, input); setInput(''); setVisible(false); }}>
-          <Save size={14} />{saving ? 'Saving…' : 'Save value'}
-        </button>
-        {setting.source === 'settings' ? (
-          <button type="button" className="btn" disabled={saving} onClick={() => onClear(setting.id)}>
-            <Trash2 size={14} />Remove
-          </button>
-        ) : null}
+            {setting.source === 'settings' ? (
+              <button type="button" className="btn btn--sm" disabled={saving} onClick={() => onClear(setting.id)}>
+                <Trash2 size={13} />Clear
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Compact row for all other kinds: title+desc left, control right
+  return (
+    <div className="settings-credential settings-row" aria-label={setting.title} data-kind={setting.kind}>
+      <div className="settings-row__main">
+        <div className="settings-row__header">
+          <span className="settings-row__title">{setting.title}</span>
+          {sourceBadge}
+        </div>
+        <p className="settings-row__desc">{setting.description}</p>
+      </div>
+      <div className="settings-row__control">
+        {setting.kind === 'secret' ? (
+          <div className="settings-row__secret">
+            <span className="settings-row__secret-field">
+              <input
+                type={visible ? 'text' : 'password'}
+                value={secretInput}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={
+                  setting.source === 'environment'
+                    ? 'Env — hidden'
+                    : setting.source === 'settings'
+                      ? 'Set — hidden'
+                      : `Enter ${setting.title.toLowerCase()}`
+                }
+                aria-label={`${setting.title} value`}
+                data-testid={`setting-${setting.id}`}
+                onChange={(event) => setSecretInput(event.target.value)}
+              />
+              <button type="button" className="settings-credential__reveal" aria-label={visible ? 'Hide value' : 'Show value'} onClick={() => setVisible((c) => !c)}>
+                {visible ? <EyeOff size={14} /> : <Eye size={14} />}
+              </button>
+            </span>
+            <button type="button" className="btn btn--primary btn--sm" disabled={secretInput.trim() === '' || saving} onClick={() => { onSave(setting.id, secretInput); setSecretInput(''); setVisible(false); }}>
+              <Save size={13} />{saving ? '…' : 'Save'}
+            </button>
+            {setting.source === 'settings' ? (
+              <button type="button" className="btn btn--sm" disabled={saving} onClick={() => onClear(setting.id)} aria-label="Remove">
+                <Trash2 size={13} />
+              </button>
+            ) : null}
+          </div>
+        ) : setting.kind === 'select' ? (
+          <>
+            <select
+              value={setting.value ?? ''}
+              disabled={saving}
+              aria-label={`${setting.title} value`}
+              data-testid={`setting-${setting.id}`}
+              onChange={(event) => {
+                const v = event.target.value;
+                if (v === '') onClear(setting.id);
+                else onSave(setting.id, v);
+              }}
+            >
+              <option value="">— Not set —</option>
+              {(setting.options ?? []).map((o) => (
+                <option key={o.value} value={o.value}>{o.label}</option>
+              ))}
+              {setting.value && !(setting.options ?? []).some((o) => o.value === setting.value) ? <option value={setting.value}>{setting.value} (current)</option> : null}
+            </select>
+            {setting.source === 'environment' ? <span className="settings-row__hint">Env override</span> : null}
+          </>
+        ) : setting.kind === 'boolean' ? (
+          <>
+            <Switch checked={setting.value === 'true'} disabled={saving} aria-label={`${setting.title} value`} onChange={(e) => onSave(setting.id, e.target.checked ? 'true' : 'false')} />
+            {setting.source === 'settings' ? (
+              <button type="button" className="btn btn--sm" disabled={saving} onClick={() => onClear(setting.id)}>
+                Reset
+              </button>
+            ) : null}
+          </>
+        ) : setting.kind === 'integer' ? (
+          <>
+            <input
+              type="number"
+              inputMode="numeric"
+              step="1"
+              value={numberValue}
+              placeholder={
+                setting.source !== 'none'
+                  ? setting.value ?? ''
+                  : setting.id === 'monitor.trigger.every-percent'
+                    ? '20 — LLM default (every 20% of budget)'
+                    : setting.id === 'monitor.trigger.every-tokens'
+                      ? '0 — off (LLM default: percent rule alone)'
+                      : '0'
+              }
+              aria-label={`${setting.title} value`}
+              data-testid={`setting-${setting.id}`}
+              disabled={saving}
+              onChange={(e) => setNumberValue(e.target.value)}
+              aria-invalid={numberValue.trim() !== '' && !/^-?\d+$/.test(numberValue.trim())}
+            />
+            <button type="button" className="btn btn--primary btn--sm" disabled={numberValue.trim() === '' || !/^-?\d+$/.test(numberValue.trim()) || saving} onClick={() => onSave(setting.id, numberValue.trim())}>
+              <Save size={13} />Save
+            </button>
+            {setting.source === 'settings' ? (
+              <button type="button" className="btn btn--sm" disabled={saving} onClick={() => onClear(setting.id)} aria-label="Remove">
+                <Trash2 size={13} />
+              </button>
+            ) : null}
+            {numberValue.trim() !== '' && !/^-?\d+$/.test(numberValue.trim()) ? <span className="settings-row__error">Enter a whole number.</span> : null}
+            {setting.source === 'environment' ? <span className="settings-row__hint">Env override</span> : null}
+          </>
+        ) : (
+          // short string
+          <>
+            <input
+              type={setting.id.includes('base-url') || setting.title.toLowerCase().includes('url') ? 'url' : 'text'}
+              value={textValue}
+              placeholder={setting.source === 'none' ? `Enter ${setting.title.toLowerCase()}` : ''}
+              aria-label={`${setting.title} value`}
+              data-testid={`setting-${setting.id}`}
+              disabled={saving}
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(e) => setTextValue(e.target.value)}
+            />
+            <button type="button" className="btn btn--primary btn--sm" disabled={textValue.trim() === '' || textValue === (setting.value ?? '') || saving} onClick={() => onSave(setting.id, textValue)}>
+              <Save size={13} />Save
+            </button>
+            {setting.source === 'settings' ? (
+              <button type="button" className="btn btn--sm" disabled={saving} onClick={() => onClear(setting.id)} aria-label="Remove">
+                <Trash2 size={13} />
+              </button>
+            ) : null}
+          </>
+        )}
       </div>
     </div>
   );
 }
 
-export function SettingsPage({ settings, providers, draft, dirty, notice, probeResult, pending, onProvider, onLimit, onMessaging, onSave, onReset, onProbe, onSaveCredential, onDeleteCredential, onConfigureCustom, onRefreshModels, onSaveSettingValue, onClearSettingValue }: SettingsPageProps) {
+export function SettingsPage({ settings, providers, draft, dirty, notice, probeResult, pending, onProvider, onSave, onReset, onProbe, onSaveCredential, onDeleteCredential, onConfigureCustom, onRefreshModels }: SettingsPageProps) {
   const [probeElapsed, setProbeElapsed] = useState(0);
   useEffect(() => {
     if (pending !== 'probe') {
@@ -220,9 +346,6 @@ export function SettingsPage({ settings, providers, draft, dirty, notice, probeR
     const timer = window.setInterval(() => setProbeElapsed(Math.floor((Date.now() - startedAt) / 1000)), 1000);
     return () => window.clearInterval(timer);
   }, [pending]);
-
-  const settingsRows = (section: string) => (settings?.settings ?? []).filter((setting) => setting.section === section);
-  const webSearchSettings = settingsRows('websearch');
 
 
   const [activeSection, setActiveSection] = useState<string>(DEFAULT_SECTION_ID);
@@ -268,8 +391,8 @@ export function SettingsPage({ settings, providers, draft, dirty, notice, probeR
   // Catalog for model counts
   const catalogQuery = useModelCatalog();
   const catalogProviders = catalogQuery.data?.providers ?? [];
-  const catalogFlat = catalogProviders.flatMap((p) => p.models.map((m) => ({ value: m.id, label: `${p.providerName} — ${m.name} (${m.id})`, providerId: p.providerId })));
   const catalogByProvider = new Map(catalogProviders.map((p) => [p.providerId, p.models]));
+
 
   // For invocation defaults we keep a legacy selectedProviderId for reasoning endpoint.
   // Default to draft provider, then first authenticated, then first builtin.
@@ -547,103 +670,7 @@ export function SettingsPage({ settings, providers, draft, dirty, notice, probeR
             {/* Global probe result */}
             {providerProbe ? <div style={{ marginTop: 12 }}>{providerProbe}</div> : null}
           </section>
-            <section id="models-settings" className="settings-section" aria-label="Model defaults">
-              <SectionHeader title="Models" detail="Default models for new runs — delegates, chair, and monitor. Each run can override these per-delegate or per-role at creation. Provider endpoint and credentials stay global; only the model varies." />
-              {(() => {
-                const modelDefault = settings?.settings.find((s) => s.id === 'model.default');
-                const modelChair = settings?.settings.find((s) => s.id === 'model.chair');
-                const modelMonitor = settings?.settings.find((s) => s.id === 'model.monitor');
-                const saving = pending === 'setting';
-                const isCatalogEmpty = catalogProviders.length === 0;
-                const renderPicker = (setting: typeof modelDefault, fallbackLabel: string) => {
-                  const sid = setting?.id ?? fallbackLabel;
-                  const value = setting?.value ?? '';
-                  const hasValueInCatalog = catalogFlat.some((o) => o.value === value);
-                  return (
-                    <div className="settings-credential" aria-label={setting?.title ?? fallbackLabel}>
-                      <div className="settings-credential__heading">
-                        <span className="settings-credential__title">{setting?.title ?? fallbackLabel}</span>
-                        {setting?.source && setting.source !== 'none' ? <span className={`settings-credential__source is-${setting.source}`}>{setting.source === 'environment' ? 'Environment' : 'Settings'}</span> : <span className="settings-credential__source is-none">Not configured</span>}
-                      </div>
-                      <p className="settings-credential__description">{setting?.description ?? fallbackLabel}</p>
-                      <label className="field">
-                        <span>Model</span>
-                        <select value={value} aria-label={setting?.title ?? fallbackLabel} data-testid={`model-setting-${sid}`} disabled={saving} onChange={(e) => { const v = e.target.value; if (v === '') onClearSettingValue(sid); else onSaveSettingValue(sid, v); }}>
-                          <option value="">— Not set —</option>
-                          {catalogProviders.map((p) => (
-                            <optgroup key={p.providerId} label={p.providerName}>
-                              {p.models.map((m) => (
-                                <option key={`${p.providerId}:${m.id}`} value={m.id}>{m.name} ({m.id})</option>
-                              ))}
-                            </optgroup>
-                          ))}
-                          {value && !hasValueInCatalog ? <option value={value}>{value} (current)</option> : null}
-                        </select>
-                      </label>
-                      {setting?.source === 'settings' ? <div className="settings-credential__actions"><button type="button" className="btn" disabled={saving} onClick={() => onClearSettingValue(sid)}><Trash2 size={14} />Clear to default</button></div> : null}
-                    </div>
-                  );
-                };
-                return (
-                  <>
-                    {renderPicker(modelDefault, 'model.default')}
-                    {renderPicker(modelChair, 'model.chair')}
-                    {renderPicker(modelMonitor, 'model.monitor')}
-                    {isCatalogEmpty ? <InlineNotice tone="warning" title="No authenticated models">Authenticate a provider in the Providers tab to populate the catalog — models appear here automatically after authentication.</InlineNotice> : null}
-                    {catalogQuery.isLoading ? <InlineNotice tone="info" title="Loading catalog">Fetching authenticated models…</InlineNotice> : null}
-                  </>
-                );
-              })()}
-            </section>
 
-          <section id="web-search-settings" className="settings-section">
-            <SectionHeader title="Web search" detail="Server-held keys for the web_search delegate tool. Keys are stored on the API process, never echoed back to this page or exported; the environment variable wins when both are set." />
-
-            {webSearchSettings.map((setting) => (
-              <SettingRow key={setting.id} setting={setting} pending={pending} onSave={onSaveSettingValue} onClear={onClearSettingValue} />
-            ))}
-          </section>
-
-          <section id="simulation-settings" className="settings-section">
-            <SectionHeader title="Simulation limits" detail="Per-run execution bounds stored with each new run." />
-
-            <div className="field-grid settings-limits-grid">
-              {LIMIT_GROUPS.map((group) => (
-                <Fragment key={group.id}>
-                  <h4 className="settings-limits__group" aria-hidden="true">{group.label}</h4>
-                  {group.fields.map((field) => (
-                    <LimitFieldRow key={field.key} field={field} value={draft.limits[field.key]} onChange={onLimit} />
-                  ))}
-                </Fragment>
-              ))}
-            </div>
-            <div className="settings-messaging">
-              <div><strong>Private note intervals</strong><span>Pause procedure for private delegate coordination.</span></div>
-              <Switch checked={draft.messaging.enabled} aria-label="Enable private note intervals by default" onChange={(event) => onMessaging({ enabled: event.target.checked })} />
-              {draft.messaging.enabled ? <><select value={draft.messaging.mode} aria-label="Default note schedule" onChange={(event) => onMessaging({ mode: event.target.value as DraftSettings['messaging']['mode'] })}><option value="round_robin">Rotate delegates</option><option value="all_at_interval">All delegates</option></select><label><input type="number" min={1} max={100} value={draft.messaging.intervalTurns} onChange={(event) => onMessaging({ intervalTurns: Math.max(1, Math.min(100, Number(event.target.value) || 1)) })} /><span>turn interval</span></label></> : null}
-            </div>
-          </section>
-
-          <section id="runtime-settings" className="settings-section">
-            <SectionHeader title="Runtime" detail="Read-only values reported by the API server process." />
-
-            <DefinitionList
-              items={[
-                { term: 'API address', detail: settings ? `${settings.runtime.host}:${settings.runtime.port}` : '—', mono: true },
-                { term: 'Provider adapter', detail: settings?.provider.id ?? selectedProviderId, mono: true },
-                { term: 'Credential status', detail: authenticated.length ? `${authenticated.length} authenticated` : (customProvider?.credential.configured ? 'Custom only' : 'No credential'), mono: false },
-                { term: 'Catalog models', detail: String(catalogFlat.length), mono: true },
-                ...(selectedProvider?.baseUrl ? [{ term: 'Default endpoint', detail: selectedProvider.baseUrl, mono: true }] : []),
-              ]}
-            />
-            <div className="settings-runtime__note">
-              {authenticated.length || customProvider?.credential.configured ? (
-                <StatusIndicator tone="success" label="Provider ready" detail={`${catalogFlat.length} catalog model(s) from ${catalogProviders.length} provider(s)`} />
-              ) : (
-                <StatusIndicator tone="warning" label="Key required" detail="Authenticate a provider above to enable provider runs." />
-              )}
-            </div>
-          </section>
 
           {dirty ? (
             <div className="settings-savebar" role="region" aria-label="Save settings">

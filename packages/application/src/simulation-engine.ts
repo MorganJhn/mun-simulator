@@ -144,7 +144,7 @@ export class SimulationEngine {
       this.attempt = this.executor.openAttempt(run, plan, { ...(opts?.workerOwner !== undefined ? { workerOwner: opts.workerOwner } : {}), ...(opts?.signal !== undefined ? { signal: opts.signal } : {}), ...(opts?.controlGate !== undefined ? { controlGate: opts.controlGate } : {}) });
       this.plan = plan;
       // Task 3: roll_call -> gsl -> motion_window per scheduled session instance
-      const needsConferenceFlow = run.phase !== 'preparation' && run.phase !== 'preparation_review' && run.phase !== 'roll_call' && run.phase !== 'gsl';
+      const needsConferenceFlow = run.phase !== 'preparation' && run.phase !== 'preparation_review';
       if (needsConferenceFlow) {
         const branch = this.store.timelines.activeBranch(runId);
         const curInstance = branch ? this.store.timelines.activeScheduledSession(runId, branch.id)?.id ?? null : null;

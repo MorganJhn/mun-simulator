@@ -52,6 +52,7 @@ export type ProceedingsSurfaceProps = {
   sessionsActive?: boolean | undefined;
   onOpenSessions?: (() => void) | undefined;
   onOpenWorkspaceControls?: (() => void) | undefined;
+  conferenceOffset?: number | undefined;
 };
 
 /** The Proceedings center surface (ui-revamp §9.2): session bar + toolbar +
@@ -77,13 +78,17 @@ function ProceedingsSurfaceInner(props: ProceedingsSurfaceProps) {
 
   const historicalBanner = useMemo(() => {
     if (cursor.mode !== 'historical') return undefined;
+    const offset = props.conferenceOffset ?? 0;
+    const toDisplay = (n: number) => (offset > 0 ? Math.max(1, n - offset) : n);
     const currentStep = run?.stepSeq ?? cursor.stepSeq;
+    const displayCursor = toDisplay(cursor.stepSeq);
+    const displayCurrent = toDisplay(currentStep);
     const terminal = run?.status === 'completed' || run?.status === 'failed';
     if (terminal) {
-      return { text: `Viewing step ${cursor.stepSeq} of ${currentStep} · Historical activity`, actionLabel: 'Return to final state', onReturn: onReturnLive };
+      return { text: `Viewing step ${displayCursor} of ${displayCurrent} · Historical activity`, actionLabel: 'Return to final state', onReturn: onReturnLive };
     }
-    return { text: `Viewing step ${cursor.stepSeq} · Live run is currently at step ${currentStep}`, actionLabel: 'Return live', onReturn: onReturnLive };
-  }, [cursor, run, onReturnLive]);
+    return { text: `Viewing step ${displayCursor} · Live run is currently at step ${displayCurrent}`, actionLabel: 'Return live', onReturn: onReturnLive };
+  }, [cursor, run, onReturnLive, props.conferenceOffset]);
 
   return (
     <div className="ws-surface ws-surface--proceedings">
@@ -129,6 +134,7 @@ function ProceedingsSurfaceInner(props: ProceedingsSurfaceProps) {
         onOpenSessions={props.onOpenSessions}
         onOpenWorkspaceControls={props.onOpenWorkspaceControls}
         onPreviewActivity={props.onPreviewActivity}
+        conferenceOffset={props.conferenceOffset}
       />
     </div>
   );
@@ -162,4 +168,5 @@ export const ProceedingsSurface = memo(ProceedingsSurfaceInner, (previous, next)
   && (previous.onOpenWorkspaceControls ?? null) === (next.onOpenWorkspaceControls ?? null)
   && previous.selectedActivityId === next.selectedActivityId
   && previous.selectedEventId === next.selectedEventId
+  && (previous.conferenceOffset ?? 0) === (next.conferenceOffset ?? 0)
 ));

@@ -1,0 +1,12 @@
+# Changelog history
+
+## 2026-08-22 — docs: roll call and GSL configuration and API docs
+
+- Documented `procedure.rollCall` (`RollCallAttendanceType` + `defaultsByDelegationType`) and `procedure.gsl` (`mode` percent/fixed, `percent` 5-100, `fixed` 1-20, `minSpeakers`, `maxSpeakers`, `chairCanOverride`, `speakerSeconds`) in `docs/configuration.md` (# Roll call and General Speaker's List).
+- Added scenario YAML examples for extensible attendance types (present / present_and_voting / observer_present), per-delegation defaults, percent vs fixed GSL, and legacy snake_case (`roll_call`, `attendance_types`, `can_abstain`, `min_speakers`) normalization.
+- Documented threshold calculation: fixed = `fixed` clamped by min/max; percent = `ceil(percent/100 * approvedCount)` (fallback `ceil(percent/100 * rosterLength)` when no approvals yet) clamped by min/max, `canOpenFloor = spokenCount >= threshold`.
+- Documented API routes: `GET /api/v1/runs/:runId/roll-call`, `POST /responses`, `POST /close` (operator), `GET /gsl`, `POST /request`, `POST /cancel`, `POST /approve`, `POST /remove`, `POST /recognize`, `POST /speech`, `POST /close` with `delegate` vs `operator` securityClass and bearer/`X-Represented-Delegate` resolution.
+- Documented tool permissions via `scenario-policy.ts:TOOL_RIGHTS` (`submit_roll_call: procedural_vote`, `request_gsl/cancel_gsl_request/give_gsl_speech: speak`, `approve_gsl/remove_gsl/recognize_gsl_speaker/close_roll_call: chair`) and `abstain_not_allowed` enforcement for `present_and_voting`.
+- Documented UI: Scenario Editor Procedure tab (Roll Call table + delegation defaults dropdowns + GSL percent/fixed controls), `RollCallStrip` (badges P/P&V, responded/roster, pending, Close button), `GSLQueuePanel` (ordered positions, spoken/threshold progress, pending→approved→spoken lifecycle, chair Approve/Remove/Recognize actions), `SessionBar` stage, `ProceedingsStream` moments, 2s polling via `workspaceKeys`, and motion-fail resume (same queue, spoken preserved).
+- Backwards compatibility: missing `rollCall`/`gsl` falls back to defaults (`attendanceTypes = present + present_and_voting`, `gsl = {mode:'fixed', fixed:5, chairCanOverride:true, speakerSeconds:60}` / percent defaults to 30) via `normalizeRollCallConfig`/`normalizeGslConfig`; existing runs without tables are lazily ensured on `SimulationEngine.advance()`. No YAML migration required.
+- Verified `docs/superpowers/specs/2026-08-22-roll-call-gsl-design.md` remains accurate (dedicated tables 076/077, per-session flow, idempotent migrations, indexes on `run_id`).

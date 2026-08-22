@@ -122,6 +122,13 @@ export function toProviderCallResult(
     throw new PiAssistantMessageError(message as AssistantMessage & { stopReason: 'error' | 'aborted' });
   }
   if (message.errorMessage !== undefined) throw new Error(message.errorMessage);
+  // ponytail: gateway can return 200 with empty body — no text, no toolCalls, no thinking is transient, not a terminal answer; retry via transport
+  const hasText = message.content.some((b) => b.type === 'text' && String((b as { text?: string }).text ?? '').trim().length > 0);
+  const hasThinking = message.content.some((b) => b.type === 'thinking' && String((b as { thinking?: string }).thinking ?? '').trim().length > 0);
+  const hasToolCall = message.content.some((b) => b.type === 'toolCall');
+  if (!hasText && !hasThinking && !hasToolCall) {
+    throw Object.assign(new Error('Provider returned an empty response.'), { code: 'provider_transport' });
+  }
 
   const content = message.content
     .filter((block) => block.type === 'text')

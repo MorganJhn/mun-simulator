@@ -35,6 +35,8 @@ import { SqliteConferenceOperationsRepository, type ConferenceOperationsReposito
 import { DocumentTemplateRepository } from './document-template-repository.js';
 import { TimelineRepository, type NewPhaseCheckpoint, type PhaseCheckpointView, type ScheduledSessionInstanceView, type TimelineBranchView } from './timeline-repository.js';
 import { PreparationRepository } from './preparation-repository.js';
+import { RollCallRepository } from './roll-call-repository.js';
+import { GslRepository } from './gsl-repository.js';
 import type { ExportTableKey } from './export-registry.js';
 import type { DelegateView, MotionView, ProceduralPhase, RunConfig, RunStatus, RunView, TraceEvent, Visibility } from '../../contracts/src/index.js';
 import type { Scenario } from '../../scenario/src/index.js';
@@ -72,8 +74,6 @@ export class HarnessDatabase {
   /** Phase D: conference-operations persistence (diplomatic channels,
    * crisis updates/responses). The application layer consumes this port. */
   readonly conferenceOps: ConferenceOperationsRepository;
-  readonly documentTemplates: DocumentTemplateRepository;
-  readonly timelines: TimelineRepository;
   readonly preparation: PreparationRepository;
   readonly identities: IdentityRepository;
   /** §6: durable per-delegate execution control (pause/resume). */
@@ -82,6 +82,8 @@ export class HarnessDatabase {
    * for every idempotent command surface; create-run migrated from the
    * retired create_run_requests table). */
   readonly commandReservations: CommandReservationRepository;
+  readonly rollCall: RollCallRepository;
+  readonly gsl: GslRepository;
 
   constructor(path: string) {
     this.kernel = new SqliteDatabaseKernel(path);
@@ -108,6 +110,8 @@ export class HarnessDatabase {
     this.exportRows = new ExportRowSource(db);
     this.integrityVerifier = new IntegrityVerifier(db);
     this.conferenceOps = new SqliteConferenceOperationsRepository(db);
+    this.rollCall = new RollCallRepository(db);
+    this.gsl = new GslRepository(db);
   }
 
   transaction<T>(work: () => T): T { return this.kernel.transaction(work); }
@@ -423,5 +427,6 @@ export type { ExportRow } from './export-row-source.js';
 export { IntegrityVerifier } from './integrity-verifier.js';
 export { SqliteDatabaseKernel } from './database.js';
 export { DocumentTemplateRepository } from './document-template-repository.js';
-export type { DocumentTemplateInput } from './document-template-repository.js';
 export { PreparationRepository } from './preparation-repository.js';
+export { RollCallRepository } from './roll-call-repository.js';
+export { GslRepository } from './gsl-repository.js';

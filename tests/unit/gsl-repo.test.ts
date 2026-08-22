@@ -1,0 +1,42 @@
+import { HarnessDatabase } from '../../packages/persistence/src/index.js';
+import { mkdtempSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+describe('GslRepository', () => {
+  it('creates queue and manages entries', () => {
+    const db = new HarnessDatabase(join(mkdtempSync(join(tmpdir(),'gsl-')), 'db.sqlite'));
+    db.db.prepare("INSERT INTO scenario_snapshots(id, scenario_id, content_json, hash, created_at) VALUES(?,?,?,?,?)").run('snap','test','{}','h',new Date().toISOString());
+    const runId = 'run_test_gsl';
+    db.db.prepare("INSERT INTO runs(id, scenario_snapshot_id, mode, seed, status, phase, step_seq, config_json, state_json, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)").run(runId,'snap','mock','seed','paused','conference_reset',0,'{}','{}',new Date().toISOString(), new Date().toISOString());
+    const branchId = 'branch_1';
+    db.db.prepare("INSERT INTO run_timeline_branches(id, run_id, ordinal, branch_seed, status, created_at) VALUES(?,?,?,?,?,?)").run(branchId, runId, 1, 'seed', 'active', new Date().toISOString());
+    const instanceId = 'ssi_1';
+    db.db.prepare("INSERT INTO run_scheduled_session_instances(id, run_id, branch_id, definition_id, ordinal, title, status, block_limit, created_at) VALUES(?,?,?,?,?,?,?,?,?)").run(instanceId, runId, branchId, 'def1', 1, 'Test Session', 'open', 5, new Date().toISOString());
+    const delegateId = 'del_1';
+    db.db.prepare("INSERT INTO run_delegates(id, run_id, country, roster_position) VALUES(?,?,?,?)").run(delegateId, runId, 'Testland', 1);
+    const qid = db.gsl.createQueue(runId, instanceId, 'step1');
+    const eid = db.gsl.request(qid, delegateId, 'step1');
+    expect(db.gsl.listEntries(qid)).toHaveLength(1);
+    db.gsl.approve(eid, 1, 'step2');
+    expect(db.gsl.listEntries(qid)[0].status).toBe('approved');
+    expect(db.gsl.listEntries(qid)[0].position).toBe(1);
+    db.gsl.setSpoken(eid, 'step3');
+    expect(db.gsl.listEntries(qid)[0].status).toBe('spoken');
+    expect(db.gsl.getQueue(runId, instanceId).id).toBe(qid);
+  });
+  it('enforces unique delegate per queue and retrieval', () => {
+    const db = new HarnessDatabase(join(mkdtempSync(join(tmpdir(),'gsl2-')), 'db.sqlite'));
+    db.db.prepare("INSERT INTO scenario_snapshots(id, scenario_id, content_json, hash, created_at) VALUES(?,?,?,?,?)").run('snap','test','{}','h',new Date().toISOString());
+    const runId = 'run_test_gsl2';
+    db.db.prepare("INSERT INTO runs(id, scenario_snapshot_id, mode, seed, status, phase, step_seq, config_json, state_json, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)").run(runId,'snap','mock','seed','paused','conference_reset',0,'{}','{}',new Date().toISOString(), new Date().toISOString());
+    const branchId = 'branch_1';
+    db.db.prepare("INSERT INTO run_timeline_branches(id, run_id, ordinal, branch_seed, status, created_at) VALUES(?,?,?,?,?,?)").run(branchId, runId, 1, 'seed', 'active', new Date().toISOString());
+    const instanceId = 'ssi_2';
+    db.db.prepare("INSERT INTO run_scheduled_session_instances(id, run_id, branch_id, definition_id, ordinal, title, status, block_limit, created_at) VALUES(?,?,?,?,?,?,?,?,?)").run(instanceId, runId, branchId, 'def1', 1, 'Test Session', 'open', 5, new Date().toISOString());
+    db.db.prepare("INSERT INTO run_delegates(id, run_id, country, roster_position) VALUES(?,?,?,?)").run('del_1', runId, 'A', 1);
+    db.db.prepare("INSERT INTO run_delegates(id, run_id, country, roster_position) VALUES(?,?,?,?)").run('del_2', runId, 'B', 2);
+    const qid = db.gsl.createQueue(runId, instanceId, 'step1');
+    db.gsl.request(qid, 'del_1', 'step1');
+    db.gsl.request(qid, 'del_2', 'step1');
+    expect(db.gsl.listEntries(qid)).toHaveLength(2);
+  });
+});

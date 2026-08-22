@@ -26,6 +26,9 @@ export const INVALIDATIONS: Record<LiveSignal, (runId: string) => readonly (read
     workspaceFamily(runId, 'stream-page'),
     // §corrective S7: a committed step changes the blocking/control state.
     workspaceKeys.control(runId),
+    // Task 6: roll call + GSL views refresh on committed steps (close/approve etc. commit a step)
+    workspaceKeys.rollCall(runId),
+    workspaceKeys.gsl(runId),
   ],
   'run.status_changed': (runId) => [
     runKeys.run(runId),
@@ -35,6 +38,8 @@ export const INVALIDATIONS: Record<LiveSignal, (runId: string) => readonly (read
     workspaceFamily(runId, 'substream'),
     workspaceKeys.stream(runId),
     workspaceFamily(runId, 'stream-page'),
+    workspaceKeys.rollCall(runId),
+    workspaceKeys.gsl(runId),
   ],
   'run.control_updated': (runId) => [
     runKeys.run(runId),

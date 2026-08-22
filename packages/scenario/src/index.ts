@@ -38,15 +38,15 @@ export function normalizeGslConfig(value: unknown): GslConfig {
   const chairCanOverride = input.chairCanOverride ?? input.chair_can_override !== undefined ? Boolean(input.chairCanOverride ?? input.chair_can_override) : DEFAULT_GSL.chairCanOverride;
   const speakerSecondsRaw = input.speakerSeconds ?? input.speaker_seconds !== undefined ? Number(input.speakerSeconds ?? input.speaker_seconds) : DEFAULT_GSL.speakerSeconds;
   const out: GslConfig = { mode, chairCanOverride } as GslConfig;
-  if (percentRaw !== undefined && Number.isFinite(percentRaw)) (out as Record<string, unknown>).percent = percentRaw;
-  else if (mode === 'percent') (out as Record<string, unknown>).percent = DEFAULT_GSL.percent ?? 30;
-  if (fixedRaw !== undefined && Number.isFinite(fixedRaw)) (out as Record<string, unknown>).fixed = fixedRaw;
-  else if (mode === 'fixed') (out as Record<string, unknown>).fixed = DEFAULT_GSL.fixed ?? 5;
-  if (minSpeakersRaw !== undefined && Number.isFinite(minSpeakersRaw)) (out as Record<string, unknown>).minSpeakers = minSpeakersRaw;
-  if (maxSpeakersRaw !== undefined && Number.isFinite(maxSpeakersRaw)) (out as Record<string, unknown>).maxSpeakers = maxSpeakersRaw;
-  if (speakerSecondsRaw !== undefined && Number.isFinite(speakerSecondsRaw)) (out as Record<string, unknown>).speakerSeconds = speakerSecondsRaw;
-  if (out.mode === 'percent' && out.percent === undefined) (out as Record<string, unknown>).percent = 30;
-  if (out.mode === 'fixed' && out.fixed === undefined) (out as Record<string, unknown>).fixed = 5;
+  if (percentRaw !== undefined && Number.isFinite(percentRaw)) (out as unknown as Record<string, unknown>).percent = percentRaw;
+  else if (mode === 'percent') (out as unknown as Record<string, unknown>).percent = DEFAULT_GSL.percent ?? 30;
+  if (fixedRaw !== undefined && Number.isFinite(fixedRaw)) (out as unknown as Record<string, unknown>).fixed = fixedRaw;
+  else if (mode === 'fixed') (out as unknown as Record<string, unknown>).fixed = DEFAULT_GSL.fixed ?? 5;
+  if (minSpeakersRaw !== undefined && Number.isFinite(minSpeakersRaw)) (out as unknown as Record<string, unknown>).minSpeakers = minSpeakersRaw;
+  if (maxSpeakersRaw !== undefined && Number.isFinite(maxSpeakersRaw)) (out as unknown as Record<string, unknown>).maxSpeakers = maxSpeakersRaw;
+  if (speakerSecondsRaw !== undefined && Number.isFinite(speakerSecondsRaw)) (out as unknown as Record<string, unknown>).speakerSeconds = speakerSecondsRaw;
+  if (out.mode === 'percent' && out.percent === undefined) (out as unknown as Record<string, unknown>).percent = 30;
+  if (out.mode === 'fixed' && out.fixed === undefined) (out as unknown as Record<string, unknown>).fixed = 5;
   return out;
 }
 export function normalizeScenario(value: unknown): Scenario {

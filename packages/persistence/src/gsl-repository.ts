@@ -1,4 +1,4 @@
-import type Database from 'better-sqlite3';
+import type { Database } from 'better-sqlite3';
 
 export class GslRepository {
   constructor(private db: Database) {}

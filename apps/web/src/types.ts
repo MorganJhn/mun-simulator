@@ -67,11 +67,14 @@ export type {
 
 export type { RunConfigResponse as RunConfig, RunViewResponse as Run } from '../../../packages/contracts/src/index.js';
 
+/** Task 6: roll call + GSL canonical views (contracts), re-exported. */
+export type { RollCallSessionView, RollCallAttendanceType, RollCallConfig } from '../../../packages/contracts/src/roll-call.js';
+export type { GslQueueView, GslConfig } from '../../../packages/contracts/src/gsl.js';
+
 /** §3.4/§3.5: persistent control state — canonical run-control domain
  * types (contracts run-control.ts), re-exported so the client type can
  * never silently drift from the API. */
 export type { RunControlView, ControlAction } from '../../../packages/contracts/src/index.js';
-
 
 /** §Phase-2: generic motion view served by the v2 motions API — canonical
  * contracts types (motions.ts), re-exported. */
@@ -563,7 +566,7 @@ export interface DelegateRosterItem {
 
 export type InspectorTab = 'overview' | 'state' | 'delegates' | 'context' | 'calls' | 'transcript';
 export type EventFilter = 'all' | 'public' | 'procedure' | 'agent' | 'errors';
-export type Page = 'runs' | 'scenarios' | 'preparation' | 'conference' | 'settings' | 'diagnostics';
+export type Page = 'runs' | 'scenarios' | 'preparation' | 'conference' | 'settings' | 'runtime' | 'diagnostics';
 
 /** The four workspace destinations (Sol directive §2.2). */
 export type WorkspaceDest = 'committee' | 'delegates' | 'transcript' | 'diagnostics';
@@ -647,10 +650,13 @@ export type SubstreamActionBody = {
   expected_cycle: number;
   action: SubstreamRoomAction;
 };
-
 export type SubstreamSubmissionBody = {
   expected_parent_session_id: string;
   expected_cycle: number;
   expected_room_seq: number;
   submission: Record<string, unknown>;
 };
+
+/** Task 6: transcript event keys for roll call + GSL (public record) */
+export const TRANSCRIPT_ROLL_CALL_KEYS = ['roll_call.opened', 'roll_call.response', 'roll_call.closed'] as const;
+export const TRANSCRIPT_GSL_KEYS = ['gsl.opened', 'gsl.requested', 'gsl.approved', 'gsl.removed', 'gsl.recognized', 'gsl.speech_delivered', 'gsl.threshold_reached', 'gsl.closed'] as const;

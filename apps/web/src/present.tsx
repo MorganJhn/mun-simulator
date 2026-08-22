@@ -52,6 +52,17 @@ export const EVENT_LABELS: Record<string, string> = {
   'document.question_answered': 'Question answered',
   'document.question_unanswered': 'Question unanswered',
   'document.no_questions': 'No questions',
+  'roll_call.opened': 'Roll call opened',
+  'roll_call.response': 'Roll call response',
+  'roll_call.closed': 'Roll call closed',
+  'gsl.opened': 'GSL opened',
+  'gsl.requested': 'GSL requested',
+  'gsl.approved': 'GSL approved',
+  'gsl.removed': 'GSL removed',
+  'gsl.recognized': 'Speaker recognized',
+  'gsl.speech_delivered': 'GSL speech delivered',
+  'gsl.threshold_reached': 'GSL threshold reached',
+  'gsl.closed': 'GSL closed',
 };
 
 /** Human-readable labels for invocation reason keys. */
@@ -129,6 +140,10 @@ export function phaseLabel(phase: string | undefined): string {
       return 'Preparation';
     case 'conference_reset':
       return 'Conference reset';
+    case 'roll_call':
+      return 'Roll call';
+    case 'gsl':
+      return 'General Speakers List';
     case 'motion_window':
       return 'Collecting motions';
     case 'motion_validation':

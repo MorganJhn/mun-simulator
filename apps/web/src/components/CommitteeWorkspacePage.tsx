@@ -27,6 +27,10 @@ import { useChairCapabilities } from '../api/chair-queries.js';
 import { useDocuments } from '../api/document-queries.js';
 import { useDirectNotes, useGrantOptions, useParticipation } from '../api/participation-queries.js';
 import { useSubstream, useSubstreams } from '../api/substream-queries.js';
+import { useRollCall } from '../api/roll-call-queries.js';
+import { useGsl } from '../api/gsl-queries.js';
+import { RollCallStrip } from './RollCallStrip.js';
+import { GSLQueuePanel } from './GSLQueuePanel.js';
 import { traceStatus, type TraceNodeVm, type ActivityTraceVm } from '../committeeWorkspace.model.js';
 import { activityTraceSummary, buildV2TraceTree } from '../traceTree.v2.js';
 import { defaultExpanded } from './ActivityTraceInspector.js';
@@ -248,10 +252,14 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const rooms = substreamsQ.data?.rooms ?? [];
   const documents = documentsQ.data ?? [];
 
-  // -- Surface-driven private data -------------------------------------------
+  // Task 6: roll call + GSL views — always fetch when in conference
+  const conferenceOperationalEarly = run !== undefined && run.phase !== 'preparation' && run.phase !== 'preparation_review' && run.phase !== 'conference_reset';
+  const shouldFetchProcedural = Boolean(runId && conferenceOperationalEarly);
+  const rollCallQ = useRollCall(shouldFetchProcedural ? runId : undefined);
+  const gslQ = useGsl(shouldFetchProcedural ? runId : undefined);
+
   const grantOptions = useGrantOptions(runId, delegates);
   const [representedDelegateId, setRepresentedDelegateId] = useState<string | undefined>(undefined);
-  useEffect(() => { setRepresentedDelegateId(undefined); }, [runId]);
   useEffect(() => {
     setRepresentedDelegateId((current) => current ?? grantOptions[0]?.delegateId);
   }, [grantOptions]);
@@ -725,6 +733,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
           pending={pending}
           onRunPreparation={() => onCommand('start_auto')}
           onPausePreparation={() => onCommand('pause_after_step')}
+          onInterruptPreparation={() => onCommand('stop_now')}
           onStartConference={() => onCommand('play_next')}
         />
       );
@@ -732,68 +741,88 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
     if (!conferenceOperational) {
       return <ConferenceGate phase={run?.phase} preparedCount={stateQ.data?.prepared?.length ?? 0} delegateCount={delegates.length} />;
     }
+    // Task 6: procedural phase gating — roll_call and gsl get dedicated panels above proceedings
+    const getProceduralPhase = (r: Run | undefined): string | undefined => {
+      if (!r) return undefined;
+      if ('proceduralPhase' in r) {
+        const v = (r as unknown as Record<string, unknown>)['proceduralPhase'];
+        if (typeof v === 'string') return v;
+      }
+      return r.phase;
+    };
+    const proceduralPhase = getProceduralPhase(run);
+    const rollCallActive = proceduralPhase === 'roll_call';
+    const gslActive = proceduralPhase === 'gsl';
     switch (surface.kind) {
-      case 'proceedings':
+      case 'proceedings': {
+        const phasePanel = rollCallActive ? (
+          <RollCallStrip runId={runId ?? ''} delegates={delegates} overview={rollCallQ.data} loading={rollCallQ.isLoading} />
+        ) : gslActive ? (
+          <GSLQueuePanel runId={runId ?? ''} queue={gslQ.data} loading={gslQ.isLoading} />
+        ) : null;
         return (
-          <ProceedingsSurface
-            run={run}
-            stepsVm={stepsVm}
-            moments={moments}
-            delegates={delegates}
-            live={live}
-            density={density}
-            expandedSteps={effectiveExpandedSteps}
-            onToggleStep={toggleStep}
-            selectedActivityId={deferredSelection.kind === 'activity' ? deferredSelection.activityId : undefined}
-            selectedEventId={deferredSelection.kind === 'public_event' ? deferredSelection.eventId : undefined}
-            cursor={cursor}
-            session={stateQ.data?.activeSession}
-            sessionCount={stateQ.data?.sessionCount ?? 0}
-            onReturnLive={returnToLive}
-            onSelectActivity={selectActivity}
-            onSelectPublicEvent={selectPublicEvent}
-            onSelectMotion={selectMotion}
-            onSelectDelegate={selectDelegate}
-            onSelectStep={(stepId, step) => {
-              const currentStep = run?.stepSeq ?? 0;
-              if (terminal || step < currentStep) {
-                onCursorChange({ mode: 'historical', stepSeq: step });
-              } else {
-                onCursorChange({ mode: 'live' });
-              }
-              onSelectionChange({ kind: 'step', stepId });
-              setControlsOpen(false);
-            }}
-            onSelectCorrespondence={(step, stepId) => setCorrespondenceStep({ step, stepId })}
-            jumpRequest={jumpRequest}
-            hasEarlier={pagedStream.hasEarlier}
-            historyCapReached={pagedStream.historyCapReached}
-            loadingEarlier={pagedStream.loadingEarlier}
-            onLoadEarlier={pagedStream.loadEarlier}
-            // §revision 2.0 D: direct historical navigation.
-            mode={pagedStream.mode}
-            historicalAnchorStep={pagedStream.historicalAnchorStep}
-            historicalLoading={pagedStream.historicalLoading}
-            historicalError={pagedStream.historicalError}
-            hasHistoricalEarlier={pagedStream.hasHistoricalEarlier}
-            hasHistoricalLater={pagedStream.hasHistoricalLater}
-            loadingHistoricalPage={pagedStream.loadingHistoricalPage}
-            onLoadHistoricalEarlier={pagedStream.loadHistoricalEarlier}
-            onLoadHistoricalNewer={pagedStream.loadHistoricalNewer}
-            onHistoricalRetry={pagedStream.historicalRetry}
-            onReturnLiveFromHistorical={pagedStream.returnLive}
-            onPreviewActivity={previewActivity}
-            sessionsActive={selection.kind === 'sessions'}
-            onOpenSessions={() => {
-              onSelectionChange({ kind: 'sessions' });
-              setControlsOpen(false);
-            }}
-            onOpenWorkspaceControls={narrow ? () => {
-              setControlsOpen(true);
-              closeInspector();
-            } : undefined}
-          />
+          <>
+            {phasePanel}
+            <ProceedingsSurface
+              run={run}
+              stepsVm={stepsVm}
+              moments={moments}
+              delegates={delegates}
+              live={live}
+              density={density}
+              expandedSteps={effectiveExpandedSteps}
+              onToggleStep={toggleStep}
+              selectedActivityId={deferredSelection.kind === 'activity' ? deferredSelection.activityId : undefined}
+              selectedEventId={deferredSelection.kind === 'public_event' ? deferredSelection.eventId : undefined}
+              cursor={cursor}
+              session={stateQ.data?.activeSession}
+              sessionCount={stateQ.data?.sessionCount ?? 0}
+              onReturnLive={returnToLive}
+              onSelectActivity={selectActivity}
+              onSelectPublicEvent={selectPublicEvent}
+              onSelectMotion={selectMotion}
+              onSelectDelegate={selectDelegate}
+              onSelectStep={(stepId, step) => {
+                const currentStep = run?.stepSeq ?? 0;
+                if (terminal || step < currentStep) {
+                  onCursorChange({ mode: 'historical', stepSeq: step });
+                } else {
+                  onCursorChange({ mode: 'live' });
+                }
+                onSelectionChange({ kind: 'step', stepId });
+                setControlsOpen(false);
+              }}
+              onSelectCorrespondence={(step, stepId) => setCorrespondenceStep({ step, stepId })}
+              jumpRequest={jumpRequest}
+              hasEarlier={pagedStream.hasEarlier}
+              historyCapReached={pagedStream.historyCapReached}
+              loadingEarlier={pagedStream.loadingEarlier}
+              onLoadEarlier={pagedStream.loadEarlier}
+              mode={pagedStream.mode}
+              historicalAnchorStep={pagedStream.historicalAnchorStep}
+              historicalLoading={pagedStream.historicalLoading}
+              historicalError={pagedStream.historicalError}
+              hasHistoricalEarlier={pagedStream.hasHistoricalEarlier}
+              hasHistoricalLater={pagedStream.hasHistoricalLater}
+              loadingHistoricalPage={pagedStream.loadingHistoricalPage}
+              onLoadHistoricalEarlier={pagedStream.loadHistoricalEarlier}
+              onLoadHistoricalNewer={pagedStream.loadHistoricalNewer}
+              onHistoricalRetry={pagedStream.historicalRetry}
+              onReturnLiveFromHistorical={pagedStream.returnLive}
+              onPreviewActivity={previewActivity}
+              sessionsActive={selection.kind === 'sessions'}
+              onOpenSessions={() => {
+                onSelectionChange({ kind: 'sessions' });
+                setControlsOpen(false);
+              }}
+              onOpenWorkspaceControls={narrow ? () => {
+                setControlsOpen(true);
+                closeInspector();
+              } : undefined}
+            />
+          </>
         );
+      }
       case 'substream_lobby':
         return <SubstreamLobbySurface rooms={rooms} onSelectRoom={(roomId) => navigateSurface({ kind: 'substream', roomId })} />;
       case 'substream': {

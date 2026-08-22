@@ -159,4 +159,8 @@ export const workspaceKeys = {
   /** §Phase-6 question queue (§17.2): raw draft-resolution questions for one
    * presentation session — public-record data. */
   presentationQuestions: (runId: string, sessionId: string) => ['workspace', runId ?? '', 'presentation-questions', sessionId ?? ''] as const,
+
+  /** Task 6: roll call + GSL views */
+  rollCall: (runId: string) => ['workspace', runId, 'roll-call'] as const,
+  gsl: (runId: string) => ['workspace', runId, 'gsl'] as const,
 };

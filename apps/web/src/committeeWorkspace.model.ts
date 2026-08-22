@@ -216,3 +216,32 @@ export function traceStatus(status: string): TraceNodeStatus {
   return 'success';
 }
 
+// ---------------------------------------------------------------------------
+// Task 6: transcript event keys for roll call / GSL
+// ---------------------------------------------------------------------------
+
+export const ROLL_CALL_EVENT_TYPES = new Set<string>([
+  'roll_call.opened',
+  'roll_call.response',
+  'roll_call.closed',
+]);
+
+export const GSL_EVENT_TYPES = new Set<string>([
+  'gsl.opened',
+  'gsl.requested',
+  'gsl.approved',
+  'gsl.removed',
+  'gsl.recognized',
+  'gsl.speech_delivered',
+  'gsl.threshold_reached',
+  'gsl.closed',
+]);
+
+export function isRollCallEvent(type: string): boolean {
+  return ROLL_CALL_EVENT_TYPES.has(type);
+}
+
+export function isGslEvent(type: string): boolean {
+  return GSL_EVENT_TYPES.has(type);
+}
+

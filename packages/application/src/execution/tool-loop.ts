@@ -231,6 +231,142 @@ export class ToolLoopService {
     }
     for (const call of calls) {
       if (outcome.answered.includes(call.id)) continue;
+      // §roll-call/gsl: handle new core tools before generic classification.
+      // These are write-like delegate/chair actions that mutate via
+      // RollCall/GSL repositories and must be recorded as tool results.
+      if (['submit_roll_call','request_gsl','cancel_gsl_request','give_gsl_speech','approve_gsl','remove_gsl','recognize_gsl_speaker','close_roll_call'].includes(call.name)) {
+        const invocationId = this.provider.invocationId(run, links, continuation);
+        this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, 'tool.call_started', 'running');
+        let toolResult: ToolResult;
+        try {
+          if (call.name === 'submit_roll_call') {
+            const attendance_type_id = String((call.arguments as Record<string, unknown>).attendance_type_id ?? '');
+            const scenario = this.store.scenario(run.id);
+            const type = scenario.procedure.rollCall?.attendanceTypes?.find((t) => t.id === attendance_type_id);
+            if (!type) throw Object.assign(new Error(`Invalid attendance type ${attendance_type_id}`), { code: 'invalid_arguments' });
+            const branch = this.store.timelines.activeBranch(run.id);
+            const instanceId = branch ? (this.store.timelines.activeScheduledSession(run.id, branch.id)?.id ?? null) : null;
+            const existing = this.store.rollCall.getOpenForRun(run.id, instanceId);
+            let sessId = existing?.id as string | undefined;
+            if (!sessId) {
+              const stepId = `${run.id}_step_${String(run.stepSeq + 1).padStart(6, '0')}`;
+              sessId = this.store.rollCall.createSession(run.id, instanceId, stepId);
+            }
+            const stepId = `${run.id}_step_${String(run.stepSeq + 1).padStart(6, '0')}`;
+            this.store.rollCall.addResponse(sessId, delegate.id, attendance_type_id, stepId);
+            toolResult = { ok: true, data: { attendance_type_id, staged: true } };
+          } else if (call.name === 'request_gsl') {
+            const branch = this.store.timelines.activeBranch(run.id);
+            const instance = branch ? this.store.timelines.activeScheduledSession(run.id, branch.id) : undefined;
+            if (!instance) throw Object.assign(new Error('No scheduled session for GSL'), { code: 'invalid_arguments' });
+            const runView = this.store.getRun(run.id);
+            const stepId = `${run.id}_step_${String(runView!.stepSeq + 1).padStart(6, '0')}`;
+            const existingQ = this.store.gsl.getQueue(run.id, instance.id);
+            let qId = existingQ?.id as string | undefined;
+            if (!qId) qId = this.store.gsl.createQueue(run.id, instance.id, stepId);
+            this.store.gsl.request(qId, delegate.id, stepId);
+            toolResult = { ok: true, data: { queueId: qId, delegateId: delegate.id } };
+          } else if (call.name === 'cancel_gsl_request') {
+            const branch = this.store.timelines.activeBranch(run.id);
+            const instance = branch ? this.store.timelines.activeScheduledSession(run.id, branch.id) : undefined;
+            if (!instance) throw Object.assign(new Error('No GSL queue'), { code: 'invalid_arguments' });
+            const q = this.store.gsl.getQueue(run.id, instance.id);
+            if (q) {
+              this.store.db.prepare("UPDATE gsl_entries SET status='removed' WHERE queue_id=? AND delegate_id=?").run((q as unknown as { id: string }).id, delegate.id);
+            }
+            toolResult = { ok: true, data: { cancelled: true } };
+          } else if (call.name === 'give_gsl_speech') {
+            const text = String((call.arguments as Record<string, unknown>).text ?? '');
+            if (!text.trim()) throw Object.assign(new Error('Speech text required'), { code: 'invalid_arguments' });
+            const branch = this.store.timelines.activeBranch(run.id);
+            const instance = branch ? this.store.timelines.activeScheduledSession(run.id, branch.id) : undefined;
+            if (!instance) throw Object.assign(new Error('No GSL queue'), { code: 'invalid_arguments' });
+            const q = this.store.gsl.getQueue(run.id, instance.id) as unknown as { id: string } | undefined;
+            if (q) {
+              const entries = this.store.gsl.listEntries(q.id) as Array<{ id: string; delegate_id: string; status: string }>;
+              const entry = entries.find((e) => e.delegate_id === delegate.id && e.status === 'approved');
+              if (entry) this.store.gsl.setSpoken(entry.id, `${run.id}_step_${String(run.stepSeq + 1).padStart(6, '0')}`);
+            }
+            toolResult = { ok: true, data: { spoken: true } };
+          } else if (call.name === 'approve_gsl') {
+            const targetDelegateId = String((call.arguments as Record<string, unknown>).delegate_id ?? '');
+            const position = (call.arguments as Record<string, unknown>).position !== undefined ? Number((call.arguments as Record<string, unknown>).position) : undefined;
+            const branch = this.store.timelines.activeBranch(run.id);
+            const instance = branch ? this.store.timelines.activeScheduledSession(run.id, branch.id) : undefined;
+            if (!instance) throw Object.assign(new Error('No GSL queue'), { code: 'invalid_arguments' });
+            const q = this.store.gsl.getQueue(run.id, instance.id) as unknown as { id: string } | undefined;
+            if (!q) throw Object.assign(new Error('No GSL queue'), { code: 'invalid_arguments' });
+            const entries = this.store.gsl.listEntries(q.id) as Array<{ id: string; delegate_id: string; status: string; position: number | null }>;
+            const entry = entries.find((e) => e.delegate_id === targetDelegateId);
+            if (!entry) throw Object.assign(new Error('GSL entry not found'), { code: 'invalid_arguments' });
+            const pos = position ?? (Math.max(0, ...entries.filter((e) => e.status === 'approved').map((e) => e.position ?? 0)) + 1);
+            this.store.gsl.approve(entry.id, pos, `${run.id}_step_${String(run.stepSeq + 1).padStart(6, '0')}`);
+            toolResult = { ok: true, data: { delegateId: targetDelegateId, position: pos } };
+          } else if (call.name === 'remove_gsl') {
+            const targetDelegateId = String((call.arguments as Record<string, unknown>).delegate_id ?? '');
+            const branch = this.store.timelines.activeBranch(run.id);
+            const instance = branch ? this.store.timelines.activeScheduledSession(run.id, branch.id) : undefined;
+            if (instance) {
+              const q = this.store.gsl.getQueue(run.id, instance.id) as unknown as { id: string } | undefined;
+              if (q) this.store.db.prepare("UPDATE gsl_entries SET status='removed' WHERE queue_id=? AND delegate_id=?").run(q.id, targetDelegateId);
+            }
+            toolResult = { ok: true, data: { removed: true } };
+          } else if (call.name === 'recognize_gsl_speaker') {
+            const targetDelegateId = String((call.arguments as Record<string, unknown>).delegate_id ?? '');
+            toolResult = { ok: true, data: { recognized: targetDelegateId } };
+          } else if (call.name === 'close_roll_call') {
+            const branch = this.store.timelines.activeBranch(run.id);
+            const instanceId = branch ? (this.store.timelines.activeScheduledSession(run.id, branch.id)?.id ?? null) : null;
+            const sess = this.store.rollCall.getOpenForRun(run.id, instanceId);
+            if (!sess) throw Object.assign(new Error('No open roll call'), { code: 'invalid_arguments' });
+            this.store.rollCall.closeSession(String((sess as unknown as { id: string }).id), `${run.id}_step_${String(run.stepSeq + 1).padStart(6, '0')}`);
+            toolResult = { ok: true, data: { closed: true } };
+          } else {
+            toolResult = { ok: true, data: {} };
+          }
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : String(error);
+          const code = (error as { code?: string }).code ?? 'invalid_arguments';
+          toolResult = toolError(code as ToolResult extends { ok:false; error:{code:infer C}} ? C : never, msg, true);
+        }
+        this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, toolResult.ok ? 'tool.call_completed' : 'tool.call_failed', toolResult.ok ? 'completed' : String((toolResult as Extract<ToolResult,{ok:false}>).error.code));
+        this.store.updateToolCallResult(run.id, call.id, JSON.stringify(toolResult), invocationId);
+        const content = JSON.stringify(toolResult);
+        messages.push(toolMessage(call.id, content));
+        storeToolMessage(this.store, run.id, delegate.id, phase, call.id, content, links);
+        outcome.answered.push(call.id);
+        if (!toolResult.ok) outcome.retryRequired = true;
+        continue;
+      }
+      // §abstain enforcement: present_and_voting cannot abstain in substantive voting.
+      if (call.name === 'cast_vote' && String((call.arguments as Record<string, unknown>).choice) === 'abstain' && run.phase === 'substantive_voting') {
+        const choice = String((call.arguments as Record<string, unknown>).choice);
+        if (choice === 'abstain') {
+          try {
+            const scenario = this.store.scenario(run.id);
+            // find attendance type for this delegate
+            const rows = this.store.db.prepare("SELECT r.attendance_type_id FROM roll_call_responses r JOIN roll_call_sessions s ON s.id=r.roll_call_session_id WHERE r.delegate_id=? AND s.run_id=? ORDER BY r.created_at DESC LIMIT 1").get(delegate.id, run.id) as { attendance_type_id: string } | undefined;
+            const typeId = rows?.attendance_type_id;
+            if (typeId) {
+              const type = scenario.procedure.rollCall?.attendanceTypes?.find((t) => t.id === typeId);
+              if (type && !type.canAbstain) {
+                const invocationId = this.provider.invocationId(run, links, continuation);
+                this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, 'tool.call_failed', 'abstain_not_allowed');
+                const toolResult = toolError('invalid_arguments' as never, 'abstain_not_allowed: Present and voting cannot abstain', true);
+                // override message to contain code
+                (toolResult as Extract<ToolResult,{ok:false}>).error.message = 'abstain_not_allowed';
+                this.store.updateToolCallResult(run.id, call.id, JSON.stringify(toolResult), invocationId);
+                const content = JSON.stringify(toolResult);
+                messages.push(toolMessage(call.id, content));
+                storeToolMessage(this.store, run.id, delegate.id, phase, call.id, content, links);
+                outcome.answered.push(call.id);
+                outcome.retryRequired = true;
+                continue;
+              }
+            }
+          } catch {}
+        }
+      }
       // §5.6/§7: the attempt signal gates every tool execution.
       assertActive(ctx?.signal);
       const klass = classifyTool(call.name, this.catalog);

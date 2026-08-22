@@ -11,6 +11,8 @@ import { registerAdminRoutes } from './routes/admin.js';
 import { registerRunsRoutes } from './routes/runs.js';
 import { registerV2Routes } from './routes/v2.js';
 import { registerE2eRoutes } from './routes/e2e.js';
+import { registerRollCallRoutes } from './routes/roll-call.js';
+import { registerGslRoutes } from './routes/gsl.js';
 import type { RouteContext } from './routes/context.js';
 export function buildServer(app: HarnessApplication) {
   const requestedLogLevel=process.env.MUN_LOG_LEVEL??'info';const logLevel=['fatal','error','warn','info','debug','trace','silent'].includes(requestedLogLevel)?requestedLogLevel:'info';
@@ -320,6 +322,8 @@ export function buildServer(app: HarnessApplication) {
   registerRunsRoutes(server, app, ctx);
   registerV2Routes(server, app, ctx);
   registerE2eRoutes(server, app, ctx);
+  registerRollCallRoutes(server, app, ctx);
+  registerGslRoutes(server, app, ctx);
   return server;
 }
 

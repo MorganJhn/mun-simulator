@@ -16,6 +16,14 @@ const TOOL_RIGHTS: Partial<Record<string, DelegationRight>> = {
   present_draft_resolution: 'present_document',
   ask_draft_resolution_question: 'speak',
   answer_draft_resolution_question: 'present_document',
+  submit_roll_call: 'procedural_vote',
+  request_gsl: 'speak',
+  cancel_gsl_request: 'speak',
+  give_gsl_speech: 'speak',
+  approve_gsl: 'chair',
+  remove_gsl: 'chair',
+  recognize_gsl_speaker: 'chair',
+  close_roll_call: 'chair',
 };
 
 export function profileForDelegate(scenario: Scenario, delegate: DelegateView): DelegateProfile {

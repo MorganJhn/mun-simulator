@@ -4,7 +4,7 @@ import { OpaqueId } from './api.js';
 import { MOTION_TYPE_VALUES, ROOM_ACTION_VALUES, ROOM_TURN_TERMINAL_VALUES, VOTE_CHOICE_VALUES } from './enums.js';
 import { DocumentOperationSchema } from './documents.js';
 
-export const TOOL_NAMES = ['search_sources', 'read_source', 'read_research_bank', 'write_research_bank', 'write_position_paper', 'end_preparation', 'read_conference_notes', 'write_conference_notes', 'read_direct_notes', 'send_direct_note', 'read_diplomatic_channels', 'send_channel_message', 'read_crisis_updates', 'submit_crisis_response', 'read_transcript', 'inspect_current_state', 'set_draft_resolution_role', 'raise_motion', 'request_floor', 'give_speech', 'raise_point', 'answer_point', 'cast_vote', 'end_turn', 'submit_room_turn', 'request_cotw_floor', 'give_cotw_speech', 'present_draft_resolution', 'ask_draft_resolution_question', 'answer_draft_resolution_question'] as const;
+export const TOOL_NAMES = ['search_sources', 'read_source', 'read_research_bank', 'write_research_bank', 'write_position_paper', 'end_preparation', 'read_conference_notes', 'write_conference_notes', 'read_direct_notes', 'send_direct_note', 'read_diplomatic_channels', 'send_channel_message', 'read_crisis_updates', 'submit_crisis_response', 'read_transcript', 'inspect_current_state', 'set_draft_resolution_role', 'raise_motion', 'request_floor', 'give_speech', 'raise_point', 'answer_point', 'cast_vote', 'end_turn', 'submit_room_turn', 'request_cotw_floor', 'give_cotw_speech', 'present_draft_resolution', 'ask_draft_resolution_question', 'answer_draft_resolution_question', 'submit_roll_call', 'request_gsl', 'cancel_gsl_request', 'give_gsl_speech', 'approve_gsl', 'remove_gsl', 'recognize_gsl_speaker', 'close_roll_call'] as const;
 export type ToolName = typeof TOOL_NAMES[number];
 
 export const ToolSchemas = {
@@ -133,7 +133,15 @@ export const ToolSchemas = {
       rationale: Type.Optional(Type.String({ minLength: 1, maxLength: 1000 })),
     }, { additionalProperties: false }), { maxItems: 4 }),
     terminal_action: Type.Union(ROOM_TURN_TERMINAL_VALUES.map((value) => Type.Literal(value))),
-  }, { additionalProperties: false })
+  }, { additionalProperties: false }),
+  submit_roll_call: Type.Object({ attendance_type_id: Type.String({ minLength: 1, maxLength: 64 }) }, { additionalProperties: false }),
+  request_gsl: Type.Object({}, { additionalProperties: false }),
+  cancel_gsl_request: Type.Object({}, { additionalProperties: false }),
+  give_gsl_speech: Type.Object({ text: Type.String({ minLength: 1, maxLength: 12000 }) }, { additionalProperties: false }),
+  approve_gsl: Type.Object({ delegate_id: OpaqueId(), position: Type.Optional(Type.Integer({ minimum: 1 })) }, { additionalProperties: false }),
+  remove_gsl: Type.Object({ delegate_id: OpaqueId() }, { additionalProperties: false }),
+  recognize_gsl_speaker: Type.Object({ delegate_id: OpaqueId() }, { additionalProperties: false }),
+  close_roll_call: Type.Object({}, { additionalProperties: false })
 } as const;
 // §Phase-4/§C: v2 substream API — room ids embed run+room+delegate and can
 // exceed the 128-char OpaqueId bound, so roomId is a plain string ≤ 240.

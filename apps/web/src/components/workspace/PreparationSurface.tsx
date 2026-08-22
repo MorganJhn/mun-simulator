@@ -816,6 +816,7 @@ export function PreparationSurface({
   }, [run?.id, run?.phase, run?.status, run?.stepSeq, preparation.data, preparationClosed, blockedCount, pending, onRunPreparation]);
 
   const reviewReady = delegates.length > 0 && prepared.size === delegates.length;
+  const reviewLockedReason = !reviewReady ? `${delegates.length - prepared.size} delegates still require review or acceptance — ${preparation.data?.delegates.filter((d) => d.status !== 'ready' && d.status !== 'accepted_incomplete').map((d) => `${d.country}:${d.status}`).join(', ') || 'waiting for data'}` : '';
   const totalCalls = traces.filter((trace) => trace.phase === 'preparation').reduce((total, trace) => total + trace.summary.toolCallCount, 0);
 
   const visibleDelegates = delegates.filter((delegate) => !delegateSearch || delegate.country.toLowerCase().includes(delegateSearch.toLowerCase()));
@@ -969,7 +970,7 @@ export function PreparationSurface({
             </Tip>
           ) : null}
           {run?.phase === 'preparation_review' ? (
-            <Tip label={reviewReady ? 'Approve preparation and open the conference' : `${delegates.length - prepared.size} delegates still require review or acceptance`}>
+            <Tip label={reviewReady ? 'Approve preparation and open the conference' : reviewLockedReason}>
               <span><Button size="sm" disabled={!reviewReady} loading={preparationCommand.isPending} icon={<KeyRound size={15} />} onClick={() => preparationCommand.mutate({ action: 'approve_review' }, { onError: (error) => toast('error', 'Review is not ready', error instanceof Error ? error.message : String(error)) })}>Approve &amp; open conference</Button></span>
             </Tip>
           ) : run?.phase === 'conference_reset' ? (

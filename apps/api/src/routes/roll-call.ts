@@ -22,6 +22,17 @@ export function registerRollCallRoutes(server: FastifyInstance, app: HarnessAppl
     const delegateId = resolved ?? body.delegate_id ?? null;
     if (!delegateId) throw Object.assign(new Error('Delegate is required'), { status: 400 });
     app.rollCall.submit(runId, delegateId, body.attendance_type_id);
+    // ponytail: last attendance auto-closes and wakes coordinator -> roll_call.closed -> gsl; covers every delegate caller via this shared route
+    try {
+      const b2 = app.store.timelines.activeBranch(runId);
+      const iid2 = b2 ? (app.store.timelines.activeScheduledSession(runId, b2.id)?.id ?? null) : null;
+      if (app.rollCall.canClose(runId, iid2)) {
+        const r2 = app.store.getRun(runId);
+        const sid2 = `${runId}_step_${String((r2?.stepSeq ?? 0) + 1).padStart(6, '0')}`;
+        app.rollCall.close(runId, iid2, sid2);
+        try { app.applyControl(runId, 'play_next'); } catch {}
+      }
+    } catch {}
     return { ok: true };
   });
 
@@ -32,6 +43,8 @@ export function registerRollCallRoutes(server: FastifyInstance, app: HarnessAppl
     const run = app.store.getRun(runId);
     const stepId = `${runId}_step_${String((run?.stepSeq ?? 0) + 1).padStart(6, '0')}`;
     app.rollCall.close(runId, instanceId, stepId);
+    // ponytail: closed DB but run still paused at roll_call — wake coordinator so next advance commits roll_call.closed -> gsl
+    try { app.applyControl(runId, 'play_next'); } catch {}
     return { ok: true };
   });
 }

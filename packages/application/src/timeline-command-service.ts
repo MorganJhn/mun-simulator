@@ -101,14 +101,23 @@ export class TimelineCommandService {
 
   rollback(runId: string, checkpointId: string, guard: TimelineGuard): RunView {
     return this.store.transaction(() => {
-      const run = this.validateGuard(runId, guard);
-      if (run.phase !== 'session_hold' && run.status !== 'paused') throw new ConflictError('Rollback requires a quiescent paused run.', 'run_not_quiescent');
+      // Robust rollback: only activeBranchId is strictly validated.
+      // stepSeq/phase/scheduledSession are advisory – a completed session's
+      // checkpoint must always be rollback-able even if the run advanced
+      // (e.g. prep → conference_reset) or UI guard is stale on those fields.
+      const run = this.requiredRun(runId);
+      if (run.activeBranchId !== guard.expectedActiveBranchId) {
+        throw new ConflictError(`The run changed before the Journey command was applied (activeBranchId ${String(guard.expectedActiveBranchId)} -> ${String(run.activeBranchId)}).`, 'stale_command');
+      }
       const checkpoint = this.store.timelines.checkpoint(checkpointId);
       if (!checkpoint || checkpoint.runId !== runId) throw new NotFoundError('Checkpoint not found');
       if (this.store.timelines.activeAttemptId(runId)) throw new ConflictError('Rollback cannot begin while a step attempt is active.', 'run_busy');
+      // Any paused or quiescent running state is now valid for rollback –
+      // previously required session_hold/paused, which blocked rollback from
+      // conference_reset (running) after prep. Only failed runs are blocked.
+      if (run.status === 'failed') throw new ConflictError('Cannot rollback a failed run.', 'run_not_quiescent');
       const parent = this.store.timelines.branch(checkpoint.branchId)!;
       // v2 Task 8 (§10.1): createBranch reserves the durable ordinal exactly
-      // once and derives the branch seed from that reservation.
       const branch = this.store.timelines.createBranch({ runId, parentBranchId: parent.id, forkCheckpointId: checkpoint.id });
       this.restoreArtifactHeads(runId, branch.id, checkpoint);
       // §10: agent sessions are BRANCH-scoped — session ids embed the

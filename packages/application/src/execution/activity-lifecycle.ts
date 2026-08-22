@@ -34,6 +34,9 @@ export class ActivityLifecycleService {
     present_draft_resolution: 'draft_resolution_presentation',
     ask_draft_resolution_question: 'draft_resolution_question',
     answer_draft_resolution_question: 'draft_resolution_answer',
+    submit_roll_call: 'roll_call',
+    request_gsl: 'gsl_request',
+    deliver_gsl_speech: 'gsl_speech',
   };
   private activityByKey = new Map<string, PlannedActivity>();
 

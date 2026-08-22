@@ -33,10 +33,10 @@ export function normalizeGslConfig(value: unknown): GslConfig {
   const mode = modeRaw === 'percent' || modeRaw === 'fixed' ? modeRaw : DEFAULT_GSL.mode;
   const percentRaw = input.percent !== undefined ? Number(input.percent) : undefined;
   const fixedRaw = input.fixed !== undefined ? Number(input.fixed) : undefined;
-  const minSpeakersRaw = input.minSpeakers ?? input.min_speakers !== undefined ? Number(input.minSpeakers ?? input.min_speakers) : undefined;
-  const maxSpeakersRaw = input.maxSpeakers ?? input.max_speakers !== undefined ? Number(input.maxSpeakers ?? input.max_speakers) : undefined;
-  const chairCanOverride = input.chairCanOverride ?? input.chair_can_override !== undefined ? Boolean(input.chairCanOverride ?? input.chair_can_override) : DEFAULT_GSL.chairCanOverride;
-  const speakerSecondsRaw = input.speakerSeconds ?? input.speaker_seconds !== undefined ? Number(input.speakerSeconds ?? input.speaker_seconds) : DEFAULT_GSL.speakerSeconds;
+  const minSpeakersRaw = (input.minSpeakers ?? input.min_speakers) !== undefined ? Number(input.minSpeakers ?? input.min_speakers) : undefined;
+  const maxSpeakersRaw = (input.maxSpeakers ?? input.max_speakers) !== undefined ? Number(input.maxSpeakers ?? input.max_speakers) : undefined;
+  const chairCanOverride = (input.chairCanOverride ?? input.chair_can_override) !== undefined ? Boolean(input.chairCanOverride ?? input.chair_can_override) : DEFAULT_GSL.chairCanOverride;
+  const speakerSecondsRaw = (input.speakerSeconds ?? input.speaker_seconds) !== undefined ? Number(input.speakerSeconds ?? input.speaker_seconds) : DEFAULT_GSL.speakerSeconds;
   const out: GslConfig = { mode, chairCanOverride } as GslConfig;
   if (percentRaw !== undefined && Number.isFinite(percentRaw)) (out as unknown as Record<string, unknown>).percent = percentRaw;
   else if (mode === 'percent') (out as unknown as Record<string, unknown>).percent = DEFAULT_GSL.percent ?? 30;

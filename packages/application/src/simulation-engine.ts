@@ -288,14 +288,13 @@ export class SimulationEngine {
       case 'preparation_review': return this.preparationReview(run,state);
       case 'conference_reset': return this.reset(run, state);
       case 'note_passing': return await this.notePassing(run, state);
+      case 'roll_call': return await this.rollCallPhase(run, state);
+      case 'gsl': return await this.gslPhase(run, state);
       case 'motion_window': return await this.motionWindow(run, state);
       case 'motion_validation': return this.motionValidation(run, state);
       case 'motion_ballot': return await this.motionBallot(run, state);
       case 'session_execution': return await this.executeActiveSession(run, state);
       case 'session_hold':
-        // §hold: advancing into a hold is NOT a failure — a Journey boundary
-        // action (continue/complete/voting-slate/rollback) is required. The
-        // classified error pauses the run (see advance's catch).
         throw Object.assign(new Error('A Committee Session hold requires an operator action.'), { code: 'HOLD_REQUIRED' });
       case 'substantive_voting':
         return await this.substantiveVoting(run, state);
@@ -707,6 +706,26 @@ export class SimulationEngine {
     const consumptions = this.executor.pendingSubmissionConsumptions(this.attempt!);
     decision.effects = { ...(decision.effects ?? {}), participationWindowSettlements: this.executor.windowSettlementsForKinds(this.attempt!, run, ['motion_intent'], 'settled'), ...(consumptions.length > 0 ? { submissionConsumptions: consumptions } : {}) };
     return this.applyCommit(run,state,decision);
+  }
+  private async rollCallPhase(run: RunView, state: State): Promise<CommitResult> {
+    const delegates = this.store.delegates(run.id);
+    const { answers, cancelled, deferred } = await this.executeParallel(delegates, run, (delegate) => this.settleConferenceAnswer(run, delegate, 'roll_call', `opp_roll_call_${run.stepSeq + 1}_${delegate.id}`, delegates.map((item) => item.id)), []);
+    if (cancelled) return this.cancelledResult(run);
+    if (deferred) return this.deferredResult(run);
+    const decision = { type: 'roll_call.progress', summary: 'Roll call progress', phase: 'roll_call' as ProceduralPhase, events: [event('system', 'roll_call.progress', 'Roll call responses recorded.', null, {})] } as unknown as Parameters<typeof this.applyCommit>[2];
+    const consumptions = this.executor.pendingSubmissionConsumptions(this.attempt!);
+    (decision as unknown as Record<string, unknown>).effects = { ...( (decision as unknown as Record<string, unknown>).effects as Record<string, unknown> ?? {}), ...(consumptions.length > 0 ? { submissionConsumptions: consumptions } : {}) };
+    return this.applyCommit(run, state, decision);
+  }
+  private async gslPhase(run: RunView, state: State): Promise<CommitResult> {
+    const delegates = this.store.delegates(run.id);
+    const { answers, cancelled, deferred } = await this.executeParallel(delegates, run, (delegate) => this.settleConferenceAnswer(run, delegate, 'gsl_request', `opp_gsl_request_${run.stepSeq + 1}_${delegate.id}`, delegates.map((item) => item.id)), []);
+    if (cancelled) return this.cancelledResult(run);
+    if (deferred) return this.deferredResult(run);
+    const decision = { type: 'gsl.progress', summary: 'GSL progress', phase: 'gsl' as ProceduralPhase, events: [event('system', 'gsl.progress', 'GSL activity recorded.', null, {})] } as unknown as Parameters<typeof this.applyCommit>[2];
+    const consumptions = this.executor.pendingSubmissionConsumptions(this.attempt!);
+    (decision as unknown as Record<string, unknown>).effects = { ...( (decision as unknown as Record<string, unknown>).effects as Record<string, unknown> ?? {}), ...(consumptions.length > 0 ? { submissionConsumptions: consumptions } : {}) };
+    return this.applyCommit(run, state, decision);
   }
   private motionValidation(run:RunView,state:State): CommitResult {
     const scenario = this.store.scenario(run.id);

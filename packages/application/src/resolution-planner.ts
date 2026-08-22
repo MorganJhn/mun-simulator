@@ -143,6 +143,13 @@ export function planNextStep(input: {
     case 'motion_window':
       for (const delegate of delegates) add(delegateActivity(run, workerEpoch, activities.length + 1, retryOrdinal, delegate, 'motion_intent', `opp_motion_${run.stepSeq + 1}_${delegate.id}`));
       break;
+    case 'roll_call':
+      for (const delegate of delegates) add(delegateActivity(run, workerEpoch, activities.length + 1, retryOrdinal, delegate, 'roll_call', `opp_roll_call_${run.stepSeq + 1}_${delegate.id}`));
+      break;
+    case 'gsl': {
+      for (const delegate of delegates) add(delegateActivity(run, workerEpoch, activities.length + 1, retryOrdinal, delegate, 'gsl_request', `opp_gsl_request_${run.stepSeq + 1}_${delegate.id}`));
+      break;
+    }
     case 'motion_ballot':
       for (const delegate of delegates) add(delegateActivity(run, workerEpoch, activities.length + 1, retryOrdinal, delegate, 'procedural_vote', `opp_vote_${run.stepSeq + 1}_${delegate.id}`));
       break;

@@ -690,7 +690,10 @@ export class ToolLoopService {
       cotw_listen: { name: 'end_turn', arguments: { opportunity_id: opportunityId, outcome: 'observation_complete' } },
       draft_resolution_presentation: { name: 'present_draft_resolution', arguments: { opportunity_id: opportunityId, draft_resolution_id: 'res_current', revision: 1, text: '', highlighted_clause_ids: [] } },
       draft_resolution_question: { name: 'end_turn', arguments: { opportunity_id: opportunityId, outcome: 'no_action' } },
-      draft_resolution_answer: { name: 'answer_draft_resolution_question', arguments: { opportunity_id: opportunityId, draft_resolution_id: 'res_current', question_id: 'q_current', text: '', cited_clause_ids: [] } }
+      draft_resolution_answer: { name: 'answer_draft_resolution_question', arguments: { opportunity_id: opportunityId, draft_resolution_id: 'res_current', question_id: 'q_current', text: '', cited_clause_ids: [] } },
+      roll_call: { name: 'submit_roll_call', arguments: { opportunity_id: opportunityId, attendance_type_id: 'present' } },
+      gsl_request: { name: 'request_gsl', arguments: { opportunity_id: opportunityId } },
+      gsl_speech: { name: 'give_gsl_speech', arguments: { opportunity_id: opportunityId, text: '' } },
     };
     const call = callFor[reason];
     return { content: '', toolCalls: [{ id: `safe_${reason}_${opportunityId}`, name: call.name, arguments: call.arguments }], rawRequest: {}, rawResponse: { safeOutcome: true }, usage: { inputTokens: 0, outputTokens: 0 } };

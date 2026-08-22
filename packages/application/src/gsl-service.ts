@@ -20,10 +20,11 @@ export class GslService {
     }
     const entries = this.store.gsl.listEntries(String(queue.id)) as Array<{ status: string; position: number | null }>;
     const approvedCount = entries.filter((e) => e.status === 'approved' || e.status === 'spoken').length;
-    const base = gsl.mode === 'percent'
-      ? Math.ceil((gsl.percent ?? 30) / 100 * approvedCount)
+    const rosterLength = this.store.delegates(runId).length;
+    const baseRaw = gsl.mode === 'percent'
+      ? (approvedCount === 0 ? Math.ceil((gsl.percent ?? 30) / 100 * rosterLength) : Math.ceil((gsl.percent ?? 30) / 100 * approvedCount))
       : (gsl.fixed ?? 5);
-    let threshold = base;
+    let threshold = Math.max(1, baseRaw);
     if (gsl.minSpeakers !== undefined) threshold = Math.max(threshold, gsl.minSpeakers);
     if (gsl.maxSpeakers !== undefined) threshold = Math.min(threshold, gsl.maxSpeakers);
     return threshold;

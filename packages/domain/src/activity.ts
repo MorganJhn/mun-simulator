@@ -37,7 +37,10 @@ export type ActivityType =
   | 'listen_to_cotw_speech'
   | 'present_draft_resolution'
   | 'ask_draft_resolution_question'
-  | 'answer_draft_resolution_question';
+  | 'answer_draft_resolution_question'
+  | 'submit_roll_call'
+  | 'request_gsl'
+  | 'deliver_gsl_speech';
 
 export type ActivityStatus = 'scheduled' | 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled' | 'abandoned' | 'skipped';
 

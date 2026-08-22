@@ -84,7 +84,8 @@ export class HarnessDatabase {
   readonly commandReservations: CommandReservationRepository;
   readonly rollCall: RollCallRepository;
   readonly gsl: GslRepository;
-
+  readonly timelines: TimelineRepository;
+  readonly documentTemplates: DocumentTemplateRepository;
   constructor(path: string) {
     this.kernel = new SqliteDatabaseKernel(path);
     const db = this.kernel.db;

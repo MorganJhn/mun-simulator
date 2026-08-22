@@ -26,11 +26,11 @@ import { ScheduledSessionService } from './scheduled-session-service.js';
 import { delegationHasRight } from '../../domain/src/scenario-policy.js';
 import type { HarnessExtensionRegistry } from '../../extensions/src/index.js';
 import type { ProviderConfigurationService } from './provider-configuration.js';
-
+import { RollCallService } from './roll-call-service.js';
+import { GslService } from './gsl-service.js';
 type State = ProceduralState;
 const asState = (input: Record<string,unknown>): State => input as unknown as State;
 const event = (visibility: TraceEvent['visibility'], type: string, content: string, actorId: string | null = null, payload: Record<string,unknown> = {}): Omit<TraceEvent,'id'|'stepId'|'eventSeq'|'publicSeq'|'createdAt'> => ({ visibility,type,content,actorId,payload });
-
 export class SimulationEngine {
   private readonly executor: ActivityExecutor;
   private readonly committer: StepCommitter;
@@ -43,6 +43,8 @@ export class SimulationEngine {
   private readonly delegateControl: DelegateControlService;
   private readonly scheduledSessions: ScheduledSessionService;
   private readonly spine: RuntimeEventService;
+  readonly rollCall: RollCallService;
+  readonly gsl: GslService;
   constructor(private readonly store: HarnessDatabase, private readonly provider: ProviderAdapter, spine?: RuntimeEventService, documents: DocumentRepository = new SqliteDocumentRepository(store.db), extensions?: HarnessExtensionRegistry, providerConfig?: ProviderConfigurationService) {
     this.documents = documents;
     this.delegateControl = new DelegateControlService(store, { currentStepId: (runId) => store.latestCommittedStepId(runId) });
@@ -55,6 +57,8 @@ export class SimulationEngine {
     this.committer = new StepCommitter(store, this.executor);
     this.chairCommands = new ChairCommandService(store, documents);
     this.scheduledSessions = new ScheduledSessionService(store);
+    this.rollCall = new RollCallService(store);
+    this.gsl = new GslService(store);
   }
   /** §Phase-7: controller-neutral delegate surface (assignments, windows,
    * submissions, direct notes). Shared with the API. */
@@ -139,6 +143,61 @@ export class SimulationEngine {
         : planNextStep({ run, state, delegates: this.store.delegates(run.id), scenario: this.store.scenario(run.id), workerEpoch, retryOrdinal, ...(this.roomContext ? { rooms: this.roomContext } : {}) });
       this.attempt = this.executor.openAttempt(run, plan, { ...(opts?.workerOwner !== undefined ? { workerOwner: opts.workerOwner } : {}), ...(opts?.signal !== undefined ? { signal: opts.signal } : {}), ...(opts?.controlGate !== undefined ? { controlGate: opts.controlGate } : {}) });
       this.plan = plan;
+      // Task 3: roll_call -> gsl -> motion_window per scheduled session instance
+      const needsConferenceFlow = run.phase !== 'preparation' && run.phase !== 'preparation_review';
+      if (needsConferenceFlow) {
+        const branch = this.store.timelines.activeBranch(runId);
+        const curInstance = branch ? this.store.timelines.activeScheduledSession(runId, branch.id)?.id ?? null : null;
+        const rcOpen = this.store.rollCall.getOpenForRun(runId, curInstance);
+        if (rcOpen) {
+          if (!this.rollCall.canClose(runId, curInstance)) {
+            this.executor.abandonAttempt(this.attempt, 'roll_call_open');
+            this.executor.roomContextOverride = null;
+            return { outcome: 'paused', blockingReason: 'hold_requires_operator_action', retainedStepSeq: run.stepSeq, retainedPhase: run.phase } as CommitResult;
+          }
+          const stepId = `${runId}_step_${String(run.stepSeq + 1).padStart(6, '0')}`;
+          this.rollCall.close(runId, curInstance, stepId);
+          if (curInstance !== null) {
+            const q = this.store.gsl.getQueue(runId, curInstance);
+            if (!q) this.gsl.ensureQueue(runId, curInstance);
+          }
+          const result = this.applyCommit(run, state, { type: 'roll_call.closed', summary: 'Roll call closed', phase: 'gsl' as ProceduralPhase, status: 'paused', events: [event('system', 'roll_call.closed', 'Roll call closed.', null, { scheduledSessionInstanceId: curInstance })] });
+          if ((result as { outcome?: string }).outcome !== 'committed') this.store.releaseRunningChairCommand(run.id);
+          this.executor.roomContextOverride = null;
+          return result;
+        }
+        const anyRc = this.store.db.prepare('SELECT status FROM roll_call_sessions WHERE run_id=? AND (scheduled_session_instance_id IS ? OR scheduled_session_instance_id=?) LIMIT 1').get(runId, curInstance, curInstance) as { status: string } | undefined;
+        if (!anyRc) {
+          this.rollCall.ensureForSession(runId, curInstance);
+          const result = this.applyCommit(run, state, { type: 'roll_call.opened', summary: 'Roll call opened', phase: 'roll_call' as ProceduralPhase, status: 'paused', events: [event('system', 'roll_call.opened', 'Roll call opened.', null, { scheduledSessionInstanceId: curInstance })] });
+          if ((result as { outcome?: string }).outcome !== 'committed') this.store.releaseRunningChairCommand(run.id);
+          this.executor.roomContextOverride = null;
+          return result;
+        }
+        if (curInstance !== null) {
+          const queue = this.store.gsl.getQueue(runId, curInstance);
+          if (!queue) {
+            this.gsl.ensureQueue(runId, curInstance);
+            const result = this.applyCommit(run, state, { type: 'gsl.opened', summary: 'GSL opened', phase: 'gsl' as ProceduralPhase, status: 'paused', events: [event('system', 'gsl.opened', 'GSL opened.', null, { scheduledSessionInstanceId: curInstance })] });
+            if ((result as { outcome?: string }).outcome !== 'committed') this.store.releaseRunningChairCommand(run.id);
+            this.executor.roomContextOverride = null;
+            return result;
+          }
+          if (this.gsl.canOpenFloor(runId, curInstance)) {
+            const result = this.applyCommit(run, state, { type: 'gsl.threshold_reached', summary: 'GSL threshold reached', phase: 'motion_window' as ProceduralPhase, events: [event('system', 'gsl.threshold_reached', 'GSL threshold reached.', null, {})] });
+            if ((result as { outcome?: string }).outcome !== 'committed') this.store.releaseRunningChairCommand(run.id);
+            this.executor.roomContextOverride = null;
+            return result;
+          }
+          if (run.phase !== 'gsl') {
+            const result = this.applyCommit(run, state, { type: 'gsl.awaiting_speakers', summary: 'Awaiting GSL speakers', phase: 'gsl' as ProceduralPhase, status: 'paused', events: [event('system', 'gsl.awaiting_speakers', 'GSL awaiting speakers.', null, {})] });
+            if ((result as { outcome?: string }).outcome !== 'committed') this.store.releaseRunningChairCommand(run.id);
+          }
+          this.executor.abandonAttempt(this.attempt, 'gsl_threshold_not_reached');
+          this.executor.roomContextOverride = null;
+          return { outcome: 'paused', blockingReason: 'hold_requires_operator_action', retainedStepSeq: run.stepSeq, retainedPhase: run.phase } as CommitResult;
+        }
+      }
       const result = compactDelegate ? this.compactSession(run, state, compactDelegate) : this.chairCommand ? this.executeChairCommand(run, state, this.chairCommand) : await this.dispatch(run, state);
       if (result.outcome !== 'committed') this.store.releaseRunningChairCommand(run.id);
       this.executor.roomContextOverride = null;

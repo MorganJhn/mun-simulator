@@ -10,6 +10,7 @@ export const RunStatus = Type.Union([
 ]);
 export const ProceduralPhase = Type.Union([
   Type.Literal('preparation'), Type.Literal('preparation_review'), Type.Literal('conference_reset'),
+  Type.Literal('roll_call'), Type.Literal('gsl'),
   Type.Literal('motion_window'), Type.Literal('motion_validation'), Type.Literal('motion_ballot'),
   Type.Literal('session_execution'), Type.Literal('note_passing'), Type.Literal('backroom_diplomacy'), Type.Literal('crisis_response'),
   Type.Literal('session_hold'), Type.Literal('substantive_voting'), Type.Literal('run_complete')

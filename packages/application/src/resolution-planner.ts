@@ -28,6 +28,8 @@ const systemActivityType: Record<ProceduralPhase, ActivityType> = {
   preparation: 'chair_ruling',
   preparation_review: 'chair_ruling',
   conference_reset: 'conference_session_reset',
+  roll_call: 'chair_ruling',
+  gsl: 'chair_ruling',
   note_passing: 'chair_ruling',
   backroom_diplomacy: 'chair_ruling',
   crisis_response: 'chair_ruling',

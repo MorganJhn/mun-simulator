@@ -32,8 +32,11 @@ import { DiagnosticsQueryService } from './diagnostics-query.js';
 import { ParticipationFacade } from './participation-facade.js';
 import { TimelineCommandService, type TimelineGuard } from './timeline-command-service.js';
 import type { ScenarioEditorDraft } from '../../scenario/src/index.js';
-export { SubstreamService };
+import { RollCallService } from './roll-call-service.js';
+import { GslService } from './gsl-service.js';
 export { CreateRunIdempotency } from './create-run-idempotency.js';
+export { RollCallService } from './roll-call-service.js';
+export { GslService } from './gsl-service.js';
 export { RunLifecycleService } from './run-lifecycle.js';
 export type { CreateRunInput } from './run-lifecycle.js';
 export { ProviderConfigurationService } from './provider-configuration.js';
@@ -148,12 +151,13 @@ export class HarnessApplication {
   /** §14 Phase 9: participation windows, submissions, notes, blocking state. */
   readonly participation: ParticipationFacade;
   readonly timeline: TimelineCommandService;
+  readonly rollCall: RollCallService;
+  readonly gsl: GslService;
   readonly extensions: HarnessExtensionRegistry;
   /** §14: the export output root (kept on the facade for tests that verify
    * atomic export directory semantics). */
   readonly exportRoot: string;
   constructor(readonly store: HarnessDatabase, scenarioRoot: string, exportRoot: string, delivery?: RuntimeDeliveryBroker, options?: { engineFactory?: (config: RunConfig) => SimulationEngine; pollIntervalMs?: number; extensions?: HarnessExtensionRegistry }) {
-    // §11/§8: cross-process live delivery — the broker owns the delivery
     // cursor, projection application for delivery, and ordered fanout; the
     // polling service only discovers durable tails for active/subscribed
     // runs and asks the broker to catch them up.
@@ -189,6 +193,8 @@ export class HarnessApplication {
     this.runs.attachCoordinator(this.coordinator);
     this.participation = new ParticipationFacade(store, this.spine, this.runs);
     this.timeline = new TimelineCommandService(store);
+    this.rollCall = new RollCallService(store);
+    this.gsl = new GslService(store);
   }
   /** §corrective F3: dispose the polling publisher BEFORE the database
    * closes — a poll against a closed store would otherwise trip the poll
@@ -256,6 +262,8 @@ export class HarnessApplication {
    * with their tables; every key is a settings_store row. */
   setSettingValue(settingId: string, value: string): void { return this.providerConfig.setSettingValue(settingId, value); }
   clearSettingValue(settingId: string): void { return this.providerConfig.clearSettingValue(settingId); }
+  effectiveMonitorConfig() { return this.providerConfig.effectiveMonitorConfig(); }
+  applyDefaultLlmMonitorConfig(): void { return this.providerConfig.applyDefaultLlmMonitorConfig(); }
   extensionCatalog(): ExtensionCatalog { return this.extensions.catalog(); }
   /** Legacy CLI path: run until the next natural boundary (deprecated: use v2 control). */
   async runToPause(runId: string): Promise<RunView> { return this.runs.runToPause(runId); }

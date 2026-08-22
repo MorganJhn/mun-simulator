@@ -30,6 +30,11 @@ const NON_SESSION_BOUNDARY_STEPS = new Set([
   'caucus.no_speakers',
   'caucus.time_expired',
   'run.completed',
+  'roll_call.opened',
+  'roll_call.closed',
+  'gsl.opened',
+  'gsl.speech_delivered',
+  'gsl.threshold_reached',
 ]);
 
 export class ControlService {

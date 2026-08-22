@@ -37,7 +37,9 @@ export function evaluateSpeech(text: string, speakerSeconds: number, wordsPerMin
 const NEXT: Record<ProceduralPhase, ProceduralPhase[]> = {
   preparation: ['preparation', 'preparation_review', 'conference_reset'],
   preparation_review: ['preparation', 'conference_reset'],
-  conference_reset: ['motion_window'],
+  conference_reset: ['roll_call', 'motion_window'],
+  roll_call: ['gsl', 'motion_window'],
+  gsl: ['motion_window', 'gsl'],
   motion_window: ['motion_validation', 'session_execution', 'note_passing', 'backroom_diplomacy', 'crisis_response', 'session_hold', 'run_complete'],
   motion_validation: ['motion_ballot', 'session_execution', 'note_passing', 'backroom_diplomacy', 'crisis_response'],
   motion_ballot: ['motion_ballot', 'session_execution', 'note_passing', 'backroom_diplomacy', 'crisis_response'],

@@ -104,6 +104,7 @@ export class RunCoordinator {
       const beat = this.control.heartbeat(runId, owner, epoch, new Date(Date.now() + ttlMs).toISOString());
       if (!beat.ok) {
         clearInterval(heartbeat);
+        clearInterval(stopPoll);
         try {
           this.control.emit(runId, 'technical.lease_lost', { owner, epoch, reason: beat.reason });
         } catch {
@@ -112,18 +113,22 @@ export class RunCoordinator {
         if (!signal.signal.aborted) signal.abort(LEASE_LOST_REASON);
         return;
       }
-      // Phase B (§7): durable-stop poll at heartbeat cadence — a stop_now
-      // accepted by ANOTHER process (which cannot abort this process's
-      // AbortController) is observed here and aborts the local attempt.
-      // The commit-time durable fence remains the correctness guarantee;
-      // this poll is the responsiveness optimization. One single-row read
-      // per cadence; no extra SQLite contention.
-      const view = this.control.view(runId);
-      if (view?.stopRequested && !signal.signal.aborted) {
-        this.control.emit(runId, 'technical.stop_polled', { owner, epoch, expiresAt: view.leaseExpiresAt ?? null });
-        signal.abort(STOP_NOW_REASON);
-      }
     }, this.opts.heartbeatMs ?? DEFAULT_HEARTBEAT_MS);
+    // §interrupt: remote stop_now poll at 200ms — a stop_now accepted by
+    // ANOTHER process (which cannot abort this process's AbortController via
+    // requestStop) is observed here within 200ms, not at the 5s heartbeat
+    // cadence. The commit-time durable fence remains the correctness
+    // guarantee; this poll is the responsiveness optimization for remote
+    // SIGINT. One single-row read per 200ms; no lease heartbeat.
+    const stopPoll = setInterval(() => {
+      try {
+        const view = this.control.view(runId);
+        if (view?.stopRequested && !signal.signal.aborted) {
+          this.control.emit(runId, 'technical.stop_polled', { owner, epoch, expiresAt: view.leaseExpiresAt ?? null });
+          signal.abort(STOP_NOW_REASON);
+        }
+      } catch {}
+    }, 200);
     try {
       const initial = this.control.view(runId);
       // §corrective revision C: run status is LIFECYCLE, not mode — a
@@ -203,14 +208,15 @@ export class RunCoordinator {
           break;
         }
         if (after.executionMode === 'boundary' && this.control.isNaturalBoundary(runId)) {
+          // §roll-call-gsl Task 3: roll_call.closed, roll_call.opened, gsl.opened, gsl.threshold_reached, gsl.awaiting_speakers are natural boundaries (see ControlService.NON_SESSION_BOUNDARY_STEPS)
           await this.pause(runId, after);
           break;
         }
       }
     } finally {
       clearInterval(heartbeat);
+      clearInterval(stopPoll);
       this.signals.delete(runId);
-      // The attempt-epoch sync may have advanced run_control.worker_epoch
       // (retries); release with the CURRENT epoch while we still own it.
       const current = this.control.view(runId);
       if (current && current.workerOwner === owner) this.leases.release(runId, owner, current.workerEpoch);

@@ -1,0 +1,71 @@
+import type { HarnessDatabase } from '../../persistence/src/index.js';
+import type { RollCallSessionView } from '../../contracts/src/index.js';
+
+export class RollCallService {
+  constructor(private readonly store: HarnessDatabase) {}
+
+  ensureForSession(runId: string, instanceId: string | null): string {
+    const existing = this.store.rollCall.getOpenForRun(runId, instanceId);
+    if (existing) return String(existing.id);
+    const stepId = this.store.getRun(runId) ? `${runId}_step_${String(this.store.getRun(runId)!.stepSeq + 1).padStart(6, '0')}` : null;
+    return this.store.rollCall.createSession(runId, instanceId, stepId);
+  }
+
+  submit(runId: string, delegateId: string, attendanceTypeId: string): void {
+    const run = this.store.getRun(runId);
+    if (!run) throw new Error('Run not found');
+    const branch = this.store.timelines.activeBranch(runId);
+    const instanceId = branch ? (this.store.timelines.activeScheduledSession(runId, branch.id)?.id ?? null) : null;
+    const sessId = this.ensureForSession(runId, instanceId);
+    const stepId = `${runId}_step_${String(run.stepSeq + 1).padStart(6, '0')}`;
+    this.store.rollCall.addResponse(sessId, delegateId, attendanceTypeId, stepId);
+  }
+
+  canClose(runId: string, instanceId: string | null): boolean {
+    const delegates = this.store.delegates(runId);
+    if (delegates.length === 0) return false;
+    const sess = this.store.rollCall.getOpenForRun(runId, instanceId);
+    if (!sess) return false;
+    const responses = this.store.rollCall.listResponses(String(sess.id));
+    const responded = new Set(responses.map((r) => String(r.delegate_id)));
+    return delegates.every((d) => responded.has(d.id));
+  }
+
+  close(runId: string, instanceId: string | null, stepId: string): void {
+    const sess = this.store.rollCall.getOpenForRun(runId, instanceId);
+    if (!sess) throw new Error('No open roll call to close');
+    this.store.rollCall.closeSession(String(sess.id), stepId);
+  }
+
+  overview(runId: string, instanceId: string | null): RollCallSessionView | null {
+    const sess = this.store.rollCall.getOpenForRun(runId, instanceId);
+    const row = sess as unknown as { id: string; run_id: string; scheduled_session_instance_id: string | null; status: string; created_at: string; closed_at: string | null } | undefined;
+    if (!row) {
+      // try to find last closed session via direct query (fallback)
+      const last = this.store.db
+        .prepare('SELECT * FROM roll_call_sessions WHERE run_id=? AND (scheduled_session_instance_id IS ? OR scheduled_session_instance_id=?) ORDER BY created_at DESC LIMIT 1')
+        .get(runId, instanceId, instanceId) as unknown as { id: string; run_id: string; scheduled_session_instance_id: string | null; status: string; created_at: string; closed_at: string | null } | undefined;
+      if (!last) return null;
+      const responses = this.store.rollCall.listResponses(String(last.id));
+      return {
+        id: String(last.id),
+        runId: String(last.run_id),
+        scheduledSessionInstanceId: last.scheduled_session_instance_id,
+        status: last.status as 'open' | 'closed',
+        responses: responses.map((r) => ({ delegateId: String(r.delegate_id), attendanceTypeId: String(r.attendance_type_id), createdAt: String((r as unknown as { created_at: string }).created_at ?? new Date().toISOString()) })),
+        createdAt: String(last.created_at),
+        closedAt: last.closed_at ? String(last.closed_at) : null,
+      };
+    }
+    const responses = this.store.rollCall.listResponses(String(row.id));
+    return {
+      id: String(row.id),
+      runId: String(row.run_id),
+      scheduledSessionInstanceId: row.scheduled_session_instance_id,
+      status: row.status as 'open' | 'closed',
+      responses: responses.map((r) => ({ delegateId: String(r.delegate_id), attendanceTypeId: String(r.attendance_type_id), createdAt: String((r as unknown as { created_at: string }).created_at ?? new Date().toISOString()) })),
+      createdAt: String(row.created_at),
+      closedAt: row.closed_at ? String(row.closed_at) : null,
+    };
+  }
+}

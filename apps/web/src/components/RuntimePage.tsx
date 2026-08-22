@@ -144,12 +144,26 @@ export function RuntimePage({ settings, providers, draft, dirty, notice, pending
                   </div>
                 );
               };
+              const runtimeModel = (settings?.provider as unknown as Record<string, unknown> | undefined)?.['model'] as string | undefined;
+              const runtimeModelLabel = runtimeModel
+                ? (catalogFlat.find((o) => o.value === runtimeModel)?.label ?? runtimeModel)
+                : '—';
               return (
                 <>
                   <div className="settings-models-grid">
                     {renderPicker(modelDefault, 'model.default')}
                     {renderPicker(modelChair, 'model.chair')}
                     {renderPicker(modelMonitor, 'model.monitor')}
+                  </div>
+                  <div className="settings-credential settings-credential--runtime-model" aria-label="Runtime model" style={{ marginTop: 12 }}>
+                    <div className="settings-credential__heading">
+                      <span className="settings-credential__title">Runtime model</span>
+                      <span className="settings-credential__source is-runtime">Runtime</span>
+                    </div>
+                    <p className="settings-credential__description">The model the API will actually use for the next provider run (resolved from provider defaults; delegates/chair/monitor fall back to this when unset).</p>
+                    <div className="settings-runtime-model__value" data-testid="runtime-model-value" style={{ fontFamily: 'var(--mono, monospace)', fontSize: 13, padding: '8px 10px', background: 'var(--surface-2, #f5f5f5)', borderRadius: 6 }}>
+                      {runtimeModel ?? '— Not set —'} {runtimeModel && runtimeModelLabel !== runtimeModel ? <span style={{ opacity: 0.7 }}>— {runtimeModelLabel}</span> : null}
+                    </div>
                   </div>
                   {isCatalogEmpty ? <InlineNotice tone="warning" title="No authenticated models">Authenticate a provider in Settings → Providers to populate the catalog — models appear here automatically after authentication.</InlineNotice> : null}
                   {catalogQuery.isLoading ? <InlineNotice tone="info" title="Loading catalog">Fetching authenticated models…</InlineNotice> : null}

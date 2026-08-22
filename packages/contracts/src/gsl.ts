@@ -1,0 +1,2 @@
+export interface GslConfig { mode: 'percent' | 'fixed'; percent?: number; fixed?: number; minSpeakers?: number; maxSpeakers?: number; chairCanOverride: boolean; speakerSeconds?: number; }
+export interface GslQueueView { id: string; runId: string; scheduledSessionInstanceId: string; status: 'open' | 'active' | 'closed'; entries: { id: string; delegateId: string; country: string; status: 'pending' | 'approved' | 'spoken' | 'removed'; position: number | null; createdAt: string }[]; spokenCount: number; threshold: number; }

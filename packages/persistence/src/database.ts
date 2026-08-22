@@ -111,6 +111,8 @@ export class SqliteDatabaseKernel {
     73: '073_preparation_delegate_activity.sql',
     74: '074_preparation_unverified_round.sql',
     75: '075_increase_settings_store_length.sql',
+    76: '076_roll_call.sql',
+    77: '077_gsl.sql',
   };
 
   private applyMigrations(): void {

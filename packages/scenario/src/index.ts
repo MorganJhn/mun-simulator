@@ -9,9 +9,62 @@ import { normalizeScenarioRunDefaults, type ScenarioRunDefaults } from './run-de
 import { normalizeConferenceSchedule, normalizeDraftResolutionPolicy, type ConferenceSchedule, type DraftResolutionPolicy } from './conference-schedule.js';
 import { legacyProcedureComponents, normalizeDelegationTypes, normalizeProcedureComponents, normalizeScenarioToolPolicy, type DelegationTypeDefinition, type ExtensibleDelegateProfile, type ProcedureComponentInstance, type ScenarioToolPolicy } from './extensibility.js';
 
+export interface RollCallAttendanceType { id: string; label: string; canAbstain: boolean; canVote: boolean; description?: string; }
+export interface RollCallConfig { attendanceTypes: RollCallAttendanceType[]; defaultsByDelegationType?: Record<string, string>; }
+export interface GslConfig { mode: 'percent' | 'fixed'; percent?: number; fixed?: number; minSpeakers?: number; maxSpeakers?: number; chairCanOverride: boolean; speakerSeconds?: number; }
+export const DEFAULT_ROLL_CALL: RollCallConfig = { attendanceTypes: [{ id: 'present', label: 'Present', canAbstain: true, canVote: true }, { id: 'present_and_voting', label: 'Present and Voting', canAbstain: false, canVote: true }], defaultsByDelegationType: {} };
+export const DEFAULT_GSL: GslConfig = { mode: 'fixed', fixed: 5, chairCanOverride: true, speakerSeconds: 60 };
+export function normalizeRollCallConfig(value: unknown): RollCallConfig {
+  if (value === undefined || value === null) return { ...DEFAULT_ROLL_CALL, attendanceTypes: [...DEFAULT_ROLL_CALL.attendanceTypes], defaultsByDelegationType: { ...DEFAULT_ROLL_CALL.defaultsByDelegationType } as Record<string, string> };
+  const input = value as Record<string, unknown>;
+  const rawTypes = input.attendanceTypes ?? input.attendance_types;
+  const attendanceTypes = Array.isArray(rawTypes) && rawTypes.length ? (rawTypes as unknown[]).map((entry) => {
+    const rec = entry as Record<string, unknown>;
+    return { id: String(rec.id), label: String(rec.label ?? rec.id), canAbstain: Boolean(rec.canAbstain ?? rec.can_abstain ?? true), canVote: Boolean(rec.canVote ?? rec.can_vote ?? true), ...(rec.description !== undefined ? { description: String(rec.description) } : {}) };
+  }) as RollCallAttendanceType[] : [...DEFAULT_ROLL_CALL.attendanceTypes];
+  const rawDefaults = input.defaultsByDelegationType ?? input.defaults_by_delegation_type;
+  const defaultsByDelegationType = rawDefaults && typeof rawDefaults === 'object' && !Array.isArray(rawDefaults) ? Object.fromEntries(Object.entries(rawDefaults as Record<string, unknown>).map(([k, v]) => [String(k), String(v)])) : {};
+  return { attendanceTypes, defaultsByDelegationType };
+}
+export function normalizeGslConfig(value: unknown): GslConfig {
+  if (value === undefined || value === null) return { ...DEFAULT_GSL };
+  const input = value as Record<string, unknown>;
+  const modeRaw = String(input.mode ?? DEFAULT_GSL.mode);
+  const mode = modeRaw === 'percent' || modeRaw === 'fixed' ? modeRaw : DEFAULT_GSL.mode;
+  const percent = input.percent !== undefined ? Number(input.percent) : undefined;
+  const fixed = input.fixed !== undefined ? Number(input.fixed) : undefined;
+  const minSpeakers = input.minSpeakers ?? input.min_speakers !== undefined ? Number(input.minSpeakers ?? input.min_speakers) : undefined;
+  const maxSpeakers = input.maxSpeakers ?? input.max_speakers !== undefined ? Number(input.maxSpeakers ?? input.max_speakers) : undefined;
+  const chairCanOverride = input.chairCanOverride ?? input.chair_can_override !== undefined ? Boolean(input.chairCanOverride ?? input.chair_can_override) : DEFAULT_GSL.chairCanOverride;
+  const speakerSeconds = input.speakerSeconds ?? input.speaker_seconds !== undefined ? Number(input.speakerSeconds ?? input.speaker_seconds) : DEFAULT_GSL.speakerSeconds;
+  const out: GslConfig = { mode, chairCanOverride } as GslConfig;
+  if (percent !== undefined && Number.isFinite(percent)) out.percent = percent;
+  else if (mode === 'percent' && out.percent === undefined) out.percent = DEFAULT_GSL.percent;
+  if (fixed !== undefined && Number.isFinite(fixed)) out.fixed = fixed;
+  else if (mode === 'fixed' && out.fixed === undefined) out.fixed = DEFAULT_GSL.fixed;
+  if (minSpeakers !== undefined && Number.isFinite(minSpeakers)) out.minSpeakers = minSpeakers;
+  if (maxSpeakers !== undefined && Number.isFinite(maxSpeakers)) out.maxSpeakers = maxSpeakers;
+  if (speakerSeconds !== undefined && Number.isFinite(speakerSeconds)) out.speakerSeconds = speakerSeconds;
+  if (out.mode === 'percent' && out.percent === undefined) out.percent = 30;
+  if (out.mode === 'fixed' && out.fixed === undefined) out.fixed = 5;
+  return out;
+}
+export function normalizeScenario(value: unknown): Scenario {
+  const input = (value ?? {}) as Record<string, unknown>;
+  const proc = (input.procedure ?? {}) as Record<string, unknown>;
+  const rollCall = normalizeRollCallConfig(proc.rollCall ?? proc.roll_call);
+  const gsl = normalizeGslConfig(proc.gsl);
+  const existingProcedure = input.procedure as Record<string, unknown> | undefined;
+  if (existingProcedure && typeof existingProcedure === 'object') {
+    const merged = { ...(existingProcedure as object), rollCall, gsl } as unknown as Scenario['procedure'];
+    const out = { ...(input as object), procedure: merged } as unknown as Scenario;
+    return out;
+  }
+  return { procedure: { rollCall, gsl } } as unknown as Scenario;
+}
 export interface ScenarioSource { id: string; title: string; publisher: string; publishedDate: string; sourceUrl: string; origin: 'external'|'harness'; knowledgeDate: string; documentType: string; text: string; hash: string; chunks: Array<{ index:number;text:string }> }
 export type DelegateProfile = ExtensibleDelegateProfile;
-export interface Scenario { id: string; name: string; committee: string; agenda: string; knowledgeDate: string; defaultSeed:string; delegations: string[]; delegateProfiles:DelegateProfile[]; delegationTypes:DelegationTypeDefinition[]; procedureComponents:ProcedureComponentInstance[]; toolPolicy:ScenarioToolPolicy; requiredExtensions:Array<{id:string;version:string}>; prompts: { protocol: string; assignment: string; preparation: string; conference: string }; allowedTools: ToolName[]; procedure: { allowedMotionTypes: MotionType[]; allowPointsOfInformation: boolean; fallbackCaucus:{topic:string;totalDurationSeconds:number;speakerTimeSeconds:number}; precedence: MotionPrecedenceRule[]; configuration: ProcedureConfiguration; completion: CommitteeCompletionPolicy; /** §Phase-5: COTW empty-floor policy; defaults to allow_one_retry. */ cotwEmptyFloor: CotwEmptyFloorPolicy; /** §Phase-6: draft-resolution presentation budget and answer mode. */ presentation: { presentationSeconds: number; questionSeconds: number; maxQuestions: number; answerMode: 'lead_sponsor' | 'any_sponsor' | 'round_robin' } }; runDefaults: ScenarioRunDefaults; conferenceSchedule: ConferenceSchedule; draftResolutionPolicy: DraftResolutionPolicy; backgroundGuide: string; rulesExcerpt: string; sources: ScenarioSource[]; hash: string; }
+export interface Scenario { id: string; name: string; committee: string; agenda: string; knowledgeDate: string; defaultSeed:string; delegations: string[]; delegateProfiles:DelegateProfile[]; delegationTypes:DelegationTypeDefinition[]; procedureComponents:ProcedureComponentInstance[]; toolPolicy:ScenarioToolPolicy; requiredExtensions:Array<{id:string;version:string}>; prompts: { protocol: string; assignment: string; preparation: string; conference: string }; allowedTools: ToolName[]; procedure: { allowedMotionTypes: MotionType[]; allowPointsOfInformation: boolean; fallbackCaucus:{topic:string;totalDurationSeconds:number;speakerTimeSeconds:number}; precedence: MotionPrecedenceRule[]; configuration: ProcedureConfiguration; completion: CommitteeCompletionPolicy; /** §Phase-5: COTW empty-floor policy; defaults to allow_one_retry. */ cotwEmptyFloor: CotwEmptyFloorPolicy; /** §Phase-6: draft-resolution presentation budget and answer mode. */ presentation: { presentationSeconds: number; questionSeconds: number; maxQuestions: number; answerMode: 'lead_sponsor' | 'any_sponsor' | 'round_robin' }; rollCall: RollCallConfig; gsl: GslConfig; }; runDefaults: ScenarioRunDefaults; conferenceSchedule: ConferenceSchedule; draftResolutionPolicy: DraftResolutionPolicy; backgroundGuide: string; rulesExcerpt: string; sources: ScenarioSource[]; hash: string; }
 const date = /^\d{4}-\d{2}-\d{2}$/;
 /** §29 Workstream Z: chunk offsets are UTF-16 code-unit offsets into the
  * ORIGINAL document — `original.slice(startOffset, endOffset)` always
@@ -257,7 +310,9 @@ export function loadScenario(root: string, scenarioId: string): Scenario {
     ? { sessions: Array.from({ length: maxSessions }, (_, index) => ({ id: `session-${index + 1}`, title: `Committee session ${index + 1}`, objectives: ['Conduct committee business.'], blockLimit: 1, milestones: [] })) }
     : normalizeConferenceSchedule(scheduleInput);
   const draftResolutionPolicy=normalizeDraftResolutionPolicy(parse.draft_resolution_policy??parse.draftResolutionPolicy);
-  const value = { id:rawId, name, committee:committeeName, agenda:rawAgenda, knowledgeDate, defaultSeed:String(parse.default_seed??'default-seed'), delegations:delegations as string[], delegateProfiles, delegationTypes, procedureComponents, toolPolicy, requiredExtensions, prompts, allowedTools:allowedTools as ToolName[], procedure:{allowedMotionTypes,allowPointsOfInformation:procedure.allow_points_of_information===true,fallbackCaucus:{topic:fallbackTopic,totalDurationSeconds:fallbackTotal,speakerTimeSeconds:fallbackSpeaker},precedence,configuration,completion,cotwEmptyFloor,presentation}, runDefaults, conferenceSchedule, draftResolutionPolicy, backgroundGuide:requireText('corpus/background-guide.md'), rulesExcerpt:requireText('corpus/rules-excerpt.md'), sources };
+  const rollCall = normalizeRollCallConfig((procedure as Record<string, unknown>).rollCall ?? (procedure as Record<string, unknown>).roll_call);
+  const gsl = normalizeGslConfig((procedure as Record<string, unknown>).gsl);
+  const value = { id:rawId, name, committee:committeeName, agenda:rawAgenda, knowledgeDate, defaultSeed:String(parse.default_seed??'default-seed'), delegations:delegations as string[], delegateProfiles, delegationTypes, procedureComponents, toolPolicy, requiredExtensions, prompts, allowedTools:allowedTools as ToolName[], procedure:{allowedMotionTypes,allowPointsOfInformation:procedure.allow_points_of_information===true,fallbackCaucus:{topic:fallbackTopic,totalDurationSeconds:fallbackTotal,speakerTimeSeconds:fallbackSpeaker},precedence,configuration,completion,cotwEmptyFloor,presentation,rollCall,gsl}, runDefaults, conferenceSchedule, draftResolutionPolicy, backgroundGuide:requireText('corpus/background-guide.md'), rulesExcerpt:requireText('corpus/rules-excerpt.md'), sources };
   const scenario = { ...value, hash: createHash('sha256').update(JSON.stringify(value)).digest('hex') };
   // §audit PERF-18: cache the validated parse keyed by dir + content stamp.
   scenarioCache.set(dirReal, { stamp, scenario });

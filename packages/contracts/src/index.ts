@@ -12,6 +12,8 @@ export * from './responses.js';
 export * from './conference-operations.js';
 export * from './preparation.js';
 export * from './providers.js';
+export * from './roll-call.js';
+export * from './gsl.js';
 
 // Revision domain contracts (revision directive §8): re-exported from domain.
 export type {

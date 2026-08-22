@@ -1,0 +1,4 @@
+CREATE TABLE IF NOT EXISTS gsl_queues (id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), scheduled_session_instance_id TEXT NOT NULL REFERENCES run_scheduled_session_instances(id), status TEXT NOT NULL CHECK(status IN ('open','active','closed')), opened_step_id TEXT, closed_step_id TEXT, created_at TEXT NOT NULL, UNIQUE(run_id, scheduled_session_instance_id));
+CREATE INDEX IF NOT EXISTS idx_gsl_run ON gsl_queues(run_id, status);
+CREATE TABLE IF NOT EXISTS gsl_entries (id TEXT PRIMARY KEY, queue_id TEXT NOT NULL REFERENCES gsl_queues(id), delegate_id TEXT NOT NULL REFERENCES run_delegates(id), status TEXT NOT NULL CHECK(status IN ('pending','approved','spoken','removed')), position INTEGER, requested_step_id TEXT, approved_step_id TEXT, spoken_step_id TEXT, created_at TEXT NOT NULL, UNIQUE(queue_id, delegate_id));
+CREATE INDEX IF NOT EXISTS idx_gsl_entries_queue ON gsl_entries(queue_id, status, position);

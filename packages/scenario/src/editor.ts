@@ -57,12 +57,88 @@ export interface ScenarioEditorDraft {
     unmoderatedCaucus: { minTotalSeconds: number; maxTotalSeconds: number };
     consultationOfWhole: { minTotalSeconds: number; maxTotalSeconds: number; minTurnSeconds: number; maxTurnSeconds: number };
     presentation: { presentationSeconds: number; questionSeconds: number; maxQuestions: number; answerMode: 'lead_sponsor' | 'any_sponsor' | 'round_robin' };
+    rollCall: {
+      attendanceTypes: Array<{ id: string; label: string; canAbstain: boolean; canVote: boolean; description?: string }>;
+      defaultsByDelegationType: Record<string, string>;
+    };
+    gsl: {
+      mode: 'percent' | 'fixed';
+      percent?: number;
+      fixed?: number;
+      minSpeakers?: number;
+      maxSpeakers?: number;
+      chairCanOverride: boolean;
+      speakerSeconds?: number;
+    };
   };
   resources: ScenarioResourceDraft[];
 }
 
 const SLUG = /^[a-z0-9][a-z0-9-]{0,127}$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+const DEFAULT_ROLL_CALL: ScenarioEditorDraft['procedure']['rollCall'] = {
+  attendanceTypes: [
+    { id: 'present', label: 'Present', canAbstain: true, canVote: true },
+    { id: 'present_and_voting', label: 'Present and Voting', canAbstain: false, canVote: true },
+  ],
+  defaultsByDelegationType: {},
+};
+
+const DEFAULT_GSL: ScenarioEditorDraft['procedure']['gsl'] = {
+  mode: 'fixed',
+  fixed: 5,
+  chairCanOverride: true,
+  speakerSeconds: 60,
+};
+
+function normalizeRollCallConfig(value: unknown): ScenarioEditorDraft['procedure']['rollCall'] {
+  if (value === undefined || value === null) return { attendanceTypes: [...DEFAULT_ROLL_CALL.attendanceTypes], defaultsByDelegationType: { ...DEFAULT_ROLL_CALL.defaultsByDelegationType } };
+  const input = value as Record<string, unknown>;
+  const rawTypes = input.attendanceTypes ?? input.attendance_types;
+  const attendanceTypes = Array.isArray(rawTypes) && rawTypes.length
+    ? (rawTypes as unknown[]).map((entry) => {
+        const rec = entry as Record<string, unknown>;
+        return {
+          id: String(rec.id),
+          label: String(rec.label ?? rec.id),
+          canAbstain: Boolean(rec.canAbstain ?? rec.can_abstain ?? true),
+          canVote: Boolean(rec.canVote ?? rec.can_vote ?? true),
+          ...(rec.description !== undefined ? { description: String(rec.description) } : {}),
+        };
+      })
+    : [...DEFAULT_ROLL_CALL.attendanceTypes];
+  const rawDefaults = input.defaultsByDelegationType ?? input.defaults_by_delegation_type;
+  const defaultsByDelegationType =
+    rawDefaults && typeof rawDefaults === 'object' && !Array.isArray(rawDefaults)
+      ? Object.fromEntries(Object.entries(rawDefaults as Record<string, unknown>).map(([k, v]) => [String(k), String(v)]))
+      : {};
+  return { attendanceTypes, defaultsByDelegationType };
+}
+
+function normalizeGslConfig(value: unknown): ScenarioEditorDraft['procedure']['gsl'] {
+  if (value === undefined || value === null) return { ...DEFAULT_GSL };
+  const input = value as Record<string, unknown>;
+  const modeRaw = String(input.mode ?? DEFAULT_GSL.mode);
+  const mode = modeRaw === 'percent' || modeRaw === 'fixed' ? (modeRaw as 'percent' | 'fixed') : DEFAULT_GSL.mode;
+  const percent = input.percent !== undefined ? Number(input.percent) : undefined;
+  const fixed = input.fixed !== undefined ? Number(input.fixed) : undefined;
+  const minSpeakers = input.minSpeakers ?? (input as Record<string, unknown>).min_speakers !== undefined ? Number(input.minSpeakers ?? (input as Record<string, unknown>).min_speakers) : undefined;
+  const maxSpeakers = input.maxSpeakers ?? (input as Record<string, unknown>).max_speakers !== undefined ? Number(input.maxSpeakers ?? (input as Record<string, unknown>).max_speakers) : undefined;
+  const chairCanOverride = input.chairCanOverride ?? (input as Record<string, unknown>).chair_can_override !== undefined ? Boolean(input.chairCanOverride ?? (input as Record<string, unknown>).chair_can_override) : DEFAULT_GSL.chairCanOverride;
+  const speakerSeconds = input.speakerSeconds ?? (input as Record<string, unknown>).speaker_seconds !== undefined ? Number(input.speakerSeconds ?? (input as Record<string, unknown>).speaker_seconds) : DEFAULT_GSL.speakerSeconds;
+  const out: ScenarioEditorDraft['procedure']['gsl'] = { mode, chairCanOverride } as ScenarioEditorDraft['procedure']['gsl'];
+  if (percent !== undefined && Number.isFinite(percent)) out.percent = percent;
+  else if (mode === 'percent' && out.percent === undefined && DEFAULT_GSL.percent !== undefined) out.percent = DEFAULT_GSL.percent;
+  if (fixed !== undefined && Number.isFinite(fixed)) out.fixed = fixed;
+  else if (mode === 'fixed' && out.fixed === undefined && DEFAULT_GSL.fixed !== undefined) out.fixed = DEFAULT_GSL.fixed;
+  if (minSpeakers !== undefined && Number.isFinite(minSpeakers)) out.minSpeakers = minSpeakers;
+  if (maxSpeakers !== undefined && Number.isFinite(maxSpeakers)) out.maxSpeakers = maxSpeakers;
+  if (speakerSeconds !== undefined && Number.isFinite(speakerSeconds)) out.speakerSeconds = speakerSeconds;
+  if (out.mode === 'percent' && out.percent === undefined) out.percent = 30;
+  if (out.mode === 'fixed' && out.fixed === undefined) out.fixed = 5;
+  return out;
+}
 
 function slug(value: string): string {
   return value.toLocaleLowerCase().replaceAll(/[^a-z0-9]+/g, '-').replaceAll(/^-|-$/g, '');
@@ -120,6 +196,8 @@ export function scenarioToEditorDraft(scenario: Scenario): ScenarioEditorDraft {
       unmoderatedCaucus: { ...scenario.procedure.configuration.unmoderatedCaucus },
       consultationOfWhole: { ...scenario.procedure.configuration.consultationOfWhole },
       presentation: { ...scenario.procedure.presentation },
+      rollCall: structuredClone((scenario.procedure as unknown as { rollCall: ScenarioEditorDraft['procedure']['rollCall'] }).rollCall ?? DEFAULT_ROLL_CALL),
+      gsl: structuredClone((scenario.procedure as unknown as { gsl: ScenarioEditorDraft['procedure']['gsl'] }).gsl ?? DEFAULT_GSL),
     },
     resources: scenario.sources.map((source) => ({
       id: source.id,
@@ -183,6 +261,33 @@ export function validateScenarioEditorDraft(input: ScenarioEditorDraft): Scenari
   if (!Number.isInteger(fallback.totalDurationSeconds) || fallback.totalDurationSeconds < 60 || fallback.totalDurationSeconds > 900 || !Number.isInteger(fallback.speakerTimeSeconds) || fallback.speakerTimeSeconds < 15 || fallback.speakerTimeSeconds > 120) throw new Error('Fallback caucus timing is outside the supported range.');
   const presentation = input.procedure.presentation;
   if (!Number.isInteger(presentation.presentationSeconds) || presentation.presentationSeconds < 60 || presentation.presentationSeconds > 600 || !Number.isInteger(presentation.questionSeconds) || presentation.questionSeconds < 15 || presentation.questionSeconds > 120 || !Number.isInteger(presentation.maxQuestions) || presentation.maxQuestions < 1 || presentation.maxQuestions > 10) throw new Error('Draft presentation timing is outside the supported range.');
+  const rollCallRaw = (input.procedure as unknown as Record<string, unknown>).rollCall ?? (input.procedure as unknown as Record<string, unknown>).roll_call;
+  const gslRaw = (input.procedure as unknown as Record<string, unknown>).gsl;
+  const rollCall = normalizeRollCallConfig(rollCallRaw);
+  const gsl = normalizeGslConfig(gslRaw);
+  if (!rollCall.attendanceTypes.length) throw new Error('Add at least one attendance type.');
+  const attendanceIds = new Set<string>();
+  for (const at of rollCall.attendanceTypes) {
+    if (!SLUG.test(at.id)) throw new Error(`Attendance type ID is invalid: ${at.id}`);
+    if (attendanceIds.has(at.id)) throw new Error(`Duplicate attendance type id: ${at.id}`);
+    attendanceIds.add(at.id);
+    if (!at.label.trim()) throw new Error(`Attendance type ${at.id} needs a label.`);
+  }
+  if (rollCall.defaultsByDelegationType) {
+    for (const [typeId, attId] of Object.entries(rollCall.defaultsByDelegationType)) {
+      if (!delegationTypeIds.has(typeId)) throw new Error(`Default for unknown delegation type ${typeId}.`);
+      if (!attendanceIds.has(attId)) throw new Error(`Default attendance type ${attId} for ${typeId} is unknown.`);
+    }
+  }
+  if (gsl.mode === 'percent') {
+    if (gsl.percent === undefined || !Number.isInteger(gsl.percent) || gsl.percent < 5 || gsl.percent > 100) throw new Error('GSL percent must be between 5 and 100.');
+  } else {
+    if (gsl.fixed === undefined || !Number.isInteger(gsl.fixed) || gsl.fixed < 1 || gsl.fixed > 20) throw new Error('GSL fixed count must be between 1 and 20.');
+  }
+  if (gsl.minSpeakers !== undefined && (!Number.isInteger(gsl.minSpeakers) || gsl.minSpeakers < 1)) throw new Error('GSL minimum speakers is invalid.');
+  if (gsl.maxSpeakers !== undefined && (!Number.isInteger(gsl.maxSpeakers) || gsl.maxSpeakers < 1)) throw new Error('GSL maximum speakers is invalid.');
+  if (gsl.minSpeakers !== undefined && gsl.maxSpeakers !== undefined && gsl.minSpeakers > gsl.maxSpeakers) throw new Error('GSL minimum speakers cannot exceed maximum.');
+  if (gsl.speakerSeconds !== undefined && (!Number.isInteger(gsl.speakerSeconds) || gsl.speakerSeconds < 15 || gsl.speakerSeconds > 600)) throw new Error('GSL speaker seconds is invalid.');
   const profiles = countries.map((country) => {
     const id = slug(country);
     const current = input.delegateProfiles.find((profile) => profile.country === country || profile.id === id);
@@ -206,6 +311,11 @@ export function validateScenarioEditorDraft(input: ScenarioEditorDraft): Scenari
     runDefaults,
     conferenceSchedule,
     draftResolutionPolicy,
+    procedure: {
+      ...input.procedure,
+      rollCall,
+      gsl,
+    },
     resources: input.resources.map((resource) => ({ ...resource, text: cleanText(resource.text) })),
   };
 }
@@ -284,6 +394,25 @@ function writeDraftDirectory(directory: string, draft: ScenarioEditorDraft): voi
         question_seconds: draft.procedure.presentation.questionSeconds,
         max_questions: draft.procedure.presentation.maxQuestions,
         answer_mode: draft.procedure.presentation.answerMode,
+      },
+      roll_call: {
+        attendance_types: draft.procedure.rollCall.attendanceTypes.map((t) => ({
+          id: t.id,
+          label: t.label,
+          can_abstain: t.canAbstain,
+          can_vote: t.canVote,
+          ...(t.description ? { description: t.description } : {}),
+        })),
+        defaults_by_delegation_type: draft.procedure.rollCall.defaultsByDelegationType,
+      },
+      gsl: {
+        mode: draft.procedure.gsl.mode,
+        ...(draft.procedure.gsl.percent !== undefined ? { percent: draft.procedure.gsl.percent } : {}),
+        ...(draft.procedure.gsl.fixed !== undefined ? { fixed: draft.procedure.gsl.fixed } : {}),
+        ...(draft.procedure.gsl.minSpeakers !== undefined ? { min_speakers: draft.procedure.gsl.minSpeakers } : {}),
+        ...(draft.procedure.gsl.maxSpeakers !== undefined ? { max_speakers: draft.procedure.gsl.maxSpeakers } : {}),
+        chair_can_override: draft.procedure.gsl.chairCanOverride,
+        ...(draft.procedure.gsl.speakerSeconds !== undefined ? { speaker_seconds: draft.procedure.gsl.speakerSeconds } : {}),
       },
     },
   };

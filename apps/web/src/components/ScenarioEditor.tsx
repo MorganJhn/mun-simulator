@@ -51,6 +51,21 @@ const SECTIONS: Array<{ id: SectionId; label: string; detail: string; icon: type
 
 const DEFAULT_TOOLS = ALL_TOOLS.filter((tool) => !['request_cotw_floor', 'give_cotw_speech', 'read_crisis_updates', 'submit_crisis_response'].includes(tool));
 
+const DEFAULT_ROLL_CALL: ScenarioEditorDraft['procedure']['rollCall'] = {
+  attendanceTypes: [
+    { id: 'present', label: 'Present', canAbstain: true, canVote: true },
+    { id: 'present_and_voting', label: 'Present and Voting', canAbstain: false, canVote: true },
+  ],
+  defaultsByDelegationType: {},
+};
+
+const DEFAULT_GSL: ScenarioEditorDraft['procedure']['gsl'] = {
+  mode: 'fixed',
+  fixed: 5,
+  chairCanOverride: true,
+  speakerSeconds: 60,
+};
+
 function defaultRunSettings(): ScenarioEditorDraft['runDefaults'] {
   return {
     documentTemplateIds: { ...DEFAULT_SCENARIO_RUN_DEFAULTS.documentTemplateIds },
@@ -118,6 +133,8 @@ export function newScenarioDraft(): ScenarioEditorDraft {
       fallbackCaucus: { topic: '', totalDurationSeconds: 300, speakerTimeSeconds: 60 },
       ...procedureConfiguration,
       presentation,
+      rollCall: structuredClone(DEFAULT_ROLL_CALL),
+      gsl: structuredClone(DEFAULT_GSL),
     },
     resources: [
       { id: 'background-guide', title: 'Background guide', publisher: 'Scenario author', publishedDate: date, sourceUrl: 'local:harness/background-guide', origin: 'harness', retrievedDate: date, knowledgeDate: date, documentType: 'guide', text: '# Background guide\n\nDefine the issue, key terms, history, and questions that delegates must research.' },
@@ -155,6 +172,10 @@ export function normalizeScenarioDraft(value: ScenarioEditorDraft): ScenarioEdit
       unmoderatedCaucus: { ...blank.procedure.unmoderatedCaucus, ...(procedure.unmoderatedCaucus ?? {}) },
       consultationOfWhole: { ...blank.procedure.consultationOfWhole, ...(procedure.consultationOfWhole ?? {}) },
       presentation: { ...blank.procedure.presentation, ...(procedure.presentation ?? {}) },
+      rollCall: (procedure as unknown as { rollCall?: ScenarioEditorDraft['procedure']['rollCall']; roll_call?: ScenarioEditorDraft['procedure']['rollCall'] }).rollCall
+        ?? (procedure as unknown as { roll_call?: ScenarioEditorDraft['procedure']['rollCall'] }).roll_call
+        ?? structuredClone(DEFAULT_ROLL_CALL),
+      gsl: (procedure as unknown as { gsl?: ScenarioEditorDraft['procedure']['gsl'] }).gsl ?? structuredClone(DEFAULT_GSL),
     },
   };
 }
@@ -351,6 +372,226 @@ export function ScenarioEditor({ draft, mode, dirty, pending, error, documentTem
           {section === 'procedure' ? (
             <EditorSection icon={<Gavel size={18} />} title="Rules of procedure" description="Compose conference procedure from installed, executable primitives.">
               <ProcedureComponentEditor value={draft.procedureComponents} primitives={extensionCatalog?.procedurePrimitives ?? []} onChange={setProcedureComponents} />
+              <div className="procedure-editor__block" aria-label="Roll Call">
+                <h3>Roll Call</h3>
+                <p>Attendance types and per-delegation defaults. First type is the default.</p>
+                <table className="roll-call-table" aria-label="Attendance types">
+                  <thead>
+                    <tr>
+                      <th>ID</th>
+                      <th>Label</th>
+                      <th>Can abstain</th>
+                      <th>Can vote</th>
+                      <th>Default</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {draft.procedure.rollCall.attendanceTypes.map((t, i) => (
+                      <tr key={`roll-call-${t.id}-${i}`}>
+                        <td>
+                          <Input
+                            aria-label={`Attendance type ${i + 1} id`}
+                            value={t.id}
+                            onChange={(event) => {
+                              const next = [...draft.procedure.rollCall.attendanceTypes];
+                              next[i] = { ...t, id: event.target.value.toLocaleLowerCase().replaceAll(/[^a-z0-9]+/g, '-').replaceAll(/^-|-$/g, '') };
+                              onChange({ ...draft, procedure: { ...draft.procedure, rollCall: { ...draft.procedure.rollCall, attendanceTypes: next } } });
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <Input
+                            aria-label={`Attendance type ${i + 1} label`}
+                            value={t.label}
+                            onChange={(event) => {
+                              const next = [...draft.procedure.rollCall.attendanceTypes];
+                              next[i] = { ...t, label: event.target.value };
+                              onChange({ ...draft, procedure: { ...draft.procedure, rollCall: { ...draft.procedure.rollCall, attendanceTypes: next } } });
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <Switch
+                            aria-label={`Attendance type ${t.id} can abstain`}
+                            checked={t.canAbstain}
+                            onChange={(event) => {
+                              const next = [...draft.procedure.rollCall.attendanceTypes];
+                              next[i] = { ...t, canAbstain: event.target.checked };
+                              onChange({ ...draft, procedure: { ...draft.procedure, rollCall: { ...draft.procedure.rollCall, attendanceTypes: next } } });
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <Switch
+                            aria-label={`Attendance type ${t.id} can vote`}
+                            checked={t.canVote}
+                            onChange={(event) => {
+                              const next = [...draft.procedure.rollCall.attendanceTypes];
+                              next[i] = { ...t, canVote: event.target.checked };
+                              onChange({ ...draft, procedure: { ...draft.procedure, rollCall: { ...draft.procedure.rollCall, attendanceTypes: next } } });
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            type="radio"
+                            name="roll-call-default"
+                            aria-label={`Default attendance type ${t.id}`}
+                            checked={i === 0}
+                            onChange={() => {
+                              const next = [...draft.procedure.rollCall.attendanceTypes];
+                              const [selected] = next.splice(i, 1);
+                              if (selected) {
+                                next.unshift(selected);
+                                onChange({ ...draft, procedure: { ...draft.procedure, rollCall: { ...draft.procedure.rollCall, attendanceTypes: next } } });
+                              }
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={`Remove ${t.id}`}
+                            disabled={draft.procedure.rollCall.attendanceTypes.length <= 1}
+                            onClick={() => {
+                              const attendanceTypes = draft.procedure.rollCall.attendanceTypes.filter((_, idx) => idx !== i);
+                              const defaultsByDelegationType = { ...draft.procedure.rollCall.defaultsByDelegationType };
+                              for (const key of Object.keys(defaultsByDelegationType)) {
+                                if (defaultsByDelegationType[key] === t.id) delete defaultsByDelegationType[key];
+                              }
+                              onChange({ ...draft, procedure: { ...draft.procedure, rollCall: { ...draft.procedure.rollCall, attendanceTypes, defaultsByDelegationType } } });
+                            }}
+                          >
+                            <Trash2 size={14} />
+                          </Button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={<Plus size={14} />}
+                  onClick={() => {
+                    const id = `type-${Date.now()}`;
+                    onChange({
+                      ...draft,
+                      procedure: {
+                        ...draft.procedure,
+                        rollCall: {
+                          ...draft.procedure.rollCall,
+                          attendanceTypes: [...draft.procedure.rollCall.attendanceTypes, { id, label: 'New type', canAbstain: true, canVote: true }],
+                        },
+                      },
+                    });
+                  }}
+                >
+                  Add attendance type
+                </Button>
+                <div className="roll-call-defaults" aria-label="Per delegation type defaults">
+                  <h4>Per delegation type defaults</h4>
+                  {draft.delegationTypes.map((dt) => (
+                    <Field key={dt.id} label={`${dt.name} default`} htmlFor={`roll-call-default-${dt.id}`}>
+                      <Select
+                        id={`roll-call-default-${dt.id}`}
+                        value={draft.procedure.rollCall.defaultsByDelegationType[dt.id] ?? draft.procedure.rollCall.attendanceTypes[0]?.id ?? ''}
+                        onChange={(event) => {
+                          onChange({
+                            ...draft,
+                            procedure: {
+                              ...draft.procedure,
+                              rollCall: {
+                                ...draft.procedure.rollCall,
+                                defaultsByDelegationType: { ...draft.procedure.rollCall.defaultsByDelegationType, [dt.id]: event.target.value },
+                              },
+                            },
+                          });
+                        }}
+                      >
+                        {draft.procedure.rollCall.attendanceTypes.map((at) => (
+                          <option key={at.id} value={at.id}>
+                            {at.label}
+                          </option>
+                        ))}
+                      </Select>
+                    </Field>
+                  ))}
+                </div>
+              </div>
+              <div className="procedure-editor__block" aria-label="GSL">
+                <h3>General Speaker&apos;s List (GSL)</h3>
+                <p>Threshold and timing before the floor opens.</p>
+                <div className="gsl-mode">
+                  <label>
+                    <input
+                      type="radio"
+                      name="gsl-mode"
+                      value="percent"
+                      checked={draft.procedure.gsl.mode === 'percent'}
+                      onChange={() => onChange({ ...draft, procedure: { ...draft.procedure, gsl: { ...draft.procedure.gsl, mode: 'percent', percent: draft.procedure.gsl.percent ?? 30 } } })}
+                    />{' '}
+                    Percent
+                  </label>
+                  <label>
+                    <input
+                      type="radio"
+                      name="gsl-mode"
+                      value="fixed"
+                      checked={draft.procedure.gsl.mode === 'fixed'}
+                      onChange={() => onChange({ ...draft, procedure: { ...draft.procedure, gsl: { ...draft.procedure.gsl, mode: 'fixed', fixed: draft.procedure.gsl.fixed ?? 5 } } })}
+                    />{' '}
+                    Fixed
+                  </label>
+                </div>
+                {draft.procedure.gsl.mode === 'percent' ? (
+                  <NumberField
+                    label="GSL percent (5-100)"
+                    min={5}
+                    max={100}
+                    value={draft.procedure.gsl.percent ?? 30}
+                    onChange={(value) => onChange({ ...draft, procedure: { ...draft.procedure, gsl: { ...draft.procedure.gsl, percent: value } } })}
+                  />
+                ) : (
+                  <NumberField
+                    label="GSL fixed count (1-20)"
+                    min={1}
+                    max={20}
+                    value={draft.procedure.gsl.fixed ?? 5}
+                    onChange={(value) => onChange({ ...draft, procedure: { ...draft.procedure, gsl: { ...draft.procedure.gsl, fixed: value } } })}
+                  />
+                )}
+                <div className="scenario-form-grid scenario-form-grid--three">
+                  <NumberField
+                    label="Minimum speakers"
+                    min={1}
+                    max={20}
+                    value={draft.procedure.gsl.minSpeakers ?? 1}
+                    onChange={(value) => onChange({ ...draft, procedure: { ...draft.procedure, gsl: { ...draft.procedure.gsl, minSpeakers: value } } })}
+                  />
+                  <NumberField
+                    label="Maximum speakers"
+                    min={1}
+                    max={20}
+                    value={draft.procedure.gsl.maxSpeakers ?? 20}
+                    onChange={(value) => onChange({ ...draft, procedure: { ...draft.procedure, gsl: { ...draft.procedure.gsl, maxSpeakers: value } } })}
+                  />
+                  <NumberField
+                    label="Speaker seconds (15-600)"
+                    min={15}
+                    max={600}
+                    value={draft.procedure.gsl.speakerSeconds ?? 60}
+                    onChange={(value) => onChange({ ...draft, procedure: { ...draft.procedure, gsl: { ...draft.procedure.gsl, speakerSeconds: value } } })}
+                  />
+                </div>
+                <Checkbox
+                  label="Chair can override threshold"
+                  checked={draft.procedure.gsl.chairCanOverride}
+                  onChange={(event) => onChange({ ...draft, procedure: { ...draft.procedure, gsl: { ...draft.procedure.gsl, chairCanOverride: event.target.checked } } })}
+                />
+              </div>
               <details className="legacy-procedure-controls"><summary>Legacy runtime compatibility controls</summary>
               <div className="procedure-editor">
                 <div className="procedure-editor__block">

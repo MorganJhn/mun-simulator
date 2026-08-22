@@ -148,6 +148,19 @@ export type ScenarioEditorDraft = {
     unmoderatedCaucus: { minTotalSeconds: number; maxTotalSeconds: number };
     consultationOfWhole: { minTotalSeconds: number; maxTotalSeconds: number; minTurnSeconds: number; maxTurnSeconds: number };
     presentation: { presentationSeconds: number; questionSeconds: number; maxQuestions: number; answerMode: 'lead_sponsor' | 'any_sponsor' | 'round_robin' };
+    rollCall: {
+      attendanceTypes: Array<{ id: string; label: string; canAbstain: boolean; canVote: boolean; description?: string }>;
+      defaultsByDelegationType: Record<string, string>;
+    };
+    gsl: {
+      mode: 'percent' | 'fixed';
+      percent?: number;
+      fixed?: number;
+      minSpeakers?: number;
+      maxSpeakers?: number;
+      chairCanOverride: boolean;
+      speakerSeconds?: number;
+    };
   };
   resources: ScenarioResourceDraft[];
 };

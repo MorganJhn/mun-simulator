@@ -25,6 +25,8 @@
     "stream:verify": "tsx apps/cli/src/index.ts verify",
     "substream:verify": "tsx apps/cli/src/index.ts substream:verify",
     "documents:verify": "tsx apps/cli/src/index.ts documents:verify",
+    "embedding:model:fetch": "node scripts/fetch-bundled-embedding-model.mjs",
+    "embedding:model:verify": "vitest run tests/unit/bundled-embedding-assets.test.ts",
     "dev:api": "MUN_OPERATOR_TOKEN=dev-operator-token tsx apps/api/src/index.ts",
     "dev:web": "vite --config apps/web/vite.config.ts",
     "test:e2e:prod": "playwright test -c playwright.prod.config.ts"
@@ -50,6 +52,7 @@
   "dependencies": {
     "@earendil-works/pi-ai": "0.84.2",
     "@fastify/cors": "^11.0.1",
+    "@huggingface/transformers": "3.8.1",
     "@phosphor-icons/react": "^2.1.10",
     "@sinclair/typebox": "^0.34.33",
     "@tanstack/react-query": "^5.82.0",

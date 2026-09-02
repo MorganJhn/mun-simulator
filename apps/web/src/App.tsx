@@ -323,7 +323,7 @@ export function App() {
     if (runId) void runCommand(runId, type);
   };
 
-  const create = async (overrides?: { delegateModels?: Record<string, string>; roleModels?: { chair?: string; monitor?: string }; monitorMode?: string }) => {
+  const create = async (overrides?: { delegateModels?: Record<string, string>; roleModels?: { chair?: string; monitor?: string }; monitorMode?: string; sourceSearch?: import('./types.js').SourceSearchRunConfig }) => {
     setCreateError(undefined);
     const commandId = `web_${crypto.randomUUID()}`;
     setPending('create');
@@ -338,6 +338,7 @@ export function App() {
       const body: Record<string, unknown> = { scenarioId, ...(seed.trim() ? { seed: seed.trim() } : {}), mode, mockProfile, provider: draft.provider, limits: draft.limits, messaging: draft.messaging, diplomacy: draft.diplomacy, documentTemplateIds };
       if (overrides?.delegateModels && Object.keys(overrides.delegateModels).length > 0) body.delegateModels = overrides.delegateModels;
       if (overrides?.roleModels && Object.keys(overrides.roleModels).length > 0) body.roleModels = overrides.roleModels;
+      if (overrides?.sourceSearch) body.sourceSearch = overrides.sourceSearch;
       const item = await request<Run>('/api/v1/runs', { method: 'POST', headers: { 'Idempotency-Key': commandId }, body: JSON.stringify(body) });
       setRunId(item.id);
       setSelectedRun(item);
@@ -346,6 +347,10 @@ export function App() {
       void queryClient.invalidateQueries({ queryKey: runKeys.all });
       navigate('preparation');
     } catch (error) {
+      const err = error as Error & { code?: string };
+      if (err.code === 'semantic_index_incomplete' || err.code === 'semantic_model_mismatch') {
+        void queryClient.invalidateQueries({ queryKey: runKeys.sourceIndex(scenarioId) });
+      }
       setCreateError(error instanceof Error ? error.message : 'The run could not start.');
     } finally {
       setPending(undefined);

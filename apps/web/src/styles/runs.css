@@ -587,3 +587,10 @@
   .run-review-documents > div { grid-template-columns: 96px minmax(0,1fr); }
   .run-review-documents small { grid-column: 2; }
 }
+
+/* source-index preflight (Task 11) */
+.source-index-dialog { display: flex; flex-direction: column; gap: 12px; padding: 4px 0; }
+.source-index-dialog h2 { margin: 0; color: var(--text); font-size: 16px; font-weight: 650; letter-spacing: -.02em; }
+.source-index-dialog p { margin: 0; color: var(--text-secondary); font-size: var(--fs-body); line-height: 1.5; }
+.source-index-dialog__error { color: var(--danger); font-size: var(--fs-body); }
+.source-index-dialog__actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }

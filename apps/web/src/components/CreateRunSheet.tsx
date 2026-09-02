@@ -1,11 +1,12 @@
 import { ArrowLeft, ArrowRight, Dices, FileText, Handshake, MessageCircleMore, Play, Settings2, Trash2 } from 'lucide-react';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import type { DocumentTemplateView, DraftSettings, RuntimeSettings, ScenarioSummary } from '../types.js';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import type { DocumentTemplateView, DraftSettings, RuntimeSettings, ScenarioSummary, SourceSearchRunConfig } from '../types.js';
 import { SectionHeader, SideSheet, StatusIndicator } from './primitives.js';
 import { RunStartReview } from './RunStartReview.js';
 import { Switch } from './ui/checkbox.js';
-import { useProviders } from '../api/provider-queries.js';
 import { useModelCatalog } from '../api/catalog-queries.js';
+import { useSourceIndexStatus, useScheduleSourceIndex } from '../api/source-index-queries.js';
+import { SourceIndexPreflightDialog } from './SourceIndexPreflightDialog.js';
 import '../styles/runs.css';
 
 export type CreateRunSheetProps = {
@@ -32,7 +33,7 @@ export type CreateRunSheetProps = {
   onMessaging: (patch: Partial<DraftSettings['messaging']>) => void;
   onDiplomacy: (patch: Partial<DraftSettings['diplomacy']>) => void;
   onLimit: (name: keyof DraftSettings['limits'], value: number) => void;
-  onCreate: (overrides?: { delegateModels?: Record<string, string>; roleModels?: { chair?: string; monitor?: string }; monitorMode?: string }) => void;
+  onCreate: (overrides?: { delegateModels?: Record<string, string>; roleModels?: { chair?: string; monitor?: string }; monitorMode?: string; sourceSearch?: SourceSearchRunConfig }) => void;
   onSettings: () => void;
 };
 
@@ -94,6 +95,13 @@ export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mod
 
   const delegations = selectedScenario?.delegations ?? [];
 
+  // source-index preflight state
+  const sourceIndex = useSourceIndexStatus(scenarioId, open && step === 'review');
+  const scheduleIndex = useScheduleSourceIndex();
+  const [preflightOpen, setPreflightOpen] = useState(false);
+  const [startWhenReady, setStartWhenReady] = useState(false);
+  const [preflightError, setPreflightError] = useState<string | undefined>();
+
   useEffect(() => { setStep('configure'); }, [open, scenarioId]);
 
   useEffect(() => {
@@ -107,6 +115,38 @@ export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mod
       setRoleModels({});
     }
   }, [open]);
+
+  // clear preflight when sheet closes or scenario changes
+  useEffect(() => {
+    if (!open) {
+      setPreflightOpen(false);
+      setStartWhenReady(false);
+      setPreflightError(undefined);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    setPreflightOpen(false);
+    setStartWhenReady(false);
+    setPreflightError(undefined);
+  }, [scenarioId]);
+
+  // handle indexing failed while waiting
+  useEffect(() => {
+    if (startWhenReady && sourceIndex.data?.state === 'failed') {
+      setStartWhenReady(false);
+      setPreflightError(sourceIndex.data.error ?? 'Indexing failed.');
+    }
+  }, [sourceIndex.data, startWhenReady]);
+
+  // handle schedule mutation error
+  useEffect(() => {
+    if (scheduleIndex.isError) {
+      const msg = scheduleIndex.error instanceof Error ? scheduleIndex.error.message : 'Indexing could not start.';
+      setStartWhenReady(false);
+      setPreflightError(msg);
+    }
+  }, [scheduleIndex.isError, scheduleIndex.error]);
 
   const buildModelOptions = (includeGlobalDefaultLabel = true) => {
     const base = catalogFlat.length ? [...catalogFlat] : [];
@@ -128,7 +168,7 @@ export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mod
   const roleSelectOptions = buildModelOptions(false);
   const roleSelectOptionsWithDefault = [{ value: '', label: '— Global default —', providerId: '__global' }, ...roleSelectOptions];
 
-  const handleCreate = () => {
+  const submitCreate = useCallback((sourceSearch: SourceSearchRunConfig) => {
     const delegatePayload = Object.fromEntries(Object.entries(delegateModels).filter(([, v]) => v && v.trim() !== ''));
     const rolePayload: { chair?: string; monitor?: string } = {};
     if (roleModels.chair && roleModels.chair.trim() !== '') rolePayload.chair = roleModels.chair.trim();
@@ -141,10 +181,52 @@ export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mod
         ...(hasDelegate ? { delegateModels: delegatePayload } : {}),
         ...(hasRole ? { roleModels: rolePayload } : {}),
         ...(monitorChanged ? { monitorMode } : {}),
+        sourceSearch,
       });
     } else {
-      onCreate();
+      onCreate({ sourceSearch });
     }
+  }, [delegateModels, globalMonitorMode, monitorMode, onCreate, roleModels]);
+
+  useEffect(() => {
+    if (!startWhenReady || sourceIndex.data?.state !== 'ready') return;
+    setStartWhenReady(false);
+    setPreflightOpen(false);
+    submitCreate({
+      mode: 'adaptive_hybrid',
+      modelFingerprint: sourceIndex.data.model.fingerprint,
+    });
+  }, [sourceIndex.data, startWhenReady, submitCreate]);
+
+  const handleCreate = () => {
+    if (sourceIndex.data?.state === 'ready') {
+      submitCreate({
+        mode: 'adaptive_hybrid',
+        modelFingerprint: sourceIndex.data.model.fingerprint,
+      });
+      return;
+    }
+    setPreflightError(undefined);
+    setPreflightOpen(true);
+  };
+
+  const handleIndexAndStart = () => {
+    setPreflightError(undefined);
+    setStartWhenReady(true);
+    if (sourceIndex.data?.state !== 'indexing') scheduleIndex.mutate(scenarioId);
+  };
+
+  const handleLexicalOnly = () => {
+    setStartWhenReady(false);
+    setPreflightOpen(false);
+    setPreflightError(undefined);
+    submitCreate({ mode: 'lexical_only' });
+  };
+
+  const handlePreflightCancel = () => {
+    setStartWhenReady(false);
+    setPreflightOpen(false);
+    setPreflightError(undefined);
   };
 
   let footerStatus: ReactNode;
@@ -163,6 +245,8 @@ export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mod
     footerStatus = <span>Configuration validated</span>;
     footerClass = ' is-ok';
   }
+
+  const waiting = startWhenReady || scheduleIndex.isPending;
 
   return (
     <SideSheet
@@ -186,6 +270,19 @@ export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mod
       {step === 'review' && selectedScenario ? (
         <>
           <RunStartReview scenario={selectedScenario} seed={effectiveSeed} mode={mode} mockProfile={mockProfile} draft={draft} documentTemplates={documentTemplates} documentTemplateIds={documentTemplateIds} templateWarnings={templateWarnings} />
+          <section className="create-section" aria-label="Source search" style={{ marginTop: 16 }}>
+            <SectionHeader title="Source search" />
+            <StatusIndicator
+              tone={sourceIndex.data?.state === 'ready' ? 'success' : sourceIndex.data?.state === 'failed' ? 'danger' : 'warning'}
+              label={sourceIndex.data?.state === 'ready'
+                ? 'Semantic search ready'
+                : sourceIndex.data?.state === 'indexing'
+                  ? `Indexing ${sourceIndex.data.indexedResources}/${sourceIndex.data.totalResources}`
+                  : 'Semantic index needs attention'}
+            />
+            {sourceIndex.isError ? <small className="create-role-help" role="alert">{sourceIndex.error instanceof Error ? sourceIndex.error.message : 'Could not load index status.'}</small> : null}
+            {sourceIndex.data?.state === 'failed' && sourceIndex.data.error ? <small className="create-role-help" role="alert">{sourceIndex.data.error}</small> : null}
+          </section>
           <section className="create-section" aria-label="Monitor confirmation" style={{ marginTop: 16 }}>
             <SectionHeader title="Monitor confirmation" detail="Confirm preparation monitor for this run. This updates the global Monitor mode if changed." />
             <div className="create-choices" role="radiogroup" aria-label="Monitor mode confirmation" data-testid="monitor-mode-toggle-review">
@@ -200,6 +297,15 @@ export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mod
             </div>
             {monitorMode !== globalMonitorMode ? <small className="create-role-help" style={{ color: 'var(--amber-600)' }}>Will update global <code>monitor.mode</code> to <code>{monitorMode}</code> on Start</small> : <small className="create-role-help">Using global <code>{globalMonitorMode}</code></small>}
           </section>
+          <SourceIndexPreflightDialog
+            open={preflightOpen}
+            status={sourceIndex.data}
+            waiting={waiting}
+            error={preflightError ?? (scheduleIndex.error instanceof Error ? scheduleIndex.error.message : undefined)}
+            onIndexAndStart={handleIndexAndStart}
+            onLexicalOnly={handleLexicalOnly}
+            onCancel={handlePreflightCancel}
+          />
         </>
       ) : <div className="create-sections">
         <section className="create-section" aria-label="Scenario">

@@ -5,6 +5,7 @@ import type { CustomProviderMutation, DraftSettings, Limits, ProviderConfig, Pro
 import { Switch } from './ui/checkbox.js';
 import { useProviderModels, useReasoningLevels } from '../api/provider-queries.js';
 import { useModelCatalog } from '../api/catalog-queries.js';
+import { useSourceSearchConfig } from '../api/source-index-queries.js';
 import '../styles/settings.css';
 
 export type SettingsPageProps = {
@@ -30,10 +31,11 @@ const SAVE_NOTICE_MS = 5000;
 
 const NAV_SECTIONS = [
   { id: 'provider-settings', label: 'Provider' },
+  { id: 'embedding-settings', label: 'Embeddings' },
 ];
 
 const DEFAULT_SECTION_ID = 'provider-settings';
-const LAST_SECTION_ID = 'provider-settings';
+const LAST_SECTION_ID = 'embedding-settings';
 export type LimitField = {
   key: keyof Limits;
   label: string;
@@ -331,6 +333,36 @@ export function SettingRow({ setting, pending, onSave, onClear }: { setting: Set
           </>
         )}
       </div>
+    </div>
+  );
+}
+
+function EmbeddingSettings() {
+  const sourceSearchConfig = useSourceSearchConfig();
+  if (sourceSearchConfig.isLoading) {
+    return <InlineNotice tone="neutral" title="Loading embedding configuration">Checking bundled model…</InlineNotice>;
+  }
+  if (sourceSearchConfig.isError) {
+    return <InlineNotice tone="danger" title="Embedding configuration unavailable">{sourceSearchConfig.error instanceof Error ? sourceSearchConfig.error.message : 'Could not load embedding configuration.'}</InlineNotice>;
+  }
+  return (
+    <div className="embedding-options" role="radiogroup" aria-label="Embedding model">
+      {(sourceSearchConfig.data?.choices ?? []).map((choice) => (
+        <label key={choice.id} className={`embedding-option${choice.selected ? ' is-selected' : ''}`}>
+          <input
+            type="radio"
+            name="embedding-model"
+            checked={choice.selected}
+            disabled={choice.availability !== 'available'}
+            readOnly
+            aria-label={choice.label}
+          />
+          <span>
+            <strong>{choice.label}</strong>
+            <small>{choice.availability === 'coming_soon' ? 'Coming soon' : 'Bundled · local · 384 dimensions'}</small>
+          </span>
+        </label>
+      ))}
     </div>
   );
 }
@@ -669,6 +701,14 @@ export function SettingsPage({ settings, providers, draft, dirty, notice, probeR
 
             {/* Global probe result */}
             {providerProbe ? <div style={{ marginTop: 12 }}>{providerProbe}</div> : null}
+          </section>
+
+          <section id="embedding-settings" className="settings-section">
+            <SectionHeader
+              title="Embeddings"
+              detail="Semantic source search runs locally with the bundled model. Additional model sources are planned but are not configurable yet."
+            />
+            <EmbeddingSettings />
           </section>
 
 

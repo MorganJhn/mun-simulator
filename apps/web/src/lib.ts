@@ -59,13 +59,19 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!response.ok) {
     const raw = await response.text();
     let message = raw || `Request failed with status ${response.status}.`;
+    let code: string | undefined;
     try {
-      const parsed = JSON.parse(raw) as { error?: { message?: string } };
+      const parsed = JSON.parse(raw) as { error?: { code?: string; message?: string } };
       message = parsed.error?.message ?? message;
+      code = parsed.error?.code;
     } catch {
       // The server can return plain text before the JSON error handler starts.
     }
-    throw new Error(message);
+    throw Object.assign(
+      new Error(message),
+      { status: response.status },
+      code === undefined ? {} : { code },
+    );
   }
   if (response.status === 204 || response.headers.get('content-length') === '0') return undefined as T;
   const text = await response.text();

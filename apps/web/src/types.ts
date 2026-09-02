@@ -65,7 +65,7 @@ export type {
   CustomProviderProtocol,
 } from '../../../packages/contracts/src/providers.js';
 
-export type { RunConfigResponse as RunConfig, RunViewResponse as Run } from '../../../packages/contracts/src/index.js';
+export type { RunConfigResponse as RunConfig, RunViewResponse as Run, SourceIndexStatus, SourceSearchConfigView, SourceSearchRunConfig } from '../../../packages/contracts/src/index.js';
 
 /** Task 6: roll call + GSL canonical views (contracts), re-exported. */
 export type { RollCallSessionView, RollCallAttendanceType, RollCallConfig } from '../../../packages/contracts/src/roll-call.js';
@@ -220,6 +220,7 @@ export type ToolCallRecord = {
 export type { ParsedUsage, ParsedMessage, ParsedToolCall, InvocationTrace } from '../../../packages/traces/src/index.js';
 /** §28: SettingView is canonical in packages/contracts (settings.ts). */
 export type { SettingView } from '../../../packages/contracts/src/index.js';
+// eslint-disable-next-line no-duplicate-imports
 import type { SettingView as SettingViewContract } from '../../../packages/contracts/src/index.js';
 type SettingView = SettingViewContract;
 

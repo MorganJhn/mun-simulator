@@ -74,6 +74,8 @@ export const runKeys = {
   integrity: (runId: string) => ['integrity', runId] as const,
   /** Deep integrity report — Diagnostics integrity tab only (on-demand). */
   integrityReport: (runId: string) => ['integrity', runId, 'report'] as const,
+  sourceSearchConfig: ['source-search', 'config'] as const,
+  sourceIndex: (scenarioId: string) => ['source-search', 'scenario', scenarioId] as const,
 };
 
 export const extensionKeys = { all: ['extensions'] as const, catalog: ['extensions', 'catalog'] as const };

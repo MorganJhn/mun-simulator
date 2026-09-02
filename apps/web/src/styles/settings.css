@@ -635,3 +635,12 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Embedding model (locked, Task 12) */
+.embedding-options { display: flex; flex-direction: column; gap: 8px; margin-top: var(--sp-3); }
+.embedding-option { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line-subtle); border-radius: var(--r-s); background: var(--surface); cursor: pointer; }
+.embedding-option.is-selected { background: var(--accent-soft); border-color: var(--accent); }
+.embedding-option input[type="radio"] { width: 16px; height: 16px; flex: none; }
+.embedding-option strong { display: block; color: var(--text); font-size: var(--fs-body); }
+.embedding-option small { display: block; color: var(--text-muted); font-size: var(--fs-label); margin-top: 2px; }
+.embedding-option:has(input:disabled) { opacity: 0.85; cursor: not-allowed; }

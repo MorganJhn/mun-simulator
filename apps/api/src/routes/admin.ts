@@ -23,6 +23,8 @@ import {
   ProviderCapabilityProbeInputSchema,
   ProviderProbeResultSchema,
   ProviderModelParamsSchema,
+  SourceSearchConfigViewSchema,
+  SourceIndexStatusSchema,
 } from '../../../../packages/contracts/src/index.js';
 import { canonicalProviderId } from '../../../../packages/providers/src/pi/provider-policy.js';
 import type { RouteContext } from './context.js';
@@ -109,6 +111,14 @@ export function registerAdminRoutes(server: FastifyInstance, app: HarnessApplica
     }
   });
   server.get('/api/v1/extensions/catalog',{config:{securityClass:'operator'}},async(request,reply)=>{return app.extensionCatalog();});
+  // source search preflight (Task 10)
+  server.get('/api/v1/source-search/config', { config:{securityClass:'operator'}, schema:{ response:{ 200: SourceSearchConfigViewSchema, 403: ErrorResponseSchema } } }, async () => app.sourceSearchConfig());
+  server.get('/api/v1/scenarios/:scenarioId/source-index', { config:{securityClass:'operator'}, schema:{ response:{ 200: SourceIndexStatusSchema, 403: ErrorResponseSchema, 404: ErrorResponseSchema } } }, async (request, reply) => {
+    try { return app.sourceIndexStatus((request.params as { scenarioId: string }).scenarioId); } catch (error) { const view = toHttpError(error); reply.raw.statusCode = view.status; return reply.send({ error:{ code: view.code, message: view.message, request_id: request.id, details: view.details }}); }
+  });
+  server.post('/api/v1/scenarios/:scenarioId/source-index', { config:{securityClass:'operator'}, schema:{ response:{ 202: SourceIndexStatusSchema, 403: ErrorResponseSchema, 404: ErrorResponseSchema } } }, async (request, reply) => {
+    try { const status = app.scheduleSourceIndex((request.params as { scenarioId: string }).scenarioId); return reply.code(202).send(status); } catch (error) { const view = toHttpError(error); reply.raw.statusCode = view.status; return reply.send({ error:{ code: view.code, message: view.message, request_id: request.id, details: view.details }}); }
+  });
   server.get('/api/v1/scenarios',{config:{securityClass:'operator'},schema:{response:{403:ErrorResponseSchema}}},async(request,reply)=>{return app.listScenarios();});
   server.get('/api/v1/scenarios/:scenarioId',{config:{securityClass:'operator'}},async(request,reply)=>{return app.getScenarioDraft((request.params as {scenarioId:string}).scenarioId);});
   server.post('/api/v1/scenarios',{config:{securityClass:'operator'}},async(request,reply)=>{return reply.code(201).send(app.saveScenarioDraft(request.body as ScenarioEditorDraft,'create'));});

@@ -34,6 +34,11 @@ import { TimelineCommandService, type TimelineGuard } from './timeline-command-s
 import type { ScenarioEditorDraft } from '../../scenario/src/index.js';
 import { RollCallService } from './roll-call-service.js';
 import { GslService } from './gsl-service.js';
+import { SourceIndexCoordinator } from './source-search/source-index-coordinator.js';
+import { HybridSourceSearch } from './source-search/hybrid-source-search.js';
+import { LocalEmbeddingRuntime } from './source-search/local-embedding-runtime.js';
+import type { EmbeddingRuntime } from './source-search/types.js';
+import type { SourceSearchConfigView, SourceIndexStatus } from '../../contracts/src/index.js';
 export { CreateRunIdempotency } from './create-run-idempotency.js';
 export { RollCallService } from './roll-call-service.js';
 export { GslService } from './gsl-service.js';
@@ -163,12 +168,20 @@ export class HarnessApplication {
   /** §14: the export output root (kept on the facade for tests that verify
    * atomic export directory semantics). */
   readonly exportRoot: string;
-  constructor(readonly store: HarnessDatabase, scenarioRoot: string, exportRoot: string, delivery?: RuntimeDeliveryBroker, options?: { engineFactory?: (config: RunConfig) => SimulationEngine; pollIntervalMs?: number; extensions?: HarnessExtensionRegistry }) {
+  readonly embeddingRuntime: EmbeddingRuntime;
+  readonly sourceIndex: SourceIndexCoordinator;
+  readonly sourceSearch: HybridSourceSearch;
+  private readonly scenarioRoot: string;
+  constructor(readonly store: HarnessDatabase, scenarioRoot: string, exportRoot: string, delivery?: RuntimeDeliveryBroker, options?: { engineFactory?: (config: RunConfig) => SimulationEngine; pollIntervalMs?: number; extensions?: HarnessExtensionRegistry; embeddingRuntime?: EmbeddingRuntime }) {
     // cursor, projection application for delivery, and ordered fanout; the
     // polling service only discovers durable tails for active/subscribed
     // runs and asks the broker to catch them up.
+    this.scenarioRoot = scenarioRoot;
     this.exportRoot = exportRoot;
     this.extensions = options?.extensions ?? createCoreExtensionRegistry();
+    this.embeddingRuntime = options?.embeddingRuntime ?? new LocalEmbeddingRuntime();
+    this.sourceIndex = new SourceIndexCoordinator(store, scenarioRoot, this.embeddingRuntime);
+    this.sourceSearch = new HybridSourceSearch(store, this.embeddingRuntime);
     // §18 Workstream O: the registry is APP-OWNED — handed to engines via
     // the run lifecycle, never a process-wide singleton.
     const eventStore = new SqliteRuntimeEventStore(store.db);
@@ -206,8 +219,23 @@ export class HarnessApplication {
    * closes — a poll against a closed store would otherwise trip the poll
    * error guard at teardown. The coordinator's per-run loops are
    * transactional and idempotent, so no extra drain is required here. */
-  close(): void {
+  async close(): Promise<void> {
     this.pollingPublisher.stop();
+    try {
+      await this.sourceIndex.close();
+    } catch {}
+    try {
+      this.sourceSearch.close();
+    } catch {}
+  }
+  sourceSearchConfig(): SourceSearchConfigView {
+    return this.sourceIndex.config();
+  }
+  sourceIndexStatus(scenarioId: string): SourceIndexStatus {
+    return this.sourceIndex.status(scenarioId);
+  }
+  scheduleSourceIndex(scenarioId: string): SourceIndexStatus {
+    return this.sourceIndex.schedule(scenarioId);
   }
   /** §audit PERF-05: explicit live-subscription (SSE clients keep their run
    * polled even after it completes). */
@@ -315,7 +343,12 @@ export class HarnessApplication {
   selectVotingSlate(runId:string,documentIds:string[],guard:TimelineGuard):RunView{return this.timeline.selectVotingSlate(runId,documentIds,guard);}
   listScenarios():ReturnType<DiagnosticsQueryService['listScenarios']>{return this.diagnostics.listScenarios();}
   getScenarioDraft(scenarioId:string):ScenarioEditorDraft{return this.diagnostics.getScenarioDraft(scenarioId);}
-  saveScenarioDraft(input:ScenarioEditorDraft,mode:'create'|'update'):ScenarioEditorDraft{return this.diagnostics.saveScenarioDraft(input,mode);}
+  saveScenarioDraft(input:ScenarioEditorDraft,mode:'create'|'update'):ScenarioEditorDraft{
+    const saved = this.diagnostics.saveScenarioDraft(input,mode);
+    // schedule background semantic indexing without blocking the save response
+    try { this.sourceIndex.schedule(saved.id); } catch {}
+    return saved;
+  }
   integrity(runId:string):ReturnType<HarnessDatabase['integrity']>{return this.diagnostics.integrity(runId);}
   /** §audit PERF-09: cheap per-run health for interactive surfaces. */
   fastHealth(runId:string):ReturnType<HarnessDatabase['fastHealth']>{return this.diagnostics.fastHealth(runId);}

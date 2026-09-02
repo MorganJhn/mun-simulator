@@ -324,6 +324,7 @@ export function buildServer(app: HarnessApplication) {
   registerE2eRoutes(server, app, ctx);
   registerRollCallRoutes(server, app, ctx);
   registerGslRoutes(server, app, ctx);
+  server.addHook('onClose', async () => { try { await app.close(); } catch {} });
   return server;
 }
 

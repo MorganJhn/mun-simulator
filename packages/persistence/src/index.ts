@@ -36,6 +36,7 @@ import { DocumentTemplateRepository } from './document-template-repository.js';
 import { TimelineRepository, type NewPhaseCheckpoint, type PhaseCheckpointView, type ScheduledSessionInstanceView, type TimelineBranchView } from './timeline-repository.js';
 import { PreparationRepository } from './preparation-repository.js';
 import { RollCallRepository } from './roll-call-repository.js';
+import { SemanticIndexRepository } from './semantic-index-repository.js';
 import { GslRepository } from './gsl-repository.js';
 import type { ExportTableKey } from './export-registry.js';
 import type { DelegateView, MotionView, ProceduralPhase, RunConfig, RunStatus, RunView, TraceEvent, Visibility } from '../../contracts/src/index.js';
@@ -86,6 +87,7 @@ export class HarnessDatabase {
   readonly gsl: GslRepository;
   readonly timelines: TimelineRepository;
   readonly documentTemplates: DocumentTemplateRepository;
+  readonly semanticIndex: SemanticIndexRepository;
   constructor(path: string) {
     this.kernel = new SqliteDatabaseKernel(path);
     const db = this.kernel.db;
@@ -113,6 +115,7 @@ export class HarnessDatabase {
     this.conferenceOps = new SqliteConferenceOperationsRepository(db);
     this.rollCall = new RollCallRepository(db);
     this.gsl = new GslRepository(db);
+    this.semanticIndex = new SemanticIndexRepository(db);
   }
 
   transaction<T>(work: () => T): T { return this.kernel.transaction(work); }
@@ -433,3 +436,5 @@ export { DocumentTemplateRepository } from './document-template-repository.js';
 export { PreparationRepository } from './preparation-repository.js';
 export { RollCallRepository } from './roll-call-repository.js';
 export { GslRepository } from './gsl-repository.js';
+export { SemanticIndexRepository, encodeVector, decodeVector, FLOAT32_BYTES } from './semantic-index-repository.js';
+export type { StoredEmbeddingSegment, RunEmbeddingRow } from './semantic-index-repository.js';

@@ -417,7 +417,7 @@ export class ToolLoopService {
       if (klass === 'read') {
         const invocationId = this.provider.invocationId(run, links, continuation);
         this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, 'tool.call_started', 'running');
-        const toolResult = this.provider.executeReadOnlyTool(run, delegate, call as ToolCallInput, links, ctx?.staged ? ctx.staged.memoryWritesFor(delegate.id) : memoryWrites);
+        const toolResult = await this.provider.executeReadOnlyTool(run, delegate, call as ToolCallInput, links, ctx?.staged ? ctx.staged.memoryWritesFor(delegate.id) : memoryWrites);
         this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, toolResult.ok ? 'tool.call_completed' : 'tool.call_failed', toolResult.ok ? 'completed' : String(toolResult.error?.code));
         const readKind = call.name === 'search_sources' || call.name === 'read_source' ? 'source' : call.name === 'read_research_bank' ? 'research' : call.name === 'read_conference_notes' ? 'notebook' : call.name === 'read_direct_notes' ? 'direct_notes' : call.name === 'read_transcript' ? 'transcript' : 'procedural_state';
         this.memory.artifactEvent(run, links, invocationId, 'artifact.read', readKind, delegate.id, { toolName: call.name, ok: toolResult.ok });

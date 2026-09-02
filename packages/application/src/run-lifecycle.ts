@@ -39,6 +39,8 @@ export interface RunLifecycleOptions {
   /** §18: the app-owned extension registry, handed to default engines
    * (undefined = core-only). */
   extensions?: HarnessExtensionRegistry;
+  sourceIndex?: import('./source-search/source-index-coordinator.js').SourceIndexService;
+  sourceSearch?: import('./source-search/hybrid-source-search.js').HybridSourceSearch;
 }
 
 export class RunLifecycleService {
@@ -48,6 +50,8 @@ export class RunLifecycleService {
   private coordinator!: RunCoordinator;
   private readonly engineFactory: ((config: RunConfig) => SimulationEngine) | undefined;
   private readonly extensions: HarnessExtensionRegistry | undefined;
+  private readonly sourceIndex: import('./source-search/source-index-coordinator.js').SourceIndexService | undefined;
+  private readonly sourceSearch: import('./source-search/hybrid-source-search.js').HybridSourceSearch | undefined;
 
   constructor(
     private readonly store: HarnessDatabase,
@@ -61,6 +65,8 @@ export class RunLifecycleService {
   ) {
     this.engineFactory = options?.engineFactory;
     this.extensions = options?.extensions;
+    this.sourceIndex = options?.sourceIndex;
+    this.sourceSearch = options?.sourceSearch;
     this.createIdempotency = new CreateRunIdempotency(store, (input, lease) => this.createRun(input as CreateRunInput, lease.commandId, lease));
   }
 
@@ -180,7 +186,8 @@ export class RunLifecycleService {
     } else if (Object.keys(baseRole).length) {
       effectiveRoleModels = baseRole;
     }
-    const config:RunConfig={scenarioId,seed:input.seed??scenario.defaultSeed,mode,mockProfile,rosterSize:scenario.delegations.length,...(mockScripting?{mockScripting}:{}),...(effectiveDelegateModels ? { delegateModels: effectiveDelegateModels } : {}),...(effectiveRoleModels ? { roleModels: effectiveRoleModels } : {}),...(input.sourceSearch === undefined ? {} : { sourceSearch: input.sourceSearch }),provider:{id:canonicalId,endpoint:profile.endpoint,credentialSource:profile.credentialSource,...(provider.credentialProfileId?{credentialProfileId:provider.credentialProfileId}:{}),...(customProviderSnapshot?{customProvider: customProviderSnapshot}:{}),model:provider.model??input.model??defaults.model,reasoningEffort:provider.reasoningEffort??input.reasoningEffort??defaults.reasoningEffort,timeoutSeconds:provider.timeoutSeconds??defaults.timeoutSeconds,opportunityTimeoutSeconds:provider.opportunityTimeoutSeconds??defaults.opportunityTimeoutSeconds,concurrency:provider.concurrency??defaults.concurrency,maxAttempts:provider.maxAttempts??scenario.runDefaults.providerResilience.maxAttempts,streamingIdleTimeoutSeconds:provider.streamingIdleTimeoutSeconds??scenario.runDefaults.providerResilience.streamingIdleTimeoutSeconds},limits,messaging,diplomacy};if(mode==='provider'){await this.providerConfig.ensureProviderProbe(config);const profileIds=new Set<string>();for(const delegateProfile of scenario.delegateProfiles){const type=scenario.delegationTypes.find((entry)=>entry.id===delegateProfile?.delegationTypeId);if(type?.providerProfileId)profileIds.add(type.providerProfileId);}for(const profileId of profileIds)this.providerConfig.createProfileAdapter(profileId,config.provider);}
+    const sourceSearch = this.sourceSearchConfig(input, scenario);
+    const config:RunConfig={scenarioId,seed:input.seed??scenario.defaultSeed,mode,mockProfile,rosterSize:scenario.delegations.length,sourceSearch,...(mockScripting?{mockScripting}:{}),...(effectiveDelegateModels ? { delegateModels: effectiveDelegateModels } : {}),...(effectiveRoleModels ? { roleModels: effectiveRoleModels } : {}),provider:{id:canonicalId,endpoint:profile.endpoint,credentialSource:profile.credentialSource,...(provider.credentialProfileId?{credentialProfileId:provider.credentialProfileId}:{}),...(customProviderSnapshot?{customProvider: customProviderSnapshot}:{}),model:provider.model??input.model??defaults.model,reasoningEffort:provider.reasoningEffort??input.reasoningEffort??defaults.reasoningEffort,timeoutSeconds:provider.timeoutSeconds??defaults.timeoutSeconds,opportunityTimeoutSeconds:provider.opportunityTimeoutSeconds??defaults.opportunityTimeoutSeconds,concurrency:provider.concurrency??defaults.concurrency,maxAttempts:provider.maxAttempts??scenario.runDefaults.providerResilience.maxAttempts,streamingIdleTimeoutSeconds:provider.streamingIdleTimeoutSeconds??scenario.runDefaults.providerResilience.streamingIdleTimeoutSeconds},limits,messaging,diplomacy};if(mode==='provider'){await this.providerConfig.ensureProviderProbe(config);const profileIds=new Set<string>();for(const delegateProfile of scenario.delegateProfiles){const type=scenario.delegationTypes.find((entry)=>entry.id===delegateProfile?.delegationTypeId);if(type?.providerProfileId)profileIds.add(type.providerProfileId);}for(const profileId of profileIds)this.providerConfig.createProfileAdapter(profileId,config.provider);}
     // §15.1: the ENTIRE bootstrap — run records, scenario sources + FTS,
     // preparation sessions, initial procedural snapshot, and (when given) the
     // create-run idempotency record — commits in ONE store transaction. No
@@ -216,11 +223,25 @@ export class RunLifecycleService {
     return this.createIdempotency.create(commandId, input);
   }
 
+  private sourceSearchConfig(input: CreateRunInput, scenario: import('../../scenario/src/index.js').Scenario): import('../../contracts/src/index.js').SourceSearchRunConfig {
+    const requested = input.sourceSearch ?? { mode: 'lexical_only' as const };
+    if (requested.mode === 'lexical_only') return requested;
+    if (!this.sourceIndex) return requested;
+    if (requested.modelFingerprint !== this.sourceIndex.model.fingerprint) {
+      throw new ConflictError('The requested embedding model does not match the active bundled model.', 'semantic_model_mismatch');
+    }
+    const status = this.sourceIndex.statusForScenario(scenario);
+    if (status.state !== 'ready') {
+      throw new ConflictError('The scenario source index is not ready. Index it first or start with lexical-only search.', 'semantic_index_incomplete');
+    }
+    return requested;
+  }
+
   private engineFor(config:RunConfig, explicitApiKey?: string, runId?: string):SimulationEngine {
     if (this.engineFactory) return this.engineFactory(config);
-    if (config.mode === 'mock') return new SimulationEngine(this.store, new DeterministicMockAdapter(config.mockProfile, { ...(config.mockScripting ?? {}), ...(process.env.MUN_E2E_HOLD_SEED ? { holdSeed: process.env.MUN_E2E_HOLD_SEED, holdMs: Number(process.env.MUN_E2E_HOLD_MS ?? 3000) } : {}) }), this.spine, undefined, this.extensions, this.providerConfig);
+    if (config.mode === 'mock') return new SimulationEngine(this.store, new DeterministicMockAdapter(config.mockProfile, { ...(config.mockScripting ?? {}), ...(process.env.MUN_E2E_HOLD_SEED ? { holdSeed: process.env.MUN_E2E_HOLD_SEED, holdMs: Number(process.env.MUN_E2E_HOLD_MS ?? 3000) } : {}) }), this.spine, undefined, this.extensions, this.providerConfig, this.sourceSearch);
     const fallback = this.providerConfig.createAdapter(config.provider, explicitApiKey);
-    if (!runId) return new SimulationEngine(this.store, fallback, this.spine, undefined, this.extensions, this.providerConfig);
+    if (!runId) return new SimulationEngine(this.store, fallback, this.spine, undefined, this.extensions, this.providerConfig, this.sourceSearch);
     const scenario = this.store.scenario(runId);
     const routes = new Map<string, import('../../providers/src/types.js').ProviderAdapter>();
     const adapters = new Map<string, import('../../providers/src/types.js').ProviderAdapter>();
@@ -232,7 +253,7 @@ export class RunLifecycleService {
       if (!adapter) { adapter = this.providerConfig.createProfileAdapter(type.providerProfileId, config.provider); adapters.set(type.providerProfileId, adapter); }
       routes.set(delegate.id, adapter);
     }
-    return new SimulationEngine(this.store, new DelegationRoutingAdapter(fallback, routes), this.spine, undefined, this.extensions, this.providerConfig);
+    return new SimulationEngine(this.store, new DelegationRoutingAdapter(fallback, routes), this.spine, undefined, this.extensions, this.providerConfig, this.sourceSearch);
   }
   private engine(run:RunView):SimulationEngine { const cached=this.engines.get(run.id);if(cached)return cached;const engine=this.engineFor(run.config,undefined,run.id);this.engines.set(run.id,engine);return engine; }
 

@@ -20,6 +20,7 @@ import { DEFAULT_JUDGE_PROMPT, judgeProgressSurvey, judgeSystemPrompt, monitorRe
 import { resolveMonitorConfig } from './monitor-defaults.js';
 import { assertActive, toExecutionError } from '../execution.js';
 import { DelegateToolExecutor } from '../tool-executor.js';
+import type { HybridSourceSearch } from '../source-search/hybrid-source-search.js';
 import type { RuntimeEventService } from '../runtime-event-service.js';
 import type { AttemptContext } from './attempt-lifecycle.js';
 import type { TraceLifecycleService } from './trace-lifecycle.js';
@@ -49,6 +50,7 @@ export class ProviderInvocationService {
     private readonly trace: TraceLifecycleService,
     private readonly extensions?: HarnessExtensionRegistry,
     providerConfig?: ProviderConfigurationService,
+    private readonly sourceSearch?: Pick<HybridSourceSearch, 'search'>,
   ) {
     this.catalog = toolCatalogView(this.extensions);
     this.providerConfig = providerConfig;
@@ -312,8 +314,8 @@ export class ProviderInvocationService {
     return { messages, preparationTask };
   }
 
-  executeReadOnlyTool(run: RunView, delegate: DelegateView, call: ToolCallInput, links?: ActivityLinks, stagedWrites?: Array<{ kind: 'research' | 'notebook'; content: string; codePoints: number }>): ToolResult {
-    const tools = new DelegateToolExecutor(this.store, run.id, delegate.id, links, stagedWrites);
+  async executeReadOnlyTool(run: RunView, delegate: DelegateView, call: ToolCallInput, links?: ActivityLinks, stagedWrites?: Array<{ kind: 'research' | 'notebook'; content: string; codePoints: number }>): Promise<ToolResult> {
+    const tools = new DelegateToolExecutor(this.store, run.id, delegate.id, links, stagedWrites, this.sourceSearch);
     switch (call.name) {
       case 'search_sources': return tools.searchSources({ query: String(call.arguments.query), maxResults: Number(call.arguments.max_results) });
       case 'read_source': return tools.readSource({ sourceId: String(call.arguments.source_id), chunkIndex: Number(call.arguments.chunk_index) });

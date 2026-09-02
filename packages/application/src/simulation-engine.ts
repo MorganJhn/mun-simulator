@@ -26,6 +26,7 @@ import { ScheduledSessionService } from './scheduled-session-service.js';
 import { delegationHasRight } from '../../domain/src/scenario-policy.js';
 import type { HarnessExtensionRegistry } from '../../extensions/src/index.js';
 import type { ProviderConfigurationService } from './provider-configuration.js';
+import type { HybridSourceSearch } from './source-search/hybrid-source-search.js';
 import { RollCallService } from './roll-call-service.js';
 import { GslService } from './gsl-service.js';
 type State = ProceduralState;
@@ -45,7 +46,7 @@ export class SimulationEngine {
   private readonly spine: RuntimeEventService;
   readonly rollCall: RollCallService;
   readonly gsl: GslService;
-  constructor(private readonly store: HarnessDatabase, private readonly provider: ProviderAdapter, spine?: RuntimeEventService, documents: DocumentRepository = new SqliteDocumentRepository(store.db), extensions?: HarnessExtensionRegistry, providerConfig?: ProviderConfigurationService) {
+  constructor(private readonly store: HarnessDatabase, private readonly provider: ProviderAdapter, spine?: RuntimeEventService, documents: DocumentRepository = new SqliteDocumentRepository(store.db), extensions?: HarnessExtensionRegistry, providerConfig?: ProviderConfigurationService, private readonly sourceSearch?: Pick<HybridSourceSearch, 'search'>) {
     this.documents = documents;
     this.delegateControl = new DelegateControlService(store, { currentStepId: (runId) => store.latestCommittedStepId(runId) });
     // §8: a standalone spine (worker process, no polling) fans deliveries
@@ -53,7 +54,7 @@ export class SimulationEngine {
     // poller owns projection for cross-process SSE delivery.
     const eventStore = new SqliteRuntimeEventStore(store.db);
     this.spine = spine ?? new RuntimeEventService(eventStore, new SqliteRuntimeDeliveryBroker(eventStore), store);
-    this.executor = new ActivityExecutor(store, this.spine, provider, this.delegateControl, extensions, providerConfig);
+    this.executor = new ActivityExecutor(store, this.spine, provider, this.delegateControl, extensions, providerConfig, this.sourceSearch);
     this.committer = new StepCommitter(store, this.executor);
     this.chairCommands = new ChairCommandService(store, documents);
     this.scheduledSessions = new ScheduledSessionService(store);

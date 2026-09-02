@@ -123,6 +123,13 @@ const cursorOf = (moment: StreamMoment): MomentCursor => ({ firstStreamSeq: mome
  * ControlService, RunCoordinator, DocumentService) and keeps the public facade:
  * every legacy method delegates to the owning service, so no caller changes.
  */
+export interface HarnessApplicationOptions {
+  engineFactory?: (config: RunConfig) => SimulationEngine;
+  pollIntervalMs?: number;
+  extensions?: HarnessExtensionRegistry;
+  embeddingRuntime?: EmbeddingRuntime;
+}
+
 export class HarnessApplication {
   readonly events = new EventEmitter();
   /** Durable runtime event spine: append + in-process fanout (§10). */
@@ -172,7 +179,7 @@ export class HarnessApplication {
   readonly sourceIndex: SourceIndexCoordinator;
   readonly sourceSearch: HybridSourceSearch;
   private readonly scenarioRoot: string;
-  constructor(readonly store: HarnessDatabase, scenarioRoot: string, exportRoot: string, delivery?: RuntimeDeliveryBroker, options?: { engineFactory?: (config: RunConfig) => SimulationEngine; pollIntervalMs?: number; extensions?: HarnessExtensionRegistry; embeddingRuntime?: EmbeddingRuntime }) {
+  constructor(readonly store: HarnessDatabase, scenarioRoot: string, exportRoot: string, delivery?: RuntimeDeliveryBroker, options?: HarnessApplicationOptions) {
     // cursor, projection application for delivery, and ordered fanout; the
     // polling service only discovers durable tails for active/subscribed
     // runs and asks the broker to catch them up.
@@ -207,7 +214,7 @@ export class HarnessApplication {
     this.catalog = new CatalogService(store, this.providerConfig);
     this.exports = new ExportService(store, exportRoot);
     this.diagnostics = new DiagnosticsQueryService(store, scenarioRoot, exportRoot, this.extensions);
-    this.runs = new RunLifecycleService(store, scenarioRoot, this.spine, this.control, this.recovery, this.leases, this.providerConfig, { ...(options?.engineFactory === undefined ? {} : { engineFactory: options.engineFactory }), extensions: this.extensions });
+    this.runs = new RunLifecycleService(store, scenarioRoot, this.spine, this.control, this.recovery, this.leases, this.providerConfig, { ...(options?.engineFactory === undefined ? {} : { engineFactory: options.engineFactory }), extensions: this.extensions, sourceIndex: this.sourceIndex, sourceSearch: this.sourceSearch });
     this.coordinator = new RunCoordinator(store, this.control, this.leases, (runId, opts) => this.runs.advanceOneStep(runId, opts));
     this.runs.attachCoordinator(this.coordinator);
     this.participation = new ParticipationFacade(store, this.spine, this.runs);

@@ -17,6 +17,7 @@ import { settleActivities, STOP_NOW_REASON, type ActivitySettlement } from './ex
 import type { RuntimeEventService } from './runtime-event-service.js';
 import type { HarnessExtensionRegistry } from '../../extensions/src/index.js';
 import type { ProviderConfigurationService } from './provider-configuration.js';
+import type { HybridSourceSearch } from './source-search/hybrid-source-search.js';
 import type { ProviderAdapter, ProviderCallResult, ProviderMessage } from '../../providers/src/index.js';
 import type { DelegateControlService } from './delegate-control-service.js';
 import { AttemptLifecycleService, type AttemptContext } from './execution/attempt-lifecycle.js';
@@ -55,6 +56,7 @@ export class ActivityExecutor {
     private readonly delegateControl: DelegateControlService | undefined = undefined,
     extensions?: HarnessExtensionRegistry,
     providerConfig?: ProviderConfigurationService,
+    private readonly sourceSearch?: Pick<HybridSourceSearch, 'search'>,
   ) {
     const repo = new SqliteActivityRepository(store.db);
     const documents = new SqliteDocumentRepository(store.db);
@@ -68,7 +70,7 @@ export class ActivityExecutor {
     this.attempts = attempts;
     this.memory = new MemoryWriteService(store, spine);
     this.prompts = new PromptContextBuilder(store, documents, () => this.roomContextOverride);
-    this.providerInvocation = new ProviderInvocationService(store, spine, provider, this.trace, extensions, providerConfig);
+    this.providerInvocation = new ProviderInvocationService(store, spine, provider, this.trace, extensions, providerConfig, this.sourceSearch);
     // The tool-loop↔participation cycle is broken the same way: the loop
     // opens windows through a call-time callback into this service.
     let participation!: ParticipationExecutionService;
@@ -250,7 +252,7 @@ export class ActivityExecutor {
     return this.toolLoop.safeResolution(reason, opportunityId);
   }
 
-  executeReadOnlyTool(run: RunView, delegate: DelegateView, call: ToolCallInput, links?: ActivityLinks): ToolResult {
+  executeReadOnlyTool(run: RunView, delegate: DelegateView, call: ToolCallInput, links?: ActivityLinks): Promise<ToolResult> {
     return this.providerInvocation.executeReadOnlyTool(run, delegate, call, links);
   }
 

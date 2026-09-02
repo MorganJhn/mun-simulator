@@ -18,6 +18,7 @@ export type CreateRunInput = {
   mockScripting?: Record<string, unknown>;
   delegateModels?: Record<string, string>;
   roleModels?: { chair?: string; monitor?: string };
+  sourceSearch?: { mode: 'lexical_only' } | { mode: 'adaptive_hybrid'; modelFingerprint: string };
 };
 
 

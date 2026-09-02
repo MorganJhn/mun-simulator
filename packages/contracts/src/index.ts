@@ -1,3 +1,4 @@
+export * from './source-search.js';
 export * from './run.js';
 export * from './motions.js';
 export * from './chair.js';

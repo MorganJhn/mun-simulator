@@ -264,7 +264,8 @@ export class HarnessDatabase {
   /** Phase B (§11): atomic control-row check for attempt activation. */
   controlPermitsAttemptOpening(runId: string, expectRunning: boolean, authority?: { owner: string; epoch: number }): boolean  { return this.control.controlPermitsAttemptOpening(runId, expectRunning, authority); }
   insertSourceAccess(id: string, runId: string, delegateId: string, sessionId: string | null, kind: string, query: string, resultIdsJson: string, stepAttemptId: string | null, activityId: string | null, recordState: 'staged' | 'committed' | 'abandoned', createdAt: string): void  { return this.scenarios.insertSourceAccess(id, runId, delegateId, sessionId, kind, query, resultIdsJson, stepAttemptId, activityId, recordState, createdAt); }
-  searchSources(runId: string, ftsQuery: string, maxResults: number): Array<{ source_id: string; title: string; chunk_index: number; text: string }>  { return this.scenarios.searchSources(runId, ftsQuery, maxResults); }
+  searchSourcesLexical(runId: string, ftsQuery: string, limit: number): Array<{ source_id: string; title: string; chunk_index: number; text: string; rank: number }>  { return this.scenarios.searchSourcesLexical(runId, ftsQuery, limit); }
+  searchSources(runId: string, ftsQuery: string, maxResults: number): Array<{ source_id: string; title: string; chunk_index: number; text: string; rank: number }>  { return this.scenarios.searchSources(runId, ftsQuery, maxResults); }
   readSourceChunk(runId: string, sourceId: string, chunkIndex: number): { text: string; title: string } | undefined  { return this.scenarios.readSourceChunk(runId, sourceId, chunkIndex); }
   traceInvocations(runId: string): unknown[]  { return this.invocations.traceInvocations(runId); }
   traceSessions(runId: string): unknown[]  { return this.memory.traceSessions(runId); }
@@ -397,6 +398,7 @@ export {
   SqliteTraceRepository,
   SqliteWorkerLeaseRepository,
 } from './repositories.js';
+export type { LexicalSourceRow } from './scenario-repository.js';
 export type { Sqlite as SqliteConnection } from './repositories.js';
 export { encodeMomentCursor, decodeMomentCursor } from './repositories.js';
 export { IdentityRepository, IDENTITY_NAMESPACES } from './identity-repository.js';

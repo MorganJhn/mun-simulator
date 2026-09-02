@@ -113,6 +113,7 @@ export class SqliteDatabaseKernel {
     75: '075_increase_settings_store_length.sql',
     76: '076_roll_call.sql',
     77: '077_gsl.sql',
+    78: '078_adaptive_hybrid_source_search.sql',
   };
 
   private applyMigrations(): void {

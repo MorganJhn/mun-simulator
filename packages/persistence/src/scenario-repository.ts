@@ -8,6 +8,14 @@
 import { normalizeConferenceSchedule, normalizeDraftResolutionPolicy, type Scenario } from '../../scenario/src/index.js';
 import type { Sqlite } from './repositories.js';
 
+export type LexicalSourceRow = {
+  source_id: string;
+  title: string;
+  chunk_index: number;
+  text: string;
+  rank: number;
+};
+
 export class ScenarioRepository {
   constructor(
     private readonly db: Sqlite,
@@ -21,7 +29,24 @@ export class ScenarioRepository {
 
   sourceDocuments(snapshotId: string): Array<{ id: string; title: string; text: string; hash: string }> { return this.db.prepare('SELECT id,title,text,hash FROM source_documents WHERE scenario_snapshot_id=? ORDER BY id').all(snapshotId) as Array<{ id: string; title: string; text: string; hash: string }>; }
 
-  searchSources(runId: string, ftsQuery: string, maxResults: number): Array<{ source_id: string; title: string; chunk_index: number; text: string }> { return this.db.prepare('SELECT source_documents.id AS source_id,source_documents.title,source_chunks.chunk_index,source_chunks.text FROM source_chunks_fts JOIN source_chunks ON source_chunks.id=source_chunks_fts.chunk_id JOIN source_documents ON source_documents.id=source_chunks.source_document_id JOIN runs ON runs.scenario_snapshot_id=source_documents.scenario_snapshot_id WHERE runs.id=? AND source_chunks_fts MATCH ? ORDER BY source_documents.id,source_chunks.chunk_index LIMIT ?').all(runId, ftsQuery, maxResults) as Array<{ source_id: string; title: string; chunk_index: number; text: string }>; }
+  searchSourcesLexical(runId: string, ftsQuery: string, limit: number): LexicalSourceRow[] {
+  return this.db.prepare(`
+    SELECT source_documents.id AS source_id,
+           source_documents.title,
+           source_chunks.chunk_index,
+           source_chunks.text,
+           bm25(source_chunks_fts, 0.0, 4.0, 1.0) AS rank
+    FROM source_chunks_fts
+    JOIN source_chunks ON source_chunks.id = source_chunks_fts.chunk_id
+    JOIN source_documents ON source_documents.id = source_chunks.source_document_id
+    JOIN runs ON runs.scenario_snapshot_id = source_documents.scenario_snapshot_id
+    WHERE runs.id = ? AND source_chunks_fts MATCH ?
+    ORDER BY rank ASC, source_documents.id ASC, source_chunks.chunk_index ASC
+    LIMIT ?
+  `).all(runId, ftsQuery, limit) as LexicalSourceRow[];
+}
+
+  searchSources(runId: string, ftsQuery: string, maxResults: number): Array<{ source_id: string; title: string; chunk_index: number; text: string; rank: number }> { return this.searchSourcesLexical(runId, ftsQuery, maxResults); }
 
   readSourceChunk(runId: string, sourceId: string, chunkIndex: number): { text: string; title: string } | undefined { return this.db.prepare('SELECT source_chunks.text,source_documents.title FROM source_chunks JOIN source_documents ON source_documents.id=source_chunks.source_document_id JOIN runs ON runs.scenario_snapshot_id=source_documents.scenario_snapshot_id WHERE runs.id=? AND source_documents.id LIKE ? AND source_chunks.chunk_index=?').get(runId, `%_${sourceId}`, chunkIndex) as { text: string; title: string } | undefined; }
 

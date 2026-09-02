@@ -62,15 +62,20 @@ export class RunRepository {
       // Scenario source documents, chunks, and FTS rows (§15.1).
       const sourceInsert = this.db.prepare('INSERT OR IGNORE INTO source_documents(id,scenario_snapshot_id,title,text,hash) VALUES(?,?,?,?,?)');
       const chunkInsert = this.db.prepare('INSERT OR IGNORE INTO source_chunks(id,source_document_id,chunk_index,text,start_offset,end_offset) VALUES(?,?,?,?,?,?)');
-      const fts = this.db.prepare('INSERT INTO source_chunks_fts(chunk_id,text) VALUES(?,?)');
+      const fts = this.db.prepare('INSERT INTO source_chunks_fts(chunk_id,title,text) VALUES(?,?,?)');
       for (const source of input.scenario.sources) {
         sourceInsert.run(`src_${input.snapshotId}_${source.id}`, input.snapshotId, source.title, source.text, source.hash);
-        let offset = 0;
         for (const chunk of source.chunks) {
           const id = `chunk_${input.snapshotId}_${source.id}_${chunk.index}`;
-          chunkInsert.run(id, `src_${input.snapshotId}_${source.id}`, chunk.index, chunk.text, offset, offset + chunk.text.length);
-          fts.run(id, chunk.text);
-          offset += chunk.text.length;
+          chunkInsert.run(
+            id,
+            `src_${input.snapshotId}_${source.id}`,
+            chunk.index,
+            chunk.text,
+            chunk.startOffset,
+            chunk.endOffset,
+          );
+          fts.run(id, source.title, chunk.text);
         }
       }
       // Preparation sessions (§15.1).

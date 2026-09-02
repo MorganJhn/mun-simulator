@@ -97,6 +97,10 @@ const MIGRATIONS = [
   '072_command_reservations.sql',
   '073_preparation_delegate_activity.sql',
   '074_preparation_unverified_round.sql',
+  '075_increase_settings_store_length.sql',
+  '076_roll_call.sql',
+  '077_gsl.sql',
+  '078_adaptive_hybrid_source_search.sql',
 ];
 
 const sha256Hex = (text: string): string => createHash('sha256').update(text).digest('hex');
@@ -454,6 +458,34 @@ describe('schema migrations', () => {
     reopened.close();
   });
 
+
+  it('v77 database upgrades to 078 with ranked FTS and semantic schema', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-mig-078-'));
+    const dbPath = join(root, 'db.sqlite');
+    const legacy = applyUpTo(dbPath, 77);
+    // Seed a source so FTS backfill has a row to migrate.
+    legacy.prepare('INSERT INTO scenario_snapshots(id,scenario_id,content_json,hash,created_at) VALUES(?,?,?,?,?)').run('snap_078', 'smoke-paros', CONTENT, SNAP_HASH, TS);
+    legacy.prepare('INSERT INTO source_documents(id,scenario_snapshot_id,title,text,hash) VALUES(?,?,?,?,?)').run('src_078', 'snap_078', 'Title 078', 'hello world plastic waste', 'hash078');
+    legacy.prepare('INSERT INTO source_chunks(id,source_document_id,chunk_index,text,start_offset,end_offset) VALUES(?,?,?,?,?,?)').run('chunk_078', 'src_078', 0, 'hello world', 0, 11);
+    legacy.prepare('INSERT INTO source_chunks_fts(chunk_id,text) VALUES(?,?)').run('chunk_078', 'hello world');
+    legacy.close();
+
+    const store = new HarnessDatabase(dbPath);
+    expect(store.schemaVersion()).toBe(78);
+    const tableNames = (store.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>).map((r) => r.name);
+    expect(tableNames).toEqual(expect.arrayContaining([
+      'embedding_vectors',
+      'source_embedding_segments',
+      'scenario_source_index_state',
+    ]));
+    const ftsColumns = (store.db.prepare("SELECT name FROM pragma_table_info('source_chunks_fts')").all() as Array<{ name: string }>).map((r) => r.name);
+    expect(ftsColumns).toEqual(['chunk_id', 'title', 'text']);
+    // FTS backfill preserved title/text.
+    const ftsRow = store.db.prepare('SELECT chunk_id,title,text FROM source_chunks_fts WHERE chunk_id=?').get('chunk_078') as { chunk_id: string; title: string; text: string };
+    expect(ftsRow).toMatchObject({ chunk_id: 'chunk_078', title: 'Title 078', text: 'hello world' });
+    store.close();
+  });
+
 describe('legacy motion backfill repair (§remediation Part VI)', () => {
   /** runs + legacy motions on a pre-21 schema (migration 21's JS backfill
    * has not run yet). */
@@ -516,7 +548,7 @@ describe('legacy motion backfill repair (§remediation Part VI)', () => {
     expect(rows.find((row) => row.id === motionB)?.created_at).toBe('2025-06-01T00:00:00.000Z');
     expect(rows.find((row) => row.id === 'mot_native_0000000005_000001')?.created_at).toBe('2026-02-02T00:00:00.000Z');
     expect(store.db.pragma('foreign_key_check')).toHaveLength(0);
-    expect(store.schemaVersion()).toBe(74);
+    expect(store.schemaVersion()).toBe(78);
     store.close();
   });
 });

@@ -37,6 +37,8 @@ import { GslService } from './gsl-service.js';
 export { CreateRunIdempotency } from './create-run-idempotency.js';
 export { RollCallService } from './roll-call-service.js';
 export { GslService } from './gsl-service.js';
+export { SourceIndexCoordinator } from './source-search/source-index-coordinator.js';
+export type { SourceIndexService } from './source-search/source-index-coordinator.js';
 export { RunLifecycleService } from './run-lifecycle.js';
 export type { CreateRunInput } from './run-lifecycle.js';
 export { ProviderConfigurationService } from './provider-configuration.js';

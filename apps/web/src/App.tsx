@@ -312,6 +312,9 @@ export function App() {
         workspaceFamily(targetRunId, 'stream-page'),
       ];
       for (const key of keys) void queryClient.invalidateQueries({ queryKey: key });
+      // "Open conference" fires play_next from the preparation screen —
+      // take the user to the conference screen on success (no-op if there).
+      if (type === 'play_next') navigate('conference');
     } catch (error) {
       setCommandError(error instanceof Error ? error.message : 'The command did not complete.');
     } finally {

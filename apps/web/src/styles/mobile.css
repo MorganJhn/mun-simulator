@@ -137,3 +137,118 @@ body[data-mobile-more='open'] .side-sheet {
 /* Task 3: the shells share one pageContent render — no nested .app-shell, so
  * no wrapper overrides. Content-page rules land in later tasks. */
 .mobile-shell__content > main { min-height: 100%; }
+
+/* Task 4: mobile library pages (Runs + Scenarios + TemplateManager).
+ * CSS-ONLY single-column presentation reusing the same components — zero
+ * content forks. Page rules scope under .mobile-shell; portalled sheets
+ * (SideSheet renders into document.body) scope via body:has(.mobile-shell)
+ * so desktop is untouched. The More action-sheet keeps its Task 2/3
+ * bottom-dock geometry: every full-screen sheet rule excludes
+ * body[data-mobile-more='open'] (the attribute the shell sets while More
+ * is open). Filter selects wrap instead of scrolling: the strict
+ * zero-overflow probe flags offscreen scrolled content, so wrapping wins. */
+
+/* Single-column page frame. */
+.mobile-shell .route-page__inner { max-width: none; padding: 16px 12px 40px; }
+.mobile-shell .runs-page { max-width: none; min-width: 0; }
+.mobile-shell .scenario-route { min-width: 0; overflow-x: clip; }
+.mobile-shell .mobile-shell__content { overflow-x: clip; }
+.mobile-shell code, .mobile-shell pre { overflow-wrap: anywhere; }
+
+/* Stat chips -> 3 compact cards. */
+.mobile-shell .start-head { flex-direction: column; align-items: stretch; gap: 12px; padding-bottom: 14px; }
+.mobile-shell .start-head__stats { width: 100%; }
+.mobile-shell .start-head__stats > div { flex: 1 1 0; min-width: 0; padding: 6px 8px; }
+.mobile-shell .start-head__stats dd { font-size: 14px; }
+
+/* Start actions: single column whatever the exact width. */
+.mobile-shell .start-actions { grid-template-columns: 1fr; }
+.mobile-shell .start-actions__secondary { border-left: 0; border-top: 1px solid var(--line); }
+.mobile-shell .start-action--primary { min-height: 132px; }
+
+/* Scenario library: full-width rows (no hover-only affordances on touch). */
+.mobile-shell .scenario-library__row { grid-template-columns: 32px minmax(0, 1fr) 30px 30px; }
+.mobile-shell .scenario-library__row p,
+.mobile-shell .scenario-library__row .scenario-library__count { display: none; }
+.mobile-shell .scenario-library__row .btn { opacity: 1; }
+
+/* Filters: search takes its own row, selects wrap at >=44px targets. */
+.mobile-shell .runs-page .toolbar { align-items: stretch; }
+.mobile-shell .runs-page .toolbar__left { flex-wrap: wrap; }
+.mobile-shell .runs-filter { flex: 1 1 100%; min-width: 0; max-width: none; }
+.mobile-shell .runs-select { flex: 1 1 140px; min-width: 0; min-height: 44px; }
+
+/* Runs data-table -> stacked run cards. At mobile widths the md/lg columns
+ * are already hidden, so the visible cells are run, status, phase, action,
+ * more (in DOM order): title spans full width, status/phase sit inline,
+ * the action pair docks right. */
+.mobile-shell .runs-table .data-table-wrap { overflow: visible; border: 0; background: transparent; }
+.mobile-shell .runs-table .data-table { display: flex; flex-direction: column; gap: 10px; }
+.mobile-shell .runs-table .data-table__head { display: none; }
+.mobile-shell .runs-table .data-table__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-height: 0;
+  padding: 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.mobile-shell .runs-table .data-table__cell { min-width: 0; padding: 0; overflow: visible; white-space: normal; }
+.mobile-shell .runs-table .data-table__cell:first-child { flex: 1 1 100%; }
+.mobile-shell .runs-table .data-table__cell:nth-last-child(2) { margin-left: auto; }
+.mobile-shell .run-actions .btn, .mobile-shell .run-more .btn { min-width: 44px; min-height: 44px; }
+
+/* Library sheets full-screen (CreateRunSheet / RunDetailsSheet). */
+body:has(.mobile-shell):not([data-mobile-more='open']) .side-sheet {
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100dvw !important;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
+body:has(.mobile-shell) .side-sheet__footer { flex-wrap: wrap; }
+body:has(.mobile-shell) .side-sheet__footer .btn { min-height: 44px; }
+
+/* Create-run sheet innards: stack what the <=620px rules don't already. */
+body:has(.mobile-shell) .create-seed { flex-direction: column; align-items: stretch; }
+body:has(.mobile-shell) .create-seed .btn { min-height: 44px; }
+body:has(.mobile-shell) .create-templates__grid { grid-template-columns: 1fr; }
+body:has(.mobile-shell) .create-role-grid { grid-template-columns: 1fr; }
+body:has(.mobile-shell) .create-delegate-row { grid-template-columns: 28px minmax(0, 1fr) auto; }
+body:has(.mobile-shell) .create-delegate-row select { grid-column: 2 / -1; min-height: 40px; }
+
+/* TemplateManager is already fixed inset-0; collapse its desktop grids. */
+.mobile-shell .template-library { width: auto; margin: 0; padding: 16px 12px 48px; }
+.mobile-shell .template-library__header { flex-wrap: wrap; gap: 8px; min-height: 0; padding: 10px 12px; }
+.mobile-shell .template-library__header h1 { font-size: 20px; }
+.mobile-shell .template-library__row { grid-template-columns: 30px minmax(0, 1fr) auto 34px 34px; }
+.mobile-shell .template-studio { grid-template-columns: 1fr; overflow-y: auto; }
+.mobile-shell .template-studio__header { flex-wrap: wrap; gap: 8px; min-height: 0; padding: 8px 12px; }
+.mobile-shell .template-studio__subbar { flex-wrap: wrap; gap: 8px; min-height: 0; padding: 8px 12px; }
+.mobile-shell .template-studio__actions { flex-wrap: wrap; }
+.mobile-shell .template-paper-wrap { padding: 16px 12px 40px; }
+.mobile-shell .template-paper, .mobile-shell .template-paper--landscape { width: 100%; min-height: 0; transform: none; margin-bottom: 0; }
+/* The <=980px rule floats the inspector as an absolute overlay and scales
+ * the paper — on touch that panel covers the blocks it edits, so un-float
+ * it into a stacked full-width section. */
+.mobile-shell .template-inspector {
+  position: static;
+  width: auto;
+  border: 0;
+  border-top: 1px solid #bdbab1;
+  border-radius: 0;
+  box-shadow: none;
+}
+.mobile-shell .template-studio__notice { right: 12px; left: 12px; max-width: none; }
+/* Floating block tools dock bottom so they never cover the paper. */
+.mobile-shell .template-studio__floating-tools { left: 6px; top: auto; bottom: 12px; flex-direction: row; }
+.mobile-shell .template-studio__floating-tools span { width: 1px; height: auto; margin: 4px; }

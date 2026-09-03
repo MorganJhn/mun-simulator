@@ -205,3 +205,70 @@ test('Task 3 desktop: no MobileShell at 1360px, rail intact', async ({ page }) =
   await expect(page.locator('.mobile-shell')).toHaveCount(0);
   await expect(page.locator('.app-rail')).toBeVisible();
 });
+
+test('Task 4: library pages — create-run, run details, templates with zero overflow', async ({ page }) => {
+  const shell = page.locator('.mobile-shell');
+  const content = shell.locator('#main-content');
+
+  // Library page: single column, strict zero horizontal overflow.
+  await page.goto('/#runs');
+  await expect(shell).toBeVisible();
+  await expect(content.locator('.runs-page')).toBeVisible();
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: '/tmp/mobile-t4-runs.png' });
+  await expectNoHorizontalOverflow(page, 390, true);
+
+  // Create-run flow completable via UI (same 3-step + preflight as the
+  // createRun helper, with a screenshot of the full-screen review sheet).
+  await content.getByRole('button', { name: 'Create run' }).first().click();
+  const sheet = page.getByRole('dialog', { name: 'Create run' });
+  await expect(sheet).toBeVisible();
+  await sheet.getByRole('textbox', { name: 'Seed' }).fill('t4-mobile');
+  await sheet.getByRole('button', { name: 'Review run' }).click();
+  const review = page.getByRole('dialog', { name: 'Review run' });
+  await expect(review).toBeVisible();
+  await page.waitForTimeout(350); // let the sheet-in animation settle
+  await expectNoHorizontalOverflow(page, 390, true);
+  await page.screenshot({ path: '/tmp/mobile-t4-sheet.png' });
+  const created = page.waitForResponse((response) => response.url().endsWith('/api/v1/runs') && response.request().method() === 'POST' && response.status() === 201);
+  await review.getByRole('button', { name: 'Start preparation' }).click();
+  const preflight = page.getByRole('dialog', { name: 'Prepare source search' });
+  if (await preflight.waitFor({ state: 'visible', timeout: 10_000 }).then(() => true).catch(() => false)) {
+    await preflight.getByRole('button', { name: 'Start with lexical search only' }).click();
+  }
+  const response = await created;
+  expect(response.ok()).toBe(true);
+  await expect(page).toHaveURL(/#preparation$/);
+
+  // Run details opens from a stacked run card (row tap, no menu needed).
+  await page.goto('/#runs');
+  await expect(shell).toBeVisible();
+  await content.locator('.runs-table .data-table__row').first().click();
+  const details = page.getByRole('dialog', { name: 'Run details' });
+  await expect(details).toBeVisible();
+  await expect(details.getByText('Run status')).toBeVisible();
+  await page.waitForTimeout(350); // let the sheet-in animation settle
+  await expectNoHorizontalOverflow(page, 390, true);
+  await page.keyboard.press('Escape');
+  await expect(details).toBeHidden();
+
+  // Template editor usable: library -> draft studio -> block selected.
+  await content.getByRole('button', { name: 'Document templates' }).click();
+  const manager = page.getByRole('dialog', { name: 'Document template manager' });
+  await expect(manager).toBeVisible();
+  await page.waitForTimeout(350); // let the manager-in animation settle
+  await expectNoHorizontalOverflow(page, 390, true);
+  await manager.locator('.template-library__identity').first().click();
+  await expect(manager.getByRole('button', { name: 'Save template' })).toBeVisible();
+  await expect(manager.getByLabel('Template name')).toBeEnabled();
+  await manager.locator('.template-paper__block').first().click();
+  await expect(manager.locator('.template-inspector')).toContainText('Selected block');
+  await expectNoHorizontalOverflow(page, 390, true);
+  await manager.getByRole('button', { name: 'Library' }).click();
+  await manager.getByRole('button', { name: 'Close template manager' }).first().click();
+  await expect(manager).toBeHidden();
+
+  // Back on the library with the new run present: still zero overflow.
+  await expect(content.locator('.runs-page')).toBeVisible();
+  await expectNoHorizontalOverflow(page, 390, true);
+});

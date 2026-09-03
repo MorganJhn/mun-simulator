@@ -102,6 +102,12 @@ export class StepRepository {
       if (openActivities.n > 0) {
         throw new Error(`Step attempt ${next.attempt.id} commits with ${openActivities.n} non-terminal activities.`);
       }
+      // §4/§6 (moved in-txn from retired preflightCommit): an attempt with
+      // non-terminal trace nodes is fenced — the check must live inside the
+      // commit transaction, next to the activity check, not in an advisory
+      // pre-check that can be deleted again.
+      const openTrace = this.stmt("SELECT COUNT(*) AS n FROM activity_trace_nodes WHERE activity_id IN (SELECT id FROM activities WHERE step_attempt_id=?) AND status NOT IN ('completed','failed','cancelled','abandoned')").get(next.attempt.id) as { n: number };
+      if (openTrace.n > 0) throw Object.assign(new Error(`Commit fencing gate found open trace nodes for attempt ${next.attempt.id}.`), { code: 'stale_execution' });
       // §4.5: the attempt must have planned against the current authoritative state.
       const stateBeforeHash = sha256Canonical(this.runs.state(runId));
       if (attemptRow.state_before_hash !== null && attemptRow.state_before_hash !== stateBeforeHash) {

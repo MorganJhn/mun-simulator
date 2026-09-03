@@ -40,7 +40,7 @@ export function executeFencedSystemCommit(store: HarnessDatabase, leases: Sqlite
   // Phase-4: id + ordinal both come from the canonical generators — the same
   // DeterministicIdGenerator.stepAttemptId / nextAttemptOrdinal the engine
   // path uses (no fencedCommitId fork, no count-based ordinal).
-  const retryOrdinal = store.nextAttemptOrdinal(input.runId, run.stepSeq + 1, acquired.epoch);
+  const retryOrdinal = store.nextAttemptOrdinal(input.runId, run.stepSeq + 1);
   const attemptId = new DeterministicIdGenerator().stepAttemptId(input.runId, run.stepSeq + 1, acquired.epoch, retryOrdinal);
   try {
     const state = store.state(input.runId);

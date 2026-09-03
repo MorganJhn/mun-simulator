@@ -124,9 +124,14 @@ export class AttemptRepository {
 
   priorAttemptId(runId: string, intendedStepSeq: number, workerEpoch: number): string | undefined { return (this.db.prepare('SELECT id FROM step_attempts WHERE run_id=? AND intended_step_seq=? AND worker_epoch<=? ORDER BY worker_epoch DESC, retry_ordinal DESC, started_at DESC LIMIT 1').get(runId, intendedStepSeq, workerEpoch) as { id: string } | undefined)?.id; }
 
-  /** §5.3: 1-based retry ordinal within (run, step, fencing epoch). */
-  nextAttemptOrdinal(runId: string, intendedStepSeq: number, workerEpoch: number): number {
-    const row = this.db.prepare('SELECT COALESCE(MAX(retry_ordinal),0) AS n FROM step_attempts WHERE run_id=? AND intended_step_seq=? AND worker_epoch=?').get(runId, intendedStepSeq, workerEpoch) as { n: number };
+  /** Retry ordinal for a step: MAX(retry_ordinal)+1 over ALL prior attempts
+   * for (run_id, intended_step_seq), across worker epochs. The ordinal
+   * counts attempts for the step — never restarts per epoch (the old
+   * count-based fenced-commit formula agreed; per-epoch restart broke the
+   * DOC-02 ordinal-2 contract). Uniqueness is safe: the deterministic id
+   * also embeds the epoch. */
+  nextAttemptOrdinal(runId: string, intendedStepSeq: number): number {
+    const row = this.db.prepare('SELECT COALESCE(MAX(retry_ordinal),0) AS n FROM step_attempts WHERE run_id=? AND intended_step_seq=?').get(runId, intendedStepSeq) as { n: number };
     return row.n + 1;
   }
 

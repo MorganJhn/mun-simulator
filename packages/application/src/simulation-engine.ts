@@ -122,7 +122,7 @@ export class SimulationEngine {
       const workerEpoch = opts?.workerEpoch ?? this.nextWorkerEpoch(runId, run.stepSeq + 1);
       // §5.3: the fencing epoch stays constant for a coordinator loop; the
       // retry ordinal makes each retry's ids distinct.
-      const retryOrdinal = this.store.nextAttemptOrdinal(runId, run.stepSeq + 1, workerEpoch);
+      const retryOrdinal = this.store.nextAttemptOrdinal(runId, run.stepSeq + 1);
       // §Phase-4: the unmoderated handler plans over committed room facts;
       // the context is built once per advance and shared with the reducer.
       const activeSession = state.activeSession;
@@ -251,7 +251,7 @@ export class SimulationEngine {
         // the failed attempt's ownership (same lease epoch) and increments
         // the retry ordinal — never an implicit unfenced 'engine' attempt.
         const retryEpoch=opts?.workerEpoch!==undefined?(failedAttempt?.workerEpoch??opts.workerEpoch):this.nextWorkerEpoch(runId,run.stepSeq+1);
-        const retryOrdinal=this.store.nextAttemptOrdinal(runId,run.stepSeq+1,retryEpoch);
+        const retryOrdinal=this.store.nextAttemptOrdinal(runId,run.stepSeq+1);
         const plan=planCompaction(run,delegate,retryEpoch,retryOrdinal);
         try{
           const retryAttempt=this.executor.openAttempt(run,plan,{...(opts?.workerOwner!==undefined?{workerOwner:opts.workerOwner}:{}),...(opts?.signal!==undefined?{signal:opts.signal}:{}),...(opts?.controlGate!==undefined?{controlGate:opts.controlGate}:{})});

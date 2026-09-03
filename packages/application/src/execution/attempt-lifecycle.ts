@@ -100,11 +100,9 @@ export class AttemptLifecycleService {
     const attempt = this.store.attemptStatus(ctx.attemptId);
     if (attempt?.status !== 'running') return;
     const now = new Date().toISOString();
-    this.store.cancelAttempt(ctx.attemptId, now);
-    // §6.1: abandon staged records BEFORE settling activities, so no
-    // abandoned row can be relinked by a racing branch.
-    this.store.abandonAttemptRecords(ctx.runId, ctx.attemptId);
-    this.store.abandonAttemptInvocations(ctx.runId, ctx.attemptId);
+    // Phase-4: attempt row + staged children + active pointer settle through
+    // the ONE canonical path (reason persisted alongside the status).
+    this.store.settleAttempt(ctx.runId, ctx.attemptId, 'cancelled', { reason: 'stop_now', finishedAt: now });
     // §interrupt (§SIGINT): discard immediate observatory segments for this
     // attempt so incomplete streamed work never surfaces as if committed.
     // This is the rollback of the preparation observatory — the last
@@ -142,7 +140,6 @@ export class AttemptLifecycleService {
         payload: { activityId: activity.id, activityType: activity.activity_type, actorId: activity.actor_id, triggerType: activity.trigger_type },
       });
     }
-    this.store.clearActiveAttempt(ctx.runId, ctx.attemptId);
     this.emitAbandonedArtifacts(ctx);
     // §6.1: the terminal lifecycle event is emitted LAST, after every
     // staged record is abandoned and every activity is settled.
@@ -165,10 +162,9 @@ export class AttemptLifecycleService {
     const now = new Date().toISOString();
     // §9.4/§9.6.4: open trace nodes are abandoned with the attempt.
     for (const activity of this.store.openActivities(ctx.attemptId, ['scheduled','running','waiting'])) this.activityLifecycle.settleOpenNodes(ctx, activity.id, 'abandoned');
-    this.store.abandonAttempt(ctx.attemptId, now);
-    this.store.abandonAttemptRecords(ctx.runId, ctx.attemptId);
-    this.store.abandonAttemptInvocations(ctx.runId, ctx.attemptId);
-    this.store.clearActiveAttempt(ctx.runId, ctx.attemptId);
+    // Phase-4: attempt row + staged children + active pointer settle through
+    // the ONE canonical path (reason persisted alongside the status).
+    this.store.settleAttempt(ctx.runId, ctx.attemptId, 'abandoned', { reason, finishedAt: now });
     this.emitAbandonedArtifacts(ctx);
     this.spine.emit({
       runId: ctx.runId,
@@ -186,11 +182,11 @@ export class AttemptLifecycleService {
   /** §12.6: attempt failed; every open activity failed. Records stay linked for recovery. */
   failAttempt(ctx: AttemptContext, error: Error): void {
     const now = new Date().toISOString();
-    this.store.failAttempt(ctx.attemptId, now, JSON.stringify({ message: error.message }));
-    // §6.1: abandon staged records BEFORE settling activities, so no
+    // Phase-4: attempt row + staged children + active pointer settle through
+    // the ONE canonical path (reason persisted alongside the status).
+    // §6.1 order holds: staged records settle BEFORE activities below, so no
     // abandoned row can be relinked by a racing branch.
-    this.store.abandonAttemptRecords(ctx.runId, ctx.attemptId);
-    this.store.abandonAttemptInvocations(ctx.runId, ctx.attemptId);
+    this.store.settleAttempt(ctx.runId, ctx.attemptId, 'failed', { reason: error.message, failureJson: JSON.stringify({ message: error.message }), finishedAt: now });
     // §6.1: never-started scheduled activities settle as CANCELLED; only
     // branches that were already running when the attempt failed are failed.
     const scheduled = this.store.openActivities(ctx.attemptId, ['scheduled']);
@@ -228,7 +224,6 @@ export class AttemptLifecycleService {
         payload: { activityId: row.id, activityType: row.activity_type, actorId: row.actor_id, triggerType: row.trigger_type, error: { message: error.message } },
       });
     }
-    this.store.clearActiveAttempt(ctx.runId, ctx.attemptId);
     this.emitAbandonedArtifacts(ctx);
     // §6.1: the terminal lifecycle event is emitted LAST, after every
     // staged record is abandoned and every activity is settled.

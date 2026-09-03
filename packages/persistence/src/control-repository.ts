@@ -7,6 +7,7 @@
  */
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
 import { now } from './database.js';
+import { abandonStagedOperationsTx, restorePreparationAfterAbandonTx, settleStagedRecordsTx } from './attempt-repository.js';
 import type { Sqlite } from './repositories.js';
 
 export class ControlRepository {
@@ -97,21 +98,9 @@ export class ControlRepository {
    * COMMITTED round stay consumed (they were delivered), and a
    * conference-phase abandon must not resurrect them. */
   abandonAttemptRecords(runId: string, attemptId: string): void { this.transaction(()=>{
-    this.db.prepare("UPDATE provider_messages SET record_state='abandoned' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,attemptId);
-    this.db.prepare("UPDATE context_telemetry SET record_state='abandoned' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,attemptId);
-    this.db.prepare("UPDATE tool_calls SET record_state='abandoned' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,attemptId);
-    this.db.prepare("UPDATE committee_document_operations SET status='abandoned',record_state='abandoned' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,attemptId);
-    this.db.prepare("UPDATE source_accesses SET record_state='abandoned' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,attemptId);
-    // §13.1/§13.2: one attempt per run is an invariant (worker lease), so a
-    // preparation-phase abandon owns every 'working' status and every
-    // consumed intervention on the run.
-    // ponytail: if parallel per-delegate attempts ever exist, tag
-    // interventions with the attempt id and scope the restore to it.
-    const phase = (this.db.prepare('SELECT phase FROM runs WHERE id=?').get(runId) as { phase?: string } | undefined)?.phase;
-    if (phase === 'preparation') {
-      this.db.prepare("UPDATE preparation_delegate_states SET status='not_started',current_task=NULL,paused=0,updated_at=? WHERE run_id=? AND status='working'").run(now(), runId);
-      this.db.prepare("UPDATE preparation_task_states SET status='pending',updated_at=? WHERE run_id=? AND status='working'").run(now(), runId);
-      this.db.prepare("UPDATE preparation_interventions SET status='queued',consumed_at=NULL WHERE run_id=? AND status='consumed'").run(runId);
-    }
+    // Phase-4: staged-child abandonment runs through the shared registry.
+    settleStagedRecordsTx(this.db, runId, attemptId, 'abandoned');
+    abandonStagedOperationsTx(this.db, runId, attemptId);
+    restorePreparationAfterAbandonTx(this.db, runId, now());
   }); }
 }

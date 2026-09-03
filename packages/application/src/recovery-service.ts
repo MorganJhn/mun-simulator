@@ -68,11 +68,12 @@ export class RecoveryService {
       const finishedAt = now.toISOString();
       const abandonedActivities: string[] = decision.kind === 'abandon_running_attempt' ? this.store.openActivities(decision.attemptId, ['scheduled', 'running', 'waiting']).map((item) => item.id) : [];
       if (decision.kind === 'abandon_running_attempt') {
-        this.store.abandonAttempt(decision.attemptId, finishedAt);
+        // Phase-4: attempt row + staged children + active pointer settle
+        // through the ONE canonical path (recovery reason persisted
+        // alongside the status); activities/trace keep their own settlement.
+        this.store.settleAttempt(runId, decision.attemptId, 'abandoned', { reason: decision.reason, finishedAt });
         this.store.abandonAttemptActivities(runId, decision.attemptId);
         this.store.abandonAttemptTraceNodes(runId, decision.attemptId);
-        this.store.abandonAttemptInvocations(runId, decision.attemptId);
-        this.store.abandonAttemptRecords(runId, decision.attemptId);
       }
       this.repo.update(runId, { activeAttemptId: null, desiredState: 'paused', pauseAfterStep: false, stopRequested: false, remainingStepBudget: null });
       this.repo.setWorker(runId, null, control.workerEpoch, null, null);

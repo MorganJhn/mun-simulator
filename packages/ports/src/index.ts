@@ -120,7 +120,6 @@ export interface StepAttemptRow {
 export interface StepAttemptRepository {
   insert(attempt: StepAttemptRow): void;
   get(attemptId: string): StepAttemptRow | undefined;
-  updateStatus(attemptId: string, status: StepAttemptStatus, finishedAt: string, failureJson?: string | null): void;
   /** Record the stream range covered by the attempt (commit side). */
   setStreamRange(attemptId: string, lastStreamSeq: number): void;
   listByRun(runId: string): StepAttemptRow[];

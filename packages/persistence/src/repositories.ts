@@ -348,9 +348,6 @@ export class SqliteStepAttemptRepository implements StepAttemptRepository {
     const row = this.db.prepare('SELECT * FROM step_attempts WHERE id=?').get(attemptId) as Record<string, unknown> | undefined;
     return row ? this.mapRow(row) : undefined;
   }
-  updateStatus(attemptId: string, status: StepAttemptStatus, finishedAt: string, failureJson: string | null = null): void {
-    this.db.prepare('UPDATE step_attempts SET status=?,finished_at=?,failure_json=? WHERE id=?').run(status, finishedAt, failureJson, attemptId);
-  }
   setStreamRange(attemptId: string, lastStreamSeq: number): void {
     this.db.prepare('UPDATE step_attempts SET last_stream_seq=? WHERE id=?').run(lastStreamSeq, attemptId);
   }

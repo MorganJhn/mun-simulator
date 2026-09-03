@@ -48,4 +48,24 @@ describe('coordinator fence circuit breaker', () => {
       await app.close();
     }
   }, 30000);
+
+  it('persists fenced-vs-hold discard reasons alongside the status', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-discard-reason-'));
+    const store = new HarnessDatabase(join(root, 'db.sqlite'));
+    const app = new HarnessApplication(store, resolve(process.cwd(), 'tests/fixtures/scenarios'), join(root, 'exports'));
+    const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'discard-reason' });
+    const at = new Date().toISOString();
+    store.insertAttempt('sat_fenced_1', run.id, null, 1, 'preparation', 'procedural', 'running', 'worker-a', 1, 1, null, at, null, null);
+    store.insertAttempt('sat_hold_1', run.id, null, 1, 'preparation', 'procedural', 'running', 'worker-a', 1, 1, null, at, null, null, null, 2);
+    store.settleAttempt(run.id, 'sat_fenced_1', 'abandoned', { reason: 'Fencing: worker worker-a epoch 1 no longer holds the lease.', finishedAt: at });
+    store.settleAttempt(run.id, 'sat_hold_1', 'abandoned', { reason: 'gsl_awaiting', finishedAt: at });
+    const rows = store.db.prepare('SELECT id,status,discard_reason FROM step_attempts WHERE run_id=? ORDER BY id').all(run.id) as Array<{ id: string; status: string; discard_reason: string }>;
+    expect(rows).toHaveLength(2);
+    expect(rows.every((row) => row.status === 'abandoned')).toBe(true);
+    expect(rows[0]!.discard_reason).toMatch(/Fencing/);
+    expect(rows[1]!.discard_reason).toBe('gsl_awaiting');
+    expect(rows[0]!.discard_reason).not.toBe(rows[1]!.discard_reason);
+    store.close();
+    await app.close();
+  });
 });

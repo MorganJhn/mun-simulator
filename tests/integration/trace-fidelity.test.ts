@@ -155,14 +155,11 @@ describe('persisted trace fidelity (§9)', () => {
     const openBefore = store.db.prepare("SELECT COUNT(*) AS n FROM activity_trace_nodes WHERE run_id=? AND status IN ('pending','running')").get(run.id) as { n: number };
     expect(openBefore.n).toBeGreaterThan(0);
     // Recovery takes over: abandon the attempt, activities, trace nodes,
-    // invocations, and records (§9.6.4).
+    // invocations, and records (§9.6.4) — through the ONE canonical path.
     const attempt = store.db.prepare("SELECT id FROM step_attempts WHERE run_id=? AND status='running'").get(run.id) as { id: string };
-    store.abandonAttempt(attempt.id, new Date().toISOString());
+    store.settleAttempt(run.id, attempt.id, 'abandoned', { reason: 'worker_dead', finishedAt: new Date().toISOString() });
     store.abandonAttemptActivities(run.id, attempt.id);
     store.abandonAttemptTraceNodes(run.id, attempt.id);
-    store.abandonAttemptInvocations(run.id, attempt.id);
-    store.abandonAttemptRecords(run.id, attempt.id);
-    store.db.prepare('UPDATE run_control SET active_attempt_id = NULL WHERE run_id = ?').run(run.id);
     const rows = traceRows(store, run.id);
     expect(rows.some((row) => row.status === 'abandoned')).toBe(true);
     expect(rows.every((row) => ['completed', 'failed', 'cancelled', 'abandoned'].includes(row.status))).toBe(true);

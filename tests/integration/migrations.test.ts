@@ -104,6 +104,7 @@ const MIGRATIONS = [
   '079_source_embedding_index_state.sql',
   '080_abandon_orphaned_scheduled_activities.sql',
   '081_unify_execution_control.sql',
+  '082_attempt_discard_reason.sql',
 ];
 
 const sha256Hex = (text: string): string => createHash('sha256').update(text).digest('hex');
@@ -474,7 +475,7 @@ describe('schema migrations', () => {
     legacy.close();
 
     const store = new HarnessDatabase(dbPath);
-    expect(store.schemaVersion()).toBe(81);
+    expect(store.schemaVersion()).toBe(82);
     const tableNames = (store.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>).map((r) => r.name);
     expect(tableNames).toEqual(expect.arrayContaining([
       'embedding_vectors',
@@ -513,7 +514,7 @@ describe('schema migrations', () => {
     legacy.close();
 
     const store = new HarnessDatabase(dbPath);
-    expect(store.schemaVersion()).toBe(81);
+    expect(store.schemaVersion()).toBe(82);
     expect(store.semanticIndex.hasCompleteSource('complete-hash', 'model-a')).toBe(true);
     expect(store.semanticIndex.hasCompleteSource('partial-hash', 'model-a')).toBe(false);
     expect(store.semanticIndex.hasCompleteSource('empty-hash', 'model-a')).toBe(true);
@@ -536,7 +537,7 @@ describe('schema migrations', () => {
     legacy.close();
 
     const store = new HarnessDatabase(dbPath);
-    expect(store.schemaVersion()).toBe(81);
+    expect(store.schemaVersion()).toBe(82);
     const status = (id: string) => (store.db.prepare('SELECT status FROM activities WHERE id=?').get(id) as { status: string }).status;
     expect(status('act_orphan')).toBe('abandoned');
     expect(status('act_live')).toBe('scheduled');
@@ -606,7 +607,7 @@ describe('legacy motion backfill repair (§remediation Part VI)', () => {
     expect(rows.find((row) => row.id === motionB)?.created_at).toBe('2025-06-01T00:00:00.000Z');
     expect(rows.find((row) => row.id === 'mot_native_0000000005_000001')?.created_at).toBe('2026-02-02T00:00:00.000Z');
     expect(store.db.pragma('foreign_key_check')).toHaveLength(0);
-    expect(store.schemaVersion()).toBe(81);
+    expect(store.schemaVersion()).toBe(82);
     store.close();
   });
 });

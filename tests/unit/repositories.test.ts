@@ -107,7 +107,7 @@ describe('migrations', () => {
   it('applies all migration versions on a fresh database', () => {
     const store = openStore();
     const versions = (store.db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>).map((row) => row.version);
-    expect(versions).toEqual(Array.from({ length: 81 }, (_, index) => index + 1));
+    expect(versions).toEqual(Array.from({ length: 82 }, (_, index) => index + 1));
     for (const table of ['runtime_events', 'run_stream_sequences', 'step_attempts', 'activities', 'activity_trace_nodes', 'run_control', 'stream_moments', 'stream_projection_state', 'document_templates', 'run_timeline_branches', 'preparation_delegate_states', 'preparation_stream_segments', 'settings_store', 'run_identity_sequences', 'execution_control', 'agent_session_history_repairs', 'command_reservations']) {
       expect(store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)).toBeDefined();
     }
@@ -171,7 +171,7 @@ describe('migrations', () => {
     // Reopen: migrations 5-12 must reapply over the legacy data.
     const upgraded = new HarnessDatabase(path);
     const versions = (upgraded.db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>).map((row) => row.version);
-    expect(versions).toEqual(Array.from({ length: 81 }, (_, index) => index + 1));
+    expect(versions).toEqual(Array.from({ length: 82 }, (_, index) => index + 1));
     expect(upgraded.db.prepare('SELECT step_seq FROM resolution_steps WHERE id=?').get(`${runId}_step_000001`)).toMatchObject({ step_seq: 1 });
     upgraded.close();
   });
@@ -230,8 +230,9 @@ describe('SqliteStepAttemptRepository', () => {
     const runId = makeRun(store);
     const repo = new SqliteStepAttemptRepository(store.db);
     const attempt = makeAttempt(store, runId, 1, 1);
-    repo.updateStatus(attempt.id, 'committed', '2024-01-01T00:01:00.000Z');
-    repo.setStreamRange(attempt.id, 41);
+    // Phase-4: terminal transitions run through the ONE canonical path.
+    const stepId = makeStep(store, runId);
+    store.settleAttempt(runId, attempt.id, 'committed', { finishedAt: '2024-01-01T00:01:00.000Z', commit: { stepId, stepSeq: 1, lastStreamSeq: 41, workerOwner: 'worker-a', workerEpoch: 1, leaseExpiresAt: '2024-01-02T00:00:00.000Z', committedAt: '2024-01-01T00:01:00.000Z' } });
     const loaded = repo.get(attempt.id)!;
     expect(loaded.status).toBe('committed');
     expect(loaded.finishedAt).toBe('2024-01-01T00:01:00.000Z');

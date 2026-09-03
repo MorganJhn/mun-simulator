@@ -6,6 +6,99 @@
  * receiver changed (`this.db` stays the raw better-sqlite3 connection).
  */
 import type { Sqlite } from './repositories.js';
+import { now } from './database.js';
+
+/** Phase-4: the ONE canonical attempt-settlement outcome. No new status
+ * value — fenced vs hold discards share 'abandoned' and stay
+ * distinguishable via the persisted discard reason. */
+export type AttemptSettlementOutcome = 'cancelled' | 'abandoned' | 'failed' | 'committed';
+
+export interface AttemptSettlementCommit {
+  stepId: string;
+  stepSeq: number;
+  lastStreamSeq: number;
+  workerOwner: string;
+  workerEpoch: number;
+  leaseExpiresAt: string | null;
+  committedAt: string;
+}
+
+export interface SettleAttemptOptions {
+  /** fenced/hold discard reason, persisted alongside the status. */
+  reason?: string | null;
+  /** 'failed' only — JSON-encoded failure. */
+  failureJson?: string | null;
+  finishedAt?: string;
+  /** 'committed' only — commit evidence for the attempt row. */
+  commit?: AttemptSettlementCommit;
+}
+
+/** Phase-4 child-table registry: every staged record_state table an attempt
+ * owns. Both settlement directions iterate this list — abandon flips
+ * staged→abandoned, commit flips staged→committed. */
+const STAGED_RECORD_TABLES = ['provider_messages', 'context_telemetry', 'tool_calls', 'source_accesses'] as const;
+
+/** Settle the staged record_state children of one attempt (registry-driven). */
+export function settleStagedRecordsTx(db: Sqlite, runId: string, attemptId: string, terminal: 'abandoned' | 'committed'): void {
+  for (const table of STAGED_RECORD_TABLES) {
+    db.prepare(`UPDATE ${table} SET record_state=? WHERE run_id=? AND step_attempt_id=? AND record_state='staged'`).run(terminal, runId, attemptId);
+  }
+}
+
+/** Abandon-only: committee_document_operations flips status+record_state
+ * together (the commit path settles operations via commit effects instead). */
+export function abandonStagedOperationsTx(db: Sqlite, runId: string, attemptId: string): void {
+  db.prepare("UPDATE committee_document_operations SET status='abandoned',record_state='abandoned' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId, attemptId);
+}
+
+/**
+ * §13.1/§13.2: a preparation-phase abandon restores preparation scheduler
+ * state — 'working' statuses return to pre-round values and consumed
+ * operator interventions return to 'queued'. One attempt per run is an
+ * invariant (worker lease), so the restore is run-scoped; COMMITTED rounds
+ * stay consumed (they were delivered).
+ * ponytail: if parallel per-delegate attempts ever exist, tag interventions
+ * with the attempt id and scope the restore to it.
+ */
+export function restorePreparationAfterAbandonTx(db: Sqlite, runId: string, updatedAt: string): void {
+  const phase = (db.prepare('SELECT phase FROM runs WHERE id=?').get(runId) as { phase?: string } | undefined)?.phase;
+  if (phase === 'preparation') {
+    db.prepare("UPDATE preparation_delegate_states SET status='not_started',current_task=NULL,paused=0,updated_at=? WHERE run_id=? AND status='working'").run(updatedAt, runId);
+    db.prepare("UPDATE preparation_task_states SET status='pending',updated_at=? WHERE run_id=? AND status='working'").run(updatedAt, runId);
+    db.prepare("UPDATE preparation_interventions SET status='queued',consumed_at=NULL WHERE run_id=? AND status='consumed'").run(runId);
+  }
+}
+
+/**
+ * Phase-4: the ONE canonical attempt-settlement path. Writes the attempt row
+ * (status + finished_at + failure_json + discard_reason, plus commit
+ * evidence for 'committed'), settles every staged child row via the
+ * registry, settles invocations, and clears the run_control active pointer
+ * when it still targets this attempt. Activities/trace nodes keep their
+ * per-outcome settlement with the callers (event emission lives there).
+ * Safe inside a caller transaction (better-sqlite3 nests via savepoints).
+ */
+export function settleAttemptTx(db: Sqlite, runId: string, attemptId: string, outcome: AttemptSettlementOutcome, opts: SettleAttemptOptions = {}): void {
+  const finishedAt = opts.finishedAt ?? now();
+  const reason = opts.reason ?? null;
+  if (outcome === 'committed') {
+    const commit = opts.commit;
+    if (!commit) throw new Error('Settling an attempt as committed requires commit evidence.');
+    settleStagedRecordsTx(db, runId, attemptId, 'committed');
+    db.prepare("UPDATE invocations SET status='committed', step_seq=? WHERE run_id=? AND status='validated' AND step_attempt_id=?").run(commit.stepSeq, runId, attemptId);
+    db.prepare("UPDATE step_attempts SET status='committed',finished_at=?,last_stream_seq=?,commit_worker_owner=?,commit_worker_epoch=?,commit_lease_expires_at=?,committed_at=?,discard_reason=? WHERE id=?")
+      .run(finishedAt, commit.lastStreamSeq, commit.workerOwner, commit.workerEpoch, commit.leaseExpiresAt, commit.committedAt, reason, attemptId);
+    db.prepare("UPDATE activities SET committed_step_id=? WHERE step_attempt_id=? AND status IN ('completed','failed','skipped')").run(commit.stepId, attemptId);
+  } else {
+    settleStagedRecordsTx(db, runId, attemptId, 'abandoned');
+    abandonStagedOperationsTx(db, runId, attemptId);
+    db.prepare("UPDATE invocations SET status='abandoned' WHERE run_id=? AND step_attempt_id=? AND status!='committed'").run(runId, attemptId);
+    db.prepare('UPDATE step_attempts SET status=?,finished_at=?,failure_json=?,discard_reason=? WHERE id=?')
+      .run(outcome, finishedAt, opts.failureJson ?? null, reason, attemptId);
+    restorePreparationAfterAbandonTx(db, runId, finishedAt);
+  }
+  db.prepare('UPDATE run_control SET active_attempt_id=NULL WHERE run_id=? AND active_attempt_id=?').run(runId, attemptId);
+}
 
 export class AttemptRepository {
   constructor(
@@ -44,17 +137,12 @@ export class AttemptRepository {
     return row.n + 1;
   }
 
-  abandonAttempt(attemptId: string, finishedAt: string): void { this.db.prepare("UPDATE step_attempts SET status='abandoned',finished_at=? WHERE id=?").run(finishedAt, attemptId); }
-
-  cancelAttempt(attemptId: string, finishedAt: string): void { this.db.prepare("UPDATE step_attempts SET status='cancelled',finished_at=? WHERE id=?").run(finishedAt, attemptId); }
-
-  failAttempt(attemptId: string, finishedAt: string, failureJson: string): void { this.db.prepare('UPDATE step_attempts SET status=?,finished_at=?,failure_json=? WHERE id=?').run('failed', finishedAt, failureJson, attemptId); }
+  /** Phase-4: the ONE canonical attempt-settlement path (transactional). */
+  settleAttempt(runId: string, attemptId: string, outcome: AttemptSettlementOutcome, opts: SettleAttemptOptions = {}): void {
+    this.transaction(() => settleAttemptTx(this.db, runId, attemptId, outcome, opts));
+  }
 
   latestAbandonedAttempt(runId: string, intendedStepSeq: number): { id: string } | undefined {
     return this.db.prepare("SELECT id FROM step_attempts WHERE run_id=? AND status='abandoned' AND intended_step_seq=? ORDER BY started_at DESC LIMIT 1").get(runId, intendedStepSeq) as { id: string } | undefined;
-  }
-
-  attemptCountForStep(runId: string, intendedStepSeq: number): number {
-    return (this.db.prepare('SELECT COUNT(*) AS n FROM step_attempts WHERE run_id=? AND intended_step_seq=?').get(runId, intendedStepSeq) as { n: number }).n;
   }
 }

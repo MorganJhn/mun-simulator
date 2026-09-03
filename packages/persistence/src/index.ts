@@ -16,7 +16,7 @@ import { SqliteDatabaseKernel } from './database.js';
 import { RunRepository } from './run-repository.js';
 import { ScenarioRepository } from './scenario-repository.js';
 import { StepRepository } from './step-repository.js';
-import { AttemptRepository } from './attempt-repository.js';
+import { AttemptRepository, type AttemptSettlementOutcome, type SettleAttemptOptions } from './attempt-repository.js';
 import { ActivityRepository } from './activity-repository.js';
 import { InvocationRepository } from './invocation-repository.js';
 import { EventRepository } from './event-repository.js';
@@ -141,7 +141,6 @@ export class HarnessDatabase {
   insertPhaseCheckpoint(input:NewPhaseCheckpoint):PhaseCheckpointView { return this.timelines.insertCheckpoint(input); }
   phaseCheckpoint(id:string):PhaseCheckpointView|undefined { return this.timelines.checkpoint(id); }
   delegates(runId: string): DelegateView[]  { return this.runs.delegates(runId); }
-  preflightCommit(runId: string, attemptId: string, expectedPhase: string, expectedStepSeq: number, expectedStateBeforeHash: string): void  { return this.steps.preflightCommit(runId, attemptId, expectedPhase, expectedStepSeq, expectedStateBeforeHash); }
   commitStep(runId: string, type: string, summary: string, next: { status?: RunStatus; phase: ProceduralPhase; state: unknown; events: Array<Omit<TraceEvent, 'id' | 'stepId' | 'eventSeq' | 'publicSeq' | 'createdAt'>>; effects?: CommitEffects; attempt?: { id: string } }): { stepId: string; stepSeq: number }  { return this.steps.commitStep(runId, type, summary, next); }
   latestPublicSeq(runId: string): number  { return this.eventRepository.latestPublicSeq(runId); }
   publicEventLines(runId: string): Array<{ type: string; content: string }>  { return this.eventRepository.publicEventLines(runId); }
@@ -242,9 +241,8 @@ export class HarnessDatabase {
   attemptStepSeq(attemptId: string, runId: string): number | undefined  { return this.attempts.attemptStepSeq(attemptId, runId); }
   priorAttemptId(runId: string, intendedStepSeq: number, workerEpoch: number): string | undefined  { return this.attempts.priorAttemptId(runId, intendedStepSeq, workerEpoch); }
   nextAttemptOrdinal(runId: string, intendedStepSeq: number, workerEpoch: number): number  { return this.attempts.nextAttemptOrdinal(runId, intendedStepSeq, workerEpoch); }
-  abandonAttempt(attemptId: string, finishedAt: string): void  { return this.attempts.abandonAttempt(attemptId, finishedAt); }
-  cancelAttempt(attemptId: string, finishedAt: string): void  { return this.attempts.cancelAttempt(attemptId, finishedAt); }
-  failAttempt(attemptId: string, finishedAt: string, failureJson: string): void  { return this.attempts.failAttempt(attemptId, finishedAt, failureJson); }
+  /** Phase-4: the ONE canonical attempt-settlement path. */
+  settleAttempt(runId: string, attemptId: string, outcome: AttemptSettlementOutcome, opts?: SettleAttemptOptions): void  { return this.attempts.settleAttempt(runId, attemptId, outcome, opts); }
   insertActivity(id: string, runId: string, stepAttemptId: string, committedStepId: string | null, parentActivityId: string | null, retryOfActivityId: string | null, opportunityId: string | null, actorId: string | null, activityType: string, triggerType: string, triggerRef: string | null, status: string, outcomeType: string | null, outcomeRef: string | null, summary: string | null, startedStreamSeq: number, endedStreamSeq: number | null, startedAt: string, completedAt: string | null): void  { return this.activities.insertActivity(id, runId, stepAttemptId, committedStepId, parentActivityId, retryOfActivityId, opportunityId, actorId, activityType, triggerType, triggerRef, status, outcomeType, outcomeRef, summary, startedStreamSeq, endedStreamSeq, startedAt, completedAt); }
   activityRow(runId: string, activityId: string): Record<string, unknown> | undefined  { return this.activities.activityRow(runId, activityId); }
   activityExists(runId: string, activityId: string): boolean  { return this.activities.activityExists(runId, activityId); }
@@ -346,7 +344,6 @@ export class HarnessDatabase {
   updateRunConfig(runId: string, config: unknown): void  { return this.runs.updateRunConfig(runId, config); }
   presentationSessionsForDocument(runId: string, documentId: string): Array<{ id: string; status: string; stage: string }>  { return this.memory.presentationSessionsForDocument(runId, documentId); }
   controlRevision(runId: string): number | undefined  { return this.control.controlRevision(runId); }
-  attemptCountForStep(runId: string, intendedStepSeq: number): number  { return this.attempts.attemptCountForStep(runId, intendedStepSeq); }
   sessionsForRun(runId: string): Array<Record<string, unknown>>  { return this.memory.sessionsForRun(runId); }
   documentsForRun(runId: string): Array<Record<string, unknown>>  { return this.substream.documentsForRun(runId); }
   stepSeqByStepId(runId: string): Array<{ id: string; step_seq: number }>  { return this.steps.stepSeqByStepId(runId); }
@@ -417,6 +414,7 @@ export { RunRepository } from './run-repository.js';
 export { ScenarioRepository } from './scenario-repository.js';
 export { StepRepository } from './step-repository.js';
 export { AttemptRepository } from './attempt-repository.js';
+export type { AttemptSettlementOutcome, AttemptSettlementCommit, SettleAttemptOptions } from './attempt-repository.js';
 export { ActivityRepository } from './activity-repository.js';
 export { InvocationRepository } from './invocation-repository.js';
 export { EventRepository } from './event-repository.js';

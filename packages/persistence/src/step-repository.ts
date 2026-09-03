@@ -17,6 +17,7 @@ import type { ProceduralPhase, RunStatus, TraceEvent } from '../../contracts/src
 import type { Statement } from 'better-sqlite3';
 import type { RunRepository } from './run-repository.js';
 import type { SubstreamRepository } from './substream-repository.js';
+import { settleAttemptTx } from './attempt-repository.js';
 import type { MotionRepository } from './motion-repository.js';
 import type { TimelineRepository } from './timeline-repository.js';
 
@@ -50,26 +51,8 @@ export class StepRepository {
   }
   transaction<T>(work: () => T): T { return this.db.transaction(work)(); }
 
-  preflightCommit(runId: string, attemptId: string, expectedPhase: string, expectedStepSeq: number, expectedStateBeforeHash: string): void {
-    this.transaction(() => {
-      const run = this.runs.getRun(runId);
-      const attempt = this.db.prepare('SELECT status,intended_step_seq,phase_before,state_before_hash,worker_owner,worker_epoch FROM step_attempts WHERE id=? AND run_id=?').get(attemptId, runId) as { status: string; intended_step_seq: number; phase_before: string; state_before_hash: string | null; worker_owner: string; worker_epoch: number } | undefined;
-      if (!run || !attempt || attempt.status !== 'running') throw Object.assign(new Error('Commit fencing gate rejected the attempt.'), { code: 'worker_fenced' });
-      if (attempt.intended_step_seq !== expectedStepSeq || attempt.phase_before !== expectedPhase) throw Object.assign(new Error('Commit fencing gate rejected stale step or phase.'), { code: 'stale_execution' });
-      if (!attempt.state_before_hash || attempt.state_before_hash !== expectedStateBeforeHash) throw Object.assign(new Error('Commit fencing gate rejected stale state.'), { code: 'stale_attempt_state' });
-      const control = this.db.prepare('SELECT worker_owner,worker_epoch,lease_expires_at,active_attempt_id FROM run_control WHERE run_id=?').get(runId) as { worker_owner: string | null; worker_epoch: number; lease_expires_at: string | null; active_attempt_id: string | null } | undefined;
-      if (!control || control.active_attempt_id !== attemptId || control.worker_owner !== attempt.worker_owner || control.worker_epoch !== attempt.worker_epoch || !control.lease_expires_at || control.lease_expires_at <= now()) throw Object.assign(new Error('Commit fencing gate rejected worker ownership.'), { code: 'worker_fenced' });
-      // Phase B (§6): the DURABLE stop fence — a stop_now accepted in any
-      // process before authoritative commit invalidates the commit, even if
-      // this process never observed the local AbortController abort.
-      const stopped = this.db.prepare('SELECT stop_requested FROM run_control WHERE run_id=?').get(runId) as { stop_requested: number } | undefined;
-      if (stopped?.stop_requested === 1) throw Object.assign(new Error('Commit fencing gate rejected a stopped run.'), { code: 'stop_requested' });
-      const openActivities = this.db.prepare("SELECT COUNT(*) AS n FROM activities WHERE step_attempt_id=? AND status IN ('scheduled','running','waiting')").get(attemptId) as { n: number };
-      if (openActivities.n > 0) throw Object.assign(new Error('Commit fencing gate found open activities.'), { code: 'stale_execution' });
-      const openTrace = this.db.prepare("SELECT COUNT(*) AS n FROM activity_trace_nodes WHERE activity_id IN (SELECT id FROM activities WHERE step_attempt_id=?) AND status NOT IN ('completed','failed','cancelled','abandoned')").get(attemptId) as { n: number };
-      if (openTrace.n > 0) throw Object.assign(new Error('Commit fencing gate found open trace nodes.'), { code: 'stale_execution' });
-    });
-  }
+  // Phase-4: preflightCommit deleted — the in-transaction fencing checks in
+  // commitStep are the ONE authoritative commit gate.
 
 
   commitStep(runId: string, type: string, summary: string, next: { status?: RunStatus; phase: ProceduralPhase; state: unknown; events: Array<Omit<TraceEvent, 'id' | 'stepId' | 'eventSeq' | 'publicSeq' | 'createdAt'>>; effects?: CommitEffects; attempt?: { id: string } }): { stepId: string; stepSeq: number } {
@@ -138,7 +121,7 @@ export class StepRepository {
       const parentSnapshotId = head?.id ?? `${runId}_snap_root`;
       const snapshotId = `${stepId}_snap`;
       this.stmt('INSERT INTO timeline_snapshots(id,run_id,branch_id,branch_step_seq,committed_step_id,parent_snapshot_id,state_json,hash,created_at) VALUES(?,?,?,?,?,?,?,?,?)').run(snapshotId, runId, branchId, ownership.branchStepSeq ?? stepSeq, stepId, parentSnapshotId, JSON.stringify(next.state), hash, timestamp);
-      this.stmt('INSERT INTO timeline_branch_heads(run_id,branch_id,head_step_id,head_snapshot_id,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(run_id,branch_id) DO UPDATE SET head_step_id=excluded.head_step_id,head_snapshot_id=excluded.head_snapshot_id,updated_at=excluded.updated_at').run(runId, branchId, stepId, snapshotId, timestamp); if(attemptRow){this.stmt("UPDATE invocations SET status='committed', step_seq=? WHERE run_id=? AND status='validated' AND step_attempt_id=?").run(stepSeq,runId,next.attempt.id);this.stmt("UPDATE provider_messages SET record_state='committed' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,next.attempt.id);this.stmt("UPDATE context_telemetry SET record_state='committed' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,next.attempt.id);this.stmt("UPDATE tool_calls SET record_state='committed' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,next.attempt.id);this.stmt("UPDATE source_accesses SET record_state='committed' WHERE run_id=? AND step_attempt_id=? AND record_state='staged'").run(runId,next.attempt.id);}else{this.stmt("UPDATE invocations SET status='committed', step_seq=? WHERE run_id=? AND status='validated'").run(stepSeq,runId);this.stmt("UPDATE provider_messages SET record_state='committed' WHERE run_id=? AND record_state='staged'").run(runId);this.stmt("UPDATE context_telemetry SET record_state='committed' WHERE run_id=? AND record_state='staged'").run(runId);} this.stmt('UPDATE runs SET status=?,phase=?,step_seq=?,state_json=?,updated_at=? WHERE id=?').run(next.status ?? run.status,next.phase,stepSeq,JSON.stringify(next.state),timestamp,runId);
+      this.stmt('INSERT INTO timeline_branch_heads(run_id,branch_id,head_step_id,head_snapshot_id,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(run_id,branch_id) DO UPDATE SET head_step_id=excluded.head_step_id,head_snapshot_id=excluded.head_snapshot_id,updated_at=excluded.updated_at').run(runId, branchId, stepId, snapshotId, timestamp); this.stmt('UPDATE runs SET status=?,phase=?,step_seq=?,state_json=?,updated_at=? WHERE id=?').run(next.status ?? run.status,next.phase,stepSeq,JSON.stringify(next.state),timestamp,runId);
       // Authoritative runtime events, appended in the SAME transaction as the
       // committed step (revision directive §9.7, §4.8).
       const spine = new SqliteRuntimeEventStore(this.db);
@@ -157,9 +140,8 @@ export class StepRepository {
       const firstSeq = range.firstSeq;
       const lastSeq = range.lastSeq;
         const evidence = this.stmt('SELECT lease_expires_at FROM run_control WHERE run_id=?').get(runId) as { lease_expires_at: string | null };
-        this.stmt("UPDATE step_attempts SET status='committed',finished_at=?,last_stream_seq=?,commit_worker_owner=?,commit_worker_epoch=?,commit_lease_expires_at=?,committed_at=? WHERE id=?").run(timestamp, lastSeq, attemptRow.worker_owner, attemptRow.worker_epoch, evidence.lease_expires_at, timestamp, next.attempt.id);
-        this.stmt("UPDATE activities SET committed_step_id=? WHERE step_attempt_id=? AND status IN ('completed','failed','skipped')").run(stepId, next.attempt.id);
-        this.stmt('UPDATE run_control SET active_attempt_id=NULL WHERE run_id=? AND active_attempt_id=?').run(runId, next.attempt.id);
+        // Phase-4: committed settlement runs through the ONE canonical path.
+        settleAttemptTx(this.db, runId, next.attempt.id, 'committed', { finishedAt: timestamp, commit: { stepId, stepSeq, lastStreamSeq: lastSeq, workerOwner: attemptRow.worker_owner, workerEpoch: attemptRow.worker_epoch, leaseExpiresAt: evidence.lease_expires_at, committedAt: timestamp } });
       this.stmt('UPDATE resolution_steps SET first_stream_seq=?,last_stream_seq=?,phase_before=?,phase_after=?,state_before_hash=?,state_after_hash=?,state_before_snapshot_id=?,state_after_snapshot_id=?,effects_json=? WHERE id=?').run(firstSeq, lastSeq, run.phase, next.phase, stateBeforeHash, hash, parentSnapshotId, snapshotId, JSON.stringify(effects), stepId);
       if (next.status !== undefined && next.status !== run.status) {
         spine.append({ runId, eventType: 'run.status_changed', authority: 'observational', visibility: 'system', channel: 'control', status: next.status, summary: `Run status changed from ${run.status} to ${next.status}.`, payload: { from: run.status, to: next.status } });

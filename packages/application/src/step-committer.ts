@@ -12,7 +12,6 @@ import type { ProceduralPhase, RunView, TraceEvent } from '../../contracts/src/i
 import type { ActiveSession } from '../../domain/src/session.js';
 import type { AttemptContext, ActivityExecutor } from './activity-executor.js';
 import type { ResolutionPlan } from '../../domain/src/resolution-plan.js';
-import { sha256Canonical } from '../../domain/src/canonical-json.js';
 /** The engine's procedural state shape (shared with the resolution reducers).
  * §Phase-1: moderated-caucus internals moved into `activeSession`; the run
  * phase stays coarse ('session_execution'). Session history is NOT embedded
@@ -120,7 +119,6 @@ export class StepCommitter {
       return { outcome: 'cancelled', attemptId: input.attempt.attemptId, retainedStepSeq: input.run.stepSeq, retainedPhase: input.run.phase };
     }
     if (input.attempt && input.plan) this.executor.completeSystemActivities(input.attempt, input.plan);
-    if (input.attempt) this.store.preflightCommit(input.run.id, input.attempt.attemptId, input.run.phase, input.run.stepSeq + 1, sha256Canonical(this.store.state(input.run.id)));
     if (input.attempt) this.executor.emitCommitStarted(input.run.id, input.attempt);
     // §4: a stale/fenced worker is rejected INSIDE the commit transaction
     // (worker_fenced/stale_execution/stale_attempt_state); the run is left

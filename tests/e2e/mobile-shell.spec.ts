@@ -272,3 +272,62 @@ test('Task 4: library pages — create-run, run details, templates with zero ove
   await expect(content.locator('.runs-page')).toBeVisible();
   await expectNoHorizontalOverflow(page, 390, true);
 });
+
+test('Task 5: scenario studio — picker reaches all 8 sections, validation + save, zero overflow', async ({ page }) => {
+  const shell = page.locator('.mobile-shell');
+  const content = shell.locator('#main-content');
+
+  await page.goto('/#scenarios');
+  await expect(shell).toBeVisible();
+  const studio = content.locator('.scenario-studio');
+  await expect(studio).toBeVisible();
+
+  // Mobile picker replaces the desktop rail nav (desktop buttons untouched).
+  await expect(studio.locator('.scenario-studio__rail')).toBeHidden();
+  const picker = studio.locator('.mobile-section-picker__select');
+  await expect(picker).toBeVisible();
+
+  // Picker sticks below the 48px shell top bar.
+  const pickerPosition = await picker.evaluate(
+    (el) => getComputedStyle(el.closest('.mobile-section-picker') as HTMLElement).position,
+  );
+  expect(pickerPosition).toBe('sticky');
+
+  // All 8 sections reachable via dropdown -> anchored section visible.
+  const sections = [
+    ['brief', 'Committee brief'],
+    ['delegates', 'Delegations'],
+    ['instructions', 'Agent instructions'],
+    ['resources', 'Resource library'],
+    ['procedure', 'Rules of procedure'],
+    ['schedule', 'Conference schedule'],
+    ['defaults', 'Run defaults'],
+    ['tools', 'Tool policy'],
+  ] as const;
+  for (const [id, heading] of sections) {
+    await picker.selectOption(id);
+    const anchor = content.locator(`#scenario-section-${id}`);
+    await expect(anchor).toBeVisible();
+    await expect(anchor.getByRole('heading', { name: heading })).toBeVisible();
+    await expectNoHorizontalOverflow(page, 390, true);
+  }
+
+  // Create-scenario validation flow: the fresh draft has an empty agenda,
+  // so Create is blocked until the brief is complete.
+  await picker.selectOption('brief');
+  const createBtn = studio.getByRole('button', { name: 'Create scenario' });
+  await expect(createBtn).toBeDisabled();
+  await studio.locator('#scenario-agenda').fill('Regulate transboundary waste trade and disposal standards.');
+  await expect(createBtn).toBeEnabled({ timeout: 10_000 });
+
+  const created = page.waitForResponse(
+    (response) => response.url().endsWith('/api/v1/scenarios') && response.request().method() === 'POST',
+  );
+  await createBtn.click();
+  const response = await created;
+  expect(response.ok()).toBe(true);
+  await expect(studio.getByRole('button', { name: 'Save scenario' })).toBeVisible();
+  await expect(studio.locator('.scenario-studio__save-state')).toContainText('Saved');
+  await expectNoHorizontalOverflow(page, 390, true);
+  await page.screenshot({ path: '/tmp/mobile-t5-studio.png' });
+});

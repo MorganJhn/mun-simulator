@@ -9,6 +9,8 @@ import { DEFAULT_DELEGATION_TYPES, legacyProcedureComponents, normalizeDelegatio
 import type { DocumentTemplateView, ScenarioEditorDraft, ScenarioResourceDraft, ScenarioToolName } from '../types.js';
 import type { ExtensionCatalog } from '../../../../packages/contracts/src/extensions.js';
 import { Button, Checkbox, Field, Input, Select, Switch, Textarea } from './ui/index.js';
+import { useIsMobile } from '../lib/useIsMobile.js';
+import { MobileSectionPicker } from './MobileSectionPicker.js';
 import { CountryFlag } from './ui/country-flag.js';
 import { DelegationTypeEditor } from './scenario/DelegationTypeEditor.js';
 import { ProcedureComponentEditor } from './scenario/ProcedureComponentEditor.js';
@@ -237,6 +239,8 @@ export function ScenarioEditor({ draft, mode, dirty, pending, error, documentTem
 }) {
   const [section, setSection] = useState<SectionId>('brief');
   const [resourceId, setResourceId] = useState('background-guide');
+  // Task 5: mobile-only section picker — desktop rail buttons untouched.
+  const isMobile = useIsMobile();
   const issues = useMemo(() => [...issuesFor(draft), ...extensionIssuesFor(draft, extensionCatalog)], [draft, extensionCatalog]);
   const requiredTools = useMemo(() => requiredToolsFor(draft), [draft]);
   const activeResource = draft.resources.find((resource) => resource.id === resourceId) ?? draft.resources[0];
@@ -292,6 +296,15 @@ export function ScenarioEditor({ draft, mode, dirty, pending, error, documentTem
         <Button icon={<Save size={15} />} loading={pending} disabled={issues.length > 0} onClick={onSave}>{mode === 'create' ? 'Create scenario' : 'Save scenario'}</Button>
       </header>
 
+      {isMobile ? (
+        <MobileSectionPicker
+          sections={SECTIONS}
+          value={section}
+          onChange={(id) => setSection(id as SectionId)}
+          label="Scenario section"
+        />
+      ) : null}
+
       <div className="scenario-studio__body">
         <nav className="scenario-studio__rail" aria-label="Scenario sections">
           <div className="scenario-studio__rail-label">Configuration</div>
@@ -311,7 +324,7 @@ export function ScenarioEditor({ draft, mode, dirty, pending, error, documentTem
           </div>
         </nav>
 
-        <main className="scenario-studio__canvas">
+        <main className="scenario-studio__canvas" id={`scenario-section-${section}`} data-active-section={section}>
           {section === 'brief' ? (
             <EditorSection icon={<Globe2 size={18} />} title="Committee brief" description="Set the committee identity and the research time boundary.">
               <div className="scenario-form-grid scenario-form-grid--two">

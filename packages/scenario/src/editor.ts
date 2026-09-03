@@ -268,7 +268,10 @@ export function validateScenarioEditorDraft(input: ScenarioEditorDraft): Scenari
   if (!rollCall.attendanceTypes.length) throw new Error('Add at least one attendance type.');
   const attendanceIds = new Set<string>();
   for (const at of rollCall.attendanceTypes) {
-    if (!SLUG.test(at.id)) throw new Error(`Attendance type ID is invalid: ${at.id}`);
+    // ponytail: underscores allowed here (not bare SLUG) — the shipped default
+    // 'present_and_voting' and the runtime/tests convention use them; tighten
+    // to hyphens only if the runtime convention migrates.
+    if (!/^[a-z0-9][a-z0-9_-]{0,127}$/.test(at.id)) throw new Error(`Attendance type ID is invalid: ${at.id}`);
     if (attendanceIds.has(at.id)) throw new Error(`Duplicate attendance type id: ${at.id}`);
     attendanceIds.add(at.id);
     if (!at.label.trim()) throw new Error(`Attendance type ${at.id} needs a label.`);

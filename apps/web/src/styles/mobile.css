@@ -252,3 +252,54 @@ body:has(.mobile-shell) .create-delegate-row select { grid-column: 2 / -1; min-h
 /* Floating block tools dock bottom so they never cover the paper. */
 .mobile-shell .template-studio__floating-tools { left: 6px; top: auto; bottom: 12px; flex-direction: row; }
 .mobile-shell .template-studio__floating-tools span { width: 1px; height: auto; margin: 4px; }
+
+/* Task 5: mobile Scenario Studio — sticky native-select section picker +
+ * single-column panels. The desktop rail/nav is hidden inside the shell and
+ * replaced by MobileSectionPicker (rendered only under useIsMobile, so
+ * desktop CSS below 820px is untouched). The picker is position:sticky at
+ * top:0 of the shell content scroller, i.e. directly below the 48px shell
+ * top bar; the studio header (savebar) stays in normal flow and wraps.
+ * Strict zero-overflow probe flags offscreen scrolled content, so every
+ * wide grid stacks instead of scrolling (same rule as Task 4 filters). */
+.mobile-shell .scenario-route { padding: 0; }
+.mobile-shell .scenario-studio { display: block; height: auto; overflow: visible; border: 0; border-radius: 0; }
+.mobile-shell .scenario-studio__header { flex-wrap: wrap; gap: 4px 8px; height: auto; min-height: 48px; padding: 8px 12px; }
+.mobile-shell .scenario-studio__title { flex: 1 1 140px; }
+.mobile-shell .scenario-studio__header .btn { min-height: 44px; }
+.mobile-shell .scenario-studio__body { display: block; overflow: visible; }
+.mobile-shell .scenario-studio__rail { display: none; }
+.mobile-section-picker { position: sticky; top: 0; z-index: 5; background: var(--surface); border-bottom: 1px solid var(--line); padding: 8px 12px; }
+.mobile-section-picker__label { display: flex; align-items: center; gap: 10px; }
+.mobile-section-picker__label > span { flex: none; color: var(--text-muted); font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.mobile-section-picker__select { flex: 1; min-width: 0; min-height: 44px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-subtle); color: var(--text); font-size: 14px; font-weight: 600; padding: 0 10px; }
+.mobile-shell .scenario-studio__canvas { overflow: visible; }
+.mobile-shell .scenario-editor-section > header { position: static; grid-template-columns: 36px minmax(0, 1fr); padding: 16px 12px 14px; }
+.mobile-shell .scenario-editor-section__action { grid-column: 1 / -1; justify-self: start; }
+.mobile-shell .scenario-editor-section__body { padding: 18px 12px 48px; }
+.mobile-shell .scenario-editor-section h1 { font-size: 18px; overflow-wrap: anywhere; }
+/* Grids the <=820px rules leave multi-column at 390px: stack them all. */
+.mobile-shell .motion-checks,
+.mobile-shell .delegation-rights,
+.mobile-shell .delegation-tool-policy__budgets,
+.mobile-shell .schedule-editor__session > header > div { grid-template-columns: 1fr; }
+.mobile-shell .tool-policy-overview,
+.mobile-shell .scenario-defaults__heading { display: flex; flex-wrap: wrap; }
+.mobile-shell .tool-policy-overview__actions { flex-wrap: wrap; }
+/* Roll-call attendance table (6 columns) -> stacked cards. The thead is
+ * redundant on mobile: every input carries its own aria-label. */
+.mobile-shell .roll-call-table,
+.mobile-shell .roll-call-table tbody,
+.mobile-shell .roll-call-table tr,
+.mobile-shell .roll-call-table td { display: block; }
+.mobile-shell .roll-call-table { width: 100%; }
+.mobile-shell .roll-call-table thead { display: none; }
+.mobile-shell .roll-call-table tr { margin-bottom: 10px; padding: 10px 12px; background: var(--surface-subtle); border: 1px solid var(--line); border-radius: 10px; }
+.mobile-shell .roll-call-table td { padding: 4px 0; }
+.mobile-shell .roll-call-table td .ui-input { width: 100%; }
+.mobile-shell .resource-editor__form-head { flex-wrap: wrap; gap: 8px; }
+/* Rights toggles + GSL/rule editors: wrap, never scroll. */
+.mobile-shell .delegation-rights__group { grid-template-columns: 1fr; }
+.mobile-shell .gsl-mode { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+.mobile-shell .gsl-mode label { min-height: 44px; display: inline-flex; align-items: center; gap: 8px; }
+.mobile-shell .scenario-studio input[type='radio'],
+.mobile-shell .scenario-studio input[type='checkbox'] { min-width: 20px; min-height: 20px; }

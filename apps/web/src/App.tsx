@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, X } from 'lucide-react';
 import { queryClient } from './query.js';
 import { AppHeader } from './components/AppHeader.js';
+import { MobileShell, type MobileMoreAction } from './components/MobileShell.js';
 import { CommitteeWorkspacePage, type InspectorSelection } from './components/CommitteeWorkspacePage.js';
 import { DiagnosticsPanel } from './components/DiagnosticsPanel.js';
 import { CommandPalette } from './components/CommandPalette.js';
@@ -609,7 +610,19 @@ export function App() {
     />
   );
 
-  return (
+  const handleMore = (action: MobileMoreAction) => {
+    if (action === 'settings') navigate('settings');
+    if (action === 'diagnostics') navigate('diagnostics');
+    if (action === 'export' && activeRun) void runCommand(activeRun.id, 'export');
+    if (action === 'integrity') { navigate('diagnostics'); setDiagTab('integrity'); }
+    if (action === 'config') navigate('runs');
+  };
+  // TEMPORARY Task-2 preview seam: ?mobile-shell renders the MobileShell
+  // chrome around the existing content for verification. Task 3 replaces
+  // this with the useIsMobile mount + shared pageContent.
+  const mobileShellPreview = new URLSearchParams(window.location.search).has('mobile-shell');
+
+  const appShell = (
     <div className={`app-shell app-shell--command-centre${page === 'preparation' || page === 'conference' || page === 'diagnostics' ? '' : ' app-shell--no-context'}`}>
       <AppHeader
         page={page}
@@ -617,13 +630,7 @@ export function App() {
         run={activeRun}
         scenario={scenario}
         onPalette={() => setPaletteOpen(true)}
-        onMore={(action) => {
-          if (action === 'settings') navigate('settings');
-          if (action === 'diagnostics') navigate('diagnostics');
-          if (action === 'export' && activeRun) void runCommand(activeRun.id, 'export');
-          if (action === 'integrity') { navigate('diagnostics'); setDiagTab('integrity'); }
-          if (action === 'config') navigate('runs');
-        }}
+        onMore={handleMore}
       />
       {page === 'preparation' || page === 'conference' || page === 'diagnostics' ? <div className="app-context-bar" aria-label="Current run">
         <div className="app-context-bar__identity">
@@ -771,6 +778,21 @@ export function App() {
       <div className="live-region" aria-live="polite">Run status: {activeRun?.status ?? 'No run'}. Committed step {latestStep}.</div>
     </div>
   );
+  if (mobileShellPreview) {
+    return (
+      <MobileShell
+        page={page}
+        onNavigate={(next) => { if (next === 'scenarios' && !scenarioDraft) createScenario(); else navigate(next); }}
+        run={activeRun}
+        statusText={runStatusLabel(activeRun)}
+        onPalette={() => setPaletteOpen(true)}
+        onMore={handleMore}
+      >
+        {appShell}
+      </MobileShell>
+    );
+  }
+  return appShell;
 }
 
 /** Dirty = draft differs from the baseline (saved defaults, else server runtime). */

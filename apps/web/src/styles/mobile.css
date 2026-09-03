@@ -1,0 +1,142 @@
+/* Task 2: MobileShell chrome (shell part only). Everything here is scoped
+ * under .mobile-shell / body[data-mobile-more], so desktop CSS is untouched.
+ * Content-page rules land in later tasks; this file owns the frame. */
+
+.mobile-shell {
+  height: 100vh;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-app);
+  padding-top: env(safe-area-inset-top);
+}
+
+/* Compact top bar: 48 px, status + palette + More. */
+.mobile-shell__top {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 48px;
+  height: 48px;
+  padding: 0 4px 0 14px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line-subtle);
+}
+.mobile-shell__status {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mobile-shell__dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--text-disabled);
+}
+.mobile-shell__dot--running { background: var(--success); box-shadow: 0 0 0 3px var(--success-soft); }
+.mobile-shell__dot--paused { background: var(--warning); }
+.mobile-shell__dot--completed { background: var(--text-muted); }
+.mobile-shell__dot--failed { background: var(--danger); }
+.mobile-shell__iconbtn {
+  flex: none;
+  display: grid;
+  place-items: center;
+  min-width: 48px;
+  min-height: 48px;
+  background: none;
+  border: none;
+  border-radius: 8px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.mobile-shell__iconbtn:active { opacity: 0.6; }
+
+/* Scrolling content slot between the bars. */
+.mobile-shell__content {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* Bottom tab bar: 4 tabs, each a >=48 px target. */
+.mobile-shell__tabs {
+  flex: none;
+  display: flex;
+  background: var(--surface);
+  border-top: 1px solid var(--line-subtle);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.mobile-shell__tab {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 56px;
+  padding: 6px 2px;
+  background: none;
+  border: none;
+  border-radius: 0;
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.mobile-shell__tab:disabled { opacity: 0.42; cursor: not-allowed; }
+.mobile-shell__tab.is-active { color: var(--accent); font-weight: 700; }
+
+/* More action-sheet: the vendored SideSheet portals to document.body, so the
+ * bottom-sheet restyle keys off the body attribute the shell sets while open. */
+body[data-mobile-more='open'] .side-sheet {
+  top: auto;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: auto !important;
+  max-width: none;
+  max-height: 70dvh;
+  border-left: none;
+  border-top: 1px solid var(--line);
+  border-radius: 14px 14px 0 0;
+  padding-bottom: env(safe-area-inset-bottom);
+  animation: mobile-more-in 0.18s ease-out;
+}
+@keyframes mobile-more-in {
+  from { transform: translateY(24px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+.mobile-more__list { display: flex; flex-direction: column; }
+.mobile-more__item {
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  width: 100%;
+  padding: 6px 4px;
+  background: none;
+  border: none;
+  font-size: 15px;
+  font-weight: 550;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+}
+.mobile-more__item:disabled { opacity: 0.42; cursor: not-allowed; }
+.mobile-more__item[aria-current='page'] { color: var(--accent); font-weight: 700; }
+.mobile-more__rule { border-top: 1px solid var(--line-subtle); margin: 6px 0; }
+
+/* TEMPORARY Task-2 preview seam: the desktop rail/header ride inside the
+ * shell as children until Task 3 wires the real mount. Hide the desktop
+ * chrome so screenshots show the mobile frame + real page content. */
+.mobile-shell__content > .app-shell { display: block; height: auto; min-height: 100%; }
+.mobile-shell__content > .app-shell .app-rail,
+.mobile-shell__content > .app-shell .app-header { display: none; }

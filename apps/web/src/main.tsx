@@ -9,6 +9,7 @@ import { queryClient } from './query.js';
 import { ToastProvider } from './components/ui/toast.js';
 import './styles.css';
 import './styles/ui.css';
+import './styles/mobile.css';
 
 /** §3.5: the operator console fails closed at bootstrap. A build without
  * VITE_OPERATOR_TOKEN renders a static configuration error and NEVER mounts

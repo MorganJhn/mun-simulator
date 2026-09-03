@@ -6,6 +6,16 @@
 
 **Scope:** Scenario-local resource indexing and the `search_sources` preparation tool
 
+**Approved amendment (2026-09-03):** The embedding worker is implemented as one
+lazy, restartable child process, not a Node worker thread. ONNX Runtime 1.21's
+process-wide native references made thread restarts unsafe. The child uses
+binary-preserving IPC and yields between segmentation units and inference batches
+for foreground queries/cancellation. It exits after 120 seconds idle or final
+runtime close; a replacement waits for actual process exit. All model, API,
+indexing, cache, and search-mode requirements remain unchanged. This amendment
+supersedes worker-thread/same-process references below; see the implementation
+plan's lifecycle correction for verified behavior.
+
 ## Purpose
 
 Replace the current all-terms-must-match FTS search with an adaptive hybrid search path that returns useful local-resource results without making every query pay an embedding cost.

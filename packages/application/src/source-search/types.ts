@@ -26,9 +26,12 @@ export type EmbeddedSource = {
   }>;
 };
 
+export type SourceSegment = Omit<EmbeddedSource['segments'][number], 'vector'>;
+export type EmbeddingVectorLookup = (inputHashes: string[]) => Map<string, Float32Array>;
+
 export interface EmbeddingRuntime {
   readonly model: typeof BUNDLED_EMBEDDING_MODEL;
   embedQuery(text: string, signal?: AbortSignal): Promise<Float32Array>;
-  embedSource(source: IndexableSource, signal?: AbortSignal): Promise<EmbeddedSource>;
+  embedSource(source: IndexableSource, signal?: AbortSignal, lookupVectors?: EmbeddingVectorLookup): Promise<EmbeddedSource>;
   close(): Promise<void>;
 }

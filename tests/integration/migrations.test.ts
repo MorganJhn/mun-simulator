@@ -101,6 +101,7 @@ const MIGRATIONS = [
   '076_roll_call.sql',
   '077_gsl.sql',
   '078_adaptive_hybrid_source_search.sql',
+  '079_source_embedding_index_state.sql',
 ];
 
 const sha256Hex = (text: string): string => createHash('sha256').update(text).digest('hex');
@@ -459,7 +460,7 @@ describe('schema migrations', () => {
   });
 
 
-  it('v77 database upgrades to 078 with ranked FTS and semantic schema', async () => {
+  it('v77 database upgrades to 079 with ranked FTS and semantic schema', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mun-mig-078-'));
     const dbPath = join(root, 'db.sqlite');
     const legacy = applyUpTo(dbPath, 77);
@@ -471,18 +472,49 @@ describe('schema migrations', () => {
     legacy.close();
 
     const store = new HarnessDatabase(dbPath);
-    expect(store.schemaVersion()).toBe(78);
+    expect(store.schemaVersion()).toBe(79);
     const tableNames = (store.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>).map((r) => r.name);
     expect(tableNames).toEqual(expect.arrayContaining([
       'embedding_vectors',
       'source_embedding_segments',
       'scenario_source_index_state',
+      'source_embedding_index_state',
     ]));
     const ftsColumns = (store.db.prepare("SELECT name FROM pragma_table_info('source_chunks_fts')").all() as Array<{ name: string }>).map((r) => r.name);
     expect(ftsColumns).toEqual(['chunk_id', 'title', 'text']);
     // FTS backfill preserved title/text.
     const ftsRow = store.db.prepare('SELECT chunk_id,title,text FROM source_chunks_fts WHERE chunk_id=?').get('chunk_078') as { chunk_id: string; title: string; text: string };
     expect(ftsRow).toMatchObject({ chunk_id: 'chunk_078', title: 'Title 078', text: 'hello world' });
+    store.close();
+  });
+
+  it('v78 source-index states backfill their expected segment counts', () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-mig-079-'));
+    const dbPath = join(root, 'db.sqlite');
+    const legacy = applyUpTo(dbPath, 78);
+    expect(legacy.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='source_embedding_index_state'").get()).toBeUndefined();
+    const vector = new Float32Array(384);
+    vector[0] = 1;
+    const blob = Buffer.from(vector.buffer);
+    legacy.prepare('INSERT INTO embedding_vectors(model_fingerprint,input_hash,dimensions,vector,created_at) VALUES(?,?,?,?,?)')
+      .run('model-a', 'complete-input', 384, blob, TS);
+    legacy.prepare('INSERT INTO embedding_vectors(model_fingerprint,input_hash,dimensions,vector,created_at) VALUES(?,?,?,?,?)')
+      .run('model-a', 'partial-input', 384, blob, TS);
+    legacy.prepare('INSERT INTO source_embedding_segments(model_fingerprint,source_hash,source_chunk_index,segment_index,start_offset,end_offset,input_hash,created_at) VALUES(?,?,?,?,?,?,?,?)')
+      .run('model-a', 'complete-hash', 0, 0, 0, 5, 'complete-input', TS);
+    legacy.prepare('INSERT INTO source_embedding_segments(model_fingerprint,source_hash,source_chunk_index,segment_index,start_offset,end_offset,input_hash,created_at) VALUES(?,?,?,?,?,?,?,?)')
+      .run('model-a', 'partial-hash', 0, 0, 0, 5, 'partial-input', TS);
+    const state = legacy.prepare('INSERT INTO scenario_source_index_state(scenario_id,resource_id,model_fingerprint,source_hash,segment_count,indexed_at) VALUES(?,?,?,?,?,?)');
+    state.run('scenario-a', 'complete', 'model-a', 'complete-hash', 1, TS);
+    state.run('scenario-a', 'partial', 'model-a', 'partial-hash', 2, TS);
+    state.run('scenario-a', 'empty', 'model-a', 'empty-hash', 0, TS);
+    legacy.close();
+
+    const store = new HarnessDatabase(dbPath);
+    expect(store.schemaVersion()).toBe(79);
+    expect(store.semanticIndex.hasCompleteSource('complete-hash', 'model-a')).toBe(true);
+    expect(store.semanticIndex.hasCompleteSource('partial-hash', 'model-a')).toBe(false);
+    expect(store.semanticIndex.hasCompleteSource('empty-hash', 'model-a')).toBe(true);
     store.close();
   });
 
@@ -548,7 +580,7 @@ describe('legacy motion backfill repair (§remediation Part VI)', () => {
     expect(rows.find((row) => row.id === motionB)?.created_at).toBe('2025-06-01T00:00:00.000Z');
     expect(rows.find((row) => row.id === 'mot_native_0000000005_000001')?.created_at).toBe('2026-02-02T00:00:00.000Z');
     expect(store.db.pragma('foreign_key_check')).toHaveLength(0);
-    expect(store.schemaVersion()).toBe(78);
+    expect(store.schemaVersion()).toBe(79);
     store.close();
   });
 });

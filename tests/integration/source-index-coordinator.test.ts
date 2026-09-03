@@ -1,13 +1,20 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import YAML from 'yaml';
+import * as childProcess from 'node:child_process';
 import { HarnessDatabase } from '../../packages/persistence/src/index.js';
 import { SourceIndexCoordinator } from '../../packages/application/src/source-search/source-index-coordinator.js';
+import { LocalEmbeddingRuntime } from '../../packages/application/src/source-search/local-embedding-runtime.js';
 import { BUNDLED_EMBEDDING_MODEL } from '../../packages/application/src/source-search/model.js';
 import type { EmbeddedSource, EmbeddingRuntime, IndexableSource } from '../../packages/application/src/source-search/types.js';
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return { ...actual, fork: vi.fn(actual.fork) };
+});
 
 class FakeEmbeddingRuntime implements EmbeddingRuntime {
   readonly model = BUNDLED_EMBEDDING_MODEL;
@@ -118,6 +125,8 @@ describe('SourceIndexCoordinator', () => {
   const coordinators: SourceIndexCoordinator[] = [];
 
   afterEach(async () => {
+    vi.restoreAllMocks();
+    vi.clearAllMocks();
     for (const c of coordinators.splice(0)) {
       try { await c.close(); } catch {}
     }
@@ -127,6 +136,36 @@ describe('SourceIndexCoordinator', () => {
     for (const r of tmpRoots.splice(0)) {
       try { rmSync(r, { recursive: true, force: true }); } catch {}
     }
+  });
+
+  it('reuses persisted segment vectors when a resource changes before marking it ready', async () => {
+    const fork = vi.spyOn(childProcess, 'fork');
+    const scenarioRoot = mkdtempSync(join(tmpdir(), 'coord-reuse-'));
+    tmpRoots.push(scenarioRoot);
+    const { store, dir } = makeStore();
+    stores.push(store);
+    tmpRoots.push(dir);
+    const text = Array.from({ length: 100 }, (_, i) => `Policy ${i} covers international waste.`).join(' ');
+    writeScenario(scenarioRoot, 'reuse', [{ id: 'rules', title: 'Rules', text }]);
+    const coordinator = new SourceIndexCoordinator(store, scenarioRoot, new LocalEmbeddingRuntime());
+    coordinators.push(coordinator);
+    coordinator.schedule('reuse');
+    await coordinator.waitForIdle();
+    expect(coordinator.status('reuse').state).toBe('ready');
+    const count = store.semanticIndex.vectorCount(BUNDLED_EMBEDDING_MODEL.fingerprint);
+    const post = vi.spyOn(fork.mock.results[0]!.value as childProcess.ChildProcess, 'send');
+    writeScenario(scenarioRoot, 'reuse', [{ id: 'rules', title: 'Rules', text: text.replace('Policy 99', 'Treaty 99') }]);
+    expect(coordinator.status('reuse').state).toBe('stale');
+    coordinator.schedule('reuse');
+    await coordinator.waitForIdle();
+    expect(coordinator.status('reuse').state).toBe('ready');
+    const inferred = post.mock.calls.flatMap(([message]) => {
+      const request = message as { kind: string; segments: unknown[] };
+      return request.kind === 'embed_segments' ? request.segments : [];
+    });
+    expect(inferred.length).toBeGreaterThan(0);
+    expect(inferred.length).toBeLessThan(count);
+    expect(store.semanticIndex.vectorCount(BUNDLED_EMBEDDING_MODEL.fingerprint)).toBe(count + inferred.length);
   });
 
   it('indexes missing resources and reports ready with content-addressed dedupe', async () => {

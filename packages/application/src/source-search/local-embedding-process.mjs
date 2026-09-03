@@ -1,5 +1,13 @@
-import { parentPort, workerData } from 'node:worker_threads';
 import { AutoTokenizer, env, pipeline } from '@huggingface/transformers';
+import { setImmediate as yieldToMessages } from 'node:timers/promises';
+
+if (!process.connected || !process.send) process.exit(0);
+process.on('disconnect', () => process.exit(0));
+const workerData = JSON.parse(process.argv[2]);
+
+function send(message) {
+  if (process.connected) process.send(message, (error) => { if (error) process.exit(1); });
+}
 
 env.allowLocalModels = true;
 env.allowRemoteModels = false;
@@ -62,13 +70,12 @@ async function findNextStart(text, start, end, overlapTokens) {
   return best;
 }
 
-async function segmentSource(source) {
+async function* segmentSource(source) {
   const text = source.text;
   const chunks = source.chunks;
   if (text.length === 0) {
-    return [];
+    return;
   }
-  const segments = [];
   let start = 0;
   let segmentIndex = 0;
   const targetTokens = workerData.targetTokens;
@@ -98,13 +105,13 @@ async function segmentSource(source) {
     if (end <= start) end = Math.min(start + 1, text.length);
     const segText = text.slice(start, end);
     const chunk = containingChunk(chunks, start, end);
-    segments.push({
+    yield {
       text: segText,
       startOffset: start,
       endOffset: end,
       sourceChunkIndex: chunk ? chunk.index : 0,
       segmentIndex: segmentIndex++,
-    });
+    };
     if (end >= text.length) break;
     const nextStart = await findNextStart(text, start, end, overlapTokens);
     let adjusted = nextStart;
@@ -118,9 +125,8 @@ async function segmentSource(source) {
     // Safety: if start >= text.length break
     if (start >= text.length) break;
     // Prevent infinite loop: if segment is empty, advance by 1
-    if (segments.length > 10000) break;
+    if (segmentIndex > 10000) break;
   }
-  return segments;
 }
 
 function boundError(error) {
@@ -135,11 +141,7 @@ const cancelled = new Set();
 let currentSource = null; // { id, source, segments, vectors, offset }
 let busy = false;
 
-if (!parentPort) {
-  throw new Error('parentPort unavailable');
-}
-
-parentPort.on('message', (msg) => {
+process.on('message', (msg) => {
   if (!msg || typeof msg.id !== 'string' || typeof msg.kind !== 'string') return;
   if (msg.kind === 'cancel') {
     cancelled.add(msg.id);
@@ -157,14 +159,16 @@ parentPort.on('message', (msg) => {
   }
   if (msg.kind === 'embed_query') {
     queryQueue.push({ id: msg.id, text: typeof msg.text === 'string' ? msg.text : '' });
-  } else if (msg.kind === 'embed_source') {
+  } else if (msg.kind === 'segment_source') {
     const src = msg.source;
     if (src && typeof src.id === 'string' && typeof src.hash === 'string' && typeof src.text === 'string' && Array.isArray(src.chunks)) {
       sourceQueue.push({ id: msg.id, source: src });
     } else {
-      parentPort.postMessage({ id: msg.id, ok: false, error: boundError('invalid source') });
+      send({ id: msg.id, ok: false, error: boundError('invalid source') });
       return;
     }
+  } else if (msg.kind === 'embed_segments' && typeof msg.sourceHash === 'string' && Array.isArray(msg.segments)) {
+    sourceQueue.push({ id: msg.id, sourceHash: msg.sourceHash, segments: msg.segments });
   } else {
     return;
   }
@@ -189,15 +193,16 @@ async function pump() {
             if (cancelled.has(entry.id)) continue;
             const start = row * workerData.dimensions;
             const vec = new Float32Array(output.data.slice(start, start + workerData.dimensions));
-            parentPort.postMessage({ id: entry.id, ok: true, kind: 'query', vector: vec }, [vec.buffer]);
+            send({ id: entry.id, ok: true, kind: 'query', vector: vec });
           }
         } catch (err) {
           const msg = boundError(err);
           for (const entry of valid) {
             if (cancelled.has(entry.id)) continue;
-            parentPort.postMessage({ id: entry.id, ok: false, error: msg });
+            send({ id: entry.id, ok: false, error: msg });
           }
         }
+        await yieldToMessages();
         continue;
       }
 
@@ -205,28 +210,34 @@ async function pump() {
       if (!currentSource && sourceQueue.length > 0) {
         const next = sourceQueue.shift();
         if (!next || cancelled.has(next.id)) continue;
-        try {
-          const segments = await segmentSource(next.source);
-          // If no segments (empty text), respond with empty
-          if (segments.length === 0) {
-            if (!cancelled.has(next.id)) {
-              parentPort.postMessage({ id: next.id, ok: true, kind: 'source', sourceHash: next.source.hash, segments: [] });
-            }
-            continue;
-          }
-          currentSource = { id: next.id, source: next.source, segments, vectors: [], offset: 0 };
-        } catch (err) {
-          const msg = boundError(err);
-          if (!cancelled.has(next.id)) {
-            parentPort.postMessage({ id: next.id, ok: false, error: msg });
-          }
-          continue;
+        if (next.source) {
+          currentSource = { id: next.id, segmenter: segmentSource(next.source), segments: [] };
+        } else {
+          currentSource = { id: next.id, sourceHash: next.sourceHash, segments: next.segments, vectors: [], offset: 0 };
         }
       }
 
       if (currentSource) {
         if (cancelled.has(currentSource.id)) {
           currentSource = null;
+          continue;
+        }
+        if (currentSource.segmenter) {
+          try {
+            const segment = await currentSource.segmenter.next();
+            if (segment.done) {
+              if (!cancelled.has(currentSource.id)) send({ id: currentSource.id, ok: true, kind: 'segments', segments: currentSource.segments });
+              currentSource = null;
+            } else {
+              currentSource.segments.push(segment.value);
+            }
+          } catch (error) {
+            if (!cancelled.has(currentSource.id)) send({ id: currentSource.id, ok: false, error: boundError(error) });
+            currentSource = null;
+          }
+          // Admit IPC messages and prioritize queries between segmentation units,
+          // not only between inference batches.
+          await yieldToMessages();
           continue;
         }
         const remaining = currentSource.segments.length - currentSource.offset;
@@ -241,8 +252,7 @@ async function pump() {
             vector: currentSource.vectors[idx],
           }));
           if (!cancelled.has(currentSource.id)) {
-            const transfer = segs.map((s) => s.vector.buffer);
-            parentPort.postMessage({ id: currentSource.id, ok: true, kind: 'source', sourceHash: currentSource.source.hash, segments: segs }, transfer);
+            send({ id: currentSource.id, ok: true, kind: 'source', sourceHash: currentSource.sourceHash, segments: segs });
           }
           currentSource = null;
           continue;
@@ -261,11 +271,12 @@ async function pump() {
         } catch (err) {
           const msg = boundError(err);
           if (!cancelled.has(currentSource.id)) {
-            parentPort.postMessage({ id: currentSource.id, ok: false, error: msg });
+            send({ id: currentSource.id, ok: false, error: msg });
           }
           currentSource = null;
         }
         // after each source batch, loop again to service queries
+        await yieldToMessages();
         continue;
       }
     }

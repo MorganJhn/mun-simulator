@@ -211,6 +211,7 @@ export class SourceIndexCoordinator implements SourceIndexService {
             chunks: source.chunks.map(({ index, startOffset, endOffset }) => ({ index, startOffset, endOffset })),
           },
           job.controller.signal,
+          (inputHashes) => this.store.semanticIndex.loadVectorsByInputHash(fingerprint, inputHashes),
         );
       } catch (e) {
         if (job.controller.signal.aborted) {

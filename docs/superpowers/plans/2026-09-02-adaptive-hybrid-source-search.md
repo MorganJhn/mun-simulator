@@ -2458,6 +2458,62 @@ If there are no changes after the final verification task, do not create an empt
 
 ## Implementation Notes for the External Agent
 
+### Approved lifecycle correction — 2026-09-03
+
+The user approved replacing the worker thread with one restartable child process.
+ONNX Runtime 1.21 keeps native JavaScript constructor references in process-wide
+static storage; repeated worker-thread teardown/recreation reproduced registration
+errors and native crashes even with explicit model disposal. Process isolation
+supersedes the worker-thread transport in the original plan; it does not change
+the bundled model, fingerprint, public runtime interface, or retrieval behavior.
+
+Implementation and verification sequence:
+
+1. Reproduce the existing idle-restart and final-close regression tests in
+   `tests/integration/local-embedding-runtime.test.ts`.
+2. In `local-embedding-runtime.ts`, lazily fork `local-embedding-process.mjs` with
+   advanced IPC serialization (preserving Float32Array), a 256 MiB JavaScript
+   heap ceiling, and bundled model metadata only. Keep one shared child for all
+   runtime owners. Never preload Transformers or ONNX in the API process.
+3. In the child, retain tokenizer segmentation, batches of eight, query-first
+   scheduling, and local-only model loading. Yield between batches to receive
+   IPC queries/cancellations. Exit when the parent disconnects.
+4. Retire the child after 120 seconds idle or final-owner close. Reject pending
+   work on cancellation, close, IPC failure, or child exit. Await actual exit
+   before creating a replacement; enforce bounded termination. Requests waiting
+   for teardown must remain cancellable and must not spawn after cancellation.
+5. Adapt the segment-reuse transport observations and add real-process tests for
+   repeated restarts, crash recovery, concurrent owners, cancellation during
+   retirement, and parent disconnect. Run each new test red before its fix.
+6. Verify the runtime/coordinator/search/repository integration suites, source
+   contract/lexical/model unit tests, migration 079, browser preflight flow, build,
+   and changed-file lint. Report unrelated baseline check failures separately.
+
+```bash
+corepack pnpm exec vitest run -c vitest.integration.config.ts tests/integration/local-embedding-runtime.test.ts
+corepack pnpm build
+node node_modules/@playwright/test/cli.js test tests/e2e/source-index-preflight.spec.ts --reporter=line
+```
+
+No new embedding dependency, model choice, inference provider, or retrieval model
+is introduced. Work remains directly in the project; do not commit or push unless
+the user requests it.
+
+Verification completed on 2026-09-03:
+
+- 49 runtime/index/search integration cases, 2 migration cases, 7 source-search
+  unit cases, and 4 browser preflight cases passed (62 focused tests).
+- A separate real-model stress probe completed 20 successive start/query/close
+  cycles without native crashes; lifecycle and scheduling regression tests passed.
+- Production build, changed runtime/UI lint, and diff whitespace checks passed.
+- Full-project type-checking still reports the previously identified unrelated
+  roll-call/GSL/substream/web-search test errors. The architecture check still
+  reports the same five existing application-layer raw-SQL violations.
+- Independent review's segmentation-priority finding was reproduced, fixed with
+  resumable segmentation, and cleared in follow-up review.
+
+### Original implementation guidance
+
 - Start from a clean branch at commit `b69c78f` or re-map line locations if `main` has advanced. File names and symbols are authoritative; line numbers in older docs are not.
 - Execute tasks in order. The migration and contract slices intentionally land before runtime wiring.
 - Keep the real model test focused: one normalization/semantic sanity check and one segmentation check. Most ranking/index tests must use a deterministic fake runtime.

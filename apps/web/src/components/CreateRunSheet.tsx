@@ -100,6 +100,7 @@ export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mod
   const scheduleIndex = useScheduleSourceIndex();
   const [preflightOpen, setPreflightOpen] = useState(false);
   const [startWhenReady, setStartWhenReady] = useState(false);
+  const [indexRequestInFlight, setIndexRequestInFlight] = useState(false);
   const [preflightError, setPreflightError] = useState<string | undefined>();
 
   useEffect(() => { setStep('configure'); }, [open, scenarioId]);
@@ -121,6 +122,7 @@ export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mod
     if (!open) {
       setPreflightOpen(false);
       setStartWhenReady(false);
+      setIndexRequestInFlight(false);
       setPreflightError(undefined);
     }
   }, [open]);
@@ -128,16 +130,17 @@ export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mod
   useEffect(() => {
     setPreflightOpen(false);
     setStartWhenReady(false);
+    setIndexRequestInFlight(false);
     setPreflightError(undefined);
   }, [scenarioId]);
 
   // handle indexing failed while waiting
   useEffect(() => {
-    if (startWhenReady && sourceIndex.data?.state === 'failed') {
+    if (startWhenReady && !indexRequestInFlight && sourceIndex.data?.state === 'failed') {
       setStartWhenReady(false);
       setPreflightError(sourceIndex.data.error ?? 'Indexing failed.');
     }
-  }, [sourceIndex.data, startWhenReady]);
+  }, [indexRequestInFlight, sourceIndex.data, startWhenReady]);
 
   // handle schedule mutation error
   useEffect(() => {
@@ -213,7 +216,10 @@ export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mod
   const handleIndexAndStart = () => {
     setPreflightError(undefined);
     setStartWhenReady(true);
-    if (sourceIndex.data?.state !== 'indexing') scheduleIndex.mutate(scenarioId);
+    if (sourceIndex.data?.state !== 'indexing') {
+      setIndexRequestInFlight(true);
+      scheduleIndex.mutate(scenarioId, { onSettled: () => setIndexRequestInFlight(false) });
+    }
   };
 
   const handleLexicalOnly = () => {
@@ -225,6 +231,7 @@ export function CreateRunSheet({ open, onClose, scenarios, scenarioId, seed, mod
 
   const handlePreflightCancel = () => {
     setStartWhenReady(false);
+    setIndexRequestInFlight(false);
     setPreflightOpen(false);
     setPreflightError(undefined);
   };

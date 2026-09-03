@@ -1,310 +1,213 @@
-import { Worker } from 'node:worker_threads';
+import { fork, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { BUNDLED_EMBEDDING_MODEL } from './model.js';
-import type { EmbeddedSource, EmbeddingRuntime, IndexableSource } from './types.js';
+import type { EmbeddedSource, EmbeddingRuntime, EmbeddingVectorLookup, IndexableSource, SourceSegment } from './types.js';
 
-/* eslint-disable @typescript-eslint/no-unnecessary-type-assertion -- generic cast needed */
-
+type EmbeddingProcess = { child: ChildProcess; exited: Promise<void> };
 type PendingEntry = {
+  owner: LocalEmbeddingRuntime;
+  process?: EmbeddingProcess;
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
-  signal?: AbortSignal;
-  onAbort?: () => void;
+  cleanup: () => void;
 };
+type RequestPayload = { kind: string; text?: string; source?: IndexableSource; sourceHash?: string; segments?: SourceSegment[] };
 
-function boundErrorMessage(error: unknown): string {
-  const raw = error instanceof Error ? error.message : String(error);
-  return raw.length > 300 ? raw.slice(0, 300) : raw;
+// One model and one queue per API process, shared by runtime owners. ONNX 1.21
+// has process-wide native JS references, so worker-thread restarts are unsafe.
+let sharedProcess: EmbeddingProcess | undefined;
+let stopping: Promise<void> | undefined;
+let idleTimer: NodeJS.Timeout | undefined;
+let idleTimeoutMs = 120_000;
+let nextId = 0;
+const pending = new Map<string, PendingEntry>();
+const owners = new Set<LocalEmbeddingRuntime>();
+
+function boundError(error: unknown): Error {
+  const message = error instanceof Error ? error.message : String(error);
+  return new Error(message.slice(0, 300));
 }
 
-// Shared worker singleton to avoid double-loading the onnxruntime native addon
-// in sequential tests within the same vitest fork (second Worker would fail with
-// "Module did not self-register").
-let sharedWorker: Worker | undefined;
-let sharedIdleTimer: NodeJS.Timeout | undefined;
-const sharedPending = new Map<string, PendingEntry & { owner: LocalEmbeddingRuntime }>();
-let sharedNextId = 0;
-const activeRuntimes = new Set<LocalEmbeddingRuntime>();
-let sharedIdleTimeoutMs = 120_000;
+function clearIdleTimer(): void {
+  if (idleTimer) clearTimeout(idleTimer);
+  idleTimer = undefined;
+}
 
-function resetSharedIdleTimer(): void {
-  if (sharedPending.size !== 0) return;
-  if (!sharedWorker) return;
-  if (sharedIdleTimer) {
-    clearTimeout(sharedIdleTimer);
-    sharedIdleTimer = undefined;
+function stopProcess(): Promise<void> {
+  clearIdleTimer();
+  const process = sharedProcess;
+  if (!process) return stopping ?? Promise.resolve();
+  sharedProcess = undefined;
+  stopping = process.exited;
+  // Native inference must not hold API shutdown or its replacement indefinitely.
+  const forceKill = setTimeout(() => { process.child.kill('SIGKILL'); }, 2_000);
+  forceKill.unref();
+  void process.exited.then(() => {
+    clearTimeout(forceKill);
+    if (stopping === process.exited) stopping = undefined;
+  });
+  process.child.kill('SIGTERM');
+  return process.exited;
+}
+
+function resetIdleTimer(): void {
+  clearIdleTimer();
+  if (pending.size || !sharedProcess) return;
+  idleTimer = setTimeout(() => { void stopProcess(); }, idleTimeoutMs);
+  idleTimer.unref();
+}
+
+function takePending(id: string): PendingEntry | undefined {
+  const entry = pending.get(id);
+  if (entry) {
+    pending.delete(id);
+    entry.cleanup();
+    resetIdleTimer();
   }
-  const timeout = sharedIdleTimeoutMs;
-  const timer = setTimeout(() => {
-    const w = sharedWorker;
-    sharedWorker = undefined;
-    sharedIdleTimer = undefined;
-    if (w) {
-      w.removeAllListeners();
-      w.terminate().catch(() => {});
+  return entry;
+}
+
+function rejectProcessRequests(process: EmbeddingProcess, error: unknown): void {
+  for (const [id, entry] of pending) {
+    if (entry.process === process) takePending(id)?.reject(boundError(error));
+  }
+}
+
+function handleMessage(process: EmbeddingProcess, message: unknown): void {
+  if (!message || typeof message !== 'object') return;
+  const msg = message as { id?: unknown; ok?: unknown; kind?: unknown; vector?: unknown; segments?: unknown; sourceHash?: unknown; error?: unknown };
+  if (typeof msg.id !== 'string' || pending.get(msg.id)?.process !== process) return;
+  const entry = takePending(msg.id)!;
+  if (msg.ok !== true) entry.reject(boundError(msg.error));
+  else if (msg.kind === 'query' && msg.vector instanceof Float32Array) entry.resolve(msg.vector);
+  else if (msg.kind === 'segments' && Array.isArray(msg.segments)) entry.resolve(msg.segments);
+  else if (msg.kind === 'source' && typeof msg.sourceHash === 'string' && Array.isArray(msg.segments)) {
+    entry.resolve({ sourceHash: msg.sourceHash, segments: msg.segments });
+  } else entry.reject(new Error('invalid embedding process response'));
+}
+
+function ensureProcess(): EmbeddingProcess {
+  if (sharedProcess) return sharedProcess;
+  const child = fork(new URL('./local-embedding-process.mjs', import.meta.url), [JSON.stringify({
+    ...BUNDLED_EMBEDDING_MODEL,
+    modelsRoot: fileURLToPath(new URL('../../../../assets/embedding-models/', import.meta.url)),
+  })], {
+    serialization: 'advanced',
+    execArgv: ['--max-old-space-size=256'],
+    stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+  });
+  let resolveExit!: () => void;
+  const process: EmbeddingProcess = { child, exited: new Promise<void>((resolve) => { resolveExit = resolve; }) };
+  sharedProcess = process;
+  child.on('message', (message: unknown) => handleMessage(process, message));
+  child.on('error', (error) => {
+    rejectProcessRequests(process, error);
+    if (sharedProcess === process) void stopProcess();
+  });
+  const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+    if (sharedProcess === process) {
+      sharedProcess = undefined;
+      clearIdleTimer();
     }
-  }, timeout);
-  if (typeof (timer as NodeJS.Timeout & { unref?: () => void }).unref === 'function') {
-    (timer as NodeJS.Timeout & { unref: () => void }).unref();
-  }
-  sharedIdleTimer = timer;
+    rejectProcessRequests(process, new Error(`embedding process exited (${signal ?? code})`));
+    resolveExit();
+  };
+  // The OS process is gone at exit. On Node 22, an early IPC disconnect can
+  // leave close undelivered; close is still needed for failed spawns (no exit).
+  child.once('exit', onExit);
+  child.once('close', onExit);
+  return process;
 }
 
-function clearSharedIdleTimer(): void {
-  if (sharedIdleTimer) {
-    clearTimeout(sharedIdleTimer);
-    sharedIdleTimer = undefined;
-  }
-}
-
-function handleSharedMessage(msg: unknown): void {
-  if (!msg || typeof msg !== 'object') return;
-  const m = msg as { id?: unknown; ok?: unknown; kind?: unknown; vector?: unknown; segments?: unknown; sourceHash?: unknown; error?: unknown };
-  if (typeof m.id !== 'string') return;
-  const entry = sharedPending.get(m.id);
+function cancelRequest(id: string, error: Error): void {
+  const entry = takePending(id);
   if (!entry) return;
-  sharedPending.delete(m.id);
-  (entry.owner as unknown as { pending: Map<string, PendingEntry> }).pending.delete(m.id);
-  if (entry.signal && entry.onAbort) {
-    entry.signal.removeEventListener('abort', entry.onAbort);
+  if (entry.process?.child.connected) {
+    // A send callback consumes disconnect races; the cancelled caller is settled.
+    entry.process.child.send({ id, kind: 'cancel' }, () => {});
   }
-  resetSharedIdleTimer();
-  if (m.ok === true) {
-    if (m.kind === 'query' && m.vector instanceof Float32Array) {
-      entry.resolve(m.vector);
-    } else if (m.kind === 'source' && typeof m.sourceHash === 'string' && Array.isArray(m.segments)) {
-      const embedded: EmbeddedSource = {
-        sourceHash: m.sourceHash,
-        segments: (m.segments as Array<{
-          sourceChunkIndex: number;
-          segmentIndex: number;
-          startOffset: number;
-          endOffset: number;
-          text: string;
-          vector: Float32Array;
-        }>).map((s) => ({
-          sourceChunkIndex: s.sourceChunkIndex,
-          segmentIndex: s.segmentIndex,
-          startOffset: s.startOffset,
-          endOffset: s.endOffset,
-          text: s.text,
-          vector: s.vector instanceof Float32Array ? s.vector : new Float32Array(s.vector as ArrayLike<number>),
-        })),
-      };
-      entry.resolve(embedded);
-    } else {
-      entry.reject(new Error(boundErrorMessage('invalid worker response')));
-    }
-  } else {
-    const errMsg = typeof m.error === 'string' ? m.error : boundErrorMessage(m.error);
-    entry.reject(new Error(boundErrorMessage(errMsg)));
-  }
-}
-
-function handleSharedWorkerError(err: unknown): void {
-  const msg = boundErrorMessage(err);
-  const pending = [...sharedPending.entries()];
-  sharedPending.clear();
-  for (const [id, entry] of pending) {
-    (entry.owner as unknown as { pending: Map<string, PendingEntry> }).pending.delete(id);
-    if (entry.signal && entry.onAbort) {
-      entry.signal.removeEventListener('abort', entry.onAbort);
-    }
-    entry.reject(new Error(msg));
-  }
-  if (sharedIdleTimer) {
-    clearTimeout(sharedIdleTimer);
-    sharedIdleTimer = undefined;
-  }
-  if (sharedWorker) {
-    try {
-      sharedWorker.removeAllListeners();
-      void sharedWorker.terminate().catch(() => {});
-    } catch (_e) {
-      void _e;
-    }
-    sharedWorker = undefined;
-  }
-}
-
-function handleSharedWorkerExit(code: number): void {
-  if (code === 0) {
-    if (sharedWorker) {
-      sharedWorker = undefined;
-    }
-    return;
-  }
-  const pending = [...sharedPending.entries()];
-  if (pending.length === 0) {
-    sharedWorker = undefined;
-    if (sharedIdleTimer) {
-      clearTimeout(sharedIdleTimer);
-      sharedIdleTimer = undefined;
-    }
-    return;
-  }
-  sharedPending.clear();
-  for (const [id, entry] of pending) {
-    (entry.owner as unknown as { pending: Map<string, PendingEntry> }).pending.delete(id);
-    if (entry.signal && entry.onAbort) {
-      entry.signal.removeEventListener('abort', entry.onAbort);
-    }
-    entry.reject(new Error(boundErrorMessage(`worker exited with code ${code}`)));
-  }
-  sharedWorker = undefined;
-  if (sharedIdleTimer) {
-    clearTimeout(sharedIdleTimer);
-    sharedIdleTimer = undefined;
-  }
+  entry.reject(error);
 }
 
 export class LocalEmbeddingRuntime implements EmbeddingRuntime {
   readonly model = BUNDLED_EMBEDDING_MODEL;
-  private worker: Worker | undefined;
-  private readonly pending = new Map<string, PendingEntry>();
-  private idleTimer: NodeJS.Timeout | undefined;
-  private nextId = 0;
+  private closed = false;
   private readonly idleTimeoutMs: number;
 
   constructor(options: { idleTimeoutMs?: number } = {}) {
     this.idleTimeoutMs = options.idleTimeoutMs ?? 120_000;
-    sharedIdleTimeoutMs = this.idleTimeoutMs;
-    activeRuntimes.add(this);
+    owners.add(this);
   }
 
   embedQuery(text: string, signal?: AbortSignal): Promise<Float32Array> {
     return this.enqueue<Float32Array>({ kind: 'embed_query', text }, signal);
   }
 
-  embedSource(source: IndexableSource, signal?: AbortSignal): Promise<EmbeddedSource> {
-    return this.enqueue<EmbeddedSource>({ kind: 'embed_source', source }, signal);
+  async embedSource(source: IndexableSource, signal?: AbortSignal, lookupVectors?: EmbeddingVectorLookup): Promise<EmbeddedSource> {
+    const segments = await this.enqueue<SourceSegment[]>({ kind: 'segment_source', source }, signal);
+    this.assertOpen(signal);
+    const hashes = segments.map((segment) => createHash('sha256').update(segment.text.normalize('NFC')).digest('hex'));
+    const unique = new Map(hashes.map((hash, index) => [hash, segments[index]!]));
+    const vectors = lookupVectors?.([...unique.keys()]) ?? new Map<string, Float32Array>();
+    const missing = [...unique].filter(([hash]) => !vectors.has(hash));
+    if (missing.length > 0) {
+      const embedded = await this.enqueue<EmbeddedSource>({
+        kind: 'embed_segments',
+        sourceHash: source.hash,
+        segments: missing.map(([, segment]) => ({ ...segment, text: segment.text.normalize('NFC') })),
+      }, signal);
+      missing.forEach(([hash], index) => vectors.set(hash, embedded.segments[index]!.vector));
+    }
+    this.assertOpen(signal);
+    return { sourceHash: source.hash, segments: segments.map((segment, index) => ({ ...segment, vector: vectors.get(hashes[index]!)! })) };
   }
 
   async close(): Promise<void> {
-    activeRuntimes.delete(this);
-    for (const [id, entry] of [...sharedPending.entries()]) {
-      if (entry.owner === this) {
-        sharedPending.delete(id);
-        this.pending.delete(id);
-        if (entry.signal && entry.onAbort) {
-          entry.signal.removeEventListener('abort', entry.onAbort);
-        }
-        entry.reject(new Error('runtime closed'));
-      }
+    this.closed = true;
+    owners.delete(this);
+    for (const [id, entry] of pending) {
+      if (entry.owner === this) cancelRequest(id, new Error('runtime closed'));
     }
-    this.pending.clear();
-    if (this.idleTimer) {
-      clearTimeout(this.idleTimer);
-      this.idleTimer = undefined;
-    }
-    if (activeRuntimes.size === 0 && sharedPending.size === 0) {
-      resetSharedIdleTimer();
-      this.worker = undefined;
-    } else {
-      this.worker = undefined;
-    }
+    if (owners.size === 0) await stopProcess();
   }
 
-  private ensureWorker(): Worker {
-    if (sharedWorker) {
-      clearSharedIdleTimer();
-      this.worker = sharedWorker;
-      return sharedWorker;
-    }
-    if (this.worker) return this.worker;
-    const modelsRoot = fileURLToPath(new URL('../../../../assets/embedding-models/', import.meta.url));
-    const worker = new Worker(new URL('./local-embedding-worker.mjs', import.meta.url), {
-      resourceLimits: { maxOldGenerationSizeMb: 256 },
-      workerData: {
-        modelsRoot,
-        repository: BUNDLED_EMBEDDING_MODEL.repository,
-        dimensions: BUNDLED_EMBEDDING_MODEL.dimensions,
-        targetTokens: BUNDLED_EMBEDDING_MODEL.targetTokens,
-        overlapTokens: BUNDLED_EMBEDDING_MODEL.overlapTokens,
-        batchSize: BUNDLED_EMBEDDING_MODEL.batchSize,
-      },
-    });
-    worker.on('message', handleSharedMessage);
-    worker.on('error', handleSharedWorkerError);
-    worker.on('exit', handleSharedWorkerExit);
-    sharedWorker = worker;
-    this.worker = worker;
-    sharedIdleTimeoutMs = this.idleTimeoutMs;
-    return worker;
+  private assertOpen(signal?: AbortSignal): void {
+    if (this.closed) throw new Error('runtime closed');
+    signal?.throwIfAborted();
   }
 
-  private handleMessage(_msg: unknown): void {}
-
-  private handleWorkerError(_err: unknown): void {}
-
-  private handleWorkerExit(_code: number): void {}
-
-  private resetIdleTimer(): void {
-    resetSharedIdleTimer();
-  }
-
-  private resetIdleTimerIfIdle(): void {
-    resetSharedIdleTimer();
-  }
-
-  private enqueue<T>(payload: { kind: string; text?: string; source?: IndexableSource }, signal?: AbortSignal): Promise<T> {
-    if (signal?.aborted) {
-      return Promise.reject(signal.reason instanceof Error ? signal.reason : new Error(signal.reason ? String(signal.reason) : 'aborted'));
-    }
-    const id = String(++sharedNextId);
-    this.nextId = sharedNextId;
-    const worker = this.ensureWorker();
-    clearSharedIdleTimer();
-    if (this.idleTimer) {
-      clearTimeout(this.idleTimer);
-      this.idleTimer = undefined;
-    }
+  private async enqueue<T>(payload: RequestPayload, signal?: AbortSignal): Promise<T> {
+    this.assertOpen(signal);
+    const id = String(++nextId);
+    clearIdleTimer();
     return new Promise<T>((resolve, reject) => {
-      const entry: PendingEntry & { owner: LocalEmbeddingRuntime } = {
-        resolve: (v: unknown) => resolve(v as T),
-        reject,
+      const onAbort = () => cancelRequest(id, signal?.reason instanceof Error ? signal.reason : new Error(String(signal?.reason ?? 'aborted')));
+      pending.set(id, {
         owner: this,
-        ...(signal ? { signal } : {}),
-      };
-      sharedPending.set(id, entry);
-      this.pending.set(id, entry);
-      if (signal) {
-        const onAbort = () => {
-          const pending = sharedPending.get(id);
-          if (!pending) return;
-          sharedPending.delete(id);
-          this.pending.delete(id);
-          signal.removeEventListener('abort', onAbort);
-          try {
-            worker.postMessage({ id, kind: 'cancel' });
-          } catch (_e) {
-            void _e;
-          }
-          resetSharedIdleTimer();
-          reject(signal.reason instanceof Error ? signal.reason : new Error(signal.reason ? String(signal.reason) : 'aborted'));
-        };
-        entry.onAbort = onAbort;
-        signal.addEventListener('abort', onAbort, { once: true });
-      }
+        resolve: (value) => resolve(value as T),
+        reject,
+        cleanup: () => signal?.removeEventListener('abort', onAbort),
+      });
+      signal?.addEventListener('abort', onAbort, { once: true });
+      // Register cancellation before waiting for teardown. Cancelled/closed
+      // callers settle immediately and cannot start a replacement process.
+      void this.sendRequest(id, payload).catch((error: unknown) => takePending(id)?.reject(boundError(error)));
+    });
+  }
 
-      try {
-        if (payload.kind === 'embed_query') {
-          worker.postMessage({ id, kind: 'embed_query', text: payload.text ?? '' });
-        } else if (payload.kind === 'embed_source') {
-          worker.postMessage({ id, kind: 'embed_source', source: payload.source });
-        }
-      } catch (err) {
-        const pending = sharedPending.get(id);
-        if (pending) {
-          sharedPending.delete(id);
-          this.pending.delete(id);
-          if (pending.signal && pending.onAbort) {
-            pending.signal.removeEventListener('abort', pending.onAbort);
-          }
-        }
-        resetSharedIdleTimer();
-        reject(new Error(boundErrorMessage(err)));
+  private async sendRequest(id: string, payload: RequestPayload): Promise<void> {
+    while (stopping) await stopping;
+    const entry = pending.get(id);
+    if (!entry) return;
+    const process = ensureProcess();
+    entry.process = process;
+    idleTimeoutMs = this.idleTimeoutMs;
+    process.child.send({ id, ...payload }, (error) => {
+      if (error) {
+        rejectProcessRequests(process, error);
+        if (sharedProcess === process) void stopProcess();
       }
-    }) as Promise<T>;
+    });
   }
 }

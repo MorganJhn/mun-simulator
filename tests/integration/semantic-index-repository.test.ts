@@ -119,6 +119,72 @@ describe('semantic-index-repository', () => {
     store.close();
   });
 
+  it('does not relink a source after one of its recorded segments is lost', () => {
+    const { store } = makeStore();
+    const repo = store.semanticIndex;
+    repo.writeSourceIndex({
+      scenarioId: 'scenario-a',
+      resourceId: 'rules',
+      sourceHash: 'hash-a',
+      modelFingerprint: 'model-a',
+      dimensions: 384,
+      segments: [
+        { sourceChunkIndex: 0, segmentIndex: 0, startOffset: 0, endOffset: 5, inputHash: 'input-a-0', vector: normalizedVector() },
+        { sourceChunkIndex: 1, segmentIndex: 0, startOffset: 6, endOffset: 11, inputHash: 'input-a-1', vector: otherVector() },
+      ],
+    });
+    repo.writeSourceIndex({
+      scenarioId: 'scenario-b',
+      resourceId: 'rules',
+      sourceHash: 'hash-target',
+      modelFingerprint: 'model-a',
+      dimensions: 384,
+      segments: [{ sourceChunkIndex: 0, segmentIndex: 0, startOffset: 0, endOffset: 5, inputHash: 'input-target', vector: normalizedVector() }],
+    });
+
+    store.db.prepare('DELETE FROM source_embedding_segments WHERE model_fingerprint=? AND source_hash=? AND source_chunk_index=? AND segment_index=?')
+      .run('model-a', 'hash-a', 1, 0);
+
+    expect(repo.hasCompleteSource('hash-a', 'model-a')).toBe(false);
+    expect(repo.linkExistingSource({
+      scenarioId: 'scenario-b',
+      resourceId: 'rules',
+      sourceHash: 'hash-a',
+      modelFingerprint: 'model-a',
+    })).toBe(false);
+    expect(repo.indexedResource('scenario-b', 'rules', 'model-a')).toMatchObject({
+      sourceHash: 'hash-target',
+      segmentCount: 1,
+    });
+    store.close();
+  });
+
+  it('treats a recorded zero-segment source as complete', () => {
+    const { store } = makeStore();
+    const repo = store.semanticIndex;
+    repo.writeSourceIndex({
+      scenarioId: 'scenario-a',
+      resourceId: 'empty-rules',
+      sourceHash: 'empty-hash',
+      modelFingerprint: 'model-a',
+      dimensions: 384,
+      segments: [],
+    });
+
+    expect(repo.hasCompleteSource('empty-hash', 'model-a')).toBe(true);
+    expect(repo.linkExistingSource({
+      scenarioId: 'scenario-b',
+      resourceId: 'empty-rules',
+      sourceHash: 'empty-hash',
+      modelFingerprint: 'model-a',
+    })).toBe(true);
+    expect(repo.indexedResource('scenario-b', 'empty-rules', 'model-a')).toMatchObject({
+      sourceHash: 'empty-hash',
+      segmentCount: 0,
+    });
+    store.close();
+  });
+
   it('linkExistingSource reuses existing hash without re-embedding', () => {
     const { store } = makeStore();
     const repo = store.semanticIndex;
@@ -155,6 +221,77 @@ describe('semantic-index-repository', () => {
     });
     expect(missing).toBe(false);
     expect(repo.indexedResource('scenario-c', 'rules', 'model-a')).toBeUndefined();
+    store.close();
+  });
+
+  it('loads only model-scoped normalized 384-dimensional vectors by input hash', () => {
+    const { store } = makeStore();
+    const repo = store.semanticIndex;
+    repo.writeSourceIndex({
+      scenarioId: 'scenario-a',
+      resourceId: 'rules',
+      sourceHash: 'hash-a',
+      modelFingerprint: 'model-a',
+      dimensions: 384,
+      segments: [{ sourceChunkIndex: 0, segmentIndex: 0, startOffset: 0, endOffset: 5, inputHash: 'input-a', vector: normalizedVector() }],
+    });
+    repo.writeSourceIndex({
+      scenarioId: 'scenario-b',
+      resourceId: 'rules',
+      sourceHash: 'hash-b',
+      modelFingerprint: 'model-b',
+      dimensions: 384,
+      segments: [{ sourceChunkIndex: 0, segmentIndex: 0, startOffset: 0, endOffset: 5, inputHash: 'input-a', vector: otherVector() }],
+    });
+
+    const vectors = repo.loadVectorsByInputHash('model-a', ['input-a', 'missing-input', 'input-a']);
+    expect(vectors.size).toBe(1);
+    expect(vectors.get('input-a')).toHaveLength(384);
+    expect(vectors.get('input-a')?.[0]).toBeCloseTo(1, 5);
+    store.close();
+  });
+
+  it('rejects a vector lookup whose stored dimensions are not 384', () => {
+    const { store } = makeStore();
+    const repo = store.semanticIndex;
+    repo.writeSourceIndex({
+      scenarioId: 'scenario-a',
+      resourceId: 'rules',
+      sourceHash: 'hash-a',
+      modelFingerprint: 'model-a',
+      dimensions: 256,
+      segments: [{ sourceChunkIndex: 0, segmentIndex: 0, startOffset: 0, endOffset: 5, inputHash: 'input-a', vector: normalizedVector(256) }],
+    });
+
+    expect(() => repo.loadVectorsByInputHash('model-a', ['input-a'])).toThrow();
+    try {
+      repo.loadVectorsByInputHash('model-a', ['input-a']);
+    } catch (e: unknown) {
+      expect((e as { code?: string }).code).toBe('invalid_embedding_vector');
+    }
+    store.close();
+  });
+
+  it('rejects a vector lookup whose 384-dimensional BLOB is corrupt', () => {
+    const { store } = makeStore();
+    const repo = store.semanticIndex;
+    repo.writeSourceIndex({
+      scenarioId: 'scenario-a',
+      resourceId: 'rules',
+      sourceHash: 'hash-a',
+      modelFingerprint: 'model-a',
+      dimensions: 384,
+      segments: [{ sourceChunkIndex: 0, segmentIndex: 0, startOffset: 0, endOffset: 5, inputHash: 'input-a', vector: normalizedVector() }],
+    });
+    store.db.prepare('UPDATE embedding_vectors SET vector=? WHERE model_fingerprint=? AND input_hash=?')
+      .run(Buffer.alloc(10), 'model-a', 'input-a');
+
+    expect(() => repo.loadVectorsByInputHash('model-a', ['input-a'])).toThrow();
+    try {
+      repo.loadVectorsByInputHash('model-a', ['input-a']);
+    } catch (e: unknown) {
+      expect((e as { code?: string }).code).toBe('invalid_embedding_vector');
+    }
     store.close();
   });
 

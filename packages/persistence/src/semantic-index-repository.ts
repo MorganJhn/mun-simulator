@@ -49,15 +49,24 @@ export class SemanticIndexRepository {
   }
 
   hasCompleteSource(sourceHash: string, modelFingerprint: string): boolean {
-    const row = this.db.prepare('SELECT COUNT(*) AS c FROM source_embedding_segments WHERE model_fingerprint=? AND source_hash=?').get(modelFingerprint, sourceHash) as { c: number };
-    if (row.c === 0) return false;
-    // additionally ensure vectors exist for each segment's input_hash
-    const missing = this.db.prepare(`
-      SELECT COUNT(*) AS c FROM source_embedding_segments s
-      LEFT JOIN embedding_vectors v ON v.model_fingerprint=s.model_fingerprint AND v.input_hash=s.input_hash
-      WHERE s.model_fingerprint=? AND s.source_hash=? AND v.input_hash IS NULL
-    `).get(modelFingerprint, sourceHash) as { c: number };
-    return missing.c === 0;
+    const row = this.db.prepare(`
+      SELECT source_embedding_index_state.segment_count AS segmentCount,
+             COUNT(source_embedding_segments.input_hash) AS storedSegmentCount,
+             COUNT(embedding_vectors.input_hash) AS vectorCount
+      FROM source_embedding_index_state
+      LEFT JOIN source_embedding_segments
+        ON source_embedding_segments.model_fingerprint=source_embedding_index_state.model_fingerprint
+       AND source_embedding_segments.source_hash=source_embedding_index_state.source_hash
+      LEFT JOIN embedding_vectors
+        ON embedding_vectors.model_fingerprint=source_embedding_segments.model_fingerprint
+       AND embedding_vectors.input_hash=source_embedding_segments.input_hash
+      WHERE source_embedding_index_state.model_fingerprint=?
+        AND source_embedding_index_state.source_hash=?
+      GROUP BY source_embedding_index_state.model_fingerprint, source_embedding_index_state.source_hash
+    `).get(modelFingerprint, sourceHash) as { segmentCount: number; storedSegmentCount: number; vectorCount: number } | undefined;
+    return row !== undefined
+      && row.segmentCount === row.storedSegmentCount
+      && row.segmentCount === row.vectorCount;
   }
 
   vectorCount(modelFingerprint: string): number {
@@ -65,10 +74,31 @@ export class SemanticIndexRepository {
     return row.c;
   }
 
+  loadVectorsByInputHash(modelFingerprint: string, inputHashes: readonly string[]): Map<string, Float32Array> {
+    const hashes = [...new Set(inputHashes)];
+    const vectors = new Map<string, Float32Array>();
+    for (let offset = 0; offset < hashes.length; offset += 900) {
+      const batch = hashes.slice(offset, offset + 900);
+      const placeholders = batch.map(() => '?').join(',');
+      const rows = this.db.prepare(`
+        SELECT input_hash AS inputHash, dimensions, vector
+        FROM embedding_vectors
+        WHERE model_fingerprint=? AND input_hash IN (${placeholders})
+      `).all(modelFingerprint, ...batch) as Array<{ inputHash: string; dimensions: number; vector: Buffer }>;
+      for (const row of rows) {
+        if (row.dimensions !== 384) {
+          throw Object.assign(new Error('Embedding dimensions do not match.'), { code: 'invalid_embedding_vector' });
+        }
+        vectors.set(row.inputHash, decodeVector(row.vector, 384));
+      }
+    }
+    return vectors;
+  }
+
   linkExistingSource(input: { scenarioId: string; resourceId: string; sourceHash: string; modelFingerprint: string }): boolean {
     if (!this.hasCompleteSource(input.sourceHash, input.modelFingerprint)) return false;
-    const countRow = this.db.prepare('SELECT COUNT(*) AS c FROM source_embedding_segments WHERE model_fingerprint=? AND source_hash=?').get(input.modelFingerprint, input.sourceHash) as { c: number };
-    const segmentCount = countRow.c;
+    const countRow = this.db.prepare('SELECT segment_count AS segmentCount FROM source_embedding_index_state WHERE model_fingerprint=? AND source_hash=?').get(input.modelFingerprint, input.sourceHash) as { segmentCount: number };
+    const segmentCount = countRow.segmentCount;
     const now = new Date().toISOString();
     this.db.prepare(`
       INSERT INTO scenario_source_index_state (scenario_id,resource_id,model_fingerprint,source_hash,segment_count,indexed_at)
@@ -93,6 +123,11 @@ export class SemanticIndexRepository {
     const insertSegment = this.db.prepare(`
       INSERT INTO source_embedding_segments (model_fingerprint,source_hash,source_chunk_index,segment_index,start_offset,end_offset,input_hash,created_at)
       VALUES (?,?,?,?,?,?,?,?)
+    `);
+    const replaceSourceState = this.db.prepare(`
+      INSERT INTO source_embedding_index_state (model_fingerprint,source_hash,segment_count,indexed_at)
+      VALUES (?,?,?,?)
+      ON CONFLICT(model_fingerprint,source_hash) DO UPDATE SET segment_count=excluded.segment_count, indexed_at=excluded.indexed_at
     `);
     const replaceState = this.db.prepare(`
       INSERT INTO scenario_source_index_state (scenario_id,resource_id,model_fingerprint,source_hash,segment_count,indexed_at)
@@ -122,6 +157,7 @@ export class SemanticIndexRepository {
         insertVector.run(input.modelFingerprint, seg.inputHash, input.dimensions, blob, now);
         insertSegment.run(input.modelFingerprint, input.sourceHash, seg.sourceChunkIndex, seg.segmentIndex, seg.startOffset, seg.endOffset, seg.inputHash, now);
       }
+      replaceSourceState.run(input.modelFingerprint, input.sourceHash, input.segments.length, now);
       replaceState.run(input.scenarioId, input.resourceId, input.modelFingerprint, input.sourceHash, input.segments.length, now);
     });
     txn();

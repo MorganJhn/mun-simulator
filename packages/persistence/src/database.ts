@@ -114,6 +114,7 @@ export class SqliteDatabaseKernel {
     76: '076_roll_call.sql',
     77: '077_gsl.sql',
     78: '078_adaptive_hybrid_source_search.sql',
+    79: '079_source_embedding_index_state.sql',
   };
 
   private applyMigrations(): void {

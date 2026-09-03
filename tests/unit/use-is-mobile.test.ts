@@ -1,6 +1,10 @@
 /**
- * Task 1 (mobile layout): `useIsMobile` unit test.
+ * Task 1 + 8 (mobile layout): `useIsMobile` unit test.
  *
+ * Query contract (Task 8): `(max-width: <bp>px), (max-height: 500px)` — narrow
+ * OR short viewports mount the shell so landscape phones get compact mode.
+ * (Task 1 pinned bare `(max-width: 640px)`; the height leg is required for
+ * the 844x390 landscape objective.)
  * Adaptation note: the plan names
  * `apps/web/src/components/__tests__/useIsMobile.test.tsx`, but that path is
  * outside the root vitest `include` (`tests/unit/**` only) and its testing
@@ -53,23 +57,23 @@ function rendered(breakpoint?: number): string {
 }
 
 describe('useIsMobile', () => {
-  it('returns true when (max-width: 640px) matches', () => {
+  it('returns true when the narrow-or-short query matches', () => {
     const seen: string[] = [];
     const restore = installWindow(true, seen);
     try {
       expect(rendered()).toContain('mobile');
-      expect(seen).toEqual(['(max-width: 640px)']);
+      expect(seen).toEqual(['(max-width: 640px), (max-height: 500px)']);
     } finally {
       restore();
     }
   });
 
-  it('returns false when (max-width: 640px) does not match', () => {
+  it('returns false when the narrow-or-short query does not match', () => {
     const seen: string[] = [];
     const restore = installWindow(false, seen);
     try {
       expect(rendered()).toContain('desktop');
-      expect(seen).toEqual(['(max-width: 640px)']);
+      expect(seen).toEqual(['(max-width: 640px), (max-height: 500px)']);
     } finally {
       restore();
     }
@@ -80,7 +84,7 @@ describe('useIsMobile', () => {
     const restore = installWindow(true, seen);
     try {
       expect(rendered(900)).toContain('mobile');
-      expect(seen).toEqual(['(max-width: 900px)']);
+      expect(seen).toEqual(['(max-width: 900px), (max-height: 500px)']);
     } finally {
       restore();
     }

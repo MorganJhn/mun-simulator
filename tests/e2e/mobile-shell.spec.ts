@@ -607,3 +607,71 @@ test('Task 7: system pages — picker nav, credential save, model select, diagno
   expect(filterHeight).toBeGreaterThanOrEqual(44);
   await expectNoHorizontalOverflow(page, 390, true);
 });
+
+test('Task 8: viewport matrix — tall phones, landscape compact, desktop', async ({ page }) => {
+  const shell = page.locator('.mobile-shell');
+  const content = shell.locator('#main-content');
+  const tabs = shell.getByRole('navigation', { name: 'Mobile primary' });
+
+  for (const [width, height, shot] of [[390, 844, 't8-390x844'], [412, 915, 't8-412x915']] as const) {
+    await page.setViewportSize({ width, height });
+    await page.goto('/#runs');
+    await expect(shell).toBeVisible();
+    await expect(tabs).toBeVisible();
+    // Primary action reachable, not covered by the sticky tab bar: scroll it
+    // into view, then the topmost element at its centre must be itself.
+    // (Empty library shows "Create run", a library with runs shows "New run".)
+    const create = content.getByRole('button', { name: /^(Create run|New run)$/ }).first();
+    await expect(create).toBeVisible();
+    await create.scrollIntoViewIfNeeded();
+    const covered = await create.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      return hit === null || hit === undefined ? 'no-hit' : !(el === hit || el.contains(hit));
+    });
+    expect(covered, 'Create run is covered by another element').toBe(false);
+    // Palette opens full-screen under the shell.
+    await shell.getByRole('button', { name: 'Open command palette' }).click();
+    const palette = page.getByRole('dialog', { name: 'Command palette' });
+    await expect(palette).toBeVisible();
+    await page.waitForTimeout(300);
+    const paletteBox = await palette.boundingBox();
+    const viewport = page.viewportSize();
+    expect(paletteBox).not.toBeNull();
+    expect(viewport).not.toBeNull();
+    if (paletteBox && viewport) {
+      expect(paletteBox.x).toBeLessThanOrEqual(1);
+      expect(paletteBox.width).toBeGreaterThanOrEqual(viewport.width - 1);
+    }
+    await page.keyboard.press('Escape');
+    await expect(palette).toBeHidden();
+    await page.waitForTimeout(400);
+    await expectNoHorizontalOverflow(page, width, true);
+    await page.screenshot({ path: `/tmp/mobile-${shot}.png` });
+  }
+
+  // 844x390 landscape: shell mounts via the hook's max-height leg; compact
+  // mode (40px top bar, icon-only tabs that stay operable by role + name).
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.goto('/#settings');
+  await expect(shell).toBeVisible();
+  const topBox = await shell.locator('.mobile-shell__top').boundingBox();
+  expect(topBox?.height).toBeLessThanOrEqual(40);
+  const labelClip = await shell.locator('.mobile-shell__tab span').first().evaluate((el) => {
+    const style = getComputedStyle(el);
+    return { position: style.position, width: style.width };
+  });
+  expect(labelClip.position).toBe('absolute');
+  expect(labelClip.width).toBe('1px');
+  await tabs.getByRole('button', { name: 'Runs', exact: true }).click();
+  await expect(page).toHaveURL(/#runs$/);
+  await page.waitForTimeout(400);
+  await expectNoHorizontalOverflow(page, 844, true);
+  await page.screenshot({ path: '/tmp/mobile-t8-landscape.png' });
+
+  // 1360x900 desktop: no shell, rail intact.
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await page.goto('/#runs');
+  await expect(page.locator('.mobile-shell')).toHaveCount(0);
+  await expect(page.locator('.app-rail')).toBeVisible();
+});

@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
 
 export function useIsMobile(breakpoint = 640): boolean {
-  const query = `(max-width: ${breakpoint}px)`;
+  // Task 8: narrow OR short viewports get the shell — landscape phones
+  // (e.g. 844x390) mount it too, with compact CSS from mobile.css.
+  // Comma = OR in media queries; change events fire for either leg.
+  const query = `(max-width: ${breakpoint}px), (max-height: 500px)`;
   const [mobile, setMobile] = useState(() => window.matchMedia(query).matches);
   useEffect(() => {
     const list = window.matchMedia(query);

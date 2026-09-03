@@ -9,7 +9,15 @@
   flex-direction: column;
   background: var(--bg-app);
   padding-top: env(safe-area-inset-top);
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
 }
+
+/* Task 8: tall content scrolls inside the shell content slot, never the
+ * body — one scrollbar, no double-scroll. */
+body:has(.mobile-shell) { overflow: hidden; overscroll-behavior: none; }
+.mobile-shell .route-page,
+.mobile-shell .dest-scroll { overflow: visible; }
 
 /* Compact top bar: 48 px, status + palette + More. */
 .mobile-shell__top {
@@ -67,9 +75,13 @@
   overflow-y: auto;
 }
 
-/* Bottom tab bar: 4 tabs, each a >=48 px target. */
+/* Bottom tab bar: 4 tabs, each a >=48 px target. Sticky so short
+ * viewports keep it docked even if an inner scroller nests. */
 .mobile-shell__tabs {
   flex: none;
+  position: sticky;
+  bottom: 0;
+  z-index: 10;
   display: flex;
   background: var(--surface);
   border-top: 1px solid var(--line-subtle);
@@ -531,3 +543,55 @@ body:has(.mobile-shell) .create-delegate-row select { grid-column: 2 / -1; min-h
 .mobile-shell .call-row { padding: 8px; }
 .mobile-shell .call-row__primary { grid-template-columns: 10px minmax(70px, 0.8fr) minmax(0, 1.2fr) auto; gap: 6px; }
 .mobile-shell .call-row__secondary { flex-wrap: wrap; row-gap: 2px; }
+
+/* Task 8: vertical resolutions + landscape + hardening.
+ * ADAPT (probe beats plan): switcher/tab rows keep WRAPPING (Tasks 4-7
+ * rule) — the plan's 'surface switcher horizontal scroll' line is
+ * overruled, the strict zero-overflow probe flags offscreen scrolled
+ * content. No new wrap rules needed: every switcher row already wraps.
+ * Tall-content scroll (body locked, shell content slot scrolls) and the
+ * sticky tab bar + safe-area left/right insets landed in the Task 8
+ * partial at the top of this file. What remains: full-screen
+ * palette/dialogs + short-height compact mode. */
+
+/* Centered modals + palette + alert dialogs go full-screen under the
+ * shell. Scoped via body:has(.mobile-shell) — Dialog portals to
+ * document.body, so .mobile-shell scoping can't reach it. No
+ * data-mobile-more exclusion: the More sheet is a .side-sheet, never a
+ * .dialog, so the Task 2 bottom-dock geometry is untouched. */
+body:has(.mobile-shell) .dialog {
+  top: 0;
+  left: 0;
+  transform: none;
+  width: 100dvw !important;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
+body:has(.mobile-shell) .command-palette { flex: 1; min-height: 0; border-radius: 0; }
+body:has(.mobile-shell) .dialog--palette .palette-list { flex: 1; min-height: 0; max-height: none; }
+body:has(.mobile-shell) .ui-alert-dialog { overflow-y: auto; }
+body:has(.mobile-shell) .ui-alert-dialog__actions { flex-wrap: wrap; }
+body:has(.mobile-shell) .ui-alert-dialog__actions .btn { flex: 1 1 140px; min-height: 44px; }
+
+/* Short-height compact mode (landscape phones mount the shell via the
+ * hook's max-height leg). 40px top bar; tab labels go icon-only via
+ * sr-only hiding — display:none would also strip the accessible name,
+ * so the clipped label keeps tabs operable by role + name. */
+@media (max-height: 500px) {
+  .mobile-shell__top { height: 40px; min-height: 40px; }
+  .mobile-shell__iconbtn { min-width: 44px; min-height: 40px; }
+  .mobile-shell__tab { min-height: 48px; }
+  .mobile-shell__tab span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}

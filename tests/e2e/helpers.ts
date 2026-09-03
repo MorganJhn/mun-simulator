@@ -12,7 +12,17 @@ export async function createRun(page: Page, seed = 'e2e-seed', mockProfile: 'hap
     await sheet.getByRole('radio', { name: mockProfile === 'fault_injection' ? 'Fault injection' : 'No action' }).check();
   }
   const created = page.waitForResponse((response) => response.url().endsWith('/api/v1/runs') && response.request().method() === 'POST' && response.status() === 201);
-  await sheet.getByRole('button', { name: 'Create run' }).click();
+  // Two-step sheet (CreateRunSheet): configure → Review run → Start preparation,
+  // then the source-index preflight dialog → lexical-only (no embedding wait).
+  await sheet.getByRole('button', { name: 'Review run' }).click();
+  // The sheet retitles to 'Review run' on step change — re-scope (old locator dies with the old name).
+  const review = page.getByRole('dialog', { name: 'Review run' });
+  await review.getByRole('button', { name: 'Start preparation' }).click();
+  // Preflight appears only when the scenario index is stale; ready index → direct POST.
+  const preflight = page.getByRole('dialog', { name: 'Prepare source search' });
+  if (await preflight.waitFor({ state: 'visible', timeout: 10_000 }).then(() => true).catch(() => false)) {
+    await preflight.getByRole('button', { name: 'Start with lexical search only' }).click();
+  }
   const response = await created;
   expect(response.ok()).toBe(true);
   await expect(page).toHaveURL(/#preparation$/);

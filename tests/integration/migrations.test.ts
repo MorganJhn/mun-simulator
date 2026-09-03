@@ -102,6 +102,7 @@ const MIGRATIONS = [
   '077_gsl.sql',
   '078_adaptive_hybrid_source_search.sql',
   '079_source_embedding_index_state.sql',
+  '080_abandon_orphaned_scheduled_activities.sql',
 ];
 
 const sha256Hex = (text: string): string => createHash('sha256').update(text).digest('hex');
@@ -472,7 +473,7 @@ describe('schema migrations', () => {
     legacy.close();
 
     const store = new HarnessDatabase(dbPath);
-    expect(store.schemaVersion()).toBe(79);
+    expect(store.schemaVersion()).toBe(80);
     const tableNames = (store.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>).map((r) => r.name);
     expect(tableNames).toEqual(expect.arrayContaining([
       'embedding_vectors',
@@ -511,10 +512,34 @@ describe('schema migrations', () => {
     legacy.close();
 
     const store = new HarnessDatabase(dbPath);
-    expect(store.schemaVersion()).toBe(79);
+    expect(store.schemaVersion()).toBe(80);
     expect(store.semanticIndex.hasCompleteSource('complete-hash', 'model-a')).toBe(true);
     expect(store.semanticIndex.hasCompleteSource('partial-hash', 'model-a')).toBe(false);
     expect(store.semanticIndex.hasCompleteSource('empty-hash', 'model-a')).toBe(true);
+    store.close();
+  });
+
+  it('v79 orphaned scheduled activities of terminal attempts are abandoned', () => {
+    const root = mkdtempSync(join(tmpdir(), 'mun-mig-080-'));
+    const dbPath = join(root, 'db.sqlite');
+    const legacy = applyUpTo(dbPath, 79);
+    legacy.prepare('INSERT INTO scenario_snapshots(id,scenario_id,content_json,hash,created_at) VALUES(?,?,?,?,?)').run('snap_080', 'smoke-paros', CONTENT, SNAP_HASH, TS);
+    legacy.prepare('INSERT INTO runs(id,scenario_snapshot_id,mode,seed,status,phase,step_seq,config_json,state_json,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run('run_080', 'snap_080', 'mock', 's', 'paused', 'roll_call', 6, '{}', '{}', null, TS, TS);
+    const attempt = legacy.prepare('INSERT INTO step_attempts(id,run_id,intended_step_seq,phase_before,resolution_type,status,worker_owner,worker_epoch,first_stream_seq,started_at) VALUES(?,?,?,?,?,?,?,?,?,?)');
+    attempt.run('att_dead', 'run_080', 7, 'roll_call', 'procedural', 'abandoned', 'w', 6, 1, TS);
+    attempt.run('att_live', 'run_080', 7, 'roll_call', 'procedural', 'running', 'w', 7, 1, TS);
+    const activity = legacy.prepare("INSERT INTO activities(id,run_id,step_attempt_id,activity_type,trigger_type,status,started_stream_seq,started_at) VALUES(?,?,?,?,?,?,?,?)");
+    activity.run('act_orphan', 'run_080', 'att_dead', 'submit_roll_call', 'delegate', 'scheduled', 1, TS);
+    activity.run('act_live', 'run_080', 'att_live', 'submit_roll_call', 'delegate', 'scheduled', 1, TS);
+    activity.run('act_done', 'run_080', 'att_dead', 'submit_roll_call', 'delegate', 'completed', 1, TS);
+    legacy.close();
+
+    const store = new HarnessDatabase(dbPath);
+    expect(store.schemaVersion()).toBe(80);
+    const status = (id: string) => (store.db.prepare('SELECT status FROM activities WHERE id=?').get(id) as { status: string }).status;
+    expect(status('act_orphan')).toBe('abandoned');
+    expect(status('act_live')).toBe('scheduled');
+    expect(status('act_done')).toBe('completed');
     store.close();
   });
 
@@ -580,7 +605,7 @@ describe('legacy motion backfill repair (§remediation Part VI)', () => {
     expect(rows.find((row) => row.id === motionB)?.created_at).toBe('2025-06-01T00:00:00.000Z');
     expect(rows.find((row) => row.id === 'mot_native_0000000005_000001')?.created_at).toBe('2026-02-02T00:00:00.000Z');
     expect(store.db.pragma('foreign_key_check')).toHaveLength(0);
-    expect(store.schemaVersion()).toBe(79);
+    expect(store.schemaVersion()).toBe(80);
     store.close();
   });
 });

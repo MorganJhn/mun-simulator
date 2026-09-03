@@ -178,4 +178,26 @@ describe('roll call + GSL e2e: conference_reset -> roll_call -> gsl(2 speaks) ->
     db.close();
     app.close();
   });
+
+  it('advancing with zero roll-call responses pauses instead of failing the run', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rc-await-'));
+    const db = new HarnessDatabase(join(dir, 'db.sqlite'));
+    const app = new HarnessApplication(db, resolve(process.cwd(), 'tests/fixtures/scenarios'), join(dir, 'exports'));
+
+    const run = await app.createRun({ scenarioId: 'paros-2024', mode: 'mock' });
+    db.db.prepare("UPDATE runs SET phase='conference_reset', status='paused' WHERE id=?").run(run.id);
+    ensureScheduledSession(db, run.id);
+
+    await app.advanceOneStep(run.id);
+    expect(db.getRun(run.id)!.phase).toBe('roll_call');
+
+    // No responses submitted — the operator just presses start/auto-run.
+    await app.advanceOneStep(run.id);
+    const after = db.getRun(run.id)!;
+    expect(after.status).not.toBe('failed');
+    expect(after.phase).toBe('roll_call');
+
+    db.close();
+    await app.close();
+  });
 });

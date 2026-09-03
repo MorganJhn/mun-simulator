@@ -152,7 +152,6 @@ export class SimulationEngine {
         const rcOpen = this.store.rollCall.getOpenForRun(runId, curInstance);
         if (rcOpen) {
           if (!this.rollCall.canClose(runId, curInstance)) {
-            this.executor.abandonAttempt(this.attempt, 'roll_call_open');
             this.executor.roomContextOverride = null;
             if (run.phase !== 'roll_call') {
               const result = this.applyCommit(run, state, { type: 'roll_call.awaiting', summary: 'Awaiting roll call', phase: 'roll_call' as ProceduralPhase, status: 'paused', events: [event('system', 'roll_call.awaiting', 'Awaiting roll call.', null, { scheduledSessionInstanceId: curInstance })] });

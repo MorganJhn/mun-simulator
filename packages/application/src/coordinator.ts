@@ -136,6 +136,9 @@ export class RunCoordinator {
       // executes and pauses at the checkpoint like any other mode.
       // runStatusRunning is a no-op when already running.
       if (initial) this.control.runStatusRunning(runId);
+      // Fence circuit breaker: a deterministically fencing step would
+      // otherwise retry forever with no backoff. Park paused instead.
+      let fencedStreak = 0;
       while (true) {
         const control = this.control.view(runId);
         if (!control || control.desiredState !== 'running') break;
@@ -166,6 +169,18 @@ export class RunCoordinator {
         this.lastResults.set(runId, result);
         const after = this.control.view(runId);
         if (!after) break;
+        const outcome = typeof result === 'object' && result !== null ? (result as { outcome?: string }).outcome : undefined;
+        if (outcome === 'fenced') {
+          fencedStreak += 1;
+          if (fencedStreak >= 10) {
+            this.control.emit(runId, 'technical.fence_breaker_tripped', { consecutiveFences: fencedStreak });
+            await this.pause(runId, after);
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          continue;
+        }
+        fencedStreak = 0;
         const committed = typeof result === 'object' && result !== null && (result as { outcome?: string }).outcome === 'committed';
         if (committed && after.remainingStepBudget !== null) {
           this.control.update(runId, { remainingStepBudget: Math.max(0, after.remainingStepBudget - 1) });

@@ -3,6 +3,8 @@ import { Check, RotateCcw, Save, Trash2 } from 'lucide-react';
 import { DefinitionList, InlineNotice, PageHeader, SectionHeader, StatusIndicator } from './primitives.js';
 import type { DraftSettings, Limits, ProviderSummary, RuntimeSettings } from '../types.js';
 import { Switch } from './ui/checkbox.js';
+import { useIsMobile } from '../lib/useIsMobile.js';
+import { MobileSectionPicker } from './MobileSectionPicker.js';
 import { useModelCatalog } from '../api/catalog-queries.js';
 import { LIMIT_GROUPS, type LimitGroup, LimitFieldRow, SettingRow } from './SettingsPage.js';
 
@@ -39,6 +41,8 @@ export function RuntimePage({ settings, providers, draft, dirty, notice, pending
   const [noticeVisible, setNoticeVisible] = useState(false);
   const noticeTimer = useRef<number | undefined>(undefined);
   const [activeSection, setActiveSection] = useState<string>(DEFAULT_SECTION_ID);
+  // Task 7: mobile-only section picker — desktop nav buttons untouched.
+  const isMobile = useIsMobile();
 
   const settingsRows = (section: string) => (settings?.settings ?? []).filter((setting) => setting.section === section);
   const webSearchSettings = settingsRows('websearch');
@@ -88,6 +92,17 @@ export function RuntimePage({ settings, providers, draft, dirty, notice, pending
         title="Runtime"
         description="Live process configuration and defaults for new runs. Existing runs keep their saved snapshot."
       />
+      {isMobile ? (
+        <MobileSectionPicker
+          sections={NAV_SECTIONS}
+          value={activeSection}
+          onChange={(id) => {
+            setActiveSection(id);
+            document.getElementById(id)?.scrollIntoView({ block: 'start' });
+          }}
+          label="Runtime section"
+        />
+      ) : null}
       <div className="settings-layout settings-layout--runtime">
         <nav className="settings-nav" aria-label="Runtime sections">
           {NAV_SECTIONS.map((item) => (

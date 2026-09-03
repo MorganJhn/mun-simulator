@@ -424,3 +424,110 @@ body:has(.mobile-shell) .create-delegate-row select { grid-column: 2 / -1; min-h
 .mobile-shell .gsl-mode label { min-height: 44px; display: inline-flex; align-items: center; gap: 8px; }
 .mobile-shell .scenario-studio input[type='radio'],
 .mobile-shell .scenario-studio input[type='checkbox'] { min-width: 20px; min-height: 20px; }
+
+/* Task 7: mobile system pages (Runtime + Settings + Diagnostics).
+ * Prop-wiring only in the page components (MobileSectionPicker, same
+ * pattern as Task 5); presentation is CSS here, scoped under
+ * .mobile-shell so desktop is untouched.
+ * ADAPT (probe beats plan): the strict zero-overflow probe flags
+ * offscreen scrolled content, so the diagnostics tab row WRAPS instead
+ * of scrolling, and the savebar stays in normal flow (sticky-bottom on
+ * an end-of-DOM element drifts over content while scrolling). */
+
+/* settings-nav -> sticky native-select picker (rendered only on mobile). */
+.mobile-shell .settings-layout,
+.mobile-shell .settings-layout--runtime { grid-template-columns: minmax(0, 1fr); max-width: none; gap: 16px; }
+.mobile-shell .settings-nav { display: none; }
+.mobile-shell .settings-page { min-width: 0; overflow-x: clip; }
+.mobile-shell .settings-form { min-width: 0; }
+.mobile-shell .settings-section { min-width: 0; overflow-wrap: anywhere; }
+
+/* Authenticate-new inline 2-col grid (inline style) -> single column. */
+.mobile-shell .settings-layout .field-grid { grid-template-columns: minmax(0, 1fr) !important; }
+.mobile-shell .settings-provider-grid { grid-template-columns: minmax(0, 1fr); }
+
+/* Model selects full-width at >=44px targets. */
+.mobile-shell .settings-models-grid { grid-template-columns: 1fr; }
+.mobile-shell .settings-credential .field select { width: 100%; min-height: 44px; }
+.mobile-shell .settings-credential .field input { max-width: 100%; }
+
+/* Web-search key rows: the secret group stacks (input full row, Save /
+ * Remove wrap below) at >=44px targets. The title/control column split
+ * already collapses at <=720px. */
+.mobile-shell .settings-row__secret { flex-wrap: wrap; }
+.mobile-shell .settings-row__secret-field { flex: 1 1 100%; min-width: 0; }
+.mobile-shell .settings-row__secret-field input { min-height: 44px; width: 100%; }
+.mobile-shell .settings-row .btn--sm,
+.mobile-shell .settings-row__actions .btn { min-height: 44px; min-width: 44px; }
+.mobile-shell .settings-row__control input[type='number'],
+.mobile-shell .settings-row__control input[type='text'],
+.mobile-shell .settings-row__control input[type='url'],
+.mobile-shell .settings-row__control input[type='password'],
+.mobile-shell .settings-row__control select { min-height: 44px; }
+.mobile-shell .settings-row__control textarea { max-width: 100%; }
+
+/* Private-note intervals + provider cards: stack, wrap, 44px targets. */
+.mobile-shell .settings-messaging { grid-template-columns: minmax(0, 1fr); justify-items: stretch; }
+.mobile-shell .settings-messaging select,
+.mobile-shell .settings-messaging input { min-height: 44px; }
+.mobile-shell .settings-credential__actions { flex-wrap: wrap; }
+.mobile-shell .settings-credential__actions .btn { min-height: 44px; }
+.mobile-shell .settings-field__control--secret input { min-height: 44px; }
+
+/* Savebar: normal flow (not sticky), wrapping, 44px targets. */
+.mobile-shell .settings-savebar { position: static; flex-direction: column; align-items: stretch; }
+.mobile-shell .settings-savebar__actions { flex-wrap: wrap; justify-content: stretch; }
+.mobile-shell .settings-savebar__actions .btn { flex: 1 1 140px; min-height: 44px; }
+
+/* Diagnostics: the 4 tabs WRAP (never scroll — the strict probe flags
+ * offscreen scrolled content). */
+.mobile-shell .diagnostics { min-width: 0; overflow-x: clip; }
+.mobile-shell .diagnostics .local-tabs { overflow-x: visible; flex-wrap: wrap; gap: 4px; }
+.mobile-shell .diagnostics .local-tab { flex: 1 1 auto; min-height: 44px; min-width: 44px; justify-content: center; }
+.mobile-shell .diagnostics .metric-strip { flex-wrap: wrap; }
+.mobile-shell .diagnostics .metric { min-width: 0; flex: 1 1 120px; overflow-wrap: anywhere; }
+
+/* State grid + delta rows + compaction history: stack. */
+.mobile-shell .diag-state__grid { grid-template-columns: minmax(0, 1fr); }
+.mobile-shell .diag-panel { min-width: 0; border-right: 0; }
+.mobile-shell .diag-delta__row { grid-template-columns: 1fr; gap: 4px; }
+.mobile-shell .diag-compaction { grid-template-columns: 1fr; row-gap: 4px; }
+.mobile-shell .diag-compaction__id { grid-column: auto; }
+
+/* Context table (+ integrity check table, same shape) -> stacked cards:
+ * wrap borderless, head hidden, rows are cards (Task 4 runs-table pattern). */
+.mobile-shell .diag-context .data-table-wrap,
+.mobile-shell .diag-integrity .data-table-wrap { overflow: visible; border: 0; background: transparent; }
+.mobile-shell .diag-context .data-table,
+.mobile-shell .diag-integrity .data-table { display: flex; flex-direction: column; gap: 10px; }
+.mobile-shell .diag-context .data-table__head,
+.mobile-shell .diag-integrity .data-table__head { display: none; }
+.mobile-shell .diag-context .data-table__row,
+.mobile-shell .diag-integrity .data-table__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-height: 0;
+  padding: 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.mobile-shell .diag-context .data-table__cell,
+.mobile-shell .diag-integrity .data-table__cell { min-width: 0; padding: 0; overflow: visible; white-space: normal; }
+.mobile-shell .diag-context .data-table__cell:first-child { flex: 1 1 100%; font-weight: 600; }
+.mobile-shell .diag-context .data-table__cell.diag-util-col { flex: 1 1 100%; }
+.mobile-shell .diag-context .diag-util-cell .util { width: 100%; }
+
+/* Calls filters: stack full-width at >=44px targets; tighten the
+ * fixed-height virtual rows so they fit 390px without sideways overflow. */
+.mobile-shell .calls-filters__row { flex-wrap: wrap; }
+.mobile-shell .calls-filter--delegate,
+.mobile-shell .calls-filter--reason,
+.mobile-shell .calls-filter--status { flex: 1 1 140px; width: auto; min-width: 0; min-height: 44px; }
+.mobile-shell .calls-filter--search { flex: 1 1 100%; min-width: 0; min-height: 44px; }
+.mobile-shell .calls-check { min-height: 44px; }
+.mobile-shell .call-row { padding: 8px; }
+.mobile-shell .call-row__primary { grid-template-columns: 10px minmax(70px, 0.8fr) minmax(0, 1.2fr) auto; gap: 6px; }
+.mobile-shell .call-row__secondary { flex-wrap: wrap; row-gap: 2px; }

@@ -148,7 +148,13 @@ test('Task 3: all run-free hashes render inside the shell with desktop-identical
     await page.goto(`/#${hash}`);
     await expect(shell).toBeVisible();
     await expect(content.getByText(hash === 'runs' ? 'UNDP Global Waste Trade 2025' : 'Defaults apply to newly created runs').first()).toBeAttached();
-    const mobileText = await content.textContent();
+    // Mobile-only section chrome (Task 7 picker) is excluded: parity covers
+    // the shared page components and their data, not the mobile nav.
+    const mobileText = await content.evaluate((el: HTMLElement) => {
+      const clone = el.cloneNode(true) as HTMLElement;
+      clone.querySelectorAll('.mobile-section-picker').forEach((node) => node.remove());
+      return clone.textContent;
+    });
     await page.setViewportSize({ width: 1360, height: 900 });
     await page.goto(`/#${hash}`);
     await expect(page.locator('.app-rail')).toBeVisible();
@@ -460,4 +466,144 @@ test('Task 5: scenario studio — picker reaches all 8 sections, validation + sa
   await expect(studio.locator('.scenario-studio__save-state')).toContainText('Saved');
   await expectNoHorizontalOverflow(page, 390, true);
   await page.screenshot({ path: '/tmp/mobile-t5-studio.png' });
+});
+
+test('Task 7: system pages — picker nav, credential save, model select, diagnostics tabs, zero overflow', async ({ page }) => {
+  const shell = page.locator('.mobile-shell');
+  const content = shell.locator('#main-content');
+
+  // ---- Settings: picker replaces the desktop nav, both sections reachable.
+  await page.goto('/#settings');
+  await expect(shell).toBeVisible();
+  const settingsPage = content.locator('.settings-page');
+  await expect(settingsPage).toBeVisible();
+  await expect(content.locator('.settings-nav')).toBeHidden();
+  const settingsPicker = settingsPage.locator('.mobile-section-picker__select');
+  await expect(settingsPicker).toBeVisible();
+  const settingsPickerPosition = await settingsPicker.evaluate(
+    (el) => getComputedStyle(el.closest('.mobile-section-picker') as HTMLElement).position,
+  );
+  expect(settingsPickerPosition).toBe('sticky');
+  await settingsPicker.selectOption('embedding-settings');
+  await expect(content.locator('#embedding-settings')).toBeVisible();
+  await expectNoHorizontalOverflow(page, 390, true);
+  await settingsPicker.selectOption('provider-settings');
+  await expect(content.locator('#provider-settings')).toBeVisible();
+  await expectNoHorizontalOverflow(page, 390, true);
+
+  // ---- Credential save flow with a dummy test key (mirrors settings.spec.ts
+  // canonical flow); removed again so the run leaves no repo/DB artifacts.
+  const providerSelect = page.getByTestId('provider-select');
+  await expect(providerSelect).toBeVisible({ timeout: 10_000 });
+  const openaiOption = providerSelect.locator('option[value="openai"]');
+  let targetProvider = 'openai';
+  if (await openaiOption.count() === 0) {
+    targetProvider = (await providerSelect.locator('option').first().getAttribute('value')) || 'openai';
+  } else {
+    await providerSelect.selectOption('openai');
+  }
+  await providerSelect.selectOption(targetProvider).catch(() => {});
+  const credentialInput = page.getByTestId('credential-input');
+  const credentialSave = page.getByTestId('credential-save');
+  await expect(credentialInput).toBeVisible();
+  await credentialInput.fill('sk-test-t7-mobile-0000');
+  await expect(credentialSave).toBeEnabled();
+  await Promise.all([
+    page.waitForResponse(
+      (r) => r.url().includes(`/api/v1/providers/${targetProvider}/credential`) && r.request().method() === 'PUT',
+    ),
+    credentialSave.click(),
+  ]);
+  await expect(page.getByTestId('authenticated-list').first()).toBeVisible({ timeout: 10_000 });
+  await expectNoHorizontalOverflow(page, 390, true);
+  await page.screenshot({ path: '/tmp/mobile-t7-settings.png' });
+  const removeBtn = page.getByTestId(`credential-remove-${targetProvider}`);
+  await expect(removeBtn).toBeVisible({ timeout: 10_000 });
+  await Promise.all([
+    page.waitForResponse(
+      (r) => r.url().includes(`/api/v1/providers/${targetProvider}/credential`) && r.request().method() === 'DELETE',
+    ),
+    removeBtn.click(),
+  ]);
+  await expect(page.getByTestId(`credential-remove-${targetProvider}`)).toHaveCount(0, { timeout: 10_000 });
+  await expectNoHorizontalOverflow(page, 390, true);
+
+  // ---- Runtime: picker reaches all 5 sections; key rows stack; model select operable.
+  await page.goto('/#runtime');
+  await expect(shell).toBeVisible();
+  const runtimePage = content.locator('.settings-page');
+  await expect(runtimePage).toBeVisible();
+  await expect(content.locator('.settings-nav')).toBeHidden();
+  const runtimePicker = runtimePage.locator('.mobile-section-picker__select');
+  await expect(runtimePicker).toBeVisible();
+  for (const id of ['runtime-models', 'runtime-monitor', 'runtime-web-search', 'runtime-simulation', 'runtime-info'] as const) {
+    await runtimePicker.selectOption(id);
+    await expect(content.locator(`#${id}`)).toBeVisible();
+    await expectNoHorizontalOverflow(page, 390, true);
+  }
+  // Web-search key rows stack: single-track rows with 44px secret inputs.
+  const webSearchRows = content.locator('#runtime-web-search .settings-row');
+  if ((await webSearchRows.count()) > 0) {
+    const tracks = await webSearchRows.first().evaluate(
+      (el) => getComputedStyle(el).gridTemplateColumns.split(' ').length,
+    );
+    expect(tracks, 'web-search key rows stack in one column').toBe(1);
+    const secretInput = webSearchRows.first().locator('input').first();
+    await expect(secretInput).toBeVisible();
+    const inputHeight = await secretInput.evaluate((el) => el.getBoundingClientRect().height);
+    expect(inputHeight).toBeGreaterThanOrEqual(44);
+  }
+  // Model select operable + full-width.
+  await runtimePicker.selectOption('runtime-models');
+  const modelSelect = page.getByTestId('model-setting-model.default');
+  await expect(modelSelect).toBeVisible({ timeout: 10_000 });
+  await expect(modelSelect).toBeEnabled();
+  const modelWidth = await modelSelect.evaluate((el) => el.getBoundingClientRect().width);
+  expect(modelWidth, 'model select is full-width').toBeGreaterThanOrEqual(300);
+  const modelOptions = modelSelect.locator('option:not([value=""])');
+  if ((await modelOptions.count()) > 0) {
+    const firstModel = (await modelOptions.first().getAttribute('value')) || '';
+    if (firstModel) {
+      await modelSelect.selectOption(firstModel);
+      await expect(modelSelect).toHaveValue(firstModel);
+      await modelSelect.selectOption('');
+    }
+  } else {
+    await modelSelect.selectOption('');
+    await expect(modelSelect).toHaveValue('');
+  }
+  await expectNoHorizontalOverflow(page, 390, true);
+  await page.screenshot({ path: '/tmp/mobile-t7-runtime.png' });
+
+  // ---- Diagnostics: all 4 tabs operable, tabs wrap, zero overflow each.
+  // (No run on this box: tabs render their empty states; the context card
+  // + calls-filter CSS targets the code shapes, verified by typecheck.)
+  await page.goto('/#diagnostics');
+  await expect(shell).toBeVisible();
+  const diagnostics = content.locator('section[aria-label="Diagnostics"]');
+  await expect(diagnostics).toBeVisible();
+  const tabs = diagnostics.locator('.local-tabs');
+  await expect(tabs).toBeVisible();
+  const tabsWrap = await tabs.evaluate((el) => getComputedStyle(el).flexWrap);
+  expect(tabsWrap, 'diagnostics tabs wrap instead of scrolling').toBe('wrap');
+  const tabTargets: Array<[string, string]> = [
+    ['State', '.diag-state'],
+    ['Context', '.diag-context'],
+    ['Calls', '.calls-list'],
+    ['Integrity', '.diag-integrity'],
+  ];
+  for (const [name, panel] of tabTargets) {
+    await tabs.getByRole('button', { name, exact: true }).click();
+    // Either the data panel or its empty state settles (Integrity with an
+    // active run loads async behind a skeleton — the union waits it out).
+    await expect(diagnostics.locator(`${panel}, .empty`).first()).toBeVisible({ timeout: 15_000 });
+    await expectNoHorizontalOverflow(page, 390, true);
+  }
+  // Calls filters stack at 44px targets.
+  await tabs.getByRole('button', { name: 'Calls', exact: true }).click();
+  const delegateFilter = diagnostics.getByLabel('Filter by delegate');
+  await expect(delegateFilter).toBeVisible();
+  const filterHeight = await delegateFilter.evaluate((el) => el.getBoundingClientRect().height);
+  expect(filterHeight).toBeGreaterThanOrEqual(44);
+  await expectNoHorizontalOverflow(page, 390, true);
 });

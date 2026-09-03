@@ -3,6 +3,8 @@ import { Check, Eye, EyeOff, Radio, RotateCcw, Save, Trash2, X, RefreshCw } from
 import { InlineNotice, PageHeader, SectionHeader, Tip } from './primitives.js';
 import type { CustomProviderMutation, DraftSettings, Limits, ProviderConfig, ProviderModelSummary, ProviderProbeResult, ProviderSummary, RuntimeSettings, SettingView } from '../types.js';
 import { Switch } from './ui/checkbox.js';
+import { useIsMobile } from '../lib/useIsMobile.js';
+import { MobileSectionPicker } from './MobileSectionPicker.js';
 import { useProviderModels, useReasoningLevels } from '../api/provider-queries.js';
 import { useModelCatalog } from '../api/catalog-queries.js';
 import { useSourceSearchConfig } from '../api/source-index-queries.js';
@@ -381,6 +383,8 @@ export function SettingsPage({ settings, providers, draft, dirty, notice, probeR
 
 
   const [activeSection, setActiveSection] = useState<string>(DEFAULT_SECTION_ID);
+  // Task 7: mobile-only section picker — desktop nav buttons untouched.
+  const isMobile = useIsMobile();
   const [noticeVisible, setNoticeVisible] = useState(false);
   const noticeTimer = useRef<number | undefined>(undefined);
 
@@ -536,6 +540,18 @@ export function SettingsPage({ settings, providers, draft, dirty, notice, probeR
         title="Settings"
         description="Defaults apply to newly created runs. Existing runs retain their saved configuration."
       />
+
+      {isMobile ? (
+        <MobileSectionPicker
+          sections={NAV_SECTIONS}
+          value={activeSection}
+          onChange={(id) => {
+            setActiveSection(id);
+            document.getElementById(id)?.scrollIntoView({ block: 'start' });
+          }}
+          label="Settings section"
+        />
+      ) : null}
 
       <div className="settings-layout">
         <nav className="settings-nav" aria-label="Settings sections">

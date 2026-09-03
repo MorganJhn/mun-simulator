@@ -57,7 +57,7 @@ export { ExportService } from './export-service.js';
 export type { GeneratedExport } from './export-service.js';
 export { DiagnosticsQueryService } from './diagnostics-query.js';
 export { ParticipationFacade } from './participation-facade.js';
-export { TimelineView, type ActiveTimelineView, type BranchTimelineView } from './timeline-view.js';
+export { TimelineView, type ActiveTimelineView } from './timeline-view.js';
 export type {
   SubstreamAction,
   SubstreamActionBody,
@@ -356,7 +356,7 @@ export class HarnessApplication {
   /** §audit PERF-09: cheap per-run health for interactive surfaces. */
   fastHealth(runId:string):ReturnType<HarnessDatabase['fastHealth']>{return this.diagnostics.fastHealth(runId);}
   createExports(runId:string,outputRoot?:string,audience: 'public' | 'operator_audit' = 'operator_audit'){return this.exports.createExports(runId,outputRoot,audience);}
-  listExports(runId: string, audience?: 'public' | 'operator_audit' | 'delegate_private'): ExportRow[] { return this.exports.listExports(runId, audience); }
+  listExports(runId: string): ExportRow[] { return this.exports.listExports(runId); }
   readExport(runId:string,artifact:string):Buffer{return this.exports.readExport(runId,artifact);}
   /** §Phase-7: procedural Chair control. */
   submitChairCommand(runId: string, commandId: string, request: ChairCommandRequest): ChairCommandView {

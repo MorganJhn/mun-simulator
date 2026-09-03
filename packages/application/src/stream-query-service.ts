@@ -38,6 +38,16 @@ export type StreamUpdatesResult =
   | { kind: 'updates'; generation: number; updates: MomentUpdate[] }
   | { kind: 'reset_required'; generation: number };
 
+/** One effect row -> the moment delta it reports (shared by updateFor/updates). */
+function deltaFromRow(row: { effectKind: 'none' | 'created' | 'updated'; momentId: string | null }): MomentDelta {
+  const delta: MomentDelta = {};
+  if (row.momentId !== null) {
+    if (row.effectKind === 'created') delta.created = row.momentId;
+    if (row.effectKind === 'updated') delta.updated = row.momentId;
+  }
+  return delta;
+}
+
 export class StreamQueryService {
   private readonly moments: SqliteStreamMomentRepository;
   private readonly effects: SqliteProjectionEffectRepository;
@@ -72,30 +82,42 @@ export class StreamQueryService {
     const limit = Math.min(Math.max(1, Math.floor(options.limit)), 500);
     if (options.before !== undefined) {
       const moments = this.moments.listBefore(runId, options.before, limit, options.publicOnly);
-      const last = moments.at(-1);
-      return {
-        moments,
-        hasBefore: this.moments.hasBefore(runId, options.before, options.publicOnly),
-        hasAfter: last === undefined ? false : this.moments.hasAfter(runId, { firstStreamSeq: last.firstStreamSeq, id: last.id }, options.publicOnly),
-        generation: this.generation(runId),
-      };
+      return { moments, ...this.pageFlags(runId, moments, { before: options.before }, options.publicOnly), generation: this.generation(runId) };
     }
     if (options.after !== undefined) {
       const moments = this.moments.listAfter(runId, options.after, limit, options.publicOnly);
-      return {
-        moments,
-        hasBefore: this.moments.hasBefore(runId, { firstStreamSeq: moments[0]?.firstStreamSeq ?? options.after.firstStreamSeq, id: moments[0]?.id ?? options.after.id }, options.publicOnly),
-        hasAfter: this.moments.hasAfter(runId, options.after, options.publicOnly),
-        generation: this.generation(runId),
-      };
+      return { moments, ...this.pageFlags(runId, moments, { after: options.after }, options.publicOnly), generation: this.generation(runId) };
     }
     const moments = this.moments.listTail(runId, limit, options.publicOnly);
+    return { moments, ...this.pageFlags(runId, moments, {}, options.publicOnly), generation: this.generation(runId) };
+  }
+
+  /** hasBefore/hasAfter for one snapshot page. The anchor is the page edge
+   * when loaded, else the caller's cursor (before/after modes), else no
+   * older page exists (tail mode on an empty page). */
+  private pageFlags(
+    runId: string,
+    moments: StreamMoment[],
+    anchor: { before?: { firstStreamSeq: number; id: string }; after?: { firstStreamSeq: number; id: string } },
+    publicOnly?: boolean,
+  ): { hasBefore: boolean; hasAfter: boolean } {
+    const first = moments[0];
     const last = moments.at(-1);
+    if (anchor.before !== undefined) {
+      return {
+        hasBefore: this.moments.hasBefore(runId, anchor.before, publicOnly),
+        hasAfter: last === undefined ? false : this.moments.hasAfter(runId, { firstStreamSeq: last.firstStreamSeq, id: last.id }, publicOnly),
+      };
+    }
+    if (anchor.after !== undefined) {
+      return {
+        hasBefore: this.moments.hasBefore(runId, { firstStreamSeq: first?.firstStreamSeq ?? anchor.after.firstStreamSeq, id: first?.id ?? anchor.after.id }, publicOnly),
+        hasAfter: this.moments.hasAfter(runId, anchor.after, publicOnly),
+      };
+    }
     return {
-      moments,
-      hasBefore: moments.length > 0 && this.moments.hasBefore(runId, { firstStreamSeq: moments[0]!.firstStreamSeq, id: moments[0]!.id }, options.publicOnly),
-      hasAfter: last === undefined ? false : this.moments.hasAfter(runId, { firstStreamSeq: last.firstStreamSeq, id: last.id }, options.publicOnly),
-      generation: this.generation(runId),
+      hasBefore: moments.length > 0 && this.moments.hasBefore(runId, { firstStreamSeq: moments[0]!.firstStreamSeq, id: moments[0]!.id }, publicOnly),
+      hasAfter: last === undefined ? false : this.moments.hasAfter(runId, { firstStreamSeq: last.firstStreamSeq, id: last.id }, publicOnly),
     };
   }
 
@@ -105,11 +127,7 @@ export class StreamQueryService {
   updateFor(event: RuntimeEvent): MomentDelta | undefined {
     const row = this.effects.get(event.runId, PROJECTOR_NAME, PROJECTION_VERSION, event.streamSeq);
     if (row === undefined) return undefined;
-    if (row.momentId === null) return {};
-    const delta: MomentDelta = {};
-    if (row.effectKind === 'created') delta.created = row.momentId;
-    if (row.effectKind === 'updated') delta.updated = row.momentId;
-    return delta;
+    return deltaFromRow(row);
   }
 
   /** §9.4: the deterministic update list after a stream sequence, with the
@@ -127,16 +145,11 @@ export class StreamQueryService {
       kind: 'updates',
       generation,
       updates: rows.map((row) => {
-        const delta: MomentDelta = {};
-        if (row.momentId !== null) {
-          if (row.effectKind === 'created') delta.created = row.momentId;
-          if (row.effectKind === 'updated') delta.updated = row.momentId;
-        }
         return {
           streamSeq: row.streamSeq,
           effectKind: row.effectKind,
           moment: row.momentId === null ? undefined : this.projector.moment(row.momentId),
-          delta,
+          delta: deltaFromRow(row),
         };
       }),
     };

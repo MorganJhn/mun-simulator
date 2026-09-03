@@ -400,15 +400,13 @@ describe('remediation regressions (§12.3 matrix)', () => {
     store.close();
   });
 
-  it('exports default to operator_audit and are excluded from public listings', async () => {
+  it('exports default to operator_audit', async () => {
     const { store, app, run } = await setup();
     await app.advanceOneStep(run.id);
     app.createExports(run.id);
     const all = app.listExports(run.id) as Array<{ audience: string; path: string }>;
     expect(all.length).toBeGreaterThan(0);
     for (const row of all) expect(row.audience).toBe('operator_audit');
-    expect(app.listExports(run.id, 'public')).toEqual([]);
-    expect(app.listExports(run.id, 'operator_audit')).toHaveLength(all.length);
     const artifact = all[0]!.path;
     expect(app.readExport(run.id, artifact).length).toBeGreaterThan(0);
     store.close();

@@ -152,9 +152,7 @@ export class SubstreamService {
    * arrays are full only for the operator view or an active member; a public
    * viewer cannot even discover an invite-only room (403). */
   getSubstream(runId: string, roomId: string, audience: ProjectionAudience, representedDelegateId?: string): SubstreamDetail {
-    const row = this.requireRoom(runId, roomId);
-    this.requireAuthorization(runId, row, audience, representedDelegateId);
-    const authorized = audience === 'operator_audit' || this.isActiveMember(runId, roomId, representedDelegateId);
+    const { row, authorized } = this.requireRoomAuth(runId, roomId, audience, representedDelegateId);
     const session = this.sessionFor(row);
     return {
       room: mapSummary(row, this.activeMemberCount(runId, roomId)),
@@ -184,64 +182,37 @@ export class SubstreamService {
     representedDelegateId?: string,
     options: { before?: number; after?: number; limit?: number } = {},
   ): { messages: SubstreamMessage[]; oldestRoomSeq: number | null; latestRoomSeq: number; hasOlder: boolean; hasNewer: boolean; nextBefore: number | null; nextAfter: number } {
-    const row = this.requireRoom(runId, roomId);
-    this.requireAuthorization(runId, row, audience, representedDelegateId);
+    const { row, authorized } = this.requireRoomAuth(runId, roomId, audience, representedDelegateId);
     const cap = Math.min(200, Math.max(1, options.limit ?? 100));
     const latestRoomSeq = Number(row.latest_room_seq);
-    const authorized = audience === 'operator_audit' || this.isActiveMember(runId, roomId, representedDelegateId);
     if (!authorized) {
-      return { messages: [], oldestRoomSeq: null, latestRoomSeq, hasOlder: false, hasNewer: false, nextBefore: null, nextAfter: 0 };
+      return toMessagePage([], latestRoomSeq, { hasOlder: false, hasNewer: false });
     }
     if (options.before !== undefined) {
       // Older page: strictly below `before`, capped — cap+1 makes hasOlder exact.
       const raw = this.store.roomMessagesBefore(runId, roomId, options.before, cap + 1);
       const hasOlder = raw.length > cap;
       const page = (hasOlder ? raw.slice(raw.length - cap) : raw).map(mapMessage);
-      return {
-        messages: page,
-        oldestRoomSeq: page.length > 0 ? page[0]!.roomSeq : null,
-        latestRoomSeq,
-        hasOlder,
-        hasNewer: page.length > 0 && page[page.length - 1]!.roomSeq < latestRoomSeq,
-        nextBefore: hasOlder && page.length > 0 ? page[0]!.roomSeq : null,
-        nextAfter: page.length > 0 ? page[page.length - 1]!.roomSeq : 0,
-      };
+      return toMessagePage(page, latestRoomSeq, { hasOlder, hasNewer: page.length > 0 && page[page.length - 1]!.roomSeq < latestRoomSeq });
     }
     if (options.after !== undefined) {
       // Live poll: only rows newer than the caller's cursor.
       const raw = this.store.roomMessagesAfter(runId, roomId, options.after, cap + 1);
       const hasNewer = raw.length > cap;
       const page = (hasNewer ? raw.slice(0, cap) : raw).map(mapMessage);
-      return {
-        messages: page,
-        oldestRoomSeq: page.length > 0 ? page[0]!.roomSeq : null,
-        latestRoomSeq,
-        hasOlder: false,
-        hasNewer,
-        nextBefore: null,
-        nextAfter: page.length > 0 ? page[page.length - 1]!.roomSeq : 0,
-      };
+      return toMessagePage(page, latestRoomSeq, { hasOlder: false, hasNewer });
     }
     // Tail: the latest `cap` messages, ascending.
     const raw = this.store.roomMessagesTail(runId, roomId, cap + 1);
     const hasOlder = raw.length > cap;
     const page = (hasOlder ? raw.slice(raw.length - cap) : raw).map(mapMessage);
-    return {
-      messages: page,
-      oldestRoomSeq: page.length > 0 ? page[0]!.roomSeq : null,
-      latestRoomSeq,
-      hasOlder,
-      hasNewer: false,
-      nextBefore: hasOlder && page.length > 0 ? page[0]!.roomSeq : null,
-      nextAfter: page.length > 0 ? page[page.length - 1]!.roomSeq : 0,
-    };
+    return toMessagePage(page, latestRoomSeq, { hasOlder, hasNewer: false });
   }
 
   /** Room members. Same authorization rule. */
   listMembers(runId: string, roomId: string, audience: ProjectionAudience, representedDelegateId?: string): { members: SubstreamMember[] } {
-    const row = this.requireRoom(runId, roomId);
-    this.requireAuthorization(runId, row, audience, representedDelegateId);
-    const members = audience === 'operator_audit' || this.isActiveMember(runId, roomId, representedDelegateId) ? this.store.roomMemberships(runId, roomId).map(mapMember) : [];
+    const { authorized } = this.requireRoomAuth(runId, roomId, audience, representedDelegateId);
+    const members = authorized ? this.store.roomMemberships(runId, roomId).map(mapMember) : [];
     return { members };
   }
 
@@ -352,6 +323,12 @@ export class SubstreamService {
     }
   }
 
+  private requireRoomAuth(runId: string, roomId: string, audience: ProjectionAudience, representedDelegateId?: string): { row: Record<string, unknown>; authorized: boolean } {
+    const row = this.requireRoom(runId, roomId);
+    this.requireAuthorization(runId, row, audience, representedDelegateId);
+    return { row, authorized: audience === 'operator_audit' || this.isActiveMember(runId, roomId, representedDelegateId) };
+  }
+
   private isActiveMember(runId: string, roomId: string, delegateId?: string): boolean {
     if (delegateId === undefined) return false;
     const membership = this.store.roomMemberships(runId, roomId).find((candidate) => String(candidate.delegate_id) === delegateId);
@@ -374,28 +351,26 @@ export class SubstreamService {
    * serialized session state (UnmoderatedCaucusSession has `cycle` at the
    * top level; older shapes may wrap it under `active`). */
   private sessionStateCycle(sessionId: string): number | null {
-    const state = this.sessionStateOf(sessionId) ?? this.store.sessionRow(sessionId)?.config ?? null;
+    const state = this.sessionStateOf(sessionId);
     if (state === null) return null;
-    const cycle = cycleOf(state);
-    if (cycle !== null) return cycle;
-    return null;
+    return cycleOf(state);
   }
 
   /** The serialized session state — contract prefers store.sessionState;
    * the session row's config JSON carries the same active session object
-   * when the state read is unavailable. */
+   * when the state read is unavailable (null or throwing). */
   private sessionStateOf(sessionId: string): Record<string, unknown> | null {
     try {
-      return this.store.sessionState(sessionId);
+      return this.store.sessionState(sessionId) ?? this.store.sessionRow(sessionId)?.config ?? null;
     } catch {
-      return null;
+      return this.store.sessionRow(sessionId)?.config ?? null;
     }
   }
 
   private sessionFor(row: Record<string, unknown>): SubstreamSession | null {
     if (row.parent_session_id === null) return null;
     const sessionId = String(row.parent_session_id);
-    const state = this.sessionStateOf(sessionId) ?? this.store.sessionRow(sessionId)?.config ?? null;
+    const state = this.sessionStateOf(sessionId);
     if (state === null) return null;
     const cycle = cycleOf(state);
     const stage = typeof state.stage === 'string' ? state.stage : null;
@@ -432,6 +407,19 @@ export class SubstreamService {
 // ---------------------------------------------------------------------------
 // Row mappers (modeled on packages/application/src/deliberation-room-context.ts)
 // ---------------------------------------------------------------------------
+
+/** One paged message transport envelope from a mapped page + flags. */
+function toMessagePage(page: SubstreamMessage[], latestRoomSeq: number, flags: { hasOlder: boolean; hasNewer: boolean }): { messages: SubstreamMessage[]; oldestRoomSeq: number | null; latestRoomSeq: number; hasOlder: boolean; hasNewer: boolean; nextBefore: number | null; nextAfter: number } {
+  return {
+    messages: page,
+    oldestRoomSeq: page.length > 0 ? page[0]!.roomSeq : null,
+    latestRoomSeq,
+    hasOlder: flags.hasOlder,
+    hasNewer: flags.hasNewer,
+    nextBefore: flags.hasOlder && page.length > 0 ? page[0]!.roomSeq : null,
+    nextAfter: page.length > 0 ? page[page.length - 1]!.roomSeq : 0,
+  };
+}
 
 function mapSummary(row: Record<string, unknown>, memberCount: number): SubstreamSummary {
   return {

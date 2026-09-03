@@ -87,9 +87,9 @@ export class EventRepository {
     return rows.reverse().map(traceEventFromRow);
   }
 
-  /** Public events committed ON a specific branch (audit projection — the
-   * BranchTimelineView read; events are visible to prompts only through the
-   * active lineage, but audit inspects every branch). */
+  /** Public events committed ON a specific branch (branch audit read;
+   * events are visible to prompts only through the active lineage, but
+   * audit inspects every branch). */
   publicEventsOnBranch(runId: string, branchId: string, limit: number): TraceEvent[] {
     const rows = this.db.prepare('SELECT e.* FROM trace_events e JOIN resolution_steps s ON s.id=e.step_id WHERE e.run_id=? AND e.visibility=? AND s.branch_id=? ORDER BY e.public_seq DESC LIMIT ?').all(runId, 'public', branchId, Math.max(1, Math.min(limit, 2000))) as Record<string, unknown>[];
     return rows.reverse().map(traceEventFromRow);

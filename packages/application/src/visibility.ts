@@ -186,10 +186,3 @@ export function resolveRepresentedDelegate(principal: RequestPrincipal | null, r
 export function permissionsForControllerType(_controllerType: 'human' | 'assisted'): DelegatePermission[] {
   return [...DELEGATE_PERMISSIONS];
 }
-
-/** Domain moment/event visibilities that belong to the committee public
- * record projection (`committee_public_record`): the subset any
- * public-facing transcript/export may carry. This is domain visibility —
- * retained for export generation and privacy verification, never a
- * user-selectable application mode. */
-export const PUBLIC_VISIBILITIES = ['public', 'system'] as const;

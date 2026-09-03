@@ -121,5 +121,5 @@ export class ExportRowSource {
     }
   }
 
-  listExports(runId: string, audience?: 'public' | 'operator_audit' | 'delegate_private'): ExportRow[] { return (audience === undefined ? this.db.prepare('SELECT id,path,content_hash AS contentHash,audience,authorized_delegate_id AS authorizedDelegateId,snapshot_step_seq AS snapshotStepSeq,created_at AS createdAt FROM exports WHERE run_id=? ORDER BY path').all(runId) : this.db.prepare('SELECT id,path,content_hash AS contentHash,audience,authorized_delegate_id AS authorizedDelegateId,snapshot_step_seq AS snapshotStepSeq,created_at AS createdAt FROM exports WHERE run_id=? AND audience=? ORDER BY path').all(runId, audience)) as ExportRow[]; }
+  listExports(runId: string): ExportRow[] { return this.db.prepare('SELECT id,path,content_hash AS contentHash,audience,authorized_delegate_id AS authorizedDelegateId,snapshot_step_seq AS snapshotStepSeq,created_at AS createdAt FROM exports WHERE run_id=? ORDER BY path').all(runId) as ExportRow[]; }
 }

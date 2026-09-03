@@ -50,7 +50,7 @@ export class RunRepository {
     return this.transaction(() => {
       const hash = sha256Canonical(input.scenario);
       this.db.prepare('INSERT INTO scenario_snapshots VALUES (?, ?, ?, ?, ?)').run(input.snapshotId, input.config.scenarioId, JSON.stringify(input.scenario), hash, timestamp);
-      this.db.prepare('INSERT INTO runs(id,scenario_snapshot_id,mode,seed,status,phase,step_seq,config_json,state_json,error,created_at,updated_at,failure_json,active_branch_id,active_checkpoint_id) VALUES(?,?,?,?,?,?,0,?,?,NULL,?,?,NULL,NULL,NULL)').run(input.id, input.snapshotId, input.mode, input.seed, 'paused', 'preparation', JSON.stringify(input.config), JSON.stringify(input.state), timestamp, timestamp);
+      this.db.prepare('INSERT INTO runs(id,scenario_snapshot_id,mode,seed,status,phase,step_seq,config_json,state_json,created_at,updated_at,failure_json,active_branch_id,active_checkpoint_id) VALUES(?,?,?,?,?,?,0,?,?,?,?,NULL,NULL,NULL)').run(input.id, input.snapshotId, input.mode, input.seed, 'paused', 'preparation', JSON.stringify(input.config), JSON.stringify(input.state), timestamp, timestamp);
       this.timelines.createRootBranch({ runId: input.id, seed: input.seed });
       this.identities.bootstrap(input.id);
       this.documentTemplates.snapshotForRun(input.id, input.documentTemplateIds ?? {});
@@ -132,12 +132,13 @@ export class RunRepository {
 
   markRunPaused(runId: string): void { this.db.prepare("UPDATE runs SET status='paused',updated_at=? WHERE id=?").run(now(), runId); }
 
-  pauseRun(runId: string): void { this.db.prepare("UPDATE runs SET status='paused',error=NULL,updated_at=? WHERE id=?").run(now(), runId); }
+  pauseRun(runId: string): void { this.db.prepare("UPDATE runs SET status='paused',updated_at=? WHERE id=?").run(now(), runId); }
 
-  failRun(runId: string, message: string): void { this.db.prepare("UPDATE runs SET status='failed',error=?,updated_at=? WHERE id=?").run(message, now(), runId); }
+  /** run-level failure marker (status only — the legacy runs.error text column is write-dead). */
+  failRun(runId: string, _message: string): void { this.db.prepare("UPDATE runs SET status='failed',updated_at=? WHERE id=?").run(now(), runId); }
 
-  /** §2.5: clear legacy error text and structured failure JSON. */
-  clearRunFailure(runId: string): void { this.db.prepare("UPDATE runs SET error=NULL,failure_json=NULL,updated_at=? WHERE id=?").run(now(), runId); }
+  /** §2.5: clear structured failure JSON. */
+  clearRunFailure(runId: string): void { this.db.prepare("UPDATE runs SET failure_json=NULL,updated_at=? WHERE id=?").run(now(), runId); }
 
   updateRunConfig(runId: string, config: unknown): void {
     this.db.prepare('UPDATE runs SET config_json=? WHERE id=?').run(JSON.stringify(config), runId);

@@ -67,7 +67,7 @@ describe('§19 history normalization', () => {
     expect(materializedTotal).toBe(committedTotal);
     // Integrity agrees: no session needed repair.
     expect(store.integrity(runId).checks.sessionHistoryNeedsNoRepair).toBe(true);
-    expect(app.diagnostics.sessionHistoryRepairs(runId)).toHaveLength(0);
+    expect(app.store.sessionHistoryRepairs(runId)).toHaveLength(0);
     store.close();
   });
 
@@ -101,7 +101,7 @@ describe('§19 history normalization', () => {
 
     // The operator can SEE the repair: integrity flips and diagnostics list it.
     expect(store.integrity(runId).checks.sessionHistoryNeedsNoRepair).toBe(false);
-    const listed = app.diagnostics.sessionHistoryRepairs(runId);
+    const listed = app.store.sessionHistoryRepairs(runId);
     expect(listed).toHaveLength(1);
     expect(listed[0]!.sessionId).toBe(session.id);
     expect(listed[0]!.repairs).toBe(2);

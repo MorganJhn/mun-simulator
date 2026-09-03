@@ -229,9 +229,9 @@ export class SqliteRunRepository implements RunRepository {
     };
   }
   list(): RunView[] { return (this.db.prepare('SELECT id FROM runs ORDER BY created_at DESC').all() as { id: string }[]).map(({ id }) => this.get(id)!); }
-  updateSnapshot(input: { runId: string; status: RunStatus; phase: string; stepSeq: number; stateJson: string; error: string | null }): void {
-    this.db.prepare('UPDATE runs SET status=?,phase=?,step_seq=?,state_json=?,error=?,updated_at=? WHERE id=?')
-      .run(input.status, input.phase, input.stepSeq, input.stateJson, input.error, new Date().toISOString(), input.runId);
+  updateSnapshot(input: { runId: string; status: RunStatus; phase: string; stepSeq: number; stateJson: string }): void {
+    this.db.prepare('UPDATE runs SET status=?,phase=?,step_seq=?,state_json=?,updated_at=? WHERE id=?')
+      .run(input.status, input.phase, input.stepSeq, input.stateJson, new Date().toISOString(), input.runId);
   }
 }
 

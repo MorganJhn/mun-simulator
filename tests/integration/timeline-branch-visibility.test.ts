@@ -129,10 +129,10 @@ describe('§timeline-062 §7.4: abandoned-future markers never reach the new bra
     expect(JSON.stringify(active.rooms())).not.toContain('room_marker_7f4');
     expect(JSON.stringify(store.substream.roomMessages(runId))).not.toContain('ROOM_MARKER_7F4');
 
-    // 5. AUDIT projection: branch A still carries every marker.
-    const branchAudit = view.branch(runId, branchA.id);
-    expect(branchAudit.publicEvents(2000).map((event) => event.content).join(' ')).toContain('SPEECH_MARKER_7F4');
-    expect(branchAudit.delegateStats().find((s) => s.delegateId === delegateA.id)?.speakingCount ?? 0).toBeGreaterThan(0);
+    // 5. AUDIT projection: branch A still carries every marker (facade retired —
+    // branch audit reads go straight to the underlying repositories).
+    expect(store.eventRepository.publicEventsOnBranch(runId, branchA.id, 2000).map((event) => event.content).join(' ')).toContain('SPEECH_MARKER_7F4');
+    expect(store.timelines.speakingStats(runId, branchA.id).find((s) => s.delegateId === delegateA.id)?.speakingCount ?? 0).toBeGreaterThan(0);
     expect(JSON.stringify(store.db.prepare('SELECT content FROM notebook_revisions WHERE run_id=?').all(runId))).toContain('NOTEBOOK_MARKER_7F4');
     expect(JSON.stringify(store.db.prepare('SELECT text FROM delegate_messages WHERE run_id=?').all(runId))).toContain('NOTE_MARKER_7F4');
     expect(JSON.stringify(store.db.prepare("SELECT title FROM committee_documents WHERE run_id=?").all(runId))).toContain('WP_MARKER_7F4');

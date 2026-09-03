@@ -114,7 +114,7 @@ export class StepRepository {
       // branch_step_seq comes from stepOwnership (the same value written to
       // the resolution_steps row); the UNIQUE(branch_id, branch_step_seq)
       // constraint makes any divergence from the run step sequence fail
-      // loud. Legacy procedural_snapshots is never written.
+      // loud.
       const branchId = ownership.branchId ?? run.activeBranchId;
       if (!branchId) throw new Error('A committed step requires an active timeline branch.');
       const head = this.stmt('SELECT head_snapshot_id AS id FROM timeline_branch_heads WHERE run_id=? AND branch_id=?').get(runId, branchId) as { id: string } | undefined;

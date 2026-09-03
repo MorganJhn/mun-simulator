@@ -34,8 +34,6 @@ export class ControlRepository {
     return true;
   }
 
-  getCommand(commandId: string): unknown | undefined { const row=this.db.prepare("SELECT status,result_json FROM application_commands WHERE id=?").get(commandId) as {status:string;result_json:string|null}|undefined;return row?.status==='completed'&&row.result_json?JSON.parse(row.result_json):undefined; }
-
   /** §17: full idempotency record for replay/conflict decisions. */
   getCommandRecord(commandId: string): { runId: string; type: string; requestHash: string; status: 'accepted' | 'running' | 'completed' | 'failed'; resultJson: string | null; failureJson: string | null } | undefined {
     const row = this.db.prepare('SELECT run_id AS runId,type,request_hash AS requestHash,status,result_json AS resultJson,failure_json AS failureJson FROM application_commands WHERE id=?').get(commandId) as { runId: string; type: string; requestHash: string; status: string; resultJson: string | null; failureJson: string | null } | undefined;

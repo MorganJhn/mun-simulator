@@ -101,7 +101,7 @@ describe('§timeline-064 Task 1: rollback restores checkpoint aggregates exactly
     expect(countsB.get(delegateB.id) ?? 0).toBe(1);
 
     // 6. Branch A audit: A=5, B=4.
-    const countsA = new Map(view.branch(runId, branchA.id).delegateStats().map((s) => [s.delegateId, s.speakingCount]));
+    const countsA = new Map(store.timelines.speakingStats(runId, branchA.id).map((s: { delegateId: string; speakingCount: number }) => [s.delegateId, s.speakingCount]));
     expect(countsA.get(delegateA.id) ?? 0).toBe(5);
     expect(countsA.get(delegateB.id) ?? 0).toBe(4);
 
@@ -192,7 +192,7 @@ describe('§timeline-064 Task 1: rollback restores checkpoint aggregates exactly
     expect(countsB.get(delegateA.id) ?? 0).toBe(3);
     expect(countsB.get(delegateB.id) ?? 0).toBe(1);
     // Abandoned-future speech stays off B; audit keeps both futures.
-    const countsA = new Map(view.branch(runId, branchA.id).delegateStats().map((s) => [s.delegateId, s.speakingCount]));
+    const countsA = new Map(store.timelines.speakingStats(runId, branchA.id).map((s: { delegateId: string; speakingCount: number }) => [s.delegateId, s.speakingCount]));
     expect(countsA.get(delegateA.id) ?? 0).toBe(5);
     expect(countsA.get(delegateB.id) ?? 0).toBe(4);
     store.close();

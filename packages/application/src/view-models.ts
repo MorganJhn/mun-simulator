@@ -5,6 +5,10 @@
  * never guessed via `Record<string, unknown>` casts.
  */
 
+/** Null-tolerant row coercions (one spelling for every nullable column). */
+const strOrNull = (value: unknown): string | null => value === null || value === undefined ? null : String(value);
+const numOrNull = (value: unknown): number | null => value === null || value === undefined ? null : Number(value);
+
 export type ActivityRecordView = {
   id: string;
   runId: string;
@@ -103,23 +107,23 @@ export function activityView(row: Record<string, unknown>): ActivityRecordView {
   return {
     id: String(row.id),
     runId: String(row.run_id),
-    stepAttemptId: row.step_attempt_id === null || row.step_attempt_id === undefined ? null : String(row.step_attempt_id),
-    committedStepId: row.committed_step_id === null || row.committed_step_id === undefined ? null : String(row.committed_step_id),
-    parentActivityId: row.parent_activity_id === null || row.parent_activity_id === undefined ? null : String(row.parent_activity_id),
-    retryOfActivityId: row.retry_of_activity_id === null || row.retry_of_activity_id === undefined ? null : String(row.retry_of_activity_id),
-    opportunityId: row.opportunity_id === null || row.opportunity_id === undefined ? null : String(row.opportunity_id),
-    actorId: row.actor_id === null || row.actor_id === undefined ? null : String(row.actor_id),
+    stepAttemptId: strOrNull(row.step_attempt_id),
+    committedStepId: strOrNull(row.committed_step_id),
+    parentActivityId: strOrNull(row.parent_activity_id),
+    retryOfActivityId: strOrNull(row.retry_of_activity_id),
+    opportunityId: strOrNull(row.opportunity_id),
+    actorId: strOrNull(row.actor_id),
     activityType: String(row.activity_type),
     triggerType: String(row.trigger_type),
-    triggerRef: row.trigger_ref === null || row.trigger_ref === undefined ? null : String(row.trigger_ref),
+    triggerRef: strOrNull(row.trigger_ref),
     status: String(row.status),
-    outcomeType: row.outcome_type === null || row.outcome_type === undefined ? null : String(row.outcome_type),
-    outcomeRef: row.outcome_ref === null || row.outcome_ref === undefined ? null : String(row.outcome_ref),
-    summary: row.summary === null || row.summary === undefined ? null : String(row.summary),
+    outcomeType: strOrNull(row.outcome_type),
+    outcomeRef: strOrNull(row.outcome_ref),
+    summary: strOrNull(row.summary),
     startedStreamSeq: Number(row.started_stream_seq),
-    endedStreamSeq: row.ended_stream_seq === null || row.ended_stream_seq === undefined ? null : Number(row.ended_stream_seq),
+    endedStreamSeq: numOrNull(row.ended_stream_seq),
     startedAt: String(row.started_at),
-    completedAt: row.completed_at === null || row.completed_at === undefined ? null : String(row.completed_at),
+    completedAt: strOrNull(row.completed_at),
   };
 }
 
@@ -127,7 +131,7 @@ export function attemptView(row: Record<string, unknown>): AttemptRecordView {
   return {
     id: String(row.id),
     runId: String(row.run_id),
-    retryOfAttemptId: row.retry_of_attempt_id === null || row.retry_of_attempt_id === undefined ? null : String(row.retry_of_attempt_id),
+    retryOfAttemptId: strOrNull(row.retry_of_attempt_id),
     intendedStepSeq: Number(row.intended_step_seq),
     phaseBefore: String(row.phase_before),
     resolutionType: String(row.resolution_type),
@@ -135,10 +139,10 @@ export function attemptView(row: Record<string, unknown>): AttemptRecordView {
     workerOwner: String(row.worker_owner),
     workerEpoch: Number(row.worker_epoch),
     firstStreamSeq: Number(row.first_stream_seq),
-    lastStreamSeq: row.last_stream_seq === null || row.last_stream_seq === undefined ? null : Number(row.last_stream_seq),
+    lastStreamSeq: numOrNull(row.last_stream_seq),
     startedAt: String(row.started_at),
-    finishedAt: row.finished_at === null || row.finished_at === undefined ? null : String(row.finished_at),
-    stateBeforeHash: row.state_before_hash === null || row.state_before_hash === undefined ? null : String(row.state_before_hash),
+    finishedAt: strOrNull(row.finished_at),
+    stateBeforeHash: strOrNull(row.state_before_hash),
     retryOrdinal: row.retry_ordinal === null || row.retry_ordinal === undefined ? 0 : Number(row.retry_ordinal),
   };
 }
@@ -151,14 +155,14 @@ export function stepView(row: Record<string, unknown>): StepRecordView {
     type: String(row.type),
     status: String(row.status),
     summary: String(row.summary),
-    phaseBefore: row.phase_before === null || row.phase_before === undefined ? null : String(row.phase_before),
-    phaseAfter: row.phase_after === null || row.phase_after === undefined ? null : String(row.phase_after),
-    stateBeforeHash: row.state_before_hash === null || row.state_before_hash === undefined ? null : String(row.state_before_hash),
-    stateAfterHash: row.state_after_hash === null || row.state_after_hash === undefined ? null : String(row.state_after_hash),
-    effectsJson: row.effects_json === null || row.effects_json === undefined ? null : String(row.effects_json),
-    attemptId: row.attempt_id === null || row.attempt_id === undefined ? null : String(row.attempt_id),
-    firstStreamSeq: row.first_stream_seq === null || row.first_stream_seq === undefined ? null : Number(row.first_stream_seq),
-    lastStreamSeq: row.last_stream_seq === null || row.last_stream_seq === undefined ? null : Number(row.last_stream_seq),
+    phaseBefore: strOrNull(row.phase_before),
+    phaseAfter: strOrNull(row.phase_after),
+    stateBeforeHash: strOrNull(row.state_before_hash),
+    stateAfterHash: strOrNull(row.state_after_hash),
+    effectsJson: strOrNull(row.effects_json),
+    attemptId: strOrNull(row.attempt_id),
+    firstStreamSeq: numOrNull(row.first_stream_seq),
+    lastStreamSeq: numOrNull(row.last_stream_seq),
     createdAt: String(row.created_at),
     completedAt: String(row.completed_at),
   };
@@ -169,8 +173,8 @@ export function invocationView(row: Record<string, unknown>): InvocationRecordVi
     id: String(row.id),
     reason: String(row.reason),
     status: String(row.status),
-    stepSeq: row.step_seq === null || row.step_seq === undefined ? null : Number(row.step_seq),
-    payloadJson: row.payload_json === null || row.payload_json === undefined ? null : String(row.payload_json),
+    stepSeq: numOrNull(row.step_seq),
+    payloadJson: strOrNull(row.payload_json),
     createdAt: String(row.created_at),
   };
 }
@@ -190,8 +194,8 @@ export function runtimeEventView(row: Record<string, unknown>): RuntimeEventView
     authority: String(row.authority),
     visibility: String(row.visibility),
     channel: String(row.channel),
-    summary: row.summary === null || row.summary === undefined ? null : String(row.summary),
-    payloadJson: row.payload_json === null || row.payload_json === undefined ? null : String(row.payload_json),
+    summary: strOrNull(row.summary),
+    payloadJson: strOrNull(row.payload_json),
   };
 }
 

@@ -258,20 +258,6 @@ export class CommitteeStreamProjector {
     return delta;
   }
 
-  /**
-   * §10.8.1: report what an already-projected event changed (idempotent
-   * replay is a no-op, but the delta is still reported so incremental pages
-   * never skip an event that touched a moment).
-   */
-  deltaFor(event: RuntimeEvent): MomentDelta {
-    // Read-only report for an already-projected event: the effect row was
-    // written on first application, so nothing is recorded here.
-    const before = this.pendingEffects.length;
-    const delta = this.apply(event);
-    this.pendingEffects.length = before;
-    return delta;
-  }
-
   /** §11.3/§9.3: rebuild the projection for one run BEHIND the active
    * generation. The claim allocates the next generation; chunks build it in
    * bounded transactions while readers keep seeing the old generation; the
@@ -439,30 +425,21 @@ export class CommitteeStreamProjector {
     if (activityType === 'listen_to_speech') return this.listenerCluster(event, status);
     const momentId = this.id(event.runId, 'activity', event.activityId);
     const existing = this.existing(momentId, event.runId);
-    if (existing && existing.lastStreamSeq >= event.streamSeq) {
-      // §10.8.1: idempotent replay writes nothing but still reports the delta
-      // it originally produced, so incremental pages never skip an event.
-      return existing.firstStreamSeq === event.streamSeq && existing.lastStreamSeq === event.streamSeq ? { created: momentId } : { updated: momentId };
-    }
+    const replayed = this.replayDelta(existing, event, momentId);
+    if (replayed) return replayed;
     const stepSeq = this.stepSeqOfAttempt(event.runId, event.stepAttemptId);
     if (existing) {
       const updated = this.withRevision(existing, {
         status,
         lastStreamSeq: event.streamSeq,
-        ...(status === 'completed' || status === 'failed' || status === 'cancelled' ? { completedAt: event.occurredAt } : {}),
         ...(event.summary ? { summary: event.summary } : {}),
-      });
+      }, event.occurredAt);
       updated.metadata = { ...updated.metadata, stepSeq };
       this.write(updated);
       return { updated: momentId };
     }
     const moment: StreamMoment = {
-      id: momentId,
-      runId: event.runId,
-      firstStreamSeq: event.streamSeq,
-      lastStreamSeq: event.streamSeq,
-      revision: 1,
-      projectionVersion: PROJECTION_VERSION,
+      ...this.baseMoment(event, momentId),
       kind: 'activity',
       hierarchyLevel: this.hierarchyFor(activityType, payload.actorId ?? null),
       visibility: event.visibility,
@@ -479,7 +456,6 @@ export class CommitteeStreamProjector {
         ...(payload.ordinal !== undefined ? { ordinal: payload.ordinal } : {}),
         stepSeq,
       },
-      startedAt: event.occurredAt,
       ...(status === 'completed' || status === 'failed' || status === 'cancelled' ? { completedAt: event.occurredAt } : {}),
     };
     this.write(moment);
@@ -493,11 +469,8 @@ export class CommitteeStreamProjector {
     const attemptId = event.stepAttemptId ?? '';
     const momentId = this.id(event.runId, 'listener_cluster', `${attemptId}:${triggerRef}`);
     const existing = this.existing(momentId, event.runId);
-    if (existing && existing.lastStreamSeq >= event.streamSeq) {
-      // §10.8.1: idempotent replay writes nothing but still reports the delta
-      // it originally produced, so incremental pages never skip an event.
-      return existing.firstStreamSeq === event.streamSeq && existing.lastStreamSeq === event.streamSeq ? { created: momentId } : { updated: momentId };
-    }
+    const replayed = this.replayDelta(existing, event, momentId);
+    if (replayed) return replayed;
     const stepSeq = this.stepSeqOfAttempt(event.runId, event.stepAttemptId);
     const metadata = existing ? (existing.metadata as unknown as ClusterMetadata) : { triggerRef, activityType: payload.activityType ?? 'listen_to_speech', stepAttemptId: attemptId, listenerActivityIds: [] as string[], listenerActorIds: [] as string[], listenerStatuses: {} };
     // §audit STREAM-02: legacy clusters (pre-v3 metadata) migrate their
@@ -529,20 +502,14 @@ export class CommitteeStreamProjector {
       const updated = this.withRevision(existing, {
         status: clusterStatus,
         lastStreamSeq: event.streamSeq,
-        ...(clusterStatus === 'completed' || clusterStatus === 'failed' ? { completedAt: event.occurredAt } : {}),
         summary: `${metadata.listenerActivityIds.length} listener(s)`,
-      });
+      }, event.occurredAt);
       updated.metadata = metadata as unknown as Record<string, unknown>;
       this.write(updated);
       return { updated: momentId };
     }
     const moment: StreamMoment = {
-      id: momentId,
-      runId: event.runId,
-      firstStreamSeq: event.streamSeq,
-      lastStreamSeq: event.streamSeq,
-      revision: 1,
-      projectionVersion: PROJECTION_VERSION,
+      ...this.baseMoment(event, momentId),
       kind: 'listener_cluster',
       hierarchyLevel: 'primary',
       visibility: event.visibility,
@@ -553,7 +520,6 @@ export class CommitteeStreamProjector {
       title: 'Listener cluster',
       summary: `${metadata.listenerActivityIds.length} listener(s)`,
       metadata: metadata as unknown as Record<string, unknown>,
-      startedAt: event.occurredAt,
       ...(clusterStatus === 'completed' || clusterStatus === 'failed' ? { completedAt: event.occurredAt } : {}),
     };
     this.write(moment);
@@ -570,11 +536,8 @@ export class CommitteeStreamProjector {
     const domainEventId = payload.domainEventId ?? '';
     const momentId = this.id(event.runId, 'proceeding', domainEventId || event.id);
     const existing = this.existing(momentId, event.runId);
-    if (existing && existing.lastStreamSeq >= event.streamSeq) {
-      // §10.8.1: idempotent replay writes nothing but still reports the delta
-      // it originally produced, so incremental pages never skip an event.
-      return existing.firstStreamSeq === event.streamSeq && existing.lastStreamSeq === event.streamSeq ? { created: momentId } : { updated: momentId };
-    }
+    const replayed = this.replayDelta(existing, event, momentId);
+    if (replayed) return replayed;
     const stepSeq = this.stepSeqOfStep(event.runId, event.committedStepId);
     // §remediation S2: the projection carries the committed public event's
     // display payload so the operator proceedings view renders from moments
@@ -590,12 +553,7 @@ export class CommitteeStreamProjector {
     }
     const prominent = payload.type === 'speech.delivered';
     const moment: StreamMoment = {
-      id: momentId,
-      runId: event.runId,
-      firstStreamSeq: event.streamSeq,
-      lastStreamSeq: event.streamSeq,
-      revision: 1,
-      projectionVersion: PROJECTION_VERSION,
+      ...this.baseMoment(event, momentId),
       kind: 'proceeding',
       hierarchyLevel: prominent ? 'primary' : 'secondary',
       visibility: 'public',
@@ -604,7 +562,6 @@ export class CommitteeStreamProjector {
       status: 'completed',
       title: event.summary ?? payload.type ?? 'Proceeding',
       metadata: displayMetadata,
-      startedAt: event.occurredAt,
       completedAt: event.occurredAt,
     };
     this.write(moment);
@@ -618,11 +575,8 @@ export class CommitteeStreamProjector {
     if (!stepId) return {};
     const momentId = this.id(event.runId, 'step', stepId);
     const existing = this.existing(momentId, event.runId);
-    if (existing && existing.lastStreamSeq >= event.streamSeq) {
-      // §10.8.1: idempotent replay writes nothing but still reports the delta
-      // it originally produced, so incremental pages never skip an event.
-      return existing.firstStreamSeq === event.streamSeq && existing.lastStreamSeq === event.streamSeq ? { created: momentId } : { updated: momentId };
-    }
+    const replayed = this.replayDelta(existing, event, momentId);
+    if (replayed) return replayed;
     const attemptId = this.store.attemptIdForCommittedStep(event.runId, stepId);
     const activityCount = this.store.countActivitiesForStep(event.runId, stepId);
     // §remediation S2: the boundary sorts at the step's FIRST event, not at
@@ -650,12 +604,8 @@ export class CommitteeStreamProjector {
       return { updated: momentId };
     }
     const moment: StreamMoment = {
-      id: momentId,
-      runId: event.runId,
+      ...this.baseMoment(event, momentId),
       firstStreamSeq: stepFirstSeq,
-      lastStreamSeq: event.streamSeq,
-      revision: 1,
-      projectionVersion: PROJECTION_VERSION,
       kind: 'step_boundary',
       hierarchyLevel: 'secondary',
       visibility: 'system',
@@ -665,7 +615,6 @@ export class CommitteeStreamProjector {
       title: `Step ${metadata.stepSeq}`,
       summary: `${metadata.phaseBefore} → ${metadata.phaseAfter}`,
       metadata: metadata,
-      startedAt: event.occurredAt,
       completedAt: event.occurredAt,
     };
     this.write(moment);
@@ -676,20 +625,12 @@ export class CommitteeStreamProjector {
   private controlNotice(event: RuntimeEvent): MomentDelta {
     const momentId = this.id(event.runId, 'control', event.id);
     const existing = this.existing(momentId, event.runId);
-    if (existing && existing.lastStreamSeq >= event.streamSeq) {
-      // §10.8.1: idempotent replay writes nothing but still reports the delta
-      // it originally produced, so incremental pages never skip an event.
-      return existing.firstStreamSeq === event.streamSeq && existing.lastStreamSeq === event.streamSeq ? { created: momentId } : { updated: momentId };
-    }
+    const replayed = this.replayDelta(existing, event, momentId);
+    if (replayed) return replayed;
     const payload = event.payload as { action?: string; requestId?: string; from?: string; to?: string };
     const title = event.eventType === 'run.status_changed' ? `Run ${payload.to ?? ''}` : `Control: ${payload.action ?? event.eventType.replace(/^control\./, '')}`;
     const moment: StreamMoment = {
-      id: momentId,
-      runId: event.runId,
-      firstStreamSeq: event.streamSeq,
-      lastStreamSeq: event.streamSeq,
-      revision: 1,
-      projectionVersion: PROJECTION_VERSION,
+      ...this.baseMoment(event, momentId),
       kind: 'control_notice',
       hierarchyLevel: 'ambient',
       visibility: 'system',
@@ -697,7 +638,6 @@ export class CommitteeStreamProjector {
       title,
       ...(event.summary ? { summary: event.summary } : {}),
       metadata: payload,
-      startedAt: event.occurredAt,
       completedAt: event.occurredAt,
     };
     this.write(moment);
@@ -710,29 +650,20 @@ export class CommitteeStreamProjector {
     if (!attemptId) return {};
     const momentId = this.id(event.runId, 'attempt', attemptId);
     const existing = this.existing(momentId, event.runId);
-    if (existing && existing.lastStreamSeq >= event.streamSeq) {
-      // §10.8.1: idempotent replay writes nothing but still reports the delta
-      // it originally produced, so incremental pages never skip an event.
-      return existing.firstStreamSeq === event.streamSeq && existing.lastStreamSeq === event.streamSeq ? { created: momentId } : { updated: momentId };
-    }
+    const replayed = this.replayDelta(existing, event, momentId);
+    if (replayed) return replayed;
     if (existing) {
       const updated = this.withRevision(existing, {
         status,
         lastStreamSeq: event.streamSeq,
-        ...(status === 'completed' || status === 'failed' || status === 'cancelled' ? { completedAt: event.occurredAt } : {}),
         ...(event.summary ? { summary: event.summary } : {}),
-      });
+      }, event.occurredAt);
       this.write(updated);
       return { updated: momentId };
     }
     const payload = event.payload as { intendedStepSeq?: number; resolutionType?: string; workerEpoch?: number };
     const moment: StreamMoment = {
-      id: momentId,
-      runId: event.runId,
-      firstStreamSeq: event.streamSeq,
-      lastStreamSeq: event.streamSeq,
-      revision: 1,
-      projectionVersion: PROJECTION_VERSION,
+      ...this.baseMoment(event, momentId),
       kind: 'technical_notice',
       hierarchyLevel: 'technical',
       visibility: 'system',
@@ -741,7 +672,6 @@ export class CommitteeStreamProjector {
       title: `Attempt ${payload.intendedStepSeq ?? ''}`,
       ...(event.summary ? { summary: event.summary } : {}),
       metadata: { attemptId, intendedStepSeq: payload.intendedStepSeq ?? null, resolutionType: payload.resolutionType ?? null, workerEpoch: payload.workerEpoch ?? null },
-      startedAt: event.occurredAt,
       ...(status === 'completed' || status === 'failed' || status === 'cancelled' ? { completedAt: event.occurredAt } : {}),
     };
     this.write(moment);
@@ -754,9 +684,23 @@ export class CommitteeStreamProjector {
     return 'ambient';
   }
 
-  /** §11.2: every update increments revision by exactly one. */
-  private withRevision(moment: StreamMoment, patch: Partial<Pick<StreamMoment, 'status' | 'lastStreamSeq' | 'completedAt' | 'summary'>>): StreamMoment {
-    return { ...moment, ...patch, revision: moment.revision + 1 };
+  /** §11.2: every update increments revision by exactly one. Terminal
+   * statuses stamp completedAt from the event — callers never set it. */
+  private withRevision(moment: StreamMoment, patch: Partial<Pick<StreamMoment, 'status' | 'lastStreamSeq' | 'summary'>>, occurredAt?: string): StreamMoment {
+    const terminal = patch.status === 'completed' || patch.status === 'failed' || patch.status === 'cancelled';
+    return { ...moment, ...patch, ...(terminal && occurredAt !== undefined ? { completedAt: occurredAt } : {}), revision: moment.revision + 1 };
+  }
+
+  /** §10.8.1: idempotent replay writes nothing but still reports the delta
+   * it originally produced, so incremental pages never skip an event. */
+  private replayDelta(existing: StreamMoment | undefined, event: RuntimeEvent, momentId: string): MomentDelta | undefined {
+    if (!existing || existing.lastStreamSeq < event.streamSeq) return undefined;
+    return existing.firstStreamSeq === event.streamSeq && existing.lastStreamSeq === event.streamSeq ? { created: momentId } : { updated: momentId };
+  }
+
+  /** Shared creation prefix for every new moment (per-kind fields follow). */
+  private baseMoment(event: RuntimeEvent, momentId: string): Pick<StreamMoment, 'id' | 'runId' | 'firstStreamSeq' | 'lastStreamSeq' | 'revision' | 'projectionVersion' | 'startedAt'> {
+    return { id: momentId, runId: event.runId, firstStreamSeq: event.streamSeq, lastStreamSeq: event.streamSeq, revision: 1, projectionVersion: PROJECTION_VERSION, startedAt: event.occurredAt };
   }
 
   /** §Phase-6: one committed presentation of the approved draft resolution
@@ -765,17 +709,11 @@ export class CommitteeStreamProjector {
     const payload = event.payload as { documentId?: string; revision?: number; highlightedClauseIds?: string[]; type?: string };
     const momentId = this.id(event.runId, 'document_presentation', payload.documentId ?? event.id);
     const existing = this.existing(momentId, event.runId);
-    if (existing && existing.lastStreamSeq >= event.streamSeq) {
-      return existing.firstStreamSeq === event.streamSeq && existing.lastStreamSeq === event.streamSeq ? { created: momentId } : { updated: momentId };
-    }
+    const replayed = this.replayDelta(existing, event, momentId);
+    if (replayed) return replayed;
     const stepSeq = this.stepSeqOfStep(event.runId, event.committedStepId);
     const moment: StreamMoment = {
-      id: momentId,
-      runId: event.runId,
-      firstStreamSeq: event.streamSeq,
-      lastStreamSeq: event.streamSeq,
-      revision: 1,
-      projectionVersion: PROJECTION_VERSION,
+      ...this.baseMoment(event, momentId),
       kind: 'document_presentation',
       hierarchyLevel: 'primary',
       visibility: 'public',
@@ -784,7 +722,6 @@ export class CommitteeStreamProjector {
       status: 'completed',
       title: event.summary ?? 'Presentation of the draft resolution',
       metadata: { ...event.payload, payload: event.payload, documentId: payload.documentId ?? null, revision: payload.revision ?? null, highlightedClauseIds: payload.highlightedClauseIds ?? [], stepSeq, eventId: event.id, occurredAt: event.occurredAt, actorId: event.actorId ?? null },
-      startedAt: event.occurredAt,
       completedAt: event.occurredAt,
     };
     this.write(moment);
@@ -802,9 +739,8 @@ export class CommitteeStreamProjector {
     const questionId = payload.questionId ?? event.id;
     const momentId = this.id(event.runId, 'question_exchange', questionId);
     const existing = this.existing(momentId, event.runId);
-    if (existing && existing.lastStreamSeq >= event.streamSeq) {
-      return existing.firstStreamSeq === event.streamSeq && existing.lastStreamSeq === event.streamSeq ? { created: momentId } : { updated: momentId };
-    }
+    const replayed = this.replayDelta(existing, event, momentId);
+    if (replayed) return replayed;
     const stepSeq = this.stepSeqOfStep(event.runId, event.committedStepId);
     const answered = payload.type === 'document.question_answered';
     const unanswered = payload.type === 'document.question_unanswered';
@@ -812,8 +748,7 @@ export class CommitteeStreamProjector {
       const updated = this.withRevision(existing, {
         status: answered ? 'completed' : unanswered ? 'failed' : 'waiting',
         lastStreamSeq: event.streamSeq,
-        ...(answered || unanswered ? { completedAt: event.occurredAt } : {}),
-      });
+      }, event.occurredAt);
       updated.metadata = {
         ...updated.metadata,
         resolutionType: payload.type ?? '',
@@ -827,12 +762,7 @@ export class CommitteeStreamProjector {
       return { updated: momentId };
     }
     const moment: StreamMoment = {
-      id: momentId,
-      runId: event.runId,
-      firstStreamSeq: event.streamSeq,
-      lastStreamSeq: event.streamSeq,
-      revision: 1,
-      projectionVersion: PROJECTION_VERSION,
+      ...this.baseMoment(event, momentId),
       kind: 'question_exchange',
       hierarchyLevel: 'secondary',
       visibility: 'public',
@@ -841,7 +771,6 @@ export class CommitteeStreamProjector {
       status: 'waiting',
       title: event.summary ?? 'Question on the draft resolution',
       metadata: { ...event.payload, payload: event.payload, questionId, documentId: payload.documentId ?? null, clauseId: payload.clauseId ?? null, seed: payload.seed ?? null, citedClauseIds: payload.citedClauseIds ?? [], stepSeq, eventId: event.id, occurredAt: event.occurredAt, actorId: event.actorId ?? null },
-      startedAt: event.occurredAt,
     };
     this.write(moment);
     return { created: momentId };

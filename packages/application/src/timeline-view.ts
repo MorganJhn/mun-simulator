@@ -52,16 +52,6 @@ export interface ActiveTimelineView {
   session(): { activeSession: Record<string, unknown> | null };
 }
 
-export interface BranchTimelineView {
-  /** Public events committed ON this branch (audit — abandoned branches
-   * remain fully queryable). */
-  publicEvents(limit: number): TraceEvent[];
-  /** Speaking counts accumulated ON this branch (audit). */
-  delegateStats(): Array<{ delegateId: string; speakingCount: number }>;
-  /** The branch's own committed snapshots/lineage facts. */
-  summary(): { branchId: string; active: boolean };
-}
-
 /** §7.2: the active-lineage context facade. */
 export class TimelineView {
   constructor(
@@ -88,18 +78,6 @@ export class TimelineView {
       session: () => {
         const state = store.state(runId) as { activeSession?: Record<string, unknown> | null };
         return { activeSession: state.activeSession ?? null };
-      },
-    };
-  }
-
-  branch(runId: string, branchId: string): BranchTimelineView {
-    const store = this.store;
-    return {
-      publicEvents: (limit: number) => store.eventRepository.publicEventsOnBranch(runId, branchId, limit),
-      delegateStats: () => store.timelines.speakingStats(runId, branchId),
-      summary: () => {
-        const branch = store.timelines.branch(branchId);
-        return { branchId, active: branch?.status === 'active' };
       },
     };
   }

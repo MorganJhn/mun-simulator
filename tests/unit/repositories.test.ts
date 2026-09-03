@@ -384,7 +384,7 @@ describe('SqliteRunRepository', () => {
     const store = openStore();
     const runId = makeRun(store);
     const repo = new SqliteRunRepository(store.db);
-    repo.updateSnapshot({ runId, status: 'running', phase: 'motion_window', stepSeq: 1, stateJson: '{"x":1}', error: null });
+    repo.updateSnapshot({ runId, status: 'running', phase: 'motion_window', stepSeq: 1, stateJson: '{"x":1}' });
     expect(repo.get(runId)).toMatchObject({ status: 'running', phase: 'motion_window', stepSeq: 1 });
     expect(repo.list().map((item) => item.id)).toEqual([runId]);
   });

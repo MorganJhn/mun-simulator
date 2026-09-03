@@ -186,7 +186,6 @@ export class HarnessDatabase {
   integrity(runId: string, exportRoot?:string): { ok: boolean; checks: Record<string, boolean> }  { return this.integrityVerifier.integrity(runId, exportRoot); }
   /** §19/§25: sessions whose committed history needed materialization repair. */
   sessionHistoryRepairs(runId:string):Array<{sessionId:string;delegateId:string;phase:string;branchId:string;repairs:number}>{return this.db.prepare('SELECT s.id AS sessionId,s.delegate_id AS delegateId,s.phase,s.branch_id AS branchId,COUNT(hr.message_id) AS repairs FROM agent_sessions s JOIN agent_session_history_repairs hr ON hr.session_id=s.id WHERE s.run_id=? GROUP BY s.id ORDER BY repairs DESC').all(runId) as Array<{sessionId:string;delegateId:string;phase:string;branchId:string;repairs:number}>;}
-  getCommand(commandId: string): unknown | undefined  { return this.control.getCommand(commandId); }
   getCommandRecord(commandId: string): { runId: string; type: string; requestHash: string; status: 'accepted' | 'running' | 'completed' | 'failed'; resultJson: string | null; failureJson: string | null } | undefined  { return this.control.getCommandRecord(commandId); }
   failCommand(commandId: string, failure: unknown): void  { return this.control.failCommand(commandId, failure); }
   providerProbe(providerId:string,model:string,configHash:string):Record<string,unknown>|undefined { return this.control.providerProbe(providerId, model, configHash); }
@@ -235,7 +234,7 @@ export class HarnessDatabase {
   listContext(runId: string): unknown[]  { return this.invocations.listContext(runId); }
   traceContext(runId: string): unknown[]  { return this.invocations.traceContext(runId); }
   insertAttempt(id: string, runId: string, retryOfAttemptId: string | null, intendedStepSeq: number, phaseBefore: string, resolutionType: string, status: string, workerOwner: string, workerEpoch: number, firstStreamSeq: number, lastStreamSeq: number | null, startedAt: string, finishedAt: string | null, failureJson: string | null, stateBeforeHash: string | null = null, retryOrdinal: number = 1): void  { return this.attempts.insertAttempt(id, runId, retryOfAttemptId, intendedStepSeq, phaseBefore, resolutionType, status, workerOwner, workerEpoch, firstStreamSeq, lastStreamSeq, startedAt, finishedAt, failureJson, stateBeforeHash, retryOrdinal); }
-  listExports(runId: string, audience?: 'public' | 'operator_audit' | 'delegate_private'): ExportRow[]  { return this.exportRows.listExports(runId, audience); }
+  listExports(runId: string): ExportRow[]  { return this.exportRows.listExports(runId); }
   attemptRow(runId: string, attemptId: string): Record<string, unknown> | undefined  { return this.attempts.attemptRow(runId, attemptId); }
   attemptStatus(attemptId: string): { status: string; worker_owner: string; worker_epoch: number } | undefined  { return this.attempts.attemptStatus(attemptId); }
   attemptStepSeq(attemptId: string, runId: string): number | undefined  { return this.attempts.attemptStepSeq(attemptId, runId); }

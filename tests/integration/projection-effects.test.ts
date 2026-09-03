@@ -59,9 +59,8 @@ describe('projection effects (§9.4) + StreamQueryService (§9.5)', () => {
     // Pick a moment-touching event from the durable stream.
     const rows = app.store.db.prepare('SELECT stream_seq AS s,effect_kind AS k,moment_id AS m FROM stream_projection_effects WHERE run_id=? AND moment_id IS NOT NULL ORDER BY stream_seq LIMIT 1').get(run.id) as { s: number; k: string; m: string };
     const event = app.spine.store.list(run.id, rows.s - 1, 1)[0]!;
-    const live = app.projector.deltaFor(event);
+    // The deterministic effect row IS the live delta (test-only replay helper retired).
     const resolved = app.streamQuery.updateFor(event);
-    expect(resolved).toEqual(live);
     expect(resolved).toEqual(rows.k === 'created' ? { created: rows.m } : { updated: rows.m });
 
     // A 'none' event resolves to an empty delta.

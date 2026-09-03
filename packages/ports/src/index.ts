@@ -39,14 +39,13 @@ export interface IdGenerator {
 export interface RunRepository {
   get(runId: string): RunView | undefined;
   list(): RunView[];
-  /** Update persisted run status/phase/step/state/error. Only a commit may do this. */
+  /** Update persisted run status/phase/step/state. Only a commit may do this. */
   updateSnapshot(input: {
     runId: string;
     status: RunStatus;
     phase: string;
     stepSeq: number;
     stateJson: string;
-    error: string | null;
   }): void;
 }
 

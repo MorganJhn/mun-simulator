@@ -95,13 +95,14 @@ export class ChairCommandService {
       throw new ConflictError('The command record is incomplete.', 'command_record_lost');
     }
     const requestHash = sha256Canonical(request);
-    // Expectations must match the CURRENT committed state exactly.
-    const currentControlRevision = this.controlRevision(runId);
+    // Expectations must match the CURRENT committed state exactly (step,
+    // phase, session — the control revision is worker-coordination churn,
+    // persisted verbatim but never a staleness guard).
     const activeSessionId = state.activeSession?.id ?? null;
-    if (request.expectedStepSeq !== run.stepSeq || request.expectedPhase !== run.phase || request.expectedControlRevision !== currentControlRevision || request.expectedActiveSessionId !== activeSessionId) {
+    if (request.expectedStepSeq !== run.stepSeq || request.expectedPhase !== run.phase || request.expectedActiveSessionId !== activeSessionId) {
       throw Object.assign(new Error('The command expectations do not match the current committee state.'), {
         code: 'stale_expectations',
-        details: { expectedStepSeq: request.expectedStepSeq, actualStepSeq: run.stepSeq, expectedPhase: request.expectedPhase, actualPhase: run.phase, expectedControlRevision: request.expectedControlRevision, actualControlRevision: currentControlRevision, expectedActiveSessionId: request.expectedActiveSessionId, actualActiveSessionId: activeSessionId },
+        details: { expectedStepSeq: request.expectedStepSeq, actualStepSeq: run.stepSeq, expectedPhase: request.expectedPhase, actualPhase: run.phase, expectedActiveSessionId: request.expectedActiveSessionId, actualActiveSessionId: activeSessionId },
       });
     }
     this.validateAction(run, state, request.command, request.expectedPhase);

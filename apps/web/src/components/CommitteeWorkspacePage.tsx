@@ -22,8 +22,8 @@ import {
   useWorkspaceState,
 } from '../api/workspace-queries.js';
 import { useRunHealth } from '../api/runs-queries.js';
-import { useJourney } from '../api/journey-queries.js';
 import { workspaceFamily, workspaceKeys } from '../api/query-keys.js';
+import type { RunCommandType } from '../api/useRunControl.js';
 import { useChairCapabilities } from '../api/chair-queries.js';
 import { useDocuments } from '../api/document-queries.js';
 import { useDirectNotes, useGrantOptions, useParticipation } from '../api/participation-queries.js';
@@ -43,7 +43,8 @@ import {
   type WorkspaceSurface,
 } from '../workspace-model.js';
 import { buildProceedings, proceedingsDefaultOpenStep, proceedingsMomentStep, toolCallRecordsFromTrace, toolReasoningRowsFromTrace } from '../view-models/proceedings.js';
-import { getConferenceOffset, isPreparationStep, toDisplayStep } from '../lib/conference-steps.js';
+import { isPreparationStep } from '../lib/conference-steps.js';
+import { useConferenceOffset } from '../lib/useConferenceOffset.js';
 import { buildSessionHistory } from '../view-models/sessionHistory.js';
 import { isParticipationOutstanding } from '../view-models/participation.js';
 import { inspectorSheetMeta, workspaceStatusLabel } from '../view-models/workspace.js';
@@ -59,15 +60,14 @@ import { StepInspector } from './StepInspector.js';
 import { MotionInspector } from './MotionInspector.js';
 import { DocumentInspector } from './DocumentInspector.js';
 import { ParticipationInspector } from './ParticipationInspector.js';
-import { SideSheet } from './primitives.js';
-import { EmptyState, SkeletonRows } from './primitives.js';
+import { EmptyState, InlineNotice, SideSheet, SkeletonRows } from './primitives.js';
 import { Button } from './ui/button.js';
 import { WorkspaceResourceNav } from './workspace/WorkspaceResourceNav.js';
 import { ParticipationSummary } from './workspace/ParticipationSummary.js';
-import { ChairCommandSheet } from './workspace/ChairCommandSheet.js';
+import { ChairControlPanel } from './ChairControlPanel.js';
 import { ProceedingsSurface } from './workspace/ProceedingsSurface.js';
 import { SubstreamLobbySurface } from './workspace/SubstreamLobbySurface.js';
-import { SubstreamRoomSurface } from './workspace/SubstreamRoomSurface.js';
+import { SubstreamRoom } from './SubstreamRoom.js';
 import { DocumentsSurface } from './workspace/DocumentsSurface.js';
 import { DocumentWorkspaceSurface } from './workspace/DocumentWorkspaceSurface.js';
 import { PreparationSurface } from './workspace/PreparationSurface.js';
@@ -85,7 +85,7 @@ export type CommitteeWorkspacePageProps = {
   cursor: ViewCursor;
   onCursorChange: (cursor: ViewCursor) => void;
   onSelectionChange: (selection: InspectorSelection) => void;
-  onCommand: (type: 'play_next' | 'start_auto' | 'pause_after_step' | 'stop_now' | 'recover' | 'run_to_pause' | 'export') => void;
+  onCommand: (type: RunCommandType) => void;
   onOpenRunDetails?: (() => void) | undefined;
 };
 
@@ -269,7 +269,6 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const substreamQ = useSubstream(runId, selectedRoomId, representedDelegateId);
 
   const participation = useParticipation(runId, delegates);
-  const journeyForOffset = useJourney(runId);
 
   const moments = pagedStream.moments;
   // §38/§39: bundles are built tool-less — buildProceedings never receives
@@ -281,11 +280,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
     [moments, delegates],
   );
   // Conference phase starts at step 1; preparation steps are not shown in conference view.
-  const conferenceOffset = useMemo(() => {
-    const fromJourney = journeyForOffset.data?.checkpoints.find((c) => c.kind === 'preparation')?.stepSeq;
-    if (typeof fromJourney === 'number') return fromJourney;
-    return getConferenceOffset(rawStepsVm);
-  }, [journeyForOffset.data, rawStepsVm]);
+  const conferenceOffset = useConferenceOffset(runId, rawStepsVm);
   const stepsVm = useMemo(() => {
     if (run?.phase === 'preparation' || run?.phase === 'preparation_review') return rawStepsVm;
     // In conference (including conference_reset, roll_call, gsl, etc.) hide preparation steps.
@@ -757,10 +752,8 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
           toolCalls={toolCalls}
           traces={traces}
           pending={pending}
-          onRunPreparation={() => onCommand('start_auto')}
-          onPausePreparation={() => onCommand('pause_after_step')}
-          onInterruptPreparation={() => onCommand('stop_now')}
-          onStartConference={() => onCommand('play_next')}
+          control={controlQ.data}
+          onCommand={onCommand}
         />
       );
     }
@@ -854,22 +847,31 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
         return <SubstreamLobbySurface rooms={rooms} onSelectRoom={(roomId) => navigateSurface({ kind: 'substream', roomId })} />;
       case 'substream': {
         const room = rooms.find((item) => item.id === surface.roomId);
+        if (!room) {
+          return (
+            <div className="ws-surface ws-surface--substream-room">
+              <InlineNotice title="Room unavailable" tone="warning">The room is not visible in this view or no longer exists.</InlineNotice>
+            </div>
+          );
+        }
         return (
-          <SubstreamRoomSurface
-            runId={runId ?? ''}
-            room={room}
-            detail={substreamQ.data}
-            detailLoading={substreamQ.isLoading}
-            delegates={delegates}
-            grantOptions={grantOptions}
-            representedDelegateId={representedDelegateId}
-            onRepresentedDelegateChange={setRepresentedDelegateId}
-            onBack={() => navigateSurface({ kind: 'substream_lobby' })}
-            onChanged={() => {
-              void queryClient.invalidateQueries({ queryKey: workspaceKeys.substreams(runId ?? '') });
-              void queryClient.invalidateQueries({ queryKey: workspaceFamily(runId ?? '', 'substream') });
-            }}
-          />
+          <div className="ws-surface ws-surface--substream-room">
+            <SubstreamRoom
+              runId={runId ?? ''}
+              room={room}
+              detail={substreamQ.data}
+              detailLoading={substreamQ.isLoading}
+              delegates={delegates}
+              grantOptions={grantOptions}
+              representedDelegateId={representedDelegateId}
+              onRepresentedDelegateChange={setRepresentedDelegateId}
+              onBack={() => navigateSurface({ kind: 'substream_lobby' })}
+              onChanged={() => {
+                void queryClient.invalidateQueries({ queryKey: workspaceKeys.substreams(runId ?? '') });
+                void queryClient.invalidateQueries({ queryKey: workspaceFamily(runId ?? '', 'substream') });
+              }}
+            />
+          </div>
         );
       }
       case 'documents':
@@ -978,15 +980,30 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
       ) : null}
 
       {!preparing ? (
-        <ChairCommandSheet
+        <SideSheet
           open={chairSheetOpen}
-          onOpenChange={setChairSheetOpen}
-          runId={runId}
-          capabilities={chairCapabilitiesQ.data}
-          delegates={delegates}
-          onRefetch={() => void chairCapabilitiesQ.refetch()}
-          unavailable={chairUnavailable}
-        />
+          onClose={() => setChairSheetOpen(false)}
+          title="Chair actions"
+          subtitle="Procedural commands driven by server capabilities"
+          width={420}
+          maxWidth={560}
+          footer={undefined}
+        >
+          {chairUnavailable ? (
+            <div className="chair-sheet__unavailable">
+              <GavelIcon size={16} aria-hidden="true" />
+              <p>Chair actions unavailable</p>
+              <p className="chair-sheet__unavailable-sub">Authorization or capability data could not be loaded.</p>
+            </div>
+          ) : (
+            <ChairControlPanel
+              runId={runId ?? ''}
+              capabilities={chairCapabilitiesQ.data}
+              delegates={delegates}
+              onRefetch={() => void chairCapabilitiesQ.refetch()}
+            />
+          )}
+        </SideSheet>
       ) : null}
     </div>
   );

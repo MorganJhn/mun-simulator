@@ -13,15 +13,15 @@ import { RuntimePage } from './components/RuntimePage.js';
 import { newScenarioDraft, normalizeScenarioDraft, ScenarioEditor } from './components/ScenarioEditor.js';
 import { fallbackDraft, request, settingsStorageKey } from './lib.js';
 import { useRun, useRunsRegistry, useScenarios, useSettings } from './api/runs-queries.js';
-import { useJourney } from './api/journey-queries.js';
+import { useRunControl, type RunCommandType } from './api/useRunControl.js';
+import { useConferenceOffset } from './lib/useConferenceOffset.js';
 import { useDocumentTemplates } from './api/template-queries.js';
 import { useExtensionCatalog } from './api/extension-queries.js';
 import { useProviders, providerKeys } from './api/provider-queries.js';
 import { catalogKeys } from './api/catalog-queries.js';
-import { runKeys, workspaceFamily, workspaceKeys } from './api/query-keys.js';
+import { runKeys } from './api/query-keys.js';
 import { useLiveRun } from './api/use-live-run.js';
 import type {
-  ControlAction,
   CustomProviderMutation,
   DiagTab,
   DraftSettings,
@@ -116,6 +116,10 @@ export function App() {
   const [runId, setRunId] = useState<string | undefined>(restoredRun?.id);
   const [selectedRun, setSelectedRun] = useState<Run | undefined>(restoredRun);
   const [page, setPage] = useState<Page>(pageFromHash);
+  // Operator override for the workspace view: explicit preparation /
+  // conference navigation wins over the phase-derived view until the run
+  // phase itself changes (run truth wins on transition).
+  const [phaseOverride, setPhaseOverride] = useState<'preparation' | 'conference' | null>(null);
   // §19.4: ONE shared view cursor — state query, delegate memory, selected
   // step, activity classification, and control enablement all derive from it.
   const [cursor, setCursor] = useState<ViewCursor>({ mode: 'live' });
@@ -134,8 +138,12 @@ export function App() {
   const [settingsNotice, setSettingsNotice] = useState<string | undefined>();
   const [probeResult, setProbeResult] = useState<ProviderProbeResult | Record<string, unknown> | undefined>();
   const [createError, setCreateError] = useState<string | undefined>();
-  const [commandError, setCommandError] = useState<string | undefined>();
-  const [pending, setPending] = useState<string | undefined>();
+  const [opPending, setOpPending] = useState<string | undefined>();
+  const runCtl = useRunControl(runId);
+  // ONE pending: run commands (hook) win over other ops; every consumer
+  // reads this merged value, writers use setOpPending.
+  const pending = runCtl.pending ?? opPending;
+  const commandError = runCtl.commandError;
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState('');
   const [createSheetOpen, setCreateSheetOpen] = useState(false);
@@ -181,12 +189,12 @@ export function App() {
   const activeRun = run.data ?? selectedRun;
   const scenario = scenarios.data?.find((item) => item.id === activeRun?.config.scenarioId);
   const latestStep = activeRun?.stepSeq ?? 0;
-  const journeyForHeader = useJourney(activeRun?.id);
-  const conferenceOffsetForHeader = useMemo(() => {
-    const fromJourney = journeyForHeader.data?.checkpoints.find((c) => c.kind === 'preparation')?.stepSeq;
-    if (typeof fromJourney === 'number') return fromJourney;
-    return 0;
-  }, [journeyForHeader.data]);
+  // phaseView derives from run.phase; the operator override (explicit
+  // preparation/conference navigation) wins until the phase changes.
+  const phaseFromRun = activeRun && (activeRun.phase === 'preparation' || activeRun.phase === 'preparation_review' || activeRun.phase === 'conference_reset') ? 'preparation' : 'conference';
+  useEffect(() => { setPhaseOverride(null); }, [activeRun?.phase]);
+  const phaseView = phaseOverride ?? phaseFromRun;
+  const conferenceOffsetForHeader = useConferenceOffset(activeRun?.id);
   const displayStepForHeader = useMemo(() => {
     if (!activeRun) return null;
     const isConferencePhase = activeRun.phase !== 'preparation' && activeRun.phase !== 'preparation_review';
@@ -255,6 +263,7 @@ export function App() {
 
   const navigate = (next: Page) => {
     window.location.hash = next === 'runs' ? 'runs' : next === 'scenarios' ? 'scenarios' : next === 'preparation' ? 'preparation' : next === 'conference' ? 'conference' : next === 'runtime' ? 'runtime' : next === 'settings' ? 'settings' : 'diagnostics';
+    if (next === 'preparation' || next === 'conference') setPhaseOverride(next);
     setPage(next);
     setCreateSheetOpen(false);
     setSelection({ kind: 'none' });
@@ -272,64 +281,24 @@ export function App() {
     setCursor(step >= latestStep ? { mode: 'live' } : { mode: 'historical', stepSeq: Math.max(1, step) });
   };
 
-  const runCommand = async (targetRunId: string, type: string) => {
-    const commandId = `web_${crypto.randomUUID()}`;
-    setPending(type);
-    setCommandError(undefined);
-    try {
-      if (type === 'export') {
-        await request(`/api/v1/runs/${targetRunId}/commands`, { method: 'POST', headers: { 'Idempotency-Key': commandId }, body: JSON.stringify({ commandId, type }) });
-      } else {
-        // §3.1: primary controls map exactly to v2 actions; start_auto is
-        // continuous by default. run_to_pause/boundary is a distinct action
-        // (start_auto + executionMode=boundary), never "pause after step".
-        const action = type as ControlAction | 'run_to_pause';
-        const body = action === 'start_auto' ? { action, executionMode: 'continuous' } : action === 'run_to_pause' ? { action: 'start_auto', executionMode: 'boundary' } : { action };
-        await request(`/api/v2/runs/${targetRunId}/control`, { method: 'POST', headers: { 'Idempotency-Key': commandId }, body: JSON.stringify(body) });
-      }
-      // §21.1: invalidate only the affected run's resources, never globally.
-      void queryClient.invalidateQueries({ queryKey: runKeys.all });
-      const keys: Array<readonly unknown[]> = [
-        runKeys.run(targetRunId),
-        workspaceFamily(targetRunId, 'events'),
-        workspaceFamily(targetRunId, 'steps'),
-        workspaceFamily(targetRunId, 'stream'),
-        workspaceFamily(targetRunId, 'state'),
-        workspaceKeys.delegates(targetRunId),
-        workspaceKeys.invocations(targetRunId),
-        workspaceKeys.toolCalls(targetRunId),
-        workspaceKeys.context(targetRunId),
-        workspaceKeys.traces(targetRunId),
-        workspaceFamily(targetRunId, 'activity'),
-        workspaceFamily(targetRunId, 'activity-trace'),
-        workspaceFamily(targetRunId, 'step-detail'),
-        runKeys.export(targetRunId),
-        workspaceKeys.control(targetRunId),
-        workspaceKeys.substreams(targetRunId),
-        workspaceFamily(targetRunId, 'substream'),
-        workspaceKeys.documents(targetRunId),
-        workspaceKeys.chairCapabilities(targetRunId),
-        workspaceFamily(targetRunId, 'stream-page'),
-      ];
-      for (const key of keys) void queryClient.invalidateQueries({ queryKey: key });
+  const runCommand = runCtl.runCommand;
+
+  const command = (type: RunCommandType) => {
+    if (!runId) return;
+    void runCommand(runId, type).then((ok) => {
       // "Open conference" fires play_next from the preparation screen —
       // take the user to the conference screen on success (no-op if there).
-      if (type === 'play_next') navigate('conference');
-    } catch (error) {
-      setCommandError(error instanceof Error ? error.message : 'The command did not complete.');
-    } finally {
-      setPending(undefined);
-    }
-  };
-
-  const command = (type: ControlAction | 'run_to_pause' | 'export') => {
-    if (runId) void runCommand(runId, type);
+      if (ok && type === 'play_next') {
+        setPhaseOverride('conference');
+        navigate('conference');
+      }
+    });
   };
 
   const create = async (overrides?: { delegateModels?: Record<string, string>; roleModels?: { chair?: string; monitor?: string }; monitorMode?: string; sourceSearch?: import('./types.js').SourceSearchRunConfig }) => {
     setCreateError(undefined);
     const commandId = `web_${crypto.randomUUID()}`;
-    setPending('create');
+    setOpPending('create');
     try {
       if (overrides?.monitorMode) {
         const current = settings.data?.settings.find((s) => s.id === 'monitor.mode')?.value ?? 'deterministic';
@@ -356,7 +325,7 @@ export function App() {
       }
       setCreateError(error instanceof Error ? error.message : 'The run could not start.');
     } finally {
-      setPending(undefined);
+      setOpPending(undefined);
     }
   };
 
@@ -456,7 +425,7 @@ export function App() {
   };
 
   const probeProvider = async (providerId: string, modelId: string) => {
-    setPending('probe');
+    setOpPending('probe');
     setSettingsNotice(undefined);
     setProbeResult(undefined);
     try {
@@ -472,12 +441,12 @@ export function App() {
     } catch (error) {
       setSettingsNotice(error instanceof Error ? error.message : 'The provider probe did not complete.');
     } finally {
-      setPending(undefined);
+      setOpPending(undefined);
     }
   };
 
   const saveCredential = async (providerId: string, apiKey: string) => {
-    setPending('credential');
+    setOpPending('credential');
     setSettingsNotice(undefined);
     try {
       await request(`/api/v1/providers/${encodeURIComponent(providerId)}/credential`, { method: 'PUT', body: JSON.stringify({ apiKey }) });
@@ -488,11 +457,11 @@ export function App() {
     } catch (error) {
       setSettingsNotice(error instanceof Error ? error.message : 'The credential could not be saved.');
     } finally {
-      setPending(undefined);
+      setOpPending(undefined);
     }
   };
   const deleteCredential = async (providerId: string) => {
-    setPending('credential');
+    setOpPending('credential');
     setSettingsNotice(undefined);
     try {
       await request<void>(`/api/v1/providers/${encodeURIComponent(providerId)}/credential`, { method: 'DELETE' });
@@ -503,11 +472,11 @@ export function App() {
     } catch (error) {
       setSettingsNotice(error instanceof Error ? error.message : 'The credential could not be removed.');
     } finally {
-      setPending(undefined);
+      setOpPending(undefined);
     }
   };
   const configureCustomProvider = async (input: CustomProviderMutation) => {
-    setPending('custom');
+    setOpPending('custom');
     setSettingsNotice(undefined);
     try {
       await request('/api/v1/providers/custom-openai', { method: 'PUT', body: JSON.stringify(input) });
@@ -518,12 +487,12 @@ export function App() {
     } catch (error) {
       setSettingsNotice(error instanceof Error ? error.message : 'The custom provider could not be saved.');
     } finally {
-      setPending(undefined);
+      setOpPending(undefined);
     }
   };
 
   const refreshModels = async (providerId: string) => {
-    setPending('refresh');
+    setOpPending('refresh');
     setSettingsNotice(undefined);
     try {
       const result = await request<{ models: unknown[]; refreshedAt: string; stale: boolean; error: { code: string; message: string } | null }>(`/api/v1/providers/${encodeURIComponent(providerId)}/models/refresh`, { method: 'POST' });
@@ -535,7 +504,7 @@ export function App() {
     } catch (error) {
       setSettingsNotice(error instanceof Error ? error.message : 'Model refresh failed.');
     } finally {
-      setPending(undefined);
+      setOpPending(undefined);
     }
   };
 
@@ -547,7 +516,7 @@ export function App() {
   // never enters state here; notice text stays generic since App has no
   // per-setting knowledge.
   const saveSettingValue = async (settingId: string, value: string) => {
-    setPending('setting');
+    setOpPending('setting');
     setSettingsNotice(undefined);
     try {
       await request(`/api/v1/settings/values/${encodeURIComponent(settingId)}`, { method: 'PUT', body: JSON.stringify({ value }) });
@@ -556,12 +525,12 @@ export function App() {
     } catch (error) {
       setSettingsNotice(error instanceof Error ? error.message : 'The setting could not be saved.');
     } finally {
-      setPending(undefined);
+      setOpPending(undefined);
     }
   };
 
   const clearSettingValue = async (settingId: string) => {
-    setPending('setting');
+    setOpPending('setting');
     setSettingsNotice(undefined);
     try {
       await request(`/api/v1/settings/values/${encodeURIComponent(settingId)}`, { method: 'DELETE' });
@@ -570,12 +539,12 @@ export function App() {
     } catch (error) {
       setSettingsNotice(error instanceof Error ? error.message : 'The setting could not be removed.');
     } finally {
-      setPending(undefined);
+      setOpPending(undefined);
     }
   };
 
   const applyLlmMonitorDefaults = async () => {
-    setPending('setting');
+    setOpPending('setting');
     setSettingsNotice(undefined);
     try {
       await request('/api/v1/settings/monitor/apply-llm-defaults', { method: 'POST' });
@@ -584,7 +553,7 @@ export function App() {
     } catch (error) {
       setSettingsNotice(error instanceof Error ? error.message : 'The LLM defaults could not be applied.');
     } finally {
-      setPending(undefined);
+      setOpPending(undefined);
     }
   };
 
@@ -596,10 +565,10 @@ export function App() {
       if (event.key === 'Escape') {
         setPaletteOpen(false);
         if (createSheetOpen) { closeCreateSheet(true); return; }
-        setCommandError(undefined);
+        runCtl.clearCommandError();
         return;
       }
-      if (isTextInput(event.target) || page !== 'conference' || paletteOpen) return;
+      if (isTextInput(event.target) || (page !== 'preparation' && page !== 'conference') || paletteOpen) return;
       const runnable = activeRun?.status === 'paused' || activeRun?.status === 'running';
       if (!runnable || pending !== undefined) return;
       if (event.key === ' ' && !event.shiftKey) { event.preventDefault(); command('play_next'); }
@@ -765,7 +734,7 @@ export function App() {
           <div className="workspace-route">
             <CommitteeWorkspacePage
               run={activeRun}
-              phaseView={page === 'preparation' ? 'preparation' : 'conference'}
+              phaseView={phaseView}
               pending={pending}
               selection={selection}
               onSelectionChange={setSelection}
@@ -786,7 +755,7 @@ export function App() {
         onExport={(item) => void runCommand(item.id, 'export')}
       />
       {commandError ? (
-        <div className="cmd-error" role="alert"><AlertCircle size={16} /><span>{commandError}</span><button type="button" onClick={() => setCommandError(undefined)} aria-label="Dismiss error"><X size={15} /></button></div>
+        <div className="cmd-error" role="alert"><AlertCircle size={16} /><span>{commandError}</span><button type="button" onClick={() => runCtl.clearCommandError()} aria-label="Dismiss error"><X size={15} /></button></div>
       ) : null}
       <CommandPalette
         open={paletteOpen}

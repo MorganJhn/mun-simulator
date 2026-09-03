@@ -111,9 +111,9 @@ test.describe('phase 4 substreams', () => {
         observed = growing.latestRoomSeq;
         break;
       }
-      await page.request.post(`/api/v1/runs/${run.id}/commands`, {
+      await page.request.post(`/api/v2/runs/${run.id}/control`, {
         headers: { 'Idempotency-Key': `e2e-substream-live-${attempt}`, Authorization: 'Bearer e2e-operator-token' },
-        data: { commandId: `e2e-substream-live-${attempt}`, type: 'advance_one_step' },
+        data: { action: 'play_next' },
       });
       await page.waitForTimeout(250);
     }
@@ -122,9 +122,9 @@ test.describe('phase 4 substreams', () => {
     // Advance the run; the room's message sequence must grow (live updates).
     let latest = observed;
     for (let attempt = 0; attempt < 40; attempt += 1) {
-      await page.request.post(`/api/v1/runs/${run.id}/commands`, {
+      await page.request.post(`/api/v2/runs/${run.id}/control`, {
         headers: { 'Idempotency-Key': `e2e-substream-live2-${attempt}`, Authorization: 'Bearer e2e-operator-token' },
-        data: { commandId: `e2e-substream-live2-${attempt}`, type: 'advance_one_step' },
+        data: { action: 'play_next' },
       });
       const after = await substreamGet<{ latestRoomSeq: number }>(page, `/api/v2/runs/${run.id}/substreams/${roomId}/messages`);
       latest = Math.max(latest, after.latestRoomSeq);

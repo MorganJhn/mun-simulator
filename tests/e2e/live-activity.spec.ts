@@ -23,9 +23,9 @@ test('a running activity renders live before its step commits, then the same row
   // Fire the command WITHOUT awaiting: the hold keeps the next step
   // uncommitted while the request is in flight.
   const commandId = `e2e-live-${Date.now()}-${Math.random()}`;
-  const commandPromise = page.request.post(`/api/v1/runs/${run.id}/commands`, {
+  const commandPromise = page.request.post(`/api/v2/runs/${run.id}/control`, {
     headers: { 'Idempotency-Key': commandId, Authorization: 'Bearer e2e-operator-token' },
-    data: { commandId, type: 'advance_one_step' },
+    data: { action: 'play_next' },
   });
 
   // In-flight: the activity rows render with their live running state.

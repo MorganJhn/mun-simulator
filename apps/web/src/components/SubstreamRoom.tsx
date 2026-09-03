@@ -21,7 +21,7 @@ import type { DelegateGrantOption } from '../api/participation-queries.js';
 import { SubstreamMembers } from './SubstreamMembers.js';
 import { DocumentWorkspace } from './DocumentWorkspace.js';
 import { RoomTurnBudget } from './RoomTurnBudget.js';
-import { RoomAccessBadge } from './SubstreamLobby.js';
+import { RoomAccessBadge } from './workspace/SubstreamLobbySurface.js';
 import '../styles/substreams.css';
 
 export type SubstreamRoomProps = {

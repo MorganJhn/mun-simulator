@@ -42,10 +42,14 @@ export async function openConference(page: Page, id: string): Promise<void> {
   await expect(page.locator('.stream-step-section').first()).toBeVisible({ timeout: 15_000 });
 }
 
-/** Send an observer command over the API (§17: body command ID must match the header key). */
+/** Send a run-motion signal over the canonical API (Phase 1: v2/control
+ *  is the only run-motion signal; §17: body command ID must match the
+ *  header key). `advance_one_step` = play_next; `run_to_pause` = start_auto
+ *  to the next boundary. */
 export async function advance(page: Page, type: 'advance_one_step' | 'run_to_pause', id: string): Promise<void> {
   const commandId = `e2e-${type}-${Date.now()}-${Math.random()}`;
-  await apiPost(page, `/api/v1/runs/${id}/commands`, { commandId, type }, { 'Idempotency-Key': commandId });
+  const body = type === 'run_to_pause' ? { action: 'start_auto', executionMode: 'boundary' } : { action: 'play_next' };
+  await apiPost(page, `/api/v2/runs/${id}/control`, body, { 'Idempotency-Key': commandId });
 }
 
 /** Wait for the run to reach a terminal state, driving it with run_to_pause.

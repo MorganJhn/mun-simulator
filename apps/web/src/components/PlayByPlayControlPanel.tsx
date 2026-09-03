@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CirclePause, Download, FastForward, Info, RotateCcw, Square, StepForward } from 'lucide-react';
+import { Download, Info, RotateCcw } from 'lucide-react';
 import type { ControlAction, Delegate, ProceduralState, Run, RunControlView } from '../types.js';
 import { useNow } from '../lib/useNow.js';
-import { deriveRunSnapshot, selectControlEnablement } from '../committeeWorkspace.selectors.js';
+import { deriveRunSnapshot } from '../committeeWorkspace.selectors.js';
 import { blockingLabel } from '../view-models/workspace.js';
+import { toDisplayStep } from '../lib/conference-steps.js';
 import { StatusIndicator, Tip } from './primitives.js';
+import { RunControlPanel } from './RunControlPanel.js';
 import '../styles/workspace.css';
 
 /** Human label for a delegate id (local convention, DiagnosticsPanel parity). */
@@ -64,7 +66,7 @@ export function PlayByPlayControlPanel({ run, control, state, delegates, stepNum
   // §19.4/§19.6.6: while the inspector is on a historical step, every control
   // is disabled — history is read-only and never mutates the run.
   const blocked = historical;
-  const toDisplay = (n: number) => (conferenceOffset && conferenceOffset > 0 ? Math.max(1, n - conferenceOffset) : n);
+  const toDisplay = (n: number) => toDisplayStep(n, conferenceOffset ?? 0);
   const snapshot = deriveRunSnapshot(run, control, state, delegates, pending, liveActivities.length);
   const lifecycle = snapshot.lifecycleState;
   // Conference phase restarts numbering at 1; derive display labels from conferenceOffset.
@@ -75,7 +77,6 @@ export function PlayByPlayControlPanel({ run, control, state, delegates, stepNum
     const currentLabel = snapshot.currentStepLabel.replace(/Step \d+/, displayCurrent !== null ? `Step ${displayCurrent}` : 'Step —');
     return { ...snapshot, currentStep: displayCurrent, nextStep: displayNext, currentStepLabel: currentLabel };
   })();
-  const enablement = selectControlEnablement(lifecycle, snapshot.nextStep !== null);
   const modeLabel = run ? (run.mode === 'provider' ? 'Provider' : 'Mock') : '—';
   const modeDetail = run ? (run.seed ? `· ${run.seed}` : '') : '';
   const speaker = snapshot.currentSpeakerId ?? 'None';
@@ -166,53 +167,7 @@ export function PlayByPlayControlPanel({ run, control, state, delegates, stepNum
         </div>
       ) : null}
 
-      <div className="pbp__controls" aria-label="Execution controls">
-        <Tip label="Pause after the current step settles; stop before the next step (Shift+Enter)">
-          <button
-            type="button"
-            className={`btn pbp__btn${snapshot.pauseQueued ? ' is-queued' : ''}`}
-            disabled={blocked || !enablement.pauseAfterStep && !snapshot.pauseQueued}
-            aria-pressed={snapshot.pauseQueued}
-            onClick={() => onCommand('pause_after_step')}
-          >
-            <CirclePause size={18} aria-hidden="true" />
-            <span className="sr-only">{snapshot.pauseQueued ? 'Pause queued' : 'Pause after current step'}</span>
-          </button>
-        </Tip>
-        <Tip label="Execute exactly one next step, then stay paused (Space)">
-          <button
-            type="button"
-            className="btn pbp__btn pbp__btn--primary"
-            disabled={blocked || !enablement.runNextStep}
-            onClick={() => onCommand('play_next')}
-          >
-            <StepForward size={18} aria-hidden="true" />
-            <span className="sr-only">Run next step</span>
-          </button>
-        </Tip>
-        <Tip label="Abort the active attempt now; nothing uncommitted is kept (P)">
-          <button
-            type="button"
-            className="btn pbp__btn pbp__btn--stop"
-            disabled={blocked || !enablement.stopNow}
-            onClick={() => onCommand('stop_now')}
-          >
-            <Square size={16} aria-hidden="true" />
-            <span className="sr-only">{lifecycle === 'stopping' ? 'Stopping' : 'Stop now'}</span>
-          </button>
-        </Tip>
-        <Tip label="Run continuously until paused or the run completes (start_auto)">
-          <button
-            type="button"
-            className="btn pbp__btn"
-            disabled={blocked || !enablement.autoRun}
-            onClick={() => onCommand('start_auto')}
-          >
-            <FastForward size={18} aria-hidden="true" />
-            <span className="sr-only">Auto-run</span>
-          </button>
-        </Tip>
-      </div>
+      <RunControlPanel run={run} control={control} pending={pending} historical={blocked} onCommand={onCommand} />
 
       {lifecycle === 'completed' || lifecycle === 'failed' ? (
         <div className="pbp__terminal">
@@ -260,7 +215,7 @@ function TerminalRewind({ stepNumbers, onRewind, conferenceOffset }: { stepNumbe
     return () => document.removeEventListener('mousedown', onDown);
   }, [open]);
   const ordered = [...stepNumbers].sort((a, b) => a - b);
-  const toDisplay = (n: number) => (conferenceOffset && conferenceOffset > 0 ? Math.max(1, n - conferenceOffset) : n);
+  const toDisplay = (n: number) => toDisplayStep(n, conferenceOffset ?? 0);
   return (
     <div className="pbp__rewind" ref={anchorRef}>
       <button

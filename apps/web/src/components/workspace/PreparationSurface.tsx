@@ -20,13 +20,12 @@ import {
   ShieldCheck,
   Sparkles,
   Rows3,
-  Square,
   X,
   UserRoundCog,
   Wrench,
   Zap,
 } from 'lucide-react';
-import type { CommitteeDocumentView, Delegate, Invocation, InvocationTrace, PreparationStreamSegmentView, PreparationTask, ProceduralState, Run, ToolCallRecord } from '../../types.js';
+import type { CommitteeDocumentView, ControlAction, Delegate, Invocation, InvocationTrace, PreparationStreamSegmentView, PreparationTask, ProceduralState, Run, RunControlView, ToolCallRecord } from '../../types.js';
 import { useDocumentRevisions } from '../../api/document-queries.js';
 import {
   useChangeController,
@@ -43,6 +42,7 @@ import { toolReasoningRowsFromTrace } from '../../view-models/proceedings.js';
 import { formatClock } from '../../lib.js';
 import { activityCopy, renderMarkdown, toolCopy } from '../../present.js';
 import { AlertDialog, Button, IconButton, Tip, useToast } from '../ui/index.js';
+import { RunControlPanel } from '../RunControlPanel.js';
 import { ActivityTraceInspector, defaultExpanded } from '../ActivityTraceInspector.js';
 import { FlagAvatar } from './ProceedingsStream.js';
 
@@ -90,10 +90,8 @@ export type PreparationSurfaceProps = {
   toolCalls: ToolCallRecord[];
   traces: InvocationTrace[];
   pending?: string | undefined;
-  onRunPreparation: () => void;
-  onPausePreparation: () => void;
-  onInterruptPreparation: () => void;
-  onStartConference: () => void;
+  control: RunControlView | undefined;
+  onCommand: (type: ControlAction | 'export') => void;
 };
 
 const DOCUMENT_TABS: Array<{ id: PreparationDocument; label: string; icon: ReactNode }> = [
@@ -661,10 +659,8 @@ export function PreparationSurface({
   toolCalls,
   traces,
   pending,
-  onRunPreparation,
-  onPausePreparation,
-  onInterruptPreparation,
-  onStartConference,
+  control,
+  onCommand,
 }: PreparationSurfaceProps) {
   const [selectedDelegateId, setSelectedDelegateId] = useState<string | undefined>(delegates[0]?.id);
   const [documentTab, setDocumentTab] = useState<PreparationDocument>('research');
@@ -812,8 +808,8 @@ export function PreparationSurface({
     const key = `${run.id}:${run.stepSeq}:${preparation.data.delegates.map((d) => d.delegateId + ':' + d.status).join(',')}`;
     if (prepAutoKey.current === key) return;
     prepAutoKey.current = key;
-    onRunPreparation();
-  }, [run?.id, run?.phase, run?.status, run?.stepSeq, preparation.data, preparationClosed, blockedCount, pending, onRunPreparation]);
+    onCommand('start_auto');
+  }, [run?.id, run?.phase, run?.status, run?.stepSeq, preparation.data, preparationClosed, blockedCount, pending, onCommand]);
 
   const reviewReady = delegates.length > 0 && prepared.size === delegates.length;
   const reviewLockedReason = !reviewReady ? `${delegates.length - prepared.size} delegates still require review or acceptance — ${preparation.data?.delegates.filter((d) => d.status !== 'ready' && d.status !== 'accepted_incomplete').map((d) => `${d.country}:${d.status}`).join(', ') || 'waiting for data'}` : '';
@@ -887,7 +883,7 @@ export function PreparationSurface({
       { delegateId: selectedDelegateId, controllerType: 'human', expectedStepSeq: run.stepSeq },
       {
         onSuccess: () => {
-          if (run.status === 'running') onPausePreparation();
+          if (run.status === 'running') onCommand('pause_after_step');
           setConfirmBlock(false);
           toast('info', `${selectedDelegate?.country ?? 'Delegate'} blocked`, run.status === 'running' ? 'The run will pause after the current safe step.' : 'The delegate is now under human control.');
         },
@@ -950,31 +946,15 @@ export function PreparationSurface({
           <span className={attentionCount > 0 ? 'is-attention' : ''}><strong>{attentionCount}</strong> review</span>
         </div>
         <div className="prep-commandbar__actions">
-          {run?.status === 'running' ? (
-            <>
-              <Tip label="Pause after current safe step — lets the active delegates finish, then pauses before next step">
-                <IconButton label="Pause after step" variant="outline" onClick={onPausePreparation}><CirclePause size={16} /></IconButton>
-              </Tip>
-              <Tip label="Interrupt now — instantly abort current step, discard incomplete work & roll back to last complete action (SIGINT)">
-                <IconButton label="Interrupt — discard & rollback" variant="ghost" onClick={onInterruptPreparation}><Square size={16} /></IconButton>
-              </Tip>
-            </>
-          ) : null}
-          {run?.phase === 'preparation' ? (
-            <Tip label={blockedCount > 0 ? `Release ${blockedCount} blocked ${blockedCount === 1 ? 'delegate' : 'delegates'} before preparation continues` : run.status === 'paused' && run.stepSeq === 0 ? 'Start preparation — run preparation continuously until review or a safety pause' : 'Run preparation continuously until review or a safety pause'}>
-              <span>
-                <Button size="sm" loading={pending !== undefined} disabled={prepared.size >= delegates.length || blockedCount > 0} icon={<Play size={15} />} onClick={onRunPreparation}>
-                  {blockedCount > 0 ? `${blockedCount} blocked` : run.status === 'paused' && run.stepSeq === 0 ? 'Start preparation' : run.status === 'paused' ? 'Continue preparation' : 'Run preparation'}
-                </Button>
-              </span>
-            </Tip>
+          {run?.phase === 'preparation' || run?.phase === undefined ? (
+            <RunControlPanel run={run} control={control} pending={pending} onCommand={onCommand} />
           ) : null}
           {run?.phase === 'preparation_review' ? (
             <Tip label={reviewReady ? 'Approve preparation and open the conference' : reviewLockedReason}>
               <span><Button size="sm" disabled={!reviewReady} loading={preparationCommand.isPending} icon={<KeyRound size={15} />} onClick={() => preparationCommand.mutate({ action: 'approve_review' }, { onError: (error) => toast('error', 'Review is not ready', error instanceof Error ? error.message : String(error)) })}>Approve &amp; open conference</Button></span>
             </Tip>
           ) : run?.phase === 'conference_reset' ? (
-            <Button size="sm" loading={pending !== undefined} icon={<KeyRound size={15} />} onClick={onStartConference}>Open conference</Button>
+            <Button size="sm" loading={pending !== undefined} icon={<KeyRound size={15} />} onClick={() => onCommand('play_next')}>Open conference</Button>
           ) : run?.phase === 'preparation' ? (
             <Tip label={`${Math.max(0, delegates.length - prepared.size)} delegates must finish before conference release`}>
               <span className="prep-conference-lock"><LockKeyhole size={14} />Conference locked</span>

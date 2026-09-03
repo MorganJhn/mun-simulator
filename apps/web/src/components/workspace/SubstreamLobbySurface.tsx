@@ -1,11 +1,16 @@
 import { useMemo } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { ChatsCircleIcon } from '@phosphor-icons/react/dist/csr/ChatsCircle';
-import type { SubstreamSummary } from '../../types.js';
+import type { SubstreamRoomAccess, SubstreamSummary } from '../../types.js';
 import { groupRoomsByStatus, toRoomSummary } from '../../view-models/substreams.js';
 import { StatusIndicator } from '../primitives.js';
-import { RoomAccessBadge } from '../SubstreamLobby.js';
 import { WorkspaceQuietState } from './WorkspaceQuietState.js';
+
+/** Access pill for a room (open / request to join / invite only). */
+export function RoomAccessBadge({ access }: { access: SubstreamRoomAccess }) {
+  const label = access === 'request_to_join' ? 'Request to join' : access === 'invite_only' ? 'Invite only' : 'Open';
+  return <span className={`access-badge access-badge--${access}`}>{label}</span>;
+}
 
 export type SubstreamLobbySurfaceProps = {
   rooms: SubstreamSummary[];

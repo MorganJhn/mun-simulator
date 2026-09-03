@@ -15,7 +15,7 @@ export type CommandPaletteProps = {
   pending?: string | undefined;
   // §Phase E: continue_deferred is an INTERNAL transition (server-side
   // submission path only) — never part of the web control surface.
-  onCommand: (type: Exclude<ControlAction, 'continue_deferred'> | 'run_to_pause' | 'export') => void;
+  onCommand: (type: Exclude<ControlAction, 'continue_deferred'> | 'export') => void;
   onNavigate: (page: Page) => void;
   onDiagTab: (tab: DiagTab) => void;
 };
@@ -43,7 +43,7 @@ export function CommandPalette({
   const [selected, setSelected] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
   const hasRun = Boolean(run);
-  const editing = (type: Exclude<ControlAction, 'continue_deferred'> | 'run_to_pause') => () => onCommand(type);
+  const editing = (type: Exclude<ControlAction, 'continue_deferred'>) => () => onCommand(type);
 
   const commands = useMemo<PaletteCommand[]>(() => {
     const runState = run?.status;
@@ -105,11 +105,6 @@ export function CommandPalette({
         label: 'Auto-run', keywords: 'auto run continuous', icon: <Zap size={16} />, group: 'Run controls',
         enabled: runnable, note: runnable ? undefined : 'Available on a paused or running run.',
         run: editing('start_auto'),
-      },
-      {
-        label: 'Run to next natural boundary', keywords: 'run to pause boundary legacy', icon: <PauseCircle size={14} />, group: 'Run controls',
-        enabled: runnable, note: runnable ? undefined : 'Available on a paused or running run.',
-        run: editing('run_to_pause'),
       },
       {
         label: 'Export run', keywords: 'export trace diagnostics', icon: <RotateCcw size={16} />, group: 'Utilities',

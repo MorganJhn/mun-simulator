@@ -111,6 +111,9 @@ const CONTROL_NOTICE_LABELS: Record<string, string> = {
   // `stop_now_requested` is kept for legacy persisted streams only.
   stop_requested: 'Stops the run',
   stop_now_requested: 'Stops the run',
+  // Phase 1: `control.recover_requested` is canonical; `resume_requested`
+  // (and `control.resume_requested`) survive for legacy persisted streams.
+  recover_requested: 'Resumes the run',
   resume_requested: 'Resumes the run',
 };
 

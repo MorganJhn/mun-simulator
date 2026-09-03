@@ -38,6 +38,8 @@ function control(overrides: Partial<RunControlView> = {}): RunControlView {
     pauseAfterStep: false,
     stopRequested: false,
     controlRevision: 0,
+    stateRevision: 0,
+    leaseEpoch: 0,
     workerOwner: null,
     workerEpoch: 0,
     leaseExpiresAt: null,

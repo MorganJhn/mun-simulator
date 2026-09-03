@@ -3,7 +3,7 @@
  *
  * The process-local preparationPauseRegistry is REMOVED. The executing
  * worker keeps only a local AbortController; the durable
- * delegate_execution_control row (desired_state + control_revision) is
+ * execution_control row (desired_state + control_revision) is
  * authoritative. A worker captures the revision at opportunity start and
  * aborts only when a NEWER pause revision is observed — stale pause
  * signals can never cancel a later opportunity after Continue.

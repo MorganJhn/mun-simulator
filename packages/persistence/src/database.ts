@@ -116,6 +116,7 @@ export class SqliteDatabaseKernel {
     78: '078_adaptive_hybrid_source_search.sql',
     79: '079_source_embedding_index_state.sql',
     80: '080_abandon_orphaned_scheduled_activities.sql',
+    81: '081_unify_execution_control.sql',
   };
 
   private applyMigrations(): void {

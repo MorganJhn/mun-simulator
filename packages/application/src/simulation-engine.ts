@@ -428,7 +428,7 @@ export class SimulationEngine {
         return {delegate,reason,continuation,finalization,sourceReads};
       }
       // §6: the pause signal is LOCAL to the executing worker; the DURABLE
-      // delegate_execution_control row is authoritative. The worker captures
+      // execution_control row is authoritative. The worker captures
       // the control revision at opportunity start and a watcher aborts the
       // local controller only when a NEWER pause revision appears — a stale
       // pause can never cancel a later opportunity after Continue, and a

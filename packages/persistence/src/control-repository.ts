@@ -16,10 +16,6 @@ export class ControlRepository {
   }
   transaction<T>(work: () => T): T { return this.db.transaction(work)(); }
 
-  acquireLease(runId: string, owner: string, ttlSeconds = 30): boolean { const expires=new Date(Date.now()+ttlSeconds*1000).toISOString(); return this.transaction(()=>{const current=this.db.prepare('SELECT owner,expires_at FROM command_leases WHERE run_id=?').get(runId) as {owner:string;expires_at:string}|undefined;if(current&&current.owner!==owner&&Date.parse(current.expires_at)>Date.now())return false;this.db.prepare('INSERT INTO command_leases(run_id,owner,expires_at) VALUES(?,?,?) ON CONFLICT(run_id) DO UPDATE SET owner=excluded.owner,expires_at=excluded.expires_at').run(runId,owner,expires);return true;}); }
-
-  releaseLease(runId: string, owner: string): void { this.db.prepare('DELETE FROM command_leases WHERE run_id=? AND owner=?').run(runId,owner); }
-
   /** Phase B (§11): atomic control-row gate for attempt activation.
    * §9.2: with an authority, additionally verify the worker owns the live
    * lease (owner+epoch+expiry) and no other attempt is active — a stale

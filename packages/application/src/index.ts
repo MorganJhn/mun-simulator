@@ -461,7 +461,7 @@ export class HarnessApplication {
     for (const delegate of selected) {
       const commandId = `${input.commandId}:${delegate.id}`;
       if (input.action === 'pause') {
-        // §6: the DURABLE delegate_execution_control row is authoritative —
+        // §6: the DURABLE execution_control row is authoritative —
         // the executing worker (same or another process) observes the newer
         // pause revision and aborts its local provider opportunity. The
         // delegate is also parked so later rounds skip it.

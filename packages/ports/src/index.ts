@@ -62,7 +62,7 @@ export interface RunControlRepository {
     stopRequested?: boolean;
     activeAttemptId?: string | null;
   }): void;
-  /** Worker ownership fields; increments control_revision. */
+  /** Worker ownership fields; 081: increments lease_epoch, never state_revision. */
   setWorker(runId: string, owner: string | null, epoch: number, leaseExpiresAt: string | null, heartbeatAt: string | null): void;
   /** Heartbeat refresh without changing ownership. */
   /** §10.1: typed heartbeat result — a failed heartbeat is a CAS loss

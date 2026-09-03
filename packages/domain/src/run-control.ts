@@ -25,6 +25,10 @@ export interface RunControlView {
   pauseAfterStep: boolean;
   stopRequested: boolean;
   controlRevision: number;
+  /** 081: moves only on execution-intent changes (update()). */
+  stateRevision: number;
+  /** 081: moves only on worker/lease changes; heartbeat moves neither. */
+  leaseEpoch: number;
   workerOwner: string | null;
   workerEpoch: number;
   leaseExpiresAt: string | null;

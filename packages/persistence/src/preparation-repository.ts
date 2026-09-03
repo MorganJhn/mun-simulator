@@ -59,7 +59,7 @@ export class PreparationRepository {
     if (!run) throw Object.assign(new Error('Run not found.'), { code: 'not_found' });
     const round = this.db.prepare('SELECT COALESCE(MAX(ordinal),0) AS ordinal FROM preparation_rounds WHERE run_id=?').get(runId) as { ordinal: number };
     const rows = this.db.prepare(`
-      SELECT d.id,d.country,d.roster_position,s.status,s.current_task,s.activity_state,s.activity_updated_at,s.paused,s.generated_tokens_used,s.generated_token_budget,s.failure_count,
+      SELECT d.id,d.country,d.roster_position,s.status,s.current_task,s.activity_state,s.activity_updated_at,(SELECT e.desired_state FROM execution_control e WHERE e.run_id=s.run_id AND e.delegate_id=s.delegate_id) AS hold_state,s.generated_tokens_used,s.generated_token_budget,s.failure_count,
         (SELECT COUNT(*) FROM source_accesses a WHERE a.run_id=d.run_id AND a.delegate_id=d.id) AS source_reads,
         (SELECT COUNT(*) FROM tool_calls t JOIN invocations i ON i.id=t.invocation_id WHERE i.run_id=d.run_id AND i.delegate_id=d.id) AS tool_calls,
         (SELECT COUNT(*) FROM preparation_stream_segments p WHERE p.run_id=d.run_id AND p.delegate_id=d.id AND p.channel='reasoning') AS reasoning_records,
@@ -77,7 +77,10 @@ export class PreparationRepository {
       delegateId: String(row.id), country: String(row.country), rosterPosition: Number(row.roster_position),
       status: String(row.status) as PreparationDelegateStatus, currentTask: row.current_task ? String(row.current_task) as PreparationTask : null,
       activityState: String(row.activity_state) as 'idle' | 'thinking' | 'executing', activityUpdatedAt: row.activity_updated_at == null ? null : String(row.activity_updated_at),
-      paused: Number(row.paused) === 1, generatedTokensUsed: Number(row.generated_tokens_used), generatedTokenBudget: Number(row.generated_token_budget),
+      // 081: paused derives from the unified execution_control hold row;
+      // the s.paused flag is no longer read (kept as a write-only mirror).
+      // Fail-closed: either the durable hold or the status enum parks.
+      paused: row.hold_state === 'paused' || String(row.status) === 'paused', generatedTokensUsed: Number(row.generated_tokens_used), generatedTokenBudget: Number(row.generated_token_budget),
       sourceReads: Number(row.source_reads), toolCalls: Number(row.tool_calls), reasoningRecords: Number(row.reasoning_records), failureCount: Number(row.failure_count),
       positionPaperRevision: row.position_paper_revision == null ? null : Number(row.position_paper_revision), researchRevision: Number(row.research_revision), notebookRevision: Number(row.notebook_revision),
       tasks: (byDelegate.get(String(row.id)) ?? []).map((task) => ({

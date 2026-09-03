@@ -248,6 +248,8 @@ export class SqliteRunControlRepository implements RunControlRepository {
       pauseAfterStep: (row.pause_after_step as number) === 1,
       stopRequested: (row.stop_requested as number) === 1,
       controlRevision: row.control_revision as number,
+      stateRevision: row.state_revision as number,
+      leaseEpoch: row.lease_epoch as number,
       workerOwner: row.worker_owner as string | null,
       workerEpoch: row.worker_epoch as number,
       leaseExpiresAt: row.lease_expires_at as string | null,
@@ -270,13 +272,17 @@ export class SqliteRunControlRepository implements RunControlRepository {
     if (patch.stopRequested !== undefined) { sets.push('stop_requested=?'); values.push(patch.stopRequested ? 1 : 0); }
     if (patch.activeAttemptId !== undefined) { sets.push('active_attempt_id=?'); values.push(patch.activeAttemptId); }
     if (!sets.length) return;
+    // 081: execution intent moves state_revision; lease churn must not.
+    // control_revision keeps moving for existing readers.
     sets.push('control_revision=control_revision+1');
+    sets.push('state_revision=state_revision+1');
     sets.push('updated_at=?');
     values.push(this.clock.now(), runId);
     this.db.prepare(`UPDATE run_control SET ${sets.join(',')} WHERE run_id=?`).run(...values);
   }
   setWorker(runId: string, owner: string | null, epoch: number, leaseExpiresAt: string | null, heartbeatAt: string | null): void {
-    this.db.prepare('UPDATE run_control SET worker_owner=?,worker_epoch=?,lease_expires_at=?,heartbeat_at=?,control_revision=control_revision+1,updated_at=? WHERE run_id=?')
+    // 081: worker ownership moves lease_epoch, never state_revision.
+    this.db.prepare('UPDATE run_control SET worker_owner=?,worker_epoch=?,lease_expires_at=?,heartbeat_at=?,lease_epoch=lease_epoch+1,control_revision=control_revision+1,updated_at=? WHERE run_id=?')
       .run(owner, epoch, leaseExpiresAt, heartbeatAt, this.clock.now(), runId);
   }
   /** §10.1: typed heartbeat result — callers MUST act on failure (abort the
@@ -291,38 +297,10 @@ export class SqliteRunControlRepository implements RunControlRepository {
     return { ok: false, reason: 'epoch_changed' };
   }
   clearActiveAttempt(runId: string): void {
-    this.db.prepare('UPDATE run_control SET active_attempt_id=NULL,control_revision=control_revision+1,updated_at=? WHERE run_id=?').run(this.clock.now(), runId);
+    this.db.prepare('UPDATE run_control SET active_attempt_id=NULL,lease_epoch=lease_epoch+1,control_revision=control_revision+1,updated_at=? WHERE run_id=?').run(this.clock.now(), runId);
   }
-  /** Phase B (§11): may a NEW attempt open for this run? Atomic control-row
-   * check used INSIDE the attempt-opening transaction — the durable
-   * stop_requested and pause_after_step flags always block; `expectRunning`
-   * additionally requires desired_state='running' (coordinator path, where
-   * a pause intent accepted between the loop's read and attempt activation
-   * must prevent the attempt). The raw/leased test seams pass
-   * expectRunning=false and stay governed by the lease + commit fence. */
-  /** Phase B (§11): may a NEW attempt open for this run? Atomic control-row
-   * check used INSIDE the attempt-opening transaction — the durable
-   * stop_requested and pause_after_step flags always block; `expectRunning`
-   * additionally requires desired_state='running' (coordinator path, where
-   * a pause intent accepted between the loop's read and attempt activation
-   * must prevent the attempt). The raw/leased test seams pass
-   * expectRunning=false and stay governed by the lease + commit fence.
-   * §9.2: when an authority is supplied, activation additionally verifies
-   * the worker actually owns the live lease and that no other attempt is
-   * active — a stale worker (expired lease, superseded epoch) must be
-   * rejected HERE, before any provider work starts, not first at commit. */
-  controlPermitsAttemptOpening(runId: string, expectRunning: boolean, authority?: { owner: string; epoch: number }): boolean {
-    const row = this.db.prepare('SELECT desired_state,stop_requested,pause_after_step,worker_owner,worker_epoch,lease_expires_at,active_attempt_id FROM run_control WHERE run_id=?').get(runId) as { desired_state: string; stop_requested: number; pause_after_step: number; worker_owner: string | null; worker_epoch: number; lease_expires_at: string | null; active_attempt_id: string | null } | undefined;
-    if (!row) return false;
-    if (row.stop_requested !== 0 || row.pause_after_step !== 0) return false;
-    if (expectRunning && row.desired_state !== 'running') return false;
-    if (authority) {
-      if (row.worker_owner !== authority.owner || row.worker_epoch !== authority.epoch) return false;
-      if (!row.lease_expires_at || row.lease_expires_at <= this.clock.now()) return false;
-      if (row.active_attempt_id !== null) return false;
-    }
-    return true;
-  }
+  /** 081: the attempt-opening gate lives ONLY on ControlRepository
+   * (controlPermitsAttemptOpening) — this class no longer duplicates it. */
 }
 
 export class SqliteWorkerLeaseRepository implements WorkerLeaseRepository {
@@ -341,7 +319,7 @@ export class SqliteWorkerLeaseRepository implements WorkerLeaseRepository {
       const epoch = current.worker_epoch + 1;
       const ttlMs = input.ttlMs ?? this.ttlMs;
       const expiresAt = new Date(Date.parse(now) + ttlMs).toISOString();
-      this.db.prepare('UPDATE run_control SET worker_owner=?,worker_epoch=?,lease_expires_at=?,heartbeat_at=?,control_revision=control_revision+1,updated_at=? WHERE run_id=?')
+      this.db.prepare('UPDATE run_control SET worker_owner=?,worker_epoch=?,lease_expires_at=?,heartbeat_at=?,lease_epoch=lease_epoch+1,control_revision=control_revision+1,updated_at=? WHERE run_id=?')
         .run(input.owner, epoch, expiresAt, now, now, input.runId);
       return { ok: true, epoch, expiresAt };
     })();
@@ -352,7 +330,7 @@ export class SqliteWorkerLeaseRepository implements WorkerLeaseRepository {
     return row.lease_expires_at !== null && row.lease_expires_at > (input.now ?? this.clock.now());
   }
   release(runId: string, owner: string, epoch: number): boolean {
-    const result = this.db.prepare('UPDATE run_control SET worker_owner=NULL,lease_expires_at=NULL,heartbeat_at=NULL,control_revision=control_revision+1,updated_at=? WHERE run_id=? AND worker_owner=? AND worker_epoch=?')
+    const result = this.db.prepare('UPDATE run_control SET worker_owner=NULL,lease_expires_at=NULL,heartbeat_at=NULL,lease_epoch=lease_epoch+1,control_revision=control_revision+1,updated_at=? WHERE run_id=? AND worker_owner=? AND worker_epoch=?')
       .run(this.clock.now(), runId, owner, epoch);
     return result.changes === 1;
   }

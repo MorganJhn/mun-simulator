@@ -141,7 +141,7 @@ export class ControlService {
         // play_next or start_auto afterward.
         this.recovery.recover(runId);
         this.repo.update(runId, { desiredState: 'paused', pauseAfterStep: false, stopRequested: false });
-        this.spine.controlRequested(runId, 'control.resume_requested', requestId);
+        this.spine.controlRequested(runId, 'control.recover_requested', requestId);
         break;
       }
       case 'continue_deferred': {

@@ -192,7 +192,7 @@ describe('remediation regressions (§12.3 matrix)', () => {
     const off = app.spine.subscribe((event) => {
       if (event.eventType === 'technical.worker_acquired') owners.push(String((event.payload as { owner?: unknown }).owner));
     });
-    await app.runToPause(run.id); // loop 1: boundary execution.
+    await (app.applyControl(run.id, 'start_auto', 'boundary'), app.coordinator.waitForIdle(run.id)); // loop 1: boundary execution.
     app.acceptControl('ctl-second-loop', run.id, 'play_next'); // loop 2: one step, budget 1.
     await app.coordinator.waitForIdle(run.id);
     off();

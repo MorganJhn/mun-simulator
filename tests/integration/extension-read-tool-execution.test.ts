@@ -76,7 +76,26 @@ describe('§18: extension read-side tools execute through the extension handler'
       engineFactory: () => new SimulationEngine(store, provider, undefined, undefined, registry),
     });
     const run = await app.createRun({ scenarioId: 'undp-waste-trade-2025', mode: 'mock', mockProfile: 'happy_path', seed: 'ext-read-regression' });
-    await app.runToPause(run.id);
+    for (let guard = 0; guard < 40; guard += 1) {
+      if (app.getRun(run.id).status === 'completed') break;
+      app.applyControl(run.id, 'start_auto', 'boundary');
+      await app.coordinator.waitForIdle(run.id);
+      const view = app.getRun(run.id);
+      if (view.status !== 'paused') break;
+      if (view.phase === 'preparation_review') {
+        const overview = app.store.preparation.overview(run.id);
+        const settled = new Set(['ready', 'incomplete_budget_exhausted', 'accepted_incomplete', 'validation_flagged', 'blocked_provider', 'paused', 'coverage_met', 'prepared']);
+        const notReady = overview.delegates.filter((d) => d.status !== 'ready' && d.status !== 'accepted_incomplete');
+        if (notReady.some((d) => !settled.has(d.status))) break;
+        for (const d of notReady) app.store.preparation.setDelegateStatus(run.id, d.delegateId, 'accepted_incomplete', null);
+        app.store.preparation.queueIntervention({ runId: run.id, delegateId: null, kind: 'continue', commandId: `ext-approve-${guard}` });
+      } else if (view.phase === 'session_hold') {
+        const st = app.store.state(run.id) as { scheduleCursor?: number; scheduledSession?: { instanceId: string | null } | null };
+        const sched = app.store.scenario(run.id).conferenceSchedule.sessions;
+        const tg = { expectedStepSeq: view.stepSeq, expectedPhase: view.phase, expectedActiveBranchId: view.activeBranchId ?? '', expectedScheduledSessionInstanceId: st.scheduledSession?.instanceId ?? null };
+        if ((st.scheduleCursor ?? 0) >= sched.length) app.timeline.complete(run.id, tg); else app.timeline.continue(run.id, tg);
+      } else break;
+    }
 
     // The run survived the web_search call and reached the operator review.
     const row = store.db.prepare('SELECT status, error FROM runs WHERE id=?').get(run.id) as { status: string; error: string | null };
@@ -206,7 +225,26 @@ async function runWithDropProvider(mode: 'safe' | 'budget'): Promise<{ store: Ha
     engineFactory: () => new SimulationEngine(store, provider),
   });
   const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'drop-' + mode });
-  await app.runToPause(run.id);
+  for (let guard = 0; guard < 40; guard += 1) {
+      if (app.getRun(run.id).status === 'completed') break;
+      app.applyControl(run.id, 'start_auto', 'boundary');
+      await app.coordinator.waitForIdle(run.id);
+      const view = app.getRun(run.id);
+      if (view.status !== 'paused') break;
+      if (view.phase === 'preparation_review') {
+        const overview = app.store.preparation.overview(run.id);
+        const settled = new Set(['ready', 'incomplete_budget_exhausted', 'accepted_incomplete', 'validation_flagged', 'blocked_provider', 'paused', 'coverage_met', 'prepared']);
+        const notReady = overview.delegates.filter((d) => d.status !== 'ready' && d.status !== 'accepted_incomplete');
+        if (notReady.some((d) => !settled.has(d.status))) break;
+        for (const d of notReady) app.store.preparation.setDelegateStatus(run.id, d.delegateId, 'accepted_incomplete', null);
+        app.store.preparation.queueIntervention({ runId: run.id, delegateId: null, kind: 'continue', commandId: `ext-approve-${guard}` });
+      } else if (view.phase === 'session_hold') {
+        const st = app.store.state(run.id) as { scheduleCursor?: number; scheduledSession?: { instanceId: string | null } | null };
+        const sched = app.store.scenario(run.id).conferenceSchedule.sessions;
+        const tg = { expectedStepSeq: view.stepSeq, expectedPhase: view.phase, expectedActiveBranchId: view.activeBranchId ?? '', expectedScheduledSessionInstanceId: st.scheduledSession?.instanceId ?? null };
+        if ((st.scheduleCursor ?? 0) >= sched.length) app.timeline.complete(run.id, tg); else app.timeline.continue(run.id, tg);
+      } else break;
+    }
   const delegateId = (store.delegates(run.id).find((delegate) => delegate.id.endsWith('_0001')) as { id: string }).id;
   return { store, runId: run.id, delegateId };
 }

@@ -43,10 +43,10 @@ async function bootSeededRun() {
   );
   const run = await app.createRun({ scenarioId: 'substream-2024', seed: 'privacy-mix', mode: 'mock', mockProfile: 'happy_path', mockScripting: { motionByRosterPosition: scripting } });
   const runId = run.id;
-  let done = await app.runToPause(runId);
+  let done = (await app.advanceOneStep(runId), app.getRun(runId));
   let guard = 0;
   while (done.status !== 'completed') {
-    done = await app.runToPause(runId);
+    done = (await app.advanceOneStep(runId), app.getRun(runId));
     if (++guard > 1200) throw new Error('run did not complete');
   }
   const delegates = store.delegates(runId);

@@ -46,7 +46,7 @@ const COVERED_EVENT_TYPES: readonly string[] = [
   // §15.5: the engine emits control.stop_requested for stop_now
   // (control-service.ts); the stop_now_requested name is dead.
   'control.stop_requested',
-  'control.resume_requested',
+  'control.recover_requested',
   // Participation lifecycle.
   'delegate.opportunity_opened',
   'delegate.window_closed',
@@ -95,6 +95,7 @@ const EXEMPT_EVENT_TYPES: Record<string, string> = {
   // spine (dead names kept for type compatibility).
   'control.state_changed': 'never emitted at spine level',
   'control.stop_now_requested': 'never emitted at spine level; the engine emits control.stop_requested',
+  'control.resume_requested': 'never emitted at spine level; the engine emits control.recover_requested',
   // Provider/tool bookkeeping: no web-visible state of their own.
   'provider.invocation_started': 'informational',
   'provider.invocation_completed': 'informational',
@@ -134,7 +135,7 @@ const ENGINE_EMITTED_EVENT_TYPES: readonly string[] = [
   'control.auto_start_requested',
   'control.pause_after_step_requested',
   'control.play_next_requested',
-  'control.resume_requested',
+  'control.recover_requested',
   'control.stop_requested',
   'delegate.opportunity_opened',
   'delegate.submission_updated',
@@ -265,7 +266,7 @@ describe('live-signal coverage (§15.5)', () => {
 
   it('exempt event types are truly unsignaled (their reasons are honest)', () => {
     for (const eventType of Object.keys(EXEMPT_EVENT_TYPES)) {
-      if (eventType === 'control.stop_now_requested' || eventType === 'control.state_changed') continue;
+      if (eventType === 'control.stop_now_requested' || eventType === 'control.state_changed' || eventType === 'control.resume_requested') continue;
       expect(signalsFor(eventType, {}), `${eventType} is exempt but signalsFor maps it — reclassify`).toEqual([]);
     }
   });

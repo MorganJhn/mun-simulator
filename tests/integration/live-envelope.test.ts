@@ -63,7 +63,7 @@ describe('live envelope (§corrective F1)', () => {
       const controller = new AbortController();
       const reading = readSse(`${base}/api/v2/runs/${run.id}/live`, 25, controller.signal, { authorization: `Bearer ${OPERATOR_TOKEN}` });
       // Advance the run so the stream has live content to emit.
-      await app.runToPause(run.id);
+      await (app.applyControl(run.id, 'start_auto', 'boundary'), app.coordinator.waitForIdle(run.id));
       const frames = await reading;
       controller.abort();
       expect(frames.length).toBeGreaterThan(5);
@@ -92,7 +92,7 @@ describe('live envelope (§corrective F1)', () => {
       const run = await app.createRun({ scenarioId: 'smoke-paros', mockProfile: 'happy_path', seed: 'env-commit' });
       const controller = new AbortController();
       const reading = readSse(`${base}/api/v2/runs/${run.id}/live`, 60, controller.signal, { authorization: `Bearer ${OPERATOR_TOKEN}` });
-      await app.runToPause(run.id);
+      await (app.applyControl(run.id, 'start_auto', 'boundary'), app.coordinator.waitForIdle(run.id));
       const frames = await reading;
       controller.abort();
       const commits = frames.filter((frame) => {
@@ -112,11 +112,11 @@ describe('live envelope (§corrective F1)', () => {
     try {
       const run = await app.createRun({ scenarioId: 'smoke-paros', mockProfile: 'happy_path', seed: 'env-after' });
       // Establish a baseline tail, then emit more events.
-      await app.runToPause(run.id);
+      await (app.applyControl(run.id, 'start_auto', 'boundary'), app.coordinator.waitForIdle(run.id));
       const tail = app.spine.latestSeq(run.id);
       const controller = new AbortController();
       const reading = readSse(`${base}/api/v2/runs/${run.id}/live?after=${tail}`, 10, controller.signal, { authorization: `Bearer ${OPERATOR_TOKEN}` });
-      await app.runToPause(run.id);
+      await (app.applyControl(run.id, 'start_auto', 'boundary'), app.coordinator.waitForIdle(run.id));
       const frames = await reading;
       controller.abort();
       expect(frames.length).toBeGreaterThan(0);
@@ -155,7 +155,7 @@ describe('live envelope (§corrective F1)', () => {
       const { ticket } = (await ticketResponse.json()) as { ticket: string };
       const controller = new AbortController();
       const reading = readSse(`${base}/api/v2/runs/${run.id}/live?after=0&ticket=${encodeURIComponent(ticket)}`, 30, controller.signal);
-      await app.runToPause(run.id);
+      await (app.applyControl(run.id, 'start_auto', 'boundary'), app.coordinator.waitForIdle(run.id));
       const frames = await reading;
       controller.abort();
       // Private (operator-audit) activity moments reach the operator stream.

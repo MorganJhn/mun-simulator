@@ -219,10 +219,10 @@ describe('PRIV-02: delegate prompts never carry hidden identifiers (end-to-end)'
       Array.from({ length: 12 }, (_, index) => [index + 1, { motionType: 'unmoderated_caucus' as const, purpose: 'Draft the verification annex', totalDurationSeconds: 300 }]),
     );
     const run = await app.createRun({ scenarioId: 'substream-2024', mode: 'mock', mockProfile: 'happy_path', seed: 'dbg-rooms', mockScripting: { motionByRosterPosition: scripting } });
-    let done = await app.runToPause(run.id);
+    let done = (await app.advanceOneStep(run.id), app.getRun(run.id));
     let guard = 0;
     while (done.status !== 'completed') {
-      done = await app.runToPause(run.id);
+      done = (await app.advanceOneStep(run.id), app.getRun(run.id));
       if (++guard > 900) throw new Error('run did not complete');
     }
 

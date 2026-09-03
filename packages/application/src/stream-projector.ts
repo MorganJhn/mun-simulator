@@ -405,6 +405,7 @@ export class CommitteeStreamProjector {
       case 'control.pause_after_step_requested':
       case 'control.stop_requested':
       case 'control.stop_now_requested':
+      case 'control.recover_requested':
       case 'control.resume_requested': return this.controlNotice(event);
       case 'step_attempt.started': return this.attemptNotice(event, 'running');
       case 'step_attempt.committed': return this.attemptNotice(event, 'completed');

@@ -45,10 +45,10 @@ async function completedRun(): Promise<{ store: HarnessDatabase; app: HarnessApp
     seed: 'substream-e2e',
     mockScripting: { motionByRosterPosition: substreamScripting() },
   });
-  let done = await app.runToPause(run.id);
+  let done = (await app.advanceOneStep(run.id), app.getRun(run.id));
   let guard = 0;
   while (done.status !== 'completed') {
-    done = await app.runToPause(run.id);
+    done = (await app.advanceOneStep(run.id), app.getRun(run.id));
     if (++guard > 900) throw new Error('run did not complete');
   }
   return { store, app, runId: run.id };

@@ -31,7 +31,7 @@ async function setup(seed = 'confer-ops'): Promise<{ store: HarnessDatabase; app
 async function commitOneStep(app: HarnessApplication, runId: string): Promise<void> {
   let guard = 0;
   while ((app.getRun(runId)?.stepSeq ?? 0) < 1 && guard < 40) {
-    const done = await app.runToPause(runId);
+    const done = (await app.advanceOneStep(runId), app.getRun(runId));
     if (done.status === 'completed' || done.status === 'failed') break;
     guard += 1;
   }

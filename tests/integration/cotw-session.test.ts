@@ -30,11 +30,36 @@ function scriptedRun(profile: import('../../packages/contracts/src/index.js').Mo
 
 async function runToCompletion(app: HarnessApplication, script: Record<number, { motionType: 'consultation_of_whole'; topic: string; totalDurationSeconds: number; turnDurationSeconds: number }>, profile: import('../../packages/contracts/src/index.js').MockProfile, seed: string) {
   const run = await app.createRun({ scenarioId: 'cotw-2024', mode: 'mock', mockProfile: profile, seed, mockScripting: { motionByRosterPosition: script } });
-  let done = await app.runToPause(run.id);
+  // v2 boundary runs (the coordinator never auto-resolves holds); automation
+  // approves the review and resolves session holds with the same durable
+  // commands the operator UI queues.
+  let done = app.getRun(run.id);
   let guard = 0;
+  let lastStep = -1;
+  let still = 0;
   while (done.status !== 'completed') {
-    done = await app.runToPause(run.id);
-    if (++guard > 1200) throw new Error('run did not complete');
+    if (done.status === 'failed' || ++guard > 1200) throw new Error('run did not complete');
+    app.applyControl(run.id, 'start_auto', 'boundary');
+    await app.coordinator.waitForIdle(run.id);
+    done = app.getRun(run.id);
+    if (done.status !== 'paused') continue;
+    if (done.phase === 'preparation_review') {
+      const overview = app.store.preparation.overview(run.id);
+      const settled = new Set(['ready', 'incomplete_budget_exhausted', 'accepted_incomplete', 'validation_flagged', 'blocked_provider', 'paused', 'coverage_met', 'prepared']);
+      const notReady = overview.delegates.filter((d) => d.status !== 'ready' && d.status !== 'accepted_incomplete');
+      if (notReady.some((d) => !settled.has(d.status))) break;
+      for (const d of notReady) app.store.preparation.setDelegateStatus(run.id, d.delegateId, 'accepted_incomplete', null);
+      app.store.preparation.queueIntervention({ runId: run.id, delegateId: null, kind: 'continue', commandId: `cotw-approve-${guard}` });
+    } else if (done.phase === 'session_hold') {
+      const st = app.store.state(run.id) as { scheduleCursor?: number; scheduledSession?: { instanceId: string | null } | null };
+      const sched = app.store.scenario(run.id).conferenceSchedule.sessions;
+      const tg = { expectedStepSeq: done.stepSeq, expectedPhase: done.phase, expectedActiveBranchId: done.activeBranchId ?? '', expectedScheduledSessionInstanceId: st.scheduledSession?.instanceId ?? null };
+      if ((st.scheduleCursor ?? 0) >= sched.length) app.timeline.complete(run.id, tg); else app.timeline.continue(run.id, tg);
+    } else {
+      // Genuine boundary: keep driving while steps commit; a parked run
+      // (no step progress) returns so the caller fails fast, never spins.
+      if (done.stepSeq === lastStep) { if (++still > 5) break; } else { still = 0; lastStep = done.stepSeq; }
+    }
   }
   return done;
 }
@@ -122,9 +147,9 @@ describe('consultation of the whole integration', () => {
     expect(after!.stage).toBe('speech');
     expect(after!.remaining_seconds).toBe(before);
     // The run still completes afterwards.
-    let done = await app.runToPause(run.id);
+    let done = (await app.advanceOneStep(run.id), app.getRun(run.id));
     while (done.status !== 'completed' && guard++ < 2000) {
-      done = await app.runToPause(run.id);
+      done = (await app.advanceOneStep(run.id), app.getRun(run.id));
     }
     expect(done.status).toBe('completed');
     const final = store.db.prepare('SELECT status FROM committee_sessions WHERE run_id=? AND session_kind=? ORDER BY created_at DESC LIMIT 1').get(run.id, 'consultation_of_whole') as { status: string } | undefined;

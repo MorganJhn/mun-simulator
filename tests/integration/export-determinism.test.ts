@@ -39,10 +39,10 @@ function setup() {
 }
 
 async function completeRun(app: HarnessApplication, runId: string): Promise<void> {
-  let done = await app.runToPause(runId);
+  let done = (await app.advanceOneStep(runId), app.getRun(runId));
   let guard = 0;
   while (done.status !== 'completed') {
-    done = await app.runToPause(runId);
+    done = (await app.advanceOneStep(runId), app.getRun(runId));
     if (++guard > 900) throw new Error(`Run ${runId} did not complete; last status ${done.status} phase ${done.phase}`);
   }
 }

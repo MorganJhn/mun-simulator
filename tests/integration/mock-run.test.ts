@@ -74,7 +74,22 @@ describe('deterministic mock run',()=>{
   });
   it('stops run-to-pause after preparation completes',async()=>{
     const root=mkdtempSync(join(tmpdir(),'mun-pause-'));const store=new HarnessDatabase(join(root,'run.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports'));const run=await app.createRun({scenarioId:'smoke-paros',mockProfile:'happy_path'});
-    await expect(app.runToPause(run.id)).resolves.toMatchObject({status:'paused',phase:'conference_reset'});expect(store.state(run.id).prepared).toEqual(store.delegates(run.id).map((delegate)=>delegate.id));store.close();
+    // v2 boundary runs park at preparation_review first; automation approves
+    // the review with the same durable intervention the operator UI queues.
+    for (let guard = 0; guard < 40; guard += 1) {
+      if (app.getRun(run.id).status === 'completed') break;
+      app.applyControl(run.id, 'start_auto', 'boundary');
+      await app.coordinator.waitForIdle(run.id);
+      const view = app.getRun(run.id);
+      if (view.status !== 'paused' || view.phase !== 'preparation_review') break;
+      const overview = app.store.preparation.overview(run.id);
+      const settled = new Set(['ready', 'incomplete_budget_exhausted', 'accepted_incomplete', 'validation_flagged', 'blocked_provider', 'paused', 'coverage_met', 'prepared']);
+      const notReady = overview.delegates.filter((d) => d.status !== 'ready' && d.status !== 'accepted_incomplete');
+      if (notReady.some((d) => !settled.has(d.status))) break;
+      for (const d of notReady) app.store.preparation.setDelegateStatus(run.id, d.delegateId, 'accepted_incomplete', null);
+      app.store.preparation.queueIntervention({ runId: run.id, delegateId: null, kind: 'continue', commandId: `mock-approve-${guard}` });
+    }
+    expect(app.getRun(run.id)).toMatchObject({status:'paused',phase:'conference_reset'});expect(store.state(run.id).prepared).toEqual(store.delegates(run.id).map((delegate)=>delegate.id));store.close();
   });
   it('reports a corrupted immutable memory revision',async()=>{
     const root=mkdtempSync(join(tmpdir(),'mun-integrity-memory-'));const store=new HarnessDatabase(join(root,'run.sqlite'));const app=new HarnessApplication(store,resolve(process.cwd(),'tests/fixtures/scenarios'),join(root,'exports'));const run=await app.createRun({scenarioId:'smoke-paros'});await app.advanceOneStep(run.id);

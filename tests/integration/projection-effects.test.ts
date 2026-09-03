@@ -18,8 +18,8 @@ async function setup() {
   const store = new HarnessDatabase(join(root, 'db.sqlite'));
   const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'));
   const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'effects' });
-  let done = await app.runToPause(run.id);
-  while (done.status !== 'completed') done = await app.runToPause(run.id);
+  let done = (await app.advanceOneStep(run.id), app.getRun(run.id));
+  while (done.status !== 'completed') done = (await app.advanceOneStep(run.id), app.getRun(run.id));
   return { store, app, run };
 }
 

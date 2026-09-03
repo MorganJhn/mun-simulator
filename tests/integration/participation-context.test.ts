@@ -146,13 +146,13 @@ describe('participation window context (§corrective S5)', () => {
     app.assignDelegateController(run.id, delegateA, 'human', 'principal-1');
 
     // Advance to the motion window; the human's motion window opens.
-    let done = await app.runToPause(run.id);
+    let done = (app.applyControl(run.id, 'play_next'), await app.coordinator.waitForIdle(run.id), app.getRun(run.id));
     let guard = 0;
-    while (app.getRun(run.id).phase !== 'motion_window' && guard < 120) { done = await app.runToPause(run.id); guard += 1; }
+    while (app.getRun(run.id).phase !== 'motion_window' && guard < 120) { done = (app.applyControl(run.id, 'play_next'), await app.coordinator.waitForIdle(run.id), app.getRun(run.id)); guard += 1; }
     expect(app.getRun(run.id).phase).toBe('motion_window');
     const runView = app.getRun(run.id);
     const motionWindowId = `win_${run.id}_motion_intent_${runView.stepSeq + 1}`;
-    done = await app.runToPause(run.id); // defers on the human's motion
+    done = (app.applyControl(run.id, 'play_next'), await app.coordinator.waitForIdle(run.id), app.getRun(run.id)); // defers on the human's motion
     const motionWindow = app.listParticipationWindows(run.id, 'open').find((item) => item.id === motionWindowId)!;
     const motionContext = motionWindow.context as Extract<ParticipationWindowContext, { kind: 'motion_intent' }>;
     const actor = app.delegateActorFor(run.id, delegateA, 'principal-1');
@@ -161,10 +161,10 @@ describe('participation window context (§corrective S5)', () => {
       payload: { motion_type: 'unmoderated_caucus', purpose: 'Draft the verification annex', total_duration_seconds: 300, opportunity_id: motionContext.toolOpportunityId },
       expectedStepSeq: app.getRun(run.id).stepSeq, expectedPhase: 'motion_window', expectedSessionId: null, expectedOpportunityRevision: motionWindow.revision, expectedContextVersion: motionWindow.contextVersion, commandId: 's5-room-sub-1',
     }).status).toBe('validated');
-    done = await app.runToPause(run.id); // motion step commits
-    done = await app.runToPause(run.id); // validation step commits → motion_ballot
+    done = (app.applyControl(run.id, 'play_next'), await app.coordinator.waitForIdle(run.id), app.getRun(run.id)); // motion step commits
+    done = (app.applyControl(run.id, 'play_next'), await app.coordinator.waitForIdle(run.id), app.getRun(run.id)); // validation step commits → motion_ballot
     expect(app.getRun(run.id).phase).toBe('motion_ballot');
-    done = await app.runToPause(run.id); // defers on the human's vote
+    done = (app.applyControl(run.id, 'play_next'), await app.coordinator.waitForIdle(run.id), app.getRun(run.id)); // defers on the human's vote
     const voteWindow = app.listParticipationWindows(run.id, 'open').find((item) => item.kind === 'procedural_vote')!;
     const voteContext = voteWindow.context as Extract<ParticipationWindowContext, { kind: 'procedural_vote' }>;
     expect(app.submitDelegateAction(run.id, actor, {
@@ -177,14 +177,14 @@ describe('participation window context (§corrective S5)', () => {
     // deterministic ranking per (seed, step) — 's5-room-1' places the
     // human in the cycle-1 roomless pool). Scan step by step so the open
     // window is never skipped by a multi-step advance.
-    done = await app.runToPause(run.id);
+    done = (app.applyControl(run.id, 'play_next'), await app.coordinator.waitForIdle(run.id), app.getRun(run.id));
     guard = 0;
     let roomWindow;
     while (guard < 60) {
       roomWindow = app.listParticipationWindows(run.id, 'open').find((item) => item.kind === 'substream_room_turn');
       if (roomWindow !== undefined) break;
       if (app.getRun(run.id).status === 'completed') break;
-      done = await app.runToPause(run.id);
+      done = (app.applyControl(run.id, 'play_next'), await app.coordinator.waitForIdle(run.id), app.getRun(run.id));
       guard += 1;
     }
     expect(roomWindow).toBeDefined();

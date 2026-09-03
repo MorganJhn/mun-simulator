@@ -200,6 +200,7 @@ export type ControlEventType =
   | 'control.auto_start_requested'
   | 'control.pause_after_step_requested'
   | 'control.stop_requested'
+  | 'control.recover_requested'
   | 'control.resume_requested'
   | 'control.continue_deferred_requested'
   | 'control.state_changed';

@@ -168,8 +168,8 @@ describe('schema migrations', () => {
     expect(versions.map((row) => row.version)).toEqual(MIGRATIONS.map((_, i) => i + 1));
     const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
     const run = await app.createRun({ scenarioId: 'smoke-paros', mockProfile: 'happy_path', seed: 'mig-fresh' });
-    let done = await app.runToPause(run.id);
-    while (done.status !== 'completed') done = await app.runToPause(run.id);
+    let done = (await app.advanceOneStep(run.id), app.getRun(run.id));
+    while (done.status !== 'completed') done = (await app.advanceOneStep(run.id), app.getRun(run.id));
     const integrity = app.integrity(run.id);
     expect(integrity.checks).toMatchObject({
       foreignKeys: true,
@@ -235,8 +235,8 @@ describe('schema migrations', () => {
     // The upgraded store is fully functional: a fresh run completes cleanly.
     const app = new HarnessApplication(store, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
     const run = await app.createRun({ scenarioId: 'smoke-paros', mockProfile: 'happy_path', seed: 'mig-up' });
-    let done = await app.runToPause(run.id);
-    while (done.status !== 'completed') done = await app.runToPause(run.id);
+    let done = (await app.advanceOneStep(run.id), app.getRun(run.id));
+    while (done.status !== 'completed') done = (await app.advanceOneStep(run.id), app.getRun(run.id));
     const integrity = app.integrity(run.id);
     expect(integrity.ok).toBe(true);
     store.close();
@@ -298,8 +298,8 @@ describe('schema migrations', () => {
     // report, including the §timeline-061 checks.
     const app = new HarnessApplication(reopened, resolve(process.cwd(),'tests/fixtures/scenarios'), join(root, 'exports'), undefined, { pollIntervalMs: 0 });
     const run = await app.createRun({ scenarioId: 'smoke-paros', mockProfile: 'happy_path', seed: 'mig-061' });
-    let done = await app.runToPause(run.id);
-    while (done.status !== 'completed') done = await app.runToPause(run.id);
+    let done = (await app.advanceOneStep(run.id), app.getRun(run.id));
+    while (done.status !== 'completed') done = (await app.advanceOneStep(run.id), app.getRun(run.id));
     const integrity = app.integrity(run.id);
     expect(integrity.checks).toMatchObject({
       committedStepSnapshotsImmutable: true,

@@ -274,61 +274,7 @@ export class RunLifecycleService {
     return true;
   }
 
-  /** Legacy CLI path: run until the next natural boundary (deprecated: use v2 control). */
-  async runToPause(runId: string): Promise<RunView> {
-    // §remediation §16: the automation path drives the run until it pauses
-    // or completes. Two holds are operator decisions in the interactive
-    // UI; automation (CLI smoke/verify, tests) resolves them explicitly
-    // with the SAME durable commands the operator UI queues — the review
-    // approval (kind 'continue') and the between-session Journey
-    // continue/complete — never with `resume`. When the review hold is not
-    // approvable (working/not-started delegates), the gate stays closed
-    // and the run returns paused at preparation_review for the caller.
-    // Every other pause is a genuine boundary and stops the loop.
-    let guard = 0;
-    for (;;) {
-      // §remediation: a completed run (e.g. the Journey `complete` command
-      // from the previous loop iteration) returns immediately — control
-      // actions reject completed runs.
-      if (this.getRun(runId).status === 'completed') return this.getRun(runId);
-      this.applyControl(runId, 'start_auto', 'boundary');
-      await this.coordinator.waitForIdle(runId);
-      const run = this.getRun(runId);
-      if (run.status !== 'paused') return run;
-      if (run.phase === 'preparation_review') {
-        if (!this.preparationSettleAndClear(runId)) return run;
-        // Idempotent per (run, kind): one pending approval at a time.
-        this.store.preparation.queueIntervention({ runId, delegateId: null, kind: 'continue', commandId: `runToPause-approve-${randomUUID()}` });
-      } else if (run.phase === 'session_hold') {
-        this.resolveSessionHold(runId, run);
-      } else {
-        return run;
-      }
-      if (++guard > 40) throw new Error('runToPause did not clear the automatable holds.');
-    }
-  }
-
-  /** §remediation §16: resolve the between-session Journey hold with the
-   * same durable TimelineCommandService command the operator Journey UI
-   * queues — `continue` into the next scheduled session, or `complete`
-   * after the last session. The guard is taken from the freshly committed
-   * state (the hold commit is the current head). */
-  private resolveSessionHold(runId: string, run: RunView): void {
-    const state = this.store.state(runId) as { scheduleCursor?: number; scheduledSession?: { instanceId: string | null } | null };
-    const schedule = this.store.scenario(runId).conferenceSchedule.sessions;
-    const timeline = new TimelineCommandService(this.store);
-    const guard: TimelineGuard = {
-      expectedStepSeq: run.stepSeq,
-      expectedPhase: run.phase,
-      expectedActiveBranchId: run.activeBranchId ?? '',
-      expectedScheduledSessionInstanceId: state.scheduledSession?.instanceId ?? null,
-    };
-    if ((state.scheduleCursor ?? 0) >= schedule.length) timeline.complete(runId, guard);
-    else timeline.continue(runId, guard);
-  }
-  /** Legacy CLI path: pause after the current step (deprecated: use v2 control). */
-  async requestPause(runId: string): Promise<RunView> { this.applyControl(runId, 'pause_after_step'); return this.getRun(runId); }
-  /** Advance one step. The coordinator passes fencing opts (worker owner/epoch + abort signal); the raw path acquires a real ephemeral lease and stays busy-guarded for direct callers. The DIRECT path (automation: CLI smoke/verify, tests) additionally resolves the automatable operator holds — preparation review approval, the "Open conference" reset, and the between-session Journey hold — within the same call, so a loop of advance_one_step calls drives a run to completion exactly like the pre-observatory drivers did. The coordinator path never resolves holds itself: boundary-mode pausing (where runToPause stops) is decided by the coordinator loop, and the operator UI approves through its own commands. */
+  /** Advance one step. The coordinator passes fencing opts (worker owner/epoch + abort signal); the raw path acquires a real ephemeral lease and stays busy-guarded for direct callers. The DIRECT path (automation: CLI smoke/verify, tests) additionally resolves the automatable operator holds — preparation review approval, the "Open conference" reset, and the between-session Journey hold — within the same call, so a loop of advance_one_step calls drives a run to completion exactly like the pre-observatory drivers did. The coordinator path never resolves holds itself: boundary-mode pausing is decided by the coordinator loop, and the operator UI approves through its own commands. */
   async advanceOneStep(runId: string, opts?: AdvanceOptions): Promise<unknown> {
     const direct = opts === undefined;
     let lease: { owner: string; epoch: number } | undefined;

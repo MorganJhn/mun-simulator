@@ -67,10 +67,10 @@ describe('public export allowlist (§12)', () => {
     const runId = run.id;
     // Run the full substream: public events, rooms (open / request_to_join /
     // invite_only), room messages, provider messages, research/notebook.
-    let done = await app.runToPause(runId);
+    let done = (await app.advanceOneStep(runId), app.getRun(runId));
     let guard = 0;
     while (done.status !== 'completed') {
-      done = await app.runToPause(runId);
+      done = (await app.advanceOneStep(runId), app.getRun(runId));
       if (++guard > 1200) throw new Error('run did not complete');
     }
     const delegates = store.delegates(runId);

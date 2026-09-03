@@ -77,6 +77,7 @@ export function signalsFor(eventType: string, payload: Record<string, unknown>):
     case 'control.pause_after_step_requested':
     case 'control.stop_now_requested':
     case 'control.stop_requested':
+    case 'control.recover_requested':
     case 'control.resume_requested':
     case 'control.continue_deferred_requested':
       return ['run.control_updated'];

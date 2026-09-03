@@ -28,10 +28,10 @@ function scriptedRun() {
 
 async function runToCompletion(app: HarnessApplication, script: Record<number, { motionType: 'unmoderated_caucus'; purpose: string; totalDurationSeconds: number }>) {
   const run = await app.createRun({ scenarioId: 'substream-2024', mode: 'mock', mockProfile: 'happy_path', seed: 'substream-e2e', mockScripting: { motionByRosterPosition: script } });
-  let done = await app.runToPause(run.id);
+  let done = (await app.advanceOneStep(run.id), app.getRun(run.id));
   let guard = 0;
   while (done.status !== 'completed') {
-    done = await app.runToPause(run.id);
+    done = (await app.advanceOneStep(run.id), app.getRun(run.id));
     if (++guard > 900) throw new Error('run did not complete');
   }
   return done;

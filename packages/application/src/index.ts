@@ -306,10 +306,6 @@ export class HarnessApplication {
   effectiveMonitorConfig() { return this.providerConfig.effectiveMonitorConfig(); }
   applyDefaultLlmMonitorConfig(): void { return this.providerConfig.applyDefaultLlmMonitorConfig(); }
   extensionCatalog(): ExtensionCatalog { return this.extensions.catalog(); }
-  /** Legacy CLI path: run until the next natural boundary (deprecated: use v2 control). */
-  async runToPause(runId: string): Promise<RunView> { return this.runs.runToPause(runId); }
-  /** Legacy CLI path: pause after the current step (deprecated: use v2 control). */
-  async requestPause(runId: string): Promise<RunView> { return this.runs.requestPause(runId); }
   /** Advance one step. */
   async advanceOneStep(runId: string, opts?: AdvanceOptions): Promise<unknown> {
     return this.runs.advanceOneStep(runId, opts);
@@ -566,6 +562,8 @@ export class HarnessApplication {
     const submitted = this.documents.submitDocument({ runId, documentId: current.document.id, delegateId, opportunityId: `opp_pos_submit_${runId}_${delegateId}`, submittedRevision: current.document.currentRevision, contentHash: revision.contentHash });
     this.commitDocumentProposal(runId, 'document.submitted', 'document.submitted', submitted.events, submitted.effects);
   }
+  // v1/commands HTTP is export-only; this helper keeps driving runs for
+  // automation/tests via the same v2 applyControl/coordinator path.
   async executeCommand(runId: string, commandId: string, type: 'advance_one_step'|'run_to_pause'|'pause'|'recover'|'export', audience?: 'public' | 'operator_audit'): Promise<unknown> {
     // An unknown run is a 404, never an FK-constraint 500 from the command row.
     if (!this.getRun(runId)) throw new NotFoundError('Run not found');

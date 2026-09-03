@@ -56,10 +56,10 @@ describe('COTW listener identity (§10)', () => {
     );
     const run = await app.createRun({ scenarioId: 'cotw-2024', seed: 'cotw-id', mode: 'mock', mockProfile: 'happy_path', mockScripting: { motionByRosterPosition: script } });
     const runId = run.id;
-    let done = await app.runToPause(runId);
+    let done = (await app.advanceOneStep(runId), app.getRun(runId));
     let guard = 0;
     while (done.status !== 'completed') {
-      done = await app.runToPause(runId);
+      done = (await app.advanceOneStep(runId), app.getRun(runId));
       if (++guard > 1200) throw new Error('run did not complete');
     }
     expect(done.status).toBe('completed');

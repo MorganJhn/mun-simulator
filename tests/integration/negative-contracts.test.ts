@@ -252,10 +252,10 @@ describe('negative contracts (§18.8)', () => {
       mockProfile: 'happy_path',
       mockScripting: { motionByRosterPosition: script },
     });
-    let done = await app.runToPause(run.id);
+    let done = (await app.advanceOneStep(run.id), app.getRun(run.id));
     let guard = 0;
     while (done.status !== 'completed' && guard < 200) {
-      done = await app.runToPause(run.id);
+      done = (await app.advanceOneStep(run.id), app.getRun(run.id));
       guard += 1;
     }
     expect(done.status).toBe('completed');

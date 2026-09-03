@@ -297,6 +297,127 @@ body:has(.mobile-shell) .create-delegate-row select { grid-column: 2 / -1; min-h
 .mobile-shell .roll-call-table td { padding: 4px 0; }
 .mobile-shell .roll-call-table td .ui-input { width: 100%; }
 .mobile-shell .resource-editor__form-head { flex-wrap: wrap; gap: 8px; }
+/* Task 6: mobile workspace (Preparation observatory + Conference surfaces).
+ * CSS-ONLY single-column presentation reusing the same components — zero
+ * content forks. Scoped under .mobile-shell (portalled SideSheets via
+ * body:has(.mobile-shell)); desktop untouched.
+ * ADAPT (probe beats plan): the strict zero-overflow probe flags offscreen
+ * scrolled content, so every switcher/tab row WRAPS instead of scrolling
+ * horizontally (same rule as Task 4 filters / Task 5 grids). */
+
+/* Workspace frame: single column, full-screen surface cards. The desktop
+ * fixed-height chain (grid height:100% + overflow:hidden down to .ws-surface)
+ * is flattened so the shell content scroller owns page scroll. */
+.mobile-shell .workspace-route { min-width: 0; overflow-x: clip; }
+.mobile-shell .workspace-grid,
+.mobile-shell .workspace-grid--preparation { display: flex; flex-direction: column; height: auto; overflow: visible; }
+.mobile-shell .workspace-col--center { min-width: 0; overflow: visible; }
+.mobile-shell .ws-surface { border: 0; border-radius: 0; min-width: 0; flex: none; height: auto; overflow: visible; }
+.mobile-shell .ws-surface pre,
+.mobile-shell .ws-surface code { overflow-wrap: anywhere; max-width: 100%; }
+
+/* Context bar (WorkspaceHeader) condenses to one compact wrapped line:
+ * run id + status dot + step stay visible, actions wrap below. */
+.mobile-shell .ws-header { flex-wrap: wrap; gap: 4px 8px; min-height: 0; padding: 8px 12px; }
+.mobile-shell .ws-header__identity { flex: 1 1 160px; min-width: 0; }
+.mobile-shell .ws-header__title { font-size: 15px; overflow-wrap: anywhere; }
+.mobile-shell .ws-header__title-row { flex-wrap: wrap; gap: 2px 8px; }
+.mobile-shell .ws-header__status { overflow-wrap: anywhere; }
+.mobile-shell .ws-header__actions { flex-wrap: wrap; gap: 8px; }
+.mobile-shell .ws-header__actions .btn { min-height: 44px; }
+
+/* Surface switcher (WorkspaceResourceNav tablist): wrap, never scroll. */
+.mobile-shell .ws-resource-nav__list { display: flex; flex-wrap: wrap; gap: 8px; }
+.mobile-shell .ws-resource-nav__item { flex: 1 1 140px; min-width: 0; min-height: 44px; }
+
+/* Preparation observatory: commandbar stacks, roster + agent windows stack. */
+.mobile-shell .prep-lab { min-width: 0; }
+.mobile-shell .prep-commandbar { grid-template-columns: 1fr; gap: 8px; min-height: 0; padding: 10px 12px; }
+.mobile-shell .prep-commandbar__identity h2 { font-size: 16px; }
+.mobile-shell .prep-metrics { display: flex; flex-wrap: wrap; height: auto; gap: 4px 0; }
+.mobile-shell .prep-metrics > span { min-width: 0; flex: 1 1 70px; padding: 2px 8px; border-left: 0; }
+.mobile-shell .prep-commandbar__actions { flex-wrap: wrap; justify-content: flex-start; }
+.mobile-shell .prep-commandbar__actions .btn { min-height: 44px; }
+.mobile-shell .prep-workspace { grid-template-columns: minmax(0, 1fr); overflow: visible; }
+/* The <=980px rules pin roster/activity to explicit columns 1/2 — unpin so
+ * both auto-place into the single track (else the implicit second track
+ * sizes to the stream's max-content and the roster collapses to 0px). */
+.mobile-shell .prep-roster { grid-column: auto; grid-row: auto; border-right: 0; border-bottom: 1px solid var(--prep-rail); }
+.mobile-shell .prep-activity { grid-column: auto; grid-row: auto; }
+.mobile-shell .prep-roster__list { overflow: visible; }
+.mobile-shell .prep-delegate-row { min-height: 48px; content-visibility: visible; }
+.mobile-shell .prep-activity { overflow: visible; }
+.mobile-shell .prep-activity__header { flex-wrap: wrap; gap: 8px; }
+.mobile-shell .prep-activity__tools { flex-wrap: wrap; gap: 8px; }
+.mobile-shell .prep-activity-filter { display: flex; flex-wrap: wrap; gap: 4px; }
+.mobile-shell .prep-activity-filter button { min-height: 44px; min-width: 44px; }
+.mobile-shell .prep-view-switch { display: inline-flex; }
+.mobile-shell .prep-view-switch button { min-height: 44px; min-width: 44px; }
+/* Delegate cards stack: 2x2 grid -> one column, windows size to content. */
+.mobile-shell .prep-agent-grid { grid-template-columns: 1fr; grid-template-rows: none; overflow: visible; }
+.mobile-shell .prep-agent-window { min-height: 0; }
+.mobile-shell .prep-agent-window__header { min-height: 48px; }
+.mobile-shell .prep-agent-window__thread { min-height: 200px; max-height: 50dvh; }
+.mobile-shell .prep-activity__stream { overflow: visible; }
+.mobile-shell .prep-event__detail { overflow-wrap: anywhere; max-width: 100%; margin-left: 0; }
+
+/* Nudge composer full-width: textarea takes its row, task select + count +
+ * pause + send wrap below at >=44px targets, send stretches full-width. */
+.mobile-shell .prep-agent-composer { margin: 0 8px 8px; }
+.mobile-shell .prep-agent-composer textarea { width: 100%; min-height: 44px; font-size: 13px; }
+.mobile-shell .prep-agent-composer__toolbar { display: flex; flex-wrap: wrap; gap: 8px; }
+.mobile-shell .prep-agent-composer__toolbar select { flex: 1 1 140px; max-width: none; min-height: 44px; font-size: 12px; }
+.mobile-shell .prep-agent-composer__count { flex: 1 1 auto; align-self: center; }
+.mobile-shell .prep-agent-composer__control { min-width: 44px; min-height: 44px; }
+.mobile-shell .prep-agent-composer__send { flex: 1 1 100%; min-height: 44px; width: auto; border-radius: 8px; }
+
+/* Preparation inspector + trace overlay: full-screen sheets docked inside
+ * the shell viewport (absolute overlays become inset-0 panels; the portalled
+ * conference inspector SideSheet is already full-screen via the Task 4 rule).
+ * The existing Close button is the back control — full-bleed header keeps it
+ * >=44px. */
+.mobile-shell .prep-inspector.is-open,
+.mobile-shell .prep-trace-overlay.is-open { position: fixed; inset: 0; width: auto; z-index: 60; border: 0; box-shadow: none; }
+.mobile-shell .prep-inspector__identity { min-height: 56px; flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
+.mobile-shell .prep-inspector__identity button { min-width: 44px; min-height: 44px; }
+.mobile-shell .prep-inspector__tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 12px; }
+.mobile-shell .prep-inspector__tabs button { min-height: 44px; flex: 1 1 100px; }
+.mobile-shell .prep-document__tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+.mobile-shell .prep-document__tabs button { min-height: 44px; }
+.mobile-shell .prep-document__canvas { overflow-wrap: anywhere; }
+.mobile-shell .prep-intervention .btn,
+.mobile-shell .prep-evidence .btn,
+.mobile-shell .prep-review-actions .btn { min-height: 44px; }
+.mobile-shell .prep-budget-control { display: flex; flex-wrap: wrap; gap: 8px; }
+.mobile-shell .prep-budget-control input { flex: 1 1 120px; min-width: 0; min-height: 44px; }
+.mobile-shell .prep-return-form { display: flex; flex-wrap: wrap; gap: 8px; }
+.mobile-shell .prep-return-form input { flex: 1 1 160px; min-width: 0; min-height: 44px; }
+
+/* Conference surfaces: proceedings stream, substream lobby/room, documents,
+ * document workspace, journey — full-screen cards, stacked rows. */
+.mobile-shell .committee-stream { min-width: 0; }
+.mobile-shell .committee-stream__header { flex-wrap: wrap; gap: 8px; }
+.mobile-shell .committee-stream__tools { flex-wrap: wrap; gap: 8px; }
+.mobile-shell .committee-stream__scroll { overflow-x: clip; }
+.mobile-shell .stream-step-section { min-width: 0; }
+.mobile-shell .stream-step { min-width: 0; overflow-wrap: anywhere; }
+.mobile-shell .conference-gate { padding: 16px 12px 40px; }
+.mobile-shell .conference-gate__panel { min-width: 0; }
+.mobile-shell .substream-lobby__list { display: flex; flex-direction: column; }
+.mobile-shell .substream-lobby__row { min-height: 48px; overflow-wrap: anywhere; }
+.mobile-shell .documents-surface__list { display: flex; flex-direction: column; }
+.mobile-shell .documents-surface__row { min-height: 48px; overflow-wrap: anywhere; }
+.mobile-shell .journey-surface { grid-template-rows: none; }
+.mobile-shell .journey-surface > header { flex-wrap: wrap; gap: 8px; padding: 16px 12px; }
+.mobile-shell .journey-surface__status { flex-wrap: wrap; }
+/* Conference rail controls (delegates roster, play-by-play, participation)
+ * live in the controls sheet on mobile: stack rows, full-width actions. */
+.mobile-shell .delegates-section { min-width: 0; }
+.mobile-shell .roster__list { overflow: visible; }
+.mobile-shell .delegate-row { min-height: 48px; }
+.mobile-shell .pbp__controls { grid-template-columns: 1fr; }
+.mobile-shell .pbp__btn { min-height: 48px; width: 100%; }
+.mobile-shell .chair-trigger__button { min-height: 44px; }
 /* Rights toggles + GSL/rule editors: wrap, never scroll. */
 .mobile-shell .delegation-rights__group { grid-template-columns: 1fr; }
 .mobile-shell .gsl-mode { display: flex; flex-wrap: wrap; gap: 8px 20px; }

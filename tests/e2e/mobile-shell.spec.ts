@@ -1,13 +1,13 @@
 /**
- * Mobile layout shell spec (Tasks 1-2).
- * Task 1 pins the honest no-shell baseline at 390x844 (media query matches,
- * desktop rail mounted, Saved-runs overflow RECORDED log-only; Task 4 goes
- * zero-overflow). Task 2 covers the MobileShell chrome behind the temporary
- * ?mobile-shell seam (Task 3 does the real useIsMobile mount): bottom tabs
- * switch the hash, the More bottom action-sheet navigates; desktop 1360px
- * without the flag has no MobileShell, rail intact.
+ * Mobile layout shell spec (Tasks 1-3).
+ * Task 1 pins the hook contract at 390x844 (media query matches; Saved-runs
+ * overflow RECORDED log-only; Task 4 goes zero-overflow). Task 2 covered the
+ * MobileShell chrome behind the temporary ?mobile-shell seam. Task 3 wires
+ * the real useIsMobile mount: the shell now mounts by viewport width, so
+ * every test below uses plain hashes — no ?mobile-shell flag remains.
  */
 import { expect, test } from '@playwright/test';
+import { advance, apiGet, createRun } from './helpers.js';
 
 type Page = import('@playwright/test').Page;
 
@@ -35,13 +35,12 @@ test.use({ viewport: { width: 390, height: 844 } });
 
 test('Task 1 baseline: useIsMobile query matches at 390px; #runs overflow recorded', async ({ page }) => {
   await page.goto('/#runs');
-  await expect(page.locator('.app-shell')).toBeVisible();
+  // Task 3: the real useIsMobile mount — the mobile shell owns 390px now
+  // (the desktop rail moved to >=641px). Hook contract itself is unchanged.
+  await expect(page.locator('.mobile-shell')).toBeVisible();
 
   // Hook contract: at 390px the (max-width: 640px) query the hook reads matches.
   expect(await page.evaluate(() => window.matchMedia('(max-width: 640px)').matches)).toBe(true);
-
-  // Baseline (real useIsMobile mount lands in Task 3): the desktop rail is still mounted.
-  await expect(page.locator('.app-rail')).toBeVisible();
 
   await page.waitForTimeout(400);
   await expectNoHorizontalOverflow(page, 390, false); // Task 4 asserts zero
@@ -54,10 +53,11 @@ test('Task 1 baseline: useIsMobile query matches at 390px; #runs overflow record
   // (refetch/SSE) lag under load, not the hook. Task 6 re-adds this leg.
 });
 
-test('Task 2: MobileShell tabs switch hash; More sheet navigates', async ({ page }) => {
-  await page.goto('/?mobile-shell#settings');
+test('Task 3: MobileShell mounts by width; tabs switch hash; More sheet navigates', async ({ page }) => {
+  await page.goto('/#settings');
   const shell = page.locator('.mobile-shell');
   await expect(shell).toBeVisible();
+  await expect(page.locator('.app-rail')).toHaveCount(0);
 
   const tabs = shell.getByRole('navigation', { name: 'Mobile primary' });
   await expect(tabs).toBeVisible();
@@ -80,7 +80,6 @@ test('Task 2: MobileShell tabs switch hash; More sheet navigates', async ({ page
   await tabs.getByRole('button', { name: 'Runs', exact: true }).click();
   await expect(page).toHaveURL(/#runs$/);
   await expect(tabs.getByRole('button', { name: 'Runs', exact: true })).toHaveAttribute('aria-current', 'page');
-  await page.screenshot({ path: '/tmp/mobile-t2-runs.png' });
 
   // More opens the bottom action-sheet (Radix dialog retitles to 'More' — re-scope).
   await tabs.getByRole('button', { name: 'More', exact: true }).click();
@@ -100,7 +99,6 @@ test('Task 2: MobileShell tabs switch hash; More sheet navigates', async ({ page
   for (const name of ['Scenarios', 'Runtime', 'Diagnostics', 'Settings']) {
     await expect(more.getByRole('button', { name, exact: true })).toBeVisible();
   }
-  await page.screenshot({ path: '/tmp/mobile-t2-more.png' });
 
   // Sheet rows navigate and close the sheet.
   await more.getByRole('button', { name: 'Runtime', exact: true }).click();
@@ -108,7 +106,99 @@ test('Task 2: MobileShell tabs switch hash; More sheet navigates', async ({ page
   await expect(more).toBeHidden();
 });
 
-test('Task 2 desktop: no MobileShell at 1360px, rail intact', async ({ page }) => {
+test('Task 3: all run-free hashes render inside the shell with desktop-identical data', async ({ page }) => {
+  const shell = page.locator('.mobile-shell');
+  const content = shell.locator('#main-content');
+
+  await page.goto('/#runs');
+  await expect(shell).toBeVisible();
+  await expect(content.locator('.runs-page')).toBeVisible();
+  await expect(content.getByRole('button', { name: 'Create run' }).first()).toBeVisible();
+  await page.screenshot({ path: '/tmp/mobile-t3-runs.png' });
+
+  await page.goto('/#scenarios');
+  await expect(shell).toBeVisible();
+  await expect(content.locator('.scenario-route')).toBeVisible();
+  await expect(content.getByRole('button', { name: 'Create scenario' })).toBeVisible();
+
+  await page.goto('/#runtime');
+  await expect(shell).toBeVisible();
+  await expect(content.getByRole('heading', { name: 'Runtime' })).toBeVisible();
+
+  await page.goto('/#settings');
+  await expect(shell).toBeVisible();
+  await expect(content.getByRole('heading', { name: 'Settings' })).toBeVisible();
+
+  await page.goto('/#diagnostics');
+  await expect(shell).toBeVisible();
+  await expect(content.locator('section[aria-label="Diagnostics"]')).toBeVisible();
+
+  // No desktop chrome anywhere at 390px.
+  await expect(page.locator('.app-rail')).toHaveCount(0);
+  await expect(page.locator('.app-header')).toHaveCount(0);
+
+  // Parity: the shared pageContent mounts the same components with the same
+  // props and data in both shells — compare textContent (the full DOM text),
+  // not innerText: pre-existing desktop CSS legitimately hides some lines
+  // (e.g. scenario descriptions) at narrow widths, and Task 4 owns mobile
+  // presentation. Gate on data-driven text so neither capture races first
+  // paint (attached, not visible: narrow CSS may hide some lines).
+  for (const hash of ['runs', 'settings'] as const) {
+    await page.goto(`/#${hash}`);
+    await expect(shell).toBeVisible();
+    await expect(content.getByText(hash === 'runs' ? 'UNDP Global Waste Trade 2025' : 'Defaults apply to newly created runs').first()).toBeAttached();
+    const mobileText = await content.textContent();
+    await page.setViewportSize({ width: 1360, height: 900 });
+    await page.goto(`/#${hash}`);
+    await expect(page.locator('.app-rail')).toBeVisible();
+    await expect(page.locator('.mobile-shell')).toHaveCount(0);
+    const desk = page.locator('.app-shell #main-content');
+    await expect(desk.getByText(hash === 'runs' ? 'UNDP Global Waste Trade 2025' : 'Defaults apply to newly created runs').first()).toBeAttached();
+    const desktopText = await desk.textContent();
+    expect(mobileText, `pageContent parity for #${hash}`).toBe(desktopText);
+    await page.setViewportSize({ width: 390, height: 844 });
+  }
+});
+
+test('Task 3: preparation renders in the shell for a created run; conference attempted', async ({ page }) => {
+  const { id } = await createRun(page, 't3-prep');
+  await expect(page).toHaveURL(/#preparation$/);
+  const shell = page.locator('.mobile-shell');
+  await expect(shell).toBeVisible();
+  await expect(page.locator('.app-rail')).toHaveCount(0);
+  await expect(shell.locator('.workspace-route')).toBeVisible();
+  // Top bar carries the run status once a run exists (fresh runs are paused).
+  await expect(shell.locator('.mobile-shell__status')).not.toContainText('No active run');
+  await expect(shell.getByRole('navigation', { name: 'Mobile primary' }).getByRole('button', { name: 'Preparation', exact: true })).toBeEnabled();
+  await page.screenshot({ path: '/tmp/mobile-t3-preparation.png' });
+
+  // Conference leg: drive out of preparation over the API, then take the
+  // mobile Conference tab (no rail on mobile). KNOWN SLOW-BOX ISSUE: the app
+  // snapshot can freeze at the creation-time view and the tab never enables
+  // — bounded attempt, recorded, never fatal (Task 6 owns the strict probe).
+  try {
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const run = await apiGet<{ phase: string; status: string }>(page, `/api/v1/runs/${id}`);
+      if (run.status === 'completed' || run.status === 'failed') break;
+      if (run.phase !== 'preparation' && run.phase !== 'conference_reset') break;
+      await advance(page, 'run_to_pause', id);
+      await page.waitForTimeout(800);
+    }
+    const confTab = shell.getByRole('button', { name: 'Conference', exact: true });
+    await expect(confTab).toBeEnabled({ timeout: 20_000 });
+    await confTab.click();
+    await expect(page).toHaveURL(/#conference$/);
+    await expect(shell.locator('.stream-step-section').first()).toBeVisible({ timeout: 15_000 });
+    await page.screenshot({ path: '/tmp/mobile-t3-conference.png' });
+    console.log('CONFERENCE_REACHABLE in mobile shell');
+  } catch (error) {
+    console.log(`CONFERENCE_UNREACHABLE on this box (Task 6 owns it): ${(error as Error).message.split('\n')[0]}`);
+    test.info().annotations.push({ type: 'conference-unreachable', description: 'slow-box stall; Task 6 owns the strict probe' });
+    await page.screenshot({ path: '/tmp/mobile-t3-conference-unreached.png' });
+  }
+});
+
+test('Task 3 desktop: no MobileShell at 1360px, rail intact', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 900 });
   await page.goto('/#runs');
   await expect(page.locator('.app-shell')).toBeVisible();

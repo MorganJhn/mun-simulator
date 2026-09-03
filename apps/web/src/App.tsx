@@ -16,6 +16,7 @@ import { fallbackDraft, request, settingsStorageKey } from './lib.js';
 import { useRun, useRunsRegistry, useScenarios, useSettings } from './api/runs-queries.js';
 import { useRunControl, type RunCommandType } from './api/useRunControl.js';
 import { useConferenceOffset } from './lib/useConferenceOffset.js';
+import { useIsMobile } from './lib/useIsMobile.js';
 import { useDocumentTemplates } from './api/template-queries.js';
 import { useExtensionCatalog } from './api/extension-queries.js';
 import { useProviders, providerKeys } from './api/provider-queries.js';
@@ -112,6 +113,7 @@ function runStatusLabel(run: Run | undefined): string {
 }
 
 export function App() {
+  const mobile = useIsMobile();
   const savedDraft = useMemo(restoreDraft, []);
   const restoredRun = useMemo(restoreSelectedRun, []);
   const [runId, setRunId] = useState<string | undefined>(restoredRun?.id);
@@ -617,16 +619,163 @@ export function App() {
     if (action === 'integrity') { navigate('diagnostics'); setDiagTab('integrity'); }
     if (action === 'config') navigate('runs');
   };
-  // TEMPORARY Task-2 preview seam: ?mobile-shell renders the MobileShell
-  // chrome around the existing content for verification. Task 3 replaces
-  // this with the useIsMobile mount + shared pageContent.
-  const mobileShellPreview = new URLSearchParams(window.location.search).has('mobile-shell');
+  // Single guarded navigate shared by the desktop header, the palette,
+  // and the mobile shell — one route for every caller.
+  const navigatePage = (next: Page) => {
+    if (next === 'scenarios' && !scenarioDraft) createScenario();
+    else navigate(next);
+  };
+
+  const mainClass = page === 'runs' || page === 'settings' || page === 'runtime' || page === 'diagnostics' ? 'route-page' : 'route-main';
+
+  // Task 3: ONE shared page render — desktop rail layout and MobileShell
+  // mount the same components with the same props (fragment adds no DOM).
+  const pageContent = (
+    <>
+      {page === 'runs' ? (
+        <div className="route-page__inner">
+          <RunsPage
+            runs={runs.data ?? []}
+            runsLoading={runs.isLoading}
+            scenarios={scenarios.data ?? []}
+            onCreate={openCreateSheet}
+            onOpen={selectRun}
+            onResume={(item) => void runCommand(item.id, 'recover')}
+            onExport={(item) => void runCommand(item.id, 'export')}
+            onSettings={() => navigate('settings')}
+            onImportScenario={(imported) => createScenario(imported)}
+            onCreateScenario={() => createScenario()}
+            onEditScenario={(targetScenarioId) => void editScenario(targetScenarioId)}
+            onCreateFromScenario={(targetScenarioId) => { setScenarioId(targetScenarioId); openCreateSheet(); }}
+          />
+          {createForm}
+        </div>
+      ) : null}
+      {page === 'scenarios' ? (
+        <div className="scenario-route">
+          {scenarioDraft && !scenarioEditorLoading ? (
+            <ScenarioEditor
+              draft={normalizeScenarioDraft(scenarioDraft)}
+              mode={scenarioEditorMode}
+              dirty={JSON.stringify(normalizeScenarioDraft(scenarioDraft)) !== JSON.stringify(scenarioBaseline ? normalizeScenarioDraft(scenarioBaseline) : undefined)}
+              pending={scenarioEditorPending}
+              error={scenarioEditorError}
+              documentTemplates={documentTemplates.data ?? []}
+              extensionCatalog={extensionCatalog.data}
+              onChange={setScenarioDraft}
+              onBack={() => navigate('runs')}
+              onSave={() => void saveScenario()}
+            />
+          ) : (
+            <div className="scenario-route__loading" role="status">{scenarioEditorError ?? 'Opening scenario…'}</div>
+          )}
+        </div>
+      ) : null}
+      {page === 'settings' ? (
+        <div className="route-page__inner">
+          <SettingsPage
+            settings={settings.data}
+            providers={providersQuery.data ?? []}
+            draft={draft}
+            dirty={draftIsDirty(draft, savedBaseline, settings.data)}
+            notice={settingsNotice}
+            probeResult={probeResult}
+            pending={pending}
+            onProvider={(name, value) => setDraft((current) => ({ ...current, provider: { ...current.provider, [name]: value } }))}
+            onSave={() => void saveDefaults()}
+            onReset={() => void resetDefaults()}
+            onProbe={(providerId, modelId) => void probeProvider(providerId, modelId)}
+            onSaveCredential={(providerId, apiKey) => void saveCredential(providerId, apiKey)}
+            onDeleteCredential={(providerId) => void deleteCredential(providerId)}
+            onConfigureCustom={(input) => void configureCustomProvider(input)}
+            onRefreshModels={(providerId) => void refreshModels(providerId)}
+          />
+        </div>
+      ) : null}
+      {page === 'runtime' ? (
+        <div className="route-page__inner">
+          <RuntimePage
+            settings={settings.data}
+            providers={providersQuery.data ?? []}
+            draft={draft}
+            dirty={draftIsDirty(draft, savedBaseline, settings.data)}
+            notice={settingsNotice}
+            pending={pending}
+            onLimit={(name, value) => setDraft((current) => ({ ...current, limits: { ...current.limits, [name]: value } }))}
+            onMessaging={(patch) => setDraft((current) => ({ ...current, messaging: { ...current.messaging, ...patch } }))}
+            onSave={() => void saveDefaults()}
+            onReset={() => void resetDefaults()}
+            onSaveSettingValue={(settingId, value) => void saveSettingValue(settingId, value)}
+            onClearSettingValue={(settingId) => void clearSettingValue(settingId)}
+            onApplyLlmDefaults={() => void applyLlmMonitorDefaults()}
+          />
+        </div>
+      ) : null}
+      {page === 'diagnostics' ? (
+        <div className="route-page__inner">
+          <DiagnosticsPanel
+            tab={diagTab}
+            onTab={setDiagTab}
+            run={activeRun}
+            historicalStep={historicalStep}
+            displayedStep={historicalStep ?? latestStep}
+            onStep={(step: number) => selectStep(step)}
+            onSelectDelegate={(id: string) => { navigate('conference'); setSelection({ kind: 'delegate', delegateId: id }); }}
+          />
+        </div>
+      ) : null}
+      {page === 'preparation' || page === 'conference' ? (
+        <div className="workspace-route">
+          <CommitteeWorkspacePage
+            run={activeRun}
+            phaseView={phaseView}
+            pending={pending}
+            selection={selection}
+            onSelectionChange={setSelection}
+            cursor={cursor}
+            onCursorChange={setCursor}
+            onCommand={command}
+            onOpenRunDetails={() => setDetailsRun(activeRun)}
+          />
+        </div>
+      ) : null}
+    </>
+  );
+
+  // Overlays portal out (sheets/palette) or are chrome-free; both shells share them.
+  const overlays = (
+    <>
+    <RunDetailsSheet
+      open={detailsRun !== undefined}
+      run={detailsRun}
+      onClose={() => setDetailsRun(undefined)}
+      onOpen={selectRun}
+      onResume={(item) => void runCommand(item.id, 'recover')}
+      onExport={(item) => void runCommand(item.id, 'export')}
+    />
+    {commandError ? (
+      <div className="cmd-error" role="alert"><AlertCircle size={16} /><span>{commandError}</span><button type="button" onClick={() => runCtl.clearCommandError()} aria-label="Dismiss error"><X size={15} /></button></div>
+    ) : null}
+    <CommandPalette
+      open={paletteOpen}
+      query={paletteQuery}
+      onQuery={setPaletteQuery}
+      onClose={() => { setPaletteOpen(false); setPaletteQuery(''); }}
+      run={activeRun}
+      pending={pending}
+      onCommand={command}
+      onNavigate={navigatePage}
+      onDiagTab={setDiagTab}
+    />
+    <div className="live-region" aria-live="polite">Run status: {activeRun?.status ?? 'No run'}. Committed step {latestStep}.</div>
+    </>
+  );
 
   const appShell = (
     <div className={`app-shell app-shell--command-centre${page === 'preparation' || page === 'conference' || page === 'diagnostics' ? '' : ' app-shell--no-context'}`}>
       <AppHeader
         page={page}
-        onNavigate={(next) => { if (next === 'scenarios' && !scenarioDraft) createScenario(); else navigate(next); }}
+        onNavigate={navigatePage}
         run={activeRun}
         scenario={scenario}
         onPalette={() => setPaletteOpen(true)}
@@ -644,152 +793,32 @@ export function App() {
           {activeRun ? <span className="app-context-bar__step">Step {displayStepForHeader ?? activeRun.stepSeq}</span> : null}
         </div>
       </div> : null}
-      <main id="main-content" className={page === 'runs' || page === 'settings' || page === 'runtime' || page === 'diagnostics' ? 'route-page' : 'route-main'}>
-        {page === 'runs' ? (
-          <div className="route-page__inner">
-            <RunsPage
-              runs={runs.data ?? []}
-              runsLoading={runs.isLoading}
-              scenarios={scenarios.data ?? []}
-              onCreate={openCreateSheet}
-              onOpen={selectRun}
-              onResume={(item) => void runCommand(item.id, 'recover')}
-              onExport={(item) => void runCommand(item.id, 'export')}
-              onSettings={() => navigate('settings')}
-              onImportScenario={(imported) => createScenario(imported)}
-              onCreateScenario={() => createScenario()}
-              onEditScenario={(targetScenarioId) => void editScenario(targetScenarioId)}
-              onCreateFromScenario={(targetScenarioId) => { setScenarioId(targetScenarioId); openCreateSheet(); }}
-            />
-            {createForm}
-          </div>
-        ) : null}
-        {page === 'scenarios' ? (
-          <div className="scenario-route">
-            {scenarioDraft && !scenarioEditorLoading ? (
-              <ScenarioEditor
-                draft={normalizeScenarioDraft(scenarioDraft)}
-                mode={scenarioEditorMode}
-                dirty={JSON.stringify(normalizeScenarioDraft(scenarioDraft)) !== JSON.stringify(scenarioBaseline ? normalizeScenarioDraft(scenarioBaseline) : undefined)}
-                pending={scenarioEditorPending}
-                error={scenarioEditorError}
-                documentTemplates={documentTemplates.data ?? []}
-                extensionCatalog={extensionCatalog.data}
-                onChange={setScenarioDraft}
-                onBack={() => navigate('runs')}
-                onSave={() => void saveScenario()}
-              />
-            ) : (
-              <div className="scenario-route__loading" role="status">{scenarioEditorError ?? 'Opening scenario…'}</div>
-            )}
-          </div>
-        ) : null}
-        {page === 'settings' ? (
-          <div className="route-page__inner">
-            <SettingsPage
-              settings={settings.data}
-              providers={providersQuery.data ?? []}
-              draft={draft}
-              dirty={draftIsDirty(draft, savedBaseline, settings.data)}
-              notice={settingsNotice}
-              probeResult={probeResult}
-              pending={pending}
-              onProvider={(name, value) => setDraft((current) => ({ ...current, provider: { ...current.provider, [name]: value } }))}
-              onSave={() => void saveDefaults()}
-              onReset={() => void resetDefaults()}
-              onProbe={(providerId, modelId) => void probeProvider(providerId, modelId)}
-              onSaveCredential={(providerId, apiKey) => void saveCredential(providerId, apiKey)}
-              onDeleteCredential={(providerId) => void deleteCredential(providerId)}
-              onConfigureCustom={(input) => void configureCustomProvider(input)}
-              onRefreshModels={(providerId) => void refreshModels(providerId)}
-            />
-          </div>
-        ) : null}
-        {page === 'runtime' ? (
-          <div className="route-page__inner">
-            <RuntimePage
-              settings={settings.data}
-              providers={providersQuery.data ?? []}
-              draft={draft}
-              dirty={draftIsDirty(draft, savedBaseline, settings.data)}
-              notice={settingsNotice}
-              pending={pending}
-              onLimit={(name, value) => setDraft((current) => ({ ...current, limits: { ...current.limits, [name]: value } }))}
-              onMessaging={(patch) => setDraft((current) => ({ ...current, messaging: { ...current.messaging, ...patch } }))}
-              onSave={() => void saveDefaults()}
-              onReset={() => void resetDefaults()}
-              onSaveSettingValue={(settingId, value) => void saveSettingValue(settingId, value)}
-              onClearSettingValue={(settingId) => void clearSettingValue(settingId)}
-              onApplyLlmDefaults={() => void applyLlmMonitorDefaults()}
-            />
-          </div>
-        ) : null}
-        {page === 'diagnostics' ? (
-          <div className="route-page__inner">
-            <DiagnosticsPanel
-              tab={diagTab}
-              onTab={setDiagTab}
-              run={activeRun}
-              historicalStep={historicalStep}
-              displayedStep={historicalStep ?? latestStep}
-              onStep={(step: number) => selectStep(step)}
-              onSelectDelegate={(id: string) => { navigate('conference'); setSelection({ kind: 'delegate', delegateId: id }); }}
-            />
-          </div>
-        ) : null}
-        {page === 'preparation' || page === 'conference' ? (
-          <div className="workspace-route">
-            <CommitteeWorkspacePage
-              run={activeRun}
-              phaseView={phaseView}
-              pending={pending}
-              selection={selection}
-              onSelectionChange={setSelection}
-              cursor={cursor}
-              onCursorChange={setCursor}
-              onCommand={command}
-              onOpenRunDetails={() => setDetailsRun(activeRun)}
-            />
-          </div>
-        ) : null}
+      <main id="main-content" className={mainClass}>
+        {pageContent}
       </main>
-      <RunDetailsSheet
-        open={detailsRun !== undefined}
-        run={detailsRun}
-        onClose={() => setDetailsRun(undefined)}
-        onOpen={selectRun}
-        onResume={(item) => void runCommand(item.id, 'recover')}
-        onExport={(item) => void runCommand(item.id, 'export')}
-      />
-      {commandError ? (
-        <div className="cmd-error" role="alert"><AlertCircle size={16} /><span>{commandError}</span><button type="button" onClick={() => runCtl.clearCommandError()} aria-label="Dismiss error"><X size={15} /></button></div>
-      ) : null}
-      <CommandPalette
-        open={paletteOpen}
-        query={paletteQuery}
-        onQuery={setPaletteQuery}
-        onClose={() => { setPaletteOpen(false); setPaletteQuery(''); }}
-        run={activeRun}
-        pending={pending}
-        onCommand={command}
-        onNavigate={(next) => { if (next === 'scenarios' && !scenarioDraft) createScenario(); else navigate(next); }}
-        onDiagTab={setDiagTab}
-      />
-      <div className="live-region" aria-live="polite">Run status: {activeRun?.status ?? 'No run'}. Committed step {latestStep}.</div>
+      {overlays}
     </div>
   );
-  if (mobileShellPreview) {
+  // Task 3: the real mount — viewport width (useIsMobile, 640px) picks the
+  // shell. Mobile gets the shared pageContent inside MobileShell + overlays;
+  // desktop keeps the rail layout pixel-identical.
+  if (mobile) {
     return (
-      <MobileShell
-        page={page}
-        onNavigate={(next) => { if (next === 'scenarios' && !scenarioDraft) createScenario(); else navigate(next); }}
-        run={activeRun}
-        statusText={runStatusLabel(activeRun)}
-        onPalette={() => setPaletteOpen(true)}
-        onMore={handleMore}
-      >
-        {appShell}
-      </MobileShell>
+      <>
+        <MobileShell
+          page={page}
+          onNavigate={navigatePage}
+          run={activeRun}
+          statusText={runStatusLabel(activeRun)}
+          onPalette={() => setPaletteOpen(true)}
+          onMore={handleMore}
+        >
+          <main id="main-content" className={mainClass}>
+            {pageContent}
+          </main>
+        </MobileShell>
+        {overlays}
+      </>
     );
   }
   return appShell;

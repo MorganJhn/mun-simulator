@@ -134,9 +134,6 @@ body[data-mobile-more='open'] .side-sheet {
 .mobile-more__item[aria-current='page'] { color: var(--accent); font-weight: 700; }
 .mobile-more__rule { border-top: 1px solid var(--line-subtle); margin: 6px 0; }
 
-/* TEMPORARY Task-2 preview seam: the desktop rail/header ride inside the
- * shell as children until Task 3 wires the real mount. Hide the desktop
- * chrome so screenshots show the mobile frame + real page content. */
-.mobile-shell__content > .app-shell { display: block; height: auto; min-height: 100%; }
-.mobile-shell__content > .app-shell .app-rail,
-.mobile-shell__content > .app-shell .app-header { display: none; }
+/* Task 3: the shells share one pageContent render — no nested .app-shell, so
+ * no wrapper overrides. Content-page rules land in later tasks. */
+.mobile-shell__content > main { min-height: 100%; }

@@ -12,7 +12,7 @@ Operator-as-dais: chair commands, capability discovery, controller assignment, a
 
 ## How to get to it (user POV)
 
-Operator workspace → ChairControlPanel (or PlayByPlayControlPanel): capability list for the phase, command buttons (open/close, rule in/out of order, recognize), controller switcher per delegate (agent/human/assisted), guidance via the Journey/Preparation surfaces (no dedicated composer). Disallowed commands render disabled with a reason, never hidden silently.
+Operator workspace → ChairControlPanel (or PlayByPlayControlPanel): capability list for the phase, command buttons (open/close, rule in/out of order, recognize), controller switcher per delegate (agent/human/assisted), guidance via the Journey/Preparation surfaces (no dedicated composer). Disallowed commands render disabled with a reason, never hidden silently. Live-observed heading: Play-by-Play Control.
 
 ## Driving it with API and CLI
 

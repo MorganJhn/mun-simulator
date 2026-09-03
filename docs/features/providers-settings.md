@@ -14,7 +14,7 @@ Model-provider wiring and simulation defaults. Env wins, server-held, never echo
 
 ## How to get to it (user POV)
 
-Operator opens Settings page (`#settings`): provider list with key-readiness badges, credential inputs (never prefilled), model pickers, explicit Probe button with billable warning, custom-OpenAI form (baseUrl/model/protocol), simulation defaults, Web-search key section. Saved defaults apply to new runs only. The Runtime page (`#runtime`, RuntimePage) edits the same surface plus simulation limits, messaging, and monitor LLM defaults.
+Operator opens Settings page (`#settings`): tabs Provider / Embeddings. Provider tab: 33-provider select + credential input (never prefilled; Authenticate disabled while empty) with key-readiness badges; custom-OpenAI form (baseUrl/model/protocol/key); invocation defaults (adapter, reasoning effort, timeouts); explicit Probe button with billable warning; Web-search key section (6 rows: Brave/Exa/Firecrawl/Serper/Tavily + SearXNG URL; Show value + Save/Remove; env wins). Embeddings tab: MiniLM-L6-v2 bundled radio (local, 384-dim); hosted/provider options disabled (Coming soon). Saved defaults apply to new runs only. The Runtime page (`#runtime`, RuntimePage): sections Models (delegate/chair/monitor selects + live readout), Monitor (mode/format/prompt/triggers + Apply LLM judge defaults), Web search (same 6 key rows), Simulation limits (continuations, token budget, source reads, memory limits, speech rate, note intervals), Runtime (read-only API address/adapter/credential/catalog deflist); dirty savebar ('Unsaved changes apply to future runs only' + Discard/Save). (Tabs + controls verified in live DOM and matched to source.)
 
 ## Driving it with API and CLI
 

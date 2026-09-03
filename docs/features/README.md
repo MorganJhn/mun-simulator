@@ -69,7 +69,7 @@ Walk this map top to bottom for a broad regression. Finish with `multi-surface-j
 
 ## Observability
 
-- [stream-live](stream-live.md): Stream snapshot/updates/anchor, SSE live + ticket, transcript, activities/traces/steps, public vs operator_audit.
+- [stream-live](stream-live.md): Stream snapshot/updates/anchor, SSE live + ticket, transcript, activities/traces/steps, public vs operator_audit. Diagnostics UI (`#diagnostics`: State/Context/Calls/Integrity tabs) and the command palette are covered there too.
 
 ## Access, providers, scenarios
 

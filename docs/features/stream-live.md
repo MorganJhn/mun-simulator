@@ -8,12 +8,12 @@ The public committee record and its live delivery: snapshot, incremental updates
 - live: `GET /api/v2/runs/:runId/live` (SSE, needs short-lived HMAC stream ticket from `POST /api/v1/runs/:runId/stream-ticket`, TTL 5s–1h; cursor-ahead replays `409`), polling-publisher fallback.
 - transcript: `GET /api/v1/runs/:runId/transcript` (operator-only route; filters EVENT rows via `events(runId,'public')` — no anonymous transcript exists) vs `GET .../events` (full); `read_transcript` is the delegate in-sim reader.
 - observability: `GET .../activities/:id`, `.../activities/:id/trace`, `.../steps/:stepId`, invocations/provider-calls/tool-calls/context views.
-- diagnostics-panels: DiagnosticsPanel (`#diagnostics` page) for app-level diagnostics; SessionHistoryPanel and PublicEventInspector for session record and public-event drill-down.
+- diagnostics-panels: DiagnosticsPanel (`#diagnostics` page, tabs State / Context / Calls / Integrity): state cards + phase/speaker/caucus + Raw state viewer; context utilization table per delegate (tokens, thresholds, compactions); calls filters (delegate/reason/status/search/tools checkbox) + zero-calls empty state; integrity report view. SessionHistoryPanel and PublicEventInspector for session record and public-event drill-down. (Tabs + panels verified in live DOM.)
 - verifiers: `pnpm stream:verify` (projection vs committed steps in a temp copy).
 
 ## How to get to it (user POV)
 
-Operator workspace → committee stream pane (virtualized transcript), StreamSearchJump, ActivityInspector/ActivityTraceInspector/StepInspector for the why behind each moment. RunDetailsSheet shows integrity + verify shortcuts. Live updates arrive over SSE; reconnect replays from the anchor.
+Operator workspace → committee stream pane (virtualized transcript), StreamSearchJump, ActivityInspector/ActivityTraceInspector/StepInspector for the why behind each moment. RunDetailsSheet shows integrity + verify shortcuts. Live updates arrive over SSE; reconnect replays from the anchor. CommandPalette (Ctrl+K): Navigation (registry/scenario/conference/preparation/diagnostics ± tabs/settings), Run controls (next step Space, pause Shift+Enter, stop P disabled unless executing, auto-run), Utilities (Export run); arrows/Home/End + Enter to run.
 
 ## Driving it with API and CLI
 

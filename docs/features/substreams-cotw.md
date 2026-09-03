@@ -12,7 +12,7 @@ Informal negotiation rooms (unmoderated caucus / committee-of-the-whole): lobby,
 
 ## How to get to it (user POV)
 
-Operator workspace → SubstreamRoom / SubstreamMembers: room list with membership, message pane, admit/close controls. Delegate (API/tools): lobby listing, room thread, request-floor → speak via `request/give_cotw_floor|speech`. COTW sessions interleave with formal procedure; the workspace shows which session is live.
+Operator workspace → SubstreamRoom / SubstreamMembers: room list with membership, message pane, admit/close controls. Delegate (API/tools): lobby listing, room thread, request-floor → speak via `request/give_cotw_floor|speech`. COTW sessions interleave with formal procedure; the workspace shows which session is live. Surfaces: Substreams lobby + Substream room (`workspace-model.ts`); back navigates room → lobby.
 
 ## Driving it with API and CLI
 

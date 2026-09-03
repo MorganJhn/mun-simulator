@@ -12,7 +12,7 @@ Pre-committee phase: delegates research, write position papers, and reach the re
 
 ## How to get to it (user POV)
 
-Operator opens workspace → preparation view (`#preparation`) shows per-delegate cards (research_foundation → position_paper → conference_notes → final_readiness). Click a delegate for its feed and paper draft. Nudge, extend budget, return for revision, or approve review from the card. Delegate (API/tools) reads its own tasks and edits its paper via `write_position_paper`.
+Operator opens workspace → preparation view (`#preparation`, PreparationSurface): Agent observatory surface with per-delegate cards (research_foundation → position_paper → conference_notes → final_readiness; Ready—prep status) — click a delegate for its feed and paper draft. Card actions: Nudge (per-delegate textarea + task select), extend budget, return for revision, approve review. Activity action buttons per item (Searched for sources, Read a source, Web Search, Reviewed/Updated research notes, Write Position Paper, Requested preparation completion). Find delegate search; deterministic Monitor scheduler line; provider banner alert when provider runs lack credentials. Delegate (API/tools) reads its own tasks and edits its paper via `write_position_paper`. (Card layout, Nudge inputs, action buttons verified in live DOM.)
 
 ## Driving it with API and CLI
 

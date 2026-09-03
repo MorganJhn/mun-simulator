@@ -248,11 +248,17 @@ export class AttemptLifecycleService {
   /** System activities that were planned but never started (pure transitions). */
   completeSystemActivities(ctx: AttemptContext, plan: ResolutionPlan): void {
     for (const activity of plan.activities) {
-      // §Phase-7: chair-command activities are pure system rulings — planned
-      // by the Chair service, never started by a delegate loop.
-      if (activity.triggerType !== 'system' && activity.triggerType !== 'context_compaction' && activity.triggerType !== 'chair_command') continue;
       const rowStatus = this.store.activityStatus(activity.id);
       if (rowStatus !== 'scheduled') continue;
+      // §Phase-7: chair-command activities are pure system rulings — planned
+      // by the Chair service, never started by a delegate loop.
+      if (activity.triggerType !== 'system' && activity.triggerType !== 'context_compaction' && activity.triggerType !== 'chair_command') {
+        // Planned delegate work this commit never executed (a hold commit
+        // short-circuited the plan): skip it so preflight never fences on
+        // the attempt's own unstarted rows.
+        this.activityLifecycle.skipActivity(ctx, activity, 'short_circuited');
+        continue;
+      }
       this.activityLifecycle.startActivity(ctx, activity);
       this.activityLifecycle.completeActivity(ctx, activity, { type: 'observation', summary: `${activity.activityType} completed.` });
     }

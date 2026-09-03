@@ -200,4 +200,30 @@ describe('roll call + GSL e2e: conference_reset -> roll_call -> gsl(2 speaks) ->
     db.close();
     await app.close();
   });
+
+  it('operator close button then advance commits gsl without fencing on unstarted plan rows', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rc-closebtn-'));
+    const db = new HarnessDatabase(join(dir, 'db.sqlite'));
+    const app = new HarnessApplication(db, resolve(process.cwd(), 'tests/fixtures/scenarios'), join(dir, 'exports'));
+
+    const run = await app.createRun({ scenarioId: 'paros-2024', mode: 'mock' });
+    db.db.prepare("UPDATE runs SET phase='conference_reset', status='paused' WHERE id=?").run(run.id);
+    const instance = ensureScheduledSession(db, run.id);
+
+    await app.advanceOneStep(run.id);
+    expect(db.getRun(run.id)!.phase).toBe('roll_call');
+    for (const d of db.delegates(run.id)) app.rollCall.submit(run.id, d.id, 'present');
+
+    // Mimic POST /api/v1/runs/:runId/roll-call/close: session closes with no step.
+    const sid = `${run.id}_step_${String(db.getRun(run.id)!.stepSeq + 1).padStart(6, '0')}`;
+    app.rollCall.close(run.id, instance.id, sid);
+
+    await app.advanceOneStep(run.id);
+    const after = db.getRun(run.id)!;
+    expect(after.status).not.toBe('failed');
+    expect(after.phase).toBe('gsl');
+
+    db.close();
+    await app.close();
+  });
 });

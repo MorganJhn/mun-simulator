@@ -85,6 +85,15 @@ Walk this map top to bottom for a broad regression. Finish with `multi-surface-j
 
 - [multi-surface-journeys](multi-surface-journeys.md): Full committee arc, mock vs provider, human-in-the-loop, failure and recovery.
 
+## Mobile UI contract
+
+- Shell: `apps/web/src/components/MobileShell.tsx` (top status bar + 4 bottom tabs + More action-sheet) + `apps/web/src/styles/mobile.css` (the ONLY mobile stylesheet) + `apps/web/src/lib/useIsMobile.ts` (mount query: `(max-width: 640px), (max-height: 500px)` — narrow OR short viewports; ≤500px height also compacts to icon-only tabs).
+- Parity rule: every desktop page renders inside MobileShell with the SAME components and props (`pageContent` in `App.tsx`) — no `*Mobile.tsx` content forks. Section nav uses the reusable `MobileSectionPicker` (native select), never a copy.
+- CSS rule: all mobile rules scope under `.mobile-shell` (portalled sheets via `body:has(.mobile-shell)`); switcher/tab rows WRAP, never horizontal-scroll — `tests/e2e/mobile-shell.spec.ts` asserts strict zero overflow (`scrollWidth <= innerWidth`, empty overflowers) per task leg.
+- Full-screen sheets under the shell (create/details/TemplateManager/palette/dialogs) must exclude `body[data-mobile-more='open']` so the More bottom-sheet keeps its docked geometry.
+- New desktop UI must render in the shell at 390x844 with no h-scroll and ≥44px targets; extend `mobile-shell.spec.ts`.
+- Known gap: conference-phase e2e is unreachable on the 2CPU/2G box (app snapshot stalls; annotated `CONFERENCE_UNREACHABLE` in the spec) — conference mobile CSS is written against code shapes, reprove on a faster box.
+
 ## Entry contract
 
 Every feature file uses the same four H2s:

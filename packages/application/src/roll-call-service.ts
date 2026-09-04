@@ -52,13 +52,16 @@ export class RollCallService {
   }
 
   canClose(runId: string, instanceId: string | null): boolean {
+    // §quorum (NMUN/HMUN rule 6): debate opens at a simple majority of
+    // members; late responses are still recorded in parallel and never
+    // block the speakers list.
     const delegates = this.store.delegates(runId);
     if (delegates.length === 0) return false;
     const sess = this.store.rollCall.getOpenForRun(runId, instanceId);
     if (!sess) return false;
     const responses = this.store.rollCall.listResponses(String(sess.id));
     const responded = new Set(responses.map((r) => String(r.delegate_id)));
-    return delegates.every((d) => responded.has(d.id));
+    return responded.size > Math.floor(delegates.length / 2);
   }
 
   close(runId: string, instanceId: string | null, stepId: string): void {

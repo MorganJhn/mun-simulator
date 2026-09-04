@@ -187,6 +187,8 @@ export class HarnessDatabase {
   /** §19/§25: sessions whose committed history needed materialization repair. */
   sessionHistoryRepairs(runId:string):Array<{sessionId:string;delegateId:string;phase:string;branchId:string;repairs:number}>{return this.db.prepare('SELECT s.id AS sessionId,s.delegate_id AS delegateId,s.phase,s.branch_id AS branchId,COUNT(hr.message_id) AS repairs FROM agent_sessions s JOIN agent_session_history_repairs hr ON hr.session_id=s.id WHERE s.run_id=? GROUP BY s.id ORDER BY repairs DESC').all(runId) as Array<{sessionId:string;delegateId:string;phase:string;branchId:string;repairs:number}>;}
   getCommandRecord(commandId: string): { runId: string; type: string; requestHash: string; status: 'accepted' | 'running' | 'completed' | 'failed'; resultJson: string | null; failureJson: string | null } | undefined  { return this.control.getCommandRecord(commandId); }
+  /** Durable control row's execution mode ('continuous' while auto-forward runs). */
+  controlExecutionMode(runId: string): 'continuous' | 'boundary' | null { return this.control.executionMode(runId); }
   failCommand(commandId: string, failure: unknown): void  { return this.control.failCommand(commandId, failure); }
   providerProbe(providerId:string,model:string,configHash:string):Record<string,unknown>|undefined { return this.control.providerProbe(providerId, model, configHash); }
   startCommand(commandId: string, runId: string, type: string, request: unknown): void  { return this.control.startCommand(commandId, runId, type, request); }

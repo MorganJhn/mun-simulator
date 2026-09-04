@@ -17,6 +17,12 @@ export class ControlRepository {
   }
   transaction<T>(work: () => T): T { return this.db.transaction(work)(); }
 
+  /** Execution mode of the durable control row ('continuous' on auto-forward). */
+  executionMode(runId: string): 'continuous' | 'boundary' | null {
+    const row = this.db.prepare('SELECT execution_mode FROM run_control WHERE run_id=?').get(runId) as { execution_mode: string } | undefined;
+    return row ? row.execution_mode as 'continuous' | 'boundary' : null;
+  }
+
   /** Phase B (§11): atomic control-row gate for attempt activation.
    * §9.2: with an authority, additionally verify the worker owns the live
    * lease (owner+epoch+expiry) and no other attempt is active — a stale

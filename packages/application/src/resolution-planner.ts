@@ -107,6 +107,8 @@ export function planNextStep(input: {
   scenario: Scenario;
   workerEpoch: number;
   retryOrdinal?: number;
+  /** §gsl-transition: approved-unspoken GSL speakers (delegate ids, speaking order). */
+  gslSpeakers?: string[];
   /** §Phase-4: committed room facts for unmoderated-caucus planning. */
   rooms?: import('./deliberation-room-context.js').RoomPlanContext;
 }): ResolutionPlan {
@@ -147,6 +149,16 @@ export function planNextStep(input: {
       for (const delegate of delegates) add(delegateActivity(run, workerEpoch, activities.length + 1, retryOrdinal, delegate, 'roll_call', `opp_roll_call_${run.stepSeq + 1}_${delegate.id}`));
       break;
     case 'gsl': {
+      // Approved (unspoken) speakers give their speeches first; only when
+      // nobody is queued to speak does the Chair collect new requests.
+      const speakers = input.gslSpeakers ?? [];
+      if (speakers.length > 0) {
+        for (const speakerId of speakers) {
+          const delegate = delegates.find((item) => item.id === speakerId);
+          if (delegate) add(delegateActivity(run, workerEpoch, activities.length + 1, retryOrdinal, delegate, 'gsl_speech', `opp_gsl_speech_${run.stepSeq + 1}_${delegate.id}`));
+        }
+        break;
+      }
       for (const delegate of delegates) add(delegateActivity(run, workerEpoch, activities.length + 1, retryOrdinal, delegate, 'gsl_request', `opp_gsl_request_${run.stepSeq + 1}_${delegate.id}`));
       break;
     }

@@ -27,7 +27,9 @@ export class GslService {
     let threshold = Math.max(1, baseRaw);
     if (gsl.minSpeakers !== undefined) threshold = Math.max(threshold, gsl.minSpeakers);
     if (gsl.maxSpeakers !== undefined) threshold = Math.min(threshold, gsl.maxSpeakers);
-    return threshold;
+    // A roster smaller than the fixed threshold can never reach it — clamp so
+    // every delegate speaking once satisfies the floor-open condition.
+    return Math.min(threshold, rosterLength);
   }
 
   thresholdForQueue(queueId: string, runId: string): number {

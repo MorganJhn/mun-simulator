@@ -146,9 +146,29 @@ export class SimulationEngine {
       const curInstance = branch ? this.store.timelines.activeScheduledSession(run.id, branch.id)?.id ?? null : null;
       const rcOpen = run.phase === 'roll_call' ? this.store.rollCall.getOpenForRun(run.id, curInstance) : null;
       const rollCallClosable = !!rcOpen && this.rollCall.canClose(run.id, curInstance);
+      // §gsl-transition: auto-forward accepts every pending GSL request
+      // (chair_can_override); manual mode still approves via the operator panel.
+      let gslSpeakers: string[] = [];
+      if (run.phase === 'gsl' && curInstance !== null) {
+        const queue = this.store.gsl.getQueue(run.id, curInstance);
+        if (queue) {
+          const entries = this.store.gsl.listEntries(String(queue.id)) as Array<{ id: string; delegate_id: string; status: string; position: number | null }>;
+          if (this.store.controlExecutionMode(run.id) === 'continuous') {
+            const stepId = `${run.id}_step_${String(run.stepSeq + 1).padStart(6, '0')}`;
+            let position = Math.max(0, ...entries.filter((entry) => entry.status === 'approved').map((entry) => entry.position ?? 0));
+            for (const entry of entries.filter((candidate) => candidate.status === 'pending')) {
+              position += 1;
+              this.store.gsl.approve(entry.id, position, stepId);
+              entry.status = 'approved';
+              entry.position = position;
+            }
+          }
+          gslSpeakers = entries.filter((entry) => entry.status === 'approved').sort((a, b) => (a.position ?? 99) - (b.position ?? 99)).map((entry) => entry.delegate_id);
+        }
+      }
       const plan = compactDelegate ? planCompaction(run, compactDelegate, workerEpoch, retryOrdinal) : this.chairCommand
         ? this.chairCommands.plan(this.chairCommand, { run, state, workerEpoch, retryOrdinal })
-        : planNextStep({ run, state, delegates: this.store.delegates(run.id), scenario: this.store.scenario(run.id), workerEpoch, retryOrdinal, ...(this.roomContext ? { rooms: this.roomContext } : {}) });
+        : planNextStep({ run, state, delegates: this.store.delegates(run.id), scenario: this.store.scenario(run.id), workerEpoch, retryOrdinal, ...(gslSpeakers.length > 0 ? { gslSpeakers } : {}), ...(this.roomContext ? { rooms: this.roomContext } : {}) });
       const stagedPlan = rollCallClosable ? { ...plan, activities: [] } : plan;
       this.attempt = this.executor.openAttempt(run, stagedPlan, { ...(opts?.workerOwner !== undefined ? { workerOwner: opts.workerOwner } : {}), ...(opts?.signal !== undefined ? { signal: opts.signal } : {}), ...(opts?.controlGate !== undefined ? { controlGate: opts.controlGate } : {}) });
       this.plan = stagedPlan;
@@ -760,10 +780,18 @@ export class SimulationEngine {
   }
   private async gslPhase(run: RunView, state: State): Promise<CommitResult> {
     const delegates = this.store.delegates(run.id);
-    const { answers, cancelled, deferred } = await this.executeParallel(delegates, run, (delegate) => this.settleConferenceAnswer(run, delegate, 'gsl_request', `opp_gsl_request_${run.stepSeq + 1}_${delegate.id}`, delegates.map((item) => item.id)), []);
+    // §gsl-transition: the step's plan decides the settle reason — approved
+    // speakers deliver their speeches (deliver_gsl_speech), everyone else
+    // answers a request round. Opportunity ids match the planner's ids.
+    const speechRound = this.plan?.activities.some((activity) => activity.activityType === 'deliver_gsl_speech') ?? false;
+    const reason = speechRound ? 'gsl_speech' : 'gsl_request';
+    const opp = speechRound ? `opp_gsl_speech_${run.stepSeq + 1}` : `opp_gsl_request_${run.stepSeq + 1}`;
+    // A speech round settles only the planned speakers; a request round settles everyone.
+    const settling = speechRound ? delegates.filter((delegate) => this.plan?.activities.some((activity) => activity.activityType === 'deliver_gsl_speech' && activity.actorId === delegate.id)) : delegates;
+    const { answers, cancelled, deferred } = await this.executeParallel(settling, run, (delegate) => this.settleConferenceAnswer(run, delegate, reason, `${opp}_${delegate.id}`, settling.map((item) => item.id)), []);
     if (cancelled) return this.cancelledResult(run);
     if (deferred) return this.deferredResult(run);
-    const decision = { type: 'gsl.progress', summary: 'GSL progress', phase: 'gsl' as ProceduralPhase, events: [event('system', 'gsl.progress', 'GSL activity recorded.', null, {})] } as unknown as Parameters<typeof this.applyCommit>[2];
+    const decision = { type: speechRound ? 'gsl.speeches_delivered' : 'gsl.progress', summary: speechRound ? 'GSL speeches delivered' : 'GSL progress', phase: 'gsl' as ProceduralPhase, events: [event('system', speechRound ? 'gsl.speeches_delivered' : 'gsl.progress', 'GSL activity recorded.', null, {})] } as unknown as Parameters<typeof this.applyCommit>[2];
     const consumptions = this.executor.pendingSubmissionConsumptions(this.attempt!);
     (decision as unknown as Record<string, unknown>).effects = { ...( (decision as unknown as Record<string, unknown>).effects as Record<string, unknown> ?? {}), ...(consumptions.length > 0 ? { submissionConsumptions: consumptions } : {}) };
     return this.applyCommit(run, state, decision);

@@ -37,4 +37,19 @@ describe('gsl threshold with 0 approved', () => {
     const threshold = svc.thresholdFor('run1', 'inst1');
     expect(threshold).toBeGreaterThanOrEqual(1);
   });
+
+  it('fixed threshold larger than the roster clamps to the roster', () => {
+    const mockStore = {
+      scenario: () => ({ procedure: { gsl: { mode: 'fixed', fixed: 5 } } }),
+      delegates: () => [{ id: 'd1' }, { id: 'd2' }, { id: 'd3' }],
+      gsl: {
+        getQueue: () => ({ id: 'q1' }),
+        listEntries: () => [],
+      },
+      getRun: () => ({ stepSeq: 0 }),
+      db: { prepare: () => ({ get: () => undefined }) },
+    } as unknown as HarnessDatabase;
+    const svc = new GslService(mockStore);
+    expect(svc.thresholdFor('run1', 'inst1')).toBe(3);
+  });
 });

@@ -370,6 +370,16 @@ export class ToolLoopService {
         storeToolMessage(this.store, run.id, delegate.id, phase, call.id, content, links);
         outcome.answered.push(call.id);
         if (!toolResult.ok) outcome.retryRequired = true;
+        // §gsl-speech-terminal: give_gsl_speech is the registry's TERMINAL
+        // tool for reason gsl_speech — the loop must return the answer as
+        // the invocation result (like generic terminal calls), otherwise
+        // the provider is re-asked until the continuation budget burns and
+        // the safe resolution ('', no speech) replaces the real speech.
+        if (call.name === 'give_gsl_speech' && toolResult.ok) {
+          outcome.terminal = true;
+          outcome.terminalState = 'valid';
+          return outcome;
+        }
         continue;
       }
       // §abstain enforcement: present_and_voting cannot abstain in substantive voting.

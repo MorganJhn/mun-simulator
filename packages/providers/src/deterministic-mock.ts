@@ -304,8 +304,10 @@ export class DeterministicMockAdapter implements ProviderAdapter {
       return call(input, 'request_gsl', { opportunity_id: input.opportunityId });
     }
     if (input.reason === 'gsl_speech') {
-      if (this.profile === 'fault_injection' && leadDelegate) return call(input, 'give_gsl_speech', { opportunity_id: input.opportunityId, text: 'synthetic '.repeat(20_000) });
-      return call(input, 'give_gsl_speech', { opportunity_id: input.opportunityId, text: `The delegate of ${input.country} welcomes the opportunity to address the General Speakers List and urges concrete verification language on outer space.` });
+      // give_gsl_speech takes text only (no opportunity_id — the schema is
+      // additionalProperties:false and the GSL entry is resolved by delegate).
+      if (this.profile === 'fault_injection' && leadDelegate) return call(input, 'give_gsl_speech', { text: 'synthetic '.repeat(20_000) });
+      return call(input, 'give_gsl_speech', { text: `The delegate of ${input.country} welcomes the opportunity to address the General Speakers List and urges concrete verification language on outer space.` });
     }
     return call(input,'end_turn',{ opportunity_id:input.opportunityId,outcome:'observation_complete' });
   }

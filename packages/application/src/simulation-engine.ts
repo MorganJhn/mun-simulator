@@ -791,7 +791,20 @@ export class SimulationEngine {
     const { answers, cancelled, deferred } = await this.executeParallel(settling, run, (delegate) => this.settleConferenceAnswer(run, delegate, reason, `${opp}_${delegate.id}`, settling.map((item) => item.id)), []);
     if (cancelled) return this.cancelledResult(run);
     if (deferred) return this.deferredResult(run);
-    const decision = { type: speechRound ? 'gsl.speeches_delivered' : 'gsl.progress', summary: speechRound ? 'GSL speeches delivered' : 'GSL progress', phase: 'gsl' as ProceduralPhase, events: [event('system', speechRound ? 'gsl.speeches_delivered' : 'gsl.progress', 'GSL activity recorded.', null, {})] } as unknown as Parameters<typeof this.applyCommit>[2];
+    // §gsl-speech-public: a delivered GSL speech is a public floor record
+    // like any motion speech — commit speech.delivered for every speaker
+    // whose terminal tool was give_gsl_speech so the proceedings stream
+    // renders it (the queue update alone was invisible to the stream).
+    const speechEvents = speechRound
+      ? answers.flatMap((answer, index) => {
+          const call = answer.toolCalls[0];
+          if (call?.name !== 'give_gsl_speech') return [];
+          const text = String(call.arguments.text ?? '').trim();
+          if (!text) return [];
+          return [event('public', 'speech.delivered', text, settling[index]?.id ?? null, { channel: 'gsl' })];
+        })
+      : [];
+    const decision = { type: speechRound ? 'gsl.speeches_delivered' : 'gsl.progress', summary: speechRound ? 'GSL speeches delivered' : 'GSL progress', phase: 'gsl' as ProceduralPhase, events: [...speechEvents, event('system', speechRound ? 'gsl.speeches_delivered' : 'gsl.progress', 'GSL activity recorded.', null, {})] } as unknown as Parameters<typeof this.applyCommit>[2];
     const consumptions = this.executor.pendingSubmissionConsumptions(this.attempt!);
     (decision as unknown as Record<string, unknown>).effects = { ...( (decision as unknown as Record<string, unknown>).effects as Record<string, unknown> ?? {}), ...(consumptions.length > 0 ? { submissionConsumptions: consumptions } : {}) };
     return this.applyCommit(run, state, decision);

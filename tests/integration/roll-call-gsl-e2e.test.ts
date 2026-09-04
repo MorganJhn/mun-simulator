@@ -226,6 +226,39 @@ describe('roll call + GSL e2e: conference_reset -> roll_call -> gsl(2 speaks) ->
     await app.close();
   });
 
+  it('stale snapshot without request_gsl still offers the primary terminal tool', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rc-stale-'));
+    const db = new HarnessDatabase(join(dir, 'db.sqlite'));
+    const app = new HarnessApplication(db, resolve(process.cwd(), 'tests/fixtures/scenarios'), join(dir, 'exports'));
+
+    const run = await app.createRun({ scenarioId: 'paros-2024', mode: 'mock' });
+    db.db.prepare("UPDATE runs SET phase='conference_reset', status='paused' WHERE id=?").run(run.id);
+    const instance = ensureScheduledSession(db, run.id);
+
+    await app.advanceOneStep(run.id);
+    expect(db.getRun(run.id)!.phase).toBe('roll_call');
+    for (const d of db.delegates(run.id)) app.rollCall.submit(run.id, d.id, 'present');
+
+    // Simulate a snapshot predating request_gsl (live runs carry old allowedTools).
+    const row = db.db.prepare('SELECT content_json AS j FROM scenario_snapshots WHERE id=(SELECT scenario_snapshot_id FROM runs WHERE id=?)').get(run.id) as { j: string };
+    const snap = JSON.parse(row.j) as { allowedTools: string[] };
+    expect(snap.allowedTools).toContain('request_gsl');
+    snap.allowedTools = snap.allowedTools.filter((t) => t !== 'request_gsl' && t !== 'cancel_gsl_request');
+    db.db.prepare('UPDATE scenario_snapshots SET content_json=? WHERE id=(SELECT scenario_snapshot_id FROM runs WHERE id=?)').run(JSON.stringify(snap), run.id);
+
+    await app.advanceOneStep(run.id);
+    expect(db.getRun(run.id)!.phase).toBe('gsl');
+    await app.advanceOneStep(run.id);
+
+    // The gsl_request invocation must still offer request_gsl.
+    const invs = db.db.prepare("SELECT payload_json AS j FROM invocations WHERE run_id=? AND reason='gsl_request'").all(run.id) as Array<{ j: string }>;
+    expect(invs.length).toBeGreaterThan(0);
+    expect(invs.some((p) => (JSON.parse(p.j) as { allowedToolNames: string[] }).allowedToolNames.includes('request_gsl'))).toBe(true);
+
+    db.close();
+    await app.close();
+  });
+
   it('operator close button then advance commits gsl without fencing on unstarted plan rows', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'rc-closebtn-'));
     const db = new HarnessDatabase(join(dir, 'db.sqlite'));

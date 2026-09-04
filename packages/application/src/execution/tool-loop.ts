@@ -16,7 +16,7 @@ import { classifyTool, toolsFor, validateToolBatch, toolError } from '../../../d
 import type { ProviderCallResult, ProviderMessage } from '../../../providers/src/index.js';
 import { assertActive, toExecutionError } from '../execution.js';
 import { remainingMs, OpportunityDeadlineExceededError } from '../../../domain/src/cancellation.js';
-import { windowKindForReason, isMandatoryInvocation, terminalToolForReason } from '../../../domain/src/invocation-registry.js';
+import { windowKindForReason, isMandatoryInvocation, terminalToolForReason, invocationSpec } from '../../../domain/src/invocation-registry.js';
 import type { DelegateControlService } from '../delegate-control-service.js';
 import type { AttemptContext } from './attempt-lifecycle.js';
 import type { ActivityLifecycleService } from './activity-lifecycle.js';
@@ -101,7 +101,14 @@ export class ToolLoopService {
     const scenarioAllowedTools = new Set(this.store.scenario(run.id).allowedTools ?? TOOL_NAMES);
     const scenario = this.store.scenario(run.id);
     const extensionTools = (this.extensions?.catalog().tools ?? []).filter((tool) => !tool.id.startsWith('core.tool.') && tool.invocationReasons.includes(reason)).map((tool) => tool.name as ToolName);
-    let baseTools = toolsAllowedForDelegation(scenario, delegate, [...toolsFor(reason, pointsEnabled).filter((tool) => scenarioAllowedTools.has(tool)), ...extensionTools], this.catalog);
+    // The turn's primary terminal tool must survive a stale scenario snapshot:
+    // snapshots bake allowedTools at creation, so a snapshot predating a tool
+    // (e.g. request_gsl) would otherwise strip the turn's only compliant
+    // action while the nudge still names it. Inserted BEFORE the delegation
+    // filter so type rights/denials (observer silence, chair-only tools) still apply.
+    const primaryTerminal = invocationSpec(reason).primaryTerminalTool;
+    const reasonTools = toolsFor(reason, pointsEnabled).filter((tool) => scenarioAllowedTools.has(tool) || tool === primaryTerminal);
+    let baseTools = toolsAllowedForDelegation(scenario, delegate, [...reasonTools, ...extensionTools], this.catalog);
     if (run.phase === 'substantive_voting' && reason === 'procedural_vote' && delegationHasRight(scenario, delegate, 'substantive_vote') && !baseTools.includes('cast_vote')) baseTools = [...baseTools, 'cast_vote'];
     // Mandatory terminal must remain available even if scenario's allowed_tools predates the tool (e.g., roll_call before extension).
     const mandatoryTerminal = isMandatoryInvocation(reason) ? terminalToolForReason(reason) : null;

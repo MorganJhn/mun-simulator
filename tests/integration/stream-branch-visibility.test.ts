@@ -205,4 +205,34 @@ describe('§timeline-064 §6.9: active-lineage stream projection', () => {
     expect(restarted.moments.some((m) => m.title === 'MARKER_B_LIVE')).toBe(true);
     store2.close();
   });
+
+  it('rollback rebuilds the stream synchronously: generation advances with no lazy sync', async () => {
+    const { store, app, runId } = await setup('stream-rollback-eager');
+    const delegateA = store.delegates(runId)[0]!;
+    commitEffects(store, runId, 'speech.delivered', [{ visibility: 'public', type: 'speech.delivered', actorId: delegateA.id, content: 'PRE', payload: {} }], { speakingCountIncrements: [delegateA.id] });
+    let guard = 0;
+    while ((store.db.prepare("SELECT COUNT(*) AS n FROM run_phase_checkpoints WHERE run_id=? AND checkpoint_kind='preparation'").get(runId) as { n: number }).n === 0) {
+      if (++guard > 40) throw new Error('Preparation checkpoint never appeared.');
+      await app.advanceOneStep(runId);
+    }
+    const checkpoint = store.db.prepare("SELECT id FROM run_phase_checkpoints WHERE run_id=? AND checkpoint_kind='preparation' ORDER BY created_at DESC LIMIT 1").get(runId) as { id: string };
+    const futureStepId = commitEffects(store, runId, 'speech.delivered', [{ visibility: 'public', type: 'speech.delivered', actorId: delegateA.id, content: 'FUTURE_A', payload: {} }], { speakingCountIncrements: [delegateA.id] });
+    app.spine.emit({ runId, eventType: 'proceeding.public_event_committed', authority: 'authoritative', visibility: 'public', channel: 'proceeding', committedStepId: futureStepId, actorId: delegateA.id, summary: 'MARKER_A_FUTURE', payload: { domainEventId: 'marker-a-eager', type: 'speech.delivered' } });
+    app.projector.syncTo(runId, app.spine.latestSeq(runId));
+    const genA = app.streamQuery.generation(runId);
+    const current = app.getRun(runId);
+    const scheduledInstance = (store.state(runId) as { scheduledSession?: { instanceId: string | null } | null }).scheduledSession?.instanceId ?? null;
+    store.db.prepare("UPDATE runs SET status='paused' WHERE id=?").run(runId);
+    app.rollbackJourney(runId, checkpoint.id, {
+      expectedStepSeq: current.stepSeq,
+      expectedPhase: current.phase,
+      expectedActiveBranchId: store.timelines.activeBranch(runId)!.id,
+      expectedScheduledSessionInstanceId: scheduledInstance,
+    });
+    // No syncTo / ensureProjectedToCapturedTail / snapshot between rollback
+    // and these reads: the stream must already serve the new lineage.
+    expect(app.streamQuery.generation(runId)).toBeGreaterThan(genA);
+    expect(app.streamQuery.snapshot(runId, { limit: 100 }).moments.some((m) => m.title === 'MARKER_A_FUTURE')).toBe(false);
+    expect(app.streamQuery.updates(runId, 0, 100, genA).kind).toBe('reset_required');
+  });
 });

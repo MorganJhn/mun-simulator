@@ -324,6 +324,16 @@ export class HarnessApplication {
     // continuity notice; the post-rollback view carries the new active branch.
     const oldBranchId = this.store.timelines.activeBranch(runId)?.id ?? null;
     const view = this.timeline.rollback(runId,checkpointId,guard);
+    // The stream projection is lineage-fingerprinted but only rebuilt lazily
+    // on the next syncTo — snapshot()/updates() serve the stored (stale)
+    // lineage until then, so rolled-back conference moments keep showing.
+    // Rebuild synchronously: the new lineage is served (and the generation
+    // bump forces live clients to resnapshot) before this returns.
+    try {
+      this.projector.rebuild(runId);
+    } catch {
+      // Best-effort: rollback already succeeded; reads fall back to lazy rebuild.
+    }
     const newBranchId = this.store.timelines.activeBranch(runId)?.id ?? null;
     const projectionGeneration = this.streamQuery?.generation(runId) ?? 0;
     try {

@@ -288,13 +288,18 @@ export function App() {
 
   const command = (type: RunCommandType) => {
     if (!runId) return;
-    void runCommand(runId, type).then((ok) => {
-      // "Open conference" fires play_next from the preparation screen —
-      // take the user to the conference screen on success (no-op if there).
-      if (ok && type === 'play_next') {
+    void runCommand(runId, type).then(async (ok) => {
+      // "Open conference" fires play_next from the preparation screen — but
+      // so does every prep advance. Take the user to the conference screen
+      // only when the run actually left prep (approved and opened); a prep
+      // advance stays on the preparation page.
+      if (!ok || type !== 'play_next') return;
+      try {
+        const fresh = await queryClient.fetchQuery({ queryKey: runKeys.run(runId), queryFn: () => request<Run>(`/api/v1/runs/${runId}`) });
+        if (fresh.phase === 'preparation' || fresh.phase === 'preparation_review' || fresh.phase === 'conference_reset') return;
         setPhaseOverride('conference');
         navigate('conference');
-      }
+      } catch { /* stay where we are — the command itself succeeded */ }
     });
   };
 

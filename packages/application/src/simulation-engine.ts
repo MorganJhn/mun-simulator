@@ -16,7 +16,7 @@ import { RuntimeEventService } from './runtime-event-service.js';
 import { SqliteRuntimeDeliveryBroker } from './runtime-delivery-broker.js';
 import { HarnessDatabase, SqliteDocumentRepository, SqliteRuntimeEventStore, type CommitEffects } from '../../persistence/src/index.js';
 import type { DocumentRepository } from '../../ports/src/index.js';
-import { assertTransition } from '../../domain/src/procedure.js';
+import { assertTransition, thresholdYes } from '../../domain/src/procedure.js';
 import { codePointLength } from '../../domain/src/text.js';
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
 import { toolsFor } from '../../domain/src/tools.js';
@@ -259,7 +259,7 @@ export class SimulationEngine {
             if (state.gslEmptyRounds) state.gslEmptyRounds = 0;
           } else {
             const emptyRounds = (state.gslEmptyRounds ?? 0) + 1;
-            if (emptyRounds >= 2) {
+            if (emptyRounds >= (this.store.scenario(run.id).procedure.majorities?.gslEmptyRoundsBeforeFloor ?? 2)) {
               state.gslEmptyRounds = 0;
               const result = this.applyCommit(run, state, { type: 'gsl.no_speakers', summary: 'GSL closed with no speakers', phase: 'motion_window' as ProceduralPhase, events: [event('system', 'gsl.no_speakers', 'No delegate requested the floor; the Chair opens the floor for motions.', null, {})] });
               if ((result as { outcome?: string }).outcome !== 'committed') this.store.releaseRunningChairCommand(run.id);
@@ -839,7 +839,7 @@ export class SimulationEngine {
     const queue = curInstance !== null ? this.store.gsl.getQueue(run.id, curInstance) : null;
     const gslEntries = queue ? this.store.gsl.listEntries(String(queue.id)) as Array<{ status: string; delegate_id: string; position: number | null }> : [];
     const approvedUnspoken = gslEntries.filter((entry) => entry.status === 'approved').sort((a, b) => (a.position ?? 99) - (b.position ?? 99)).map((entry) => entry.delegate_id);
-    const decision = reduceBallot(run,state,delegates,choices,(id)=>this.store.get(run.id,id),this.store.scenario(run.id).procedure.fallbackCaucus,sessionOrdinal,(motion)=>this.resolvePresentationDocument(motion),approvedUnspoken);
+    const decision = reduceBallot(run,state,delegates,choices,(id)=>this.store.get(run.id,id),this.store.scenario(run.id).procedure.fallbackCaucus,sessionOrdinal,(motion)=>this.resolvePresentationDocument(motion),approvedUnspoken,thresholdYes(this.store.scenario(run.id).procedure.majorities?.proceduralMotion ?? { mode: 'simple_majority' },{present:delegates.length,roster:delegates.length}));
     // §gsl-return: entering the resumed GSL; the hook skips the threshold
     // commit while this flag is set, speech rounds drain the approved queue,
     // and the motion window reopens (floor stays open) once drained.
@@ -864,7 +864,12 @@ export class SimulationEngine {
     const noCount = votes.filter((item) => item.choice === 'no').length;
     const abstainCount = votes.filter((item) => item.choice === 'abstain').length;
     const vetoedBy = votes.filter((vote) => vote.choice === 'no' && delegationHasRight(scenario, delegates.find((delegate) => delegate.id === vote.delegateId)!, 'veto')).map((vote) => vote.delegateId);
-    const passed = yesCount > noCount && vetoedBy.length === 0;
+    // §RoP-config: the adoption rule is scenario configuration
+    // (procedure.majorities.substantiveVote, default majority of votes cast
+    // with no veto). The veto itself stays data-driven via delegation rights.
+    const voteRule = scenario.procedure.majorities?.substantiveVote ?? { mode: 'majority_of_votes_cast' as const, requireNoVeto: true };
+    const adoptionBase = voteRule.mode === 'majority_of_votes_cast' ? votes.length - abstainCount : votes.length;
+    const passed = yesCount >= thresholdYes({ mode: voteRule.mode === 'majority_of_votes_cast' ? 'simple_majority' : voteRule.mode }, { present: adoptionBase, roster: votes.length }) && (!voteRule.requireNoVeto || vetoedBy.length === 0);
     state.votingCursor = cursor + 1;
     const finished = state.votingCursor >= slate.length;
     const votingSessionInstanceId = state.votingSessionInstanceId ?? null;

@@ -16,7 +16,7 @@ import type { DelegateView, InvocationReason, RunView, ToolName } from '../../..
 import { isMandatoryInvocation, invocationSpec } from '../../../domain/src/invocation-registry.js';
 import { DEFAULT_NUDGES, renderNudgeTemplate } from '../../../scenario/src/nudges.js';
 import { resolveNudgeVariables } from './nudge-variables.js';
-import { buildAssignmentPrompt, buildInvocationPrompt, buildProtocolPrompt } from '../../../prompts/src/index.js';
+import { buildAssignmentPrompt, buildInvocationPrompt, buildProtocolPrompt, buildRulesPrompt } from '../../../prompts/src/index.js';
 import type { ProviderMessage } from '../../../providers/src/index.js';
 import type { ProceduralState } from '../step-committer.js';
 import { TimelineView } from '../timeline-view.js';
@@ -187,8 +187,10 @@ export class PromptContextBuilder {
     const conferenceContext = { schedule: scenario.conferenceSchedule, currentSession: state.scheduledSession ?? null, scheduleCursor: state.scheduleCursor ?? 0, priorPhaseSummaries: lineageSummaries, documentHeads };
     const operatorGuidance = sessionHistory.filter((message) => message.role === 'user' && message.content.startsWith('OPERATOR_GUIDANCE\n'));
     const modelHistory = sessionHistory.filter((message) => !(message.role === 'user' && message.content.startsWith('OPERATOR_GUIDANCE\n')));
+    const rulesPrompt = buildRulesPrompt(scenario.rulesExcerpt ?? '');
     return [
       { role: 'system', content: buildProtocolPrompt(scenario.prompts?.protocol ?? '') },
+      ...(rulesPrompt ? [{ role: 'system' as const, content: rulesPrompt }] : []),
       { role: 'system', content: buildAssignmentPrompt({ country: delegate.country, committee: scenario.committee, agenda: scenario.agenda, knowledgeDate: scenario.knowledgeDate, custom: scenario.prompts?.assignment ?? '' }) },
       { role: 'system', content: `DELEGATION_PROFILE_AND_RIGHTS\n${JSON.stringify(delegatePolicyPrompt(scenario, delegate))}` },
       { role: 'system', content: `DOCUMENT_TEMPLATE_CONTRACTS\n${JSON.stringify(documentTemplateContracts)}` },

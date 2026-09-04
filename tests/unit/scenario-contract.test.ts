@@ -16,6 +16,20 @@ describe('scenario package contract',()=>{
       procedure:{allowPointsOfInformation:false,allowedMotionTypes:['moderated_caucus','unmoderated_caucus','present_draft_resolution'],fallbackCaucus:{totalDurationSeconds:300,speakerTimeSeconds:60},precedence:expect.any(Array),configuration:expect.any(Object)}
     });
   });
+  it('defaults majorities to today\'s hardcoded RoP when the scenario omits them',()=>{
+    const scenario=loadScenario(resolve(process.cwd(),'tests/fixtures/scenarios'),'undp-waste-trade-2025');
+    expect(scenario.procedure.majorities).toEqual({
+      quorum:{mode:'simple_majority'},
+      proceduralMotion:{mode:'simple_majority'},
+      substantiveVote:{mode:'majority_of_votes_cast',requireNoVeto:true},
+      gslEmptyRoundsBeforeFloor:2,
+    });
+  });
+  it('accepts scenario RoP variants and rejects unknown majority modes',()=>{
+    const scenario=loadScenario(resolve(process.cwd(),'tests/fixtures/scenarios'),'paros-2024');
+    expect(scenario.procedure.majorities.quorum).toEqual({mode:'two_thirds'});
+    expect(() => loadScenario(resolve(process.cwd(),'tests/fixtures/scenarios'),'smoke-paros')).not.toThrow();
+  });
   it('splits oversized paragraphs within the code-point limit',()=>{
     const text=`${'First sentence. '.repeat(400)}${'Second sentence. '.repeat(400)}`;
     const chunks=chunkText(text,200,20);

@@ -260,11 +260,11 @@ export function reduceReset(state: ProceduralState, delegates: DelegateView[]): 
   };
   return { type: 'conference.reset_completed', summary: 'conference.reset_completed', phase: 'motion_window', events: [event('system', 'conference.reset_completed', firstGeneration ? 'Preparation sessions were archived. Conference sessions started.' : 'Fresh delegate conversations started for the next scheduled Committee Session.')], effects };
 }
-export function reduceBallot(run: RunView, state: ProceduralState, delegates: DelegateView[], choices: string[], lookupMotion: (id: string) => MotionView | undefined, fallbackCaucus: { topic: string; totalDurationSeconds: number; speakerTimeSeconds: number }, sessionOrdinal: number, resolvePresentation?: (motion: MotionView) => PresentationDocumentResolution, approvedUnspokenGslSpeakers: string[] = []): StepDecision {
+export function reduceBallot(run: RunView, state: ProceduralState, delegates: DelegateView[], choices: string[], lookupMotion: (id: string) => MotionView | undefined, fallbackCaucus: { topic: string; totalDurationSeconds: number; speakerTimeSeconds: number }, sessionOrdinal: number, resolvePresentation?: (motion: MotionView) => PresentationDocumentResolution, approvedUnspokenGslSpeakers: string[] = [], requiredYesThreshold: number = requiredYes(delegates.length)): StepDecision {
     const yes = choices.filter((choice) => choice === 'yes').length;
     const ballotId = `${run.id}_bal_${String(run.stepSeq + 1).padStart(6, '0')}`;
-    const passed = yes >= requiredYes(delegates.length);
-    const ballot={id:ballotId,motionId:state.selectedMotionId,requiredYes:requiredYes(delegates.length),yesCount:yes,passed,votes:[] as Array<{id:string;delegateId:string;choice:string;valid:boolean}>};
+    const passed = yes >= requiredYesThreshold;
+    const ballot={id:ballotId,motionId:state.selectedMotionId,requiredYes:requiredYesThreshold,yesCount:yes,passed,votes:[] as Array<{id:string;delegateId:string;choice:string;valid:boolean}>};
     const events: ReturnType<typeof event>[] = [event('public', 'chair.ballot_opened', 'The Chair opens the procedural vote.')];
     for (const [index, choice] of choices.entries()) {
       const valid = choice === 'yes' || choice === 'no';

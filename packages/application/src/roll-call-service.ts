@@ -1,5 +1,6 @@
 import type { HarnessDatabase } from '../../persistence/src/index.js';
 import type { RollCallSessionView } from '../../contracts/src/index.js';
+import { thresholdYes } from '../../domain/src/procedure.js';
 
 export class RollCallService {
   constructor(private readonly store: HarnessDatabase) {}
@@ -52,16 +53,19 @@ export class RollCallService {
   }
 
   canClose(runId: string, instanceId: string | null): boolean {
-    // §quorum (NMUN/HMUN rule 6): debate opens at a simple majority of
-    // members; late responses are still recorded in parallel and never
-    // block the speakers list.
+    // §RoP-config: quorum is scenario configuration (procedure.majorities.quorum,
+    // default simple majority — NMUN/HMUN rule 6). Late responses are still
+    // recorded in parallel and never block the speakers list.
     const delegates = this.store.delegates(runId);
     if (delegates.length === 0) return false;
     const sess = this.store.rollCall.getOpenForRun(runId, instanceId);
     if (!sess) return false;
     const responses = this.store.rollCall.listResponses(String(sess.id));
     const responded = new Set(responses.map((r) => String(r.delegate_id)));
-    return responded.size > Math.floor(delegates.length / 2);
+    const rule = this.store.scenario(runId).procedure.majorities?.quorum ?? { mode: 'simple_majority' as const };
+    // Quorum measures against the roster being polled, not the responders —
+    // otherwise a single response always reaches its own majority.
+    return responded.size >= thresholdYes(rule, { present: delegates.length, roster: delegates.length });
   }
 
   close(runId: string, instanceId: string | null, stepId: string): void {

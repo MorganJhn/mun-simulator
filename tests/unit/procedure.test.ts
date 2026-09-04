@@ -12,6 +12,7 @@ import {
   validateMotion,
   type MotionValidationContext,
 } from '../../packages/domain/src/motions.js';
+import { DEFAULT_MAJORTIES, thresholdYes } from '../../packages/domain/src/procedure.js';
 import { MotionInputSchema, type MotionInput, type MotionView } from '../../packages/contracts/src/index.js';
 
 const CONTEXT: MotionValidationContext = {
@@ -190,5 +191,23 @@ describe('motion precedence ordering (§remediation Part V)', () => {
     const first = orderMotions('seed', 5, motions, precedence);
     const second = orderMotions('seed', 5, motions, precedence);
     expect(second).toEqual(first);
+  });
+});
+
+describe('majority rules (RoP config)', () => {
+  it('defaults reproduce the current hardcoded thresholds', () => {
+    expect(thresholdYes(DEFAULT_MAJORTIES.quorum, { present: 19, roster: 20 })).toBe(10);
+    expect(thresholdYes(DEFAULT_MAJORTIES.proceduralMotion, { present: 19, roster: 20 })).toBe(10);
+    expect(DEFAULT_MAJORTIES.substantiveVote).toEqual({ mode: 'majority_of_votes_cast', requireNoVeto: true });
+    expect(DEFAULT_MAJORTIES.gslEmptyRoundsBeforeFloor).toBe(2);
+  });
+  it('supports the RoP variants conferences actually adopt', () => {
+    expect(thresholdYes({ mode: 'two_thirds' }, { present: 19, roster: 20 })).toBe(13);
+    expect(thresholdYes({ mode: 'absolute_majority' }, { present: 10, roster: 30 })).toBe(16);
+    expect(thresholdYes({ mode: 'unanimous' }, { present: 19, roster: 20 })).toBe(19);
+    expect(thresholdYes({ mode: 'fixed', fixed: 9 }, { present: 19, roster: 20 })).toBe(9);
+  });
+  it('invalid modes are rejected, never silently defaulted', () => {
+    expect(() => thresholdYes({ mode: 'plurality' as never }, { present: 19, roster: 20 })).toThrow();
   });
 });

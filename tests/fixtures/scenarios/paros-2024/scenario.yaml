@@ -13,6 +13,9 @@ procedure:
   allow_points_of_information: false
   completion:
     max_sessions: 2
+  majorities:
+    quorum:
+      mode: two_thirds
   fallback_caucus:
     topic: Transparency and verification measures for reducing threats in outer space
     total_duration_seconds: 300

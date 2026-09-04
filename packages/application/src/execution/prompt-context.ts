@@ -110,21 +110,45 @@ export class PromptContextBuilder {
     if (reason === 'roll_call') {
       const rollCall = scenario.procedure.rollCall;
       const types = rollCall.attendanceTypes.map((t) => ({ id: t.id, label: t.label, canAbstain: t.canAbstain, canVote: t.canVote, description: t.description ?? '' }));
+      const validIds = rollCall.attendanceTypes.map((t) => t.id).join(', ');
       roomContextLine += `ROLL_CALL_CONTEXT ${JSON.stringify({
         attendanceTypes: types,
-        guidance: 'Roll call is open. You MUST declare attendance via submit_roll_call with one of the listed attendance_type_id values. Conference notes, transcript, and private messages are empty at this stage — do not waste reads. The only action that advances the conference is submit_roll_call.',
+        guidance: `Roll call is open. Respond with ONLY one submit_roll_call call using one of these attendance_type_id values: ${validIds}. That single call is your entire turn — do not read documents, send notes, or call any other tool.`,
       })}\n\n`;
     }
     if (reason === 'gsl_request') {
-      const gsl = scenario.procedure.gsl;
+      // Dynamic speaker list so the delegate never has to discover it via
+      // reads: best-effort (a missing queue just yields 'none yet').
+      let speakerList = 'none yet';
+      let alreadyListed = false;
+      try {
+        const branch = this.store.timelines.activeBranch(run.id);
+        const instance = branch ? this.store.timelines.activeScheduledSession(run.id, branch.id) : undefined;
+        const queue = instance ? this.store.gsl.getQueue(run.id, (instance as unknown as { id: string }).id) : undefined;
+        if (queue) {
+          const countryById = new Map(this.store.delegates(run.id).map((d) => [d.id, d.country] as const));
+          const entries = this.store.gsl.listEntries(String((queue as unknown as { id: string }).id)) as Array<{ delegate_id: string; status: string }>;
+          const listed = entries
+            .filter((e) => e.status === 'approved' || e.status === 'pending')
+            .map((e) => countryById.get(String(e.delegate_id)) ?? String(e.delegate_id));
+          if (listed.length > 0) speakerList = listed.join(', ');
+          alreadyListed = entries.some((e) => String(e.delegate_id) === delegate.id && (e.status === 'approved' || e.status === 'pending'));
+        }
+      } catch { /* enrichment is best-effort — static guidance still applies */ }
       roomContextLine += `GSL_CONTEXT ${JSON.stringify({
-        gsl,
-        guidance: 'The General Speakers List is open. If you wish to speak, request the floor via request_gsl; otherwise you may end_turn. Notes and transcript contain no useful information until speeches begin.',
+        speakerList,
+        guidance: alreadyListed
+          ? `The General Speakers List is open and you are already on it (current list: ${speakerList}). Call end_turn now — do not call request_gsl again and do not read documents.`
+          : `The General Speakers List is open. If you wish to speak, call request_gsl now — that single call is your entire turn. The list currently holds: ${speakerList}. If you do not wish to speak, call end_turn. Do not read documents or call any other tool.`,
       })}\n\n`;
     }
     if (reason === 'gsl_speech') {
+      const seconds = scenario.procedure.gsl.speakerSeconds ?? 60;
+      const rate = run.config.limits.speechRate ?? 130;
+      const targetWords = Math.floor((seconds * rate) / 60);
       roomContextLine += `GSL_SPEECH_CONTEXT ${JSON.stringify({
-        guidance: 'You are recognized on the GSL. Deliver your speech now via give_gsl_speech. Keep within the speaker time limit.',
+        wordLimit: targetWords,
+        guidance: `It is your turn to deliver a GSL speech. Call give_gsl_speech now with your speech text (about ${targetWords} words or fewer — longer speeches are cut off). That single call is your entire turn; do not read documents or call any other tool.`,
       })}\n\n`;
     }
     // §speech-budget: the simulated speech clock is seconds of speaking time

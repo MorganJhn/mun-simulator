@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, Check, GitBranch, LockKeyhole, RotateCcw } from 'lucide-react';
 import type { Run } from '../../types.js';
 import type { CommitteeDocumentView } from '../../types.js';
@@ -20,6 +20,14 @@ export function JourneySurface({run,documents,onLoadState}:{run:Run|undefined;do
   const [pending,setPending]=useState<string>();
   const [error,setError]=useState<string>();
   const data=journey.data;
+  // Canvas pan: pointer-drag scrolls the lanes (mouse + touch via Pointer
+  // Events; touch-action:none in CSS hands the gesture to us on mobile).
+  const lanesRef=useRef<HTMLDivElement|null>(null);
+  const pan=useRef<{x:number;y:number;left:number;top:number}|null>(null);
+  const [panning,setPanning]=useState(false);
+  const onPanStart=(e:React.PointerEvent<HTMLDivElement>)=>{const el=lanesRef.current;if(!el)return;pan.current={x:e.clientX,y:e.clientY,left:el.scrollLeft,top:el.scrollTop};};
+  const onPanMove=(e:React.PointerEvent<HTMLDivElement>)=>{const el=lanesRef.current;if(!el||!pan.current||e.buttons===0&&e.pointerType==='mouse')return;if(!panning){if(Math.abs(e.clientX-pan.current.x)+Math.abs(e.clientY-pan.current.y)<4)return;setPanning(true);try{el.setPointerCapture(e.pointerId);}catch{/* noop */}}el.scrollLeft=pan.current.left-(e.clientX-pan.current.x);el.scrollTop=pan.current.top-(e.clientY-pan.current.y);};
+  const onPanEnd=()=>{pan.current=null;setPanning(false);};
   const selectedCheckpoint=useMemo(()=>data?.checkpoints.find(item=>item.id===selected),[data,selected]);
   const selectedSession=useMemo(()=>{
     if(!data) return undefined;
@@ -94,7 +102,7 @@ export function JourneySurface({run,documents,onLoadState}:{run:Run|undefined;do
   const atHold=run?.phase==='session_hold';
   const awaitingSlate=atHold&&data.holdReason==='awaiting_voting_slate';
   return <section className="journey-surface">
-    <div className="journey-lanes" role="list" aria-label="Conference timeline">
+    <div ref={lanesRef} className={`journey-lanes${panning?' is-panning':''}`} role="list" aria-label="Conference timeline" onPointerDown={onPanStart} onPointerMove={onPanMove} onPointerUp={onPanEnd} onPointerCancel={onPanEnd}>
       {tree.roots.map(root=>renderBranch(root,0))}
     </div>
     <div className="journey-actionbar">

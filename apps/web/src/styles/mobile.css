@@ -420,8 +420,6 @@ body:has(.mobile-shell) .create-delegate-row select { grid-column: 2 / -1; min-h
 .mobile-shell .documents-surface__list { display: flex; flex-direction: column; }
 .mobile-shell .documents-surface__row { min-height: 48px; overflow-wrap: anywhere; }
 .mobile-shell .journey-surface { grid-template-rows: none; }
-.mobile-shell .journey-surface > header { flex-wrap: wrap; gap: 8px; padding: 16px 12px; }
-.mobile-shell .journey-surface__status { flex-wrap: wrap; }
 /* Conference rail controls (delegates roster, play-by-play, participation)
  * live in the controls sheet on mobile: stack rows, full-width actions. */
 .mobile-shell .delegates-section { min-width: 0; }

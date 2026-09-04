@@ -42,7 +42,7 @@ const NEXT: Record<ProceduralPhase, ProceduralPhase[]> = {
   gsl: ['gsl', 'motion_window', 'note_passing', 'backroom_diplomacy', 'crisis_response', 'run_complete'],
   motion_window: ['motion_validation', 'session_execution', 'note_passing', 'backroom_diplomacy', 'crisis_response', 'session_hold', 'run_complete'],
   motion_validation: ['motion_ballot', 'session_execution', 'note_passing', 'backroom_diplomacy', 'crisis_response', 'run_complete'],
-  motion_ballot: ['motion_ballot', 'session_execution', 'note_passing', 'backroom_diplomacy', 'crisis_response', 'run_complete'],
+  motion_ballot: ['motion_ballot', 'session_execution', 'gsl', 'note_passing', 'backroom_diplomacy', 'crisis_response', 'run_complete'],
   session_execution: ['session_execution', 'motion_window', 'note_passing', 'backroom_diplomacy', 'crisis_response', 'session_hold', 'run_complete'],
   note_passing: ['motion_window', 'motion_validation', 'motion_ballot', 'session_execution', 'backroom_diplomacy', 'crisis_response', 'session_hold', 'run_complete', 'roll_call', 'gsl', 'conference_reset'],
   backroom_diplomacy: ['motion_window', 'motion_validation', 'motion_ballot', 'session_execution', 'note_passing', 'crisis_response', 'session_hold', 'run_complete', 'roll_call', 'gsl', 'conference_reset'],

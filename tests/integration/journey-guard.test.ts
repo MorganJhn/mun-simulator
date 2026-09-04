@@ -41,13 +41,47 @@ async function rig(seed: string): Promise<Rig> {
 
 /** Drive the run to the FIRST between-session hold using the COORDINATOR
  * path (executeCommand) — the coordinator never resolves Journey holds, so
- * the run parks paused at session_hold. */
-async function driveToSessionHold(app: HarnessApplication, runId: string): Promise<void> {
+ * the run parks paused at session_hold.
+ *
+ * GSL chair-play: the engine correctly parks at gsl/paused for the chair
+ * (no autonomous recognition exists — see chair-command-service; the
+ * deterministic mock never claims the chair). The helper therefore plays
+ * chair via the same repo calls roll-call-gsl-e2e uses: reachable
+ * threshold (fixed:1 — smoke-paros defaults fixed:5 with 3 delegates,
+ * unreachable even by hand), request + approve + speak, then advance. */
+function setGslConfig(store: HarnessDatabase, runId: string, gsl: Record<string, unknown>): void {
+  const s = store.scenario(runId) as unknown as Record<string, unknown>;
+  (s.procedure as Record<string, unknown>).gsl = gsl;
+  store.db.prepare('UPDATE scenario_snapshots SET content_json=? WHERE id=(SELECT scenario_snapshot_id FROM runs WHERE id=?)')
+    .run(JSON.stringify(s), runId);
+}
+
+function playGslChair(app: HarnessApplication, store: HarnessDatabase, runId: string): void {
+  const view = app.getRun(runId);
+  const instanceId = scheduledInstanceId(store, runId);
+  if (!instanceId) return;
+  setGslConfig(store, runId, { mode: 'fixed', fixed: 1, chairCanOverride: true, speakerSeconds: 60 });
+  const stepId = `${runId}_step_${String(view.stepSeq + 1).padStart(6, '0')}`;
+  const existingQ = store.gsl.getQueue(runId, instanceId);
+  if (!existingQ) return;
+  const qId = (existingQ as unknown as { id: string }).id;
+  for (const d of store.delegates(runId)) {
+    const entries = store.gsl.listEntries(qId) as Array<{ delegate_id: string }>;
+    if (!entries.some((e) => String(e.delegate_id) === d.id)) store.gsl.request(qId, d.id, stepId);
+  }
+  const entries = store.gsl.listEntries(qId) as Array<{ id: string; status: string }>;
+  entries.forEach((e, i) => { if (e.status !== 'approved' && e.status !== 'spoken') store.gsl.approve(e.id, i + 1, stepId); });
+  const toSpeak = (store.gsl.listEntries(qId) as Array<{ id: string; status: string }>).filter((e) => e.status === 'approved').slice(0, 1);
+  for (const e of toSpeak) store.gsl.setSpoken(e.id, stepId);
+}
+
+async function driveToSessionHold(app: HarnessApplication, store: HarnessDatabase, runId: string): Promise<void> {
   let steps = 0;
   for (;;) {
     const view = app.getRun(runId);
     if (view.status === 'paused' && view.phase === 'session_hold') return;
-    if (steps++ > 80) throw new Error(`The run never reached session_hold (phase ${view.phase}, status ${view.status}).`);
+    if (steps++ > 120) throw new Error(`The run never reached session_hold (phase ${view.phase}, status ${view.status}).`);
+    if (view.status === 'paused' && view.phase === 'gsl') playGslChair(app, store, runId);
     await app.executeCommand(runId, `drive-${steps}`, 'advance_one_step');
   }
 }
@@ -69,7 +103,7 @@ async function journeyPost(server: FastifyInstance, path: string, body: Record<s
 describe('§12 canonical Journey guard contract', () => {
   it('continue: null scheduled session is accepted on a run with no scheduled session (post-rollback)', async () => {
     const { store, app, server, runId } = await rig('guard-null');
-    await driveToSessionHold(app, runId);
+    await driveToSessionHold(app, store, runId);
     // Rollback to the preparation checkpoint: the fresh hold has
     // scheduledSession = null.
     const checkpoint = store.db.prepare("SELECT id FROM run_phase_checkpoints WHERE run_id=? AND checkpoint_kind='preparation' ORDER BY created_at DESC LIMIT 1").get(runId) as { id: string } | undefined;
@@ -95,7 +129,7 @@ describe('§12 canonical Journey guard contract', () => {
 
   it('continue: stale fields report the actual mismatched field, and a non-null string never silently matches a null state', async () => {
     const { store, app, server, runId } = await rig('guard-id');
-    await driveToSessionHold(app, runId);
+    await driveToSessionHold(app, store, runId);
     // At a between-session hold the state's scheduled session is null —
     // the guard MUST accept JSON null (test 1) and MUST reject a string as
     // stale, never confusing the two spellings.
@@ -137,7 +171,7 @@ describe('§12 canonical Journey guard contract', () => {
 
   it('rollback: a string scheduled-session id is accepted mid-session (boundary pause)', async () => {
     const { store, app, server, runId } = await rig('guard-id-mid');
-    await driveToSessionHold(app, runId);
+    await driveToSessionHold(app, store, runId);
     const checkpoint = store.db.prepare("SELECT id FROM run_phase_checkpoints WHERE run_id=? AND checkpoint_kind='preparation' ORDER BY created_at DESC LIMIT 1").get(runId) as { id: string } | undefined;
     expect(checkpoint).toBeDefined();
     // Re-enter the conference on a fresh rollback and park MID-SESSION
@@ -178,7 +212,7 @@ describe('§12 canonical Journey guard contract', () => {
 
   it('complete: a matching guard is accepted (no stale rejection) and stale fields report mismatches', async () => {
     const { store, app, server, runId } = await rig('guard-complete');
-    await driveToSessionHold(app, runId);
+    await driveToSessionHold(app, store, runId);
     const current = app.getRun(runId);
     // Correct guard: the domain decides (mid-conference complete is not
     // permitted) — the guard must NOT reject as stale.
@@ -203,7 +237,7 @@ describe('§12 canonical Journey guard contract', () => {
 
   it('rollback: matching guard succeeds; null scheduled instance matches a null state', async () => {
     const { store, app, server, runId } = await rig('guard-rollback');
-    await driveToSessionHold(app, runId);
+    await driveToSessionHold(app, store, runId);
     const current = app.getRun(runId);
     const checkpoint = store.db.prepare("SELECT id FROM run_phase_checkpoints WHERE run_id=? AND checkpoint_kind='preparation' ORDER BY created_at DESC LIMIT 1").get(runId) as { id: string } | undefined;
     expect(checkpoint).toBeDefined();
@@ -261,7 +295,7 @@ describe('§12 canonical Journey guard contract', () => {
 
   it('voting-slate: uses the canonical parser; stale branch reports activeBranchId', async () => {
     const { store, app, server, runId } = await rig('guard-slate');
-    await driveToSessionHold(app, runId);
+    await driveToSessionHold(app, store, runId);
     const current = app.getRun(runId);
     const stale = await journeyPost(server, `/api/v1/runs/${runId}/journey/voting-slate`, {
       commandId: 'slate-stale', expectedStepSeq: current.stepSeq, expectedPhase: current.phase,

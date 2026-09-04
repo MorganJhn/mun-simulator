@@ -148,7 +148,11 @@ export class SimulationEngine {
       // Operator-gated phases park the run: the hold/voting/completed states
       // resolve through journey commands or HOLD_REQUIRED, never the auto flow.
       const needsConferenceFlow = !['preparation', 'preparation_review', 'session_hold', 'substantive_voting', 'run_complete'].includes(run.phase);
-      if (needsConferenceFlow) {
+      // Roll-call/GSL bootstrap runs ONLY in its own phases. Past the floor
+      // opening (motion_window and everything downstream) every advance must
+      // reach dispatch — otherwise the hook re-commits threshold_reached and
+      // pins (or regresses) the run at motion_window forever.
+      if (needsConferenceFlow && ['conference_reset', 'roll_call', 'gsl'].includes(run.phase)) {
         const branch = this.store.timelines.activeBranch(runId);
         const curInstance = branch ? this.store.timelines.activeScheduledSession(runId, branch.id)?.id ?? null : null;
         const rcOpen = this.store.rollCall.getOpenForRun(runId, curInstance);
@@ -205,8 +209,10 @@ export class SimulationEngine {
             this.executor.roomContextOverride = null;
             return { outcome: 'paused', blockingReason: 'hold_requires_operator_action', retainedStepSeq: run.stepSeq, retainedPhase: run.phase } as CommitResult;
           }
-          // In gsl phase, threshold not yet reached - schedule gsl activities via dispatch
-          this.executor.abandonAttempt(this.attempt, 'gsl_threshold_not_reached');
+          // In gsl phase, threshold not yet reached - schedule gsl activities via dispatch.
+          // The attempt must stay live: dispatch runs the gsl delegate
+          // tool-loops on it, and the commit settles it. (Abandoning here
+          // fenced every delegate write via the attempt guard.)
           this.executor.roomContextOverride = null;
         }
       }

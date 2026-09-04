@@ -80,6 +80,8 @@ export interface MomentReasoningRow {
   invocationId: string;
   createdAt: string;
   content: string;
+  /** True while the underlying invocation is still streaming this reasoning. */
+  active?: boolean | undefined;
   model?: string | undefined;
   finishReason?: string | undefined;
   providerRequestId?: string | undefined;

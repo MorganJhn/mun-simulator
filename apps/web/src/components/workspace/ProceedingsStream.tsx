@@ -212,12 +212,7 @@ function bundleTraceRows(bundle: MomentOperationBundle): BundleTraceRow[] {
   return [
     ...bundle.reasoningRows.map((row) => ({ kind: 'reasoning' as const, row })),
     ...bundle.toolGroups.flatMap((group) => group.rows.map((row) => ({ kind: 'tool' as const, row }))),
-  ].sort((a, b) => {
-    // Within an activity, reasoning (thinking) always precedes tool actions
-    if (a.kind === 'reasoning' && b.kind !== 'reasoning') return -1;
-    if (b.kind === 'reasoning' && a.kind !== 'reasoning') return 1;
-    return a.row.createdAt.localeCompare(b.row.createdAt) || a.row.id.localeCompare(b.row.id);
-  });
+  ].sort((a, b) => a.row.createdAt.localeCompare(b.row.createdAt) || a.row.id.localeCompare(b.row.id));
 }
 
 
@@ -598,9 +593,21 @@ export function ToolSummaryRow({ row, onOpenTrace }: {
 export function ReasoningTraceRow({ row }: {
   row: MomentReasoningRow;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  // Active (still streaming) reasoning sits semi-expanded by default — a
+  // clamped tail of the live text; settled reasoning collapses to one line.
+  // `expanded === null` means "use the activity default"; user toggles pin it.
+  const [expanded, setExpanded] = useState<boolean | null>(row.active === true ? true : null);
   const [copied, setCopied] = useState(false);
+  const activeTailRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (expanded !== null || row.active !== true) return;
+    const el = activeTailRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [row.content, expanded, row.active]);
+  // Stream ended -> settle to the one-line collapsed default.
+  useEffect(() => { if (row.active !== true && expanded === null) setExpanded(false); }, [row.active, expanded]);
   const readable = parseReasoningTrace(row.content);
+  const open = expanded ?? row.active === true;
   const tokenTotal = (row.usage?.inputTokens ?? 0) + (row.usage?.outputTokens ?? 0);
 
   const handleCopy = (e: React.MouseEvent) => {
@@ -616,7 +623,7 @@ export function ReasoningTraceRow({ row }: {
   };
 
   return (
-    <article className={`stream-reasoning${expanded ? ' is-expanded' : ''}`}>
+    <article className={`stream-reasoning${open ? ' is-expanded' : ''}`}>
       <div
         className="stream-reasoning__trigger"
         onClick={handleToggle}
@@ -628,11 +635,11 @@ export function ReasoningTraceRow({ row }: {
             setExpanded((prev) => !prev);
           }
         }}
-        aria-expanded={expanded}
+        aria-expanded={open}
       >
         <EventTime value={row.createdAt} />
         <span className="stream-reasoning__connector" aria-hidden="true" />
-        <span className="stream-reasoning__icon" aria-hidden="true"><Brain size={13} /></span>
+        <span className={`stream-reasoning__icon${row.active === true ? ' is-active' : ''}`} aria-hidden="true"><Brain size={13} /></span>
         <div className="stream-reasoning__body">
           <div className="stream-reasoning__header-row">
             <strong className="stream-reasoning__title">{reasoningCopy(row.id)}</strong>
@@ -657,15 +664,18 @@ export function ReasoningTraceRow({ row }: {
                 onClick={handleToggle}
                 aria-label={expanded ? 'Collapse reasoning' : 'Expand reasoning'}
               >
-                <ChevronDown size={13} className={`stream-reasoning__chevron${expanded ? ' is-open' : ''}`} />
+                <ChevronDown size={13} className={`stream-reasoning__chevron${open ? ' is-open' : ''}`} />
               </button>
             </div>
 
           </div>
 
-          {expanded ? (
-            <div className="stream-reasoning__content is-full" onClick={(e) => e.stopPropagation()}>
-              <div className="stream-reasoning__full-markdown">
+          {open ? (
+            <div className={`stream-reasoning__content is-full${row.active === true && expanded === null ? ' is-active' : ''}`} onClick={(e) => e.stopPropagation()}>
+              <div
+                className="stream-reasoning__full-markdown"
+                ref={row.active === true && expanded === null ? activeTailRef : undefined}
+              >
                 {renderMarkdown(readable.markdown)}
               </div>
               <button type="button" className="stream-reasoning__collapse-btn" onClick={handleToggle}>
@@ -673,11 +683,13 @@ export function ReasoningTraceRow({ row }: {
               </button>
             </div>
           ) : (
-            <div className="stream-reasoning__content is-preview">
+            <div className={`stream-reasoning__content is-preview${row.active === true ? ' is-active' : ''}`}>
               <p className="stream-reasoning__preview-text">{readable.summary}</p>
-              <button type="button" className="stream-reasoning__read-more-btn" onClick={handleToggle}>
-                Show full reasoning <ChevronDown size={11} />
-              </button>
+              {row.active === true ? null : (
+                <button type="button" className="stream-reasoning__read-more-btn" onClick={handleToggle}>
+                  Show full reasoning <ChevronDown size={11} />
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -896,7 +908,7 @@ export function ProceedingsStream(props: ProceedingsStreamProps) {
     }
     return ids;
   }, [stepsVm, expandedSteps, density, run, selectedActivityId]);
-  const expandedToolRows = useExpandedActivityToolRows(run?.id, expandedActivityIds);
+  const expandedToolRows = useExpandedActivityToolRows(run?.id, expandedActivityIds, { live: run?.status === 'running' });
 
   // §39: enrich the bundles of expanded steps with the focused per-activity
   // tool/reasoning rows. Unenriched bundles stay tool-less, so the density

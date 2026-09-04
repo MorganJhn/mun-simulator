@@ -359,6 +359,7 @@ export function toolReasoningRowsFromTrace(
         invocationId: typeof metadata.invocationId === 'string' ? metadata.invocationId : '',
         createdAt: node.startedAt ?? node.completedAt ?? '',
         content,
+        active: node.status === 'running',
       });
     }
   }

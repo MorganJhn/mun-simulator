@@ -578,6 +578,7 @@ export function prefetchDocument(runId: string, documentId: string): void {
 export function useExpandedActivityToolRows(
   runId: string | undefined,
   activityIds: readonly string[],
+  options: { live?: boolean } = {},
 ): Record<string, { toolRows: MomentToolRow[]; reasoningRows: MomentReasoningRow[] }> {
   const traces = useQueries({
     queries: activityIds.map((activityId) => ({
@@ -585,6 +586,9 @@ export function useExpandedActivityToolRows(
       queryFn: () => apiRequest<ActivityTraceResponse>(`/api/v2/runs/${runId}/activities/${activityId}/trace`),
       enabled: Boolean(runId),
       staleTime: 30_000,
+      // Chunked reasoning streams into the trace node without emitting SSE
+      // events per chunk — poll while the run is live so the active tail moves.
+      refetchInterval: options.live ? 1_000 : false,
     })),
   });
   const tracesData = traces.map((query) => query.data);

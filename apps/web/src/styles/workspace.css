@@ -3696,6 +3696,33 @@
   margin-top: 4px;
 }
 
+/* Semi-expanded live reasoning: clamped scrollable tail (default state while
+ * the invocation streams; settles to one line once completed). */
+.stream-reasoning__content.is-full.is-active .stream-reasoning__full-markdown {
+  max-height: 7em;
+  overflow-y: auto;
+  mask-image: linear-gradient(to bottom, transparent 0, black 2.2em);
+}
+
+/* Settled rows collapse to a single line: the preview text itself clamps. */
+.stream-reasoning__content.is-preview .stream-reasoning__preview-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: normal;
+}
+
+/* Live reasoning card pulse while its invocation is streaming. */
+.stream-reasoning__icon.is-active {
+  animation: reasoning-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes reasoning-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
 .stream-reasoning__full-markdown {
   max-height: 480px;
   overflow-y: auto;

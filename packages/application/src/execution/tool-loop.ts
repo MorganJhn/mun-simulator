@@ -31,7 +31,7 @@ import { DocumentService } from '../document-service.js';
 import { positionPaperReplaceOperations } from '../../../domain/src/document-operations.js';
 import { sha256Canonical } from '../../../domain/src/canonical-json.js';
 import { semanticPreparationConcerns, validatePreparationCompletion } from '../preparation-orchestration.js';
-import { delegationHasRight, toolsAllowedForDelegation } from '../../../domain/src/scenario-policy.js';
+import { delegationHasRight, isToolBlockedForDelegation, toolsAllowedForDelegation } from '../../../domain/src/scenario-policy.js';
 
 export type ToolLoopResult = ProviderCallResult & { modelContinuations: number; sourceReads: number; memoryWrites: PendingMemoryWrite[]; budgetExhausted?: boolean };
 
@@ -101,19 +101,27 @@ export class ToolLoopService {
     const scenarioAllowedTools = new Set(this.store.scenario(run.id).allowedTools ?? TOOL_NAMES);
     const scenario = this.store.scenario(run.id);
     const extensionTools = (this.extensions?.catalog().tools ?? []).filter((tool) => !tool.id.startsWith('core.tool.') && tool.invocationReasons.includes(reason)).map((tool) => tool.name as ToolName);
-    // The turn's primary terminal tool must survive a stale scenario snapshot:
-    // snapshots bake allowedTools at creation, so a snapshot predating a tool
-    // (e.g. request_gsl) would otherwise strip the turn's only compliant
-    // action while the nudge still names it. Inserted BEFORE the delegation
-    // filter so type rights/denials (observer silence, chair-only tools) still apply.
-    const primaryTerminal = invocationSpec(reason).primaryTerminalTool;
-    const reasonTools = toolsFor(reason, pointsEnabled).filter((tool) => scenarioAllowedTools.has(tool) || tool === primaryTerminal);
+    const spec = invocationSpec(reason);
+    const reasonTools = toolsFor(reason, pointsEnabled).filter((tool) => scenarioAllowedTools.has(tool));
     let baseTools = toolsAllowedForDelegation(scenario, delegate, [...reasonTools, ...extensionTools], this.catalog);
     if (run.phase === 'substantive_voting' && reason === 'procedural_vote' && delegationHasRight(scenario, delegate, 'substantive_vote') && !baseTools.includes('cast_vote')) baseTools = [...baseTools, 'cast_vote'];
     // Mandatory terminal must remain available even if scenario's allowed_tools predates the tool (e.g., roll_call before extension).
     const mandatoryTerminal = isMandatoryInvocation(reason) ? terminalToolForReason(reason) : null;
     if (mandatoryTerminal && !baseTools.includes(mandatoryTerminal as ToolName)) {
       baseTools = [...baseTools, mandatoryTerminal as ToolName];
+    }
+    // The turn's terminal tools must survive a stale scenario snapshot
+    // (observed live: gsl_request offered only set_draft_resolution_role
+    // while the nudge named request_gsl/end_turn — GSL queues stayed empty
+    // forever). Re-asserted AFTER the delegation filter so explicit denials
+    // and missing rights (observer silence, chair-only tools) still win;
+    // only absence from the baked allowlist is overridden. end_turn is the
+    // pass option the nudge promises for allowNoAction reasons, but toolsFor
+    // never includes it.
+    const terminalSurvivors = [spec.primaryTerminalTool, ...(spec.allowNoAction ? ['end_turn' as ToolName] : [])];
+    for (const survivor of terminalSurvivors) {
+      const name = survivor as ToolName;
+      if (name && !baseTools.includes(name) && !isToolBlockedForDelegation(scenario, delegate, name, this.catalog)) baseTools = [...baseTools, name];
     }
     if (!baseTools.length) throw new InternalInvariantError(`Scenario ${run.config.scenarioId} disables every tool for ${reason}.`, 'tool_unavailable');
     const allowedTools = reason === 'preparation_research' && sourceReadsStart >= run.config.limits.sourceReads ? baseTools.filter((tool) => tool !== 'search_sources' && tool !== 'read_source') : baseTools;

@@ -48,6 +48,7 @@ export type ProceduralState = {
   diplomacyTurnsSincePhase?: number;
   diplomacyCursor?: number;
   diplomacyReturnPhase?: Exclude<ProceduralPhase, 'preparation' | 'conference_reset' | 'backroom_diplomacy'> | null;
+  gslEmptyRounds?: number;
   activeCrisisId?: string | null;
   activeCrisisDelegateIds?: string[];
   crisisReturnPhase?: Exclude<ProceduralPhase, 'preparation' | 'conference_reset' | 'crisis_response'> | null;

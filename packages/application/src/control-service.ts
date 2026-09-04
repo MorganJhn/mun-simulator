@@ -34,6 +34,7 @@ const NON_SESSION_BOUNDARY_STEPS = new Set([
   'roll_call.closed',
   'gsl.opened',
   'gsl.speech_delivered',
+  'gsl.no_speakers',
   'gsl.threshold_reached',
 ]);
 

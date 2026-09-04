@@ -199,12 +199,14 @@ export class SimulationEngine {
           const queue = this.store.gsl.getQueue(runId, curInstance);
           if (!queue) {
             this.gsl.ensureQueue(runId, curInstance);
+            state.gslEmptyRounds = 0;
             const result = this.applyCommit(run, state, { type: 'gsl.opened', summary: 'GSL opened', phase: 'gsl' as ProceduralPhase, status: 'paused', events: [event('system', 'gsl.opened', 'GSL opened.', null, { scheduledSessionInstanceId: curInstance })] });
             if ((result as { outcome?: string }).outcome !== 'committed') this.store.releaseRunningChairCommand(run.id);
             this.executor.roomContextOverride = null;
             return result;
           }
           if (this.gsl.canOpenFloor(runId, curInstance)) {
+            state.gslEmptyRounds = 0;
             const result = this.applyCommit(run, state, { type: 'gsl.threshold_reached', summary: 'GSL threshold reached', phase: 'motion_window' as ProceduralPhase, events: [event('system', 'gsl.threshold_reached', 'GSL threshold reached.', null, {})] });
             if ((result as { outcome?: string }).outcome !== 'committed') this.store.releaseRunningChairCommand(run.id);
             this.executor.roomContextOverride = null;
@@ -221,6 +223,25 @@ export class SimulationEngine {
           // The attempt must stay live: dispatch runs the gsl delegate
           // tool-loops on it, and the commit settles it. (Abandoning here
           // fenced every delegate write via the attempt guard.)
+          // Empty-queue escape hatch (mirrors caucus.no_speakers): a full
+          // sign-up round where nobody joins increments the counter; two in
+          // a row means no delegate wants the floor, so the Chair opens it
+          // for motions instead of looping gsl_request turns forever.
+          // ponytail: run-global counter, approximate across rollbacks.
+          const signups = this.store.gsl.listEntries(String(queue.id));
+          if (signups.length > 0) {
+            if (state.gslEmptyRounds) state.gslEmptyRounds = 0;
+          } else {
+            const emptyRounds = (state.gslEmptyRounds ?? 0) + 1;
+            if (emptyRounds >= 2) {
+              state.gslEmptyRounds = 0;
+              const result = this.applyCommit(run, state, { type: 'gsl.no_speakers', summary: 'GSL closed with no speakers', phase: 'motion_window' as ProceduralPhase, events: [event('system', 'gsl.no_speakers', 'No delegate requested the floor; the Chair opens the floor for motions.', null, {})] });
+              if ((result as { outcome?: string }).outcome !== 'committed') this.store.releaseRunningChairCommand(run.id);
+              this.executor.roomContextOverride = null;
+              return result;
+            }
+            state.gslEmptyRounds = emptyRounds;
+          }
           this.executor.roomContextOverride = null;
         }
       }
@@ -871,4 +892,4 @@ export class SimulationEngine {
   }
 }
 
-export function initialState(): State { return { prepared: [], preparationContinuations: {}, preparationFinalizations: {}, preparationSourceReads: {}, motionIds: [], orderedMotionIds: [], motionCursor: 0, selectedMotionId: null, activeSession: null, sessionCount: 0, scheduledSession: null, scheduleCursor: 0, holdReason: null, evaluatedMilestoneIds: [], conferenceSessionGeneration: 0, notePassingTurnsSincePhase: 0, notePassingCursor: 0, notePassingReturnPhase: null }; }
+export function initialState(): State { return { prepared: [], preparationContinuations: {}, preparationFinalizations: {}, preparationSourceReads: {}, motionIds: [], orderedMotionIds: [], motionCursor: 0, selectedMotionId: null, activeSession: null, sessionCount: 0, scheduledSession: null, scheduleCursor: 0, holdReason: null, evaluatedMilestoneIds: [], conferenceSessionGeneration: 0, notePassingTurnsSincePhase: 0, notePassingCursor: 0, notePassingReturnPhase: null, gslEmptyRounds: 0 }; }

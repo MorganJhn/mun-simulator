@@ -63,6 +63,21 @@ export function toolsAllowedForDelegation(scenario: Scenario, delegate: Delegate
   });
 }
 
+/** Denial side of toolsAllowedForDelegation WITHOUT the scenario allowlist:
+ * true only when the delegation type explicitly denies the tool or lacks a
+ * required right. A stale snapshot allowlist must never silence a turn's
+ * terminal tools — absence is not denial. */
+export function isToolBlockedForDelegation(scenario: Scenario, delegate: DelegateView, tool: ToolName, catalog?: import('./tools.js').ToolCatalogView): boolean {
+  const type = delegationTypeFor(scenario, delegate);
+  const toolName = (id: string) => catalog?.tool(id)?.name ?? (id.startsWith('core.tool.') ? id.slice('core.tool.'.length).replaceAll('-', '_') : id);
+  const denied = new Set(type.toolPolicy.deniedToolIds.map(toolName));
+  if (denied.has(tool)) return true;
+  const extensionRights = catalog?.toolByName(tool)?.requiredRights ?? [];
+  if (extensionRights.some((right) => !type.rights[right as DelegationRight])) return true;
+  const right = TOOL_RIGHTS[tool];
+  return right !== undefined && !type.rights[right];
+}
+
 export function delegatePolicyPrompt(scenario: Scenario, delegate: DelegateView): Record<string, unknown> {
   const profile = profileForDelegate(scenario, delegate);
   const type = delegationTypeFor(scenario, delegate);

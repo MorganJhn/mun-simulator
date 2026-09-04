@@ -32,3 +32,5 @@ curl -XPOST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json
 - Feed requires `delegateIds`; empty result with wrong ids is `200`, not `404` — check ids first.
 - `return_for_revision` + `approve_review` need matching task state or they `409`.
 - Position-paper submit is operator-surfaced; the delegate tool `write_position_paper` is the in-sim path — test the one your change touches.
+- Prep advances (`play_next` from the prep commandbar, spacebar) stay on the preparation view; the conference view opens only once the run phase actually leaves prep.
+- Mobile keeps the prep commandbar controls in one horizontal row (exception to the single-column mobile rule).

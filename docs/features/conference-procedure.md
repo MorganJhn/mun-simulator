@@ -11,6 +11,7 @@ Formal committee procedure: motions, GSL (speakers list), roll call, points, spe
 - participation: `GET .../opportunities`, delegate `POST .../opportunities/:id/submissions` with expectedStepSeq/Phase/Session.
 - votes-turns: `cast_vote` (procedural + substantive), `end_turn`; operator tool twins `approve_gsl`, `remove_gsl`, `recognize_gsl_speaker`, `close_roll_call` mirror the GSL/roll-call routes.
 - sessions/questions: `GET .../sessions/:sessionId/questions`.
+- activity-nudges: single-terminal-tool turns carry an `ACTIVITY_NUDGE {reason, text}` line — roll call (valid attendance ids), GSL sign-up (live speaker list + already-listed short-circuit), GSL/recognized/COTW speeches (word budget), procedural votes, directed-point answers, DR answers. Templates overridable per scenario via `prompts.nudges`; variables in `packages/scenario/src/nudges.ts`, resolvers in `application/src/execution/nudge-variables.ts`.
 
 ## How to get to it (user POV)
 

@@ -27,5 +27,12 @@ describe('nudge templates', () => {
 
   it('covers every reason in the builder list', () => {
     expect(NUDGE_REASONS.length).toBeGreaterThan(20);
+    const withDefault = new Set(Object.keys(DEFAULT_NUDGES));
+    for (const meta of NUDGE_REASONS) {
+      expect(withDefault.has(meta.reason), `${meta.reason} has no built-in default`).toBe(true);
+    }
+    for (const reason of withDefault) {
+      expect(NUDGE_REASONS.some((meta) => meta.reason === reason), `default ${reason} is not a builder reason`).toBe(true);
+    }
   });
 });

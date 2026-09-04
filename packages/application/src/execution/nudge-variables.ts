@@ -116,6 +116,12 @@ export function resolveNudgeVariables(reason: InvocationReason, ctx: NudgeContex
       vars.word_limit = wordBudget(session?.questionSeconds, rate);
       break;
     }
+    case 'draft_resolution_presentation':
+      vars.word_limit = wordBudget(
+        (ctx.state.activeSession as { presentationSeconds?: number } | null)?.presentationSeconds,
+        rate,
+      );
+      break;
   }
   return vars;
 }

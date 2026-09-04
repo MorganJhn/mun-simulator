@@ -584,7 +584,7 @@
 .conference-gate__checks li.is-current { background: var(--color-surface-subtle); }
 .conference-gate__checks li.is-current > span { border-color: var(--color-primary); color: var(--color-primary); }
 
-.journey-surface { min-height: 100%; display: grid; grid-template-rows: auto minmax(230px,.8fr) minmax(260px,1fr); background: var(--color-surface); }
+.journey-surface { min-height: 100%; display: grid; grid-template-rows: minmax(230px,1fr) auto; background: var(--color-surface); }
 .journey-surface > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; padding: 24px 28px 20px; border-bottom: 1px solid var(--color-divider); }
 .journey-surface > header span { color: var(--color-primary); font-size: 9px; font-weight: 750; letter-spacing: .1em; text-transform: uppercase; }
 .journey-surface h1 { margin: 3px 0 4px; color: var(--color-text); font-size: 22px; letter-spacing: -.035em; }
@@ -596,6 +596,12 @@
 .journey-lane { position: relative; display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border: 1px solid var(--color-divider); border-radius: 8px; background: color-mix(in srgb,var(--color-surface) 96%, var(--color-surface-subtle)); }
 .journey-lane.is-active { border-color: var(--color-border); background: var(--color-surface); box-shadow: 0 6px 18px rgba(24,31,42,.05); }
 .journey-lane[data-status="inactive"] { opacity: .88; }
+.journey-actionbar { position: sticky; bottom: 0; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 24px; border-top: 1px solid var(--color-divider); background: var(--color-surface); }
+.journey-actionbar__selection { margin-right: auto; color: var(--color-text-secondary); font-size: 11px; font-weight: 650; }
+.journey-actionbar__selection--none { color: var(--color-text-muted); font-weight: 500; }
+.journey-actionbar__note { color: var(--color-text-muted); font-size: 11px; }
+.journey-actionbar__slate { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.journey-actionbar__slate label { display: inline-flex; align-items: center; gap: 5px; color: var(--color-text-secondary); font-size: 11px; }
 .journey-lane__header { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .journey-lane__badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border: 1px solid var(--color-border); border-radius: 999px; background: var(--color-surface); color: var(--color-text-secondary); font: 650 9px var(--font-mono-canon); text-transform: uppercase; letter-spacing: .04em; }
 .journey-lane__fork { display: inline-flex; align-items: center; gap: 6px; color: var(--color-text-muted); font: 500 9px var(--font-mono-canon); }

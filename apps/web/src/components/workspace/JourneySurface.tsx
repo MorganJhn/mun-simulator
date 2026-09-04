@@ -3,7 +3,7 @@ import { ArrowRight, Check, GitBranch, LockKeyhole, RotateCcw } from 'lucide-rea
 import type { Run } from '../../types.js';
 import type { CommitteeDocumentView } from '../../types.js';
 import { apiRequest } from '../../api/client.js';
-import { useJourney, useJourneyNode, type Journey } from '../../api/journey-queries.js';
+import { useJourney, type Journey } from '../../api/journey-queries.js';
 import { queryClient } from '../../query.js';
 import { runKeys } from '../../api/query-keys.js';
 import { Button } from '../ui/button.js';
@@ -11,6 +11,8 @@ import { Button } from '../ui/button.js';
 type Branch = Journey['branches'][0];
 type Session = Journey['sessions'][0];
 
+/** Conference journey: the node graph IS the page. Everything else is one
+ * slim action bar under the graph (selection actions + boundary actions). */
 export function JourneySurface({run,documents,onLoadState}:{run:Run|undefined;documents:CommitteeDocumentView[];onLoadState:(stepSeq:number)=>void}) {
   const journey=useJourney(run?.id);
   const [selected,setSelected]=useState<string|undefined>();
@@ -26,7 +28,6 @@ export function JourneySurface({run,documents,onLoadState}:{run:Run|undefined;do
     const viaCheckpoint=data.checkpoints.find(item=>item.id===selected);
     return data.sessions.find(item=>item.id===viaCheckpoint?.scheduledSessionInstanceId);
   },[data,selected]);
-  const node=useJourneyNode(run?.id,selectedCheckpoint?.id);
   const mutate=async(kind:'continue'|'complete'|'rollback'|'voting-slate',extra:Record<string,unknown>={})=>{if(!run||!data?.activeBranchId)return;const commandId=`journey_${crypto.randomUUID()}`;setPending(kind);setError(undefined);try{// §stale-guard: the guard fields must describe the server's CURRENT
   // committed state — re-fetch run + journey at click time instead of
   // trusting render-time props (a rollback/continue just before this click
@@ -89,14 +90,22 @@ export function JourneySurface({run,documents,onLoadState}:{run:Run|undefined;do
     </div>;
   };
   const approved=documents.filter(item=>item.documentType==='draft_resolution'&&item.status==='approved');
+  const selectionName=selectedSession?tree.sessionName(selectedSession):selectedCheckpoint?(selectedCheckpoint.kind==='preparation'?'Preparation Phase':'Completed Committee Session'):null;
+  const atHold=run?.phase==='session_hold';
+  const awaitingSlate=atHold&&data.holdReason==='awaiting_voting_slate';
   return <section className="journey-surface">
-    <header><div><span>One conference · branching timelines</span><h1>Conference journey</h1><p>Completed phase boundaries are rollback points. Child timelines nest under their fork point. Inactive lanes are preserved history.</p></div><div className="journey-surface__status"><b>{data.phase.replaceAll('_',' ')}</b><span>{data.status}</span><em>Branch {tree.branchById.get(data.activeBranchId ?? '')?.ordinal ?? 1} · {data.branches.filter(b=>b.parent_branch_id!==null).length} fork{data.branches.filter(b=>b.parent_branch_id!==null).length===1?'':'s'}</em></div></header>
     <div className="journey-lanes" role="list" aria-label="Conference timeline">
       {tree.roots.map(root=>renderBranch(root,0))}
     </div>
-    <div className="journey-detail">
-      <div className="journey-detail__copy">{selectedSession?<><span>{tree.sessionName(selectedSession)}</span><h2>{selectedSession.title}</h2><p>{selectedSession.status==='complete'?'This phase is immutable and available for rollback inspection.':`${selectedSession.blocksCompleted} of ${selectedSession.blockLimit} proceeding blocks are complete.`}</p>{canLoad?<p><Button variant="outline" onClick={()=>loadStep!==undefined&&onLoadState(loadStep)}>Load State</Button></p>:null}</>:selectedCheckpoint?<><span>Rollback checkpoint</span><h2>{selectedCheckpoint.kind==='preparation'?'Preparation Phase':'Completed Committee Session'}</h2><p>{node.data?.summary?.narrative??'Rollback creates another timeline. The current outcome history remains preserved and read-only.'}</p>{node.data?.milestones?.length?<ul>{node.data.milestones.map(item=><li key={item.milestoneId}><b>{String(item.facts.title??item.milestoneId)}</b><small>{item.status.replaceAll('_',' ')}</small></li>)}</ul>:null}{node.data?.substantiveBallots?.map(ballot=><p key={ballot.id}><b>{ballot.documentId}</b> · {ballot.yesCount} yes / {ballot.noCount} no / {ballot.abstainCount} abstain · {ballot.passed?'adopted':'defeated'}</p>)}{node.data?.delegateMetrics?.length?<ul>{node.data.delegateMetrics.map(item=><li key={item.delegateId}><b>{String(item.metrics.country??item.delegateId)}</b><small>{String(item.metrics.speeches??0)} speeches</small></li>)}</ul>:null}<p><Button variant="outline" icon={<RotateCcw size={13}/>} loading={pending==='rollback'} onClick={()=>void mutate('rollback',{checkpointId:selectedCheckpoint.id})}>Create timeline from here</Button></p>{canLoad?<p><Button variant="outline" onClick={()=>loadStep!==undefined&&onLoadState(loadStep)}>Load State</Button></p>:null}</>:<><span>Journey inspector</span><h2>Select a phase</h2><p>Inspect objectives, deadlines, outcomes, and rollback boundaries.</p></>}</div>
-      <aside><span>Boundary action</span>{run?.phase==='run_complete'?<><h3>Conference complete</h3><p>This timeline is closed. Its checkpoints and outcomes remain available for inspection.</p></>:data.holdReason==='awaiting_voting_slate'?<><h3>Select the voting slate</h3><p>Only approved draft resolutions are eligible.</p>{approved.map(document=><label key={document.id}><input type="checkbox" checked={voting.includes(document.id)} onChange={(event)=>setVoting(current=>event.target.checked?[...current,document.id]:current.filter(id=>id!==document.id))}/><span>{document.id}</span></label>)}<Button disabled={!voting.length} loading={pending==='voting-slate'} icon={<LockKeyhole size={13}/>} onClick={()=>void mutate('voting-slate',{documentIds:voting})}>Lock slate</Button></>:run?.phase==='session_hold'?<><h3>{data.future.length?'Open the next session':'Complete the conference'}</h3><p>{data.future.length?'Fresh delegate conversations will start with bounded active-lineage recall.':'No scheduled Committee Sessions remain.'}</p><Button loading={pending==='continue'||pending==='complete'} icon={<ArrowRight size={13}/>} onClick={()=>void mutate(data.future.length?'continue':'complete')}>{data.future.length?'Continue to next session':'Complete conference'}</Button></>:<><h3>Session in progress</h3><p>The next checkpoint is created automatically at the configured block limit.</p></>}{error?<div className="journey-error">{error}</div>:null}</aside>
+    <div className="journey-actionbar">
+      {selectionName?<span className="journey-actionbar__selection">{selectionName}</span>:<span className="journey-actionbar__selection journey-actionbar__selection--none">Select a phase</span>}
+      {selectedCheckpoint?<Button variant="outline" icon={<RotateCcw size={13}/>} loading={pending==='rollback'} onClick={()=>void mutate('rollback',{checkpointId:selectedCheckpoint.id})}>Create timeline from here</Button>:null}
+      {canLoad?<Button variant="outline" onClick={()=>loadStep!==undefined&&onLoadState(loadStep)}>Load State</Button>:null}
+      {run?.phase==='run_complete'?<span className="journey-actionbar__note">Conference complete</span>
+      :awaitingSlate?<span className="journey-actionbar__slate">{approved.map(document=><label key={document.id}><input type="checkbox" checked={voting.includes(document.id)} onChange={(event)=>setVoting(current=>event.target.checked?[...current,document.id]:current.filter(id=>id!==document.id))}/><span>{document.id}</span></label>)}<Button disabled={!voting.length} loading={pending==='voting-slate'} icon={<LockKeyhole size={13}/>} onClick={()=>void mutate('voting-slate',{documentIds:voting})}>Lock slate</Button></span>
+      :atHold?<Button loading={pending==='continue'||pending==='complete'} icon={<ArrowRight size={13}/>} onClick={()=>void mutate(data.future.length?'continue':'complete')}>{data.future.length?'Continue to next session':'Complete conference'}</Button>
+      :null}
+      {error?<span className="journey-error">{error}</span>:null}
     </div>
   </section>;
 }

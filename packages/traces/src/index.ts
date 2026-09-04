@@ -157,6 +157,13 @@ const extractReasoning = (rawResponse: unknown): string | null => {
   const harness = asObject(body._harness);
   const harnessReasoning = harness === null ? null : asString(harness.exposed_reasoning);
   if (harnessReasoning !== null) return harnessReasoning;
+  // pi-ai adapters (openai-completions / opencode-go) return the assistant
+  // envelope {assistant:{reasoning_content}} — no choices array. Without
+  // this read, every streamed-reasoning call parses as reasoning: null and
+  // the main-stream reasoning rows silently disappear.
+  const assistant = asObject(body.assistant);
+  const assistantReasoning = assistant === null ? null : asString(assistant.reasoning_content) ?? asString(assistant.reasoning);
+  if (assistantReasoning !== null) return assistantReasoning;
   const choices = asArray(body.choices);
   if (choices !== null) {
     for (const choice of choices) {
@@ -230,6 +237,10 @@ const extractFinishReason = (rawResponse: unknown): string | null => {
   const harness = asObject(body._harness);
   const harnessReason = asString(harness?.finish_reason);
   if (harnessReason !== null) return harnessReason;
+  // pi-ai envelope: stopReason sits on the assistant block.
+  const assistant = asObject(body.assistant);
+  const assistantReason = asString(assistant?.stopReason) ?? asString(assistant?.rawStopReason);
+  if (assistantReason !== null) return assistantReason;
   const choices = asArray(body.choices);
   const first = asObject(choices?.[0]);
   return asString(first?.finish_reason);
@@ -244,6 +255,11 @@ const extractProviderRequestId = (rawResponse: unknown): string | null => {
 
 const extractModel = (rawResponse: unknown, rawRequest: unknown): string | null => {
   const body = asObject(rawResponse);
+  // pi-ai envelope: the model sits on the assistant block (body.model is
+  // absent there).
+  const assistant = asObject(body?.assistant);
+  const assistantModel = asString(assistant?.responseModel) ?? asString(assistant?.model);
+  if (assistantModel !== null) return assistantModel;
   const model = asString(body?.model);
   if (model !== null) return model;
   const request = asObject(rawRequest);

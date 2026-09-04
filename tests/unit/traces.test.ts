@@ -35,6 +35,24 @@ const deepseekRequest = {
   body: { model: 'deepseek-v4-flash', reasoning_effort: 'high', messages: [{ role: 'system', content: 'protocol' }], tools: [] },
 };
 
+/** pi-ai openai-completions envelope (opencode-go / mimo adapters): the
+ * assistant block carries reasoning_content with NO choices array. */
+const piAssistantResponse = {
+  status: 200,
+  headers: { 'content-type': 'text/event-stream' },
+  assistant: {
+    api: 'openai-completions',
+    provider: 'opencode-go',
+    model: 'mimo-v2.5',
+    responseModel: 'mimo-v2.5',
+    responseId: 'resp_1',
+    stopReason: 'toolCalls',
+    rawStopReason: 'tool_use',
+    reasoning_content: 'I need to respond to the roll call with only a submit_roll_call call.',
+    usage: { inputTokens: 100, outputTokens: 20 },
+  },
+};
+
 describe('parseMessage', () => {
   it('extracts reasoning, tool calls, usage, and ids from a real provider response', () => {
     const message = parseMessage({
@@ -74,6 +92,24 @@ describe('parseMessage', () => {
     expect(message.reasoning).toBe('Harness-copied reasoning text.');
     expect(message.providerRequestId).toBe('req_x9');
     expect(message.usage).toEqual({ inputTokens: 921, outputTokens: 47, cachedTokens: 512 });
+  });
+
+  it('reads reasoning from the pi-ai assistant envelope (no choices array)', () => {
+    const message = parseMessage({
+      id: 'pmsg_run_x_inv_del_roll_call_0',
+      session_id: 'ses_del_roll_call_1',
+      invocation_id: 'inv_3',
+      message_order: 0,
+      role: 'assistant',
+      normalized_content: '',
+      normalized_payload_json: null,
+      raw_request_json: JSON.stringify(deepseekRequest),
+      raw_response_json: JSON.stringify(piAssistantResponse),
+      created_at: '2026-07-01T00:00:00.002Z',
+    });
+    expect(message.reasoning).toBe('I need to respond to the roll call with only a submit_roll_call call.');
+    expect(message.model).toBe('mimo-v2.5');
+    expect(message.finishReason).toBe('toolCalls');
   });
 
   it('parses mock rows without reasoning or usage', () => {

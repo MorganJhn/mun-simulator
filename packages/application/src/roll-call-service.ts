@@ -21,6 +21,36 @@ export class RollCallService {
     this.store.rollCall.addResponse(sessId, delegateId, attendanceTypeId, stepId);
   }
 
+  /** Roll-call settlement: persist one response per delegate from the tool-loop
+   * answers. Live submit_roll_call calls already wrote theirs; safe/fallback
+   * answers and tool-less replies never execute, so without this canClose
+   * stays false forever and the run re-parks every advance. Answers align
+   * with delegates by index (same convention as the ballot phases). */
+  settleFromAnswers(
+    runId: string,
+    delegates: Array<{ id: string }>,
+    answers: Array<{ toolCalls?: Array<{ name?: string; arguments?: unknown }> }>,
+    stepId: string,
+  ): void {
+    const run = this.store.getRun(runId);
+    if (!run) throw new Error('Run not found');
+    const branch = this.store.timelines.activeBranch(runId);
+    const instanceId = branch ? (this.store.timelines.activeScheduledSession(runId, branch.id)?.id ?? null) : null;
+    const sessId = this.ensureForSession(runId, instanceId);
+    const responded = new Set(this.store.rollCall.listResponses(sessId).map((r) => String(r.delegate_id)));
+    const types = (this.store.scenario(runId) as unknown as { procedure?: { rollCall?: { attendanceTypes?: Array<{ id: string }> } } })
+      .procedure?.rollCall?.attendanceTypes?.map((t) => t.id) ?? [];
+    const fallback = types.includes('present') ? 'present' : (types[0] ?? 'present');
+    delegates.forEach((delegate, index) => {
+      if (responded.has(delegate.id)) return;
+      const calls = answers[index]?.toolCalls ?? [];
+      const raw = calls.find((c) => c.name === 'submit_roll_call')
+        ?.arguments as Record<string, unknown> | undefined;
+      const wanted = raw?.attendance_type_id !== undefined ? String(raw.attendance_type_id) : fallback;
+      this.store.rollCall.addResponse(sessId, delegate.id, types.includes(wanted) ? wanted : fallback, stepId);
+    });
+  }
+
   canClose(runId: string, instanceId: string | null): boolean {
     const delegates = this.store.delegates(runId);
     if (delegates.length === 0) return false;

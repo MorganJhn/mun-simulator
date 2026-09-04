@@ -714,6 +714,10 @@ export class SimulationEngine {
     const { answers, cancelled, deferred } = await this.executeParallel(delegates, run, (delegate) => this.settleConferenceAnswer(run, delegate, 'roll_call', `opp_roll_call_${run.stepSeq + 1}_${delegate.id}`, delegates.map((item) => item.id)), []);
     if (cancelled) return this.cancelledResult(run);
     if (deferred) return this.deferredResult(run);
+    // Persist votes for delegates whose answers never executed a live submit
+    // (safe/fallback answers, tool-less replies) — otherwise canClose never
+    // flips and the run re-parks here on every advance.
+    this.rollCall.settleFromAnswers(run.id, delegates, answers, `${run.id}_step_${String(run.stepSeq + 1).padStart(6, '0')}`);
     const decision = { type: 'roll_call.progress', summary: 'Roll call progress', phase: 'roll_call' as ProceduralPhase, events: [event('system', 'roll_call.progress', 'Roll call responses recorded.', null, {})] } as unknown as Parameters<typeof this.applyCommit>[2];
     const consumptions = this.executor.pendingSubmissionConsumptions(this.attempt!);
     (decision as unknown as Record<string, unknown>).effects = { ...( (decision as unknown as Record<string, unknown>).effects as Record<string, unknown> ?? {}), ...(consumptions.length > 0 ? { submissionConsumptions: consumptions } : {}) };

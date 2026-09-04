@@ -426,6 +426,7 @@ body:has(.mobile-shell) .create-delegate-row select { grid-column: 2 / -1; min-h
 .mobile-shell .roster__list { overflow: visible; }
 .mobile-shell .delegate-row { min-height: 48px; }
 .mobile-shell .pbp__controls { grid-template-columns: 1fr; }
+.mobile-shell .prep-commandbar__actions .pbp__controls { grid-template-columns: repeat(4, minmax(44px, 1fr)); }
 .mobile-shell .pbp__btn { min-height: 48px; width: 100%; }
 .mobile-shell .chair-trigger__button { min-height: 44px; }
 /* Rights toggles + GSL/rule editors: wrap, never scroll. */

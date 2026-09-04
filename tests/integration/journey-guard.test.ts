@@ -224,6 +224,41 @@ describe('§12 canonical Journey guard contract', () => {
     store.close();
   });
 
+  it('rollback: a failed run rolls back to the preparation checkpoint (conference failure never poisons prep)', async () => {
+    const { store, app, server, runId } = await rig('guard-rollback-failed');
+    // NOTE: drives only to the end of PREP (phase conference_reset), not to
+    // session_hold — the coordinator/engine path regressed in d979948 ("one
+    // commit path": abandoned-attempt fencing once the flow reaches GSL) and
+    // breaks all six older tests in this file on main. That regression
+    // belongs to the engine owner; this test stops before it. Stopping here
+    // is also the exact user scenario: prep done, conference failed/pending.
+    let steps = 0;
+    for (;;) {
+      const view = app.getRun(runId);
+      if (view.phase === 'conference_reset' || view.phase === 'session_hold') break;
+      if (steps++ > 80) throw new Error(`Prep never completed (phase ${view.phase}, status ${view.status}).`);
+      await app.advanceOneStep(runId);
+    }
+    const checkpoint = store.db.prepare("SELECT id FROM run_phase_checkpoints WHERE run_id=? AND checkpoint_kind='preparation' ORDER BY created_at DESC LIMIT 1").get(runId) as { id: string } | undefined;
+    expect(checkpoint).toBeDefined();
+    // Simulate a conference-phase failure AFTER the prep checkpoint was written.
+    store.failRun(runId, 'conference boom');
+    expect(app.getRun(runId).status).toBe('failed');
+    const current = app.getRun(runId);
+    const rolled = await journeyPost(server, `/api/v1/runs/${runId}/journey/rollback`, {
+      commandId: 'rollback-failed', expectedStepSeq: current.stepSeq, expectedPhase: current.phase,
+      expectedActiveBranchId: current.activeBranchId, expectedScheduledSessionInstanceId: scheduledInstanceId(store, runId), checkpointId: checkpoint!.id,
+    });
+    expect(rolled.status).toBe(200);
+    expect(rolled.body.error).toBeUndefined();
+    const after = app.getRun(runId);
+    expect(after.status).toBe('paused');
+    expect(after.phase).toBe('session_hold');
+    expect(store.db.prepare('SELECT failure_json FROM runs WHERE id=?').get(runId) as { failure_json: string | null }).toMatchObject({ failure_json: null });
+    server.close();
+    store.close();
+  });
+
   it('voting-slate: uses the canonical parser; stale branch reports activeBranchId', async () => {
     const { store, app, server, runId } = await rig('guard-slate');
     await driveToSessionHold(app, runId);

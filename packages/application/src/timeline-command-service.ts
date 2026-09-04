@@ -112,10 +112,12 @@ export class TimelineCommandService {
       const checkpoint = this.store.timelines.checkpoint(checkpointId);
       if (!checkpoint || checkpoint.runId !== runId) throw new NotFoundError('Checkpoint not found');
       if (this.store.timelines.activeAttemptId(runId)) throw new ConflictError('Rollback cannot begin while a step attempt is active.', 'run_busy');
-      // Any paused or quiescent running state is now valid for rollback –
-      // previously required session_hold/paused, which blocked rollback from
-      // conference_reset (running) after prep. Only failed runs are blocked.
-      if (run.status === 'failed') throw new ConflictError('Cannot rollback a failed run.', 'run_not_quiescent');
+      // Any paused, quiescent running, or FAILED state is valid for rollback:
+      // the checkpoint row + artifact manifest are durable and branch-scoped,
+      // so a conference-phase failure can never poison the prep checkpoint.
+      // Failure fields are cleared (same shared call recovery uses) since the
+      // new branch resumes paused from cloned checkpoint state.
+      this.store.clearRunFailure(runId);
       const parent = this.store.timelines.branch(checkpoint.branchId)!;
       // v2 Task 8 (§10.1): createBranch reserves the durable ordinal exactly
       const branch = this.store.timelines.createBranch({ runId, parentBranchId: parent.id, forkCheckpointId: checkpoint.id });

@@ -41,6 +41,7 @@ export interface ScenarioEditorDraft {
     assignment: string;
     preparation: string;
     conference: string;
+    nudges?: Record<string, string>;
   };
   allowedTools: ToolName[];
   runDefaults: ScenarioRunDefaults;

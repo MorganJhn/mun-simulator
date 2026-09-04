@@ -13,7 +13,9 @@ import { buildDelegateProceduralView } from '../delegate-procedural-view.js';
 import { delegatePolicyPrompt } from '../../../domain/src/scenario-policy.js';
 import { parseRoomOpportunityId } from '../../../domain/src/deliberation-room.js';
 import type { DelegateView, InvocationReason, RunView, ToolName } from '../../../contracts/src/index.js';
-import { isMandatoryInvocation } from '../../../domain/src/invocation-registry.js';
+import { isMandatoryInvocation, invocationSpec } from '../../../domain/src/invocation-registry.js';
+import { DEFAULT_NUDGES, renderNudgeTemplate } from '../../../scenario/src/nudges.js';
+import { resolveNudgeVariables } from './nudge-variables.js';
 import { buildAssignmentPrompt, buildInvocationPrompt, buildProtocolPrompt } from '../../../prompts/src/index.js';
 import type { ProviderMessage } from '../../../providers/src/index.js';
 import type { ProceduralState } from '../step-committer.js';
@@ -46,6 +48,20 @@ export class PromptContextBuilder {
     private readonly roomContext: () => RoomContextOverride,
   ) {
     this.view = new TimelineView(store, documents);
+  }
+
+  /** Scenario-overridable activity nudge (prompts.nudges) or built-in default. */
+  private buildNudge(run: RunView, delegate: DelegateView, reason: InvocationReason, allowedTools: ToolName[], state: ProceduralState): string {
+    const scenario = this.store.scenario(run.id);
+    const template = scenario.prompts.nudges?.[reason] ?? DEFAULT_NUDGES[reason];
+    if (!template) return '';
+    const mandatory = isMandatoryInvocation(reason);
+    const primaryTool = invocationSpec(reason).primaryTerminalTool ?? allowedTools[0] ?? 'end_turn';
+    const text = renderNudgeTemplate(template, resolveNudgeVariables(reason, {
+      store: this.store, run, scenario, delegate, allowedTools,
+      primaryTool, obligation: mandatory ? 'mandatory' : 'optional', state,
+    }));
+    return `ACTIVITY_NUDGE ${JSON.stringify({ reason, text })}\n\n`;
   }
 
   private lineageSummaries(run: RunView): Array<Record<string, unknown>> {
@@ -107,50 +123,9 @@ export class PromptContextBuilder {
         guidance: 'Propose a motion within these bounds; the Chair rules disallowed or out-of-bounds motions out of order.',
       })}\n\n`;
     }
-    if (reason === 'roll_call') {
-      const rollCall = scenario.procedure.rollCall;
-      const types = rollCall.attendanceTypes.map((t) => ({ id: t.id, label: t.label, canAbstain: t.canAbstain, canVote: t.canVote, description: t.description ?? '' }));
-      const validIds = rollCall.attendanceTypes.map((t) => t.id).join(', ');
-      roomContextLine += `ROLL_CALL_CONTEXT ${JSON.stringify({
-        attendanceTypes: types,
-        guidance: `Roll call is open. Respond with ONLY one submit_roll_call call using one of these attendance_type_id values: ${validIds}. That single call is your entire turn — do not read documents, send notes, or call any other tool.`,
-      })}\n\n`;
-    }
-    if (reason === 'gsl_request') {
-      // Dynamic speaker list so the delegate never has to discover it via
-      // reads: best-effort (a missing queue just yields 'none yet').
-      let speakerList = 'none yet';
-      let alreadyListed = false;
-      try {
-        const branch = this.store.timelines.activeBranch(run.id);
-        const instance = branch ? this.store.timelines.activeScheduledSession(run.id, branch.id) : undefined;
-        const queue = instance ? this.store.gsl.getQueue(run.id, (instance as unknown as { id: string }).id) : undefined;
-        if (queue) {
-          const countryById = new Map(this.store.delegates(run.id).map((d) => [d.id, d.country] as const));
-          const entries = this.store.gsl.listEntries(String((queue as unknown as { id: string }).id)) as Array<{ delegate_id: string; status: string }>;
-          const listed = entries
-            .filter((e) => e.status === 'approved' || e.status === 'pending')
-            .map((e) => countryById.get(String(e.delegate_id)) ?? String(e.delegate_id));
-          if (listed.length > 0) speakerList = listed.join(', ');
-          alreadyListed = entries.some((e) => String(e.delegate_id) === delegate.id && (e.status === 'approved' || e.status === 'pending'));
-        }
-      } catch { /* enrichment is best-effort — static guidance still applies */ }
-      roomContextLine += `GSL_CONTEXT ${JSON.stringify({
-        speakerList,
-        guidance: alreadyListed
-          ? `The General Speakers List is open and you are already on it (current list: ${speakerList}). Call end_turn now — do not call request_gsl again and do not read documents.`
-          : `The General Speakers List is open. If you wish to speak, call request_gsl now — that single call is your entire turn. The list currently holds: ${speakerList}. If you do not wish to speak, call end_turn. Do not read documents or call any other tool.`,
-      })}\n\n`;
-    }
-    if (reason === 'gsl_speech') {
-      const seconds = scenario.procedure.gsl.speakerSeconds ?? 60;
-      const rate = run.config.limits.speechRate ?? 130;
-      const targetWords = Math.floor((seconds * rate) / 60);
-      roomContextLine += `GSL_SPEECH_CONTEXT ${JSON.stringify({
-        wordLimit: targetWords,
-        guidance: `It is your turn to deliver a GSL speech. Call give_gsl_speech now with your speech text (about ${targetWords} words or fewer — longer speeches are cut off). That single call is your entire turn; do not read documents or call any other tool.`,
-      })}\n\n`;
-    }
+    // Nudges (roll_call, gsl_*, votes, speeches, points, answers) render
+    // through one helper below — scenario-overridable templates in
+    // prompts.nudges, built-in defaults in scenario/src/nudges.ts.
     // §speech-budget: the simulated speech clock is seconds of speaking time
     // (evaluateSpeech enforces targetWords = seconds × speechRate/60; >1× is
     // cut off, >2× is rejected). The delegate must be told the concrete word
@@ -205,6 +180,8 @@ export class PromptContextBuilder {
     // document guidance and rendering can never drift during a run.
     const documentTemplateContracts = this.store.documentTemplates.agentContracts(run.id);
     const state = this.store.state(run.id) as unknown as ProceduralState;
+    const nudge = this.buildNudge(run, delegate, reason, allowedTools, state);
+    if (nudge) roomContextLine += nudge;
     const lineageSummaries = this.lineageSummaries(run);
     const documentHeads = this.view.active(run.id).documents(delegate.id).slice(0, 12).map((document)=>({ id:document.id,type:document.documentType,status:document.status,editMode:document.editMode,currentRevision:document.currentRevision,sponsors:this.documents.roleDelegateIds(run.id,document.id,'sponsor'),signatories:this.documents.roleDelegateIds(run.id,document.id,'signatory') }));
     const conferenceContext = { schedule: scenario.conferenceSchedule, currentSession: state.scheduledSession ?? null, scheduleCursor: state.scheduleCursor ?? 0, priorPhaseSummaries: lineageSummaries, documentHeads };

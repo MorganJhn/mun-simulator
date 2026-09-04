@@ -58,6 +58,8 @@ export type InvocationTrace = {
   continuation: number | null;
   promptTemplateVersion: string | null;
   allowedToolNames: string[] | null;
+  /** Activity nudge the delegate's prompt carried (reason + verbatim text); null when none. */
+  nudge: { reason: string; text: string } | null;
   createdAt: string;
   messages: ParsedMessage[];
   toolCalls: ParsedToolCall[];
@@ -277,14 +279,58 @@ const extractAdapter = (rawRequest: unknown): string | null => {
   return null;
 };
 
-const parseInvocationPayload = (payloadJson: string | null): { opportunityId: string | null; continuation: number | null; promptTemplateVersion: string | null; allowedToolNames: string[] | null } => {
+const parseInvocationPayload = (payloadJson: string | null): { opportunityId: string | null; continuation: number | null; promptTemplateVersion: string | null; allowedToolNames: string[] | null; nudge: { reason: string; text: string } | null } => {
   const payload = asObject(parseJson(payloadJson));
-  if (payload === null) return { opportunityId: null, continuation: null, promptTemplateVersion: null, allowedToolNames: null };
+  if (payload === null) return { opportunityId: null, continuation: null, promptTemplateVersion: null, allowedToolNames: null, nudge: null };
+  // The invocation prompt embeds the activity nudge as an ACTIVITY_NUDGE
+  // marker in the user turn (prompt-context.ts buildNudge). Surface it so
+  // the operator stream can show the exact instructions the delegate saw.
+  let nudge: { reason: string; text: string } | null = null;
+  for (const item of asArray(payload.messages) ?? []) {
+    const message = asObject(item);
+    const content = asString(message?.content);
+    if (message === null || content === null || !content.includes('ACTIVITY_NUDGE')) continue;
+    const start = content.indexOf('{');
+    if (start === -1) continue;
+    // Brace-depth scan: the user turn continues past the JSON blob, so
+    // lastIndexOf('}') would grab the wrong closing brace.
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let end = -1;
+    for (let index = start; index < content.length; index += 1) {
+      const char = content[index];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (char === '\\') escaped = true;
+        else if (char === '"') inString = false;
+        continue;
+      }
+      if (char === '"') inString = true;
+      else if (char === '{') depth += 1;
+      else if (char === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          end = index;
+          break;
+        }
+      }
+    }
+    if (end === -1) continue;
+    const parsed = asObject(parseJson(content.slice(start, end + 1)));
+    const reason = asString(parsed?.reason);
+    const text = asString(parsed?.text);
+    if (reason !== null && text !== null) {
+      nudge = { reason, text };
+      break;
+    }
+  }
   return {
     opportunityId: asString(payload.opportunityId),
     continuation: asNumber(payload.continuation),
     promptTemplateVersion: asString(payload.promptTemplateVersion),
     allowedToolNames: asArray(payload.allowedToolNames)?.map((name) => asString(name)).filter((name): name is string => name !== null) ?? null,
+    nudge,
   };
 };
 
@@ -372,6 +418,7 @@ export function parseInvocationTraceIndexed(
     continuation: payload.continuation,
     promptTemplateVersion: payload.promptTemplateVersion,
     allowedToolNames: payload.allowedToolNames,
+    nudge: payload.nudge,
     createdAt: invocation.created_at,
     messages: parsedMessages,
     toolCalls: parsedTools,

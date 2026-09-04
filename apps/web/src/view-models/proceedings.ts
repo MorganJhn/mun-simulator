@@ -455,6 +455,7 @@ function bundleFor(
 
     reasoningRows = reasoningRowsForActivity(activityId, activityInvocations, activityTraces);
   }
+  const nudge = (traces ?? []).map((trace) => trace.nudge).find((item): item is { reason: string; text: string } => item !== null);
   return {
     id: `amb-${activityId}`,
     activityId,
@@ -467,6 +468,7 @@ function bundleFor(
     status: bundleStatus(moment.status),
     timing,
     summaryFacts: visibleActivitySummary(moment.summary),
+    ...(nudge !== undefined ? { nudge } : {}),
     toolGroups,
     toolCallCount,
     reasoningRows,

@@ -49,6 +49,8 @@ export interface MomentOperationBundle {
   timing: EventTiming;
   /** Semantic summary facts, e.g. "4 source queries · 1 result found". */
   summaryFacts: string[];
+  /** The activity nudge the delegate's prompt carried (verbatim), if any. */
+  nudge?: { reason: string; text: string } | undefined;
   /** Tool rows for full-detail mode only. */
   toolGroups: MomentToolGroup[];
   toolCallCount: number;

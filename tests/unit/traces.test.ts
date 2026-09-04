@@ -313,4 +313,27 @@ describe('parseInvocationTrace', () => {
     const inputs: TraceRowInputs = { ...baseInputs, sessions: [] };
     expect(parseRunTraces(inputs)[0]!.phase).toBeNull();
   });
+
+  it('extracts the activity nudge text from the invocation prompt payload', () => {
+    const nudge = { reason: 'roll_call', text: 'Roll call is open, France. Respond with ONLY one submit_roll_call call.' };
+    const payloadJson = JSON.stringify({
+      opportunityId: 'opp_roll_call_1',
+      continuation: 0,
+      promptTemplateVersion: 'v1',
+      allowedToolNames: ['submit_roll_call'],
+      messages: [
+        { role: 'system', content: 'protocol' },
+        { role: 'user', content: `ACTIVITY_NUDGE ${JSON.stringify(nudge)}\n\nProcedure snapshot:\n{}` },
+      ],
+    });
+    const inputs: TraceRowInputs = {
+      ...baseInputs,
+      invocations: [{ ...baseInputs.invocations[0]!, payload_json: payloadJson }],
+    };
+    expect(parseRunTraces(inputs)[0]!.nudge).toEqual(nudge);
+  });
+
+  it('leaves nudge null when the prompt carries no ACTIVITY_NUDGE marker', () => {
+    expect(parseRunTraces(baseInputs)[0]!.nudge).toBeNull();
+  });
 });

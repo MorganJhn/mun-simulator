@@ -458,6 +458,7 @@ function OperationBundleRow({ bundle, run, selected, onSelectDelegate }: {
           </span>
         </div>
         {bundle.summaryFacts.length > 0 ? <span className="stream-bundle__facts">{bundle.summaryFacts.join(' · ')}</span> : null}
+        {bundle.nudge ? <span className="stream-bundle__nudge" title={`Nudge (${bundle.nudge.reason}) sent to the delegate`}>{bundle.nudge.text}</span> : null}
         <span className="stream-bundle__meta">
           {timingLabel ? <span className="stream-bundle__timing mono">{timingLabel}</span> : null}
         </span>

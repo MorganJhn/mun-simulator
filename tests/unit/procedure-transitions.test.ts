@@ -31,4 +31,22 @@ describe('procedure transitions', () => {
     expect(() => assertTransition('run_complete', 'motion_window')).toThrow('Illegal phase transition');
     expect(() => assertTransition('run_complete', 'run_complete')).toThrow('Illegal phase transition');
   });
+  it('allows adjournment (run_complete) from any pre-closure phase', () => {
+    for (const from of ['preparation', 'preparation_review', 'conference_reset', 'roll_call', 'gsl', 'motion_validation', 'motion_ballot'] as ProceduralPhase[]) {
+      expect(() => assertTransition(from, 'run_complete')).not.toThrow();
+    }
+  });
+  it('keeps session_hold gated: only reset, voting, or completion', () => {
+    expect(() => assertTransition('session_hold', 'conference_reset')).not.toThrow();
+    expect(() => assertTransition('session_hold', 'substantive_voting')).not.toThrow();
+    expect(() => assertTransition('session_hold', 'run_complete')).not.toThrow();
+    expect(() => assertTransition('session_hold', 'roll_call')).toThrow('Illegal phase transition');
+    expect(() => assertTransition('session_hold', 'note_passing')).toThrow('Illegal phase transition');
+  });
+  it('keeps substantive_voting gated', () => {
+    expect(() => assertTransition('substantive_voting', 'session_hold')).not.toThrow();
+    expect(() => assertTransition('substantive_voting', 'run_complete')).not.toThrow();
+    expect(() => assertTransition('substantive_voting', 'note_passing')).toThrow('Illegal phase transition');
+    expect(() => assertTransition('substantive_voting', 'roll_call')).toThrow('Illegal phase transition');
+  });
 });

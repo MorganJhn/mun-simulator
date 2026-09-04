@@ -144,8 +144,10 @@ export class SimulationEngine {
         : planNextStep({ run, state, delegates: this.store.delegates(run.id), scenario: this.store.scenario(run.id), workerEpoch, retryOrdinal, ...(this.roomContext ? { rooms: this.roomContext } : {}) });
       this.attempt = this.executor.openAttempt(run, plan, { ...(opts?.workerOwner !== undefined ? { workerOwner: opts.workerOwner } : {}), ...(opts?.signal !== undefined ? { signal: opts.signal } : {}), ...(opts?.controlGate !== undefined ? { controlGate: opts.controlGate } : {}) });
       this.plan = plan;
-      // Task 3: roll_call -> gsl -> motion_window per scheduled session instance
-      const needsConferenceFlow = run.phase !== 'preparation' && run.phase !== 'preparation_review';
+      // Task 3: roll_call -> gsl -> motion_window per scheduled session instance.
+      // Operator-gated phases park the run: the hold/voting/completed states
+      // resolve through journey commands or HOLD_REQUIRED, never the auto flow.
+      const needsConferenceFlow = !['preparation', 'preparation_review', 'session_hold', 'substantive_voting', 'run_complete'].includes(run.phase);
       if (needsConferenceFlow) {
         const branch = this.store.timelines.activeBranch(runId);
         const curInstance = branch ? this.store.timelines.activeScheduledSession(runId, branch.id)?.id ?? null : null;
@@ -808,7 +810,7 @@ export class SimulationEngine {
         documentRoleChanges: [...(base.documentRoleChanges ?? []), ...staged.documentRoleChanges].sort((a,b) => `${a.delegateId}:${a.documentId}:${a.role}:${a.action}`.localeCompare(`${b.delegateId}:${b.documentId}:${b.role}:${b.action}`)),
       } };
     }
-    if(run.phase!=='preparation'&&run.phase!=='conference_reset'&&run.phase!=='note_passing'&&decision.phase!=='run_complete'){
+    if(run.phase!=='preparation'&&run.phase!=='conference_reset'&&run.phase!=='note_passing'&&run.phase!=='session_hold'&&run.phase!=='substantive_voting'&&decision.phase!=='run_complete'){
       const delegateTurns=(this.plan?.activities??[]).filter((activity)=>activity.actorId!==null&&activity.activityType!=='compact_delegate_session').length;
       if(delegateTurns>0){
         state.notePassingTurnsSincePhase=(state.notePassingTurnsSincePhase??0)+delegateTurns;

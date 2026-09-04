@@ -35,14 +35,14 @@ export function evaluateSpeech(text: string, speakerSeconds: number, wordsPerMin
   return { kind: 'publish', targetWords, published: text };
 }
 const NEXT: Record<ProceduralPhase, ProceduralPhase[]> = {
-  preparation: ['preparation', 'preparation_review', 'conference_reset'],
-  preparation_review: ['preparation', 'conference_reset'],
-  conference_reset: ['roll_call', 'motion_window'],
-  roll_call: ['roll_call', 'gsl', 'motion_window', 'note_passing', 'backroom_diplomacy', 'crisis_response'],
-  gsl: ['gsl', 'motion_window', 'note_passing', 'backroom_diplomacy', 'crisis_response'],
+  preparation: ['preparation', 'preparation_review', 'conference_reset', 'run_complete'],
+  preparation_review: ['preparation', 'conference_reset', 'run_complete'],
+  conference_reset: ['roll_call', 'motion_window', 'run_complete'],
+  roll_call: ['roll_call', 'gsl', 'motion_window', 'note_passing', 'backroom_diplomacy', 'crisis_response', 'run_complete'],
+  gsl: ['gsl', 'motion_window', 'note_passing', 'backroom_diplomacy', 'crisis_response', 'run_complete'],
   motion_window: ['motion_validation', 'session_execution', 'note_passing', 'backroom_diplomacy', 'crisis_response', 'session_hold', 'run_complete'],
-  motion_validation: ['motion_ballot', 'session_execution', 'note_passing', 'backroom_diplomacy', 'crisis_response'],
-  motion_ballot: ['motion_ballot', 'session_execution', 'note_passing', 'backroom_diplomacy', 'crisis_response'],
+  motion_validation: ['motion_ballot', 'session_execution', 'note_passing', 'backroom_diplomacy', 'crisis_response', 'run_complete'],
+  motion_ballot: ['motion_ballot', 'session_execution', 'note_passing', 'backroom_diplomacy', 'crisis_response', 'run_complete'],
   session_execution: ['session_execution', 'motion_window', 'note_passing', 'backroom_diplomacy', 'crisis_response', 'session_hold', 'run_complete'],
   note_passing: ['motion_window', 'motion_validation', 'motion_ballot', 'session_execution', 'backroom_diplomacy', 'crisis_response', 'session_hold', 'run_complete', 'roll_call', 'gsl', 'conference_reset'],
   backroom_diplomacy: ['motion_window', 'motion_validation', 'motion_ballot', 'session_execution', 'note_passing', 'crisis_response', 'session_hold', 'run_complete', 'roll_call', 'gsl', 'conference_reset'],

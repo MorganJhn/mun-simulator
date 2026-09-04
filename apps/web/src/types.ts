@@ -135,7 +135,7 @@ export type ScenarioEditorDraft = {
   procedureComponents: ProcedureComponentInstance[];
   toolPolicy: ScenarioToolPolicy;
   requiredExtensions: Array<{ id: string; version: string }>;
-  prompts: { protocol: string; assignment: string; preparation: string; conference: string };
+  prompts: { protocol: string; assignment: string; preparation: string; conference: string; nudges?: Record<string, string> };
   allowedTools: ScenarioToolName[];
   runDefaults: ScenarioRunDefaults;
   conferenceSchedule: ConferenceSchedule;

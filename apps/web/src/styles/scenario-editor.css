@@ -98,6 +98,10 @@
 .prompt-editor__meta label { font-size: 12px; font-weight: 650; }
 .prompt-editor__meta span { color: var(--text-muted); font-size: 10.5px; line-height: 1.45; }
 .prompt-editor .ui-textarea { min-height: 132px; font-family: var(--font-mono); font-size: 11.5px; line-height: 1.55; }
+.nudge-vars { grid-column: 2; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.nudge-vars__chip { font-family: var(--font-mono); font-size: 10.5px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 20px; background: var(--surface-subtle); color: var(--accent); }
+.nudge-vars__chip:hover { background: var(--surface); }
+.nudge-vars__reset { font-size: 10.5px; color: var(--text-muted); text-decoration: underline; }
 
 .resource-editor { min-height: 530px; display: grid; grid-template-columns: 190px minmax(0, 1fr); border: 1px solid var(--line); }
 .resource-editor__list { background: var(--surface-subtle); border-right: 1px solid var(--line); }
@@ -263,6 +267,7 @@
   .scenario-editor-section > header { position: static; padding: 18px; }
   .scenario-editor-section__body { padding: 20px 18px 40px; }
   .scenario-form-grid--two, .scenario-form-grid--three, .delegate-editor-row__fields, .prompt-editor, .resource-editor, .tool-policy-group, .precedence-editor__row, .scenario-defaults__schedule { grid-template-columns: 1fr; }
+  .nudge-vars { grid-column: auto; }
   .schedule-editor__grid, .dr-policy-editor { grid-template-columns: 1fr; }
   .milestone-editor { margin-left: 0; }
   .milestone-editor__row { grid-template-columns: 1fr; }

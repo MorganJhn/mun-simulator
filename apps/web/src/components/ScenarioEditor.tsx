@@ -1,11 +1,12 @@
 import { useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowLeft, BookOpen, Bot, CalendarRange, Check, ChevronRight, Download, FilePlus2, FileText, FileUp, Gavel,
-  Globe2, Library, Plus, Save, Settings2, SlidersHorizontal, Trash2, Users, Wrench,
+  Globe2, Library, MessageSquare, Plus, Save, Settings2, SlidersHorizontal, Trash2, Users, Wrench,
 } from 'lucide-react';
 import { DEFAULT_SCENARIO_RUN_DEFAULTS, normalizeScenarioRunDefaults } from '../../../../packages/scenario/src/run-defaults.js';
 import { DEFAULT_CONFERENCE_SCHEDULE, DEFAULT_DRAFT_RESOLUTION_POLICY, normalizeConferenceSchedule, normalizeDraftResolutionPolicy } from '../../../../packages/scenario/src/conference-schedule.js';
 import { DEFAULT_DELEGATION_TYPES, legacyProcedureComponents, normalizeDelegationTypes, normalizeProcedureComponents, normalizeScenarioToolPolicy } from '../../../../packages/scenario/src/extensibility.js';
+import { DEFAULT_NUDGES, NUDGE_REASONS, NUDGE_VARIABLE_CATALOG, type NudgeReasonMeta } from '../../../../packages/scenario/src/nudges.js';
 import type { DocumentTemplateView, ScenarioEditorDraft, ScenarioResourceDraft, ScenarioToolName } from '../types.js';
 import type { ExtensionCatalog } from '../../../../packages/contracts/src/extensions.js';
 import { Button, Checkbox, Field, Input, Select, Switch, Textarea } from './ui/index.js';
@@ -16,7 +17,7 @@ import { DelegationTypeEditor } from './scenario/DelegationTypeEditor.js';
 import { ProcedureComponentEditor } from './scenario/ProcedureComponentEditor.js';
 import '../styles/scenario-editor.css';
 
-type SectionId = 'brief' | 'delegates' | 'instructions' | 'resources' | 'procedure' | 'schedule' | 'defaults' | 'tools';
+type SectionId = 'brief' | 'delegates' | 'instructions' | 'nudges' | 'resources' | 'procedure' | 'schedule' | 'defaults' | 'tools';
 
 const ALL_TOOLS: ScenarioToolName[] = [
   'search_sources', 'read_source', 'read_research_bank', 'write_research_bank', 'write_position_paper', 'end_preparation',
@@ -44,6 +45,7 @@ const SECTIONS: Array<{ id: SectionId; label: string; detail: string; icon: type
   { id: 'brief', label: 'Committee brief', detail: 'Identity and research boundary', icon: Globe2 },
   { id: 'delegates', label: 'Delegations', detail: 'Roster and behavior notes', icon: Users },
   { id: 'instructions', label: 'Agent instructions', detail: 'Prompt additions by phase', icon: Bot },
+  { id: 'nudges', label: 'Activity nudges', detail: 'Per-activity delegate instructions', icon: MessageSquare },
   { id: 'resources', label: 'Resource library', detail: 'Guides, rules, and evidence', icon: Library },
   { id: 'procedure', label: 'Rules of procedure', detail: 'Motions, timing, and limits', icon: Gavel },
   { id: 'schedule', label: 'Conference schedule', detail: 'Sessions, milestones, and DR rules', icon: CalendarRange },
@@ -368,6 +370,24 @@ export function ScenarioEditor({ draft, mode, dirty, pending, error, documentTem
                 <PromptField label="Preparation instructions" detail="Controls research priorities, position-paper goals, and evidence use." value={draft.prompts.preparation} onChange={(preparation) => onChange({ ...draft, prompts: { ...draft.prompts, preparation } })} />
                 <PromptField label="Conference instructions" detail="Controls debate behavior, negotiation goals, and drafting constraints." value={draft.prompts.conference} onChange={(conference) => onChange({ ...draft, prompts: { ...draft.prompts, conference } })} />
               </div>
+            </EditorSection>
+          ) : null}
+
+          {section === 'nudges' ? (
+            <EditorSection icon={<MessageSquare size={18} />} title="Activity nudges" description="Per-activity delegate instructions with {{variables}} the engine fills in. Blank = harness default.">
+                {NUDGE_REASONS.map((meta) => (
+                  <NudgeField
+                    key={meta.reason}
+                    meta={meta}
+                    value={draft.prompts.nudges?.[meta.reason] ?? ''}
+                    defaultText={DEFAULT_NUDGES[meta.reason as keyof typeof DEFAULT_NUDGES] ?? ''}
+                    onChange={(text) => {
+                      const nudges = { ...(draft.prompts.nudges ?? {}) };
+                      if (text.trim()) nudges[meta.reason] = text; else delete nudges[meta.reason];
+                      onChange({ ...draft, prompts: { ...draft.prompts, nudges } });
+                    }}
+                  />
+                ))}
             </EditorSection>
           ) : null}
 
@@ -751,6 +771,35 @@ function EditorSection({ icon, title, description, action, children }: { icon: R
   return <section className="scenario-editor-section"><header><span className="scenario-editor-section__icon">{icon}</span><div><h1>{title}</h1><p>{description}</p></div>{action ? <div className="scenario-editor-section__action">{action}</div> : null}</header><div className="scenario-editor-section__body">{children}</div></section>;
 }
 
+function NudgeField({ meta, value, defaultText, onChange }: { meta: NudgeReasonMeta; value: string; defaultText: string; onChange: (value: string) => void }) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const id = `nudge-${meta.reason}`;
+  const vars = NUDGE_VARIABLE_CATALOG.filter((v) => v.reasons.includes(meta.reason));
+  const insertVar = (name: string): void => {
+    const el = ref.current;
+    const token = `{{${name}}}`;
+    if (!el) { onChange(`${value}${value && !value.endsWith(' ') ? ' ' : ''}${token}`); return; }
+    const start = el.selectionStart ?? value.length;
+    const end = el.selectionEnd ?? value.length;
+    onChange(`${value.slice(0, start)}${token}${value.slice(end)}`);
+    requestAnimationFrame(() => { el.focus(); el.setSelectionRange(start + token.length, start + token.length); });
+  };
+  return (
+    <div className="prompt-editor">
+      <div className="prompt-editor__meta">
+        <label htmlFor={id}>{meta.label} <small>· ends with {meta.primaryTool}</small></label>
+        <span>{meta.detail}</span>
+      </div>
+      <Textarea ref={ref} id={id} rows={4} value={value} placeholder={defaultText || 'Harness default (no custom nudge)'} onChange={(event) => onChange(event.target.value)} />
+      <div className="nudge-vars" aria-label={`Variables for ${meta.label}`}>
+        {vars.map((v) => (
+          <button key={v.name} type="button" className="nudge-vars__chip" title={v.description} onClick={() => insertVar(v.name)}>{`{{${v.name}}}`}</button>
+        ))}
+        {value ? <button type="button" className="nudge-vars__reset" onClick={() => onChange('')}>Reset to default</button> : null}
+      </div>
+    </div>
+  );
+}
 function PromptField({ label, detail, value, onChange }: { label: string; detail: string; value: string; onChange: (value: string) => void }) {
   const id = `prompt-${slug(label)}`;
   return <div className="prompt-editor"><div className="prompt-editor__meta"><label htmlFor={id}>{label}</label><span>{detail}</span></div><Textarea id={id} rows={7} value={value} placeholder="No scenario-specific addition" onChange={(event) => onChange(event.target.value)} /></div>;

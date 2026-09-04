@@ -101,7 +101,25 @@ export class TraceLifecycleService {
     return nodeId;
   }
 
-  /** §8.2: tool lifecycle events with the harness id + provider call id metadata. */
+  /** §9.5: a reasoning node per invocation — streamed thinking chunks are
+   * appended via reasoningChunk() during the call and finalized in
+   * completeReasoningNode() when the invocation completes. */
+  reasoningNode(ctx: AttemptContext, activityId: string, parentNodeId: string, invocationId: string): string {
+    this.guard(ctx);
+    return this.node(ctx, activityId, parentNodeId, this.takeOrdinal(ctx, activityId, parentNodeId), 'reasoning', 'running', 'reasoning', { invocationId });
+  }
+
+  reasoningChunk(ctx: AttemptContext, nodeId: string, ordinal: number, content: string): void {
+    this.store.appendReasoningChunk(nodeId, ordinal, content);
+  }
+
+  completeReasoningNode(ctx: AttemptContext, nodeId: string, chunks: Array<{ ordinal: number; content: string }>): void {
+    // `reasoning` is the reassembled text the UI reads directly; `chunks`
+    // keeps the per-delta segmentation for drilldown.
+    this.completeNode(ctx, nodeId, 'completed', { reasoning: chunks.map((chunk) => chunk.content).join(''), chunks });
+  }
+
+  /** §9.5: tool lifecycle events with the harness id + provider call id metadata. */
   toolEvent(run: RunView, links: ActivityLinks | undefined, invocationId: string, providerCallId: string, toolName: string, argumentsJson: unknown, eventType: 'tool.call_started' | 'tool.call_completed' | 'tool.call_failed' | 'tool.call_replayed', status: string): void {
     this.spine.emit({
       runId: run.id,

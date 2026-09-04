@@ -256,6 +256,7 @@ export class HarnessDatabase {
   activitiesForStep(runId: string, stepId: string): unknown[]  { return this.activities.activitiesForStep(runId, stepId); }
   insertTraceNode(id: string, runId: string, activityId: string, parentNodeId: string | null, ordinal: number, nodeType: string, status: string, label: string, summary: string | null, inputRefJson: string | null, outputRefJson: string | null, metadataJson: string | null, startedAt: string, completedAt: string | null): void  { return this.activities.insertTraceNode(id, runId, activityId, parentNodeId, ordinal, nodeType, status, label, summary, inputRefJson, outputRefJson, metadataJson, startedAt, completedAt); }
   traceNodeById(nodeId: string): { activity_id: string; parent_node_id: string | null; node_type: string; revision: number; label: string } | undefined  { return this.activities.traceNodeById(nodeId); }
+  appendReasoningChunk(nodeId: string, ordinal: number, content: string): void  { return this.activities.appendReasoningChunk(nodeId, ordinal, content); }
   completeTraceNode(nodeId: string, status: string, completedAt: string, outputRefJson: string | null): void  { return this.activities.completeTraceNode(nodeId, status, completedAt, outputRefJson); }
   setActiveAttempt(runId: string, attemptId: string, workerOwner: string): void  { return this.control.setActiveAttempt(runId, attemptId, workerOwner); }
   clearActiveAttempt(runId: string, attemptId: string): void  { return this.control.clearActiveAttempt(runId, attemptId); }

@@ -111,6 +111,7 @@ function responseAudit(response: ProviderResponse): { status: number; headers: R
 }
 
 function assistantAudit(message: AssistantMessage): Record<string, unknown> {
+  const thinking = message.content.filter((b) => b.type === 'thinking').map((b) => (b as { thinking?: string }).thinking ?? '').join('');
   return {
     api: message.api,
     provider: message.provider,
@@ -119,6 +120,7 @@ function assistantAudit(message: AssistantMessage): Record<string, unknown> {
     responseId: message.responseId ?? null,
     stopReason: message.stopReason,
     rawStopReason: message.rawStopReason ?? null,
+    ...(thinking ? { reasoning_content: thinking } : {}),
     usage: message.usage,
   };
 }

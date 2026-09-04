@@ -67,7 +67,7 @@ export class ProviderInvocationService {
       this.store.upsertInvocation(invocationId, run.id, delegate.id, reason, 'running', links?.attemptId ?? null, links?.activityId ?? null, JSON.stringify({ opportunityId, continuation }), new Date().toISOString());
       this.providerEvent(run, links, ctx, invocationId, 'provider.invocation_started', { reason, continuation });
     });
-    let invocationNode: string | null = null; let contextNode: string | null = null; let result: ProviderCallResult | undefined;
+    let invocationNode: string | null = null; let contextNode: string | null = null; let reasoningNode: string | null = null; let reasoningOrdinal = 0; const reasoningChunks: Array<{ ordinal: number; content: string }> = []; let result: ProviderCallResult | undefined;
     const streamOrdinals = new Map<string, number>();
     const streamBuffers = new Map<string, string>();
     const streamTimers = new Map<string, NodeJS.Timeout>();
@@ -104,7 +104,7 @@ export class ProviderInvocationService {
       // revision outside the visible message history.
       const memoryRevisions = { research: this.store.readMemory('research', run.id, delegate.id).revision, notebook: this.store.readMemory('notebook', run.id, delegate.id).revision };
       const resolvedModel = this.providerConfig?.resolveModelFor(run, delegate.id, reason) ?? run.config.provider.model;
-      const input = { runSeed: run.seed, delegateId: delegate.id, country: delegate.country, reason, continuation, opportunityId, messages: invocationMessages, allowedToolNames, model: resolvedModel, reasoningEffort: run.config.provider.reasoningEffort, signal, deadlineAt, perRequestTimeoutMs, correlationId: invocationId, maxAttempts: run.config.provider.maxAttempts ?? 3, streamingIdleTimeoutMs: (run.config.provider.streamingIdleTimeoutSeconds ?? 60) * 1000, memoryRevisions, ...(sessionPhase === 'preparation' ? { onEvent: (event: import('../../../providers/src/index.js').ProviderStreamEvent) => { const next = (streamBuffers.get(event.channel) ?? '') + event.content; streamBuffers.set(event.channel, next); if (event.channel === 'tool') { flushStream('reasoning', true); flushStream(event.channel); } else { flushStream(event.channel); if ((streamBuffers.get(event.channel) ?? '').length > 0) scheduleTimedFlush(event.channel as 'output' | 'reasoning'); } } } : {}), tools: allowedToolNames.map((name) => ({ type: 'function' as const, function: { name, strict: true, parameters: flattenUnionObjectSchema((ToolSchemas[name] ?? registry?.toolByName(name)?.manifest.inputSchema) as JsonSchema) } })) };
+      const input = { runSeed: run.seed, delegateId: delegate.id, country: delegate.country, reason, continuation, opportunityId, messages: invocationMessages, allowedToolNames, model: resolvedModel, reasoningEffort: run.config.provider.reasoningEffort, signal, deadlineAt, perRequestTimeoutMs, correlationId: invocationId, maxAttempts: run.config.provider.maxAttempts ?? 3, streamingIdleTimeoutMs: (run.config.provider.streamingIdleTimeoutSeconds ?? 60) * 1000, memoryRevisions, onEvent: (event: import('../../../providers/src/index.js').ProviderStreamEvent) => { const next = (streamBuffers.get(event.channel) ?? '') + event.content; streamBuffers.set(event.channel, next); if (event.channel === 'reasoning' && ctx && links && invocationNode) { if (!reasoningNode) reasoningNode = this.trace.reasoningNode(ctx, links.activityId, invocationNode, invocationId); this.trace.reasoningChunk(ctx, reasoningNode, reasoningOrdinal, event.content); reasoningChunks.push({ ordinal: reasoningOrdinal, content: event.content }); reasoningOrdinal += 1; } if (event.channel === 'tool') { flushStream('reasoning', true); flushStream(event.channel); } else { flushStream(event.channel); if ((streamBuffers.get(event.channel) ?? '').length > 0) scheduleTimedFlush(event.channel as 'output' | 'reasoning'); } }, tools: allowedToolNames.map((name) => ({ type: 'function' as const, function: { name, strict: true, parameters: flattenUnionObjectSchema((ToolSchemas[name] ?? registry?.toolByName(name)?.manifest.inputSchema) as JsonSchema) } })) };
       this.store.setInvocationPayload(invocationId, JSON.stringify({ opportunityId, continuation, promptTemplateVersion: PROMPT_TEMPLATE_VERSION, messages: invocationMessages, allowedToolNames }));
       assertActive(signal);
       const counted = await this.provider.countTokens({ text: JSON.stringify(input) });
@@ -123,6 +123,9 @@ export class ProviderInvocationService {
       for (const channel of ['reasoning', 'output', 'tool'] as const) flushStream(channel, true);
       if (preparationTask) this.store.preparation.addGeneratedUsage(run.id, delegate.id, preparationTask, result.usage.outputTokens);
       assertActive(signal);
+      // §39 reasoning stream: close the reasoning node with the reassembled
+      // chunk text (skipped when the model streamed no thinking).
+      if (reasoningNode && ctx && reasoningChunks.length > 0) this.trace.completeReasoningNode(ctx, reasoningNode, reasoningChunks);
       this.providerEvent(run, links, ctx, invocationId, 'provider.invocation_completed', { usage: result.usage, finishReason: result.finishReason ?? null });
       if (contextNode && ctx) this.trace.completeNode(ctx, contextNode, 'completed', { estimatedTokens, level });
       // §9.5: tool nodes are created at receipt, never pre-validated.

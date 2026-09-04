@@ -43,6 +43,19 @@ export class ActivityRepository {
 
   traceNodeById(nodeId: string): { activity_id: string; parent_node_id: string | null; node_type: string; revision: number; label: string } | undefined { return this.db.prepare('SELECT activity_id,parent_node_id,node_type,revision,label FROM activity_trace_nodes WHERE id=?').get(nodeId) as { activity_id: string; parent_node_id: string | null; node_type: string; revision: number; label: string } | undefined; }
 
+  /** §39 reasoning stream: append one streamed thinking chunk to a reasoning
+   * node's output ref (single-row read-modify-write; chunk appends are
+   * sequential within one invocation). */
+  appendReasoningChunk(nodeId: string, ordinal: number, content: string): void {
+    this.db.transaction(() => {
+      const row = this.db.prepare('SELECT output_ref_json FROM activity_trace_nodes WHERE id=?').get(nodeId) as { output_ref_json: string | null } | undefined;
+      if (!row) return;
+      const chunks = row.output_ref_json ? (JSON.parse(row.output_ref_json) as { chunks?: Array<{ ordinal: number; content: string }> }).chunks ?? [] : [];
+      chunks.push({ ordinal, content });
+      this.db.prepare('UPDATE activity_trace_nodes SET output_ref_json=? WHERE id=?').run(JSON.stringify({ chunks }), nodeId);
+    })();
+  }
+
   completeTraceNode(nodeId: string, status: string, completedAt: string, outputRefJson: string | null): void { this.db.prepare('UPDATE activity_trace_nodes SET status=?,revision=revision+1,completed_at=?,output_ref_json=? WHERE id=?').run(status, completedAt, outputRefJson, nodeId); }
 
   activityStatuses(activityIds: string[]): Array<{ id: string; status: string }> {

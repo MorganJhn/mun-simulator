@@ -1,4 +1,4 @@
-import { CirclePause, Play, Square, StepForward } from 'lucide-react';
+import { CirclePause, Square, StepForward } from 'lucide-react';
 import type { ControlAction, Run, RunControlView } from '../types.js';
 import { deriveLifecycleState, selectControlEnablement } from '../committeeWorkspace.selectors.js';
 import { Tip } from './primitives.js';
@@ -71,8 +71,7 @@ export function RunControlPanel({ run, control, pending, historical, onCommand }
           disabled={blocked || !enablement.autoRun}
           onClick={() => onCommand('start_auto')}
         >
-          <Play size={18} aria-hidden="true" />
-          <span className="sr-only">Auto-run</span>
+          AUTO
         </button>
       </Tip>
     </div>

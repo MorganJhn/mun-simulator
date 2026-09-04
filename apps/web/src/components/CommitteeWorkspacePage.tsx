@@ -236,14 +236,17 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   // button or the explicit rewind-jump loader below. The stream never walks
   // the run silently.
   // Tool rows load while full detail is active. Full detail is the default
-  // proceedings mode. §38/§39: the run-wide v1 record layer never loads for
-  // the proceedings — full-detail tool/reasoning rows come from the focused
-  // per-activity trace of EXPANDED activities. Run-wide invocations/tool
-  // calls load only for the delegate inspector and the preparation desk;
-  // run-wide traces load only for the preparation desk (§40: no polling).
-  const invocationsQ = usePrivateInvocations(delegateOpen || phaseView === 'preparation' ? runId : undefined);
-  const toolCallsQ = usePrivateToolCalls(delegateOpen || phaseView === 'preparation' ? runId : undefined);
-  const tracesQ = usePrivateTraces(phaseView === 'preparation' ? runId : undefined);
+  // proceedings mode. §agent-loop: the run-wide v1 record layer feeds every
+  // activity bundle's inline tool/reasoning rows (time-ordered, segmented by
+  // the delegate headers); the focused per-activity trace still enriches the
+  // current step with chunked live reasoning (§42 bound unchanged).
+  // §agent-loop: the proceedings stream renders every activity's tool/reasoning
+  // rows inline (run-wide v1 records feed bundleFor); the delegate inspector
+  // and preparation desk reuse the same arrays. Live runs poll traces so
+  // streamed reasoning lands without waiting for an SSE round-trip.
+  const invocationsQ = usePrivateInvocations(runId);
+  const toolCallsQ = usePrivateToolCalls(runId);
+  const tracesQ = usePrivateTraces(runId, { refetchInterval: antiEntropyPollInterval(run?.status) });
   const contextQ = usePrivateContext(selection.kind === 'delegate' ? runId : undefined);
   const chairCapabilitiesQ = useChairCapabilities(runId);
   const documentsQ = useDocuments(runId);
@@ -274,13 +277,12 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const participation = useParticipation(runId, delegates);
 
   const moments = pagedStream.moments;
-  // §38/§39: bundles are built tool-less — buildProceedings never receives
-  // the run-wide record layer. Full-detail tool/reasoning rows for EXPANDED
-  // activities are enriched in ProceedingsStream from the focused per-activity
-  // trace (useExpandedActivityToolRows), never run-wide arrays.
+  // Bundles get inline tool/reasoning rows from the run-wide record layer;
+  // the focused per-activity trace (useExpandedActivityToolRows) still
+  // enriches the current step with chunked live reasoning.
   const rawStepsVm = useMemo(
-    () => buildProceedings({ moments, delegates }),
-    [moments, delegates],
+    () => buildProceedings({ moments, delegates, invocations, toolCalls, traces }),
+    [moments, delegates, invocations, toolCalls, traces],
   );
   // Conference phase starts at step 1; preparation steps are not shown in conference view.
   const conferenceOffset = useConferenceOffset(runId, rawStepsVm);

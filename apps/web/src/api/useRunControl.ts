@@ -7,6 +7,12 @@ import { runKeys } from './query-keys.js';
 /** Run-motion command the web UI can send (v2 actions + local export). */
 export type RunCommandType = ControlAction | 'export';
 
+/** §16.4: `recover` is a REMEDIATION verb — it settles a stale/failed worker
+ * and converges to paused, never execution ("the user issues play_next or
+ * start_auto afterward"). The UI's Resume button means "make it run", so the
+ * hook follows every recover with start_auto (failed→paused→running; a
+ * merely paused run just starts). Bare recover was the resume-does-nothing
+ * bug: accepted 202, run stays paused forever. */
 /** One invalidation for everything a run command can change: the run row,
  * the registry list, the export record, and the whole workspace family
  * (prefix match covers every per-run workspace key). */
@@ -46,6 +52,16 @@ export function useRunControl(runId: string | undefined) {
             headers: { 'Idempotency-Key': commandId },
             body: JSON.stringify(body),
           });
+          // UI resume of a FAILED run: `recover` only converges failed→paused
+          // (§16) — execution must be started explicitly afterward, or the
+          // run stays paused forever. Idempotent on an already-paused run.
+          if (type === 'recover') {
+            await apiRequest(`/api/v2/runs/${targetRunId}/control`, {
+              method: 'POST',
+              headers: { 'Idempotency-Key': `${commandId}:start` },
+              body: JSON.stringify({ action: 'start_auto', executionMode: 'continuous' }),
+            });
+          }
         }
         invalidateRun(queryClient, targetRunId);
         return true;

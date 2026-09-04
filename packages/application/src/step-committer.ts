@@ -49,6 +49,8 @@ export type ProceduralState = {
   diplomacyCursor?: number;
   diplomacyReturnPhase?: Exclude<ProceduralPhase, 'preparation' | 'conference_reset' | 'backroom_diplomacy'> | null;
   gslEmptyRounds?: number;
+  /** §gsl-return: a failed ballot returned the floor to the GSL; approved speakers deliver before the motion window reopens. */
+  gslResumedFromMotions?: boolean;
   activeCrisisId?: string | null;
   activeCrisisDelegateIds?: string[];
   crisisReturnPhase?: Exclude<ProceduralPhase, 'preparation' | 'conference_reset' | 'crisis_response'> | null;

@@ -47,6 +47,14 @@ export class GslService {
     return spokenCount >= threshold;
   }
 
+  /** §gsl-return: approved delegates still waiting to deliver their speech. */
+  hasApprovedUnspoken(runId: string, instanceId: string): boolean {
+    const queue = this.store.gsl.getQueue(runId, instanceId);
+    if (!queue) return false;
+    const entries = this.store.gsl.listEntries(String(queue.id)) as Array<{ status: string }>;
+    return entries.some((e) => e.status === 'approved');
+  }
+
   overview(runId: string, instanceId: string): GslQueueView | null {
     const queue = this.store.gsl.getQueue(runId, instanceId) as unknown as { id: string; run_id: string; scheduled_session_instance_id: string; status: string } | undefined;
     if (!queue) return null;

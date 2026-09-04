@@ -225,7 +225,13 @@ export class SimulationEngine {
             this.executor.roomContextOverride = null;
             return result;
           }
-          if (this.gsl.canOpenFloor(runId, curInstance)) {
+          // §gsl-return: after a failed ballot returned the floor to the GSL,
+          // the threshold is already met but approved speakers still need to
+          // deliver — skip the threshold commit until the resume is drained,
+          // then reopen the motion window (floor stays open).
+          const resumedPending = state.gslResumedFromMotions === true && this.gsl.hasApprovedUnspoken(runId, curInstance);
+          if (state.gslResumedFromMotions === true && !resumedPending) state.gslResumedFromMotions = false;
+          if (this.gsl.canOpenFloor(runId, curInstance) && !resumedPending) {
             state.gslEmptyRounds = 0;
             const result = this.applyCommit(run, state, { type: 'gsl.threshold_reached', summary: 'GSL threshold reached', phase: 'motion_window' as ProceduralPhase, events: [event('system', 'gsl.threshold_reached', 'GSL threshold reached.', null, {})] });
             if ((result as { outcome?: string }).outcome !== 'committed') this.store.releaseRunningChairCommand(run.id);
@@ -826,7 +832,18 @@ export class SimulationEngine {
     const choices = answers.map((answer) => String(answer.toolCalls[0]?.arguments.choice ?? 'no'));
     // §9: durable session identity — see motionValidation above.
     const sessionOrdinal = this.store.identities.reserve(run.id, 'committee_session');
-    const decision = reduceBallot(run,state,delegates,choices,(id)=>this.store.get(run.id,id),this.store.scenario(run.id).procedure.fallbackCaucus,sessionOrdinal,(motion)=>this.resolvePresentationDocument(motion));
+    // §gsl-return: approved-but-unspoken GSL speakers let a failed ballot
+    // return the floor to the speakers list instead of the fallback caucus.
+    const branch = this.store.timelines.activeBranch(run.id);
+    const curInstance = branch ? this.store.timelines.activeScheduledSession(run.id, branch.id)?.id ?? null : null;
+    const queue = curInstance !== null ? this.store.gsl.getQueue(run.id, curInstance) : null;
+    const gslEntries = queue ? this.store.gsl.listEntries(String(queue.id)) as Array<{ status: string; delegate_id: string; position: number | null }> : [];
+    const approvedUnspoken = gslEntries.filter((entry) => entry.status === 'approved').sort((a, b) => (a.position ?? 99) - (b.position ?? 99)).map((entry) => entry.delegate_id);
+    const decision = reduceBallot(run,state,delegates,choices,(id)=>this.store.get(run.id,id),this.store.scenario(run.id).procedure.fallbackCaucus,sessionOrdinal,(motion)=>this.resolvePresentationDocument(motion),approvedUnspoken);
+    // §gsl-return: entering the resumed GSL; the hook skips the threshold
+    // commit while this flag is set, speech rounds drain the approved queue,
+    // and the motion window reopens (floor stays open) once drained.
+    if (decision.phase === 'gsl') state.gslResumedFromMotions = true;
     const consumptions = this.executor.pendingSubmissionConsumptions(this.attempt!);
     decision.effects = { ...(decision.effects ?? {}), participationWindowSettlements: this.executor.windowSettlementsForKinds(this.attempt!, run, ['procedural_vote'], 'settled'), ...(consumptions.length > 0 ? { submissionConsumptions: consumptions } : {}) };
     return this.applyCommit(run,state,decision);
@@ -933,4 +950,4 @@ export class SimulationEngine {
   }
 }
 
-export function initialState(): State { return { prepared: [], preparationContinuations: {}, preparationFinalizations: {}, preparationSourceReads: {}, motionIds: [], orderedMotionIds: [], motionCursor: 0, selectedMotionId: null, activeSession: null, sessionCount: 0, scheduledSession: null, scheduleCursor: 0, holdReason: null, evaluatedMilestoneIds: [], conferenceSessionGeneration: 0, notePassingTurnsSincePhase: 0, notePassingCursor: 0, notePassingReturnPhase: null, gslEmptyRounds: 0 }; }
+export function initialState(): State { return { prepared: [], preparationContinuations: {}, preparationFinalizations: {}, preparationSourceReads: {}, motionIds: [], orderedMotionIds: [], motionCursor: 0, selectedMotionId: null, activeSession: null, sessionCount: 0, scheduledSession: null, scheduleCursor: 0, holdReason: null, evaluatedMilestoneIds: [], conferenceSessionGeneration: 0, notePassingTurnsSincePhase: 0, notePassingCursor: 0, notePassingReturnPhase: null, gslEmptyRounds: 0, gslResumedFromMotions: false }; }

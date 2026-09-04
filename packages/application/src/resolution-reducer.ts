@@ -260,7 +260,7 @@ export function reduceReset(state: ProceduralState, delegates: DelegateView[]): 
   };
   return { type: 'conference.reset_completed', summary: 'conference.reset_completed', phase: 'motion_window', events: [event('system', 'conference.reset_completed', firstGeneration ? 'Preparation sessions were archived. Conference sessions started.' : 'Fresh delegate conversations started for the next scheduled Committee Session.')], effects };
 }
-export function reduceBallot(run: RunView, state: ProceduralState, delegates: DelegateView[], choices: string[], lookupMotion: (id: string) => MotionView | undefined, fallbackCaucus: { topic: string; totalDurationSeconds: number; speakerTimeSeconds: number }, sessionOrdinal: number, resolvePresentation?: (motion: MotionView) => PresentationDocumentResolution): StepDecision {
+export function reduceBallot(run: RunView, state: ProceduralState, delegates: DelegateView[], choices: string[], lookupMotion: (id: string) => MotionView | undefined, fallbackCaucus: { topic: string; totalDurationSeconds: number; speakerTimeSeconds: number }, sessionOrdinal: number, resolvePresentation?: (motion: MotionView) => PresentationDocumentResolution, approvedUnspokenGslSpeakers: string[] = []): StepDecision {
     const yes = choices.filter((choice) => choice === 'yes').length;
     const ballotId = `${run.id}_bal_${String(run.stepSeq + 1).padStart(6, '0')}`;
     const passed = yes >= requiredYes(delegates.length);
@@ -286,6 +286,14 @@ export function reduceBallot(run: RunView, state: ProceduralState, delegates: De
       const next = lookupMotion(nextId)!;
       state.selectedMotionId = next.id;
       return { type: 'motion.ballot_closed', summary: 'motion.ballot_closed', phase: 'motion_ballot', events: [...events, event('public', 'chair.ballot_result', 'The motion fails. The Chair proceeds to the next motion.')], effects: { ballots: [ballot] } };
+    }
+    // §gsl-return (spec: "if motion fails: return to gsl, same queue, next
+    // approved speaker, not cleared"): when the last motion fails but the
+    // speakers list still has approved-unspoken delegates, resume the GSL
+    // instead of opening the fallback caucus. The queue is untouched; the
+    // engine's gsl bootstrap schedules the next speech round.
+    if (approvedUnspokenGslSpeakers.length > 0) {
+      return { type: 'motion.ballot_closed', summary: 'motion.ballot_closed', phase: 'gsl', events: [...events, event('public', 'chair.ballot_result', 'The motion fails; the Chair returns to the speakers list.')], effects: { ballots: [ballot] } };
     }
     const session = openSession(run, state, { topic: fallbackCaucus.topic, totalSeconds: fallbackCaucus.totalDurationSeconds, speakerSeconds: fallbackCaucus.speakerTimeSeconds, origin: { type: 'scenario_fallback' }, suspendedPhase: run.phase }, sessionOrdinal);
     return { type: 'motion.ballot_closed', summary: 'motion.ballot_closed', phase: 'session_execution', events: [...events, event('public', 'chair.ballot_result', 'The motion fails; the Chair uses the fallback caucus.')], effects: { ballots: [ballot], sessionOpens: [{ session }] } };

@@ -68,6 +68,24 @@ describe('roll-call settlement from answers', () => {
     expect(got.get('d3')).toBe('present');
     expect(svc.canClose('r1', null)).toBe(true);
   });
+  it('canClose accepts quorum (majority) instead of full attendance', () => {
+    const store = stubStore();
+    const svc = new RollCallService(store as never);
+    store.rollCall.createSession('r1', null, 's0');
+    const sessId = store.rollCall.getOpenForRun('r1', null)!.id;
+    // 2 of 3 delegates responded: quorum (simple majority) is present.
+    store.rollCall.addResponse(sessId, 'd1', 'present', 's1');
+    store.rollCall.addResponse(sessId, 'd2', 'present', 's1');
+    expect(svc.canClose('r1', null)).toBe(true);
+  });
+  it('canClose stays false below quorum', () => {
+    const store = stubStore();
+    const svc = new RollCallService(store as never);
+    store.rollCall.createSession('r1', null, 's0');
+    const sessId = store.rollCall.getOpenForRun('r1', null)!.id;
+    store.rollCall.addResponse(sessId, 'd1', 'present', 's1');
+    expect(svc.canClose('r1', null)).toBe(false);
+  });
   it('falls back to a valid type when the answer names an unknown one', () => {
     const store = stubStore(['present_and_voting']);
     const svc = new RollCallService(store as never);

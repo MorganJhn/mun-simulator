@@ -286,6 +286,29 @@ describe('resolution reduction order', () => {
     expect(state.sessionCount).toBe(1);
   });
 
+  it('reduceBallot returns to gsl when all motions fail and approved-unspoken speakers remain', () => {
+    const run = makeRun({ phase: 'motion_ballot', seed: 'ballot-seed' });
+    const state = makeState({ motionIds: ['del_1'], orderedMotionIds: ['del_1'], motionCursor: 0, selectedMotionId: 'del_1' });
+    const delegates = makeDelegates();
+    const decision = reduceBallot(run, state, delegates, ['yes', 'yes', 'no', 'invalid'], (id) => (id === 'del_1' ? motionView() : undefined), { topic: 'Fallback', totalDurationSeconds: 15, speakerTimeSeconds: 5 }, 1, undefined, ['del_2']);
+    expect(decision.type).toBe('motion.ballot_closed');
+    expect(decision.effects?.ballots?.[0]).toMatchObject({ motionId: 'del_1', requiredYes: 3, yesCount: 2, passed: false });
+    // No motions remain, but the speakers list still has an approved-unspoken
+    // delegate: the floor returns to gsl (same queue), not the fallback caucus.
+    expect(decision.phase).toBe('gsl');
+    expect(state.activeSession).toBeNull();
+    expect(state.sessionCount).toBe(0);
+  });
+
+  it('reduceBallot opens the fallback caucus when all motions fail and the gsl queue is exhausted', () => {
+    const run = makeRun({ phase: 'motion_ballot', seed: 'ballot-seed' });
+    const state = makeState({ motionIds: ['del_1'], orderedMotionIds: ['del_1'], motionCursor: 0, selectedMotionId: 'del_1' });
+    const delegates = makeDelegates();
+    const decision = reduceBallot(run, state, delegates, ['yes', 'yes', 'no', 'invalid'], (id) => (id === 'del_1' ? motionView() : undefined), { topic: 'Fallback', totalDurationSeconds: 15, speakerTimeSeconds: 5 }, 1, undefined, []);
+    expect(decision.phase).toBe('session_execution');
+    expect(decision.effects?.sessionOpens?.[0]?.session).toMatchObject({ origin: { type: 'scenario_fallback' }, topic: 'Fallback', totalSeconds: 15 });
+  });
+
   it('reduceBallot opens a passed-motion session when the threshold is met', () => {
     const run = makeRun({ phase: 'motion_ballot', seed: 'ballot-seed' });
     const state = makeState({ motionIds: ['del_1'], orderedMotionIds: ['del_1'], motionCursor: 0, selectedMotionId: 'del_1' });

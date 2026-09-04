@@ -595,3 +595,66 @@ body:has(.mobile-shell) .ui-alert-dialog__actions .btn { flex: 1 1 140px; min-he
     white-space: nowrap;
   }
 }
+
+/* Conference control bar: mobile-only chrome (mounted by
+ * CommitteeWorkspacePage under useIsMobile) — the run-motion buttons sit in
+ * a sticky header row instead of behind the sidebar/controls sheet. */
+.mobile-shell .confbar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 52px;
+  padding: 4px 8px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.mobile-shell .confbar__status {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.mobile-shell .confbar__status-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mobile-shell .confbar__badge {
+  flex: 0 0 auto;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--danger);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 22px;
+  text-align: center;
+}
+.mobile-shell .confbar .pbp__controls {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 2px;
+}
+.mobile-shell .confbar .pbp__btn {
+  min-width: 44px;
+  min-height: 44px;
+}
+.mobile-shell .confbar__more {
+  flex: 0 0 auto;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 10px;
+}
+@media (max-height: 500px) {
+  .mobile-shell .confbar { min-height: 40px; padding-top: 2px; padding-bottom: 2px; }
+  .mobile-shell .confbar .pbp__btn,
+  .mobile-shell .confbar__more { min-width: 44px; min-height: 40px; }
+}

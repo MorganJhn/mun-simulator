@@ -47,6 +47,8 @@ import { isPreparationStep } from '../lib/conference-steps.js';
 import { useConferenceOffset } from '../lib/useConferenceOffset.js';
 import { buildSessionHistory } from '../view-models/sessionHistory.js';
 import { isParticipationOutstanding } from '../view-models/participation.js';
+import { useIsMobile } from '../lib/useIsMobile.js';
+import { ConferenceControlBar } from './ConferenceControlBar.js';
 import { inspectorSheetMeta, workspaceStatusLabel } from '../view-models/workspace.js';
 import { SessionHistoryPanel } from './workspace/SessionHistoryPanel.js';
 import { selectActivityIsHistorical, selectShouldCollapseLeftRail } from '../committeeWorkspace.selectors.js';
@@ -177,6 +179,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const desktop = useMediaQuery(DESKTOP_QUERY);
   const compact = useMediaQuery(COMPACT_QUERY);
   const narrow = useMediaQuery(NARROW_QUERY);
+  const mobile = useIsMobile();
 
   const runId = run?.id;
   const previewActivity = useCallback((activityId: string) => {
@@ -916,6 +919,21 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
         </div>
       ) : null}
       <div className="workspace-col workspace-col--center">
+        {!preparing && conferenceOperational && mobile ? (
+          <ConferenceControlBar
+            run={run}
+            control={controlQ.data}
+            pending={pending}
+            historical={cursor.mode === 'historical'}
+            status={surfaceStatus}
+            blockingCount={participation.items.filter((item) => isParticipationOutstanding(item)).length}
+            onCommand={onCommand}
+            onOpenControls={() => {
+              setControlsOpen(true);
+              closeInspector();
+            }}
+          />
+        ) : null}
         {!preparing && surface.kind !== 'proceedings' ? (
           <WorkspaceHeader
             surface={surface}

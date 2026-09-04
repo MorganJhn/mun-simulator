@@ -141,7 +141,13 @@ export class ActivityLifecycleService {
   /** §7.3: mark a planned activity skipped with a structured reason. */
   skipActivity(ctx: AttemptContext, activity: PlannedActivity, reason: 'procedure_not_applicable' | 'window_disabled' | 'time_expired' | 'actor_unavailable' | 'short_circuited' | 'context_exhausted'): void {
     const now = new Date().toISOString();
-    this.repo.updateStatus({ activityId: activity.id, status: 'skipped', completedAt: now, endedStreamSeq: null, summary: reason });
+    // short_circuited is routine bookkeeping (hold commit ended the plan
+    // early; the planner rebuilds these rows next step), so say that instead
+    // of leaking the internal reason label into the activity feed.
+    const summary = reason === 'short_circuited'
+      ? `${activity.activityType} deferred — replanned next step.`
+      : `${activity.activityType} skipped: ${reason}.`;
+    this.repo.updateStatus({ activityId: activity.id, status: 'skipped', completedAt: now, endedStreamSeq: null, summary });
     this.spine.emit({
       runId: ctx.runId,
       eventType: 'activity.skipped',
@@ -152,7 +158,7 @@ export class ActivityLifecycleService {
       activityId: activity.id,
       ...(activity.actorId ? { actorId: activity.actorId } : {}),
       status: 'skipped',
-      summary: `${activity.activityType} skipped: ${reason}.`,
+      summary,
       payload: { activityId: activity.id, activityType: activity.activityType, actorId: activity.actorId, ordinal: activity.ordinal, triggerType: activity.triggerType, reason },
     });
   }

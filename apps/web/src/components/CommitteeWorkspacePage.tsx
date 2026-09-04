@@ -890,7 +890,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
           />
         );
       case 'journey':
-        return <JourneySurface run={run} documents={documents} />;
+        return <JourneySurface run={run} documents={documents} onLoadState={(stepSeq)=>onCursorChange({mode:'historical',stepSeq})} />;
     }
   })();
 

@@ -201,6 +201,31 @@ describe('roll call + GSL e2e: conference_reset -> roll_call -> gsl(2 speaks) ->
     await app.close();
   });
 
+  it('closable roll call at advance start stages no delegate rows', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rc-noplan-'));
+    const db = new HarnessDatabase(join(dir, 'db.sqlite'));
+    const app = new HarnessApplication(db, resolve(process.cwd(), 'tests/fixtures/scenarios'), join(dir, 'exports'));
+
+    const run = await app.createRun({ scenarioId: 'paros-2024', mode: 'mock' });
+    db.db.prepare("UPDATE runs SET phase='conference_reset', status='paused' WHERE id=?").run(run.id);
+    const instance = ensureScheduledSession(db, run.id);
+
+    await app.advanceOneStep(run.id);
+    expect(db.getRun(run.id)!.phase).toBe('roll_call');
+    for (const d of db.delegates(run.id)) app.rollCall.submit(run.id, d.id, 'present');
+    expect(app.rollCall.canClose(run.id, instance.id)).toBe(true);
+
+    // Roll call is already closable: the advance must close it WITHOUT
+    // staging delegate rows it never runs (no short_circuited skips).
+    await app.advanceOneStep(run.id);
+    expect(db.getRun(run.id)!.phase).toBe('gsl');
+    const skipped = db.db.prepare("SELECT COUNT(*) AS c FROM runtime_events WHERE run_id=? AND event_type='activity.skipped'").get(run.id) as { c: number };
+    expect(skipped.c).toBe(0);
+
+    db.close();
+    await app.close();
+  });
+
   it('operator close button then advance commits gsl without fencing on unstarted plan rows', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'rc-closebtn-'));
     const db = new HarnessDatabase(join(dir, 'db.sqlite'));

@@ -139,11 +139,19 @@ export class SimulationEngine {
       this.store.rejectStaleChairCommands(run.id, run.stepSeq);
       const claimedRow = compactDelegate ? undefined : this.store.claimChairCommand(run.id, { stepSeq: run.stepSeq, phase: run.phase, activeSessionId: state.activeSession?.id ?? null });
       this.chairCommand = claimedRow ? (chairCommandView(claimedRow)) : undefined;
+      // §Phase-7b: roll call already closable → stage zero rows. The hook below
+      // closes without dispatch, so any planned row would only be skipped.
+      // Read-only pre-check; the hook stays the single writer of the close.
+      const branch = this.store.timelines.activeBranch(run.id);
+      const curInstance = branch ? this.store.timelines.activeScheduledSession(run.id, branch.id)?.id ?? null : null;
+      const rcOpen = run.phase === 'roll_call' ? this.store.rollCall.getOpenForRun(run.id, curInstance) : null;
+      const rollCallClosable = !!rcOpen && this.rollCall.canClose(run.id, curInstance);
       const plan = compactDelegate ? planCompaction(run, compactDelegate, workerEpoch, retryOrdinal) : this.chairCommand
         ? this.chairCommands.plan(this.chairCommand, { run, state, workerEpoch, retryOrdinal })
         : planNextStep({ run, state, delegates: this.store.delegates(run.id), scenario: this.store.scenario(run.id), workerEpoch, retryOrdinal, ...(this.roomContext ? { rooms: this.roomContext } : {}) });
-      this.attempt = this.executor.openAttempt(run, plan, { ...(opts?.workerOwner !== undefined ? { workerOwner: opts.workerOwner } : {}), ...(opts?.signal !== undefined ? { signal: opts.signal } : {}), ...(opts?.controlGate !== undefined ? { controlGate: opts.controlGate } : {}) });
-      this.plan = plan;
+      const stagedPlan = rollCallClosable ? { ...plan, activities: [] } : plan;
+      this.attempt = this.executor.openAttempt(run, stagedPlan, { ...(opts?.workerOwner !== undefined ? { workerOwner: opts.workerOwner } : {}), ...(opts?.signal !== undefined ? { signal: opts.signal } : {}), ...(opts?.controlGate !== undefined ? { controlGate: opts.controlGate } : {}) });
+      this.plan = stagedPlan;
       // Task 3: roll_call -> gsl -> motion_window per scheduled session instance.
       // Operator-gated phases park the run: the hold/voting/completed states
       // resolve through journey commands or HOLD_REQUIRED, never the auto flow.

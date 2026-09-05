@@ -26,7 +26,7 @@ export class InvocationRepository {
 
   invocationByActivity(runId: string, activityId: string): unknown[] { return this.db.prepare('SELECT id,reason,status,step_seq AS stepSeq,payload_json AS payloadJson,created_at AS createdAt FROM invocations WHERE run_id=? AND activity_id=? ORDER BY created_at,id').all(runId, activityId); }
 
-  listInvocations(runId: string): unknown[] { return this.db.prepare('SELECT * FROM invocations WHERE run_id=? ORDER BY created_at').all(runId); }
+  listInvocations(runId: string): unknown[] { return this.db.prepare('SELECT id,run_id,delegate_id,reason,status,step_attempt_id,activity_id,step_seq,created_at FROM invocations WHERE run_id=? ORDER BY created_at').all(runId); }
 
   traceInvocations(runId: string): unknown[] { return this.db.prepare("SELECT id,delegate_id,reason,status,CASE WHEN status='committed' THEN 'committed' WHEN status='abandoned' THEN 'abandoned' ELSE 'staged' END AS stage,step_seq,payload_json,created_at FROM invocations WHERE run_id=? ORDER BY created_at,id").all(runId); }
 
@@ -36,7 +36,7 @@ export class InvocationRepository {
 
   listProviderMessages(runId: string): unknown[] { return this.db.prepare('SELECT * FROM provider_messages WHERE run_id=? ORDER BY created_at,message_order').all(runId); }
 
-  traceMessages(runId: string): unknown[] { return this.db.prepare('SELECT id,session_id,invocation_id,message_order,role,normalized_content,normalized_payload_json,raw_request_json,raw_response_json,created_at FROM provider_messages WHERE run_id=? ORDER BY created_at,message_order,id').all(runId); }
+  traceMessages(runId: string): unknown[] { return this.db.prepare(`SELECT id,session_id,invocation_id,message_order,role,normalized_content,normalized_payload_json,CASE WHEN json_valid(raw_request_json) THEN json_object('adapter',json_extract(raw_request_json,'$.adapter'),'endpoint',json_extract(raw_request_json,'$.endpoint'),'model',json_extract(raw_request_json,'$.model'),'body',json_object('model',json_extract(raw_request_json,'$.body.model'))) ELSE NULL END AS raw_request_json,raw_response_json,created_at FROM provider_messages WHERE run_id=? ORDER BY created_at,message_order,id`).all(runId); }
 
   insertToolCall(id: string, runId: string, invocationId: string, providerCallId: string, name: string, argumentsJson: string, resultJson: string, status: string, idempotencyHash: string, stepAttemptId: string | null, activityId: string | null, recordState: 'staged' | 'committed' | 'abandoned', createdAt: string): void { this.db.prepare('INSERT INTO tool_calls(id,run_id,invocation_id,provider_call_id,name,arguments_json,result_json,status,idempotency_hash,step_attempt_id,activity_id,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(invocation_id, provider_call_id) DO NOTHING').run(id,runId,invocationId,providerCallId,name,argumentsJson,resultJson,status,idempotencyHash,stepAttemptId,activityId,recordState,createdAt); }
 

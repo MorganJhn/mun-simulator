@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import { sha256Canonical } from '../../../packages/domain/src/canonical-json.js';
 import Fastify, { type FastifyReply } from 'fastify';
 import { buildLiveUpdate, signalsFor, type HarnessApplication, type LiveUpdateEnvelope } from '../../../packages/application/src/index.js';
@@ -14,9 +15,37 @@ import { registerE2eRoutes } from './routes/e2e.js';
 import { registerRollCallRoutes } from './routes/roll-call.js';
 import { registerGslRoutes } from './routes/gsl.js';
 import type { RouteContext } from './routes/context.js';
+/** gzip the wire: run-wide record reads ship megabytes of JSON and neither
+ * Fastify nor the dev proxy compresses. Stdlib only — ineligible
+ * payloads (SSE streams, sub-1KB bodies, non-JSON) pass through untouched. */
+export const COMPRESS_MIN_BYTES = 1024;
+export function wantsGzip(acceptEncoding: unknown): boolean {
+  return typeof acceptEncoding === 'string' && acceptEncoding.split(',').some((part) => part.split(';')[0]!.trim().toLowerCase() === 'gzip');
+}
+export function compressiblePayload(contentType: unknown, byteLength: number): boolean {
+  return byteLength >= COMPRESS_MIN_BYTES && typeof contentType === 'string' && contentType.includes('application/json');
+}
 export function buildServer(app: HarnessApplication) {
   const requestedLogLevel=process.env.MUN_LOG_LEVEL??'info';const logLevel=['fatal','error','warn','info','debug','trace','silent'].includes(requestedLogLevel)?requestedLogLevel:'info';
   const server=Fastify({logger:{level:logLevel},ajv:{customOptions:{removeAdditional:false}}});
+  server.addHook('onSend', (request, reply, payload, done) => {
+    try {
+      if (typeof payload === 'string' && !reply.hasHeader('content-encoding') && wantsGzip(request.headers['accept-encoding'])) {
+        const bytes = Buffer.byteLength(payload);
+        if (compressiblePayload(reply.getHeader('content-type'), bytes)) {
+          const gzipped = gzipSync(payload);
+          if (gzipped.length < bytes) {
+            reply.header('content-encoding', 'gzip');
+            reply.header('vary', 'accept-encoding');
+            reply.removeHeader('content-length');
+            done(null, gzipped);
+            return;
+          }
+        }
+      }
+    } catch { /* fall through uncompressed */ }
+    done(null, payload);
+  });
   server.setErrorHandler((error,request,reply)=>{if(process.env.MUN_LOG_LEVEL==='debug')console.error('[api error]',(error as Error).stack??(error as Error).message);const view=toHttpError(error);reply.raw.statusCode=view.status;return reply.send({error:{code:view.code,message:view.message,request_id:request.id,details:view.details}});});
   const idempotencyKey=(request:{id:string;headers:Record<string,unknown>},reply:FastifyReply):string|undefined=>{const value=request.headers['idempotency-key'];if(typeof value==='string'&&value.trim())return value;reply.code(400).send({error:{code:'idempotency_required',message:'Provide an Idempotency-Key header for this request.',request_id:request.id,details:{}}});return undefined;};
   // Phase A: no X-MUN-View / ?view — there is no public application mode.

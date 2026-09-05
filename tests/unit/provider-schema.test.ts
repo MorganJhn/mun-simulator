@@ -10,7 +10,7 @@
 import { describe, expect, it } from 'vitest';
 import { Value } from '@sinclair/typebox/value';
 import { ToolSchemas } from '../../packages/contracts/src/index.js';
-import { flattenUnionObjectSchema, permissiveUnionObjectSchema } from '../../packages/domain/src/provider-schema.js';
+import { flattenUnionObjectSchema, flattenNestedUnionObjectSchemas, permissiveUnionObjectSchema } from '../../packages/domain/src/provider-schema.js';
 import { gateSchemaFor } from '../../packages/domain/src/tools.js';
 
 describe('§provider-schema: flattenUnionObjectSchema', () => {
@@ -97,4 +97,52 @@ describe('§provider-schema: flattenUnionObjectSchema', () => {
     const mixed = { anyOf: [{ type: 'object', properties: {}, additionalProperties: false }, { type: 'string' }] };
     expect(flattenUnionObjectSchema(mixed)).toBe(mixed);
   });
+
+  it('§step56: deep-flattens the nested document-operation union inside submit_room_turn (pi-ai strict mode)', () => {
+    // Live failure (run_0554fc9a…): pi-ai constrainedSampling rejects
+    // object-variant unions at ANY depth; submit_room_turn nests
+    // DocumentOperationSchema under document_operation_batch.operations.items.
+    const flat = flattenNestedUnionObjectSchemas(ToolSchemas.submit_room_turn as never);
+    const batch = (flat.properties as Record<string, never>).document_operation_batch as {
+      properties: { operations: { items: Record<string, unknown> } };
+    };
+    const items = batch.properties.operations.items;
+    expect(items.anyOf).toBeUndefined();
+    expect(items.type).toBe('object');
+    const opProps = items.properties as Record<string, { enum?: string[] }>;
+    expect(opProps.type?.enum).toEqual(expect.arrayContaining(['set_title', 'add_clause', 'edit_clause', 'delete_clause', 'move_clause', 'add_subclause', 'edit_subclause', 'delete_subclause', 'comment']));
+    // Merged extents from all 10 variants are present (comment's target_id etc.).
+    for (const field of ['expected_document_revision', 'title', 'clause_id', 'target_id', 'text']) {
+      expect(opProps[field], field).toBeDefined();
+    }
+    // pi-ai strict enforcer accepts the deep-flattened schema: re-run its walk.
+    expect(hasStrictObjectUnion(flat)).toBe(false);
+    // Unflattenable nested unions still pass through untouched.
+    const nested = { type: 'object', properties: { x: { anyOf: [{ type: 'object', properties: { k: { type: 'string' } } }, { type: 'object', properties: { k: { type: 'number' } } }] } } };
+    expect(flattenNestedUnionObjectSchemas(nested)).toBe(nested);
+  });
 });
+
+/** Replica of pi-ai constrained-sampling.js isStructuredSchema — true where
+ * strict mode would reject an object/array union variant. */
+function hasStrictObjectUnion(node: unknown): boolean {
+  if (typeof node !== 'object' || node === null || Array.isArray(node)) return false;
+  const s = node as Record<string, unknown>;
+  if (Array.isArray(s.anyOf)) {
+    for (const variant of s.anyOf) {
+      if (typeof variant === 'object' && variant !== null && !Array.isArray(variant)) {
+        const v = variant as Record<string, unknown>;
+        const types = typeof v.type === 'string' ? [v.type] : Array.isArray(v.type) ? v.type : [];
+        if (types.includes('object') || types.includes('array') || v.properties !== undefined || v.items !== undefined) return true;
+      }
+      if (hasStrictObjectUnion(variant)) return true;
+    }
+  }
+  if (s.items !== undefined && hasStrictObjectUnion(s.items)) return true;
+  if (typeof s.properties === 'object' && s.properties !== null) {
+    for (const value of Object.values(s.properties)) {
+      if (hasStrictObjectUnion(value)) return true;
+    }
+  }
+  return false;
+}

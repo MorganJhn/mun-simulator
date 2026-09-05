@@ -76,6 +76,17 @@ function mergePropertySchemas(schemas: JsonSchema[]): JsonSchema {
  * a const/enum with distinct values per variant — e.g. raise_motion's
  * motion_type). Returns the input unchanged when the union has no such
  * discriminator (never mangles an unflattenable schema).
+ *
+ * §step56: RECURSIVE. pi-ai strict mode ("constrainedSampling: require")
+ * rejects object-variant unions at ANY depth
+ * (constrained-sampling.js:56 — "object and array unions are unsupported"),
+ * which killed every substream_room_turn invocation client-side (live:
+ * run_0554fc9a…, both delegates, stopReason=error before any HTTP request).
+ * submit_room_turn nests DocumentOperationSchema (10 object variants keyed
+ * by `type`) under document_operation_batch.operations.items, so the old
+ * top-level-only flatten never touched it. Nested object-variant unions
+ * flatten the same way; unions without a discriminator pass through
+ * unchanged (the engine's reducer remains the semantic gate).
  */
 export function flattenUnionObjectSchema(schema: JsonSchema): JsonSchema {
   const variants = Array.isArray(schema.anyOf) ? schema.anyOf : Array.isArray(schema.oneOf) ? schema.oneOf : null;
@@ -103,7 +114,7 @@ export function flattenUnionObjectSchema(schema: JsonSchema): JsonSchema {
     for (const [name, prop] of Object.entries(variantProps)) {
       if (name === discriminator) continue;
       const existing = properties[name] as JsonSchema | undefined;
-      properties[name] = existing === undefined ? prop : mergePropertySchemas([existing, prop]);
+      properties[name] = existing === undefined ? flattenUnionObjectSchema(prop) : mergePropertySchemas([existing, flattenUnionObjectSchema(prop)]);
     }
   }
   properties[discriminator] = {
@@ -120,4 +131,22 @@ export function flattenUnionObjectSchema(schema: JsonSchema): JsonSchema {
     required: [discriminator, ...requiredInAll.filter((name) => name !== discriminator)],
     additionalProperties: false,
   };
+}
+
+/** Deep-walk a schema and flatten every nested union-of-objects in place
+ * (properties, array items). Plain-object tool schemas like submit_room_turn
+ * carry object-variant unions BELOW the root
+ * (document_operation_batch.operations.items) — those must be flattened too. */
+export function flattenNestedUnionObjectSchemas(schema: JsonSchema): JsonSchema {
+  const flattened = flattenUnionObjectSchema(schema);
+  const props = (flattened.properties ?? undefined) as Record<string, JsonSchema> | undefined;
+  if (props) {
+    for (const [name, prop] of Object.entries(props)) {
+      props[name] = flattenNestedUnionObjectSchemas(prop);
+    }
+  }
+  if (flattened.items !== undefined) {
+    flattened.items = flattenNestedUnionObjectSchemas(flattened.items as JsonSchema);
+  }
+  return flattened;
 }

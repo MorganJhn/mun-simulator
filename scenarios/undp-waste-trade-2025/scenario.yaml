@@ -199,7 +199,7 @@ procedure:
   allowed_motions: [moderated_caucus, unmoderated_caucus, present_draft_resolution]
   allow_points_of_information: false
   completion:
-    max_sessions: 2
+    max_sessions: 4
   fallback_caucus:
     topic: Extended producer responsibility and development financing for waste import infrastructure
     total_duration_seconds: 300

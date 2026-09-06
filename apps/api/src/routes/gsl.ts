@@ -1,10 +1,34 @@
 import type { FastifyInstance } from 'fastify';
+import { requireDelegateGrant } from '../../../../packages/application/src/visibility.js';
+import { appError } from '../../../../packages/application/src/errors.js';
 import type { HarnessApplication } from '../../../../packages/application/src/index.js';
 import type { RouteContext } from './context.js';
+
+/** Identity for delegate-class GSL routes is grant-derived, never
+ * body-supplied: a delegate principal must hold a grant for the acting
+ * delegate (submit_action), the operator impersonates via X-MUN-Delegate.
+ * §remediation 6 — same rule as the v2 submissions route; the legacy
+ * body-delegate fallback was a cross-delegate forgery hole. */
+function resolveActingDelegate(request: { id: string; headers: Record<string, unknown> }, runId: string, ctx: RouteContext): string {
+  const principal = ctx.principalFrom(request);
+  if (principal === null) throw appError('Authentication is required to act as a delegate.', 'principal_required');
+  const header = request.headers['x-mun-delegate'];
+  if (typeof header !== 'string' || !header.trim()) {
+    if (principal.kind === 'operator') throw appError('Provide the X-MUN-Delegate header to act as a delegate.', 'invalid_request');
+    throw appError('The principal has no delegate-control grant for the represented delegate.', 'delegate_control_forbidden');
+  }
+  const delegateId = ctx.representedDelegate(request, runId);
+  if (delegateId === undefined) throw appError('The principal has no delegate-control grant for the represented delegate.', 'delegate_control_forbidden');
+  requireDelegateGrant(principal, runId, delegateId, 'submit_action');
+  return delegateId;
+}
 
 export function registerGslRoutes(server: FastifyInstance, app: HarnessApplication, _ctx: RouteContext) {
   const ParamsSchema = { type: 'object', properties: { runId: { type: 'string' } }, required: ['runId'], additionalProperties: false };
   const RequestBodySchema = { type: 'object', properties: { delegate_id: { type: 'string' } }, additionalProperties: false };
+  // Delegate-identity routes: body carries no delegate field — identity is
+  // grant-derived (X-MUN-Delegate), never body-supplied.
+  const DelegateRequestBodySchema = { type: 'object', additionalProperties: false };
   const ApproveBodySchema = { type: 'object', properties: { delegate_id: { type: 'string' }, position: { type: 'integer', minimum: 1 }, delegateId: { type: 'string' } }, additionalProperties: false };
   const RecognizeBodySchema = { type: 'object', properties: { delegate_id: { type: 'string' }, delegateId: { type: 'string' } }, additionalProperties: false };
 
@@ -22,12 +46,9 @@ export function registerGslRoutes(server: FastifyInstance, app: HarnessApplicati
     return app.gsl.overview(runId, instanceId);
   });
 
-  server.post('/api/v1/runs/:runId/gsl/request', { config: { securityClass: 'delegate' }, schema: { params: ParamsSchema, body: RequestBodySchema } }, async (request) => {
+  server.post('/api/v1/runs/:runId/gsl/request', { config: { securityClass: 'delegate' }, schema: { params: ParamsSchema, body: DelegateRequestBodySchema } }, async (request) => {
     const { runId } = request.params as { runId: string };
-    const body = request.body as { delegate_id?: string; delegateId?: string };
-    const resolved = _ctx.representedDelegate(request as unknown as { id: string; headers: Record<string, unknown> }, runId);
-    const delegateId = resolved ?? body.delegate_id ?? body.delegateId ?? null;
-    if (!delegateId) throw Object.assign(new Error('Delegate is required'), { status: 400 });
+    const delegateId = resolveActingDelegate(request as unknown as { id: string; headers: Record<string, unknown> }, runId, _ctx);
     return { id: app.gsl.request(runId, delegateId) };
   });
 

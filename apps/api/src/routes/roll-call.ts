@@ -1,10 +1,33 @@
 import type { FastifyInstance } from 'fastify';
+import { requireDelegateGrant } from '../../../../packages/application/src/visibility.js';
+import { appError } from '../../../../packages/application/src/errors.js';
 import type { HarnessApplication } from '../../../../packages/application/src/index.js';
 import type { RouteContext } from './context.js';
 
+/** Identity for delegate-class routes is grant-derived, never body-supplied:
+ * a delegate principal must hold a grant for the acting delegate
+ * (submit_action), the operator impersonates via X-MUN-Delegate.
+ * §remediation 6 — same rule as the v2 submissions route; the legacy
+ * body-delegate fallback was a cross-delegate forgery hole. Kept local to
+ * these two route files rather than promoted into RouteContext until a
+ * third caller exists. */
+function resolveActingDelegate(request: { id: string; headers: Record<string, unknown> }, runId: string, ctx: RouteContext): string {
+  const principal = ctx.principalFrom(request);
+  if (principal === null) throw appError('Authentication is required to act as a delegate.', 'principal_required');
+  const header = request.headers['x-mun-delegate'];
+  if (typeof header !== 'string' || !header.trim()) {
+    if (principal.kind === 'operator') throw appError('Provide the X-MUN-Delegate header to act as a delegate.', 'invalid_request');
+    throw appError('The principal has no delegate-control grant for the represented delegate.', 'delegate_control_forbidden');
+  }
+  const delegateId = ctx.representedDelegate(request, runId);
+  if (delegateId === undefined) throw appError('The principal has no delegate-control grant for the represented delegate.', 'delegate_control_forbidden');
+  requireDelegateGrant(principal, runId, delegateId, 'submit_action');
+  return delegateId;
+}
+
 export function registerRollCallRoutes(server: FastifyInstance, app: HarnessApplication, _ctx: RouteContext) {
   const RollCallParamsSchema = { type: 'object', properties: { runId: { type: 'string' } }, required: ['runId'], additionalProperties: false };
-  const ResponsesBodySchema = { type: 'object', properties: { attendance_type_id: { type: 'string', minLength: 1 }, delegate_id: { type: 'string' } }, required: ['attendance_type_id'], additionalProperties: false };
+  const ResponsesBodySchema = { type: 'object', properties: { attendance_type_id: { type: 'string', minLength: 1 } }, required: ['attendance_type_id'], additionalProperties: false };
 
   server.get('/api/v1/runs/:runId/roll-call', { config: { securityClass: 'delegate' }, schema: { params: RollCallParamsSchema } }, async (request) => {
     const { runId } = request.params as { runId: string };
@@ -15,12 +38,9 @@ export function registerRollCallRoutes(server: FastifyInstance, app: HarnessAppl
 
   server.post('/api/v1/runs/:runId/roll-call/responses', { config: { securityClass: 'delegate' }, schema: { params: RollCallParamsSchema, body: ResponsesBodySchema } }, async (request) => {
     const { runId } = request.params as { runId: string };
-    const body = request.body as { attendance_type_id: string; delegate_id?: string };
-    const headers = request.headers as Record<string, unknown>;
-    // resolve represented delegate if operator impersonating, fallback to body delegate_id or auth principal
-    const resolved = _ctx.representedDelegate(request as unknown as { id: string; headers: Record<string, unknown> }, runId);
-    const delegateId = resolved ?? body.delegate_id ?? null;
-    if (!delegateId) throw Object.assign(new Error('Delegate is required'), { status: 400 });
+    const body = request.body as { attendance_type_id: string };
+    // §remediation 6: identity is grant-derived, never body-supplied.
+    const delegateId = resolveActingDelegate(request as unknown as { id: string; headers: Record<string, unknown> }, runId, _ctx);
     app.rollCall.submit(runId, delegateId, body.attendance_type_id);
     // ponytail: last attendance auto-closes and wakes coordinator -> roll_call.closed -> gsl; covers every delegate caller via this shared route
     try {

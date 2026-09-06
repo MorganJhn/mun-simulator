@@ -14,6 +14,7 @@ import { SqlitePollingPublisher } from './polling-publisher.js';
 import { SqliteRuntimeDeliveryBroker, type RuntimeDeliveryBroker } from './runtime-delivery-broker.js';
 import { StreamQueryService } from './stream-query-service.js';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from './errors.js';
+import { decideCommandReplay } from './command-replay.js';
 import type { InvocationTrace } from '../../traces/src/index.js';
 import type { ProjectionAudience, DelegateGrant } from './visibility.js';
 import type { CommitteeDocumentRevisionView, CommitteeDocumentView } from '../../domain/src/documents.js';
@@ -253,8 +254,8 @@ export class HarnessApplication {
     this.runs.applyControl(runId, action, executionMode);
   }
   /** §14.2/§14.3: accept a control intent atomically (§RunLifecycleService). */
-  acceptControl(commandId: string, runId: string, action: ControlAction, executionMode?: RunExecutionMode): void {
-    this.runs.acceptControl(commandId, runId, action, executionMode);
+  acceptControl(commandId: string, runId: string, action: ControlAction, executionMode?: RunExecutionMode) {
+    return this.runs.acceptControl(commandId, runId, action, executionMode);
   }
   /** §audit CTRL-02: the authoritative blocking state. */
   blockingStateFor(runId: string): RunBlockingState {
@@ -583,17 +584,14 @@ export class HarnessApplication {
     const request = { runId, type, ...(audience !== undefined ? { audience } : {}) };
     const record = this.store.getCommandRecord(commandId);
     if (record) {
-      const requestHash = sha256Canonical(request);
-      if (record.runId !== runId || record.type !== type || record.requestHash !== requestHash) {
-        throw new ConflictError('The Idempotency-Key belongs to a different request.', 'idempotency_conflict');
-      }
-      if (record.status === 'completed') return record.resultJson ? JSON.parse(record.resultJson) : undefined;
-      if (record.status === 'failed') {
-        const failure = record.failureJson ? (JSON.parse(record.failureJson) as { message?: string; code?: string }) : {};
+      const decision = decideCommandReplay(record, { runId, type, request }, (rec) => rec.resultJson ? JSON.parse(rec.resultJson) : undefined);
+      if (decision.kind === 'replay') return decision.result;
+      if (decision.kind === 'failed') {
+        const failure = decision.failure;
         const error = Object.assign(new Error(failure.message ?? 'The command failed.'), failure.code ? { code: failure.code } : {});
         throw error;
       }
-      return { commandId, status: record.status };
+      return { commandId, status: decision.kind === 'in_flight' ? decision.status : 'accepted' };
     }
     this.store.startCommand(commandId, runId, type, request);
     try {

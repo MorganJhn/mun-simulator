@@ -1,4 +1,3 @@
-import { sha256Canonical } from '../../../../packages/domain/src/canonical-json.js';
 import { decodeMomentCursor } from '../../../../packages/persistence/src/index.js';
 import { visibleLineageOf, visibleLineagePredicate } from '../../../../packages/persistence/src/visible-lineage.js';
 import type { FastifyInstance } from 'fastify';
@@ -155,22 +154,15 @@ export function registerV2Routes(server: FastifyInstance, app: HarnessApplicatio
     // with the same key is a no-op replay of the persisted intent.
     const key=idempotencyKey(request,reply);if(!key)return;
     const mode=body.executionMode??(body.action==='start_auto'?'continuous':undefined);
-    const commandRequest={runId,action:body.action,...(mode===undefined?{}:{executionMode:mode})};
-    // §14.1/§16.2: canonical request hash; a repeat is a no-op replay only
-    // when run, action, execution mode, AND hash all match.
-    const requestHash=sha256Canonical(commandRequest);
+    // §14.1/§remediation: the replay/conflict decision lives in the
+    // acceptance (run-lifecycle acceptControl); the route just surfaces its
+    // outcomes (202 accepted, 200 replay, 409 conflict, 400 failed).
     try {
-      const record=app.store.getCommandRecord(key);
-      if(record&&record.runId!==runId)return reply.code(409).send({error:{code:'idempotency_conflict',message:'The Idempotency-Key belongs to a different run.',request_id:request.id,details:{}}});
-      if(record&&(record.type!==`control.${body.action}`||record.requestHash!==requestHash))return reply.code(409).send({error:{code:'idempotency_conflict',message:'The Idempotency-Key belongs to a different request.',request_id:request.id,details:{}}});
-      if(record&&record.status==='completed')return reply.code(200).send(JSON.parse(record.resultJson??'null'));
-      if(record&&record.status==='failed')return reply.code(400).send({error:{code:'invalid_request',message:(JSON.parse(record.failureJson??'{}') as {message?:string}).message??'The control request failed.',request_id:request.id,details:{}}});
-      if(record)return reply.code(202).send({status:record.status});
-      // §14.2/§14.3: command record + control mutation + runtime event commit
-      // in one transaction; the command is terminal (completed) immediately.
-      app.acceptControl(key,runId,body.action,mode);
-      // §16.4: return 202 immediately; simulation continues asynchronously.
-      return reply.code(202).send({action:body.action,status:'accepted',...(mode===undefined?{}:{executionMode:mode})});
+      const outcome = app.acceptControl(key,runId,body.action,mode);
+      if (outcome.failed) return reply.code(400).send({error:{code:'invalid_request',message:outcome.failed.message??'The control request failed.',request_id:request.id,details:{}}});
+      if (outcome.replayed && outcome.result !== undefined) return reply.code(200).send(outcome.result);
+      // §16.4: 202 for a fresh acceptance or an in-flight replay.
+      return reply.code(202).send(outcome.replayed ? {status:'accepted'} : {action:body.action,status:'accepted',...(mode===undefined?{}:{executionMode:mode})});
     } catch(error){const view=toHttpError(error);reply.raw.statusCode=view.status;return reply.send({error:{code:view.code,message:view.message,request_id:request.id,details:view.details}});}
   });
   // §Phase-4/§C: substream reads are delegate-class — an authenticated

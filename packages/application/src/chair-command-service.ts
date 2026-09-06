@@ -13,6 +13,7 @@
 import type { ChairCapabilities, ChairCommandRequest, ChairCommandView, DelegateView, MotionView, ParticipationWindowKind, ProceduralPhase, ProcedureChairCommand, RunView } from '../../contracts/src/index.js';
 import type { DocumentRepository } from '../../ports/src/index.js';
 import {ConflictError, NotFoundError, ValidationError} from './errors.js';
+import { decideCommandReplay } from './command-replay.js';
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
 import { canTransitionStatus } from '../../domain/src/documents.js';
 import { sessionFromPassedMotion, type ActiveSession, type PresentationDocumentResolution } from '../../domain/src/session.js';
@@ -83,13 +84,8 @@ export class ChairCommandService {
     const state = this.store.state(runId) as ProceduralState;
     const recorded = this.store.getCommandRecord(commandId);
     if (recorded) {
-      if (recorded.runId !== runId || recorded.type !== 'chair_command') {
-        throw new ConflictError('The command id was already used for a different request.', 'idempotency_conflict');
-      }
-      if (recorded.requestHash !== sha256Canonical(request)) {
-        throw new ConflictError('The command id was already used with different content.', 'idempotency_conflict');
-      }
-      if (recorded.status === 'completed' && recorded.resultJson) return chairCommandView(JSON.parse(recorded.resultJson) as Record<string, unknown>);
+      const decision = decideCommandReplay(recorded, { runId, type: 'chair_command', request }, (record) => chairCommandView(JSON.parse(record.resultJson!) as Record<string, unknown>));
+      if (decision.kind === 'replay') return decision.result;
       const row = this.store.chairCommandRow(commandId);
       if (row) return chairCommandView(row);
       throw new ConflictError('The command record is incomplete.', 'command_record_lost');

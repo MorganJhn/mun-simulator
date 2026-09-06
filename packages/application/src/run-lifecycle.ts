@@ -22,6 +22,7 @@ import { TimelineCommandService, type TimelineGuard } from './timeline-command-s
 import { ConflictError, NotFoundError } from './errors.js';
 import type { HarnessExtensionRegistry } from '../../extensions/src/index.js';
 import { CreateRunIdempotency } from './create-run-idempotency.js';
+import { decideCommandReplay } from './command-replay.js';
 import { toExecutionError } from './execution.js';
 import type { RuntimeEventService } from './runtime-event-service.js';
 import type { ControlService } from './control-service.js';
@@ -86,14 +87,28 @@ export class RunLifecycleService {
    * transaction, and the command is terminal (completed) immediately. A
    * crash cannot leave accepted intent unapplied or a command 'running'.
    */
-  acceptControl(commandId: string, runId: string, action: ControlAction, executionMode?: RunExecutionMode): void {
+  acceptControl(commandId: string, runId: string, action: ControlAction, executionMode?: RunExecutionMode): { replayed: boolean; result?: unknown; failed?: { message?: string; code?: string | null } } {
+    // §remediation: the replay guard lives INSIDE the acceptance — a direct
+    // repeat used to die on the raw application_commands UNIQUE constraint.
+    // Same id + same request → idempotent no-op (caller decides the replay
+    // body); different content → conflict. applyControl's fresh UUIDs never
+    // hit this branch.
+    const request = { runId, action, ...(executionMode === undefined ? {} : { executionMode }) };
+    const recorded = this.store.getCommandRecord(commandId);
+    if (recorded) {
+      const decision = decideCommandReplay(recorded, { runId, type: `control.${action}`, request }, (record) => JSON.parse(record.resultJson ?? 'null'));
+      if (decision.kind === 'replay') return { replayed: true, result: decision.result };
+      if (decision.kind === 'failed') return { replayed: true, failed: decision.failure };
+      return { replayed: true }; // in-flight: nothing to re-apply.
+    }
     this.store.transaction(() => {
-      this.store.startCommand(commandId, runId, `control.${action}`, { runId, action, ...(executionMode === undefined ? {} : { executionMode }) });
+      this.store.startCommand(commandId, runId, `control.${action}`, request);
       this.control.apply(runId, action, executionMode);
       this.store.completeCommand(commandId, { action, status: 'accepted', ...(executionMode === undefined ? {} : { executionMode }) });
     });
     if (action === 'stop_now') this.coordinator.requestStop(runId);
     else this.coordinator.ensureRunning(runId);
+    return { replayed: false };
   }
 
   async createRun(input: CreateRunInput, commandId?: string, lease?: CommandReservationLease): Promise<RunView> {

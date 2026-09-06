@@ -9,9 +9,7 @@ export function usePreparationOverview<T = PreparationOverview>(run: Run | undef
     queryKey: workspaceKeys.preparation(run?.id ?? ''),
     queryFn: () => apiRequest<PreparationOverview>(`/api/v1/runs/${run?.id}/preparation`),
     enabled: Boolean(run?.id),
-    // §perf: SSE command-accepted/completion signals invalidate this key on
-    // every change; the poll is anti-entropy only (was 400ms).
-    refetchInterval: run?.phase === 'preparation' || run?.phase === 'preparation_review' ? 1_000 : false,
+    refetchInterval: run?.phase === 'preparation' || run?.phase === 'preparation_review' ? 400 : false,
     ...(options?.select ? { select: options.select } : {}),
   });
 }
@@ -36,9 +34,7 @@ export function usePreparationFeed<T = PreparationFeedPage>(run: Run | undefined
       return page;
     },
     enabled: Boolean(run?.id && selected.length),
-    // §perf: the feed merges incrementally by after-cursor; 1s anti-entropy
-    // (was 250ms) — SSE invalidation carries immediacy.
-    refetchInterval: run?.phase === 'preparation' || run?.phase === 'preparation_review' ? 1_000 : false,
+    refetchInterval: run?.phase === 'preparation' || run?.phase === 'preparation_review' ? 250 : false,
     ...(options?.select ? { select: options.select } : {}),
   });
 }

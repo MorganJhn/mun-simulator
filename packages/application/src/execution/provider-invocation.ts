@@ -56,11 +56,15 @@ function flattenedToolSchema(name: string, registry: { toolByName(name: string):
  * text would produce; anything under it is measured exactly. Per-call work
  * is O(cap), never O(history). */
 const TOKEN_COUNT_CAP_BYTES = 620_000;
-function boundedCountText(invocationMessages: ProviderMessage[], allowedToolNames: string[]): string {
+function boundedCountText(invocationMessages: ProviderMessage[], headerText: string): string {
   const parts: string[] = [];
   let bytes = 0;
   const push = (text: string): void => { parts.push(text); bytes += Buffer.byteLength(text, 'utf8') + 1; };
-  push(JSON.stringify(allowedToolNames));
+  // The header carries every non-message input field in full — scalar params
+  // AND the cached flattened tool schemas, exactly as JSON.stringify(input)
+  // serializes them — so warning/compact/hard_stop match the original count.
+  // Only the message history is newest-first bounded.
+  push(headerText);
   for (let index = invocationMessages.length - 1; index >= 0 && bytes < TOKEN_COUNT_CAP_BYTES; index -= 1) {
     push(JSON.stringify(invocationMessages[index]));
   }
@@ -140,7 +144,11 @@ export class ProviderInvocationService {
       const input = { runSeed: run.seed, delegateId: delegate.id, country: delegate.country, reason, continuation, opportunityId, messages: invocationMessages, allowedToolNames, model: resolvedModel, reasoningEffort: run.config.provider.reasoningEffort, signal, deadlineAt, perRequestTimeoutMs, correlationId: invocationId, maxAttempts: run.config.provider.maxAttempts ?? 3, streamingIdleTimeoutMs: (run.config.provider.streamingIdleTimeoutSeconds ?? 60) * 1000, memoryRevisions, onEvent: (event: import('../../../providers/src/index.js').ProviderStreamEvent) => { const next = (streamBuffers.get(event.channel) ?? '') + event.content; streamBuffers.set(event.channel, next); if (event.channel === 'reasoning' && ctx && links && invocationNode) { if (!reasoningNode) reasoningNode = this.trace.reasoningNode(ctx, links.activityId, invocationNode, invocationId); this.trace.reasoningChunk(ctx, reasoningNode, reasoningOrdinal, event.content); reasoningChunks.push({ ordinal: reasoningOrdinal, content: event.content }); reasoningOrdinal += 1; } if (event.channel === 'tool') { flushStream('reasoning', true); flushStream(event.channel); } else { flushStream(event.channel); if ((streamBuffers.get(event.channel) ?? '').length > 0) scheduleTimedFlush(event.channel as 'output' | 'reasoning'); } }, tools: allowedToolNames.map((name) => ({ type: 'function' as const, function: { name, strict: true, parameters: flattenedToolSchema(name, registry) } })) };
       this.store.setInvocationPayload(invocationId, JSON.stringify({ opportunityId, continuation, promptTemplateVersion: PROMPT_TEMPLATE_VERSION, messages: invocationMessages, allowedToolNames }));
       assertActive(signal);
-      const counted = await this.provider.countTokens({ text: boundedCountText(invocationMessages, allowedToolNames) });
+      // §audit PERF-02: header = the full input minus messages (JSON.stringify
+      // drops the onEvent function exactly as the original
+      // JSON.stringify(input) count did); messages append newest-first above.
+      const { messages: _messagesCountedSeparately, ...countHeader } = input;
+      const counted = await this.provider.countTokens({ text: boundedCountText(invocationMessages, JSON.stringify(countHeader)) });
       const estimatedTokens = counted.tokens + 8192;
       const level = contextLevel(estimatedTokens);
       this.store.saveContextTelemetry(`ctx_${invocationId}`, run.id, delegate.id, activeSession?.id ?? null, invocationId, estimatedTokens, level, 1, counted.method, links?.attemptId ?? null, links?.activityId ?? null, 'staged', new Date().toISOString());
@@ -246,47 +254,6 @@ export class ProviderInvocationService {
       const count = this.store.preparation.countSegments(run.id, delegate.id, invocationId, 'scheduler');
       this.store.preparation.appendSegment({ runId: run.id, delegateId: delegate.id, invocationId, channel: 'scheduler', ordinal: count, content, status, relativeStartMs: 0, relativeEndMs: 0 });
     };
-    // §audit PERF-02: dispatch the judge FIRST — its network I/O overlaps the
-    // synchronous task/operator/budget assembly below (better-sqlite3 never
-    // yields, so awaiting inline would idle the event loop). Awaited in §4;
-    // the guidance/failure handling there is unchanged.
-    const monitorConfig = resolveMonitorConfig({
-      mode: this.store.setting('monitor.mode')?.value,
-      everyTokens: this.store.setting('monitor.trigger.every-tokens')?.value,
-      everyPercent: this.store.setting('monitor.trigger.every-percent')?.value,
-      format: this.store.setting('monitor.llm.format')?.value,
-      prompt: this.store.setting('monitor.llm.prompt')?.value,
-    });
-    const judgeUsedTokens = summary?.generatedTokensUsed ?? 0;
-    const judgeTokenBudget = summary?.generatedTokenBudget ?? run.config.limits.preparationGeneratedTokens ?? 48_000;
-    const judgeFormat = monitorConfig.format;
-    const judgeDue = monitorConfig.mode === 'llm' && (monitorConfig.everyTokens > 0 || monitorConfig.everyPercent > 0)
-      && shouldJudgeRead(this.store.preparation.lastMonitorRead(run.id, delegate.id), judgeUsedTokens, judgeTokenBudget, monitorConfig.everyTokens, monitorConfig.everyPercent);
-    const judgePending: Promise<import('../../../providers/src/index.js').ProviderCallResult> | null = !judgeDue ? null : this.provider.complete({
-      runSeed: run.seed, delegateId: delegate.id, country: delegate.country, reason, continuation, opportunityId,
-      // §LLM-monitor: NEVER pass tools (even an empty array) — the
-      // opencode gateway treats `tools: []` + `tool_choice: auto` as
-      // tool-required mode and streams reasoning with NO content.
-      messages: [
-        { role: 'system', content: judgeSystemPrompt({ prompt: monitorConfig.prompt, format: monitorConfig.format }) },
-        {
-          role: 'user',
-          content: judgeProgressSurvey({
-            country: delegate.country, status: summary?.status ?? 'unknown', currentTask: summary?.currentTask ?? null,
-            tasks: summary?.tasks.map((task) => ({ task: task.task, focusCount: task.consecutiveFocusCount })) ?? [],
-            usedTokens: judgeUsedTokens, budget: judgeTokenBudget, sourceReads: summary?.sourceReads ?? 0, toolCalls: summary?.toolCalls ?? 0,
-            failures: summary?.failureCount ?? 0, positionPaperRevision: summary?.positionPaperRevision ?? null,
-            researchRevision: summary?.researchRevision ?? 0, notebookRevision: summary?.notebookRevision ?? 0,
-            finalizing: reason === 'preparation_finalize',
-          }),
-        },
-      ],
-      model: this.providerConfig?.resolveModelFor(run, delegate.id, 'monitor') ?? run.config.provider.model,
-      reasoningEffort: 'low', maxOutputTokens: judgeFormat === 'freeform' ? 600 : 400, correlationId: `${invocationId}-judge`,
-      signal: ctx?.signal ?? new AbortController().signal,
-      deadlineAt: ctx?.deadlineAt ?? Date.now() + run.config.provider.opportunityTimeoutSeconds * 1000,
-      perRequestTimeoutMs: Math.min(run.config.provider.timeoutSeconds * 1000, 30_000), maxAttempts: 1,
-    });
     // 1) Select the preparation task — accounting (per-task tokens, focus
     // counts, opportunity counts) and delegate status in EVERY mode.
     const selection = choosePreparationTask(summary?.tasks ?? [], summary?.currentTask ?? null);
@@ -322,9 +289,64 @@ export class ProviderInvocationService {
     // delegate — deterministic (default) = the built-in task alternator
     // below; llm = an LLM judge nudges the delegate when a trigger rule
     // fires (every N tokens, every N% of the budget).
+    // §audit PERF-02: the judge is dispatched AFTER task/operator/budget
+    // setup — those store writes can throw, and dispatching before them left
+    // an orphaned judge promise (unhandled rejection) on setup failure.
+    // Model resolution is inside the dispatch try so a sync throw records
+    // mm.read.failed instead of failing the delegate. Dispatched here,
+    // awaited below, so judge flight still overlaps the read assembly.
+    const monitorConfig = resolveMonitorConfig({
+      mode: this.store.setting('monitor.mode')?.value,
+      everyTokens: this.store.setting('monitor.trigger.every-tokens')?.value,
+      everyPercent: this.store.setting('monitor.trigger.every-percent')?.value,
+      format: this.store.setting('monitor.llm.format')?.value,
+      prompt: this.store.setting('monitor.llm.prompt')?.value,
+    });
+    const markJudgeFailed = (error: unknown): void => {
+      this.store.preparation.appendSegment({ runId: run.id, delegateId: delegate.id, invocationId, channel: 'lifecycle', ordinal: 0, content: `mm.read.failed=${error instanceof Error ? error.message.slice(0, 160) : String(error)}`, status: 'recorded', relativeStartMs: 0, relativeEndMs: 0 });
+    };
+    let judgePending: Promise<import('../../../providers/src/index.js').ProviderCallResult> | null = null;
+    if (monitorConfig.mode === 'llm' && (monitorConfig.everyTokens > 0 || monitorConfig.everyPercent > 0)) {
+      const lastRead = this.store.preparation.lastMonitorRead(run.id, delegate.id);
+      if (shouldJudgeRead(lastRead, usedTokens, tokenBudget, monitorConfig.everyTokens, monitorConfig.everyPercent)) {
+        const judgeFormat = monitorConfig.format;
+        try {
+          const judgeModel = this.providerConfig?.resolveModelFor(run, delegate.id, 'monitor') ?? run.config.provider.model;
+          judgePending = this.provider.complete({
+            runSeed: run.seed, delegateId: delegate.id, country: delegate.country, reason, continuation, opportunityId,
+            // §LLM-monitor: NEVER pass tools (even an empty array) — the
+            // opencode gateway treats `tools: []` + `tool_choice: auto` as
+            // tool-required mode and streams reasoning with NO content.
+            messages: [
+              { role: 'system', content: judgeSystemPrompt({ prompt: monitorConfig.prompt, format: monitorConfig.format }) },
+              {
+                role: 'user',
+                content: judgeProgressSurvey({
+                  country: delegate.country, status: summary?.status ?? 'unknown', currentTask: summary?.currentTask ?? null,
+                  tasks: summary?.tasks.map((task) => ({ task: task.task, focusCount: task.consecutiveFocusCount })) ?? [],
+                  usedTokens, budget: tokenBudget, sourceReads: summary?.sourceReads ?? 0, toolCalls: summary?.toolCalls ?? 0,
+                  failures: summary?.failureCount ?? 0, positionPaperRevision: summary?.positionPaperRevision ?? null,
+                  researchRevision: summary?.researchRevision ?? 0, notebookRevision: summary?.notebookRevision ?? 0,
+                  finalizing: reason === 'preparation_finalize',
+                }),
+              },
+            ],
+            model: judgeModel,
+            reasoningEffort: 'low', maxOutputTokens: judgeFormat === 'freeform' ? 600 : 400, correlationId: `${invocationId}-judge`,
+            signal: ctx?.signal ?? new AbortController().signal,
+            deadlineAt: ctx?.deadlineAt ?? Date.now() + run.config.provider.opportunityTimeoutSeconds * 1000,
+            perRequestTimeoutMs: Math.min(run.config.provider.timeoutSeconds * 1000, 30_000), maxAttempts: 1,
+          });
+        } catch (error) {
+          // Dispatch-time failure (e.g. judge model resolution) is a failed
+          // read, not a delegate failure — same handling as a judge rejection.
+          markJudgeFailed(error);
+        }
+      }
+    }
     let guidance: string | null = null;
     if (judgePending !== null) {
-        const readPoint = monitorReadPoint(judgeUsedTokens, judgeTokenBudget);
+        const readPoint = monitorReadPoint(usedTokens, tokenBudget);
         try {
           const judge = await judgePending;
           const nudge = judge.content.trim();
@@ -342,7 +364,7 @@ export class ProviderInvocationService {
           // Judge failure is not a delegate failure — deterministic guidance
           // is used instead and the operator sees the read that was
           // attempted.
-          this.store.preparation.appendSegment({ runId: run.id, delegateId: delegate.id, invocationId, channel: 'lifecycle', ordinal: 0, content: `mm.read.failed=${error instanceof Error ? error.message.slice(0, 160) : String(error)}`, status: 'recorded', relativeStartMs: 0, relativeEndMs: 0 });
+          markJudgeFailed(error);
         }
     }
     // 5) Guidance: LLM mode suppresses deterministic focus — only the

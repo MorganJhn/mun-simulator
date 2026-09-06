@@ -43,6 +43,9 @@ export type ParsedToolCall = {
   result: unknown;
   status: string;
   createdAt: string;
+  /** Stream-view summary of the result (set by projectStreamTraces); the
+   * full view derives it client-side from `result` instead. */
+  summary?: string | undefined;
 };
 
 export type InvocationTrace = {
@@ -474,4 +477,76 @@ export function parseRunTraces(inputs: TraceRowInputs): InvocationTrace[] {
     ));
   }
   return traces;
+}
+
+/** One-line summary of a tool result, derived from the recorded payload only.
+// ponytail: rule set mirrors the web toolSummaryFor
+// (apps/web/src/committeeWorkspace.model.ts) — the stream view ships the
+// summary string so both agree; change both together. */
+export function summarizeToolValue(result: unknown, toolName: string): string | undefined {
+  if (result === null || result === undefined || typeof result !== 'object') return undefined;
+  const record = result as { ok?: unknown; data?: unknown; error?: { message?: unknown } };
+  if (record.ok === false) {
+    const message = typeof record.error?.message === 'string' ? record.error.message : undefined;
+    if (!message) return 'Operation failed';
+    return message.length > 140 ? `${message.slice(0, 140)}…` : message;
+  }
+  const data = record.data as Record<string, unknown> | undefined;
+  if (data && typeof data === 'object') {
+    if (Array.isArray(data.notes)) return `Retrieved ${data.notes.length} ${data.notes.length === 1 ? 'note' : 'notes'}`;
+    if (Array.isArray(data.events)) return `Read ${data.events.length} transcript ${data.events.length === 1 ? 'event' : 'events'}`;
+    if (Array.isArray(data.results)) return `Found ${data.results.length} ${data.results.length === 1 ? 'source' : 'sources'}`;
+    if (typeof data.revision === 'number') {
+      if (typeof data.codePoints === 'number') return `Staged revision ${data.revision} · ${data.codePoints} code points`;
+      return `Revision ${data.revision}`;
+    }
+    if (typeof data.title === 'string') return `Read "${data.title}"`;
+    if (data.phase !== undefined) return 'Inspected committee state';
+    if (data.staged === true) return 'Staged for the committee record';
+  }
+  return TERMINAL_TOOL_SUMMARIES[toolName];
+}
+
+const TERMINAL_TOOL_SUMMARIES: Record<string, string> = {
+  give_speech: 'Speech submitted for the record',
+  cast_vote: 'Vote submitted',
+  request_floor: 'Floor request submitted',
+  raise_motion: 'Motion submitted',
+  raise_point: 'Point raised',
+  answer_point: 'Point answered',
+  end_turn: 'Turn ended',
+  end_preparation: 'Preparation ended',
+};
+
+/** JSON-string entry point with the web toolSummaryFor semantics: unparsable
+ * or empty input yields undefined (never a throw). */
+export function summarizeToolResult(resultJson: string, toolName: string): string | undefined {
+  if (resultJson === '') return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(resultJson) as unknown;
+  } catch {
+    return undefined;
+  }
+  return summarizeToolValue(parsed, toolName);
+}
+
+/** Stream view of run-wide traces: everything the main proceedings stream
+ * renders (reasoning text, tool atoms + summaries, nudges) and nothing it
+ * doesn't (message content, tool arguments/results, allowed tools, context).
+ * Returns InvocationTrace[] so stream consumers keep their types; detail
+ * surfaces (Diagnostics, preparation desk) keep fetching the full view. */
+export function projectStreamTraces(traces: InvocationTrace[]): InvocationTrace[] {
+  return traces.map((trace) => ({
+    ...trace,
+    allowedToolNames: null,
+    context: null,
+    messages: trace.messages.map((message) => ({ ...message, content: '', toolCallIds: [] })),
+    toolCalls: trace.toolCalls.map((call) => ({
+      ...call,
+      arguments: {},
+      result: null,
+      summary: summarizeToolValue(call.result, call.name),
+    })),
+  }));
 }

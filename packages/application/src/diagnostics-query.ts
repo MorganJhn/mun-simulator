@@ -7,7 +7,7 @@ import { readdirSync } from 'node:fs';
 import { HarnessDatabase, SqliteTraceRepository } from '../../persistence/src/index.js';
 import { invalidateScenarioCache, loadScenario, saveScenarioDraft, scenarioToEditorDraft, validateScenarioExtensionReferences, type ConferenceSchedule, type DelegationTypeDefinition, type DraftResolutionPolicy, type ProcedureComponentInstance, type ScenarioEditorDraft, type ScenarioRunDefaults, type ScenarioToolPolicy } from '../../scenario/src/index.js';
 import type { HarnessExtensionRegistry } from '../../extensions/src/registry.js';
-import { parseRunTraces, type InvocationTrace } from '../../traces/src/index.js';
+import { parseRunTraces, projectStreamTraces, type InvocationTrace } from '../../traces/src/index.js';
 import { activityView, attemptView, contextView, invocationView, randomDrawView, runtimeEventView, stepView } from './view-models.js';
 import { ConflictError, NotFoundError, ValidationError } from './errors.js';
 
@@ -49,6 +49,9 @@ export class DiagnosticsQueryService {
   listToolCalls(runId:string):unknown[]{return this.store.listToolCalls(runId);}
   listContext(runId:string):unknown[]{return this.store.listContext(runId);}
   traces(runId:string):InvocationTrace[]{return parseRunTraces({messages:this.store.traceMessages(runId) as never, toolCalls:this.store.traceToolCalls(runId) as never, invocations:this.store.traceInvocations(runId) as never, context:this.store.traceContext(runId) as never, sessions:this.store.traceSessions(runId) as never});}
+  /** Stream view: reasoning + tool summaries without message/tool bodies —
+   * the per-step-refetch hot path (full view stays for Diagnostics/prep). */
+  streamTraces(runId:string):InvocationTrace[]{return projectStreamTraces(this.traces(runId));}
 
   /** §20.3: activity detail with attempt, invocations, effects, outcome. */
   /** §19.1/§19.2: typed camelCase activity detail (never raw snake_case rows). */

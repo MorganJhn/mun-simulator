@@ -135,6 +135,9 @@ export const workspaceKeys = {
   toolCalls: (runId: string) => ['workspace', runId, 'tool-calls'] as const,
   context: (runId: string) => ['workspace', runId, 'context'] as const,
   traces: (runId: string) => ['workspace', runId, 'traces'] as const,
+  /** Slim stream view (reasoning + tool summaries, no bodies) — the hot
+   * per-step path; detail surfaces keep the full `traces` key. */
+  streamTraces: (runId: string) => ['workspace', runId, 'traces', 'stream'] as const,
 
   activity: (runId: string, activityId: string) => ['workspace', runId, 'activity', activityId] as const,
   activityTrace: (runId: string, activityId: string) => ['workspace', runId, 'activity-trace', activityId] as const,

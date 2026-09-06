@@ -433,7 +433,7 @@ function bundleFor(
     for (const trace of activityTraces) {
       for (const call of trace.toolCalls) {
         const existing = indexedTools.get(call.providerCallId);
-        const summary = toolSummaryFor(jsonForSummary(call.result), call.name);
+        const summary = call.summary ?? toolSummaryFor(jsonForSummary(call.result), call.name);
         indexedTools.set(call.providerCallId, {
           id: existing?.id ?? `tool-${trace.invocationId}-${call.providerCallId}`,
           activityId,

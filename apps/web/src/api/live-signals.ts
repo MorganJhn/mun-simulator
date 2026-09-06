@@ -8,7 +8,7 @@ import { runKeys, workspaceFamily, workspaceKeys } from './query-keys.js';
  * control query — the 1.5s control poll must not be the only refresh. */
 export const INVALIDATIONS: Record<LiveSignal, (runId: string) => readonly (readonly unknown[])[]> = {
   'activity.updated': (runId) => [workspaceFamily(runId, 'activity')],
-  'trace.updated': (runId) => [workspaceFamily(runId, 'activity-trace'), workspaceKeys.invocations(runId), workspaceKeys.toolCalls(runId), workspaceKeys.traces(runId)],
+  'trace.updated': (runId) => [workspaceFamily(runId, 'activity-trace'), workspaceKeys.invocations(runId), workspaceKeys.toolCalls(runId), workspaceKeys.traces(runId), workspaceKeys.streamTraces(runId)],
   'step.committed': (runId) => [
     workspaceFamily(runId, 'steps'),
     workspaceFamily(runId, 'step-detail'),
@@ -20,6 +20,7 @@ export const INVALIDATIONS: Record<LiveSignal, (runId: string) => readonly (read
     workspaceKeys.toolCalls(runId),
     workspaceKeys.context(runId),
     workspaceKeys.traces(runId),
+    workspaceKeys.streamTraces(runId),
     workspaceKeys.substreams(runId),
     workspaceFamily(runId, 'substream'),
     workspaceFamily(runId, 'stream'),

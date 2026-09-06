@@ -807,6 +807,7 @@ export class HarnessApplication {
   /** §11.3: rebuild the projection for one run. */
   rebuildProjection(runId: string): { appliedEvents: number; lastStreamSeq: number; projectionVersion: number; alreadyInProgress: boolean } { return this.projector.rebuild(runId); }
   traces(runId:string):InvocationTrace[]{return this.diagnostics.traces(runId);}
+  streamTraces(runId:string):InvocationTrace[]{return this.diagnostics.streamTraces(runId);}
   listProviderProbes():unknown[]{return this.providerConfig.listProviderProbes();}
   async probeProvider(input: ProviderProbeInput = {}): Promise<Record<string,unknown>> { return this.providerConfig.probeProvider(input); }
   async listProviderReasoningEfforts(input: { id?: string; endpoint?: string; model?: string } = {}): Promise<string[]> {

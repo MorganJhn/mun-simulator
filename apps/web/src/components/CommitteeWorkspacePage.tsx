@@ -245,8 +245,12 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   // and preparation desk reuse the same arrays. Live runs poll traces so
   // streamed reasoning lands without waiting for an SSE round-trip.
   const invocationsQ = usePrivateInvocations(runId);
-  const toolCallsQ = usePrivateToolCalls(runId);
-  const tracesQ = usePrivateTraces(runId, { refetchInterval: antiEntropyPollInterval(run?.status) });
+  // Stream view (reasoning + summaries, no bodies) feeds the conference
+  // proceedings — the per-step-refetch hot path. Full bodies load only for
+  // the preparation desk (preparation phase) and the delegate inspector
+  // (delegate selected), which are the surfaces that render them.
+  const tracesQ = usePrivateTraces(runId, { refetchInterval: antiEntropyPollInterval(run?.status), view: phaseView === 'preparation' ? 'full' : 'stream' });
+  const toolCallsQ = usePrivateToolCalls(runId, { enabled: phaseView === 'preparation' || selection.kind === 'delegate' });
   const contextQ = usePrivateContext(selection.kind === 'delegate' ? runId : undefined);
   const chairCapabilitiesQ = useChairCapabilities(runId);
   const documentsQ = useDocuments(runId);

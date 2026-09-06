@@ -494,11 +494,11 @@ export function usePrivateInvocations(runId: string | undefined) {
   });
 }
 
-export function usePrivateToolCalls(runId: string | undefined) {
+export function usePrivateToolCalls(runId: string | undefined, options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: workspaceKeys.toolCalls(runId ?? ''),
     queryFn: () => apiRequest<ToolCallRecord[]>(`/api/v1/runs/${runId}/tool-calls`),
-    enabled: Boolean(runId),
+    enabled: Boolean(runId) && (options?.enabled ?? true),
   });
 }
 
@@ -507,10 +507,11 @@ export function usePrivateToolCalls(runId: string | undefined) {
  * invalidate the focused and run-wide record queries on every change, so a
  * fixed poll is unnecessary outside Diagnostics, which opts into the 2s
  * cadence explicitly. */
-export function usePrivateTraces(runId: string | undefined, options?: { refetchInterval?: number | false }) {
+export function usePrivateTraces(runId: string | undefined, options?: { refetchInterval?: number | false; view?: 'full' | 'stream' }) {
+  const view = options?.view ?? 'full';
   return useQuery({
-    queryKey: workspaceKeys.traces(runId ?? ''),
-    queryFn: () => apiRequest<InvocationTrace[]>(`/api/v1/runs/${runId}/traces`),
+    queryKey: view === 'stream' ? workspaceKeys.streamTraces(runId ?? '') : workspaceKeys.traces(runId ?? ''),
+    queryFn: () => apiRequest<InvocationTrace[]>(`/api/v1/runs/${runId}/traces${view === 'stream' ? '?view=stream' : ''}`),
     enabled: Boolean(runId),
     refetchInterval: options?.refetchInterval ?? false,
   });

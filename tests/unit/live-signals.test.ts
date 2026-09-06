@@ -51,8 +51,13 @@ describe('live-signal invalidations (§corrective S7)', () => {
   it('trace.updated refreshes the run-wide traces (main-stream reasoning source) alongside invocations/tool-calls', () => {
     const keys = keysFor('trace.updated');
     expect(keys).toContain(JSON.stringify(workspaceKeys.traces('run_test')));
+    expect(keys).toContain(JSON.stringify(workspaceKeys.streamTraces('run_test')));
     expect(keys).toContain(JSON.stringify(workspaceKeys.invocations('run_test')));
     expect(keys).toContain(JSON.stringify(workspaceKeys.toolCalls('run_test')));
+  });
+
+  it('step.committed refreshes the slim stream traces (per-step hot path)', () => {
+    expect(keysFor('step.committed')).toContain(JSON.stringify(workspaceKeys.streamTraces('run_test')));
   });
 
   it('step.committed refreshes control (blocking state changes per step)', () => {

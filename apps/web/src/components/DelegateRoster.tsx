@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { Mic } from 'lucide-react';
 import type { Delegate, DelegateRosterItem, ProceduralState, Run } from '../types.js';
 import { title } from '../present.js';
@@ -106,8 +107,11 @@ export function DelegateRoster({ delegates, run, state, liveActivity, selectedId
 
 /** One delegate row with a live elapsed ticker while an operation runs.
  * Only the ticking row subscribes to the shared 1 s clock (§audit PERF-16);
- * idle rows render statically. */
-function RosterRow({ delegate, run, state, liveActivity, selectedId, onSelect }: {
+ * idle rows render statically. Memoized: the parent re-renders on every
+ * stream poll/selection change, but a row only re-renders when its own
+ * delegate, activity, selection, or run/state snapshot changes
+ * (liveActivityFor/selectDelegate are stable callbacks). */
+const RosterRow = memo(function RosterRow({ delegate, run, state, liveActivity, selectedId, onSelect }: {
   delegate: Delegate;
   run?: Run | undefined;
   state?: ProceduralState | undefined;
@@ -145,11 +149,11 @@ function RosterRow({ delegate, run, state, liveActivity, selectedId, onSelect }:
       </span>
     </button>
   );
-}
+});
 
 /** Live elapsed chip for a running operation, driven by the shared clock. */
-function DelegateElapsed({ startedAt }: { startedAt: string }) {
+const DelegateElapsed = memo(function DelegateElapsed({ startedAt }: { startedAt: string }) {
   const now = useNow();
   const elapsed = formatElapsed(startedAt, now);
   return elapsed ? <span className="delegate-row__elapsed mono">{elapsed}</span> : null;
-}
+});

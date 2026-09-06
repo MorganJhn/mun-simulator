@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowsLeftRightIcon } from '@phosphor-icons/react/dist/csr/ArrowsLeftRight';
 import { BookOpenTextIcon } from '@phosphor-icons/react/dist/csr/BookOpenText';
@@ -216,14 +216,26 @@ function bundleTraceRows(bundle: MomentOperationBundle): BundleTraceRow[] {
 }
 
 
-/** Country avatar. Flags use SVG assets and retain a text fallback. */
-export function FlagAvatar({ country, size = 24 }: { country: string; size?: number }) {
-  return <CountryFlag country={country} size={size} />;
+/** §perf: leaf-row memo comparator. Per-row callbacks (`onSelect={() => …}`)
+ * are rebuilt on every parent render but delegate to stable outer handlers
+ * with row identity already carried by the data props — so function props
+ * are ignored and a row re-renders only when its data/selection changes. */
+function ignoreRowCallbacks<T extends object>(previous: T, next: T): boolean {
+  for (const key of Object.keys(next) as (keyof T)[]) {
+    if (typeof next[key] === 'function') continue;
+    if (!Object.is(previous[key], next[key])) return false;
+  }
+  return true;
 }
+
+/** Country avatar. Flags use SVG assets and retain a text fallback. */
+export const FlagAvatar = memo(function FlagAvatar({ country, size = 24 }: { country: string; size?: number }) {
+  return <CountryFlag country={country} size={size} />;
+});
 
 /** Nested delegate identity: stops propagation so the row still opens the
  * activity (ui-revamp invariant §6: delegate clicks never select the row). */
-export function DelegateIdentityLink({ delegateId, country, onSelect }: { delegateId: string; country: string; onSelect: (id: string) => void }) {
+export const DelegateIdentityLink = memo(function DelegateIdentityLink({ delegateId, country, onSelect }: { delegateId: string; country: string; onSelect: (id: string) => void }) {
   return (
     <button
       type="button"
@@ -237,22 +249,22 @@ export function DelegateIdentityLink({ delegateId, country, onSelect }: { delega
       <span>{country}</span>
     </button>
   );
-}
+});
 
 /** 1 s elapsed ticker that re-renders only itself (§24.2). The tick comes
  * from the ONE shared module-level clock (§audit PERF-16) — no per-ticker
  * timers. */
-function ElapsedTicker({ startedAt }: { startedAt: string }) {
+const ElapsedTicker = memo(function ElapsedTicker({ startedAt }: { startedAt: string }) {
   const now = useNow();
   const start = Date.parse(startedAt);
   const seconds = Number.isFinite(start) ? Math.max(0, Math.floor((now - start) / 1000)) : 0;
   const label = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
   return <span className="stream-elapsed mono" aria-label={`${label} elapsed`}>{label}</span>;
-}
+});
 
-export function EventTime({ value }: { value: string }) {
+export const EventTime = memo(function EventTime({ value }: { value: string }) {
   return <div className="stream-row__time mono">{formatClock(value)}</div>;
-}
+});
 
 // ---------------------------------------------------------------------------
 // Public record rows (ui-revamp §10.3-§10.5)
@@ -261,7 +273,7 @@ export function EventTime({ value }: { value: string }) {
 /** Speech card: the strongest stream element (§10.4). A COTW speech (inside
  * a consultation window, preceded by a cotw.* recognition) carries a compact
  * context chip (§16.4). */
-function SpeechRecordCard({ event, delegates, run, live, selected, cotw, session, onSelect, onSelectDelegate }: {
+const SpeechRecordCard = memo(function SpeechRecordCard({ event, delegates, run, live, selected, cotw, session, onSelect, onSelectDelegate }: {
   event: TraceEvent;
   delegates: Delegate[];
   run: Run | undefined;
@@ -305,7 +317,7 @@ function SpeechRecordCard({ event, delegates, run, live, selected, cotw, session
       </div>
     </article>
   );
-}
+}, ignoreRowCallbacks);
 
 /** Type-specific card fields for the motion payload (§ Phase-2, §10.5). */
 function motionFields(payload: MotionInput): string[] {
@@ -323,7 +335,7 @@ function motionFields(payload: MotionInput): string[] {
  * cached query (§audit PERF-14): one entry per (run, motion) with a
  * generous staleTime — motions are immutable after commit, and the stream
  * re-renders on every SSE flush. */
-function MotionRecordCard({ event, delegates, run, selected, onSelect, onSelectMotion, onSelectDelegate }: {
+const MotionRecordCard = memo(function MotionRecordCard({ event, delegates, run, selected, onSelect, onSelectMotion, onSelectDelegate }: {
   event: TraceEvent;
   delegates: Delegate[];
   run?: Run | undefined;
@@ -357,10 +369,10 @@ function MotionRecordCard({ event, delegates, run, selected, onSelect, onSelectM
       </div>
     </article>
   );
-}
+}, ignoreRowCallbacks);
 
 /** Point-of-order record: amber left accent. */
-function PointOfOrderRecord({ event, delegates, selected, onSelect, onSelectDelegate }: {
+const PointOfOrderRecord = memo(function PointOfOrderRecord({ event, delegates, selected, onSelect, onSelectDelegate }: {
   event: TraceEvent;
   delegates: Delegate[];
   selected: boolean;
@@ -380,7 +392,7 @@ function PointOfOrderRecord({ event, delegates, selected, onSelect, onSelectDele
       </div>
     </article>
   );
-}
+}, ignoreRowCallbacks);
 
 /** Compact official-record row (§10.3): time | icon | title and detail. No
  * PUBLIC RECORD band on every row. Recognition rows are enriched with the
@@ -388,7 +400,7 @@ function PointOfOrderRecord({ event, delegates, selected, onSelect, onSelectDele
  * body keeps the committed event text — provenance is never inferred.
  * `closing` (§17.4) enriches the draft-resolution presentation close row
  * with the committed answered/unanswered tallies and the return note. */
-function PublicProcedureRow({ event, delegates, label, recognition, closing }: {
+const PublicProcedureRow = memo(function PublicProcedureRow({ event, delegates, label, recognition, closing }: {
   event: TraceEvent;
   delegates: Delegate[];
   label: string;
@@ -419,7 +431,7 @@ function PublicProcedureRow({ event, delegates, label, recognition, closing }: {
       </div>
     </article>
   );
-}
+});
 
 // ---------------------------------------------------------------------------
 // Private activity rows (ui-revamp §10.6-§10.8)
@@ -427,7 +439,7 @@ function PublicProcedureRow({ event, delegates, label, recognition, closing }: {
 
 /** Compact private activity row: delegate, concise action, state,
  * executed/committed distinction — no nested card (§10.6). */
-function OperationBundleRow({ bundle, run, selected, onSelectDelegate }: {
+const OperationBundleRow = memo(function OperationBundleRow({ bundle, run, selected, onSelectDelegate }: {
   bundle: MomentOperationBundle;
   run: Run | undefined;
   selected: boolean;
@@ -471,10 +483,10 @@ function OperationBundleRow({ bundle, run, selected, onSelectDelegate }: {
       )}
     </article>
   );
-}
+});
 
 /** Concurrent activity row inside a cluster (§10.7). */
-function ConcurrentActivityRow({ row, selected, onSelect }: {
+const ConcurrentActivityRow = memo(function ConcurrentActivityRow({ row, selected, onSelect }: {
   row: MomentAmbientRow;
   selected: boolean;
   onSelect: () => void;
@@ -494,12 +506,12 @@ function ConcurrentActivityRow({ row, selected, onSelect }: {
       {running && row.startedAt ? <ElapsedTicker startedAt={row.startedAt} /> : null}
     </article>
   );
-}
+}, ignoreRowCallbacks);
 
 /** §16.2 compact floor-request cluster: "Floor requests · France · India".
  * Only engine-recorded requesters are listed; countries resolve from the
  * committed delegate roster. */
-function FloorRequestCluster({ requesters, delegates }: { requesters: string[]; delegates: Delegate[] }) {
+const FloorRequestCluster = memo(function FloorRequestCluster({ requesters, delegates }: { requesters: string[]; delegates: Delegate[] }) {
   const countries = requesters.map((id) => delegates.find((delegate) => delegate.id === id)?.country ?? id);
   return (
     <div className="floor-request-cluster">
@@ -507,11 +519,11 @@ function FloorRequestCluster({ requesters, delegates }: { requesters: string[]; 
       <span className="floor-request-cluster__list">{countries.join(' · ')}</span>
     </div>
   );
-}
+});
 
 /** §16.4 compact listener-batch cluster from the committed system event:
  * "Listeners · N delegates". `failed` is the engine's own payload term. */
-function ListenerBatchCluster({ listeners, failed, delegates }: {
+const ListenerBatchCluster = memo(function ListenerBatchCluster({ listeners, failed, delegates }: {
   listeners: string[];
   failed: string[];
   delegates: Delegate[];
@@ -527,7 +539,7 @@ function ListenerBatchCluster({ listeners, failed, delegates }: {
       {failed.length > 0 ? <span className="listener-batch-cluster__failed">{failed.length} failed</span> : null}
     </div>
   );
-}
+});
 
 type ToolPresentation = { icon: ReactNode; family: string };
 
@@ -563,7 +575,7 @@ function toolPresentation(toolName: string): ToolPresentation {
 }
 
 /** Tool call row. The call stays in the main stream and expands in place. */
-export function ToolSummaryRow({ row, onOpenTrace }: {
+export const ToolSummaryRow = memo(function ToolSummaryRow({ row, onOpenTrace }: {
   row: MomentToolRow;
   onOpenTrace: () => void;
 }) {
@@ -587,11 +599,11 @@ export function ToolSummaryRow({ row, onOpenTrace }: {
       </div>
     </article>
   );
-}
+}, ignoreRowCallbacks);
 
 
 /** Provider-exposed reasoning. Interactive card with in-place expand/collapse and deep drawer drilldown. */
-export function ReasoningTraceRow({ row }: {
+export const ReasoningTraceRow = memo(function ReasoningTraceRow({ row }: {
   row: MomentReasoningRow;
 }) {
   // Active (still streaming) reasoning sits semi-expanded by default — a
@@ -697,11 +709,11 @@ export function ReasoningTraceRow({ row }: {
       </div>
     </article>
   );
-}
+});
 
 
 /** Outcome/result block (§10.9 step outcome). */
-function ResultBlock({ result }: { result: NonNullable<ProceedingsStepVm['outcome']> }) {
+const ResultBlock = memo(function ResultBlock({ result }: { result: NonNullable<ProceedingsStepVm['outcome']> }) {
   return (
     <div className={`stream-result stream-result--${result.status}`} role="note">
       <span className="stream-result__icon" aria-hidden="true"><Gavel size={13} /></span>
@@ -713,10 +725,10 @@ function ResultBlock({ result }: { result: NonNullable<ProceedingsStepVm['outcom
       <span className="stream-result__time mono">{formatClock(result.committedAt)}</span>
     </div>
   );
-}
+});
 
 /** Level D — exceptional technical/system notice. */
-function TechnicalNotice({ notice }: { notice: NonNullable<ProceedingsStepVm['technical']> }) {
+const TechnicalNotice = memo(function TechnicalNotice({ notice }: { notice: NonNullable<ProceedingsStepVm['technical']> }) {
   return (
     <article className={`stream-system stream-system--${notice.severity}`}>
       <EventTime value={notice.time} />
@@ -728,7 +740,7 @@ function TechnicalNotice({ notice }: { notice: NonNullable<ProceedingsStepVm['te
       </div>
     </article>
   );
-}
+});
 
 function phaseTone(context: string): string {
   if (context === 'Moderated caucus') return 'moderated';
@@ -780,7 +792,7 @@ export type MotionWindowModuleState = 'live' | 'closed' | 'historical';
 
 /** §13.2: compact in-flow motion-window status strip rendered inside the
  * stream scroll region above the first step group — not a dashboard card. */
-function MotionWindowModule({ state, moduleState }: { state: MotionWindowState; moduleState: MotionWindowModuleState }) {
+const MotionWindowModule = memo(function MotionWindowModule({ state, moduleState }: { state: MotionWindowState; moduleState: MotionWindowModuleState }) {
   const orderingLabel = state.ordered ? 'ordering complete' : 'ordering pending';
   const stats = `${state.submitted} submitted · ${state.valid} valid · ${orderingLabel}`;
   return (
@@ -789,7 +801,7 @@ function MotionWindowModule({ state, moduleState }: { state: MotionWindowState; 
       <span className="motion-window-module__stats">{stats}</span>
     </div>
   );
-}
+});
 
 /** §17.2: compact in-flow question-queue strip for a LIVE
  * draft-resolution presentation session, rendered inside the stream scroll
@@ -799,7 +811,7 @@ function MotionWindowModule({ state, moduleState }: { state: MotionWindowState; 
  * sessions do not query: their question record derives from committed
  * events instead. The budget is shown only when the session itself carries
  * maxQuestions — never invented from rows. */
-function QuestionQueueModule({ run, session, delegates }: {
+const QuestionQueueModule = memo(function QuestionQueueModule({ run, session, delegates }: {
   run: Run | undefined;
   session: ActiveSession;
   delegates: Delegate[];
@@ -829,7 +841,7 @@ function QuestionQueueModule({ run, session, delegates }: {
       ) : null}
     </div>
   );
-}
+});
 
 /** The center column: step-grouped continuous proceedings timeline
  * (ui-revamp §10): public record + private activity groups under a sticky

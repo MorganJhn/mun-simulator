@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { AlertTriangle, ArrowRight, ChevronRight, Copy, Database, FileJson, Radio, ShieldCheck } from 'lucide-react';
 import {
   CONTEXT_CEILING,
@@ -81,6 +82,13 @@ const LEVEL_TONE: Record<string, 'warning' | 'danger' | 'neutral'> = {
   warning: 'warning',
 };
 
+/** §perf: call-detail message virtualization — same useVirtualizer pattern
+ * as the proceedings stream. Short message lists mount fully; long ones
+ * mount viewport + overscan only. */
+const DIAG_MSGS_FULL_MOUNT = 50;
+const DIAG_MSGS_ESTIMATE_HEIGHT = 120;
+const DIAG_MSGS_OVERSCAN = 8;
+
 /** Matches a CSS media query and re-renders on changes. */
 function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
@@ -110,8 +118,10 @@ function delegateName(id: string, delegates: Delegate[]): string {
 export function DiagnosticsPanel(props: DiagnosticsPanelProps) {
   const { tab, onTab, run, historicalStep, displayedStep, onStep, onSelectDelegate } = props;
   const [viewer, setViewer] = useState<Viewer>({ open: false, title: '', value: '' });
-  const openViewer = (title: string, kind: string | undefined, value: string) =>
-    setViewer({ open: true, title, value, ...(kind !== undefined ? { kind } : {}) });
+  // §perf: stable identity so memoized MessageCard/ToolCard rows skip
+  // re-renders when the panel re-renders for unrelated tab/filter state.
+  const openViewer = useCallback((title: string, kind: string | undefined, value: string) =>
+    setViewer({ open: true, title, value, ...(kind !== undefined ? { kind } : {}) }), []);
 
   // §audit PERF-13: audit datasets load per active diagnostics tab — the
   // default screen never fires them, and the deep integrity call stays
@@ -1079,6 +1089,20 @@ function CallDetailBody(props: {
     );
   }, [trace.messages, provMessages]);
 
+  // §perf: long model/tool transcripts virtualize (same useVirtualizer
+  // pattern as the proceedings stream); short ones mount fully.
+  const messagesParentRef = useRef<HTMLDivElement>(null);
+  const messagesVirtualizer = useVirtualizer({
+    count: messages.length,
+    getScrollElement: () => messagesParentRef.current,
+    estimateSize: () => DIAG_MSGS_ESTIMATE_HEIGHT,
+    overscan: DIAG_MSGS_OVERSCAN,
+    getItemKey: (index) => {
+      const entry = messages[index];
+      return entry ? `${entry.message.role}-${entry.message.messageOrder}-${entry.message.createdAt}-${index}` : index;
+    },
+  });
+
   const summaryItems: DefItem[] = [
     { term: 'Invocation ID', detail: compactId(trace.invocationId), mono: true, copy: trace.invocationId },
     { term: 'Status', detail: <StatusIndicator tone={statusTone(trace.status)} label={title(trace.status)} /> },
@@ -1165,10 +1189,29 @@ function CallDetailBody(props: {
               title="No messages were recorded."
               text="This invocation produced no provider message content."
             />
-          ) : (
+          ) : messages.length <= DIAG_MSGS_FULL_MOUNT ? (
             messages.map(({ message, raw }, index) => (
               <MessageCard key={`${message.role}-${index}`} message={message} raw={raw} openViewer={openViewer} />
             ))
+          ) : (
+            <div ref={messagesParentRef} style={{ overflowY: 'auto', maxHeight: 480 }}>
+              <div style={{ height: messagesVirtualizer.getTotalSize(), position: 'relative' }}>
+                {messagesVirtualizer.getVirtualItems().map((item) => {
+                  const entry = messages[item.index];
+                  if (!entry) return null;
+                  return (
+                    <div
+                      key={item.key}
+                      data-index={item.index}
+                      ref={(el) => { messagesVirtualizer.measureElement(el); }}
+                      style={{ position: 'absolute', top: 0, left: 0, right: 0, transform: `translateY(${item.start}px)` }}
+                    >
+                      <MessageCard message={entry.message} raw={entry.raw} openViewer={openViewer} />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           )
         ) : tab === 'tools' ? (
           tools.length === 0 ? (
@@ -1218,7 +1261,7 @@ function CallDetailBody(props: {
   );
 }
 
-function MessageCard(props: {
+const MessageCard = memo(function MessageCard(props: {
   message: DisplayMessage;
   raw: ProviderMessage | undefined;
   openViewer: (title: string, kind: string | undefined, value: string) => void;
@@ -1279,9 +1322,9 @@ function MessageCard(props: {
       ) : null}
     </div>
   );
-}
+});
 
-function ToolCard(props: {
+const ToolCard = memo(function ToolCard(props: {
   tool: InvocationTrace['toolCalls'][number];
   openViewer: (title: string, kind: string | undefined, value: string) => void;
 }) {
@@ -1326,7 +1369,7 @@ function ToolCard(props: {
       </div>
     </div>
   );
-}
+});
 
 // ---------------------------------------------------------------------------
 // Integrity

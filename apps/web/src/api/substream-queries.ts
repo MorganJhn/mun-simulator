@@ -22,11 +22,12 @@ function representedHeader(delegateId: string | undefined): Record<string, strin
 
 /** Lobby — operator console always reads the full operator-visible set;
  * server-side visibility filtering is unchanged. */
-export function useSubstreams(runId: string | undefined) {
+export function useSubstreams<T = { rooms: SubstreamSummary[] }>(runId: string | undefined, options?: { select?: (lobby: { rooms: SubstreamSummary[] }) => T }) {
   return useQuery({
     queryKey: workspaceKeys.substreams(runId ?? ''),
     queryFn: () => apiRequest<{ rooms: SubstreamSummary[] }>(`/api/v2/runs/${runId}/substreams`),
     enabled: Boolean(runId),
+    ...(options?.select ? { select: options.select } : {}),
   });
 }
 
@@ -65,6 +66,13 @@ export function useSubstreamMessagesOlder(runId: string | undefined, roomId: str
       headers: representedHeader(representedDelegateId),
     }),
     enabled: Boolean(runId && roomId && enabled && before !== null),
+    // §perf: an older page is an immutable history snapshot — cache it for
+    // the session, never revalidate (same pattern as historical stream pages).
+    staleTime: Infinity,
+    gcTime: Infinity,
+    refetchOnMount: false,
+    refetchOnReconnect: false,
+    refetchOnWindowFocus: false,
   });
 }
 

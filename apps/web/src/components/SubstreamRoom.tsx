@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowLeft, Send, TerminalSquare } from 'lucide-react';
 import type {
   Delegate,
@@ -40,10 +41,35 @@ export type SubstreamRoomProps = {
   onChanged: () => void;
 };
 
-/** One room: header + session state, turn-opportunity banner, live message
- * thread, members, working paper, and the cycle turn budget. Messages poll
- * GET .../messages?after=<latest> every 4 s while the room is active; no
- * other private room data is polled. */
+/** §perf: thread virtualization constants — same useVirtualizer pattern as
+ * the proceedings stream. Short threads mount fully (cheap DOM, e2e
+ * assertions intact); long threads mount viewport + overscan only. */
+const THREAD_FULL_MOUNT = 50;
+const THREAD_ESTIMATE_HEIGHT = 72;
+const THREAD_OVERSCAN = 8;
+
+/** One thread message — memoized (element refs are stable across merges). */
+const SubstreamMessageRow = memo(function SubstreamMessageRow({ message, names }: { message: SubstreamMessage; names: Map<string, string> }) {
+  const country = names.get(message.senderDelegateId) ?? message.senderDelegateId;
+  return (
+    <div className="substream-message">
+      <span className="substream-message__avatar"><CountryFlag country={country} size={18} /></span>
+      <div className="substream-message__body">
+        <div className="substream-message__head">
+          <span className="substream-message__sender">{country}</span>
+          <span className="substream-message__time">{formatClock(message.createdAt)} · #{message.roomSeq}</span>
+        </div>
+        <p className="substream-message__text">{message.text}</p>
+        {message.addressedDelegateIds.length > 0 ? (
+          <span className="substream-message__addressed">
+            <strong>To:</strong> {message.addressedDelegateIds.map((id) => names.get(id) ?? id).join(', ')}{message.responseRequested ? ' · response requested' : ''}
+          </span>
+        ) : null}
+      </div>
+    </div>
+  );
+});
+
 export function SubstreamRoom({ runId, room, detail, detailLoading, delegates, grantOptions, representedDelegateId, onRepresentedDelegateChange, onBack, onChanged }: SubstreamRoomProps) {
   const status = detail?.room.status ?? room.status;
   const session = detail?.session ?? undefined;
@@ -136,6 +162,19 @@ export function SubstreamRoom({ runId, room, detail, detailLoading, delegates, g
 
   const countryOf = (delegateId: string): string =>
     delegates.find((delegate) => delegate.id === delegateId)?.country ?? delegateId;
+
+  // §perf: stable id→country map for memoized rows (avoids an O(n) roster
+  // scan per message on every render) + the thread virtualizer over the
+  // list's own scroll container (.substream-thread has its own overflow).
+  const namesById = useMemo(() => new Map(delegates.map((delegate) => [delegate.id, delegate.country] as const)), [delegates]);
+  const threadParentRef = useRef<HTMLDivElement>(null);
+  const threadVirtualizer = useVirtualizer({
+    count: thread.length,
+    getScrollElement: () => threadParentRef.current,
+    estimateSize: () => THREAD_ESTIMATE_HEIGHT,
+    overscan: THREAD_OVERSCAN,
+    getItemKey: (index) => thread[index]?.roomSeq ?? index,
+  });
 
   const openTurns = useMemo(
     () => (detail?.myOpportunities ?? []).filter((item) => item.actionKind === 'substream_room_turn' && item.status === 'open'),
@@ -406,29 +445,34 @@ export function SubstreamRoom({ runId, room, detail, detailLoading, delegates, g
         ) : thread.length === 0 ? (
           <InlineNotice title="No messages yet">Messages appear when delegates take turns in this room.</InlineNotice>
         ) : (
-          <div className="substream-thread">
+          <div className="substream-thread" ref={threadParentRef}>
             {olderCursor !== null ? (
               <button type="button" className="substream-thread__older" onClick={loadEarlier} disabled={olderRequested === olderCursor && older.isFetching}>
                 {olderRequested === olderCursor && older.isFetching ? 'Loading earlier messages…' : 'Load earlier messages'}
               </button>
             ) : null}
-            {thread.map((message) => (
-              <div key={message.roomSeq} className="substream-message">
-                <span className="substream-message__avatar"><CountryFlag country={countryOf(message.senderDelegateId)} size={18} /></span>
-                <div className="substream-message__body">
-                  <div className="substream-message__head">
-                    <span className="substream-message__sender">{countryOf(message.senderDelegateId)}</span>
-                    <span className="substream-message__time">{formatClock(message.createdAt)} · #{message.roomSeq}</span>
-                  </div>
-                  <p className="substream-message__text">{message.text}</p>
-                  {message.addressedDelegateIds.length > 0 ? (
-                    <span className="substream-message__addressed">
-                      <strong>To:</strong> {message.addressedDelegateIds.map(countryOf).join(', ')}{message.responseRequested ? ' · response requested' : ''}
-                    </span>
-                  ) : null}
-                </div>
+            {thread.length <= THREAD_FULL_MOUNT ? (
+              thread.map((message) => (
+                <SubstreamMessageRow key={message.roomSeq} message={message} names={namesById} />
+              ))
+            ) : (
+              <div style={{ height: threadVirtualizer.getTotalSize(), position: 'relative' }}>
+                {threadVirtualizer.getVirtualItems().map((item) => {
+                  const message = thread[item.index];
+                  if (!message) return null;
+                  return (
+                    <div
+                      key={message.roomSeq}
+                      data-index={item.index}
+                      ref={(el) => { threadVirtualizer.measureElement(el); }}
+                      style={{ position: 'absolute', top: 0, left: 0, right: 0, transform: `translateY(${item.start}px)` }}
+                    >
+                      <SubstreamMessageRow message={message} names={namesById} />
+                    </div>
+                  );
+                })}
               </div>
-            ))}
+            )}
           </div>
         )}
       </div>

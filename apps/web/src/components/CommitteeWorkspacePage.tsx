@@ -3,6 +3,7 @@ import { Gavel as GavelIcon, History, Landmark, SearchX, ShieldCheck } from 'luc
 import type {
   IntegrityReport,
   Run,
+  SubstreamSummary,
   ViewCursor,
 } from '../types.js';
 import {
@@ -94,6 +95,14 @@ export type CommitteeWorkspacePageProps = {
 const DESKTOP_QUERY = '(min-width: 1322px)';
 const COMPACT_QUERY = '(max-width: 1179px)';
 const NARROW_QUERY = '(max-width: 959px)';
+
+/** §perf: select slices keep consumers subscribed to one field — lobby
+ * subscribers skip re-renders when nothing they read changed. */
+function selectSubstreamRooms(lobby: { rooms: SubstreamSummary[] }): SubstreamSummary[] {
+  return lobby.rooms;
+}
+
+const EMPTY_ROOMS: SubstreamSummary[] = [];
 
 function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
@@ -254,14 +263,14 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   const contextQ = usePrivateContext(selection.kind === 'delegate' ? runId : undefined);
   const chairCapabilitiesQ = useChairCapabilities(runId);
   const documentsQ = useDocuments(runId);
-  const substreamsQ = useSubstreams(runId);
+  const substreamsQ = useSubstreams(runId, { select: selectSubstreamRooms });
 
   const events = useMemo(() => eventsQ.data ?? [], [eventsQ.data]);
   const delegates = useMemo(() => delegatesQ.data ?? [], [delegatesQ.data]);
   const invocations = useMemo(() => invocationsQ.data ?? [], [invocationsQ.data]);
   const toolCalls = useMemo(() => toolCallsQ.data ?? [], [toolCallsQ.data]);
   const traces = useMemo(() => tracesQ.data ?? [], [tracesQ.data]);
-  const rooms = substreamsQ.data?.rooms ?? [];
+  const rooms = useMemo(() => substreamsQ.data ?? EMPTY_ROOMS, [substreamsQ.data]);
   const documents = documentsQ.data ?? [];
 
   // Task 6: roll call + GSL views — always fetch when in conference
@@ -378,7 +387,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
     return expanded;
   }, [stepsVm, terminal, expandedSteps, collapsedSteps, defaultStep]);
 
-  const toggleStep = (step: number) => {
+  const toggleStep = useCallback((step: number) => {
     const currentlyExpanded = effectiveExpandedSteps.has(step);
     if (currentlyExpanded) {
       setCollapsedSteps((current) => new Set(current).add(step));
@@ -395,7 +404,7 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
         return next;
       });
     }
-  };
+  }, [effectiveExpandedSteps]);
 
   useEffect(() => {
     setExpandedSteps(new Set());
@@ -417,7 +426,9 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
   }, [selection]);
 
   // -- Selection routing (ui-revamp §7.3) -------------------------------------
-  const selectActivity = (activityId: string, focusToolCallIdArg?: string, focusReasoningIdArg?: string) => {
+  // §perf: stable identities — memoized rows (roster/stream leaves) compare
+  // callback props by reference; these close only over stable setters/props.
+  const selectActivity = useCallback((activityId: string, focusToolCallIdArg?: string, focusReasoningIdArg?: string) => {
     // §remediation S2: stream moments carry the server activity id directly;
     // no invocation-record resolution is needed on the selection path.
     // Inspector selection does not move the proceedings cursor. Cursor
@@ -428,30 +439,30 @@ export function CommitteeWorkspacePage(props: CommitteeWorkspacePageProps) {
     setFocusToolCallId(focusToolCallIdArg);
     setFocusReasoningId(focusReasoningIdArg);
     setControlsOpen(false);
-  };
+  }, [onSelectionChange]);
 
-  const selectPublicEvent = (eventId: string) => {
+  const selectPublicEvent = useCallback((eventId: string) => {
     onSelectionChange({ kind: 'public_event', eventId });
     setControlsOpen(false);
-  };
+  }, [onSelectionChange]);
 
-  const selectMotion = (motionId: string) => {
+  const selectMotion = useCallback((motionId: string) => {
     onSelectionChange({ kind: 'motion', motionId });
     setControlsOpen(false);
-  };
+  }, [onSelectionChange]);
 
-  const selectDelegate = (delegateId: string) => {
+  const selectDelegate = useCallback((delegateId: string) => {
     onSelectionChange({ kind: 'delegate', delegateId });
     setControlsOpen(false);
-  };
+  }, [onSelectionChange]);
 
-  const closeInspector = () => {
+  const closeInspector = useCallback(() => {
     onSelectionChange({ kind: 'none' });
     setFocusToolCallId(undefined);
     setFocusReasoningId(undefined);
-  };
+  }, [onSelectionChange]);
 
-  const returnToLive = () => onCursorChange({ mode: 'live' });
+  const returnToLive = useCallback(() => onCursorChange({ mode: 'live' }), [onCursorChange]);
 
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {

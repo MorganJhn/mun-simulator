@@ -140,6 +140,22 @@ export function mergeStreamPages(pages: StreamSnapshot[], live: StreamSnapshot |
   return merged;
 }
 
+/** §perf: poll/SSE payloads rebuild moment objects with identical content.
+ * Two snapshots hold the same stream iff every moment matches on id +
+ * revision/status/lastStreamSeq (revision bumps on any moment update, so a
+ * live-status transition always compares unequal). */
+export function sameStreamMoments(previous: StreamMoment[], next: StreamMoment[]): boolean {
+  if (previous.length !== next.length) return false;
+  return next.every((moment, index) => {
+    const prior = previous[index];
+    return prior !== undefined
+      && prior.id === moment.id
+      && prior.revision === moment.revision
+      && prior.status === moment.status
+      && prior.lastStreamSeq === moment.lastStreamSeq;
+  });
+}
+
 /** §audit PERF-15/§corrective F2: paged stream composition for the
  * workspace. The default screen loads only the LATEST page (≤ 200 moments);
  * "load earlier" fetches the page strictly before the oldest loaded cursor
@@ -201,6 +217,7 @@ export function usePagedWorkspaceStream(runId: string | undefined, branchId?: st
       queryFn: () => apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?before=${encodeURIComponent(page.cursor)}&limit=${STREAM_PAGE_SIZE}`),
       enabled: Boolean(runId),
       staleTime: Infinity,
+      gcTime: Infinity,
       refetchOnMount: false,
       refetchOnReconnect: false,
       refetchOnWindowFocus: false,
@@ -220,6 +237,7 @@ export function usePagedWorkspaceStream(runId: string | undefined, branchId?: st
         : () => apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?before=${encodeURIComponent(page.cursor)}&limit=${STREAM_PAGE_SIZE}`),
       enabled: Boolean(runId),
       staleTime: Infinity,
+      gcTime: Infinity,
       refetchOnMount: false,
       refetchOnReconnect: false,
       refetchOnWindowFocus: false,
@@ -243,6 +261,8 @@ export function usePagedWorkspaceStream(runId: string | undefined, branchId?: st
       .fetchQuery({
         queryKey: workspaceKeys.streamPage(runId, branchId ?? null, nextBefore, STREAM_PAGE_SIZE),
         queryFn: () => apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?before=${encodeURIComponent(nextBefore)}&limit=${STREAM_PAGE_SIZE}`),
+        staleTime: Infinity,
+        gcTime: Infinity,
       })
       .then((snapshot) => {
         setWindow((current) => appendOlderPage(current, nextBefore, snapshot, MAX_RETAINED_OLDER_PAGES));
@@ -263,6 +283,7 @@ export function usePagedWorkspaceStream(runId: string | undefined, branchId?: st
         queryKey: workspaceKeys.streamAnchor(runId, branchId ?? null, step),
         queryFn: () => apiRequest<StreamAnchorResponse>(`/api/v2/runs/${runId}/stream-anchor?stepSeq=${step}&limit=${STREAM_PAGE_SIZE}`),
         staleTime: Infinity,
+        gcTime: Infinity,
       })
       .then((response) => {
         // Materialize the anchor page into the historical cache so the
@@ -297,6 +318,8 @@ export function usePagedWorkspaceStream(runId: string | undefined, branchId?: st
       .fetchQuery({
         queryKey: workspaceKeys.historicalStreamPage(runId, branchId ?? null, cursor, STREAM_PAGE_SIZE),
         queryFn: () => apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?before=${encodeURIComponent(cursor)}&limit=${STREAM_PAGE_SIZE}`),
+        staleTime: Infinity,
+        gcTime: Infinity,
       })
       .then((snapshot) => {
         setHistorical((current) => current === null ? current : pushHistoricalOlder(current, cursor, snapshot, MAX_HISTORICAL_WINDOW_PAGES));
@@ -313,6 +336,8 @@ export function usePagedWorkspaceStream(runId: string | undefined, branchId?: st
       .fetchQuery({
         queryKey: workspaceKeys.historicalStreamPage(runId, branchId ?? null, cursor, STREAM_PAGE_SIZE),
         queryFn: () => apiRequest<StreamSnapshot>(`/api/v2/runs/${runId}/stream?after=${encodeURIComponent(cursor)}&limit=${STREAM_PAGE_SIZE}`),
+        staleTime: Infinity,
+        gcTime: Infinity,
       })
       .then((snapshot) => {
         setHistorical((current) => current === null ? current : pushHistoricalNewer(current, cursor, snapshot, MAX_HISTORICAL_WINDOW_PAGES));
@@ -363,12 +388,18 @@ export function usePagedWorkspaceStream(runId: string | undefined, branchId?: st
   }
   const stableHistoricalPageData = stableHistoricalPageDataRef.current;
 
-  const moments = useMemo(
+  const momentsNow = useMemo(
     () => mode === 'historical'
       ? mergeStreamPages(stableHistoricalPageData, undefined)
       : mergeStreamPages(stableLivePageData, live.data),
     [mode, stableHistoricalPageData, stableLivePageData, live.data],
   );
+  // §perf: SSE patches and polls rebuild moment objects; keep the previous
+  // array identity when no moment changed so buildProceedings, the roster's
+  // live-activity derivation, and every memoized row skip the re-render.
+  const momentsRef = useRef<StreamMoment[]>([]);
+  if (!sameStreamMoments(momentsRef.current, momentsNow)) momentsRef.current = momentsNow;
+  const moments = momentsRef.current;
 
   const hasHistoricalEarlier = historical !== null && historicalNextOlderCursor(historical) !== null;
   const hasHistoricalLater = historical !== null && historicalNextNewerCursor(historical) !== null;
@@ -396,22 +427,23 @@ export function usePagedWorkspaceStream(runId: string | undefined, branchId?: st
   };
 }
 
-export function useWorkspaceEvents(runId: string | undefined, branchId?: string | null): UseQueryResult<TraceEvent[]> {
+export function useWorkspaceEvents<T = TraceEvent[]>(runId: string | undefined, branchId?: string | null, options?: { select?: (events: TraceEvent[]) => T }): UseQueryResult<T> {
   return useQuery({
     queryKey: workspaceKeys.events(runId ?? '', branchId ?? null),
     queryFn: () => apiRequest<TraceEvent[]>(`/api/v1/runs/${runId}/events`),
     enabled: Boolean(runId),
+    ...(options?.select ? { select: options.select } : {}),
   });
 }
 
-export function useWorkspaceState(runId: string | undefined, branchIdOrStepSeq?: string | number | null, stepSeqOrOptions?: number | { refetchInterval?: number | false }, maybeOptions?: { refetchInterval?: number | false }) {
+export function useWorkspaceState<T = ProceduralState>(runId: string | undefined, branchIdOrStepSeq?: string | number | null, stepSeqOrOptions?: number | { refetchInterval?: number | false; select?: (state: ProceduralState) => T }, maybeOptions?: { refetchInterval?: number | false; select?: (state: ProceduralState) => T }) {
   let branchId: string | null | undefined;
   let stepSeq: number | undefined;
-  let options: { refetchInterval?: number | false } | undefined;
+  let options: { refetchInterval?: number | false; select?: (state: ProceduralState) => T } | undefined;
   if (typeof branchIdOrStepSeq === 'number') {
     branchId = null;
     stepSeq = branchIdOrStepSeq;
-    options = stepSeqOrOptions as { refetchInterval?: number | false } | undefined;
+    options = stepSeqOrOptions as { refetchInterval?: number | false; select?: (state: ProceduralState) => T } | undefined;
   } else if (branchIdOrStepSeq === null || typeof branchIdOrStepSeq === 'string') {
     branchId = branchIdOrStepSeq;
     if (typeof stepSeqOrOptions === 'number') {
@@ -419,7 +451,7 @@ export function useWorkspaceState(runId: string | undefined, branchIdOrStepSeq?:
       options = maybeOptions;
     } else {
       stepSeq = undefined;
-      options = stepSeqOrOptions as { refetchInterval?: number | false } | undefined;
+      options = stepSeqOrOptions as { refetchInterval?: number | false; select?: (state: ProceduralState) => T } | undefined;
     }
   } else {
     branchId = undefined;
@@ -431,26 +463,34 @@ export function useWorkspaceState(runId: string | undefined, branchIdOrStepSeq?:
     queryFn: () => apiRequest<ProceduralState>(`/api/v1/runs/${runId}/state${stepSeq === undefined ? '' : `?stepSeq=${stepSeq}`}`),
     enabled: Boolean(runId),
     refetchInterval: options?.refetchInterval ?? false,
+    // §perf: a committed-step snapshot is immutable — cache it for the
+    // session and never revalidate it (same pattern as historical pages).
+    ...(stepSeq !== undefined
+      ? { staleTime: Infinity, gcTime: Infinity, refetchOnMount: false, refetchOnReconnect: false, refetchOnWindowFocus: false }
+      : {}),
+    ...(options?.select ? { select: options.select } : {}),
   });
 }
 
-export function useWorkspaceSteps(runId: string | undefined, branchId?: string | null) {
+export function useWorkspaceSteps<T = ResolutionStep[]>(runId: string | undefined, branchId?: string | null, options?: { select?: (steps: ResolutionStep[]) => T }) {
   return useQuery({
     queryKey: workspaceKeys.steps(runId ?? '', branchId ?? null),
     queryFn: () => apiRequest<ResolutionStep[]>(`/api/v1/runs/${runId}/steps`),
     enabled: Boolean(runId),
+    ...(options?.select ? { select: options.select } : {}),
   });
 }
 
-export function useWorkspaceDelegates(runId: string | undefined) {
+export function useWorkspaceDelegates<T = Delegate[]>(runId: string | undefined, options?: { select?: (delegates: Delegate[]) => T }) {
   return useQuery({
     queryKey: workspaceKeys.delegates(runId ?? ''),
     queryFn: () => apiRequest<Delegate[]>(`/api/v1/runs/${runId}/delegates`),
     enabled: Boolean(runId),
+    ...(options?.select ? { select: options.select } : {}),
   });
 }
 
-export function useWorkspaceControl(runId: string | undefined, options?: { refetchInterval?: number | false }) {
+export function useWorkspaceControl<T = RunControlView>(runId: string | undefined, options?: { refetchInterval?: number | false; select?: (control: RunControlView) => T }) {
   return useQuery({
     queryKey: workspaceKeys.control(runId ?? ''),
     queryFn: () => apiRequest<RunControlView>(`/api/v2/runs/${runId}/control`),
@@ -458,6 +498,7 @@ export function useWorkspaceControl(runId: string | undefined, options?: { refet
     // §15.5: run.control_updated/step.committed signals refresh control on
     // every change; the poll is anti-entropy only (see antiEntropyPollInterval).
     refetchInterval: options?.refetchInterval ?? false,
+    ...(options?.select ? { select: options.select } : {}),
   });
 }
 
@@ -469,36 +510,40 @@ export function useWorkspaceControl(runId: string | undefined, options?: { refet
 /** Private context records — workspace: delegate inspector only;
  * diagnostics: State/Context tabs. Gate by passing `runId` only when the
  * consumer is active; the cache makes revisits instant. */
-export function usePrivateContext(runId: string | undefined) {
+export function usePrivateContext<T = ContextReading[]>(runId: string | undefined, options?: { select?: (context: ContextReading[]) => T }) {
   return useQuery({
     queryKey: workspaceKeys.context(runId ?? ''),
     queryFn: () => apiRequest<ContextReading[]>(`/api/v1/runs/${runId}/context`),
     enabled: Boolean(runId),
+    ...(options?.select ? { select: options.select } : {}),
   });
 }
 
 /** Provider call records — Diagnostics · Calls tab only. */
-export function usePrivateCalls(runId: string | undefined) {
+export function usePrivateCalls<T = ProviderMessage[]>(runId: string | undefined, options?: { select?: (calls: ProviderMessage[]) => T }) {
   return useQuery({
     queryKey: workspaceKeys.calls(runId ?? ''),
     queryFn: () => apiRequest<ProviderMessage[]>(`/api/v1/runs/${runId}/provider-calls`),
     enabled: Boolean(runId),
+    ...(options?.select ? { select: options.select } : {}),
   });
 }
 
-export function usePrivateInvocations(runId: string | undefined) {
+export function usePrivateInvocations<T = Invocation[]>(runId: string | undefined, options?: { select?: (invocations: Invocation[]) => T }) {
   return useQuery({
     queryKey: workspaceKeys.invocations(runId ?? ''),
     queryFn: () => apiRequest<Invocation[]>(`/api/v1/runs/${runId}/invocations`),
     enabled: Boolean(runId),
+    ...(options?.select ? { select: options.select } : {}),
   });
 }
 
-export function usePrivateToolCalls(runId: string | undefined, options?: { enabled?: boolean }) {
+export function usePrivateToolCalls<T = ToolCallRecord[]>(runId: string | undefined, options?: { enabled?: boolean; select?: (toolCalls: ToolCallRecord[]) => T }) {
   return useQuery({
     queryKey: workspaceKeys.toolCalls(runId ?? ''),
     queryFn: () => apiRequest<ToolCallRecord[]>(`/api/v1/runs/${runId}/tool-calls`),
     enabled: Boolean(runId) && (options?.enabled ?? true),
+    ...(options?.select ? { select: options.select } : {}),
   });
 }
 
@@ -507,13 +552,14 @@ export function usePrivateToolCalls(runId: string | undefined, options?: { enabl
  * invalidate the focused and run-wide record queries on every change, so a
  * fixed poll is unnecessary outside Diagnostics, which opts into the 2s
  * cadence explicitly. */
-export function usePrivateTraces(runId: string | undefined, options?: { refetchInterval?: number | false; view?: 'full' | 'stream' }) {
+export function usePrivateTraces<T = InvocationTrace[]>(runId: string | undefined, options?: { refetchInterval?: number | false; view?: 'full' | 'stream'; select?: (traces: InvocationTrace[]) => T }) {
   const view = options?.view ?? 'full';
   return useQuery({
     queryKey: view === 'stream' ? workspaceKeys.streamTraces(runId ?? '') : workspaceKeys.traces(runId ?? ''),
     queryFn: () => apiRequest<InvocationTrace[]>(`/api/v1/runs/${runId}/traces${view === 'stream' ? '?view=stream' : ''}`),
     enabled: Boolean(runId),
     refetchInterval: options?.refetchInterval ?? false,
+    ...(options?.select ? { select: options.select } : {}),
   });
 }
 
@@ -625,16 +671,25 @@ export function useDelegateDebug(runId: string | undefined, delegateId: string |
     enabled: Boolean(runId && delegateId && enabledExtra),
     // Preparation documents are an operator live surface. The same query
     // serves the inspector, so it refreshes only while a consumer enables it.
-    refetchInterval: enabledExtra ? 2_000 : false,
+    // A pinned-step snapshot is immutable — cache it, never revalidate.
+    refetchInterval: stepSeq !== undefined ? false : (enabledExtra ? 2_000 : false),
+    ...(stepSeq !== undefined
+      ? { staleTime: Infinity, gcTime: Infinity, refetchOnMount: false, refetchOnReconnect: false, refetchOnWindowFocus: false }
+      : {}),
   });
 }
 
 /** Committed-step detail — Step inspector only (selected step resources are
- * fetched only when selected, §21.1). */
+ * fetched only when selected, §21.1). Committed steps are immutable. */
 export function useStepDetail(runId: string | undefined, stepId: string | undefined) {
   return useQuery({
     queryKey: workspaceKeys.stepDetail(runId ?? '', stepId ?? ''),
     queryFn: () => apiRequest<StepDetail>(`/api/v2/runs/${runId}/steps/${stepId}`),
     enabled: Boolean(runId && stepId),
+    staleTime: Infinity,
+    gcTime: Infinity,
+    refetchOnMount: false,
+    refetchOnReconnect: false,
+    refetchOnWindowFocus: false,
   });
 }

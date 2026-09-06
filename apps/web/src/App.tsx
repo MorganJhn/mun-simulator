@@ -1,17 +1,21 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, X } from 'lucide-react';
 import { queryClient } from './query.js';
 import { AppHeader } from './components/AppHeader.js';
 import { MobileShell, type MobileMoreAction } from './components/MobileShell.js';
 import { CommitteeWorkspacePage, type InspectorSelection } from './components/CommitteeWorkspacePage.js';
-import { DiagnosticsPanel } from './components/DiagnosticsPanel.js';
+// §audit PERF: route-level code splitting — these heavy panels load on
+// demand instead of in the initial bundle. scenarioDraft.ts carries the
+// synchronous draft helpers so the editor chunk stays lazy.
+const DiagnosticsPanel = lazy(() => import('./components/DiagnosticsPanel.js').then((module) => ({ default: module.DiagnosticsPanel })));
 import { CommandPalette } from './components/CommandPalette.js';
 import { RunsPage } from './components/RunsPage.js';
-import { CreateRunSheet } from './components/CreateRunSheet.js';
+const CreateRunSheet = lazy(() => import('./components/CreateRunSheet.js').then((module) => ({ default: module.CreateRunSheet })));
 import { RunDetailsSheet } from './components/RunDetailsSheet.js';
 import { SettingsPage } from './components/SettingsPage.js';
 import { RuntimePage } from './components/RuntimePage.js';
-import { newScenarioDraft, normalizeScenarioDraft, ScenarioEditor } from './components/ScenarioEditor.js';
+import { newScenarioDraft, normalizeScenarioDraft } from './components/scenarioDraft.js';
+const ScenarioEditor = lazy(() => import('./components/ScenarioEditor.js').then((module) => ({ default: module.ScenarioEditor })));
 import { fallbackDraft, request, settingsStorageKey } from './lib.js';
 import { useRun, useRunsRegistry, useScenarios, useSettings } from './api/runs-queries.js';
 import { useRunControl, type RunCommandType } from './api/useRunControl.js';
@@ -588,6 +592,7 @@ export function App() {
   });
 
   const createForm = (
+    <Suspense fallback={<div className="route-page__loading" role="status">Opening…</div>}>
     <CreateRunSheet
       open={createSheetOpen}
       onClose={() => closeCreateSheet(true)}
@@ -615,6 +620,7 @@ export function App() {
       onCreate={(overrides) => void create(overrides)}
       onSettings={() => navigate('settings')}
     />
+    </Suspense>
   );
 
   const handleMore = (action: MobileMoreAction) => {
@@ -659,6 +665,7 @@ export function App() {
       {page === 'scenarios' ? (
         <div className="scenario-route">
           {scenarioDraft && !scenarioEditorLoading ? (
+            <Suspense fallback={<div className="scenario-route__loading" role="status">Opening scenario…</div>}>
             <ScenarioEditor
               draft={normalizeScenarioDraft(scenarioDraft)}
               mode={scenarioEditorMode}
@@ -671,6 +678,7 @@ export function App() {
               onBack={() => navigate('runs')}
               onSave={() => void saveScenario()}
             />
+            </Suspense>
           ) : (
             <div className="scenario-route__loading" role="status">{scenarioEditorError ?? 'Opening scenario…'}</div>
           )}
@@ -718,6 +726,7 @@ export function App() {
       ) : null}
       {page === 'diagnostics' ? (
         <div className="route-page__inner">
+          <Suspense fallback={<div className="route-page__loading" role="status">Opening…</div>}>
           <DiagnosticsPanel
             tab={diagTab}
             onTab={setDiagTab}
@@ -727,6 +736,7 @@ export function App() {
             onStep={(step: number) => selectStep(step)}
             onSelectDelegate={(id: string) => { navigate('conference'); setSelection({ kind: 'delegate', delegateId: id }); }}
           />
+          </Suspense>
         </div>
       ) : null}
       {page === 'preparation' || page === 'conference' ? (

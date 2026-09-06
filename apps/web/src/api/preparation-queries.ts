@@ -4,16 +4,19 @@ import { queryClient } from '../query.js';
 import { apiRequest } from './client.js';
 import { runKeys, workspaceFamily, workspaceKeys } from './query-keys.js';
 
-export function usePreparationOverview(run: Run | undefined) {
+export function usePreparationOverview<T = PreparationOverview>(run: Run | undefined, options?: { select?: (overview: PreparationOverview) => T }) {
   return useQuery({
     queryKey: workspaceKeys.preparation(run?.id ?? ''),
     queryFn: () => apiRequest<PreparationOverview>(`/api/v1/runs/${run?.id}/preparation`),
     enabled: Boolean(run?.id),
-    refetchInterval: run?.phase === 'preparation' || run?.phase === 'preparation_review' ? 400 : false,
+    // §perf: SSE command-accepted/completion signals invalidate this key on
+    // every change; the poll is anti-entropy only (was 400ms).
+    refetchInterval: run?.phase === 'preparation' || run?.phase === 'preparation_review' ? 1_000 : false,
+    ...(options?.select ? { select: options.select } : {}),
   });
 }
 
-export function usePreparationFeed(run: Run | undefined, delegateIds: string[]) {
+export function usePreparationFeed<T = PreparationFeedPage>(run: Run | undefined, delegateIds: string[], options?: { select?: (page: PreparationFeedPage) => T }) {
   const selected = [...delegateIds].sort();
   const key = workspaceKeys.preparationFeed(run?.id ?? '', selected);
   return useQuery({
@@ -33,7 +36,10 @@ export function usePreparationFeed(run: Run | undefined, delegateIds: string[]) 
       return page;
     },
     enabled: Boolean(run?.id && selected.length),
-    refetchInterval: run?.phase === 'preparation' || run?.phase === 'preparation_review' ? 250 : false,
+    // §perf: the feed merges incrementally by after-cursor; 1s anti-entropy
+    // (was 250ms) — SSE invalidation carries immediacy.
+    refetchInterval: run?.phase === 'preparation' || run?.phase === 'preparation_review' ? 1_000 : false,
+    ...(options?.select ? { select: options.select } : {}),
   });
 }
 

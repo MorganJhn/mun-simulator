@@ -25,7 +25,7 @@ import {
   Wrench,
   Zap,
 } from 'lucide-react';
-import type { CommitteeDocumentView, ControlAction, Delegate, Invocation, InvocationTrace, PreparationStreamSegmentView, PreparationTask, ProceduralState, Run, RunControlView, ToolCallRecord } from '../../types.js';
+import type { CommitteeDocumentView, ControlAction, Delegate, Invocation, InvocationTrace, PreparationFeedPage, PreparationStreamSegmentView, PreparationTask, ProceduralState, Run, RunControlView, ToolCallRecord } from '../../types.js';
 import { useDocumentRevisions } from '../../api/document-queries.js';
 import {
   useChangeController,
@@ -93,6 +93,12 @@ export type PreparationSurfaceProps = {
   control: RunControlView | undefined;
   onCommand: (type: ControlAction | 'export') => void;
 };
+
+/** §perf: the timeline reads only the feed items — select the slice so
+ * nextAfter cursor bumps never re-render this surface. */
+function selectPreparationFeedItems(page: PreparationFeedPage): PreparationStreamSegmentView[] {
+  return page.items;
+}
 
 const DOCUMENT_TABS: Array<{ id: PreparationDocument; label: string; icon: ReactNode }> = [
   { id: 'research', label: 'Research', icon: <Brain size={14} /> },
@@ -696,7 +702,7 @@ export function PreparationSurface({
   const sendGuidance = useSendOperatorGuidance(run?.id);
   const preparation = usePreparationOverview(run);
   const preparationCommand = usePreparationCommand(run);
-  const preparationFeed = usePreparationFeed(run, monitoredIds);
+  const preparationFeed = usePreparationFeed(run, monitoredIds, { select: selectPreparationFeedItems });
   const selectedTraceInvocation = traceSelection ? invocations.find((item) => item.id === traceSelection.invocationId) : undefined;
   const selectedTraceActivityId = selectedTraceInvocation?.activity_id ?? undefined;
   const traceActivityDetail = useActivityDetail(run?.id, selectedTraceActivityId);
@@ -741,8 +747,8 @@ export function PreparationSurface({
     [delegates, preparation.data, preparationClosed, state?.prepared],
   );
   const timeline = useMemo(
-    () => [...streamedTimeline(preparationFeed.data?.items ?? []), ...buildTimeline(traces, liveActivities, guidance.data ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
-    [guidance.data, liveActivities, preparationFeed.data?.items, traces],
+    () => [...streamedTimeline(preparationFeed.data ?? []), ...buildTimeline(traces, liveActivities, guidance.data ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    [guidance.data, liveActivities, preparationFeed.data, traces],
   );
   const controllerByDelegate = useMemo(() => {
     const indexed = new Map<string, { type: 'agent' | 'human' | 'assisted'; step: number }>();

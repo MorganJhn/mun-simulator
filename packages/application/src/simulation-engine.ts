@@ -194,8 +194,7 @@ export class SimulationEngine {
               return result;
             }
           } else {
-            const stepId = mintStepId(runId, run.stepSeq + 1);
-            this.rollCall.close(runId, curInstance, stepId);
+            this.rollCall.closeForRun(runId);
             if (curInstance !== null) {
               const q = this.store.gsl.getQueue(runId, curInstance);
               if (!q) this.gsl.ensureQueue(runId, curInstance);

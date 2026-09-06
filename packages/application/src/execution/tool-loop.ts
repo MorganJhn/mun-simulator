@@ -29,6 +29,7 @@ import type { StagedExecutionState } from './staged-state.js';
 import type { PromptContextBuilder } from './prompt-context.js';
 import { DocumentService } from '../document-service.js';
 import { GslService } from '../gsl-service.js';
+import { RollCallService } from '../roll-call-service.js';
 import { positionPaperReplaceOperations } from '../../../domain/src/document-operations.js';
 import { noteId, stepId as mintStepId } from '../../../domain/src/ids.js';
 import { semanticPreparationConcerns, validatePreparationCompletion } from '../preparation-orchestration.js';
@@ -67,6 +68,8 @@ export class ToolLoopService {
   /** §remediation: GSL mutations route through the shared GslService — one
    * approve/remove/mark-spoken/close path for the tools and the HTTP API. */
   private readonly gsl: GslService;
+  /** §remediation: roll-call mutations (submit/close) share RollCallService. */
+  private readonly rollCall: RollCallService;
   constructor(
     private readonly store: HarnessDatabase,
     private readonly delegateControl: DelegateControlService | undefined,
@@ -83,6 +86,7 @@ export class ToolLoopService {
   ) {
     this.catalog = toolCatalogView(this.extensions);
     this.gsl = new GslService(store);
+    this.rollCall = new RollCallService(store);
   }
 
   async runToolLoop(ctx: AttemptContext, run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, continuationStart = 0, sourceReadsStart = 0, finalizationStart = 0, pointsEnabled = false, delegateSignal?: AbortSignal): Promise<ToolLoopResult> {
@@ -316,11 +320,8 @@ export class ToolLoopService {
             const targetDelegateId = String((call.arguments as Record<string, unknown>).delegate_id ?? '');
             toolResult = { ok: true, data: { recognized: targetDelegateId } };
           } else if (call.name === 'close_roll_call') {
-            const branch = this.store.timelines.activeBranch(run.id);
-            const instanceId = branch ? (this.store.timelines.activeScheduledSession(run.id, branch.id)?.id ?? null) : null;
-            const sess = this.store.rollCall.getOpenForRun(run.id, instanceId);
-            if (!sess) throw Object.assign(new Error('No open roll call'), { code: 'invalid_arguments' });
-            this.store.rollCall.closeSession(String((sess as unknown as { id: string }).id), mintStepId(run.id, run.stepSeq + 1));
+            const closed = this.rollCall.closeForRun(run.id);
+            if (!closed) throw Object.assign(new Error('No open roll call'), { code: 'invalid_arguments' });
             toolResult = { ok: true, data: { closed: true } };
           } else {
             toolResult = { ok: true, data: {} };

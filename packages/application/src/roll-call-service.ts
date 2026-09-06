@@ -75,6 +75,20 @@ export class RollCallService {
     this.store.rollCall.closeSession(String(sess.id), stepId);
   }
 
+  /** §remediation: ONE close path for every writer (engine hook, tool-loop
+   * close_roll_call, operator route, responses auto-close). Resolves the
+   * active session itself, mints the step id, no-ops (false) when nothing
+   * is open so callers stay idempotent instead of throwing. */
+  closeForRun(runId: string): boolean {
+    const branch = this.store.timelines.activeBranch(runId);
+    const instanceId = branch ? (this.store.timelines.activeScheduledSession(runId, branch.id)?.id ?? null) : null;
+    const sess = this.store.rollCall.getOpenForRun(runId, instanceId);
+    if (!sess) return false;
+    const run = this.store.getRun(runId);
+    this.store.rollCall.closeSession(String(sess.id), mintStepId(runId, (run?.stepSeq ?? 0) + 1));
+    return true;
+  }
+
   overview(runId: string, instanceId: string | null): RollCallSessionView | null {
     const sess = this.store.rollCall.getOpenForRun(runId, instanceId);
     const row = sess as unknown as { id: string; run_id: string; scheduled_session_instance_id: string | null; status: string; created_at: string; closed_at: string | null } | undefined;

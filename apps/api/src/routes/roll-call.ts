@@ -42,14 +42,13 @@ export function registerRollCallRoutes(server: FastifyInstance, app: HarnessAppl
     // §remediation 6: identity is grant-derived, never body-supplied.
     const delegateId = resolveActingDelegate(request as unknown as { id: string; headers: Record<string, unknown> }, runId, _ctx);
     app.rollCall.submit(runId, delegateId, body.attendance_type_id);
-    // ponytail: last attendance auto-closes and wakes coordinator -> roll_call.closed -> gsl; covers every delegate caller via this shared route
+    // ponytail: last attendance auto-close + wake; the engine hook performs
+    // the authoritative close on the next advance — this only short-circuits
+    // the park when quorum is already met.
     try {
       const b2 = app.store.timelines.activeBranch(runId);
       const iid2 = b2 ? (app.store.timelines.activeScheduledSession(runId, b2.id)?.id ?? null) : null;
-      if (app.rollCall.canClose(runId, iid2)) {
-        const r2 = app.store.getRun(runId);
-        const sid2 = `${runId}_step_${String((r2?.stepSeq ?? 0) + 1).padStart(6, '0')}`;
-        app.rollCall.close(runId, iid2, sid2);
+      if (app.rollCall.canClose(runId, iid2) && app.rollCall.closeForRun(runId)) {
         try { app.applyControl(runId, 'play_next'); } catch {}
       }
     } catch {}
@@ -58,12 +57,9 @@ export function registerRollCallRoutes(server: FastifyInstance, app: HarnessAppl
 
   server.post('/api/v1/runs/:runId/roll-call/close', { config: { securityClass: 'operator' }, schema: { params: RollCallParamsSchema } }, async (request) => {
     const { runId } = request.params as { runId: string };
-    const branch = app.store.timelines.activeBranch(runId);
-    const instanceId = branch ? (app.store.timelines.activeScheduledSession(runId, branch.id)?.id ?? null) : null;
-    const run = app.store.getRun(runId);
-    const stepId = `${runId}_step_${String((run?.stepSeq ?? 0) + 1).padStart(6, '0')}`;
-    app.rollCall.close(runId, instanceId, stepId);
-    // ponytail: closed DB but run still paused at roll_call — wake coordinator so next advance commits roll_call.closed -> gsl
+    app.rollCall.closeForRun(runId);
+    // ponytail: closed DB but run still parked at roll_call — wake the
+    // coordinator so the next advance commits roll_call.closed -> gsl.
     try { app.applyControl(runId, 'play_next'); } catch {}
     return { ok: true };
   });

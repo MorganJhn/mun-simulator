@@ -8,6 +8,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
+import { runHash } from '../../domain/src/ids.js';
 import { Xoshiro128StarStar } from '../../domain/src/prng.js';
 import { relative, resolve } from 'node:path';
 import type { Sqlite } from './repositories.js';
@@ -89,7 +90,6 @@ export class IntegrityVerifier {
     // globalIdsAreCollisionSafe: every attempt-scoped id embeds the run's
     // 96-bit sha256 marker (§6), so two runs with shared suffixes can never
     // collide. provider_messages has a documented legacy fallback id.
-    const runHash = createHash('sha256').update(runId).digest('hex').slice(0, 24);
     // Top-level ids start with <prefix><hash24>_; composite ids (trace nodes,
     // tool calls, provider messages, telemetry) embed the hash through their
     // parent id. provider_messages keeps a documented legacy fallback id.
@@ -97,12 +97,12 @@ export class IntegrityVerifier {
     const embeddedTables = ['activity_trace_nodes', 'tool_calls', 'provider_messages', 'context_telemetry'];
     let globalIdsAreCollisionSafe = true;
     for (const [table, prefix] of prefixedTables) {
-      const bad = this.db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE run_id=? AND id NOT LIKE ?`).get(runId, `${prefix}${runHash}_%`) as { n: number };
+      const bad = this.db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE run_id=? AND id NOT LIKE ?`).get(runId, `${prefix}${runHash(runId)}_%`) as { n: number };
       if (bad.n > 0) { globalIdsAreCollisionSafe = false; break; }
     }
     if (globalIdsAreCollisionSafe) {
       for (const table of embeddedTables) {
-        const bad = this.db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE run_id=? AND id NOT LIKE ? AND NOT (id LIKE 'pmsg_tool_legacy_%')`).get(runId, `%${runHash}%`) as { n: number };
+        const bad = this.db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE run_id=? AND id NOT LIKE ? AND NOT (id LIKE 'pmsg_tool_legacy_%')`).get(runId, `%${runHash(runId)}%`) as { n: number };
         if (bad.n > 0) { globalIdsAreCollisionSafe = false; break; }
       }
     }

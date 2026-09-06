@@ -602,7 +602,7 @@ function settleDocumentBatch(input: {
   const settlement = settleDocumentOperations({
     document,
     content: context.documentContents.get(documentId)!,
-    batches: [{ id: batchId, opportunityId: `opp_room_${run.id}_step_${String(stepSeq).padStart(10, '0')}_room_${roomId}_${delegate.id}`, documentId, primaryRoomId: roomId, delegateId: delegate.id, expectedDocumentRevision: expectedRevision, operations, rationale: input.rationale, canonicalHash: sha256Canonical({ documentId, expectedDocumentRevision: expectedRevision, operations }) }],
+    batches: [{ id: batchId, opportunityId: roomOpportunityId(run.id, stepSeq, roomId, delegate.id), documentId, primaryRoomId: roomId, delegateId: delegate.id, expectedDocumentRevision: expectedRevision, operations, rationale: input.rationale, canonicalHash: sha256Canonical({ documentId, expectedDocumentRevision: expectedRevision, operations }) }],
     existingConflicts: context.openConflicts.get(documentId) ?? [],
     policy: DEFAULT_DOCUMENT_POLICY,
   });

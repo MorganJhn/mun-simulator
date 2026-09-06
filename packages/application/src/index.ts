@@ -412,8 +412,7 @@ export class HarnessApplication {
     const choice = String(input.choice);
     if (run.phase === 'substantive_voting' && choice === 'abstain') {
       const scenario = this.store.scenario(runId);
-      const rows = this.store.db.prepare("SELECT r.attendance_type_id FROM roll_call_responses r JOIN roll_call_sessions s ON s.id=r.roll_call_session_id WHERE r.delegate_id=? AND s.run_id=? ORDER BY r.created_at DESC LIMIT 1").get(input.delegateId, runId) as { attendance_type_id: string } | undefined;
-      const typeId = rows?.attendance_type_id;
+      const typeId = this.store.rollCall.latestAttendanceTypeId(input.delegateId, runId);
       if (typeId) {
         const type = scenario.procedure.rollCall?.attendanceTypes?.find((t) => t.id === typeId);
         if (type && !type.canAbstain) {

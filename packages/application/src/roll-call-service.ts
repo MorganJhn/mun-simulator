@@ -1,4 +1,5 @@
 import type { HarnessDatabase } from '../../persistence/src/index.js';
+import { stepId as mintStepId } from '../../domain/src/ids.js';
 import type { RollCallSessionView } from '../../contracts/src/index.js';
 import { thresholdYes } from '../../domain/src/procedure.js';
 
@@ -8,7 +9,7 @@ export class RollCallService {
   ensureForSession(runId: string, instanceId: string | null): string {
     const existing = this.store.rollCall.getOpenForRun(runId, instanceId);
     if (existing) return String(existing.id);
-    const stepId = this.store.getRun(runId) ? `${runId}_step_${String(this.store.getRun(runId)!.stepSeq + 1).padStart(6, '0')}` : null;
+    const stepId = this.store.getRun(runId) ? mintStepId(runId, this.store.getRun(runId)!.stepSeq + 1) : null;
     return this.store.rollCall.createSession(runId, instanceId, stepId);
   }
 
@@ -18,7 +19,7 @@ export class RollCallService {
     const branch = this.store.timelines.activeBranch(runId);
     const instanceId = branch ? (this.store.timelines.activeScheduledSession(runId, branch.id)?.id ?? null) : null;
     const sessId = this.ensureForSession(runId, instanceId);
-    const stepId = `${runId}_step_${String(run.stepSeq + 1).padStart(6, '0')}`;
+    const stepId = mintStepId(runId, run.stepSeq + 1);
     this.store.rollCall.addResponse(sessId, delegateId, attendanceTypeId, stepId);
   }
 
@@ -79,9 +80,7 @@ export class RollCallService {
     const row = sess as unknown as { id: string; run_id: string; scheduled_session_instance_id: string | null; status: string; created_at: string; closed_at: string | null } | undefined;
     if (!row) {
       // try to find last closed session via direct query (fallback)
-      const last = this.store.db
-        .prepare('SELECT * FROM roll_call_sessions WHERE run_id=? AND (scheduled_session_instance_id IS ? OR scheduled_session_instance_id=?) ORDER BY created_at DESC LIMIT 1')
-        .get(runId, instanceId, instanceId) as unknown as { id: string; run_id: string; scheduled_session_instance_id: string | null; status: string; created_at: string; closed_at: string | null } | undefined;
+      const last = this.store.rollCall.latestSession(runId, instanceId) as unknown as { id: string; run_id: string; scheduled_session_instance_id: string | null; status: string; created_at: string; closed_at: string | null } | undefined;
       if (!last) return null;
       const responses = this.store.rollCall.listResponses(String(last.id));
       return {

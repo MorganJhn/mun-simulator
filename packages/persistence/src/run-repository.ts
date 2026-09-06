@@ -6,6 +6,7 @@
  * receiver changed (`this.db` stays the raw better-sqlite3 connection).
  */
 import { createHash } from 'node:crypto';
+import { delegateId } from '../../domain/src/ids.js';
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
 import { now } from './database.js';
 import type { DelegateView, ProceduralPhase, RunConfig, RunStatus, RunView } from '../../contracts/src/index.js';
@@ -58,7 +59,7 @@ export class RunRepository {
       this.db.prepare('INSERT OR IGNORE INTO run_control(run_id,desired_state,execution_mode,remaining_step_budget,pause_after_step,stop_requested,control_revision,worker_owner,worker_epoch,lease_expires_at,heartbeat_at,active_attempt_id,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(input.id, 'paused', 'manual', null, 0, 0, 0, null, 0, null, null, null, timestamp);
       const addDelegate = this.db.prepare('INSERT INTO run_delegates VALUES (?, ?, ?, ?, 0)');
       const addMemory = this.db.prepare('INSERT INTO research_revisions(run_id,delegate_id,revision,content,code_points,hash,parent_revision,committed_step_seq) VALUES(?,?,?,?,?,?,NULL,NULL)');
-      for (const [index, country] of input.countries.entries()) { const runHash = createHash('sha256').update(input.id).digest('hex').slice(0, 24); const id = `del_${runHash}_${String(index + 1).padStart(4, '0')}`; addDelegate.run(id, input.id, country, index + 1); addMemory.run(input.id, id, 0, '', 0, createHash('sha256').update('').digest('hex')); }
+      for (const [index, country] of input.countries.entries()) { const id = delegateId(input.id, index + 1); addDelegate.run(id, input.id, country, index + 1); addMemory.run(input.id, id, 0, '', 0, createHash('sha256').update('').digest('hex')); }
       // Scenario source documents, chunks, and FTS rows (§15.1).
       const sourceInsert = this.db.prepare('INSERT OR IGNORE INTO source_documents(id,scenario_snapshot_id,title,text,hash) VALUES(?,?,?,?,?)');
       const chunkInsert = this.db.prepare('INSERT OR IGNORE INTO source_chunks(id,source_document_id,chunk_index,text,start_offset,end_offset) VALUES(?,?,?,?,?,?)');

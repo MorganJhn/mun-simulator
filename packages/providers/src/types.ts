@@ -13,4 +13,3 @@ export interface ProviderCallResult { content: string; toolCalls: ProviderToolCa
 export type TokenCountMethod = 'actual' | 'provider_reported' | 'tokenizer_estimated' | 'byte_estimated';
 
 export interface ProviderAdapter { readonly id: string; complete(input: ProviderCallInput): Promise<ProviderCallResult>; countTokens(input: { text: string }): Promise<{ tokens: number; method: TokenCountMethod }>; probe(input?: { reasoningEffort?: string }): Promise<Record<string, unknown>>; }
-export function redactSecrets(value: unknown): unknown { if(Array.isArray(value))return value.map(redactSecrets);if(value&&typeof value==='object'){const output:Record<string,unknown>={};for(const [key,entry] of Object.entries(value as Record<string,unknown>)){const secret=key.toLowerCase().includes('authorization')||key.toLowerCase().includes('api_key')||key.toLowerCase().includes('cookie');output[key]=secret?'[REDACTED]':redactSecrets(entry);}return output;}return value; }

@@ -29,7 +29,7 @@ import type { StagedExecutionState } from './staged-state.js';
 import type { PromptContextBuilder } from './prompt-context.js';
 import { DocumentService } from '../document-service.js';
 import { positionPaperReplaceOperations } from '../../../domain/src/document-operations.js';
-import { sha256Canonical } from '../../../domain/src/canonical-json.js';
+import { noteId, stepId as mintStepId } from '../../../domain/src/ids.js';
 import { semanticPreparationConcerns, validatePreparationCompletion } from '../preparation-orchestration.js';
 import { delegationHasRight, isToolBlockedForDelegation, toolsAllowedForDelegation } from '../../../domain/src/scenario-policy.js';
 
@@ -283,10 +283,10 @@ export class ToolLoopService {
             const existing = this.store.rollCall.getOpenForRun(run.id, instanceId);
             let sessId = existing?.id as string | undefined;
             if (!sessId) {
-              const stepId = `${run.id}_step_${String(run.stepSeq + 1).padStart(6, '0')}`;
+              const stepId = mintStepId(run.id, run.stepSeq + 1);
               sessId = this.store.rollCall.createSession(run.id, instanceId, stepId);
             }
-            const stepId = `${run.id}_step_${String(run.stepSeq + 1).padStart(6, '0')}`;
+            const stepId = mintStepId(run.id, run.stepSeq + 1);
             this.store.rollCall.addResponse(sessId, delegate.id, attendance_type_id, stepId);
             toolResult = { ok: true, data: { attendance_type_id, staged: true } };
           } else if (call.name === 'request_gsl') {
@@ -294,7 +294,7 @@ export class ToolLoopService {
             const instance = branch ? this.store.timelines.activeScheduledSession(run.id, branch.id) : undefined;
             if (!instance) throw Object.assign(new Error('No scheduled session for GSL'), { code: 'invalid_arguments' });
             const runView = this.store.getRun(run.id);
-            const stepId = `${run.id}_step_${String(runView!.stepSeq + 1).padStart(6, '0')}`;
+            const stepId = mintStepId(run.id, runView!.stepSeq + 1);
             const existingQ = this.store.gsl.getQueue(run.id, instance.id);
             let qId = existingQ?.id as string | undefined;
             if (!qId) qId = this.store.gsl.createQueue(run.id, instance.id, stepId);
@@ -306,7 +306,7 @@ export class ToolLoopService {
             if (!instance) throw Object.assign(new Error('No GSL queue'), { code: 'invalid_arguments' });
             const q = this.store.gsl.getQueue(run.id, instance.id);
             if (q) {
-              this.store.db.prepare("UPDATE gsl_entries SET status='removed' WHERE queue_id=? AND delegate_id=?").run((q as unknown as { id: string }).id, delegate.id);
+              this.store.gsl.removeEntry((q as unknown as { id: string }).id, delegate.id);
             }
             toolResult = { ok: true, data: { cancelled: true } };
           } else if (call.name === 'give_gsl_speech') {
@@ -319,7 +319,7 @@ export class ToolLoopService {
             if (q) {
               const entries = this.store.gsl.listEntries(q.id) as Array<{ id: string; delegate_id: string; status: string }>;
               const entry = entries.find((e) => e.delegate_id === delegate.id && e.status === 'approved');
-              if (entry) this.store.gsl.setSpoken(entry.id, `${run.id}_step_${String(run.stepSeq + 1).padStart(6, '0')}`);
+              if (entry) this.store.gsl.setSpoken(entry.id, mintStepId(run.id, run.stepSeq + 1));
             }
             toolResult = { ok: true, data: { spoken: true } };
           } else if (call.name === 'approve_gsl') {
@@ -334,7 +334,7 @@ export class ToolLoopService {
             const entry = entries.find((e) => e.delegate_id === targetDelegateId);
             if (!entry) throw Object.assign(new Error('GSL entry not found'), { code: 'invalid_arguments' });
             const pos = position ?? (Math.max(0, ...entries.filter((e) => e.status === 'approved').map((e) => e.position ?? 0)) + 1);
-            this.store.gsl.approve(entry.id, pos, `${run.id}_step_${String(run.stepSeq + 1).padStart(6, '0')}`);
+            this.store.gsl.approve(entry.id, pos, mintStepId(run.id, run.stepSeq + 1));
             toolResult = { ok: true, data: { delegateId: targetDelegateId, position: pos } };
           } else if (call.name === 'remove_gsl') {
             const targetDelegateId = String((call.arguments as Record<string, unknown>).delegate_id ?? '');
@@ -342,7 +342,7 @@ export class ToolLoopService {
             const instance = branch ? this.store.timelines.activeScheduledSession(run.id, branch.id) : undefined;
             if (instance) {
               const q = this.store.gsl.getQueue(run.id, instance.id) as unknown as { id: string } | undefined;
-              if (q) this.store.db.prepare("UPDATE gsl_entries SET status='removed' WHERE queue_id=? AND delegate_id=?").run(q.id, targetDelegateId);
+              if (q) this.store.gsl.removeEntry(q.id, targetDelegateId);
             }
             toolResult = { ok: true, data: { removed: true } };
           } else if (call.name === 'recognize_gsl_speaker') {
@@ -353,7 +353,7 @@ export class ToolLoopService {
             const instanceId = branch ? (this.store.timelines.activeScheduledSession(run.id, branch.id)?.id ?? null) : null;
             const sess = this.store.rollCall.getOpenForRun(run.id, instanceId);
             if (!sess) throw Object.assign(new Error('No open roll call'), { code: 'invalid_arguments' });
-            this.store.rollCall.closeSession(String((sess as unknown as { id: string }).id), `${run.id}_step_${String(run.stepSeq + 1).padStart(6, '0')}`);
+            this.store.rollCall.closeSession(String((sess as unknown as { id: string }).id), mintStepId(run.id, run.stepSeq + 1));
             toolResult = { ok: true, data: { closed: true } };
           } else {
             toolResult = { ok: true, data: {} };
@@ -389,8 +389,7 @@ export class ToolLoopService {
           try {
             const scenario = this.store.scenario(run.id);
             // find attendance type for this delegate
-            const rows = this.store.db.prepare("SELECT r.attendance_type_id FROM roll_call_responses r JOIN roll_call_sessions s ON s.id=r.roll_call_session_id WHERE r.delegate_id=? AND s.run_id=? ORDER BY r.created_at DESC LIMIT 1").get(delegate.id, run.id) as { attendance_type_id: string } | undefined;
-            const typeId = rows?.attendance_type_id;
+            const typeId = this.store.rollCall.latestAttendanceTypeId(delegate.id, run.id);
             if (typeId) {
               const type = scenario.procedure.rollCall?.attendanceTypes?.find((t) => t.id === typeId);
               if (type && !type.canAbstain) {
@@ -642,7 +641,7 @@ export class ToolLoopService {
       let content = JSON.stringify(validation);
       if (reason === 'note_passing' && call.name === 'send_direct_note') {
         const recipientId = String(call.arguments.recipient_delegate_id ?? '');
-        const messageId = `note_${sha256Canonical({ runId: run.id, stepSeq: run.stepSeq + 1, senderId: delegate.id, recipientId, callId: call.id }).slice(0, 24)}`;
+        const messageId = noteId({ runId: run.id, stepSeq: run.stepSeq + 1, senderId: delegate.id, recipientId, callId: call.id });
         content = JSON.stringify({ ok: true, data: { messageId, recipientDelegateId: recipientId, subject: typeof call.arguments.subject === 'string' ? call.arguments.subject : null, staged: true } });
       }
       for (const batchCall of calls) { storeToolMessage(this.store, run.id, delegate.id, phase, batchCall.id, content, links); messages.push(toolMessage(batchCall.id, content)); const terminalNode = this.trace.toolCallNodes.get(`${links?.activityId ?? 'act_unknown'}:${batchCall.id}:${continuation}`); if (terminalNode && ctx) this.trace.completeNode(ctx, terminalNode, 'completed', { terminal: true }); }

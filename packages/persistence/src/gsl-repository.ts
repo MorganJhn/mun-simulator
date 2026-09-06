@@ -21,6 +21,12 @@ export class GslRepository {
   getQueue(runId: string, instanceId: string) {
     return this.db.prepare("SELECT * FROM gsl_queues WHERE run_id=? AND scheduled_session_instance_id=?").get(runId, instanceId) as unknown as { id: string; run_id: string; scheduled_session_instance_id: string; status: string } | undefined;
   }
+  getQueueById(queueId: string) {
+    return this.db.prepare("SELECT * FROM gsl_queues WHERE id=?").get(queueId) as unknown as { id: string; run_id: string; scheduled_session_instance_id: string; status: string } | undefined;
+  }
+  removeEntry(queueId: string, delegateId: string): void {
+    this.db.prepare("UPDATE gsl_entries SET status='removed' WHERE queue_id=? AND delegate_id=?").run(queueId, delegateId);
+  }
   listEntries(queueId: string) {
     return this.db.prepare("SELECT * FROM gsl_entries WHERE queue_id=? ORDER BY position IS NULL, position ASC, created_at ASC").all(queueId) as unknown as Array<{ id: string; queue_id: string; delegate_id: string; status: string; position: number | null }>;
   }

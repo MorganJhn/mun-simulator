@@ -11,6 +11,7 @@ import { ConflictError, StaleExpectationError } from './errors.js';
  */
 import { createHash } from 'node:crypto';
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
+import { noteId, runHash } from '../../domain/src/ids.js';
 import type { HarnessDatabase } from '../../persistence/src/index.js';
 import { ToolSchemas, DocumentOperationBatchSchema, type ToolName, type DelegateControllerType, type DelegateActionSubmission, type DelegateControlAssignment, type ParticipationTerminalContract, type ParticipationWindowContext, type ParticipationWindowKind, type ParticipationWindowSettlementPolicy, type ParticipationWindowStatus } from '../../contracts/src/index.js';
 import { Value } from '@sinclair/typebox/value';
@@ -948,7 +949,7 @@ export class DelegateControlService {
     if ((input.recipientKind === 'delegate' || input.recipientKind === 'group') && recipientDelegateIds.length === 0) throw Object.assign(new Error('Select at least one delegate recipient.'), { code: 'invalid_request' });
     const rosterIds = new Set(this.store.delegates(runId).map((item) => item.id));
     if (recipientDelegateIds.some((id) => !rosterIds.has(id))) throw Object.assign(new Error('A note recipient is not on the roster.'), { code: 'invalid_request' });
-    const id = `note_${sha256Canonical({ runId, stepId, input: { ...input, text } }).slice(0, 24)}`;
+    const id = noteId({ runId, stepId, input: { ...input, text } });
     this.store.insertDelegateMessage({
       id,
       runId,
@@ -997,8 +998,7 @@ export class DelegateControlService {
     const session = this.store.activeSessionInfo(runId, delegateId, 'preparation');
     if (!session) throw Object.assign(new Error('The delegate has no active preparation session.'), { code: 'invalid_request' });
     const createdAt = new Date().toISOString();
-    const runHash = createHash('sha256').update(runId).digest('hex').slice(0, 24);
-    const id = `pmsg_guidance_${runHash}_${createHash('sha256').update(`${delegateId}:${commandId}`).digest('hex').slice(0, 16)}`;
+    const id = `pmsg_guidance_${runHash(runId)}_${createHash('sha256').update(`${delegateId}:${commandId}`).digest('hex').slice(0, 16)}`;
     const content = `OPERATOR_GUIDANCE\n${message}`;
 
     this.store.saveProviderMessage(

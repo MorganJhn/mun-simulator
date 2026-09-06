@@ -19,6 +19,7 @@ import type { DocumentRepository } from '../../ports/src/index.js';
 import { assertTransition, thresholdYes } from '../../domain/src/procedure.js';
 import { codePointLength } from '../../domain/src/text.js';
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
+import { noteId, stepId as mintStepId } from '../../domain/src/ids.js';
 import { toolsFor } from '../../domain/src/tools.js';
 import { compactionBrief } from '../../domain/src/context.js';
 import type { ResolutionPlan } from '../../domain/src/resolution-plan.js';
@@ -154,7 +155,7 @@ export class SimulationEngine {
         if (queue) {
           const entries = this.store.gsl.listEntries(String(queue.id)) as Array<{ id: string; delegate_id: string; status: string; position: number | null }>;
           if (this.store.controlExecutionMode(run.id) === 'continuous') {
-            const stepId = `${run.id}_step_${String(run.stepSeq + 1).padStart(6, '0')}`;
+            const stepId = mintStepId(run.id, run.stepSeq + 1);
             let position = Math.max(0, ...entries.filter((entry) => entry.status === 'approved').map((entry) => entry.position ?? 0));
             for (const entry of entries.filter((candidate) => candidate.status === 'pending')) {
               position += 1;
@@ -193,7 +194,7 @@ export class SimulationEngine {
               return result;
             }
           } else {
-            const stepId = `${runId}_step_${String(run.stepSeq + 1).padStart(6, '0')}`;
+            const stepId = mintStepId(runId, run.stepSeq + 1);
             this.rollCall.close(runId, curInstance, stepId);
             if (curInstance !== null) {
               const q = this.store.gsl.getQueue(runId, curInstance);
@@ -205,8 +206,7 @@ export class SimulationEngine {
             return result;
           }
         } else {
-          const anyRc = this.store.db.prepare('SELECT status FROM roll_call_sessions WHERE run_id=? AND (scheduled_session_instance_id IS ? OR scheduled_session_instance_id=?) LIMIT 1').get(runId, curInstance, curInstance) as { status: string } | undefined;
-          if (!anyRc) {
+          if (!this.store.rollCall.hasAnySession(runId, curInstance)) {
             this.rollCall.ensureForSession(runId, curInstance);
             const result = this.applyCommit(run, state, { type: 'roll_call.opened', summary: 'Roll call opened', phase: 'roll_call' as ProceduralPhase, status: 'paused', events: [event('system', 'roll_call.opened', 'Roll call opened.', null, { scheduledSessionInstanceId: curInstance })] });
             if ((result as { outcome?: string }).outcome !== 'committed') this.store.releaseRunningChairCommand(run.id);
@@ -699,7 +699,7 @@ export class SimulationEngine {
       const subject=typeof call.arguments.subject==='string'?call.arguments.subject:null;
       const text=String(call.arguments.text??'').trim();
       if(!text)continue;
-      const messageId=`note_${sha256Canonical({runId:run.id,stepSeq:run.stepSeq+1,senderId:sender.id,recipientId,callId:call.id}).slice(0,24)}`;
+      const messageId=noteId({runId:run.id,stepSeq:run.stepSeq+1,senderId:sender.id,recipientId,callId:call.id});
       const activity=this.plan?.activities.find((item)=>item.actorId===sender.id&&item.activityType==='pass_diplomatic_note');
       effects.delegateMessages!.push({id:messageId,senderDelegateId:sender.id,recipientDelegateId:recipientId,subject,text,textHash:sha256Canonical({text}),authorControllerType:'agent',authorPrincipalId:null,authorInvocationId:this.store.toolCallInvocationId(run.id,call.id)??null,authorActivityId:activity?.id??null,authorCommandId:null});
       // §note-exchange: record the exchange in BOTH delegates' conversation
@@ -778,7 +778,7 @@ export class SimulationEngine {
     // Persist votes for delegates whose answers never executed a live submit
     // (safe/fallback answers, tool-less replies) — otherwise canClose never
     // flips and the run re-parks here on every advance.
-    this.rollCall.settleFromAnswers(run.id, delegates, answers, `${run.id}_step_${String(run.stepSeq + 1).padStart(6, '0')}`);
+    this.rollCall.settleFromAnswers(run.id, delegates, answers, mintStepId(run.id, run.stepSeq + 1));
     const decision = { type: 'roll_call.progress', summary: 'Roll call progress', phase: 'roll_call' as ProceduralPhase, events: [event('system', 'roll_call.progress', 'Roll call responses recorded.', null, {})] } as unknown as Parameters<typeof this.applyCommit>[2];
     const consumptions = this.executor.pendingSubmissionConsumptions(this.attempt!);
     (decision as unknown as Record<string, unknown>).effects = { ...( (decision as unknown as Record<string, unknown>).effects as Record<string, unknown> ?? {}), ...(consumptions.length > 0 ? { submissionConsumptions: consumptions } : {}) };

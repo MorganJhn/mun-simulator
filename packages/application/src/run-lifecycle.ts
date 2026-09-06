@@ -8,7 +8,8 @@
  * after construction: the coordinator's advance callback points back at
  * `advanceOneStep` here, so the two are mutually dependent by design.
  */
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
+import { delegateId } from '../../domain/src/ids.js';
 import { loadScenario } from '../../scenario/src/index.js';
 import type { HarnessDatabase, CommandReservationLease } from '../../persistence/src/index.js';
 import { SimulationEngine, initialState } from './simulation-engine.js';
@@ -135,7 +136,6 @@ export class RunLifecycleService {
     // Generate run id early so delegate ids can be derived deterministically (matches persistence's sha256(id) scheme).
     const id = `run_${randomUUID().replaceAll('-','')}`;
     const snapshotId = `snap_${randomUUID().replaceAll('-','')}`;
-    const runHash = createHash('sha256').update(id).digest('hex').slice(0,24);
     const normalizeDelegateModels = (raw: Record<string,string> | undefined): Record<string,string> | undefined => {
       if (!raw || Object.keys(raw).length === 0) return undefined;
       const out: Record<string,string> = {};
@@ -147,19 +147,17 @@ export class RunLifecycleService {
         if (k.startsWith('del_')) { out[k] = model; continue; }
         const idxFromCountry = byCountry.get(k.toLowerCase());
         if (idxFromCountry !== undefined) {
-          const delegateId = `del_${runHash}_${String(idxFromCountry+1).padStart(4,'0')}`;
-          out[delegateId] = model; continue;
+          out[delegateId(id, idxFromCountry + 1)] = model; continue;
         }
         const asIdx = Number(k);
         if (!Number.isNaN(asIdx) && asIdx >=1 && asIdx <= scenario.delegations.length) {
-          const delegateId = `del_${runHash}_${String(asIdx).padStart(4,'0')}`;
-          out[delegateId] = model; continue;
+          out[delegateId(id, asIdx)] = model; continue;
         }
         out[k] = model;
       }
       return Object.keys(out).length ? out : undefined;
     };
-    const baseDelegateModels = globalDefault ? Object.fromEntries(scenario.delegations.map((_, idx) => [`del_${runHash}_${String(idx+1).padStart(4,'0')}`, globalDefault])) : undefined;
+    const baseDelegateModels = globalDefault ? Object.fromEntries(scenario.delegations.map((_, idx) => [delegateId(id, idx + 1), globalDefault])) : undefined;
     const normalizedInputDelegates = normalizeDelegateModels(input.delegateModels);
     let effectiveDelegateModels: Record<string,string> | undefined;
     if (baseDelegateModels || normalizedInputDelegates) {

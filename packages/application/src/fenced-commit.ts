@@ -15,8 +15,8 @@
  *   - release in `finally` (a throw can never leak the lease).
  */
 import { NotFoundError } from './errors.js';
-import { createHash } from 'node:crypto';
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
+import { runHash } from '../../domain/src/ids.js';
 import { DeterministicIdGenerator, type HarnessDatabase, type SqliteWorkerLeaseRepository } from '../../persistence/src/index.js';
 import type { CommitEffects, ProposedTraceEvent } from '../../domain/src/resolution-outcome.js';
 
@@ -33,8 +33,7 @@ export function executeFencedSystemCommit(store: HarnessDatabase, leases: Sqlite
   const now = input.now ?? new Date().toISOString();
   const run = store.getRun(input.runId);
   if (!run) throw new NotFoundError('Run not found', 'not_found');
-  const runHash = createHash('sha256').update(input.runId).digest('hex').slice(0, 24);
-  const owner = `worker-${runHash}`;
+  const owner = `worker-${runHash(input.runId)}`;
   const acquired = leases.acquire({ runId: input.runId, owner, ttlMs: 30_000, now });
   if (!acquired.ok) throw new Error('Run lease unavailable');
   // Phase-4: id + ordinal both come from the canonical generators — the same

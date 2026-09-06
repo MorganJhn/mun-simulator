@@ -1,4 +1,5 @@
 import type { HarnessDatabase } from '../../persistence/src/index.js';
+import { stepId as mintStepId } from '../../domain/src/ids.js';
 import type { GslQueueView } from '../../contracts/src/index.js';
 
 export class GslService {
@@ -7,7 +8,7 @@ export class GslService {
   ensureQueue(runId: string, instanceId: string): string {
     const existing = this.store.gsl.getQueue(runId, instanceId);
     if (existing) return String(existing.id);
-    const stepId = this.store.getRun(runId) ? `${runId}_step_${String(this.store.getRun(runId)!.stepSeq + 1).padStart(6, '0')}` : null;
+    const stepId = this.store.getRun(runId) ? mintStepId(runId, this.store.getRun(runId)!.stepSeq + 1) : null;
     return this.store.gsl.createQueue(runId, instanceId, stepId);
   }
 
@@ -33,7 +34,7 @@ export class GslService {
   }
 
   thresholdForQueue(queueId: string, runId: string): number {
-    const queue = this.store.db.prepare('SELECT * FROM gsl_queues WHERE id=?').get(queueId) as { run_id: string; scheduled_session_instance_id: string } | undefined;
+    const queue = this.store.gsl.getQueueById(queueId) as { run_id: string; scheduled_session_instance_id: string } | undefined;
     if (!queue) return 5;
     return this.thresholdFor(String(queue.run_id), String(queue.scheduled_session_instance_id));
   }
@@ -84,7 +85,7 @@ export class GslService {
     if (!instanceId) throw new Error('No scheduled session for GSL request');
     const queueId = this.ensureQueue(runId, instanceId);
     const run = this.store.getRun(runId)!;
-    const stepId = `${runId}_step_${String(run.stepSeq + 1).padStart(6, '0')}`;
+    const stepId = mintStepId(runId, run.stepSeq + 1);
     return this.store.gsl.request(queueId, delegateId, stepId);
   }
 }

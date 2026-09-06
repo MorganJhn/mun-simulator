@@ -148,19 +148,9 @@ export class ParticipationExecutionService {
         // choices — the UI shows a selector, never free text. The eligible
         // set is the repository's canonical query (approved + frozen +
         // submitted + approved step recorded), not a loose status filter.
-        const eligibleIds = new Set(this.documents.listApprovedDraftResolutionIds(run.id));
-        const approvedDraftResolutions: Array<{ id: string; title: string; revision: number }> = [];
-        for (const document of this.documents.listAll(run.id)) {
-          if (!eligibleIds.has(document.id)) continue;
-          let title = document.id;
-          let revision = 0;
-          try {
-            const revisionRow = this.documents.currentRevision(run.id, document.id);
-            revision = revisionRow.revision;
-            title = revisionRow.content.title || document.id;
-          } catch { revision = 0; }
-          approvedDraftResolutions.push({ id: document.id, title, revision });
-        }
+        // §audit PERF-04: heads arrive in ONE batched query, never a
+        // listAll scan plus a currentRevision read per document.
+        const approvedDraftResolutions = this.documents.approvedDraftHeads(run.id, this.documents.listApprovedDraftResolutionIds(run.id));
         // §corrective S5: allowedMotionTypes derives from the SCENARIO's
         // procedural contract (never the global enum) — and
         // present_draft_resolution is only presentable while eligible
@@ -307,8 +297,10 @@ export class ParticipationExecutionService {
         const clauseOptions: Array<{ id: string; label: string }> = [];
         if (draftResolutionId !== '') {
           try {
-            const content = this.documents.currentRevision(run.id, draftResolutionId).content;
-            revision = this.documents.currentRevision(run.id, draftResolutionId).revision;
+            // ONE revision read — the former code fetched it twice.
+            const head = this.documents.currentRevision(run.id, draftResolutionId);
+            const content = head.content;
+            revision = head.revision;
             for (const clause of [...content.preambulatoryClauses, ...content.operativeClauses]) {
               clauseOptions.push({ id: clause.id, label: String(clause.text).slice(0, 80) || clause.id });
             }

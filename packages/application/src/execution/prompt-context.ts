@@ -20,6 +20,7 @@ import { buildAssignmentPrompt, buildInvocationPrompt, buildProtocolPrompt, buil
 import type { ProviderMessage } from '../../../providers/src/index.js';
 import type { ProceduralState } from '../step-committer.js';
 import { TimelineView } from '../timeline-view.js';
+import type { Scenario } from '../../../scenario/src/index.js';
 
 /** The engine's shared unmoderated-caucus planning snapshot override
  * (§audit PERF-03); mirrors the field previously on ActivityExecutor. */
@@ -39,6 +40,14 @@ type SessionInfo = {
  * through the TimelineView facade — never direct raw-repository access. */
 export class PromptContextBuilder {
   private readonly view: TimelineView;
+  /** §audit PERF-04: per-run/per-step prompt snapshot. Scenario + template
+   * contracts are run-immutable; lineage summaries are step-immutable — one
+   * fetch per step shared by every delegate turn, never ~12 reads per
+   * continuation. Bounded (latest 64 steps across runs; lineage predicates
+   * embed branch ids so keys must not grow unbounded).
+   * ponytail: plain Map + clear; LRU if eviction churn ever matters. */
+  private readonly runStatics = new Map<string, { scenario: Scenario; documentTemplateContracts: unknown }>();
+  private readonly stepLineage = new Map<string, Array<Record<string, unknown>>>();
 
   constructor(
     private readonly store: HarnessDatabase,
@@ -50,9 +59,24 @@ export class PromptContextBuilder {
     this.view = new TimelineView(store, documents);
   }
 
+  /** Scenario + template contracts: run-immutable, fetched once per run. */
+  private staticsFor(runId: string): { scenario: Scenario; documentTemplateContracts: unknown } {
+    const cached = this.runStatics.get(runId);
+    if (cached) return cached;
+    const fresh = {
+      scenario: this.store.scenario(runId),
+      // Run-scoped template snapshots are immutable. External agents receive
+      // the same compact block contract that drives the operator viewer, so
+      // document guidance and rendering can never drift during a run.
+      documentTemplateContracts: this.store.documentTemplates.agentContracts(runId),
+    };
+    if (this.runStatics.size > 128) this.runStatics.clear();
+    this.runStatics.set(runId, fresh);
+    return fresh;
+  }
+
   /** Scenario-overridable activity nudge (prompts.nudges) or built-in default. */
-  private buildNudge(run: RunView, delegate: DelegateView, reason: InvocationReason, allowedTools: ToolName[], state: ProceduralState): string {
-    const scenario = this.store.scenario(run.id);
+  private buildNudge(run: RunView, delegate: DelegateView, reason: InvocationReason, allowedTools: ToolName[], state: ProceduralState, scenario: Scenario): string {
     const template = scenario.prompts.nudges?.[reason] ?? DEFAULT_NUDGES[reason];
     if (!template) return '';
     const mandatory = isMandatoryInvocation(reason);
@@ -64,7 +88,18 @@ export class PromptContextBuilder {
     return `ACTIVITY_NUDGE ${JSON.stringify({ reason, text })}\n\n`;
   }
 
+  /** Lineage phase summaries: step-immutable, memoized per (run, step). */
   private lineageSummaries(run: RunView): Array<Record<string, unknown>> {
+    const key = `${run.id}:${run.stepSeq}`;
+    const cached = this.stepLineage.get(key);
+    if (cached) return cached;
+    const fresh = this.computeLineageSummaries(run);
+    if (this.stepLineage.size > 64) this.stepLineage.clear();
+    this.stepLineage.set(key, fresh);
+    return fresh;
+  }
+
+  private computeLineageSummaries(run: RunView): Array<Record<string, unknown>> {
     if (!run.activeBranchId) return [];
     const lineage = this.store.timelines.lineage(run.id, run.activeBranchId);
     const summaries: Array<{ facts: string; narrativeStatus: string; narrative: string | null; checkpointKind: string; stepSeq: number }> = [];
@@ -85,23 +120,27 @@ export class PromptContextBuilder {
 
   /** The full invocation prompt: protocol + assignment + session history +
    * user turn (room context line, invocation prompt, procedural snapshot,
-   * opportunity line). */
+   * opportunity line). §audit PERF-04: scenario/state/templates are read
+   * ONCE per build (statics + lineage memoized per run/step above) — the
+   * previous body re-read scenario and state up to 3 times each. */
   buildPrompt(run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, session: SessionInfo | undefined, allowedTools: ToolName[]): ProviderMessage[] {
-    const scenario = this.store.scenario(run.id);
+    const { scenario, documentTemplateContracts } = this.staticsFor(run.id);
+    const active = this.view.active(run.id);
+    const state = this.store.state(run.id) as unknown as ProceduralState;
     // §audit PERF-01: bounded public tail after the delegate cursor — never
     // the full history. §7.2: through the facade (visible lineage only).
-    const unseen = this.view.active(run.id).publicEventsSince(session?.cursor ?? 0, 400).map((item) => item.content);
+    const unseen = active.publicEventsSince(session?.cursor ?? 0, 400).map((item) => item.content);
     const mandatory = isMandatoryInvocation(reason);
     // §Phase-4: room turns carry their committed room context inline so the
     // deterministic mock can script from state alone (no invented ids).
     let roomContextLine = '';
-    const privateNotes = this.view.active(run.id).directNotes(delegate.id)
+    const privateNotes = active.directNotes(delegate.id)
       .filter((row) => String(row.sender_delegate_id) !== delegate.id)
       .slice(-20)
       .map((row) => ({ id: row.id, senderDelegateId: row.sender_delegate_id, subject: row.subject, text: row.text, createdAt: row.created_at }));
     if (privateNotes.length > 0) roomContextLine += `PRIVATE_NOTE_INBOX ${JSON.stringify(privateNotes)}\n\n`;
     if (reason === 'note_passing') {
-      const peers = this.view.active(run.id).delegateStats().filter((item) => item.id !== delegate.id).map((item) => ({ id: item.id, country: item.country }));
+      const peers = active.delegateStats().filter((item) => item.id !== delegate.id).map((item) => ({ id: item.id, country: item.country }));
       roomContextLine += `NOTE_PASSING_CONTEXT ${JSON.stringify({ peers })}\n\n`;
     }
     // §motion-contract: the delegate MUST see the scenario's motion contract
@@ -132,10 +171,9 @@ export class PromptContextBuilder {
     // budget for the current session — the tool schema is static and the
     // session snapshot only shows bare seconds.
     if (reason === 'recognized_speech' || reason === 'cotw_speech' || reason === 'draft_resolution_presentation') {
-      // §12.8: the speech budget reads the run state DIRECTLY — the shared
-      // `state` binding below is declared later in this method (TDZ).
-      const active = (this.store.state(run.id) as unknown as ProceduralState).activeSession as { speakerSeconds?: number; turnSeconds?: number; presentationSeconds?: number } | null;
-      const seconds = active?.speakerSeconds ?? active?.turnSeconds ?? active?.presentationSeconds ?? 60;
+      // §12.8: the speech budget reads from the single state snapshot above.
+      const activeSession = state.activeSession as unknown as { speakerSeconds?: number; turnSeconds?: number; presentationSeconds?: number } | null;
+      const seconds = activeSession?.speakerSeconds ?? activeSession?.turnSeconds ?? activeSession?.presentationSeconds ?? 60;
       const rate = run.config.limits.speechRate ?? 130;
       const targetWords = Math.floor((seconds * rate) / 60);
       roomContextLine += `SPEECH_TIME_LIMIT: The Chair allows ${seconds} seconds of speaking time (about ${targetWords} words at the committee speech rate of ${rate} words per minute). Keep the speech within the limit — longer speeches are cut off by the Chair, and speeches about double the limit are rejected.\n\n`;
@@ -156,34 +194,37 @@ export class PromptContextBuilder {
     // the id list from its own prompt (same-run, public-visibility ids).
     if (reason === 'cotw_speech') {
       // §audit PERF-01: latest tail slice — never the full history.
-      const citeable = this.view.active(run.id).latestPublicEvents(12).map((item) => ({ id: item.id, type: item.type }));
+      const citeable = active.latestPublicEvents(12).map((item) => ({ id: item.id, type: item.type }));
       if (citeable.length > 0) roomContextLine = `COTW_CITEABLE ${JSON.stringify(citeable)}\n\n`;
     }
     // §Phase-6: draft-resolution presentation sessions embed the frozen
     // document facts (approved revision, clause ids, sponsors, active
     // question) so the deterministic mock can script from state alone.
     if (reason === 'draft_resolution_presentation' || reason === 'draft_resolution_question' || reason === 'draft_resolution_answer') {
-      const session = this.store.state(run.id).activeSession as { draftResolutionId?: string; approvedRevision?: number; presentingSponsorIds?: string[]; leadSponsorId?: string | null; activeQuestionId?: string | null } | null;
-      if (session?.draftResolutionId) {
-        const document = this.view.active(run.id).document(session.draftResolutionId);
+      const presentation = state.activeSession as unknown as { draftResolutionId?: string; approvedRevision?: number; presentingSponsorIds?: string[]; leadSponsorId?: string | null; activeQuestionId?: string | null } | null;
+      if (presentation?.draftResolutionId) {
+        // ONE revision read (currentRevision already validates existence —
+        // the separate document() existence probe was a second query).
         let clauseIds: string[] = [];
-        if (document) {
-          const content = this.view.active(run.id).documentRevision(session.draftResolutionId).content;
+        try {
+          const content = active.documentRevision(presentation.draftResolutionId).content;
           clauseIds = [...content.preambulatoryClauses, ...content.operativeClauses].map((clause) => clause.id);
-        }
-        roomContextLine = `PRESENTATION_CONTEXT ${JSON.stringify({ draftResolutionId: session.draftResolutionId, revision: session.approvedRevision ?? 0, clauseIds, sponsorIds: session.presentingSponsorIds ?? [], leadSponsorId: session.leadSponsorId ?? null, activeQuestionId: session.activeQuestionId ?? null })}\n\n`;
+        } catch { clauseIds = []; }
+        roomContextLine = `PRESENTATION_CONTEXT ${JSON.stringify({ draftResolutionId: presentation.draftResolutionId, revision: presentation.approvedRevision ?? 0, clauseIds, sponsorIds: presentation.presentingSponsorIds ?? [], leadSponsorId: presentation.leadSponsorId ?? null, activeQuestionId: presentation.activeQuestionId ?? null })}\n\n`;
       }
     }
     const sessionHistory = session?.history ?? [];
-    // Run-scoped template snapshots are immutable. External agents receive
-    // the same compact block contract that drives the operator viewer, so
-    // document guidance and rendering can never drift during a run.
-    const documentTemplateContracts = this.store.documentTemplates.agentContracts(run.id);
-    const state = this.store.state(run.id) as unknown as ProceduralState;
-    const nudge = this.buildNudge(run, delegate, reason, allowedTools, state);
+    const nudge = this.buildNudge(run, delegate, reason, allowedTools, state, scenario);
     if (nudge) roomContextLine += nudge;
     const lineageSummaries = this.lineageSummaries(run);
-    const documentHeads = this.view.active(run.id).documents(delegate.id).slice(0, 12).map((document)=>({ id:document.id,type:document.documentType,status:document.status,editMode:document.editMode,currentRevision:document.currentRevision,sponsors:this.documents.roleDelegateIds(run.id,document.id,'sponsor'),signatories:this.documents.roleDelegateIds(run.id,document.id,'signatory') }));
+    // §audit PERF-04: roles for the head list come from ONE batched query,
+    // never 2 per-document role reads.
+    const visibleHeads = active.documents(delegate.id).slice(0, 12);
+    const rolesByDocument = this.documents.roleMapForHeadList(run.id, visibleHeads.map((document) => document.id));
+    const documentHeads = visibleHeads.map((document) => {
+      const roles = rolesByDocument.get(document.id) ?? { sponsors: [], signatories: [] };
+      return { id: document.id, type: document.documentType, status: document.status, editMode: document.editMode, currentRevision: document.currentRevision, sponsors: roles.sponsors, signatories: roles.signatories };
+    });
     const conferenceContext = { schedule: scenario.conferenceSchedule, currentSession: state.scheduledSession ?? null, scheduleCursor: state.scheduleCursor ?? 0, priorPhaseSummaries: lineageSummaries, documentHeads };
     const operatorGuidance = sessionHistory.filter((message) => message.role === 'user' && message.content.startsWith('OPERATOR_GUIDANCE\n'));
     const modelHistory = sessionHistory.filter((message) => !(message.role === 'user' && message.content.startsWith('OPERATOR_GUIDANCE\n')));
@@ -197,7 +238,7 @@ export class PromptContextBuilder {
       { role: 'system', content: `ACTIVE_CONFERENCE_CONTEXT\n${JSON.stringify(conferenceContext)}` },
       ...modelHistory,
       ...operatorGuidance,
-      { role: 'user', content: `${roomContextLine}${buildInvocationPrompt({ reason, publicEvents: unseen, phase: run.phase, tools: allowedTools, obligation: mandatory ? 'mandatory' : 'optional' })}${(reason.startsWith('preparation') ? scenario.prompts?.preparation ?? '' : scenario.prompts?.conference ?? '').trim() ? `\n\nPhase instructions:\n${reason.startsWith('preparation') ? scenario.prompts?.preparation ?? '' : scenario.prompts?.conference ?? ''}` : ''}\n\nProcedure snapshot:\n${JSON.stringify(buildDelegateProceduralView({ view: this.view.active(run.id), run, state, delegateId: delegate.id }))}\n\nOpportunity ID: ${opportunityId}.` },
+      { role: 'user', content: `${roomContextLine}${buildInvocationPrompt({ reason, publicEvents: unseen, phase: run.phase, tools: allowedTools, obligation: mandatory ? 'mandatory' : 'optional' })}${(reason.startsWith('preparation') ? scenario.prompts?.preparation ?? '' : scenario.prompts?.conference ?? '').trim() ? `\n\nPhase instructions:\n${reason.startsWith('preparation') ? scenario.prompts?.preparation ?? '' : scenario.prompts?.conference ?? ''}` : ''}\n\nProcedure snapshot:\n${JSON.stringify(buildDelegateProceduralView({ view: active, run, state, delegateId: delegate.id }))}\n\nOpportunity ID: ${opportunityId}.` },
     ];
   }
 }

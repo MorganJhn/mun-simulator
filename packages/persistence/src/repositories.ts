@@ -5,7 +5,8 @@
  * new code paths allowed to touch SQLite; the legacy HarnessDatabase gateway
  * remains untouched until its consumers migrate.
  */
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
+import { runHash } from '../../domain/src/ids.js';
 import type Database from 'better-sqlite3';
 import type { Statement } from 'better-sqlite3';
 import { visibleLineageOf, visibleLineagePredicate } from './visible-lineage.js';
@@ -80,6 +81,24 @@ export function decodeMomentCursor(encoded: string): MomentCursor {
   return { firstStreamSeq: candidate.firstStreamSeq, id: candidate.id };
 }
 
+/** §audit PERF-03: bounded per-repo prepared-statement cache — better-sqlite3
+ * parses + plans per prepare(), so hot reads must not re-prepare the same
+ * SQL every call. Keys are full SQL texts (lineage predicates vary by
+ * depth, hence the bound).
+ * ponytail: clear-on-full instead of LRU. */
+class StatementCache {
+  private readonly stmts = new Map<string, Statement>();
+  constructor(private readonly db: Sqlite) {}
+  stmt(sql: string): Statement {
+    const cached = this.stmts.get(sql);
+    if (cached) return cached;
+    if (this.stmts.size > 96) this.stmts.clear();
+    const fresh = this.db.prepare(sql);
+    this.stmts.set(sql, fresh);
+    return fresh;
+  }
+}
+
 export class DefaultClock implements Clock {
   now(): string { return new Date().toISOString(); }
 }
@@ -87,25 +106,25 @@ export class DefaultClock implements Clock {
 /** Deterministic id allocation (§7). Run-short = last 8 chars of the run id. */
 export class DeterministicIdGenerator implements IdGenerator {
   /** §6.1: global keys never depend on an 8-char run suffix; 96+ bits of
-   * sha256 keep two runs with shared suffixes distinct. */
-  private runHash(value: string): string { return createHash('sha256').update(value).digest('hex').slice(0, 24); }
+   * sha256 keep two runs with shared suffixes distinct (see domain ids). */
   stepAttemptId(runId: string, intendedStepSeq: number, workerEpoch: number, retryOrdinal = 1): string {
-    return `sat_${this.runHash(runId)}_${String(intendedStepSeq).padStart(10, '0')}_e${workerEpoch}_r${retryOrdinal}`;
+    return `sat_${runHash(runId)}_${String(intendedStepSeq).padStart(10, '0')}_e${workerEpoch}_r${retryOrdinal}`;
   }
-  activityId(runId: string, intendedStepSeq: number, workerEpoch: number, ordinal: number, retryOrdinal = 1): string { return `act_${this.runHash(runId)}_${String(intendedStepSeq).padStart(10, '0')}_e${workerEpoch}_r${retryOrdinal}_${String(ordinal).padStart(6, '0')}`; }
+  activityId(runId: string, intendedStepSeq: number, workerEpoch: number, ordinal: number, retryOrdinal = 1): string { return `act_${runHash(runId)}_${String(intendedStepSeq).padStart(10, '0')}_e${workerEpoch}_r${retryOrdinal}_${String(ordinal).padStart(6, '0')}`; }
   traceNodeId(activityId: string, ordinal: number): string { return `trn_${activityId}_${String(ordinal).padStart(6, '0')}`; }
-  runtimeEventId(runId: string, streamSeq: number): string { return `rte_${this.runHash(runId)}_${String(streamSeq).padStart(12, '0')}`; }
+  runtimeEventId(runId: string, streamSeq: number): string { return `rte_${runHash(runId)}_${String(streamSeq).padStart(12, '0')}`; }
   /** §11.2: stable per-source moment ids. The source is NOT truncated: ids
    *  like `act_<hash24>_<step10>_e<epoch>_r<ordinal>_<ordinal6>` share their
    *  tail across steps, so a short tail would merge distinct moments. */
-  streamMomentId(runId: string, kind: string, sourceId: string): string { return `smo_${this.runHash(runId)}_${kind}_${sourceId}`; }
+  streamMomentId(runId: string, kind: string, sourceId: string): string { return `smo_${runHash(runId)}_${kind}_${sourceId}`; }
 }
 
 export class SqliteRuntimeEventStore implements RuntimeEventStore {
   constructor(private readonly db: Sqlite, private readonly ids: IdGenerator = new DeterministicIdGenerator(), private readonly clock: Clock = new DefaultClock()) {
     // §13.4: prepared once — the hot runtime-event list-after-cursor query
     // (query-plans §17.1: idx_runtime_events_run_seq).
-    this.listAfterStmt = this.db.prepare('SELECT * FROM runtime_events WHERE run_id=? AND stream_seq>? ORDER BY stream_seq LIMIT ?');
+    // §audit PERF-03: projected columns (mapRow reads exactly these).
+    this.listAfterStmt = this.db.prepare('SELECT id,run_id,stream_seq,event_type,authority,visibility,channel,scope,scope_id,room_seq,timeline_scope,branch_id,step_attempt_id,committed_step_id,activity_id,invocation_id,trace_node_id,actor_id,domain_event_id,status,summary,payload_json,occurred_at FROM runtime_events WHERE run_id=? AND stream_seq>? ORDER BY stream_seq LIMIT ?');
   }
   private readonly listAfterStmt: Statement;
   ensureRun(runId: string): void {
@@ -212,10 +231,21 @@ export class SqliteRuntimeEventStore implements RuntimeEventStore {
 }
 
 export class SqliteRunRepository implements RunRepository {
-  constructor(private readonly db: Sqlite) {}
+  /** §audit PERF-03: bounded hot-statement cache (lineage-free here, but
+   * shared shape with the other repos). */
+  private readonly cache: StatementCache;
+  constructor(private readonly db: Sqlite) { this.cache = new StatementCache(db); }
   get(runId: string): RunView | undefined {
-    const row = this.db.prepare('SELECT * FROM runs WHERE id=?').get(runId) as Record<string, unknown> | undefined;
+    const row = this.cache.stmt('SELECT id,status,phase,step_seq,seed,mode,config_json,created_at,updated_at FROM runs WHERE id=?').get(runId) as Record<string, unknown> | undefined;
     if (!row) return undefined;
+    return this.mapRow(row);
+  }
+  /** §audit PERF-03: single projected query — the former SELECT id + get()
+   * per row was N+1 (a full row parse + config_json JSON.parse per run). */
+  list(): RunView[] {
+    return (this.cache.stmt('SELECT id,status,phase,step_seq,seed,mode,config_json,created_at,updated_at FROM runs ORDER BY created_at DESC').all() as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
+  }
+  private mapRow(row: Record<string, unknown>): RunView {
     return {
       id: row.id as string,
       status: row.status as RunStatus,
@@ -228,7 +258,6 @@ export class SqliteRunRepository implements RunRepository {
       updatedAt: row.updated_at as string,
     };
   }
-  list(): RunView[] { return (this.db.prepare('SELECT id FROM runs ORDER BY created_at DESC').all() as { id: string }[]).map(({ id }) => this.get(id)!); }
   updateSnapshot(input: { runId: string; status: RunStatus; phase: string; stepSeq: number; stateJson: string }): void {
     this.db.prepare('UPDATE runs SET status=?,phase=?,step_seq=?,state_json=?,updated_at=? WHERE id=?')
       .run(input.status, input.phase, input.stepSeq, input.stateJson, new Date().toISOString(), input.runId);
@@ -338,6 +367,8 @@ export class SqliteWorkerLeaseRepository implements WorkerLeaseRepository {
 
 export class SqliteStepAttemptRepository implements StepAttemptRepository {
   constructor(private readonly db: Sqlite) {}
+  /** §audit PERF-03: projected columns (mapRow reads exactly these). */
+  private static readonly ATTEMPT_COLS = 'id,run_id,retry_of_attempt_id,intended_step_seq,phase_before,resolution_type,status,worker_owner,worker_epoch,first_stream_seq,last_stream_seq,started_at,finished_at,failure_json';
   insert(attempt: StepAttemptRow): void {
     // §timeline-064 Task 4 (§6.1): attempts open on the run's active branch.
     const branch = this.db.prepare('SELECT active_branch_id AS branchId FROM runs WHERE id=?').get(attempt.runId) as { branchId: string | null } | undefined;
@@ -345,21 +376,21 @@ export class SqliteStepAttemptRepository implements StepAttemptRepository {
       .run(attempt.id, attempt.runId, attempt.retryOfAttemptId, attempt.intendedStepSeq, attempt.phaseBefore, attempt.resolutionType, attempt.status, attempt.workerOwner, attempt.workerEpoch, attempt.firstStreamSeq, attempt.lastStreamSeq, attempt.startedAt, attempt.finishedAt, attempt.failureJson, branch?.branchId ?? null);
   }
   get(attemptId: string): StepAttemptRow | undefined {
-    const row = this.db.prepare('SELECT * FROM step_attempts WHERE id=?').get(attemptId) as Record<string, unknown> | undefined;
+    const row = this.db.prepare(`SELECT ${SqliteStepAttemptRepository.ATTEMPT_COLS} FROM step_attempts WHERE id=?`).get(attemptId) as Record<string, unknown> | undefined;
     return row ? this.mapRow(row) : undefined;
   }
   setStreamRange(attemptId: string, lastStreamSeq: number): void {
     this.db.prepare('UPDATE step_attempts SET last_stream_seq=? WHERE id=?').run(lastStreamSeq, attemptId);
   }
   listByRun(runId: string): StepAttemptRow[] {
-    return (this.db.prepare('SELECT * FROM step_attempts WHERE run_id=? ORDER BY intended_step_seq,started_at').all(runId) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
+    return (this.db.prepare(`SELECT ${SqliteStepAttemptRepository.ATTEMPT_COLS} FROM step_attempts WHERE run_id=? ORDER BY intended_step_seq,started_at`).all(runId) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
   }
   latestForRun(runId: string): StepAttemptRow | undefined {
-    const row = this.db.prepare('SELECT * FROM step_attempts WHERE run_id=? ORDER BY intended_step_seq DESC,started_at DESC LIMIT 1').get(runId) as Record<string, unknown> | undefined;
+    const row = this.db.prepare(`SELECT ${SqliteStepAttemptRepository.ATTEMPT_COLS} FROM step_attempts WHERE run_id=? ORDER BY intended_step_seq DESC,started_at DESC LIMIT 1`).get(runId) as Record<string, unknown> | undefined;
     return row ? this.mapRow(row) : undefined;
   }
   activeForRun(runId: string): StepAttemptRow[] {
-    return (this.db.prepare("SELECT * FROM step_attempts WHERE run_id=? AND status='running' ORDER BY intended_step_seq DESC,started_at DESC").all(runId) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
+    return (this.db.prepare(`SELECT ${SqliteStepAttemptRepository.ATTEMPT_COLS} FROM step_attempts WHERE run_id=? AND status='running' ORDER BY intended_step_seq DESC,started_at DESC`).all(runId) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
   }
   private mapRow(row: Record<string, unknown>): StepAttemptRow {
     return {
@@ -383,12 +414,14 @@ export class SqliteStepAttemptRepository implements StepAttemptRepository {
 
 export class SqliteActivityRepository implements ActivityRepository {
   constructor(private readonly db: Sqlite) {}
+  /** §audit PERF-03: projected columns (mapRow reads exactly these). */
+  private static readonly ACTIVITY_COLS = 'id,run_id,step_attempt_id,committed_step_id,parent_activity_id,retry_of_activity_id,opportunity_id,actor_id,activity_type,trigger_type,trigger_ref,status,outcome_type,outcome_ref,summary,started_stream_seq,ended_stream_seq,started_at,completed_at';
   insert(activity: ActivityView): void {
     this.db.prepare('INSERT INTO activities(id,run_id,step_attempt_id,committed_step_id,parent_activity_id,retry_of_activity_id,opportunity_id,actor_id,activity_type,trigger_type,trigger_ref,status,outcome_type,outcome_ref,summary,started_stream_seq,ended_stream_seq,started_at,completed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
       .run(activity.id, activity.runId, activity.stepAttemptId, activity.committedStepId, activity.parentActivityId, activity.retryOfActivityId, activity.opportunityId, activity.actorId, activity.activityType, activity.triggerType, activity.triggerRef, activity.status, activity.outcomeType, activity.outcomeRef, activity.summary, activity.startedStreamSeq, activity.endedStreamSeq, activity.startedAt, activity.completedAt);
   }
   get(activityId: string): ActivityView | undefined {
-    const row = this.db.prepare('SELECT * FROM activities WHERE id=?').get(activityId) as Record<string, unknown> | undefined;
+    const row = this.db.prepare(`SELECT ${SqliteActivityRepository.ACTIVITY_COLS} FROM activities WHERE id=?`).get(activityId) as Record<string, unknown> | undefined;
     return row ? this.mapRow(row) : undefined;
   }
   updateStatus(input: { activityId: string; status: ActivityStatus; completedAt: string | null; startedStreamSeq?: number | null; endedStreamSeq?: number | null; outcomeType?: string | null; outcomeRef?: string | null; summary?: string | null }): void {
@@ -406,10 +439,10 @@ export class SqliteActivityRepository implements ActivityRepository {
     this.db.prepare('UPDATE activities SET committed_step_id=? WHERE id=?').run(committedStepId, activityId);
   }
   listByAttempt(attemptId: string): ActivityView[] {
-    return (this.db.prepare('SELECT * FROM activities WHERE step_attempt_id=? ORDER BY started_stream_seq,id').all(attemptId) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
+    return (this.db.prepare(`SELECT ${SqliteActivityRepository.ACTIVITY_COLS} FROM activities WHERE step_attempt_id=? ORDER BY started_stream_seq,id`).all(attemptId) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
   }
   listByRun(runId: string): ActivityView[] {
-    return (this.db.prepare('SELECT * FROM activities WHERE run_id=? ORDER BY started_stream_seq,id').all(runId) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
+    return (this.db.prepare(`SELECT ${SqliteActivityRepository.ACTIVITY_COLS} FROM activities WHERE run_id=? ORDER BY started_stream_seq,id`).all(runId) as Array<Record<string, unknown>>).map((row) => this.mapRow(row));
   }
   attemptState(attemptId: string): StepAttemptStatus | undefined {
     const row = this.db.prepare('SELECT status FROM step_attempts WHERE id=?').get(attemptId) as { status: string } | undefined;
@@ -733,7 +766,12 @@ export class SqliteStreamMomentRepository implements StreamMomentRepository {
 }
 
 export class SqliteDocumentRepository implements DocumentRepository, DocumentOperationRepository {
-  constructor(private readonly db: Sqlite) {}
+  private readonly cache: StatementCache;
+  constructor(private readonly db: Sqlite) { this.cache = new StatementCache(db); }
+  /** §audit PERF-03: projected revision columns (rowToRevisionView reads
+   * exactly these — never SELECT * / r.* on the hot revision path). */
+  private static readonly REVISION_COLS = 'id,document_id,revision,parent_revision,content_json,content_hash,settlement_cycle,committed_step_id,created_at';
+  private static readonly ALIASED_REVISION_COLS = 'r.id,r.document_id,r.revision,r.parent_revision,r.content_json,r.content_hash,r.settlement_cycle,r.committed_step_id,r.created_at';
 
   /** v2 Task 1 (§3): reserve the next durable revision number for a
    * document. The sequence row is bootstrapped from persisted revision
@@ -839,8 +877,8 @@ export class SqliteDocumentRepository implements DocumentRepository, DocumentOpe
     if (!this.get(runId, documentId)) throw new Error(`Document ${documentId} not found in run ${runId}`);
     const lineage = visibleLineageOf(this.db, runId);
     const row = lineage.length === 0
-      ? this.db.prepare('SELECT * FROM committee_document_revisions WHERE document_id=? ORDER BY revision DESC LIMIT 1').get(documentId) as Record<string, unknown> | undefined
-      : (() => { const pred = visibleLineagePredicate('s', lineage); return this.db.prepare(`SELECT r.* FROM committee_document_revisions r JOIN resolution_steps s ON s.id = r.committed_step_id WHERE r.document_id=? AND (r.committed_step_id IS NULL OR ${pred.sql}) ORDER BY r.revision DESC LIMIT 1`).get(documentId, ...pred.params) as Record<string, unknown> | undefined; })();
+      ? this.db.prepare(`SELECT ${SqliteDocumentRepository.REVISION_COLS} FROM committee_document_revisions WHERE document_id=? ORDER BY revision DESC LIMIT 1`).get(documentId) as Record<string, unknown> | undefined
+      : (() => { const pred = visibleLineagePredicate('s', lineage); return this.db.prepare(`SELECT ${SqliteDocumentRepository.ALIASED_REVISION_COLS} FROM committee_document_revisions r JOIN resolution_steps s ON s.id = r.committed_step_id WHERE r.document_id=? AND (r.committed_step_id IS NULL OR ${pred.sql}) ORDER BY r.revision DESC LIMIT 1`).get(documentId, ...pred.params) as Record<string, unknown> | undefined; })();
     if (!row) throw new Error(`Document ${documentId} has no revision rows.`);
     return rowToRevisionView(row);
   }
@@ -911,8 +949,8 @@ export class SqliteDocumentRepository implements DocumentRepository, DocumentOpe
     if (!this.get(runId, documentId)) throw new Error(`Document ${documentId} not found in run ${runId}`);
     const lineage = visibleLineageOf(this.db, runId);
     const rows = lineage.length === 0
-      ? this.db.prepare('SELECT * FROM committee_document_revisions WHERE document_id=? ORDER BY revision').all(documentId) as Array<Record<string, unknown>>
-      : (() => { const pred = visibleLineagePredicate('s', lineage); return this.db.prepare(`SELECT r.* FROM committee_document_revisions r JOIN resolution_steps s ON s.id = r.committed_step_id WHERE r.document_id=? AND (r.committed_step_id IS NULL OR ${pred.sql}) ORDER BY r.revision`).all(documentId, ...pred.params) as Array<Record<string, unknown>>; })();
+      ? this.db.prepare(`SELECT ${SqliteDocumentRepository.REVISION_COLS} FROM committee_document_revisions WHERE document_id=? ORDER BY revision`).all(documentId) as Array<Record<string, unknown>>
+      : (() => { const pred = visibleLineagePredicate('s', lineage); return this.db.prepare(`SELECT ${SqliteDocumentRepository.ALIASED_REVISION_COLS} FROM committee_document_revisions r JOIN resolution_steps s ON s.id = r.committed_step_id WHERE r.document_id=? AND (r.committed_step_id IS NULL OR ${pred.sql}) ORDER BY r.revision`).all(documentId, ...pred.params) as Array<Record<string, unknown>>; })();
     return rows.map(rowToRevisionView);
   }
 
@@ -921,8 +959,8 @@ export class SqliteDocumentRepository implements DocumentRepository, DocumentOpe
     if (!this.get(runId, documentId)) throw new Error(`Document ${documentId} not found in run ${runId}`);
     const lineage = visibleLineageOf(this.db, runId);
     const row = lineage.length === 0
-      ? this.db.prepare('SELECT * FROM committee_document_revisions WHERE document_id=? AND revision=?').get(documentId, revision) as Record<string, unknown> | undefined
-      : (() => { const pred = visibleLineagePredicate('s', lineage); return this.db.prepare(`SELECT r.* FROM committee_document_revisions r JOIN resolution_steps s ON s.id = r.committed_step_id WHERE r.document_id=? AND r.revision=? AND (r.committed_step_id IS NULL OR ${pred.sql})`).get(documentId, revision, ...pred.params) as Record<string, unknown> | undefined; })();
+      ? this.db.prepare(`SELECT ${SqliteDocumentRepository.REVISION_COLS} FROM committee_document_revisions WHERE document_id=? AND revision=?`).get(documentId, revision) as Record<string, unknown> | undefined
+      : (() => { const pred = visibleLineagePredicate('s', lineage); return this.db.prepare(`SELECT ${SqliteDocumentRepository.ALIASED_REVISION_COLS} FROM committee_document_revisions r JOIN resolution_steps s ON s.id = r.committed_step_id WHERE r.document_id=? AND r.revision=? AND (r.committed_step_id IS NULL OR ${pred.sql})`).get(documentId, revision, ...pred.params) as Record<string, unknown> | undefined; })();
     return row ? rowToRevisionView(row) : undefined;
   }
 
@@ -1041,6 +1079,62 @@ export class SqliteDocumentRepository implements DocumentRepository, DocumentOpe
 
   sponsorDelegateIds(runId: string, documentId: string): string[] {
     return this.roleDelegateIds(runId, documentId, 'sponsor');
+  }
+
+  /** §audit PERF-04: batched role read for a visible head list — the same
+   * active-branch semantics and roster ordering as roleDelegateIds, but ONE
+   * query for the whole head set instead of 2 per document. Concrete-class
+   * batch helper (the DocumentRepository port is unchanged). */
+  roleMapForHeadList(runId: string, documentIds: string[]): Map<string, { sponsors: string[]; signatories: string[] }> {
+    const grouped = new Map<string, { sponsors: string[]; signatories: string[] }>();
+    for (const id of documentIds) grouped.set(id, { sponsors: [], signatories: [] });
+    if (documentIds.length === 0) return grouped;
+    const placeholders = documentIds.map(() => '?').join(',');
+    const rows = this.cache.stmt(`SELECT r.document_id AS documentId, r.role AS role, r.delegate_id AS delegateId
+      FROM committee_document_branch_roles r
+      JOIN run_delegates delegates ON delegates.id = r.delegate_id AND delegates.run_id = r.run_id
+      JOIN runs u ON u.id = r.run_id AND u.active_branch_id = r.branch_id
+      WHERE r.run_id = ? AND r.document_id IN (${placeholders}) AND r.role IN ('sponsor','signatory')
+      ORDER BY delegates.roster_position, r.delegate_id`).all(runId, ...documentIds) as Array<{ documentId: string; role: string; delegateId: string }>;
+    for (const row of rows) {
+      const entry = grouped.get(row.documentId);
+      if (!entry) continue;
+      if (row.role === 'sponsor') entry.sponsors.push(row.delegateId);
+      else if (row.role === 'signatory') entry.signatories.push(row.delegateId);
+    }
+    return grouped;
+  }
+
+  /** §audit PERF-04: batched approved-draft heads for the motion-intent
+   * window — active-branch head revision + title content in ONE query for
+   * the eligible id set (created_at order, matching the former listAll
+   * scan). Falls back per document to currentRevision when the head's
+   * content row is absent, exactly as the former per-document loop did.
+   * Concrete-class batch helper (the DocumentRepository port is unchanged). */
+  approvedDraftHeads(runId: string, documentIds: string[]): Array<{ id: string; title: string; revision: number }> {
+    if (documentIds.length === 0) return [];
+    const placeholders = documentIds.map(() => '?').join(',');
+    const rows = this.cache.stmt(`SELECT d.id AS id, h.current_revision AS rev, r.content_json AS contentJson
+      FROM committee_documents d
+      JOIN committee_document_branch_heads h ON h.run_id = d.run_id AND h.document_id = d.id AND h.branch_id = (SELECT active_branch_id FROM runs WHERE id = d.run_id)
+      LEFT JOIN committee_document_revisions r ON r.document_id = d.id AND r.revision = h.current_revision
+      WHERE d.run_id = ? AND d.id IN (${placeholders})
+      ORDER BY d.created_at, d.id`).all(runId, ...documentIds) as Array<{ id: string; rev: number; contentJson: string | null }>;
+    return rows.map((row) => {
+      let title = row.id;
+      let revision = Number(row.rev);
+      try {
+        if (row.contentJson !== null) {
+          const content = JSON.parse(row.contentJson) as { title?: unknown };
+          if (typeof content.title === 'string' && content.title) title = content.title;
+        } else {
+          const head = this.currentRevision(runId, row.id);
+          revision = head.revision;
+          title = head.content.title || row.id;
+        }
+      } catch { revision = 0; }
+      return { id: row.id, title, revision };
+    });
   }
 }
 

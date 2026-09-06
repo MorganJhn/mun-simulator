@@ -281,8 +281,14 @@ export function buildServer(app: HarnessApplication) {
     app.subscribeLive(runId,replayTail);
     request.raw.on('close',()=>{if(closed)return;closed=true;if(keepalive!==undefined)clearInterval(keepalive);off();app.unsubscribeLive(runId);});
     let pageCursor=cursor;
-    while(pageCursor<replayTail){
-      const page=app.spine.store.list(runId,pageCursor,500);
+    // §audit PERF-05: replay is bounded — a far-behind cursor replays at
+    // most SSE_MAX_REPLAY_EVENTS (the live buffer + reconnect cursor take
+    // over past that); the drain wait is per page, never per event.
+    const SSE_REPLAY_PAGE=500;
+    const SSE_MAX_REPLAY_EVENTS=5_000;
+    let replayed=0;
+    while(pageCursor<replayTail&&replayed<SSE_MAX_REPLAY_EVENTS){
+      const page=app.spine.store.list(runId,pageCursor,Math.min(SSE_REPLAY_PAGE,SSE_MAX_REPLAY_EVENTS-replayed));
       if(page.length===0)break;
       for(const event of page){
         if(event.streamSeq>replayTail)break;
@@ -291,11 +297,13 @@ export function buildServer(app: HarnessApplication) {
         // ensure covered the tail, so this is unreachable in practice):
         // applying is idempotent and records the effect row.
         enqueue({event,delta:delta??app.projector.applyForSse(event)});
-        // Backpressure: wait for the socket to drain between pages of
-        // replay; enqueue() emits synchronously through the buffer.
-        await enqueueChunk('');
+        replayed+=1;
+        if(replayed>=SSE_MAX_REPLAY_EVENTS)break;
       }
       pageCursor=page[page.length-1]!.streamSeq;
+      // Backpressure: wait for the socket to drain between pages of
+      // replay; enqueue() emits synchronously through the buffer.
+      await enqueueChunk('');
     }
     replayFinished=true;
     for(const bufferedEvent of buffered.sort((a,b)=>a.event.streamSeq-b.event.streamSeq))enqueue(bufferedEvent);

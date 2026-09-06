@@ -1,5 +1,6 @@
 import { sha256Canonical } from '../../../../packages/domain/src/canonical-json.js';
 import { decodeMomentCursor } from '../../../../packages/persistence/src/index.js';
+import { visibleLineageOf, visibleLineagePredicate } from '../../../../packages/persistence/src/visible-lineage.js';
 import type { FastifyInstance } from 'fastify';
 import type { HarnessApplication } from '../../../../packages/application/src/index.js';
 import type { ControlAction } from '../../../../packages/domain/src/run-control.js';
@@ -108,7 +109,17 @@ export function registerV2Routes(server: FastifyInstance, app: HarnessApplicatio
     catch(error){const view=toHttpError(error);reply.raw.statusCode=view.status;return reply.send({error:{code:view.code,message:view.message,request_id:request.id,details:view.details}});}
   });
   server.get('/api/v2/runs/:runId/submissions',{config:{securityClass:'operator'},schema:{params:IdParamsSchema,response:{403:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;return app.listDelegateSubmissions(runId);});
-  server.get('/api/v2/runs/:runId/notes',{config:{securityClass:'operator'},schema:{params:IdParamsSchema,querystring:{type:'object',properties:{delegateId:{type:'string'},otherDelegateId:{type:'string'},activityId:{type:'string'}},additionalProperties:false},response:{403:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;const query=request.query as {delegateId?:string;otherDelegateId?:string;activityId?:string};let rows=app.listDirectNotes(runId);if(query.delegateId)rows=rows.filter((row)=>String(row.sender_delegate_id)===query.delegateId||String(row.recipient_json).includes(`"${query.delegateId}"`));if(query.otherDelegateId)rows=rows.filter((row)=>String(row.sender_delegate_id)===query.otherDelegateId||String(row.recipient_json).includes(`"${query.otherDelegateId}"`));if(query.activityId)rows=rows.filter((row)=>String(row.context_id)===query.activityId);return rows;});
+  server.get('/api/v2/runs/:runId/notes',{config:{securityClass:'operator'},schema:{params:IdParamsSchema,querystring:{type:'object',properties:{delegateId:{type:'string'},otherDelegateId:{type:'string'},activityId:{type:'string'}},additionalProperties:false},response:{403:ErrorResponseSchema}}},async(request,reply)=>{const runId=(request.params as {runId:string}).runId;const query=request.query as {delegateId?:string;otherDelegateId?:string;activityId?:string};
+    // PERF-05: filters in SQL, lineage-scoped like delegateMessageRows.
+    const clauses=['m.run_id=?'];const params:Array<string>=[runId];const partyClause='(m.sender_delegate_id=? OR m.recipient_json LIKE ?)';
+    if(query.delegateId){clauses.push(partyClause);params.push(query.delegateId,'%"'+query.delegateId+'"%');}
+    if(query.otherDelegateId){clauses.push(partyClause);params.push(query.otherDelegateId,'%"'+query.otherDelegateId+'"%');}
+    if(query.activityId){clauses.push('m.context_id=?');params.push(query.activityId);}
+    const cols='m.id,m.run_id,m.context_kind,m.context_id,m.sender_delegate_id,m.recipient_kind,m.recipient_json,m.subject,m.text,m.text_hash,m.author_controller_type,m.author_principal_id,m.author_invocation_id,m.author_command_id,m.committed_step_id,m.created_at';
+    const lineage=visibleLineageOf(app.store.db,runId);
+    if(lineage.length===0)return app.store.db.prepare('SELECT '+cols+' FROM delegate_messages m WHERE '+clauses.join(' AND ')+' ORDER BY m.created_at,m.id').all(...params);
+    const pred=visibleLineagePredicate('s',lineage);
+    return app.store.db.prepare('SELECT '+cols+' FROM delegate_messages m JOIN resolution_steps s ON s.id=m.committed_step_id WHERE '+clauses.join(' AND ')+' AND (m.committed_step_id IS NULL OR '+pred.sql+') ORDER BY m.created_at,m.id').all(...params,...pred.params);});
   server.post('/api/v2/runs/:runId/notes',{config:{securityClass:'operator'},schema:{params:IdParamsSchema,body:{type:'object',properties:{senderDelegateId:{type:'string'},recipientKind:{enum:['delegate','group','chair','all']},recipientJson:{type:'string'},subject:{type:'string'},text:{type:'string'},contextKind:{type:'string'},contextId:{type:['string','null']}},required:['senderDelegateId','recipientKind','recipientJson','text'],additionalProperties:false},response:{400:ErrorResponseSchema,403:ErrorResponseSchema,404:ErrorResponseSchema}}},async(request,reply)=>{
     const runId=(request.params as {runId:string}).runId;try{return app.sendDirectNote(runId,request.body as Parameters<typeof app.sendDirectNote>[1]);}
     catch(error){const view=toHttpError(error);reply.raw.statusCode=view.status;return reply.send({error:{code:view.code,message:view.message,request_id:request.id,details:view.details}});}

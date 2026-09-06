@@ -5,10 +5,10 @@ export default defineConfig({
     include: ['tests/integration/**/*.test.ts'],
     environment: 'node',
     // The engine tests spin up real sqlite stores, leases, and poll loops;
-    // on this WSL2 box (3.7 GiB RAM) full parallel forks starve them and
-    // produce timing flakes. Three forks keep the suite fast and stable.
+    // on this 2CPU/2GB box full parallel forks starve them and produce
+    // timing flakes. Two forks keep the suite stable within CPU limits.
     pool: 'forks',
-    poolOptions: { forks: { maxForks: 3, minForks: 1 } },
+    poolOptions: { forks: { maxForks: 2, minForks: 1 } },
     // Two-core CI runners need longer than the 5s default for tests that
     // drive full mock runs to completion (mock-run.test.ts completeBounded).
     testTimeout: 30_000,

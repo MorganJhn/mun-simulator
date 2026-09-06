@@ -24,6 +24,13 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        // Vendor split only: isolates react/react-dom into a stable chunk
+        // for long-term caching. No app code splitting (single-page op UI).
+        manualChunks: { vendor: ['react', 'react-dom'] },
+      },
+    },
   },
 });
 

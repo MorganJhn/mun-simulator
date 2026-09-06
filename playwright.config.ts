@@ -18,10 +18,10 @@ export default defineConfig({
     {
       command: 'node --import tsx apps/api/src/e2e.ts',
       url: 'http://127.0.0.1:4412/health',
-      // Fresh server per suite run: e2e.ts wipes its database at boot, and
-      // reusing a lingering server would let the DB accumulate runs across
-      // invocations and flood the API (see apps/api/src/e2e.ts).
-      reuseExistingServer: false,
+      // Fresh server on CI (isolation: e2e.ts wipes its DB at boot, a reused
+      // server would accumulate runs across invocations); locally reuse a
+      // running server to skip cold start.
+      reuseExistingServer: !process.env.CI,
       timeout: 60_000,
       // §remediation S3 (§20.2): the live-activity spec holds mock provider
       // calls for runs seeded 'hold-e2e' so the in-flight state is
@@ -31,7 +31,8 @@ export default defineConfig({
     {
       command: 'node node_modules/vite/bin/vite.js --config apps/web/vite.e2e.config.ts',
       url: 'http://127.0.0.1:4413',
-      reuseExistingServer: false,
+      // Same as above: reuse locally, fresh on CI.
+      reuseExistingServer: !process.env.CI,
       timeout: 60_000,
     },
   ],

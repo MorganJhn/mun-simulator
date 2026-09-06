@@ -27,6 +27,9 @@ export class GslRepository {
   removeEntry(queueId: string, delegateId: string): void {
     this.db.prepare("UPDATE gsl_entries SET status='removed' WHERE queue_id=? AND delegate_id=?").run(queueId, delegateId);
   }
+  closeQueue(queueId: string): void {
+    this.db.prepare("UPDATE gsl_queues SET status='closed' WHERE id=?").run(queueId);
+  }
   listEntries(queueId: string) {
     return this.db.prepare("SELECT * FROM gsl_entries WHERE queue_id=? ORDER BY position IS NULL, position ASC, created_at ASC").all(queueId) as unknown as Array<{ id: string; queue_id: string; delegate_id: string; status: string; position: number | null }>;
   }

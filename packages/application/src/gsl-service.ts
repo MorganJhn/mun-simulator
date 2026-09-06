@@ -88,4 +88,52 @@ export class GslService {
     const stepId = mintStepId(runId, run.stepSeq + 1);
     return this.store.gsl.request(queueId, delegateId, stepId);
   }
+
+  /** §remediation: ONE GSL mutation path for the HTTP routes and the agent
+   * tool-loop — approve (auto-position), remove/cancel, mark-spoken, and
+   * queue close live here, not in per-caller inline SQL or duplicated
+   * find-and-approve rules. */
+  private queueFor(runId: string): { id: string } | undefined {
+    const branch = this.store.timelines.activeBranch(runId);
+    const instanceId = branch ? this.store.timelines.activeScheduledSession(runId, branch.id)?.id : undefined;
+    if (!instanceId) return undefined;
+    return this.store.gsl.getQueue(runId, instanceId);
+  }
+
+  approveEntry(runId: string, delegateId: string, position?: number): { position: number } {
+    const queue = this.queueFor(runId);
+    if (!queue) throw new Error('No GSL queue');
+    const entries = this.store.gsl.listEntries(String(queue.id)) as Array<{ id: string; delegate_id: string; status: string; position: number | null }>;
+    const entry = entries.find((e) => e.delegate_id === delegateId);
+    if (!entry) throw new Error('GSL entry not found');
+    const pos = position ?? (Math.max(0, ...entries.filter((e) => e.status === 'approved').map((e) => e.position ?? 0)) + 1);
+    this.store.gsl.approve(entry.id, pos, mintStepId(runId, this.store.getRun(runId)!.stepSeq + 1));
+    return { position: pos };
+  }
+
+  removeEntry(runId: string, delegateId: string): boolean {
+    const queue = this.queueFor(runId);
+    if (!queue) return false;
+    this.store.gsl.removeEntry(String(queue.id), delegateId);
+    return true;
+  }
+
+  /** Marks the delegate's approved entry spoken; false when there is no
+   * approved entry (callers decide whether that is an error). */
+  markSpoken(runId: string, delegateId: string): boolean {
+    const queue = this.queueFor(runId);
+    if (!queue) return false;
+    const entries = this.store.gsl.listEntries(String(queue.id)) as Array<{ id: string; delegate_id: string; status: string }>;
+    const entry = entries.find((e) => e.delegate_id === delegateId && e.status === 'approved');
+    if (!entry) return false;
+    this.store.gsl.setSpoken(entry.id, mintStepId(runId, this.store.getRun(runId)!.stepSeq + 1));
+    return true;
+  }
+
+  closeQueue(runId: string): boolean {
+    const queue = this.queueFor(runId);
+    if (!queue) return false;
+    this.store.gsl.closeQueue(String(queue.id));
+    return true;
+  }
 }

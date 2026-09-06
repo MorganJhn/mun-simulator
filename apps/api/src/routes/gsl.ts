@@ -56,12 +56,7 @@ export function registerGslRoutes(server: FastifyInstance, app: HarnessApplicati
     const { runId } = request.params as { runId: string };
     const resolved = _ctx.representedDelegate(request as unknown as { id: string; headers: Record<string, unknown> }, runId);
     if (!resolved) throw Object.assign(new Error('Delegate is required'), { status: 400 });
-    const branch = app.store.timelines.activeBranch(runId);
-    const instance = branch ? app.store.timelines.activeScheduledSession(runId, branch.id) : undefined;
-    if (instance) {
-      const q = app.store.gsl.getQueue(runId, instance.id) as unknown as { id: string } | undefined;
-      if (q) app.store.db.prepare("UPDATE gsl_entries SET status='removed' WHERE queue_id=? AND delegate_id=?").run(q.id, resolved);
-    }
+    app.gsl.removeEntry(runId, resolved);
     return { ok: true };
   });
 
@@ -70,29 +65,14 @@ export function registerGslRoutes(server: FastifyInstance, app: HarnessApplicati
     const body = request.body as { delegate_id?: string; delegateId?: string; position?: number };
     const delegateId = String(body.delegate_id ?? body.delegateId ?? '');
     if (!delegateId) throw Object.assign(new Error('delegate_id required'), { status: 400 });
-    const branch = app.store.timelines.activeBranch(runId);
-    const instance = branch ? app.store.timelines.activeScheduledSession(runId, branch.id) : undefined;
-    if (!instance) throw new Error('No GSL queue');
-    const q = app.store.gsl.getQueue(runId, instance.id) as unknown as { id: string } | undefined;
-    if (!q) throw new Error('No GSL queue');
-    const entries = app.store.gsl.listEntries(q.id) as Array<{ id: string; delegate_id: string; status: string; position: number | null }>;
-    const entry = entries.find((e) => e.delegate_id === delegateId);
-    if (!entry) throw new Error('GSL entry not found');
-    const pos = body.position ?? (Math.max(0, ...entries.filter((e) => e.status === 'approved').map((e) => e.position ?? 0)) + 1);
-    app.store.gsl.approve(entry.id, pos, `${runId}_step_${String((app.store.getRun(runId)?.stepSeq ?? 0) + 1).padStart(6, '0')}`);
-    return { ok: true, position: pos };
+    const { position } = app.gsl.approveEntry(runId, delegateId, body.position);
+    return { ok: true, position };
   });
 
   server.post('/api/v1/runs/:runId/gsl/remove', { config: { securityClass: 'operator' }, schema: { params: ParamsSchema, body: RequestBodySchema } }, async (request) => {
     const { runId } = request.params as { runId: string };
     const body = request.body as { delegate_id?: string; delegateId?: string };
-    const delegateId = String(body.delegate_id ?? body.delegateId ?? '');
-    const branch = app.store.timelines.activeBranch(runId);
-    const instance = branch ? app.store.timelines.activeScheduledSession(runId, branch.id) : undefined;
-    if (instance) {
-      const q = app.store.gsl.getQueue(runId, instance.id) as unknown as { id: string } | undefined;
-      if (q) app.store.db.prepare("UPDATE gsl_entries SET status='removed' WHERE queue_id=? AND delegate_id=?").run(q.id, delegateId);
-    }
+    app.gsl.removeEntry(runId, String(body.delegate_id ?? body.delegateId ?? ''));
     return { ok: true };
   });
 
@@ -108,27 +88,13 @@ export function registerGslRoutes(server: FastifyInstance, app: HarnessApplicati
     const body = request.body as { text: string };
     const resolved = _ctx.representedDelegate(request as unknown as { id: string; headers: Record<string, unknown> }, runId);
     if (!resolved) throw Object.assign(new Error('Delegate required'), { status: 400 });
-    const branch = app.store.timelines.activeBranch(runId);
-    const instance = branch ? app.store.timelines.activeScheduledSession(runId, branch.id) : undefined;
-    if (instance) {
-      const q = app.store.gsl.getQueue(runId, instance.id) as unknown as { id: string } | undefined;
-      if (q) {
-        const entries = app.store.gsl.listEntries(q.id) as Array<{ id: string; delegate_id: string; status: string }>;
-        const entry = entries.find((e) => e.delegate_id === resolved && e.status === 'approved');
-        if (entry) app.store.gsl.setSpoken(entry.id, `${runId}_step_${String((app.store.getRun(runId)?.stepSeq ?? 0) + 1).padStart(6, '0')}`);
-      }
-    }
+    app.gsl.markSpoken(runId, resolved);
     return { ok: true, text: body.text };
   });
 
   server.post('/api/v1/runs/:runId/gsl/close', { config: { securityClass: 'operator' }, schema: { params: ParamsSchema } }, async (request) => {
     const { runId } = request.params as { runId: string };
-    const branch = app.store.timelines.activeBranch(runId);
-    const instance = branch ? app.store.timelines.activeScheduledSession(runId, branch.id) : undefined;
-    if (instance) {
-      const q = app.store.gsl.getQueue(runId, instance.id) as unknown as { id: string } | undefined;
-      if (q) app.store.db.prepare("UPDATE gsl_queues SET status='closed' WHERE id=?").run(q.id);
-    }
+    app.gsl.closeQueue(runId);
     return { ok: true };
   });
 }

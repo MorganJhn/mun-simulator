@@ -28,6 +28,7 @@ import type { MemoryWriteService, PendingMemoryWrite } from './memory-writes.js'
 import type { StagedExecutionState } from './staged-state.js';
 import type { PromptContextBuilder } from './prompt-context.js';
 import { DocumentService } from '../document-service.js';
+import { GslService } from '../gsl-service.js';
 import { positionPaperReplaceOperations } from '../../../domain/src/document-operations.js';
 import { noteId, stepId as mintStepId } from '../../../domain/src/ids.js';
 import { semanticPreparationConcerns, validatePreparationCompletion } from '../preparation-orchestration.js';
@@ -63,6 +64,9 @@ export class ToolLoopService {
   /** §18: the immutable catalog view derived from the app-owned registry
    * (undefined = core-only). Domain code never touches the runtime. */
   private readonly catalog: import('../../../domain/src/tools.js').ToolCatalogView | undefined;
+  /** §remediation: GSL mutations route through the shared GslService — one
+   * approve/remove/mark-spoken/close path for the tools and the HTTP API. */
+  private readonly gsl: GslService;
   constructor(
     private readonly store: HarnessDatabase,
     private readonly delegateControl: DelegateControlService | undefined,
@@ -78,6 +82,7 @@ export class ToolLoopService {
     private readonly extensions?: HarnessExtensionRegistry,
   ) {
     this.catalog = toolCatalogView(this.extensions);
+    this.gsl = new GslService(store);
   }
 
   async runToolLoop(ctx: AttemptContext, run: RunView, delegate: DelegateView, reason: InvocationReason, opportunityId: string, continuationStart = 0, sourceReadsStart = 0, finalizationStart = 0, pointsEnabled = false, delegateSignal?: AbortSignal): Promise<ToolLoopResult> {
@@ -290,61 +295,23 @@ export class ToolLoopService {
             this.store.rollCall.addResponse(sessId, delegate.id, attendance_type_id, stepId);
             toolResult = { ok: true, data: { attendance_type_id, staged: true } };
           } else if (call.name === 'request_gsl') {
-            const branch = this.store.timelines.activeBranch(run.id);
-            const instance = branch ? this.store.timelines.activeScheduledSession(run.id, branch.id) : undefined;
-            if (!instance) throw Object.assign(new Error('No scheduled session for GSL'), { code: 'invalid_arguments' });
-            const runView = this.store.getRun(run.id);
-            const stepId = mintStepId(run.id, runView!.stepSeq + 1);
-            const existingQ = this.store.gsl.getQueue(run.id, instance.id);
-            let qId = existingQ?.id as string | undefined;
-            if (!qId) qId = this.store.gsl.createQueue(run.id, instance.id, stepId);
-            this.store.gsl.request(qId, delegate.id, stepId);
-            toolResult = { ok: true, data: { queueId: qId, delegateId: delegate.id } };
+            const id = this.gsl.request(run.id, delegate.id);
+            toolResult = { ok: true, data: { queueId: id, delegateId: delegate.id } };
           } else if (call.name === 'cancel_gsl_request') {
-            const branch = this.store.timelines.activeBranch(run.id);
-            const instance = branch ? this.store.timelines.activeScheduledSession(run.id, branch.id) : undefined;
-            if (!instance) throw Object.assign(new Error('No GSL queue'), { code: 'invalid_arguments' });
-            const q = this.store.gsl.getQueue(run.id, instance.id);
-            if (q) {
-              this.store.gsl.removeEntry((q as unknown as { id: string }).id, delegate.id);
-            }
-            toolResult = { ok: true, data: { cancelled: true } };
+            const cancelled = this.gsl.removeEntry(run.id, delegate.id);
+            toolResult = { ok: true, data: { cancelled } };
           } else if (call.name === 'give_gsl_speech') {
             const text = String((call.arguments as Record<string, unknown>).text ?? '');
             if (!text.trim()) throw Object.assign(new Error('Speech text required'), { code: 'invalid_arguments' });
-            const branch = this.store.timelines.activeBranch(run.id);
-            const instance = branch ? this.store.timelines.activeScheduledSession(run.id, branch.id) : undefined;
-            if (!instance) throw Object.assign(new Error('No GSL queue'), { code: 'invalid_arguments' });
-            const q = this.store.gsl.getQueue(run.id, instance.id) as unknown as { id: string } | undefined;
-            if (q) {
-              const entries = this.store.gsl.listEntries(q.id) as Array<{ id: string; delegate_id: string; status: string }>;
-              const entry = entries.find((e) => e.delegate_id === delegate.id && e.status === 'approved');
-              if (entry) this.store.gsl.setSpoken(entry.id, mintStepId(run.id, run.stepSeq + 1));
-            }
-            toolResult = { ok: true, data: { spoken: true } };
+            toolResult = { ok: true, data: { spoken: this.gsl.markSpoken(run.id, delegate.id) } };
           } else if (call.name === 'approve_gsl') {
             const targetDelegateId = String((call.arguments as Record<string, unknown>).delegate_id ?? '');
             const position = (call.arguments as Record<string, unknown>).position !== undefined ? Number((call.arguments as Record<string, unknown>).position) : undefined;
-            const branch = this.store.timelines.activeBranch(run.id);
-            const instance = branch ? this.store.timelines.activeScheduledSession(run.id, branch.id) : undefined;
-            if (!instance) throw Object.assign(new Error('No GSL queue'), { code: 'invalid_arguments' });
-            const q = this.store.gsl.getQueue(run.id, instance.id) as unknown as { id: string } | undefined;
-            if (!q) throw Object.assign(new Error('No GSL queue'), { code: 'invalid_arguments' });
-            const entries = this.store.gsl.listEntries(q.id) as Array<{ id: string; delegate_id: string; status: string; position: number | null }>;
-            const entry = entries.find((e) => e.delegate_id === targetDelegateId);
-            if (!entry) throw Object.assign(new Error('GSL entry not found'), { code: 'invalid_arguments' });
-            const pos = position ?? (Math.max(0, ...entries.filter((e) => e.status === 'approved').map((e) => e.position ?? 0)) + 1);
-            this.store.gsl.approve(entry.id, pos, mintStepId(run.id, run.stepSeq + 1));
+            const { position: pos } = this.gsl.approveEntry(run.id, targetDelegateId, position);
             toolResult = { ok: true, data: { delegateId: targetDelegateId, position: pos } };
           } else if (call.name === 'remove_gsl') {
             const targetDelegateId = String((call.arguments as Record<string, unknown>).delegate_id ?? '');
-            const branch = this.store.timelines.activeBranch(run.id);
-            const instance = branch ? this.store.timelines.activeScheduledSession(run.id, branch.id) : undefined;
-            if (instance) {
-              const q = this.store.gsl.getQueue(run.id, instance.id) as unknown as { id: string } | undefined;
-              if (q) this.store.gsl.removeEntry(q.id, targetDelegateId);
-            }
-            toolResult = { ok: true, data: { removed: true } };
+            toolResult = { ok: true, data: { removed: this.gsl.removeEntry(run.id, targetDelegateId) } };
           } else if (call.name === 'recognize_gsl_speaker') {
             const targetDelegateId = String((call.arguments as Record<string, unknown>).delegate_id ?? '');
             toolResult = { ok: true, data: { recognized: targetDelegateId } };

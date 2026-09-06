@@ -8,7 +8,6 @@ Operator-as-dais: chair commands, capability discovery, controller assignment, a
 - chair-capabilities: `GET .../chair-capabilities` — what the current phase allows.
 - controllers: `GET .../controllers`, `POST .../delegates/:id/controller` (agent|human|assisted + principalId + expectedStepSeq).
 - guidance: `GET .../guidance`, `POST .../delegates/:id/guidance` (dais nudges a delegate).
-- timeline-commands: timeline-command-service ordering guard for chair actions.
 
 ## How to get to it (user POV)
 

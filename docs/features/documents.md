@@ -7,7 +7,7 @@ Working papers through draft resolution: authoring, revisions, sponsorship, pres
 - documents: `GET /api/v2/runs/:runId/documents[/:id]` (operator_audit scope), revisions list/get, contributions.
 - settlement: document-settlement (sponsor/sign thresholds), resolution-planner/reducer, voting-slate journey.
 - presentation: `GET .../documents/:id/presentations`, `present_draft_resolution`, `ask/answer_draft_resolution_question`.
-- position-paper-replace and revision-allocator: deterministic revision numbering, branch-head API.
+- revisions: deterministic revision numbering via `GET .../documents/:documentId/revisions` + `.../revisions/:revision` (branch-head API), and position-paper revisions.
 - templates: `/api/v1/document-templates` CRUD + per-run snapshot `GET /api/v1/runs/:runId/document-templates`.
 
 ## How to get to it (user POV)

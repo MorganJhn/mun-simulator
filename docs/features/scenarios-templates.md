@@ -5,7 +5,7 @@ Declarative committee definitions, source corpus indexing, document templates, a
 ## Sub-features
 
 - scenarios: `GET /api/v1/scenarios`, `GET .../:id`, `POST ...` (create draft), `PUT .../:id` (update; id-mismatch `400`); `pnpm scenario:validate`.
-- scenario-editor: web editor (newScenarioDraft/normalize), delegation types + rights, tool_policy, phases, corpus/delegates.
+- scenario-editor: web editor (delegation types + rights, tool_policy, phases, corpus/delegates).
 - activity-nudges: scenario builder 'Activity nudges' section — per-invocation-reason freeform templates with `{{variables}}` (see conference-procedure.md); stored as `prompts.nudges` in the scenario YAML.
 - source-index: `GET|POST /api/v1/scenarios/:id/source-index` (build is `202` async), preflight dialog, hybrid/embedding search config, `GET /api/v1/source-search/config`.
 - doc-templates: `/api/v1/document-templates` CRUD (see documents.md for per-run snapshots).

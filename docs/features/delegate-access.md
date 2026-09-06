@@ -7,7 +7,7 @@ Authenticated delegate surface: tokens, procedural view, and fenced opportunity 
 - delegate-auth: per-delegate grants from the assignment store (never headers); `X-MUN-Delegate` selects among the caller's grants, so an operator bearer may impersonate any roster delegate. `securityClass: 'delegate'` routes reject cross-delegate forgery. `internal_e2e` routes (`script-motions`, `seed-draft-resolution`) need `MUN_E2E=1` + operator token. Caller/audience matrix: see README.
 - procedural-view: delegate-scoped state (floor, queue position, entitled docs/rooms) via delegate-procedural-view; `inspect_current_state` tool reads it in-sim.
 - submissions: opportunity submissions, GSL request/cancel/speech, roll-call responses, substream actions — all stepSeq/phase/session fenced. Operator `GET .../submissions` lists all delegate submissions.
-- delegate-control: operator pause/continue per delegate (`delegate-control-service`), durable across restarts.
+- delegate-control: operator pause/continue per delegate via `POST .../preparation/commands` (`pause`/`continue` + `delegateIds`), durable across restarts.
 
 ## How to get to it (user POV)
 

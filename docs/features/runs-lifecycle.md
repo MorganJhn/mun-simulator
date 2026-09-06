@@ -37,5 +37,5 @@ curl -XPOST -H "Authorization: Bearer $TOKEN" -H 'Idempotency-Key: k1' \
 - `run auto` on a provider run spends money; prefer mock for automation.
 - Control intents are short-lived and fenced by worker lease — a stale `expectedStepSeq` gets `409`, re-read `GET control` and retry.
 - CLI `run resume` is advertised in usage but unhandled (exit 2) — use `run recover` / `run:recover`. Colon forms (`run:create`, `run:list`, `run:show`, `run:events`, `run:export`, `run:recover`) mirror space forms.
-- Layout/a11y probes (accessibility, narrow-navigation, no-overflow, shell specs) have no dedicated area file; run them with any shell/chrome change.
+- Layout/a11y probes (`accessibility`, `narrow-navigation`, `no-overflow`, `shell`, `mobile-shell` specs) have no dedicated area file; run with `npx playwright test accessibility narrow-navigation no-overflow shell mobile-shell` on any shell/chrome change.
 - Default scenario root holds only `undp-waste-trade-2025`; fixture ids (paros-2024, …) need `MUN_SCENARIO_ROOT=tests/fixtures/scenarios`.

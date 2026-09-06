@@ -12,8 +12,8 @@ Mirrors [verify-atlas features README](https://github.com/poteto/verification-sk
 - SQLite is authoritative; stream projection is a derived view. Never assert provenance by parsing ids — use the typed activity/trace API.
 - Operator-class POST mutations require `Idempotency-Key` == `body.commandId` (missing → `400`, hash mismatch on replay → `409`). Delegate GSL/roll-call POSTs carry no key (fenced on stepSeq/phase/session); delegate opportunity submissions DO require one.
 - SSE/live paths are non-deterministic. Wait on observable end states (run status, stepSeq, stream anchor), not timing.
-- Exports are deterministic audit views (`schema_version: 2`); secrets are redacted via `redactProviderAudit`.
-- Web components live under `apps/web/src/components/` (`workspace/`, `scenario/` subdirs); queries in `apps/web/src/api/`.
+- Exports are deterministic audit views (`schema_version: 2`); secrets are redacted in exports.
+- CLI alt: `pnpm tsx apps/cli/src/index.ts serve` (loopback-only API, needs `MUN_OPERATOR_TOKEN`); `db migrate` reports migration state.
 - Scenario ids: `undp-waste-trade-2025` ships in `./scenarios`; fixtures (`paros-2024`, …) live in `tests/fixtures/scenarios/` and need `MUN_SCENARIO_ROOT=tests/fixtures/scenarios`.
 
 ## Quickstart (mock, free)

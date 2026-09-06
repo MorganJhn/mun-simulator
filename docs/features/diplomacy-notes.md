@@ -6,7 +6,7 @@ Back-channel negotiation: direct delegate-to-delegate notes, bloc channels, and 
 
 - direct-notes: `GET /api/v2/runs/:runId/notes?delegateId=&otherDelegateId=&activityId=`, `POST .../notes` (operator send), delegate `send/read_direct_note(s)`.
 - channels: `read_diplomatic_channels` / `send_channel_message` (bloc building).
-- crisis: `read_crisis_updates`, `submit_crisis_response` tools. Tool-only surface: no dedicated migration, docs page, or test file — cover via `fault_injection` profile runs and mark UI gaps explicitly.
+- crisis: `read_crisis_updates`, `submit_crisis_response` tools. Tool-only surface — cover via `fault_injection` profile runs and mark UI gaps explicitly.
 - note-exchange session record: notes persist into the session record for audit.
 
 ## How to get to it (user POV)

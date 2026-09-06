@@ -6,7 +6,7 @@ Deterministic audit views of committed records plus the verifiers that prove the
 
 - exports: `POST /api/v1/runs/:runId/exports` (idempotent create), `GET .../exports` (list), `GET .../exports/*` (octet-stream read); `run export` CLI; `schema_version: 2`, secrets redacted.
 - integrity: `GET .../integrity`, `db integrity` / `db check <run-id>` CLI (SQLite checks + committed-step continuity).
-- verifiers: `verify` (stream projection), `substream:verify`, `documents:verify`; `check:architecture` (structural invariants); e2e `test:e2e:prod`, bundle budget.
+- verifiers: `verify` (stream projection), `substream:verify`, `documents:verify`; `check:architecture` (structural invariants); e2e `test:e2e:prod`.
 - recovery-semantics: failed/cancelled attempts persist as inspectable non-authoritative records — never deleted.
 
 ## How to get to it (user POV)

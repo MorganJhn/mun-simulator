@@ -69,12 +69,6 @@ export class RollCallService {
     return responded.size >= thresholdYes(rule, { present: delegates.length, roster: delegates.length });
   }
 
-  close(runId: string, instanceId: string | null, stepId: string): void {
-    const sess = this.store.rollCall.getOpenForRun(runId, instanceId);
-    if (!sess) throw new Error('No open roll call to close');
-    this.store.rollCall.closeSession(String(sess.id), stepId);
-  }
-
   /** §remediation: ONE close path for every writer (engine hook, tool-loop
    * close_roll_call, operator route, responses auto-close). Resolves the
    * active session itself, mints the step id, no-ops (false) when nothing

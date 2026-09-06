@@ -273,8 +273,7 @@ describe('roll call + GSL e2e: conference_reset -> roll_call -> gsl(2 speaks) ->
     for (const d of db.delegates(run.id)) app.rollCall.submit(run.id, d.id, 'present');
 
     // Mimic POST /api/v1/runs/:runId/roll-call/close: session closes with no step.
-    const sid = `${run.id}_step_${String(db.getRun(run.id)!.stepSeq + 1).padStart(6, '0')}`;
-    app.rollCall.close(run.id, instance.id, sid);
+    app.rollCall.closeForRun(run.id);
 
     await app.advanceOneStep(run.id);
     const after = db.getRun(run.id)!;

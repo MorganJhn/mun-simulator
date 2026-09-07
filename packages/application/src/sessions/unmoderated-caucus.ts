@@ -699,6 +699,32 @@ function settleRoomTurns(input: {
   }
 }
 
+/** §C4 backroom convergence (user spec §5): auto-kick the stuck solo
+ * occupant of any active/forming room. A guest-only room (all memberships
+ * left) is not solo — nothing to kick. Returns effect rows; the caller
+ * spreads them into its effects accumulator. */
+export function sweepSoloRooms(input: {
+  runId: string;
+  stepSeq: number;
+  memberships: Map<string, Array<{ delegateId: string; status: string }>>;
+  roomStatuses: Map<string, string>;
+}): Pick<CommitEffects, 'roomMembershipChanges' | 'roomPresenceChanges' | 'roomStatusChanges'> {
+  const { runId, stepSeq, memberships, roomStatuses } = input;
+  const roomMembershipChanges: NonNullable<CommitEffects['roomMembershipChanges']> = [];
+  const roomPresenceChanges: NonNullable<CommitEffects['roomPresenceChanges']> = [];
+  const roomStatusChanges: NonNullable<CommitEffects['roomStatusChanges']> = [];
+  for (const [roomId, members] of memberships) {
+    if (roomStatuses.get(roomId) !== 'active' && roomStatuses.get(roomId) !== 'forming') continue;
+    const activeMembers = members.filter((membership) => membership.status === 'active');
+    if (activeMembers.length !== 1 || members.length > 1) continue;
+    const solo = activeMembers[0]!;
+    roomMembershipChanges.push({ roomId, delegateId: solo.delegateId, action: 'leave', stepSeq });
+    roomPresenceChanges.push({ runId, delegateId: solo.delegateId, activeRoomId: null, enteredAtRoomSeq: null, stepSeq });
+    roomStatusChanges.push({ roomId, status: 'idle_for_cycle', closedStepSeq: null, idleCycles: 1 });
+  }
+  return { roomMembershipChanges, roomPresenceChanges, roomStatusChanges };
+}
+
 /** Cycle-boundary settlement: human submissions, opportunity expiry, the
  * parent clock decrement (exactly once per settlement), and routing. */
 function reduceCycleSettlement(run: RunView, state: ProceduralState, session: UnmoderatedCaucusSession, context: RoomPlanContext, roster: DelegateView[]): StepDecision {
@@ -743,6 +769,11 @@ function reduceCycleSettlement(run: RunView, state: ProceduralState, session: Un
       effects.opportunityUpdates = [...(effects.opportunityUpdates ?? []), { id: opportunity.id, runId: run.id, status: 'expired', stepSeq: run.stepSeq + 1 }];
     }
   }
+  // §C4: auto-kick solo occupants and idle their rooms before the idle-closure check.
+  const sweep = sweepSoloRooms({ runId: run.id, stepSeq: run.stepSeq + 1, memberships: context.memberships, roomStatuses: new Map([...context.rooms.values()].map((room) => [room.id, room.status])) });
+  for (const change of sweep.roomMembershipChanges ?? []) effects.roomMembershipChanges = [...(effects.roomMembershipChanges ?? []), change];
+  for (const change of sweep.roomPresenceChanges ?? []) effects.roomPresenceChanges = [...(effects.roomPresenceChanges ?? []), change];
+  for (const change of sweep.roomStatusChanges ?? []) effects.roomStatusChanges = [...(effects.roomStatusChanges ?? []), change];
   // Early idle closure: a settled cycle with no dispatches and no messages
   // (from the second cycle on) ends the session.
   if (active.cycle >= 2 && active.dispatchedTurnsThisCycle === 0 && active.messagesThisCycle === 0) {

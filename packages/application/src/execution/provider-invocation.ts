@@ -18,6 +18,7 @@ import type { ProviderAdapter, ProviderCallResult, ProviderMessage } from '../..
 import { budgetReminderPercentRemaining } from './budget-reminder.js';
 import { DEFAULT_JUDGE_PROMPT, judgeProgressSurvey, judgeSystemPrompt, monitorReadPoint, shouldJudgeRead } from './monitor-rules.js';
 import { resolveMonitorConfig } from './monitor-defaults.js';
+import { leanTraceCapture } from './trace-capture.js';
 import { assertActive, toExecutionError } from '../execution.js';
 import { DelegateToolExecutor } from '../tool-executor.js';
 import type { HybridSourceSearch } from '../source-search/hybrid-source-search.js';
@@ -178,7 +179,7 @@ export class ProviderInvocationService {
       }
       const validation = result.toolCalls.some((call) => !allowedToolNames.includes(call.name as never)) ? toolError('tool_unavailable', 'That action is not available during this opportunity.', true) : validateToolBatch(result.toolCalls as ToolCallInput[], reason, continuation, new Set(), allowedToolNames, this.catalog);
       const status = validation.ok ? 'validated' : 'format_failure';
-      this.store.saveProviderMessage(`pmsg_${invocationId}`, run.id, activeSession?.id ?? null, invocationId, 0, 'assistant', result.content, JSON.stringify(assistantMessage(result)), JSON.stringify(result.rawRequest), JSON.stringify(result.rawResponse), links?.attemptId ?? null, links?.activityId ?? null, 'staged', new Date().toISOString());
+      this.store.saveProviderMessage(`pmsg_${invocationId}`, run.id, activeSession?.id ?? null, invocationId, 0, 'assistant', result.content, JSON.stringify(assistantMessage(result)), leanTraceCapture(result.rawRequest), JSON.stringify(result.rawResponse), links?.attemptId ?? null, links?.activityId ?? null, 'staged', new Date().toISOString());
       for (const call of result.toolCalls) { if (executed.has(call.id)) continue; // §6.7: a replayed call reuses its committed row; never a second one
         this.store.insertToolCall(`tool_${invocationId}_${call.id}`, run.id, invocationId, call.id, call.name, JSON.stringify(call.arguments), JSON.stringify(validation), status, call.id, links?.attemptId ?? null, links?.activityId ?? null, 'staged', new Date().toISOString()); }
       this.store.setInvocationStatus(invocationId, status);

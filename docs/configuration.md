@@ -12,6 +12,15 @@ result in `runs.config_json`. A later environment change never alters a run.
 | `MUN_HOST` | `127.0.0.1` | loopback only by default | deployment only |
 | `MUN_PORT` | `4310` | valid local port | deployment only |
 | `MUN_LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace`, or `silent` | observability only |
+| `MUN_TRACE_RETENTION` | `lean` | `lean` or `full` | changes storage only |
+
+`MUN_TRACE_RETENTION=lean` (default) stores provider wire requests without the
+conversation body: every message is already persisted as its own
+`provider_messages` row (`normalized_content`), so the duplicated `messages`
+array inside `raw_request_json` is dropped and replaced by a `<key>_count`.
+Envelope fields (adapter, endpoint, model, params) survive — the trace
+inspector keeps resolving model/adapter. `full` captures requests verbatim.
+Environment changes affect later runs only.
 | `MUN_PROVIDER_ENDPOINT` | `https://opencode.ai/zen/go/v1` | HTTPS, or HTTP only on localhost | changes provider boundary |
 | `OPENCODE_GO_API_KEY` | unset | required only for provider runs and probes | server-held credential; may be supplied instead from the Settings page (stored restart-safe in the local database) |
 | `EXA_API_KEY` | unset | required only for the `web_search` tool when using the Exa provider | server-held; read from the process environment at call time (environment wins); may be supplied instead from the Settings page → Web search (stored restart-safe in the local database); never logged, echoed, or exported |

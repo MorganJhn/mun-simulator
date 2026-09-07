@@ -11,10 +11,40 @@ import type { Scenario } from '../../scenario/src/index.js';
 import type { ActivityType } from '../../domain/src/activity.js';
 import { INVOCATIONS } from '../../domain/src/invocation-registry.js';
 import type { PlannedActivity, ResolutionPlan } from '../../domain/src/resolution-plan.js';
+import { derivedSeed, Xoshiro128StarStar } from '../../domain/src/prng.js';
 import { sessionHandlerFor } from './session-registry.js';
 import type { ProceduralState } from './step-committer.js';
 
 const ids = new DeterministicIdGenerator();
+
+/** §backroom-diplomacy: the round's participant set — stable seeded chunks
+ * of the roster (derivedSeed, never Math.random) rotated by diplomacyCursor.
+ * Shared by planner + engine so the plan and the round always agree.
+ * A 1-member tail chunk folds into the previous group (a solo channel is
+ * meaningless). */
+export function backroomParticipants(run: RunView, delegates: DelegateView[], state: ProceduralState): DelegateView[] {
+  const schedule = run.config.diplomacy;
+  if (!schedule || !schedule.enabled || delegates.length === 0) return [];
+  const groups = backroomGroups(run.config.seed, delegates, schedule.delegatesPerRound);
+  return groups[(state.diplomacyCursor ?? 0) % groups.length]!;
+}
+
+export function backroomGroups(seed: string, delegates: DelegateView[], perRound: number): DelegateView[][] {
+  const shuffled = [...delegates];
+  const prng = new Xoshiro128StarStar(derivedSeed(seed, 'backroom_diplomacy_groups', 0));
+  for (let i = shuffled.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(prng.next() * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j]!, shuffled[i]!];
+  }
+  const size = Math.min(perRound, shuffled.length);
+  const groups: DelegateView[][] = [];
+  for (let start = 0; start < shuffled.length; start += size) {
+    const chunk = shuffled.slice(start, start + size);
+    if (chunk.length === 1 && groups.length > 0) groups[groups.length - 1]!.push(chunk[0]!);
+    else groups.push(chunk);
+  }
+  return groups;
+}
 
 /** § Phase 6: planner activity types derive from the canonical
  * InvocationRegistry — one owner, no mirrored tables. */
@@ -140,6 +170,15 @@ export function planNextStep(input: {
         : delegates.length > 0 ? [delegates[(state.notePassingCursor ?? 0) % delegates.length]!] : [];
       for (const delegate of participants) add(delegateActivity(run, workerEpoch, activities.length + 1, retryOrdinal, delegate, 'note_passing', `opp_note_${run.stepSeq + 1}_${delegate.id}`));
       if (participants.length === 0) add(systemActivity(run, workerEpoch, 1, retryOrdinal, 'chair_ruling', 'note_passing.empty'));
+      break;
+    }
+    case 'backroom_diplomacy': {
+      // §backroom-diplomacy: the group chunks are derived in the engine
+      // handler (same helper) — the planner only needs the participant set
+      // for THIS round (cursor group), mirrored from note_passing.
+      const participants = backroomParticipants(run, delegates, state);
+      for (const delegate of participants) add(delegateActivity(run, workerEpoch, activities.length + 1, retryOrdinal, delegate, 'backroom_diplomacy', `opp_diplo_${run.stepSeq + 1}_${delegate.id}`));
+      if (participants.length === 0) add(systemActivity(run, workerEpoch, 1, retryOrdinal, 'chair_ruling', 'backroom_diplomacy.empty'));
       break;
     }
     case 'motion_window':

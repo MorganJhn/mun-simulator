@@ -19,6 +19,7 @@ export class ActivityLifecycleService {
     research_assignment: 'preparation_research',
     preparation_finalization: 'preparation_finalize',
     pass_diplomatic_note: 'note_passing',
+    coordinate_backroom_diplomacy: 'backroom_diplomacy',
     prepare_motion: 'motion_intent',
     cast_vote: 'procedural_vote',
     request_floor: 'floor_intent',

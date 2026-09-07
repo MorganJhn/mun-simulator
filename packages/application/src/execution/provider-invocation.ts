@@ -390,6 +390,7 @@ export class ProviderInvocationService {
       case 'read_research_bank': return tools.readResearchBank();
       case 'read_conference_notes': return tools.readConferenceNotes();
       case 'read_direct_notes': return tools.readDirectNotes({ scope: String(call.arguments.scope) as 'inbox'|'conversation'|'all', ...(typeof call.arguments.other_delegate_id==='string'?{otherDelegateId:call.arguments.other_delegate_id}:{}), maxMessages: Number(call.arguments.max_messages) });
+      case 'read_diplomatic_channels': return tools.readDiplomaticChannels({ scope: String(call.arguments.scope) as 'open'|'all', maxMessagesPerChannel: Number(call.arguments.max_messages_per_channel) });
       case 'read_transcript': return tools.readTranscript({ anchorEventId: String(call.arguments.anchor_event_id), maxEvents: Number(call.arguments.max_events) });
       case 'inspect_current_state': return tools.inspectCurrentState();
       default: throw new Error(`Tool ${call.name} is not read-only.`);

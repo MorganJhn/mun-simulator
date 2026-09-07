@@ -69,7 +69,8 @@ const MessagingScheduleSchema = Type.Object({
 const DiplomacyScheduleSchema = Type.Object({
   enabled: Type.Boolean(),
   intervalTurns: Type.Integer({ minimum: 1, maximum: 100 }),
-  delegatesPerRound: Type.Integer({ minimum: 1, maximum: 50 }),
+  // minimum 2: a 1-delegate "channel" is a monologue — createChannel requires ≥2 members.
+  delegatesPerRound: Type.Integer({ minimum: 2, maximum: 50 }),
 }, { additionalProperties: false });
 
 export const CreateRunSchema = Type.Object({

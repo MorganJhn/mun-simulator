@@ -6,7 +6,7 @@ import { TOOL_NAMES, ToolSchemas, type InvocationReason, type ToolCallInput, typ
 import { toolsFor } from './invocation-registry.js';
 import { permissiveUnionObjectSchema, type JsonSchema } from './provider-schema.js';
 export { toolsFor };
-const reads = new Set<ToolName>(['search_sources','read_source','read_research_bank','read_conference_notes','read_direct_notes','read_transcript','inspect_current_state']);
+const reads = new Set<ToolName>(['search_sources','read_source','read_research_bank','read_conference_notes','read_direct_notes','read_diplomatic_channels','read_transcript','inspect_current_state']);
 const writes = new Set<ToolName>(['write_research_bank','write_conference_notes','write_position_paper','set_draft_resolution_role','submit_roll_call','request_gsl','cancel_gsl_request','give_gsl_speech','approve_gsl','remove_gsl','recognize_gsl_speaker','close_roll_call']);
 
 /** §18: the IMMUTABLE view of extension tool metadata domain code may

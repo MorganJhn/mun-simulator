@@ -5,12 +5,14 @@ import { toolError } from '../../domain/src/tools.js';
 import { HarnessDatabase, SqliteDocumentRepository } from '../../persistence/src/index.js';
 import { buildDelegateProceduralView } from './delegate-procedural-view.js';
 import { TimelineView } from './timeline-view.js';
+import { ConferenceOperationsService } from './conference-operations-service.js';
 import type { HybridSourceSearch } from './source-search/hybrid-source-search.js';
 
 type SourceSearcher = Pick<HybridSourceSearch, 'search'>;
 
 export class DelegateToolExecutor {
-  constructor(private readonly store: HarnessDatabase, private readonly runId: string, private readonly delegateId: string, private readonly links?: { attemptId?: string; activityId?: string }, private readonly pendingWrites?: Array<{ kind: 'research' | 'notebook'; content: string; codePoints: number }>, private readonly sourceSearch?: SourceSearcher) {}
+  private readonly operations: ConferenceOperationsService;
+  constructor(private readonly store: HarnessDatabase, private readonly runId: string, private readonly delegateId: string, private readonly links?: { attemptId?: string; activityId?: string }, private readonly pendingWrites?: Array<{ kind: 'research' | 'notebook'; content: string; codePoints: number }>, private readonly sourceSearch?: SourceSearcher) { this.operations = new ConferenceOperationsService(store); }
   private access(kind: string, query: string, resultIds: string[]): void {
     this.store.insertSourceAccess(`access_${randomUUID()}`, this.runId, this.delegateId, this.preparationSessionId(), kind, query, JSON.stringify(resultIds), this.links?.attemptId ?? null, this.links?.activityId ?? null, 'staged', new Date().toISOString());
   }
@@ -35,6 +37,17 @@ export class DelegateToolExecutor {
     if(input.scope==='conversation'&&input.otherDelegateId)rows=rows.filter((row)=>{const sender=String(row.sender_delegate_id);const recipients=recipientIds(row);return(sender===this.delegateId&&recipients.includes(input.otherDelegateId!))||(sender===input.otherDelegateId&&recipients.includes(this.delegateId));});
     const messages=rows.slice(-input.maxMessages).map((row)=>({id:String(row.id),senderDelegateId:String(row.sender_delegate_id),recipientDelegateIds:recipientIds(row),subject:row.subject===null?null:String(row.subject),text:String(row.text),committedStepId:String(row.committed_step_id),createdAt:String(row.created_at)}));
     return{ok:true,data:{messages}};
+  }
+  /** §backroom-diplomacy: membership-filtered channel reads — delegate-facing
+   * scope 'all' means "every channel I belong to", NEVER the run-wide rows
+   * (that would hand every bloc's negotiation to every delegate). */
+  readDiplomaticChannels(input:{scope:'open'|'all';maxMessagesPerChannel:number}):ToolResult{
+    const delegateId=this.store.delegates(this.runId).find((item)=>item.id===this.delegateId);
+    if(!delegateId)return toolError('procedure_invalid','The delegation is unavailable.',true);
+    const channels=this.operations.listChannels(this.runId,this.delegateId)
+      .filter((channel)=>input.scope==='all'||channel.status==='open')
+      .map((channel)=>({id:channel.id,title:channel.title,purpose:channel.purpose,status:channel.status,memberDelegateIds:channel.memberDelegateIds,messages:channel.messages.slice(-input.maxMessagesPerChannel)}));
+    return{ok:true,data:{channels}};
   }
   writeResearchBank(input:{content:string;expectedRevision:number},stepSeq:number):ToolResult{return this.write('research',input,16_000,stepSeq);}
   writeConferenceNotes(input:{content:string;expectedRevision:number},stepSeq:number):ToolResult{return this.write('notebook',input,8_000,stepSeq);}

@@ -37,7 +37,7 @@ import { delegationHasRight, isToolBlockedForDelegation, toolsAllowedForDelegati
 
 export type ToolLoopResult = ProviderCallResult & { modelContinuations: number; sourceReads: number; memoryWrites: PendingMemoryWrite[]; budgetExhausted?: boolean };
 
-const conferenceReadTools = new Set(['read_research_bank', 'read_conference_notes', 'read_direct_notes', 'read_transcript', 'inspect_current_state']);
+const conferenceReadTools = new Set(['read_research_bank', 'read_conference_notes', 'read_direct_notes', 'read_diplomatic_channels', 'read_transcript', 'inspect_current_state']);
 function readBudgetForReason(reason: string): number {
   if (reason === 'roll_call') return 2;
   if (reason === 'gsl_request') return 2;
@@ -274,9 +274,9 @@ export class ToolLoopService {
     }
     for (const call of calls) {
       if (outcome.answered.includes(call.id)) continue;
-      // §roll-call/gsl: handle new core tools before generic classification.
-      // These are write-like delegate/chair actions that mutate via
-      // RollCall/GSL repositories and must be recorded as tool results.
+      // §roll-call/gsl/backroom: handle new core tools before generic
+      // classification. These are write-like delegate/chair actions that
+      // mutate via repositories/effects and must be recorded as tool results.
       if (['submit_roll_call','request_gsl','cancel_gsl_request','give_gsl_speech','approve_gsl','remove_gsl','recognize_gsl_speaker','close_roll_call'].includes(call.name)) {
         const invocationId = this.provider.invocationId(run, links, continuation);
         this.trace.toolEvent(run, links, invocationId, call.id, call.name, call.arguments, 'tool.call_started', 'running');
@@ -301,6 +301,15 @@ export class ToolLoopService {
           } else if (call.name === 'request_gsl') {
             const id = this.gsl.request(run.id, delegate.id);
             toolResult = { ok: true, data: { queueId: id, delegateId: delegate.id } };
+          } else if (call.name === 'send_channel_message') {
+            // §backroom-diplomacy: STAGED — the backroom reducer executes the
+            // send via CommitEffects at commit time; the loop only confirms
+            // with the same deterministic id the reducer will mint.
+            const chId = String((call.arguments as Record<string, unknown>).channel_id ?? '');
+            const text = String((call.arguments as Record<string, unknown>).text ?? '').trim();
+            if (!text) throw Object.assign(new Error('Message text required'), { code: 'invalid_arguments' });
+            const messageId = noteId({ runId: run.id, stepSeq: run.stepSeq + 1, channelId: chId, senderId: delegate.id, callId: call.id });
+            toolResult = { ok: true, data: { messageId, channelId: chId, staged: true } };
           } else if (call.name === 'cancel_gsl_request') {
             const cancelled = this.gsl.removeEntry(run.id, delegate.id);
             toolResult = { ok: true, data: { cancelled } };
@@ -338,12 +347,13 @@ export class ToolLoopService {
         storeToolMessage(this.store, run.id, delegate.id, phase, call.id, content, links);
         outcome.answered.push(call.id);
         if (!toolResult.ok) outcome.retryRequired = true;
-        // §gsl-speech-terminal: give_gsl_speech is the registry's TERMINAL
-        // tool for reason gsl_speech — the loop must return the answer as
-        // the invocation result (like generic terminal calls), otherwise
-        // the provider is re-asked until the continuation budget burns and
-        // the safe resolution ('', no speech) replaces the real speech.
-        if (call.name === 'give_gsl_speech' && toolResult.ok) {
+        // §gsl-speech-terminal / §backroom: give_gsl_speech (gsl_speech) and
+        // send_channel_message (backroom_diplomacy) are the registry's
+        // TERMINAL tools for their reasons — the loop must return the answer
+        // as the invocation result, otherwise the provider is re-asked until
+        // the continuation budget burns and the safe resolution replaces the
+        // real action.
+        if (['give_gsl_speech', 'send_channel_message'].includes(call.name) && toolResult.ok) {
           outcome.terminal = true;
           outcome.terminalState = 'valid';
           return outcome;

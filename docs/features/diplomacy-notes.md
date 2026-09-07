@@ -6,6 +6,7 @@ Back-channel negotiation: direct delegate-to-delegate notes, bloc channels, and 
 
 - direct-notes: `GET /api/v2/runs/:runId/notes?delegateId=&otherDelegateId=&activityId=`, `POST .../notes` (operator send), delegate `send/read_direct_note(s)`.
 - channels: `read_diplomatic_channels` / `send_channel_message` (bloc building).
+- backroom-diplomacy: chair-timed backroom rounds (`run.config.diplomacy` = enabled/intervalTurns/delegatesPerRound). Every `intervalTurns` formal turns the engine pauses one stable seeded chunk of the roster (`diplomacyCursor` rotation, 1-member tail folds forward) into `backroom_diplomacy`, opens ONE persistent channel per group (deterministic id, inserted pre-loop so the CHANNELS prompt sees it), each participant sends once via `send_channel_message` (executed at commit via `CommitEffects.channelMessages` bound to the committing step), then the engine returns to the captured phase. Disabled by default. Pin: `tests/integration/backroom-diplomacy.test.ts`.
 - crisis: `read_crisis_updates`, `submit_crisis_response` tools. Tool-only surface — cover via `fault_injection` profile runs and mark UI gaps explicitly.
 - note-exchange session record: notes persist into the session record for audit.
 

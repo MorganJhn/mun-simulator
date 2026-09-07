@@ -19,7 +19,8 @@ import type { DocumentRepository } from '../../ports/src/index.js';
 import { assertTransition, thresholdYes } from '../../domain/src/procedure.js';
 import { codePointLength } from '../../domain/src/text.js';
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
-import { noteId, stepId as mintStepId } from '../../domain/src/ids.js';
+import { noteId, channelId, stepId as mintStepId } from '../../domain/src/ids.js';
+import { backroomGroups, backroomParticipants } from './resolution-planner.js';
 import { toolsFor } from '../../domain/src/tools.js';
 import { compactionBrief } from '../../domain/src/context.js';
 import type { ResolutionPlan } from '../../domain/src/resolution-plan.js';
@@ -350,6 +351,7 @@ export class SimulationEngine {
       case 'preparation_review': return this.preparationReview(run,state);
       case 'conference_reset': return this.reset(run, state);
       case 'note_passing': return await this.notePassing(run, state);
+      case 'backroom_diplomacy': return await this.backroomDiplomacy(run, state);
       case 'roll_call': return await this.rollCallPhase(run, state);
       case 'gsl': return await this.gslPhase(run, state);
       case 'motion_window': return await this.motionWindow(run, state);
@@ -718,6 +720,60 @@ export class SimulationEngine {
     state.notePassingReturnPhase=null;
     return this.applyCommit(run,state,{type:'note_passing.completed',summary:'Private note exchange completed',phase:returnPhase,events:[...events,event('system','note_passing.completed','The private note interval closed.')],effects});
   }
+  /** §backroom-diplomacy: the round handler — one participant group per
+   * round, one deterministic channel per group (created once, persisted all
+   * run), sends committed through CommitEffects (NOT the operator service,
+   * which binds to the PREVIOUS step and writes outside the transaction). */
+  private async backroomDiplomacy(run:RunView,state:State): Promise<CommitResult> {
+    const delegates=this.store.delegates(run.id);
+    const participants=backroomParticipants(run,delegates,state);
+    if(participants.length===0){
+      state.diplomacyTurnsSincePhase=0;
+      const returnPhase=state.diplomacyReturnPhase??'motion_window';
+      state.diplomacyReturnPhase=null;
+      return this.applyCommit(run,state,{type:'backroom_diplomacy.empty',summary:'Backroom diplomacy skipped (no participants)',phase:returnPhase,events:[event('system','backroom_diplomacy.empty','No delegations are scheduled for this round.')]});
+    }
+    // Deterministic channel identity: one channel per group for the whole
+    // run — re-deriving the same members yields the same id, so re-entry
+    // reuses the channel instead of duplicating it. Inserted BEFORE the
+    // tool loop so the CHANNELS prompt block sees it in round 1 (channel
+    // metadata needs no step-transaction atomicity; only messages ride
+    // CommitEffects for the step FK).
+    const members=participants.map((delegate)=>delegate.id).sort();
+    const chId=channelId({runId:run.id,members});
+    const existing=this.store.conferenceOps.channelRow(chId);
+    const effects:CommitEffects={delegateMessages:[],sessionNotes:[],channelMessages:[]};
+    const events:ReturnType<typeof event>[]=[];
+    if(!existing){
+      const createdAt=new Date().toISOString();
+      this.store.conferenceOps.insertChannel({id:chId,runId:run.id,title:`Backroom ${members.length}`,purpose:'Private backroom coordination',createdByDelegateId:null,createdAt});
+      const stepSeq=run.stepSeq+1;
+      for(const m of members) this.store.conferenceOps.insertChannelMember({channelId:chId,delegateId:m,role:'member',joinedStepSeq:stepSeq});
+      events.push(event('system','backroom_diplomacy.channel_opened',`A private backroom channel opened for ${participants.map((item)=>item.country).join(', ')}.`,null,{chId}));
+    }
+    const {answers,cancelled,deferred}=await this.executeParallel(participants,run,(delegate)=>this.executor.delegateToolLoop(this.attempt!,run,delegate,'backroom_diplomacy',`opp_diplo_${run.stepSeq+1}_${delegate.id}`));
+    if(cancelled)return this.cancelledResult(run);
+    if(deferred)return this.deferredResult(run);
+    for(const [index,answer] of answers.entries()){
+      const sender=participants[index]!;
+      const call=answer.toolCalls.find((item)=>item.name==='send_channel_message');
+      if(!call)continue;
+      if(String(call.arguments.channel_id??'')!==chId)continue;
+      const text=String(call.arguments.text??'').trim();
+      if(!text)continue;
+      const messageId=noteId({runId:run.id,stepSeq:run.stepSeq+1,chId,senderId:sender.id,callId:call.id});
+      const activity=this.plan?.activities.find((item)=>item.actorId===sender.id&&item.activityType==='coordinate_backroom_diplomacy');
+      const recipients=members.filter((item)=>item!==sender.id);
+      effects.channelMessages!.push({id:messageId,runId:run.id,channelId:chId,senderDelegateId:sender.id,recipientJson:JSON.stringify({channelId:chId,members:recipients}),text,textHash:sha256Canonical({text}),authorControllerType:'agent',authorPrincipalId:null,authorInvocationId:this.store.toolCallInvocationId(run.id,call.id)??null,authorCommandId:null});
+      events.push(event('delegate_private','delegate.channel_message_sent',`${sender.country} posts in a private backroom channel.`,sender.id,{messageId,chId}));
+    }
+    state.diplomacyTurnsSincePhase=0;
+    const groups=backroomGroups(run.config.seed,delegates,run.config.diplomacy?.delegatesPerRound??delegates.length);
+    state.diplomacyCursor=((state.diplomacyCursor??0)+1)%groups.length;
+    const returnPhase=state.diplomacyReturnPhase??'motion_window';
+    state.diplomacyReturnPhase=null;
+    return this.applyCommit(run,state,{type:'backroom_diplomacy.completed',summary:'Backroom diplomacy round completed',phase:returnPhase,events:[...events,event('system','backroom_diplomacy.completed','The backroom diplomacy round closed.')],effects});
+  }
   private motionValidationContext(run: RunView, state: State) {
     const scenario = this.store.scenario(run.id);
     return {
@@ -911,12 +967,21 @@ export class SimulationEngine {
         documentRoleChanges: [...(base.documentRoleChanges ?? []), ...staged.documentRoleChanges].sort((a,b) => `${a.delegateId}:${a.documentId}:${a.role}:${a.action}`.localeCompare(`${b.delegateId}:${b.documentId}:${b.role}:${b.action}`)),
       } };
     }
-    if(run.phase!=='preparation'&&run.phase!=='conference_reset'&&run.phase!=='note_passing'&&run.phase!=='session_hold'&&run.phase!=='substantive_voting'&&decision.phase!=='run_complete'){
+    if(run.phase!=='preparation'&&run.phase!=='conference_reset'&&run.phase!=='note_passing'&&run.phase!=='backroom_diplomacy'&&run.phase!=='session_hold'&&run.phase!=='substantive_voting'&&decision.phase!=='run_complete'){
       const delegateTurns=(this.plan?.activities??[]).filter((activity)=>activity.actorId!==null&&activity.activityType!=='compact_delegate_session').length;
       if(delegateTurns>0){
         state.notePassingTurnsSincePhase=(state.notePassingTurnsSincePhase??0)+delegateTurns;
+        state.diplomacyTurnsSincePhase=(state.diplomacyTurnsSincePhase??0)+delegateTurns;
+        // §backroom-diplomacy: ONE interval winner per step — diplomacy
+        // checked first, note passing on a later step; the losing trigger
+        // keeps accruing. backroom_diplomacy in the exclusion list above
+        // keeps the phase's own commit from re-triggering either interval.
+        const diplomacy=run.config.diplomacy;
         const messaging=run.config.messaging;
-        if(messaging?.enabled===true&&state.notePassingTurnsSincePhase>=messaging.intervalTurns){
+        if(diplomacy?.enabled===true&&state.diplomacyTurnsSincePhase>=diplomacy.intervalTurns){
+          state.diplomacyReturnPhase = decision.phase as Exclude<ProceduralPhase, 'preparation' | 'conference_reset' | 'backroom_diplomacy'>;
+          decision={...decision,phase:'backroom_diplomacy',events:[...decision.events,event('system','backroom_diplomacy.opened','The Chair convenes a backroom diplomacy round.',null,{intervalTurns:diplomacy.intervalTurns,delegatesPerRound:diplomacy.delegatesPerRound})]};
+        }else if(messaging?.enabled===true&&state.notePassingTurnsSincePhase>=messaging.intervalTurns){
           state.notePassingReturnPhase = decision.phase as Exclude<ProceduralPhase, 'preparation' | 'conference_reset' | 'note_passing'>;
           decision={...decision,phase:'note_passing',events:[...decision.events,event('system','note_passing.opened','The Chair opens a private note interval.',null,{mode:messaging.mode,intervalTurns:messaging.intervalTurns})]};
         }
@@ -954,4 +1019,4 @@ export class SimulationEngine {
   }
 }
 
-export function initialState(): State { return { prepared: [], preparationContinuations: {}, preparationFinalizations: {}, preparationSourceReads: {}, motionIds: [], orderedMotionIds: [], motionCursor: 0, selectedMotionId: null, activeSession: null, sessionCount: 0, scheduledSession: null, scheduleCursor: 0, holdReason: null, evaluatedMilestoneIds: [], conferenceSessionGeneration: 0, notePassingTurnsSincePhase: 0, notePassingCursor: 0, notePassingReturnPhase: null, gslEmptyRounds: 0, gslResumedFromMotions: false }; }
+export function initialState(): State { return { prepared: [], preparationContinuations: {}, preparationFinalizations: {}, preparationSourceReads: {}, motionIds: [], orderedMotionIds: [], motionCursor: 0, selectedMotionId: null, activeSession: null, sessionCount: 0, scheduledSession: null, scheduleCursor: 0, holdReason: null, evaluatedMilestoneIds: [], conferenceSessionGeneration: 0, notePassingTurnsSincePhase: 0, notePassingCursor: 0, notePassingReturnPhase: null, diplomacyTurnsSincePhase: 0, diplomacyCursor: 0, diplomacyReturnPhase: null, gslEmptyRounds: 0, gslResumedFromMotions: false }; }

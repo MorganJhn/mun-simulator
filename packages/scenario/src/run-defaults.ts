@@ -88,7 +88,7 @@ export function normalizeScenarioRunDefaults(value: unknown): ScenarioRunDefault
     diplomacy: {
       enabled: diplomacyEnabled ?? DEFAULT_SCENARIO_RUN_DEFAULTS.diplomacy.enabled,
       intervalTurns: integer(diplomacy, 'intervalTurns', 'interval_turns', DEFAULT_SCENARIO_RUN_DEFAULTS.diplomacy.intervalTurns, 1, 100),
-      delegatesPerRound: integer(diplomacy, 'delegatesPerRound', 'delegates_per_round', DEFAULT_SCENARIO_RUN_DEFAULTS.diplomacy.delegatesPerRound, 1, 50),
+      delegatesPerRound: integer(diplomacy, 'delegatesPerRound', 'delegates_per_round', DEFAULT_SCENARIO_RUN_DEFAULTS.diplomacy.delegatesPerRound, 2, 50),
     },
     limits: {
       preparationContinuations: integer(limits, 'preparationContinuations', 'preparation_continuations', DEFAULT_SCENARIO_RUN_DEFAULTS.limits.preparationContinuations, 0, 64),

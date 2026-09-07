@@ -24,3 +24,9 @@ export function stepId(runId: string, stepSeq: number): string {
 export function noteId(input: unknown): string {
   return `note_${sha256Canonical(input).slice(0, 24)}`;
 }
+
+/** §backroom-diplomacy: deterministic per-group channel id — re-deriving the
+ * same members yields the same id, so re-entry reuses the channel. */
+export function channelId(input: unknown): string {
+  return `dip_${sha256Canonical(input).slice(0, 24)}`;
+}

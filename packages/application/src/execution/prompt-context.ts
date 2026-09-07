@@ -21,6 +21,7 @@ import type { ProviderMessage } from '../../../providers/src/index.js';
 import type { ProceduralState } from '../step-committer.js';
 import { TimelineView } from '../timeline-view.js';
 import type { Scenario } from '../../../scenario/src/index.js';
+import { ConferenceOperationsService } from '../conference-operations-service.js';
 
 /** The engine's shared unmoderated-caucus planning snapshot override
  * (§audit PERF-03); mirrors the field previously on ActivityExecutor. */
@@ -40,6 +41,9 @@ type SessionInfo = {
  * through the TimelineView facade — never direct raw-repository access. */
 export class PromptContextBuilder {
   private readonly view: TimelineView;
+  /** §backroom-diplomacy: membership-filtered channel reads for the
+   * CHANNELS prompt block (listChannels scopes to the delegate). */
+  private readonly operations: ConferenceOperationsService;
   /** §audit PERF-04: per-run/per-step prompt snapshot. Scenario + template
    * contracts are run-immutable; lineage summaries are step-immutable — one
    * fetch per step shared by every delegate turn, never ~12 reads per
@@ -57,6 +61,7 @@ export class PromptContextBuilder {
     private readonly roomContext: () => RoomContextOverride,
   ) {
     this.view = new TimelineView(store, documents);
+    this.operations = new ConferenceOperationsService(store);
   }
 
   /** Scenario + template contracts: run-immutable, fetched once per run. */
@@ -142,6 +147,19 @@ export class PromptContextBuilder {
     if (reason === 'note_passing') {
       const peers = active.delegateStats().filter((item) => item.id !== delegate.id).map((item) => ({ id: item.id, country: item.country }));
       roomContextLine += `NOTE_PASSING_CONTEXT ${JSON.stringify({ peers })}\n\n`;
+    }
+    // §backroom-diplomacy: the round's channel context — id (copyable
+    // straight into send_channel_message), purpose, member countries, and
+    // the last messages per channel (global 20-message cap mirroring the
+    // notes inbox, so one send-per-turn needs zero discovery calls).
+    if (reason === 'backroom_diplomacy') {
+      const channels = this.operations.listChannels(run.id, delegate.id).filter((channel) => channel.status === 'open').map((channel) => ({
+        channel_id: channel.id,
+        purpose: channel.purpose,
+        members: channel.memberDelegateIds.map((id) => ({ id, country: this.store.delegates(run.id).find((item) => item.id === id)?.country ?? id })),
+        messages: channel.messages.slice(-20).map((message) => ({ senderDelegateId: message.senderDelegateId, text: message.text, createdAt: message.createdAt })),
+      }));
+      roomContextLine += `CHANNELS ${JSON.stringify(channels)}\n\n`;
     }
     // §motion-contract: the delegate MUST see the scenario's motion contract
     // (allowed types, per-type bounds, fallback) so its raise_motion call is

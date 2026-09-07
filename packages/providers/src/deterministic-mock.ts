@@ -78,6 +78,27 @@ function presentationContextFromMessages(messages?: ProviderMessage[]): Record<s
   return null;
 }
 
+/** §backroom-diplomacy: parse the CHANNELS JSON line (the round's open
+ * member channels) out of the invocation prompt. */
+function channelsFromMessages(messages?: ProviderMessage[]): Array<{ channel_id: string; purpose: string; members: Array<{ id: string; country: string }>; messages: unknown[] }> {
+  if (!messages) return [];
+  for (const message of messages) {
+    if (message.role !== 'user') continue;
+    const start = message.content.indexOf('CHANNELS ');
+    if (start === -1) continue;
+    const body = message.content.slice(start + 'CHANNELS '.length);
+    const lineEnd = body.indexOf('\n');
+    const line = lineEnd === -1 ? body : body.slice(0, lineEnd);
+    try {
+      const parsed = JSON.parse(line.trim()) as Array<{ channel_id: string; purpose: string; members: Array<{ id: string; country: string }>; messages: unknown[] }>;
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
 function notePassingContextFromMessages(messages?: ProviderMessage[]): { peers: Array<{ id: string; country: string }> } | null {
   if (!messages) return null;
   for (const message of messages) {
@@ -231,6 +252,15 @@ export class DeterministicMockAdapter implements ProviderAdapter {
       const peer=notePassingContextFromMessages(input.messages)?.peers?.[0];
       if(!peer)return call(input,'end_turn',{ opportunity_id:input.opportunityId,outcome:'no_action' });
       return call(input,'send_direct_note',{recipient_delegate_id:peer.id,subject:'Coordination',text:`${input.country} proposes private coordination with ${peer.country} on verification language.`});
+    }
+    // §backroom-diplomacy: post into the round's channel parsed from the
+    // CHANNELS block (mirrors note_passing's NOTE_PASSING_CONTEXT read) —
+    // this exercises the staged-send → CommitEffects → persistence path.
+    if (input.reason === 'backroom_diplomacy') {
+      if (this.profile === 'no_action') return call(input,'end_turn',{ opportunity_id:input.opportunityId,outcome:'no_action' });
+      const channel=channelsFromMessages(input.messages)?.[0];
+      if(!channel)return call(input,'end_turn',{ opportunity_id:input.opportunityId,outcome:'no_action' });
+      return call(input,'send_channel_message',{ opportunity_id:input.opportunityId,channel_id:channel.channel_id,text:`${input.country} proposes verification language in the backroom channel.` });
     }
     if (input.reason === 'motion_intent') { if (this.profile === 'no_action') return call(input,'end_turn',{ opportunity_id:input.opportunityId,outcome:'no_action' }); if (this.profile === 'fault_injection' && leadDelegate) return call(input,'raise_motion',{ opportunity_id:input.opportunityId,motion_type:'moderated_caucus',topic:'Invalid synthetic motion',total_duration_seconds:60,speaker_time_seconds:15 }); const position=rosterPositionOf(input.delegateId);const scripted=position===null?undefined:this.options.motionByRosterPosition?.[position];if(scripted)return call(input,'raise_motion',{ opportunity_id:input.opportunityId,...motionArgumentsFor(scripted) }); return call(input,'raise_motion',{ opportunity_id:input.opportunityId,motion_type:'moderated_caucus',topic:'Transparency and verification measures in outer space',total_duration_seconds:300,speaker_time_seconds:60 }); }
     if (input.reason === 'procedural_vote') return call(input,'cast_vote',{ opportunity_id:input.opportunityId,ballot_id:'ballot_current',choice: this.profile === 'fault_injection' && leadDelegate ? 'abstain' : 'yes' });

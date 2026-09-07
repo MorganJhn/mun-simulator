@@ -58,7 +58,6 @@ export interface CommitEffects {
    * step (unlike ConferenceOperationsService, which binds the previous
    * step and writes outside the transaction). Channels themselves are
    * inserted pre-loop in the engine — metadata, no step FK. */
-  channelMessages?: Array<{ id: string; runId: string; channelId: string; senderDelegateId: string; recipientJson: string; text: string; textHash: string; authorControllerType: 'agent' | 'human' | 'assisted' | 'operator'; authorPrincipalId: string | null; authorInvocationId: string | null; authorCommandId: string | null }>;
   /** §prep-revision: durable operator rejection feedback for a preparation
    * delegate returned for revision — inserted into the delegate's active
    * preparation session as a user-role message, so the next revision

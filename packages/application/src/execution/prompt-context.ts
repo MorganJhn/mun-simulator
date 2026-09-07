@@ -97,7 +97,9 @@ export class PromptContextBuilder {
       store: this.store, run, scenario, delegate, allowedTools,
       primaryTool, obligation: mandatory ? 'mandatory' : 'optional', state,
     }));
-    return `ACTIVITY_NUDGE ${JSON.stringify({ reason, text })}\n\n`;
+    return `ACTIVITY_NUDGE ${JSON.stringify({ reason, text })}
+
+`;
   }
 
   /** Lineage phase summaries: step-immutable, memoized per (run, step). */
@@ -163,23 +165,36 @@ export class PromptContextBuilder {
     if (privateNotes.length > 0) roomContextLine += `PRIVATE_NOTE_INBOX ${JSON.stringify(privateNotes)}\n\n`;
     if (reason === 'note_passing') {
       const peers = active.delegateStats().filter((item) => item.id !== delegate.id).map((item) => ({ id: item.id, country: item.country }));
-      roomContextLine += `NOTE_PASSING_CONTEXT ${JSON.stringify({ peers })}\n\n`;
+      roomContextLine += `NOTE_PASSING_CONTEXT ${JSON.stringify({ peers })}
+
+`;
     }
-    // §backroom-diplomacy: the round's channel context — id (copyable
-    // straight into send_channel_message), purpose, member countries, and
-    // the last messages per channel (global 20-message cap mirroring the
-    // notes inbox, so one send-per-turn needs zero discovery calls).
-    // §prompt-diet: the CHANNELS block re-sent 20 full messages per channel
-    // (measured 33k chars avg). Latest 8 per channel, text clipped — the full
-    // transcript stays reachable via read_diplomatic_channels.
+    // §C3 backroom convergence: the round's context is now a ROOM_CONTEXT-
+    // shaped backroom block — the delegate's watermarked transcript in the
+    // group room (chat lines {seq, sender, text}) plus the backroom lobby
+    // (other backrooms visible, invite_only flagged, no member lists).
+    // Message text is prompt-diet clipped; the full tail stays reachable
+    // via read_room_messages.
     if (reason === 'backroom_diplomacy') {
-      const channels = this.operations.listChannels(run.id, delegate.id).filter((channel) => channel.status === 'open').map((channel) => ({
-        channel_id: channel.id,
-        purpose: channel.purpose,
-        members: channel.memberDelegateIds.map((id) => ({ id, country: this.store.delegates(run.id).find((item) => item.id === id)?.country ?? id })),
-        messages: channel.messages.slice(-8).map((message) => ({ senderDelegateId: message.senderDelegateId, text: clipPromptText(message.text), createdAt: message.createdAt })),
-      }));
-      roomContextLine += `CHANNELS ${JSON.stringify(channels)}\n\n`;
+      const presence = this.store.roomPresence(run.id).find((row) => String(row.delegate_id) === delegate.id);
+      const roomId = presence && presence.active_room_id !== null ? String(presence.active_room_id) : null;
+      const allDelegates = this.store.delegates(run.id);
+      const roomRow = roomId !== null ? this.store.roomRow(run.id, roomId) : undefined;
+      const watermark = roomRow && presence && presence.entered_at_room_seq !== null ? Number(presence.entered_at_room_seq) : 0;
+      const transcript = roomId !== null && roomRow
+        ? this.store.roomMessagesTail(run.id, roomId, 10, watermark).map((row) => ({ seq: Number(row.room_seq), sender: String(row.sender_delegate_id), text: clipPromptText(String(row.text)) }))
+        : [];
+      const memberIds = roomId !== null
+        ? this.store.roomMemberships(run.id, roomId).filter((row) => String(row.status) === 'active').map((row) => String(row.delegate_id))
+        : [];
+      const lobby = this.store.roomRows(run.id)
+        .filter((row) => String(row.status) === 'active' && String(row.kind) === 'bloc' && String(row.id) !== roomId)
+        .filter((row) => !this.store.roomMemberships(run.id, String(row.id)).some((m) => String(m.delegate_id) === delegate.id && String(m.status) === 'active'))
+        .slice(0, 8)
+        .map((row) => ({ room_id: String(row.id), title: String(row.title), access: String(row.access) }));
+      roomContextLine += `BACKROOM_CONTEXT ${JSON.stringify({ room_id: roomId, members: memberIds.map((id) => ({ id, country: allDelegates.find((item) => item.id === id)?.country ?? id })), transcript, lobby })}
+
+`;
     }
     // §motion-contract: the delegate MUST see the scenario's motion contract
     // (allowed types, per-type bounds, fallback) so its raise_motion call is
@@ -198,7 +213,9 @@ export class PromptContextBuilder {
         },
         fallbackCaucus: proc.fallbackCaucus,
         guidance: 'Propose a motion within these bounds; the Chair rules disallowed or out-of-bounds motions out of order.',
-      })}\n\n`;
+      })}
+
+`;
     }
     // Nudges (roll_call, gsl_*, votes, speeches, points, answers) render
     // through one helper below — scenario-overridable templates in
@@ -248,7 +265,9 @@ export class PromptContextBuilder {
           const content = active.documentRevision(presentation.draftResolutionId).content;
           clauseIds = [...content.preambulatoryClauses, ...content.operativeClauses].map((clause) => clause.id);
         } catch { clauseIds = []; }
-        roomContextLine = `PRESENTATION_CONTEXT ${JSON.stringify({ draftResolutionId: presentation.draftResolutionId, revision: presentation.approvedRevision ?? 0, clauseIds, sponsorIds: presentation.presentingSponsorIds ?? [], leadSponsorId: presentation.leadSponsorId ?? null, activeQuestionId: presentation.activeQuestionId ?? null })}\n\n`;
+        roomContextLine = `PRESENTATION_CONTEXT ${JSON.stringify({ draftResolutionId: presentation.draftResolutionId, revision: presentation.approvedRevision ?? 0, clauseIds, sponsorIds: presentation.presentingSponsorIds ?? [], leadSponsorId: presentation.leadSponsorId ?? null, activeQuestionId: presentation.activeQuestionId ?? null })}
+
+`;
       }
     }
     const sessionHistory = session?.history ?? [];

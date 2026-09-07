@@ -202,17 +202,6 @@ for(const feedback of effects.preparationFeedback??[]){
   this.stmt('INSERT INTO provider_messages(id,run_id,session_id,invocation_id,message_order,role,normalized_content,normalized_payload_json,raw_request_json,raw_response_json,step_attempt_id,activity_id,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING').run(`pmsg_feedback_${feedbackBranch}_${feedback.delegateId}_${stepSeq}`,runId,feedbackSession.id,null,2,'user',feedback.content,JSON.stringify({role:'user',content:feedback.content}),null,null,null,null,'committed',timestamp);
 }
 // §backroom-diplomacy: the round's agent channel messages. Messages/
-// deliveries bind to the COMMITTING step (local stepId) inside this
-// transaction — the operator service path cannot be reused here (it binds
-// repo.latestCommittedStepId, i.e. the PREVIOUS step, and opens its own
-// transaction). Channels themselves are inserted pre-loop in the engine
-// (metadata, no step FK — the CHANNELS prompt must see them during the
-// round's tool loop).
-for(const message of effects.channelMessages??[]){
-  this.stmt('INSERT INTO delegate_messages(id,run_id,context_kind,context_id,sender_delegate_id,recipient_kind,recipient_json,subject,text,text_hash,author_controller_type,author_principal_id,author_invocation_id,author_command_id,committed_step_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(message.id,message.runId,'diplomatic_channel',message.channelId,message.senderDelegateId,'group',message.recipientJson,null,message.text,message.textHash,message.authorControllerType,message.authorPrincipalId,message.authorInvocationId,message.authorCommandId,stepId,timestamp);
-  const recipients=(JSON.parse(message.recipientJson) as {members:string[]}).members;
-  for(const recipientId of recipients)this.stmt('INSERT INTO delegate_message_deliveries(id,run_id,message_id,recipient_delegate_id,recipient_kind,delivered_step_id,created_at) VALUES(?,?,?,?,?,?,?)').run(`dly_${message.id}_${recipientId}`,message.runId,message.id,recipientId,'delegate',stepId,timestamp);
-}
   }
 
 

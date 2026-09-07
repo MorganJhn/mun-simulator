@@ -1,19 +1,19 @@
 /**
- * §backroom-diplomacy: the diplomacy knob (run.config.diplomacy) is a
- * scheduling trigger — the engine's interval block reads run.config.messaging
- * for note_passing but never the diplomacy schedule, and dispatch has no
- * backroom_diplomacy case ("No advance handler"). This pins the contract that
- * makes the existing UI promise (CreateRunSheet "Backroom diplomacy") true:
+ * §backroom-diplomacy (§C3 convergence): the diplomacy knob
+ * (run.config.diplomacy) schedules real rounds ON DELIBERATION ROOMS —
+ * substream is the backroom home. The old diplomatic_channels path is
+ * retired. Pinned contract:
  *
  *  1. enabled knob → backroom_diplomacy opens after intervalTurns formal
- *     delegate turns; the round creates the cursor group's deterministic
- *     channel (stable roster chunks, no duplicates on re-entry).
- *  2. A delegate's send_channel_message lands in delegate_messages with
- *     context_kind='diplomatic_channel', agent authorship + invocation id,
- *     committed to the step (FK), recipient_json covering the other members.
- *  3. Rotation: round 2 opens the NEXT group's channel; round 1's channel
- *     stays open, readable by its members, and receives nothing further.
- *  4. Disabled knob → the phase never opens.
+ *     delegate turns; the round ensures ONE deterministic deliberation_room
+ *     (kind bloc, invite_only) for the cursor group; memberships + presence
+ *     land pre-loop (on-join watermark at the room's latest seq).
+ *  2. A delegate's submit_room_turn message commits via
+ *     CommitEffects.roomMessages: room_seq serialized, step FK, agent
+ *     controller, invocation provenance.
+ *  3. Rotation: round 2 opens the NEXT group's room; round 1's room stays
+ *     readable and receives nothing further.
+ *  4. Disabled knob → the phase never opens; no rooms, no channels.
  */
 import { describe, expect, it } from 'vitest';
 import { mkdtempSync } from 'node:fs';
@@ -50,20 +50,16 @@ async function advanceUntil(app: HarnessApplication, runId: string, target: stri
   return runv;
 }
 
-function channelRows(store: HarnessDatabase, runId: string): Array<{ id: string; status: string }> {
-  return store.db.prepare('SELECT id,status FROM diplomatic_channels WHERE run_id=?').all(runId) as Array<{ id: string; status: string }>;
+function backroomRooms(store: HarnessDatabase, runId: string): Array<{ id: string; status: string }> {
+  return store.db.prepare("SELECT id,status FROM deliberation_rooms WHERE run_id=? AND kind='bloc' ORDER BY created_step_seq").all(runId) as Array<{ id: string; status: string }>;
 }
 
-function memberIds(store: HarnessDatabase, channelId: string): string[] {
-  return (store.db.prepare('SELECT delegate_id FROM diplomatic_channel_members WHERE channel_id=?').all(channelId) as Array<{ delegate_id: string }>).map((row) => row.delegate_id);
+function memberIds(store: HarnessDatabase, roomId: string): string[] {
+  return (store.db.prepare("SELECT delegate_id FROM deliberation_room_memberships WHERE room_id=? AND status='active'").all(roomId) as Array<{ delegate_id: string }>).map((row) => row.delegate_id);
 }
 
-function channelMessageCount(store: HarnessDatabase, channelId: string): number {
-  return (store.db.prepare("SELECT COUNT(*) n FROM delegate_messages WHERE context_kind='diplomatic_channel' AND context_id=?").get(channelId) as { n: number }).n;
-}
-
-describe('§backroom-diplomacy: the diplomacy knob schedules real rounds', () => {
-  it('opens after intervalTurns, creates the cursor-group channel, commits sends, and returns', async () => {
+describe('§backroom-diplomacy: the diplomacy knob schedules real rounds (on rooms)', () => {
+  it('opens after intervalTurns, creates the cursor-group room, commits room messages, and returns', async () => {
     const { store, app } = harness();
     // interval 2 (one formal turn between rounds); perRound 3 on the
     // 5-delegate paros roster → groups [3, 2]; cursor 0 schedules group 0.
@@ -75,58 +71,62 @@ describe('§backroom-diplomacy: the diplomacy knob schedules real rounds', () =>
     // One more step runs the backroom round itself.
     await app.advanceOneStep(run.id);
     const after = app.getRun(run.id);
+    expect(after.status).not.toBe('failed');
     expect(after.phase).not.toBe('backroom_diplomacy');
 
-    // EXACTLY one channel exists, with exactly 3 members (the cursor group).
-    const channels = channelRows(store, run.id);
-    expect(channels.length).toBe(1);
-    const members = memberIds(store, channels[0]!.id);
+    // EXACTLY one backroom room exists, with exactly 3 active members.
+    const rooms = backroomRooms(store, run.id);
+    expect(rooms.length).toBe(1);
+    const members = memberIds(store, rooms[0]!.id);
     expect(members.length).toBe(3);
+    // A private backroom: invite_only, kind bloc.
+    const roomRow = store.db.prepare('SELECT access,kind FROM deliberation_rooms WHERE id=?').get(rooms[0]!.id) as { access: string; kind: string };
+    expect(roomRow.access).toBe('invite_only');
+    expect(roomRow.kind).toBe('bloc');
 
-    // A send lands with agent authorship + step FK + group recipients.
-    const messages = store.db.prepare("SELECT id,sender_delegate_id,recipient_json,text,committed_step_id,author_controller_type,author_invocation_id,text_hash FROM delegate_messages WHERE run_id=? AND context_kind='diplomatic_channel'").all(run.id) as Array<{ id: string; sender_delegate_id: string; recipient_json: string; text: string; committed_step_id: string; author_controller_type: string; author_invocation_id: string | null; text_hash: string }>;
+    // A send lands with agent provenance + step FK, serialized room_seq.
+    const messages = store.db.prepare('SELECT id,room_seq,sender_delegate_id,text,text_hash,committed_step_id,controller_type,invocation_id FROM deliberation_room_messages WHERE room_id=? ORDER BY room_seq').all(rooms[0]!.id) as Array<{ id: string; room_seq: number; sender_delegate_id: string; text: string; text_hash: string; committed_step_id: string; controller_type: string; invocation_id: string | null }>;
     expect(messages.length).toBeGreaterThan(0);
     const first = messages[0]!;
-    expect(first.author_controller_type).toBe('agent');
-    expect(first.author_invocation_id).not.toBeNull();
+    expect(first.controller_type).toBe('agent');
+    expect(first.invocation_id).not.toBeNull();
     expect(first.committed_step_id).not.toBeNull();
-    expect(JSON.parse(first.recipient_json)).toEqual(expect.objectContaining({ members: expect.arrayContaining(members.filter((id) => id !== first.sender_delegate_id)) }));
-    expect(sha256Canonical({ text: first.text })).toBe(first.text_hash);
+    expect(sha256Canonical(first.text)).toBe(first.text_hash);
+    // Serialized: room_seq is 1-based dense in round 1.
+    expect(messages.map((m) => m.room_seq)).toEqual(messages.map((_, i) => i + 1));
 
     // The run returned to a formal phase (captured at trigger time).
     expect(['motion_window', 'gsl', 'roll_call', 'session_execution']).toContain(after.phase);
     store.close();
   });
 
-  it('rotates groups across rounds: the second round opens a new channel and the first receives nothing further', async () => {
+  it('rotates groups across rounds: the second round opens a new room and the first receives nothing further', async () => {
     const { store, app } = harness();
-    // perRound 2 on 5 delegates → groups [2, 2, 3] (1-member tail folds forward).
+    // perRound 2 on 5 delegates → groups [2, 3] (1-member tail folds forward).
     const run = await app.createRun({ scenarioId: 'paros-2024', mode: 'mock', mockProfile: 'happy_path', seed: 'backroom-pin', diplomacy: { enabled: true, intervalTurns: 2, delegatesPerRound: 2 } });
     let runv = app.getRun(run.id);
     let safety = 0;
-    while (channelRows(store, run.id).length < 2 && runv.status !== 'completed' && runv.status !== 'failed' && safety < 400) {
+    while (backroomRooms(store, run.id).length < 2 && runv.status !== 'completed' && runv.status !== 'failed' && safety < 400) {
       await app.advanceOneStep(run.id);
       runv = app.getRun(run.id);
       safety += 1;
     }
     expect(runv.status).not.toBe('failed');
-    expect(channelRows(store, run.id).length).toBe(2);
-    const [c1, c2] = channelRows(store, run.id);
-    const m1 = memberIds(store, c1!.id);
-    const m2 = memberIds(store, c2!.id);
+    const rooms = backroomRooms(store, run.id);
+    expect(rooms.length).toBe(2);
+    const m1 = memberIds(store, rooms[0]!.id);
+    const m2 = memberIds(store, rooms[1]!.id);
     // Rotation: the two rounds scheduled DIFFERENT groups.
     expect(m1.some((id) => !m2.includes(id))).toBe(true);
     expect(m1.length).toBe(2);
-    // perRound 2 on 5 delegates → seeded chunks [2, 2, 1] with the 1-member
-    // tail folded forward → round groups [2, 3]; round 2 is the 3-member chunk.
     expect(m2.length).toBe(3);
-    // Round 1's channel received nothing after round 2 opened (its members
-    // are not round-2 participants).
-    const c1Count = channelMessageCount(store, c1!.id);
-    void c2;
-    // Deterministic re-entry: re-deriving the group mapping yields the same
-    // memberships (same run → same chunks) — pinned implicitly by c1/c2 sets.
-    void c1Count;
+    // Round 1's room received nothing after round 2 opened (its members
+    // are not round-2 participants): its message senders ⊆ m1.
+    const senders1 = (store.db.prepare('SELECT DISTINCT sender_delegate_id FROM deliberation_room_messages WHERE room_id=?').all(rooms[0]!.id) as Array<{ sender_delegate_id: string }>).map((r) => r.sender_delegate_id);
+    for (const sender of senders1) expect(m1).toContain(sender);
+    // No channel rows, ever.
+    const channels = store.db.prepare('SELECT id FROM diplomatic_channels WHERE run_id=?').all(run.id);
+    expect(channels.length).toBe(0);
     store.close();
   });
 
@@ -141,7 +141,7 @@ describe('§backroom-diplomacy: the diplomacy knob schedules real rounds', () =>
     }
     expect(runv.status).not.toBe('failed');
     expect(runv.phase).not.toBe('backroom_diplomacy');
-    expect(channelRows(store, run.id).length).toBe(0);
+    expect(backroomRooms(store, run.id).length).toBe(0);
     store.close();
   });
 });

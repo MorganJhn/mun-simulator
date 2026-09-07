@@ -254,7 +254,7 @@ export function validateScenarioEditorDraft(input: ScenarioEditorDraft): Scenari
   if (allowedMotions.has('consultation_of_whole')) { requiredTools.add('request_cotw_floor'); requiredTools.add('give_cotw_speech'); }
   if (allowedMotions.has('present_draft_resolution')) { requiredTools.add('present_draft_resolution'); requiredTools.add('ask_draft_resolution_question'); requiredTools.add('answer_draft_resolution_question'); }
   if (runDefaults.messaging.enabled) { requiredTools.add('read_direct_notes'); requiredTools.add('send_direct_note'); }
-  if (runDefaults.diplomacy.enabled) { requiredTools.add('read_diplomatic_channels'); requiredTools.add('send_channel_message'); }
+  if (runDefaults.diplomacy.enabled) { requiredTools.add('read_room_messages'); requiredTools.add('submit_room_turn'); }
   const missingTools = [...requiredTools].filter((tool) => !input.allowedTools.includes(tool));
   if (missingTools.length) throw new Error(`Enable the tools required by this procedure: ${missingTools.join(', ')}.`);
   if (input.procedure.maxSessions !== null && (!Number.isInteger(input.procedure.maxSessions) || input.procedure.maxSessions < 1)) throw new Error('Maximum sessions must be empty or a positive integer.');

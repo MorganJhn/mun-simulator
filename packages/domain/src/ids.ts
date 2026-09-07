@@ -30,3 +30,10 @@ export function noteId(input: unknown): string {
 export function channelId(input: unknown): string {
   return `dip_${sha256Canonical(input).slice(0, 24)}`;
 }
+
+/** §C3 backroom convergence: deterministic per-group ROOM id — same
+ * contract as channelId but landing in deliberation_rooms. Re-deriving the
+ * same members yields the same id, so re-entry reuses the room. */
+export function backroomRoomId(input: unknown): string {
+  return `room_brm_${sha256Canonical(input).slice(0, 24)}`;
+}

@@ -85,7 +85,9 @@ describe('§C1 presence-cost: on-join watermark + presence-gated public feed', (
 
   it('FEED GATE: a delegate inside a room gets an empty public-feed tail in the room-turn prompt', async () => {
     const { store, app, executor } = harness();
-    const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'c1-feedgate' });
+    // Intervals off: this test seeds its own room presence — engine backroom
+    // rounds would race the drive and put the control delegate in a room.
+    const run = await app.createRun({ scenarioId: 'smoke-paros', mode: 'mock', mockProfile: 'happy_path', seed: 'c1-feedgate', diplomacy: { enabled: false, intervalTurns: 8, delegatesPerRound: 2 }, messaging: { enabled: false, mode: 'round_robin', intervalTurns: 8 } });
     // Drive until public events exist (they start ~step 9 on this fixture).
     for (let i = 0; i < 30; i += 1) {
       await app.advanceOneStep(run.id);
@@ -94,13 +96,13 @@ describe('§C1 presence-cost: on-join watermark + presence-gated public feed', (
     }
     const delegates = store.delegates(run.id);
     const host = delegates[0]!;
-    const outside = delegates[1]!;
     insertRoom(store, run.id, host.id);
     store.db.prepare("INSERT INTO deliberation_room_memberships(id,room_id,delegate_id,role,status,invited_by_delegate_id,joined_step_seq,left_step_seq,created_at) VALUES(?,?,?,'host','active',NULL,?,NULL,?)")
       .run(`mem_${host.id}`, 'room_c1', host.id, 1, new Date().toISOString());
     store.db.prepare('INSERT INTO delegate_room_presence(run_id,delegate_id,active_room_id,entered_at_room_seq,updated_step_seq) VALUES(?,?,?,?,?) ON CONFLICT(run_id,delegate_id) DO UPDATE SET active_room_id=excluded.active_room_id,entered_at_room_seq=excluded.entered_at_room_seq,updated_step_seq=excluded.updated_step_seq')
       .run(run.id, host.id, 'room_c1', 0, 1);
     const runv = app.getRun(run.id);
+    const outside = delegates.find((d) => d.id !== host.id)!;
     // In-room delegate's room-turn prompt: public feed must be empty.
     // (prompts is private; the test reaches it through the executor seam.)
     const prompts = (executor as unknown as { prompts: { buildPrompt(...args: unknown[]): Array<{ role: string; content: string }> } }).prompts;

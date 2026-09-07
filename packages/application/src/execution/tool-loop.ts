@@ -301,15 +301,21 @@ export class ToolLoopService {
           } else if (call.name === 'request_gsl') {
             const id = this.gsl.request(run.id, delegate.id);
             toolResult = { ok: true, data: { queueId: id, delegateId: delegate.id } };
-          } else if (call.name === 'send_channel_message') {
-            // §backroom-diplomacy: STAGED — the backroom reducer executes the
-            // send via CommitEffects at commit time; the loop only confirms
-            // with the same deterministic id the reducer will mint.
-            const chId = String((call.arguments as Record<string, unknown>).channel_id ?? '');
-            const text = String((call.arguments as Record<string, unknown>).text ?? '').trim();
+          } else if (call.name === 'submit_room_turn' && reason === 'backroom_diplomacy') {
+            // §C3 backroom convergence: STAGED — the backroom reducer appends
+            // the room message via CommitEffects.roomMessages at commit time;
+            // the loop validates the shape (text present, room matches the
+            // delegate's backroom presence) and confirms. The deterministic
+            // seq is assigned by the reducer.
+            const roomId = String((call.arguments as Record<string, unknown>).room_id ?? '');
+            const message = (call.arguments as Record<string, unknown>).message as { text?: unknown } | undefined;
+            const text = String(message?.text ?? '').trim();
             if (!text) throw Object.assign(new Error('Message text required'), { code: 'invalid_arguments' });
-            const messageId = noteId({ runId: run.id, stepSeq: run.stepSeq + 1, channelId: chId, senderId: delegate.id, callId: call.id });
-            toolResult = { ok: true, data: { messageId, channelId: chId, staged: true } };
+            const presence = this.store.roomPresence(run.id).find((row) => String(row.delegate_id) === delegate.id);
+            if (!presence || presence.active_room_id === null || String(presence.active_room_id) !== roomId) {
+              throw Object.assign(new Error('You are not in that backroom.'), { code: 'procedure_invalid' });
+            }
+            toolResult = { ok: true, data: { roomId, staged: true } };
           } else if (call.name === 'cancel_gsl_request') {
             const cancelled = this.gsl.removeEntry(run.id, delegate.id);
             toolResult = { ok: true, data: { cancelled } };
@@ -348,12 +354,12 @@ export class ToolLoopService {
         outcome.answered.push(call.id);
         if (!toolResult.ok) outcome.retryRequired = true;
         // §gsl-speech-terminal / §backroom: give_gsl_speech (gsl_speech) and
-        // send_channel_message (backroom_diplomacy) are the registry's
+        // submit_room_turn (backroom_diplomacy) are the registry's
         // TERMINAL tools for their reasons — the loop must return the answer
         // as the invocation result, otherwise the provider is re-asked until
         // the continuation budget burns and the safe resolution replaces the
         // real action.
-        if (['give_gsl_speech', 'send_channel_message'].includes(call.name) && toolResult.ok) {
+        if (['give_gsl_speech', 'submit_room_turn'].includes(call.name) && toolResult.ok) {
           outcome.terminal = true;
           outcome.terminalState = 'valid';
           return outcome;

@@ -75,7 +75,7 @@ export const NUDGE_REASONS: NudgeReasonMeta[] = [
   { reason: 'cotw_floor_intent', label: 'COTW floor request', detail: 'Request the COTW floor or pass', primaryTool: 'request_cotw_floor' },
   { reason: 'formal_point', label: 'Raise point', detail: 'Raise a formal point', primaryTool: 'raise_point' },
   { reason: 'note_passing', label: 'Note passing', detail: 'Send a diplomatic note or pass', primaryTool: 'send_direct_note' },
-  { reason: 'backroom_diplomacy', label: 'Backroom diplomacy', detail: 'Coordinate in channels or pass', primaryTool: 'send_channel_message' },
+  { reason: 'backroom_diplomacy', label: 'Backroom diplomacy', detail: 'Post in the private backroom or pass', primaryTool: 'submit_room_turn' },
   { reason: 'crisis_response', label: 'Crisis response', detail: 'Respond to a crisis update', primaryTool: 'submit_crisis_response' },
   { reason: 'listen_to_utterance', label: 'Listen', detail: 'Acknowledge a speech', primaryTool: 'end_turn' },
   { reason: 'cotw_listen', label: 'COTW listen', detail: 'Acknowledge a COTW speech', primaryTool: 'end_turn' },

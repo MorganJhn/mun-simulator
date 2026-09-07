@@ -78,25 +78,32 @@ function presentationContextFromMessages(messages?: ProviderMessage[]): Record<s
   return null;
 }
 
-/** §backroom-diplomacy: parse the CHANNELS JSON line (the round's open
- * member channels) out of the invocation prompt. */
-function channelsFromMessages(messages?: ProviderMessage[]): Array<{ channel_id: string; purpose: string; members: Array<{ id: string; country: string }>; messages: unknown[] }> {
-  if (!messages) return [];
+/** §C3 backroom convergence: parse the BACKROOM_CONTEXT JSON line (the
+ * round's group room) out of the invocation prompt. */
+function backroomContextFromMessages(messages?: ProviderMessage[]): { room_id: string | null; members: Array<{ id: string; country: string }>; transcript: unknown[]; lobby: unknown[] } | null {
+  if (!messages) return null;
   for (const message of messages) {
     if (message.role !== 'user') continue;
-    const start = message.content.indexOf('CHANNELS ');
+    const start = message.content.indexOf('BACKROOM_CONTEXT ');
     if (start === -1) continue;
-    const body = message.content.slice(start + 'CHANNELS '.length);
+    const body = message.content.slice(start + 'BACKROOM_CONTEXT '.length);
+    // The JSON line may be followed by more prompt lines or end the message:
+    // first try the rest of the line, then fall back to the balanced tail
+    // (last '}') so a following nudge line can't break parsing.
     const lineEnd = body.indexOf('\n');
     const line = lineEnd === -1 ? body : body.slice(0, lineEnd);
     try {
-      const parsed = JSON.parse(line.trim()) as Array<{ channel_id: string; purpose: string; members: Array<{ id: string; country: string }>; messages: unknown[] }>;
-      return Array.isArray(parsed) ? parsed : [];
+      return JSON.parse(line.trim()) as { room_id: string | null; members: Array<{ id: string; country: string }>; transcript: unknown[]; lobby: unknown[] };
     } catch {
-      return [];
+      const balanced = body.slice(0, body.lastIndexOf('}') + 1);
+      try {
+        return JSON.parse(balanced.trim()) as { room_id: string | null; members: Array<{ id: string; country: string }>; transcript: unknown[]; lobby: unknown[] };
+      } catch {
+        return null;
+      }
     }
   }
-  return [];
+  return null;
 }
 
 function notePassingContextFromMessages(messages?: ProviderMessage[]): { peers: Array<{ id: string; country: string }> } | null {
@@ -253,14 +260,14 @@ export class DeterministicMockAdapter implements ProviderAdapter {
       if(!peer)return call(input,'end_turn',{ opportunity_id:input.opportunityId,outcome:'no_action' });
       return call(input,'send_direct_note',{recipient_delegate_id:peer.id,subject:'Coordination',text:`${input.country} proposes private coordination with ${peer.country} on verification language.`});
     }
-    // §backroom-diplomacy: post into the round's channel parsed from the
-    // CHANNELS block (mirrors note_passing's NOTE_PASSING_CONTEXT read) —
-    // this exercises the staged-send → CommitEffects → persistence path.
+    // §C3 backroom convergence: post into the round's room parsed from the
+    // BACKROOM_CONTEXT block — exercises the staged room-turn →
+    // CommitEffects.roomMessages → persistence path.
     if (input.reason === 'backroom_diplomacy') {
       if (this.profile === 'no_action') return call(input,'end_turn',{ opportunity_id:input.opportunityId,outcome:'no_action' });
-      const channel=channelsFromMessages(input.messages)?.[0];
-      if(!channel)return call(input,'end_turn',{ opportunity_id:input.opportunityId,outcome:'no_action' });
-      return call(input,'send_channel_message',{ opportunity_id:input.opportunityId,channel_id:channel.channel_id,text:`${input.country} proposes verification language in the backroom channel.` });
+      const context=backroomContextFromMessages(input.messages);
+      if(!context||!context.room_id)return call(input,'end_turn',{ opportunity_id:input.opportunityId,outcome:'no_action' });
+      return call(input,'submit_room_turn',{ opportunity_id:input.opportunityId,room_id:context.room_id,room_actions:[],terminal_action:'post_room_message',message:{ text:`${input.country} proposes verification language in the backroom.` } });
     }
     if (input.reason === 'motion_intent') { if (this.profile === 'no_action') return call(input,'end_turn',{ opportunity_id:input.opportunityId,outcome:'no_action' }); if (this.profile === 'fault_injection' && leadDelegate) return call(input,'raise_motion',{ opportunity_id:input.opportunityId,motion_type:'moderated_caucus',topic:'Invalid synthetic motion',total_duration_seconds:60,speaker_time_seconds:15 }); const position=rosterPositionOf(input.delegateId);const scripted=position===null?undefined:this.options.motionByRosterPosition?.[position];if(scripted)return call(input,'raise_motion',{ opportunity_id:input.opportunityId,...motionArgumentsFor(scripted) }); return call(input,'raise_motion',{ opportunity_id:input.opportunityId,motion_type:'moderated_caucus',topic:'Transparency and verification measures in outer space',total_duration_seconds:300,speaker_time_seconds:60 }); }
     if (input.reason === 'procedural_vote') return call(input,'cast_vote',{ opportunity_id:input.opportunityId,ballot_id:'ballot_current',choice: this.profile === 'fault_injection' && leadDelegate ? 'abstain' : 'yes' });

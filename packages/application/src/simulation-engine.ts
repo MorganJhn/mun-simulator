@@ -19,7 +19,8 @@ import type { DocumentRepository } from '../../ports/src/index.js';
 import { assertTransition, thresholdYes } from '../../domain/src/procedure.js';
 import { codePointLength } from '../../domain/src/text.js';
 import { sha256Canonical } from '../../domain/src/canonical-json.js';
-import { noteId, channelId, stepId as mintStepId } from '../../domain/src/ids.js';
+import { noteId, backroomRoomId, stepId as mintStepId } from '../../domain/src/ids.js';
+import { roomMessageIdFor } from '../../domain/src/deliberation-room.js';
 import { backroomGroups, backroomParticipants } from './resolution-planner.js';
 import { toolsFor } from '../../domain/src/tools.js';
 import { compactionBrief } from '../../domain/src/context.js';
@@ -720,10 +721,13 @@ export class SimulationEngine {
     state.notePassingReturnPhase=null;
     return this.applyCommit(run,state,{type:'note_passing.completed',summary:'Private note exchange completed',phase:returnPhase,events:[...events,event('system','note_passing.completed','The private note interval closed.')],effects});
   }
-  /** §backroom-diplomacy: the round handler — one participant group per
-   * round, one deterministic channel per group (created once, persisted all
-   * run), sends committed through CommitEffects (NOT the operator service,
-   * which binds to the PREVIOUS step and writes outside the transaction). */
+  /** §backroom-diplomacy (§C3 convergence): the round handler — one
+   * participant group per round, ONE deterministic deliberation_room per
+   * group (created once, persisted all run; kind bloc, invite_only — a
+   * private backroom). Memberships + presence are written pre-loop so the
+   * ROOM transcript/lobby surface (C2) sees the room in round 1; messages
+   * ride CommitEffects.roomMessages bound to the committing step. The
+   * diplomatic_channels path is retired from the round. */
   private async backroomDiplomacy(run:RunView,state:State): Promise<CommitResult> {
     const delegates=this.store.delegates(run.id);
     const participants=backroomParticipants(run,delegates,state);
@@ -733,39 +737,53 @@ export class SimulationEngine {
       state.diplomacyReturnPhase=null;
       return this.applyCommit(run,state,{type:'backroom_diplomacy.empty',summary:'Backroom diplomacy skipped (no participants)',phase:returnPhase,events:[event('system','backroom_diplomacy.empty','No delegations are scheduled for this round.')]});
     }
-    // Deterministic channel identity: one channel per group for the whole
-    // run — re-deriving the same members yields the same id, so re-entry
-    // reuses the channel instead of duplicating it. Inserted BEFORE the
-    // tool loop so the CHANNELS prompt block sees it in round 1 (channel
-    // metadata needs no step-transaction atomicity; only messages ride
-    // CommitEffects for the step FK).
+    // Deterministic room identity: one room per group for the whole run —
+    // re-deriving the same members yields the same id, so re-entry reuses
+    // the room instead of duplicating it. Inserted BEFORE the tool loop
+    // (room metadata + memberships + presence need no step-transaction
+    // atomicity; only messages ride CommitEffects for the step FK).
     const members=participants.map((delegate)=>delegate.id).sort();
-    const chId=channelId({runId:run.id,members});
-    const existing=this.store.conferenceOps.channelRow(chId);
-    const effects:CommitEffects={delegateMessages:[],sessionNotes:[],channelMessages:[]};
+    const roomId=backroomRoomId({runId:run.id,members});
+    const existingRoom=this.store.roomRow(run.id,roomId);
+    const effects:CommitEffects={delegateMessages:[],sessionNotes:[],roomMessages:[]};
     const events:ReturnType<typeof event>[]=[];
-    if(!existing){
-      const createdAt=new Date().toISOString();
-      this.store.conferenceOps.insertChannel({id:chId,runId:run.id,title:`Backroom ${members.length}`,purpose:'Private backroom coordination',createdByDelegateId:null,createdAt});
-      const stepSeq=run.stepSeq+1;
-      for(const m of members) this.store.conferenceOps.insertChannelMember({channelId:chId,delegateId:m,role:'member',joinedStepSeq:stepSeq});
-      events.push(event('system','backroom_diplomacy.channel_opened',`A private backroom channel opened for ${participants.map((item)=>item.country).join(', ')}.`,null,{chId}));
+    if(!existingRoom){
+      // Pre-loop metadata is written against the LAST COMMITTED step (the
+      // lineage-scoped room reads JOIN resolution_steps on these seqs — a
+      // future seq would make the room invisible to the round's own
+      // prompts). Messages still bind to the committing step via
+      // CommitEffects.
+      const stepSeq=run.stepSeq;
+      this.store.db.prepare("INSERT INTO deliberation_rooms(id,run_id,kind,title,purpose,access,persistence,status,created_by_delegate_id,host_delegate_id,parent_session_id,primary_document_id,max_members,latest_room_seq,turns_used,total_turn_limit,idle_cycles,created_step_seq,closed_step_seq,record_state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,?,0,?,NULL,'committed',?)")
+        .run(roomId,run.id,'bloc',`Backroom ${participants.map((item)=>item.country).join(', ')}`.slice(0,120),'Private backroom coordination','invite_only','ephemeral','active',participants[0]!.id,participants[0]!.id,null,null,delegates.length,24,stepSeq,new Date().toISOString());
+      const joinedAt=this.store.roomLatestSeq(run.id,roomId);
+      for(const m of members){
+        this.store.db.prepare("INSERT INTO deliberation_room_memberships(id,room_id,delegate_id,role,status,invited_by_delegate_id,joined_step_seq,left_step_seq,created_at) VALUES(?,?,?,'member','active',NULL,?,NULL,?) ON CONFLICT(room_id,delegate_id) DO NOTHING")
+          .run(`rmem_${roomId}_${m}`,roomId,m,stepSeq,new Date().toISOString());
+        this.store.db.prepare('INSERT INTO delegate_room_presence(run_id,delegate_id,active_room_id,entered_at_room_seq,updated_step_seq) VALUES(?,?,?,?,?) ON CONFLICT(run_id,delegate_id) DO UPDATE SET active_room_id=excluded.active_room_id,entered_at_room_seq=excluded.entered_at_room_seq,updated_step_seq=excluded.updated_step_seq')
+          .run(run.id,m,roomId,joinedAt,stepSeq);
+      }
+      events.push(event('system','backroom_diplomacy.room_opened',`A private backroom opened for ${participants.map((item)=>item.country).join(', ')}.`,null,{roomId}));
     }
     const {answers,cancelled,deferred}=await this.executeParallel(participants,run,(delegate)=>this.executor.delegateToolLoop(this.attempt!,run,delegate,'backroom_diplomacy',`opp_diplo_${run.stepSeq+1}_${delegate.id}`));
     if(cancelled)return this.cancelledResult(run);
     if(deferred)return this.deferredResult(run);
+    // Serialized append: same-step senders take the next room_seq in
+    // participant order (the commit CAS re-validates inside the
+    // transaction).
+    let pendingSeq=this.store.roomLatestSeq(run.id,roomId);
     for(const [index,answer] of answers.entries()){
       const sender=participants[index]!;
-      const call=answer.toolCalls.find((item)=>item.name==='send_channel_message');
+      const call=answer.toolCalls.find((item)=>item.name==='submit_room_turn');
       if(!call)continue;
-      if(String(call.arguments.channel_id??'')!==chId)continue;
-      const text=String(call.arguments.text??'').trim();
+      if(String(call.arguments.room_id??'')!==roomId)continue;
+      const message=call.arguments.message as {text?:unknown}|undefined;
+      const text=String(message?.text??'').trim();
       if(!text)continue;
-      const messageId=noteId({runId:run.id,stepSeq:run.stepSeq+1,chId,senderId:sender.id,callId:call.id});
-      const activity=this.plan?.activities.find((item)=>item.actorId===sender.id&&item.activityType==='coordinate_backroom_diplomacy');
-      const recipients=members.filter((item)=>item!==sender.id);
-      effects.channelMessages!.push({id:messageId,runId:run.id,channelId:chId,senderDelegateId:sender.id,recipientJson:JSON.stringify({channelId:chId,members:recipients}),text,textHash:sha256Canonical({text}),authorControllerType:'agent',authorPrincipalId:null,authorInvocationId:this.store.toolCallInvocationId(run.id,call.id)??null,authorCommandId:null});
-      events.push(event('delegate_private','delegate.channel_message_sent',`${sender.country} posts in a private backroom channel.`,sender.id,{messageId,chId}));
+      pendingSeq+=1;
+      const messageId=roomMessageIdFor(roomId,pendingSeq);
+      effects.roomMessages!.push({id:messageId,runId:run.id,roomId,roomSeq:pendingSeq,senderDelegateId:sender.id,basedOnRoomSeq:pendingSeq-1,replyToMessageId:null,addressedDelegateIds:[],referencedDocumentIds:[],referencedClauseIds:[],responseRequested:false,text,textHash:sha256Canonical(text),controllerType:'agent',invocationId:this.store.toolCallInvocationId(run.id,call.id)??null,userCommandId:null});
+      events.push(event('delegate_private','delegate.backroom_message_sent',`${sender.country} posts in a private backroom.`,sender.id,{messageId,roomId,roomSeq:pendingSeq}));
     }
     state.diplomacyTurnsSincePhase=0;
     const groups=backroomGroups(run.config.seed,delegates,run.config.diplomacy?.delegatesPerRound??delegates.length);

@@ -23,6 +23,13 @@ import { TimelineView } from '../timeline-view.js';
 import type { Scenario } from '../../../scenario/src/index.js';
 import { ConferenceOperationsService } from '../conference-operations-service.js';
 
+/** §prompt-diet: single clip bound for inline prompt text. Deterministic
+ * (no per-item randomness) and long enough to keep intent legible. */
+function clipPromptText(text: unknown): string {
+  const value = String(text ?? '');
+  return value.length > 384 ? `${value.slice(0, 384)}…[clipped ${value.length - 384}]` : value;
+}
+
 /** The engine's shared unmoderated-caucus planning snapshot override
  * (§audit PERF-03); mirrors the field previously on ActivityExecutor. */
 export type RoomContextOverride = {
@@ -139,10 +146,13 @@ export class PromptContextBuilder {
     // §Phase-4: room turns carry their committed room context inline so the
     // deterministic mock can script from state alone (no invented ids).
     let roomContextLine = '';
+    // §prompt-diet: the inbox block re-sent 20 FULL notes on every provider
+    // call (measured 44k chars avg on run_426e1faa). Latest 8 notes, text
+    // clipped — the long tail stays reachable via read_direct_notes.
     const privateNotes = active.directNotes(delegate.id)
       .filter((row) => String(row.sender_delegate_id) !== delegate.id)
-      .slice(-20)
-      .map((row) => ({ id: row.id, senderDelegateId: row.sender_delegate_id, subject: row.subject, text: row.text, createdAt: row.created_at }));
+      .slice(-8)
+      .map((row) => ({ id: row.id, senderDelegateId: row.sender_delegate_id, subject: row.subject, text: clipPromptText(row.text), createdAt: row.created_at }));
     if (privateNotes.length > 0) roomContextLine += `PRIVATE_NOTE_INBOX ${JSON.stringify(privateNotes)}\n\n`;
     if (reason === 'note_passing') {
       const peers = active.delegateStats().filter((item) => item.id !== delegate.id).map((item) => ({ id: item.id, country: item.country }));
@@ -152,12 +162,15 @@ export class PromptContextBuilder {
     // straight into send_channel_message), purpose, member countries, and
     // the last messages per channel (global 20-message cap mirroring the
     // notes inbox, so one send-per-turn needs zero discovery calls).
+    // §prompt-diet: the CHANNELS block re-sent 20 full messages per channel
+    // (measured 33k chars avg). Latest 8 per channel, text clipped — the full
+    // transcript stays reachable via read_diplomatic_channels.
     if (reason === 'backroom_diplomacy') {
       const channels = this.operations.listChannels(run.id, delegate.id).filter((channel) => channel.status === 'open').map((channel) => ({
         channel_id: channel.id,
         purpose: channel.purpose,
         members: channel.memberDelegateIds.map((id) => ({ id, country: this.store.delegates(run.id).find((item) => item.id === id)?.country ?? id })),
-        messages: channel.messages.slice(-20).map((message) => ({ senderDelegateId: message.senderDelegateId, text: message.text, createdAt: message.createdAt })),
+        messages: channel.messages.slice(-8).map((message) => ({ senderDelegateId: message.senderDelegateId, text: clipPromptText(message.text), createdAt: message.createdAt })),
       }));
       roomContextLine += `CHANNELS ${JSON.stringify(channels)}\n\n`;
     }

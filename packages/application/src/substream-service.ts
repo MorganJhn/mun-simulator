@@ -188,25 +188,41 @@ export class SubstreamService {
     if (!authorized) {
       return toMessagePage([], latestRoomSeq, { hasOlder: false, hasNewer: false });
     }
+    // §C1 on-join watermark: a delegate physically joining a room at seq N
+    // cannot read the transcript from before they walked in. Operator
+    // audit sees the full thread. The floor is the caller's presence
+    // entered_at_room_seq (null → no floor: full history).
+    const minSeq = audience === 'operator_audit' ? null : this.presenceFloor(runId, roomId, representedDelegateId);
     if (options.before !== undefined) {
       // Older page: strictly below `before`, capped — cap+1 makes hasOlder exact.
-      const raw = this.store.roomMessagesBefore(runId, roomId, options.before, cap + 1);
+      const raw = this.store.roomMessagesBefore(runId, roomId, options.before, cap + 1, ...(minSeq !== null ? [minSeq] : []));
       const hasOlder = raw.length > cap;
       const page = (hasOlder ? raw.slice(raw.length - cap) : raw).map(mapMessage);
       return toMessagePage(page, latestRoomSeq, { hasOlder, hasNewer: page.length > 0 && page[page.length - 1]!.roomSeq < latestRoomSeq });
     }
     if (options.after !== undefined) {
       // Live poll: only rows newer than the caller's cursor.
-      const raw = this.store.roomMessagesAfter(runId, roomId, options.after, cap + 1);
+      const raw = this.store.roomMessagesAfter(runId, roomId, options.after, cap + 1, ...(minSeq !== null ? [minSeq] : []));
       const hasNewer = raw.length > cap;
       const page = (hasNewer ? raw.slice(0, cap) : raw).map(mapMessage);
       return toMessagePage(page, latestRoomSeq, { hasOlder: false, hasNewer });
     }
     // Tail: the latest `cap` messages, ascending.
-    const raw = this.store.roomMessagesTail(runId, roomId, cap + 1);
+    const raw = this.store.roomMessagesTail(runId, roomId, cap + 1, ...(minSeq !== null ? [minSeq] : []));
     const hasOlder = raw.length > cap;
     const page = (hasOlder ? raw.slice(raw.length - cap) : raw).map(mapMessage);
     return toMessagePage(page, latestRoomSeq, { hasOlder, hasNewer: false });
+  }
+
+  /** §C1: the caller's on-join watermark for a room — their active
+   * presence row's entered_at_room_seq, or null (no floor) when they have
+   * no active presence there (full history for non-present members). */
+  private presenceFloor(runId: string, roomId: string, delegateId?: string): number | null {
+    if (delegateId === undefined) return null;
+    const presence = this.store.roomPresence(runId).find((row) => String(row.delegate_id) === delegateId);
+    if (!presence || presence.active_room_id === null || String(presence.active_room_id) !== roomId) return null;
+    const entered = presence.entered_at_room_seq === null ? null : Number(presence.entered_at_room_seq);
+    return entered === null ? null : Math.max(0, entered);
   }
 
   /** Room members. Same authorization rule. */

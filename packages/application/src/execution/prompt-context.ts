@@ -139,9 +139,16 @@ export class PromptContextBuilder {
     const { scenario, documentTemplateContracts } = this.staticsFor(run.id);
     const active = this.view.active(run.id);
     const state = this.store.state(run.id) as unknown as ProceduralState;
+    // §C1 presence-cost: a delegate whose presence is inside a deliberation
+    // room is not in the main conference area — they cannot follow the
+    // public feed while they are away. Their feed tail is empty for the
+    // duration (they catch up via read_transcript after leaving, where the
+    // normal cursor logic replays what they missed).
+    const presence = this.store.roomPresence(run.id).find((row) => String(row.delegate_id) === delegate.id);
+    const inRoom = Boolean(presence && presence.active_room_id !== null && presence.active_room_id !== undefined && String(presence.active_room_id) !== '');
     // §audit PERF-01: bounded public tail after the delegate cursor — never
     // the full history. §7.2: through the facade (visible lineage only).
-    const unseen = active.publicEventsSince(session?.cursor ?? 0, 400).map((item) => item.content);
+    const unseen = inRoom ? [] : active.publicEventsSince(session?.cursor ?? 0, 400).map((item) => item.content);
     const mandatory = isMandatoryInvocation(reason);
     // §Phase-4: room turns carry their committed room context inline so the
     // deterministic mock can script from state alone (no invented ids).

@@ -382,25 +382,31 @@ export class SubstreamRepository {
 
 
   /** §audit SUB-01: bounded room-message page — never loads the full thread
-   * before slicing. Returns at most `limit` rows with room_seq > after. */
-  roomMessagesAfter(runId: string, roomId: string, afterRoomSeq: number, limit: number): Array<Record<string, unknown>> {
+   * before slicing. Returns at most `limit` rows with room_seq > after.
+   * §C1: optional `minSeq` floor (on-join watermark) — rows below it are
+   * invisible to the caller. */
+  roomMessagesAfter(runId: string, roomId: string, afterRoomSeq: number, limit: number, minSeq?: number): Array<Record<string, unknown>> {
     const { pred } = this.roomLineage(runId);
-    return this.db.prepare(`SELECT m.* FROM deliberation_room_messages m JOIN resolution_steps s ON s.id=m.committed_step_id WHERE m.run_id=? AND m.room_id=? AND m.room_seq>? AND (m.committed_step_id IS NULL OR ${pred.sql}) ORDER BY m.room_seq,m.id LIMIT ?`).all(runId, roomId, afterRoomSeq, ...pred.params, limit) as Array<Record<string, unknown>>;
+    const floor = minSeq === undefined ? '' : ` AND m.room_seq>=${Math.max(0, Math.floor(minSeq))}`;
+    return this.db.prepare(`SELECT m.* FROM deliberation_room_messages m JOIN resolution_steps s ON s.id=m.committed_step_id WHERE m.run_id=? AND m.room_id=? AND m.room_seq>?${floor} AND (m.committed_step_id IS NULL OR ${pred.sql}) ORDER BY m.room_seq,m.id LIMIT ?`).all(runId, roomId, afterRoomSeq, ...pred.params, limit) as Array<Record<string, unknown>>;
   }
 
   /** §corrective S10 (§12.4): the LATEST `limit` messages, ascending — a
    * DESC LIMIT scan reversed in memory, so an old room never materializes
-   * its full thread. */
-  roomMessagesTail(runId: string, roomId: string, limit: number): Array<Record<string, unknown>> {
+   * its full thread. §C1: optional `minSeq` on-join floor. */
+  roomMessagesTail(runId: string, roomId: string, limit: number, minSeq?: number): Array<Record<string, unknown>> {
     const { pred } = this.roomLineage(runId);
-    return (this.db.prepare(`SELECT m.* FROM deliberation_room_messages m JOIN resolution_steps s ON s.id=m.committed_step_id WHERE m.run_id=? AND m.room_id=? AND (m.committed_step_id IS NULL OR ${pred.sql}) ORDER BY m.room_seq DESC,m.id DESC LIMIT ?`).all(runId, roomId, ...pred.params, limit) as Array<Record<string, unknown>>).reverse();
+    const floor = minSeq === undefined ? '' : ` AND m.room_seq>=${Math.max(0, Math.floor(minSeq))}`;
+    return (this.db.prepare(`SELECT m.* FROM deliberation_room_messages m JOIN resolution_steps s ON s.id=m.committed_step_id WHERE m.run_id=? AND m.room_id=?${floor} AND (m.committed_step_id IS NULL OR ${pred.sql}) ORDER BY m.room_seq DESC,m.id DESC LIMIT ?`).all(runId, roomId, ...pred.params, limit) as Array<Record<string, unknown>>).reverse();
   }
 
   /** §corrective S10 (§12.4): the latest `limit` messages strictly BELOW
-   * `beforeRoomSeq`, ascending. */
-  roomMessagesBefore(runId: string, roomId: string, beforeRoomSeq: number, limit: number): Array<Record<string, unknown>> {
+   * `beforeRoomSeq`, ascending. §C1: optional `minSeq` on-join floor —
+   * paging can never walk below the caller's join watermark. */
+  roomMessagesBefore(runId: string, roomId: string, beforeRoomSeq: number, limit: number, minSeq?: number): Array<Record<string, unknown>> {
     const { pred } = this.roomLineage(runId);
-    return (this.db.prepare(`SELECT m.* FROM deliberation_room_messages m JOIN resolution_steps s ON s.id=m.committed_step_id WHERE m.run_id=? AND m.room_id=? AND m.room_seq<? AND (m.committed_step_id IS NULL OR ${pred.sql}) ORDER BY m.room_seq DESC,m.id DESC LIMIT ?`).all(runId, roomId, beforeRoomSeq, ...pred.params, limit) as Array<Record<string, unknown>>).reverse();
+    const floor = minSeq === undefined ? '' : ` AND m.room_seq>=${Math.max(0, Math.floor(minSeq))}`;
+    return (this.db.prepare(`SELECT m.* FROM deliberation_room_messages m JOIN resolution_steps s ON s.id=m.committed_step_id WHERE m.run_id=? AND m.room_id=? AND m.room_seq<?${floor} AND (m.committed_step_id IS NULL OR ${pred.sql}) ORDER BY m.room_seq DESC,m.id DESC LIMIT ?`).all(runId, roomId, beforeRoomSeq, ...pred.params, limit) as Array<Record<string, unknown>>).reverse();
   }
 
   /** §corrective S5: the latest committed message sequence of a room —

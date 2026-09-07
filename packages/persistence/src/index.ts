@@ -364,9 +364,9 @@ export class HarnessDatabase {
   suggestionRows(runId: string, delegateId?: string): Array<Record<string, unknown>>  { return this.participation.suggestionRows(runId, delegateId); }
   draftQuestionRows(runId: string, sessionId?: string): Array<Record<string, unknown>>  { return this.chair.draftQuestionRows(runId, sessionId); }
   roomMessages(runId: string, roomId?: string): Array<Record<string, unknown>>  { return this.substream.roomMessages(runId, roomId); }
-  roomMessagesAfter(runId: string, roomId: string, afterRoomSeq: number, limit: number): Array<Record<string, unknown>>  { return this.substream.roomMessagesAfter(runId, roomId, afterRoomSeq, limit); }
-  roomMessagesTail(runId: string, roomId: string, limit: number): Array<Record<string, unknown>>  { return this.substream.roomMessagesTail(runId, roomId, limit); }
-  roomMessagesBefore(runId: string, roomId: string, beforeRoomSeq: number, limit: number): Array<Record<string, unknown>>  { return this.substream.roomMessagesBefore(runId, roomId, beforeRoomSeq, limit); }
+  roomMessagesAfter(runId: string, roomId: string, afterRoomSeq: number, limit: number, minSeq?: number): Array<Record<string, unknown>>  { return this.substream.roomMessagesAfter(runId, roomId, afterRoomSeq, limit, minSeq); }
+  roomMessagesTail(runId: string, roomId: string, limit: number, minSeq?: number): Array<Record<string, unknown>>  { return this.substream.roomMessagesTail(runId, roomId, limit, minSeq); }
+  roomMessagesBefore(runId: string, roomId: string, beforeRoomSeq: number, limit: number, minSeq?: number): Array<Record<string, unknown>>  { return this.substream.roomMessagesBefore(runId, roomId, beforeRoomSeq, limit, minSeq); }
   roomLatestSeq(runId: string, roomId: string): number  { return this.substream.roomLatestSeq(runId, roomId); }
   roomMemberships(runId: string, roomId?: string): Array<Record<string, unknown>>  { return this.substream.roomMemberships(runId, roomId); }
   roomPresence(runId: string): Array<Record<string, unknown>>  { return this.substream.roomPresence(runId); }

@@ -50,6 +50,7 @@ const emptyContext = (cycle: number): RoomPlanContext => ({
   runtime: new Map(),
   budgets: new Map(),
   latestMessages: new Map(),
+  recentMessages: new Map(),
   workspaceLinks: [],
   documents: new Map(),
   documentContents: new Map(),

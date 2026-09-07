@@ -295,6 +295,7 @@ export class HarnessDatabase {
     runtime: Array<Record<string, unknown>>;
     budgets: Array<Record<string, unknown>>;
     latestMessages: Array<Record<string, unknown>>;
+    recentMessages: Array<Record<string, unknown>>;
     opportunities: Array<Record<string, unknown>>;
     schedulerDecisionCount: number;
     wakes: Array<{ room_id: string; delegate_id: string; count: number }>;

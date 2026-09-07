@@ -12,7 +12,7 @@ export const ALL_TOOLS: ScenarioToolName[] = [
   'read_conference_notes', 'write_conference_notes', 'read_transcript', 'inspect_current_state',
   'set_draft_resolution_role',
   'read_direct_notes', 'send_direct_note',
-  'read_diplomatic_channels', 'send_channel_message', 'read_crisis_updates', 'submit_crisis_response',
+  'read_diplomatic_channels', 'send_channel_message', 'read_room_messages', 'read_crisis_updates', 'submit_crisis_response',
   'raise_motion', 'request_floor', 'give_speech', 'raise_point', 'answer_point', 'cast_vote', 'end_turn',
   'submit_room_turn', 'request_cotw_floor', 'give_cotw_speech', 'present_draft_resolution',
   'ask_draft_resolution_question', 'answer_draft_resolution_question',

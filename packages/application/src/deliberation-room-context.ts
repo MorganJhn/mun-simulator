@@ -77,6 +77,9 @@ export interface RoomPlanContext {
    * planner only ever reads the most recent message; a full per-room
    * thread type would invite accidental full-history dependencies. */
   latestMessages: Map<string, DeliberationRoomMessage>;
+  /** §C2 groupchat: latest 10 messages per room (watermark filtering
+   * happens at prompt/render time per delegate). */
+  recentMessages: Map<string, DeliberationRoomMessage[]>;
   workspaceLinks: WorkspaceLinkRow[];
   documents: Map<string, CommitteeDocumentView>;
   documentContents: Map<string, ResolutionDocumentContent>;
@@ -259,6 +262,13 @@ export function roomContextPromptFor(
     .filter((row) => String(row.status) === 'active')
     .map((row) => String(row.delegate_id));
   const primaryDocumentId = roomRow && roomRow.primary_document_id !== null && roomRow.primary_document_id !== undefined ? String(roomRow.primary_document_id) : null;
+  // §C2 groupchat: watermarked transcript — the caller's on-join floor,
+  // latest 10, oldest first. No active presence in this room → no transcript.
+  const enteredSeq = presence && presence.entered_at_room_seq !== null && presence.entered_at_room_seq !== undefined && presence.active_room_id !== null && String(presence.active_room_id) === roomId
+    ? Number(presence.entered_at_room_seq)
+    : null;
+  const transcript = enteredSeq === null ? undefined : store.roomMessagesTail(run.id, roomId, 10, enteredSeq)
+    .map((row) => ({ seq: Number(row.room_seq), sender: String(row.sender_delegate_id), text: String(row.text) }));
   return roomContextPrompt({
     delegateId,
     roomId,
@@ -278,6 +288,7 @@ export function roomContextPromptFor(
     currentDocumentRevision: ctx.primaryDocumentRevision,
     memberIds,
     discoverableRooms: ctx.discoverableRooms.map((row) => ({ id: row.id, title: row.title, access: row.access as DeliberationRoomAccess })),
+    ...(transcript !== undefined ? { transcript } : {}),
   });
 }
 
@@ -329,6 +340,13 @@ export function buildRoomPlanContext(
   for (const row of snapshot.latestMessages) {
     const item = mapMessageRow(row);
     latestMessages.set(item.roomId, item);
+  }
+  const recentMessages = new Map<string, DeliberationRoomMessage[]>();
+  for (const row of snapshot.recentMessages) {
+    const item = mapMessageRow(row);
+    const list = recentMessages.get(item.roomId) ?? [];
+    list.push(item);
+    recentMessages.set(item.roomId, list);
   }
   const workspaceLinks = snapshot.workspaceLinks.map(mapWorkspaceLinkRow);
   // The planner gates roomless re-draws on committed opportunities; the
@@ -383,6 +401,7 @@ export function buildRoomPlanContext(
     runtime,
     budgets,
     latestMessages,
+    recentMessages,
     workspaceLinks,
     documents: documentMap,
     documentContents,
@@ -420,10 +439,23 @@ export function roomContextPromptForSnapshot(
     const revision = context.documentRevisions.get(primaryDocumentId);
     if (revision !== undefined) currentDocumentRevision = revision;
   }
+  // §C2 groupchat lobby: every active room the delegate is not a member of
+  // is discoverable — invite_only included, flagged by access (the member
+  // LIST is what stays hidden; knowing a private bloc exists is MUN-
+  // realistic information). memberIds intentionally absent from the entry.
   const discoverableRooms = [...context.rooms.values()]
-    .filter((candidate) => candidate.status === 'active' && candidate.id !== roomId && candidate.access !== 'invite_only')
-    .filter((_candidate) => !memberships.some((item) => item.delegateId === delegateId))
+    .filter((candidate) => candidate.status === 'active' && candidate.id !== roomId)
+    .filter((candidate) => !memberships.some((item) => item.delegateId === delegateId && item.status === 'active'))
     .map((candidate) => ({ id: candidate.id, title: candidate.title, access: candidate.access }));
+  // §C2 groupchat transcript: the delegate's on-join watermark filters the
+  // room's recent tail. Active presence in this room required.
+  let transcript: Array<{ seq: number; sender: string; text: string }> | undefined;
+  if (presence && presence.activeRoomId === roomId && presence.enteredAtRoomSeq !== null) {
+    transcript = (context.recentMessages.get(roomId) ?? [])
+      .filter((message) => message.roomSeq >= presence.enteredAtRoomSeq!)
+      .slice(-10)
+      .map((message) => ({ seq: message.roomSeq, sender: message.senderDelegateId, text: message.text }));
+  }
   return roomContextPrompt({
     delegateId,
     roomId,
@@ -443,6 +475,7 @@ export function roomContextPromptForSnapshot(
     currentDocumentRevision,
     memberIds,
     discoverableRooms,
+    ...(transcript !== undefined ? { transcript } : {}),
   });
 }
 

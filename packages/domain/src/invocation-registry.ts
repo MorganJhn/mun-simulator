@@ -182,7 +182,7 @@ export const INVOCATIONS: Record<InvocationReason, InvocationSpec> = {
     activityType: 'deliberation_room_turn',
     activityTypes: ['administer_deliberation_room'],
     phase: 'conference',
-    tools: ['read_research_bank', 'read_conference_notes', 'write_conference_notes', 'submit_room_turn'],
+    tools: ['read_research_bank', 'read_conference_notes', 'write_conference_notes', 'read_room_messages', 'submit_room_turn'],
     terminalTools: ['submit_room_turn'],
     primaryTerminalTool: 'submit_room_turn',
     participationKind: 'substream_room_turn',

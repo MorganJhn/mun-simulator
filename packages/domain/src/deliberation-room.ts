@@ -510,6 +510,10 @@ export function roomContextPrompt(
     currentDocumentRevision: number | null;
     memberIds: string[];
     discoverableRooms: Array<{ id: string; title: string; access: DeliberationRoomAccess }>;
+    /** §C2 groupchat: the watermarked chat transcript — messages with
+     * room_seq >= the delegate's on-join watermark, latest 10, oldest
+     * first. Absent for delegates with no watermark (never joined). */
+    transcript?: Array<{ seq: number; sender: string; text: string }>;
   },
 ): string {
   return `ROOM_CONTEXT ${JSON.stringify(input)}`;

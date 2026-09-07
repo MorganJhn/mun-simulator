@@ -265,6 +265,7 @@ export class SubstreamRepository {
     runtime: Array<Record<string, unknown>>;
     budgets: Array<Record<string, unknown>>;
     latestMessages: Array<Record<string, unknown>>;
+    recentMessages: Array<Record<string, unknown>>;
     opportunities: Array<Record<string, unknown>>;
     schedulerDecisionCount: number;
     wakes: Array<{ room_id: string; delegate_id: string; count: number }>;
@@ -286,7 +287,7 @@ export class SubstreamRepository {
       return {
         rooms,
         memberships: [], presence: this.db.prepare(`SELECT p.* FROM delegate_room_presence p JOIN resolution_steps s ON s.run_id=p.run_id AND s.step_seq=p.updated_step_seq WHERE p.run_id=? AND (p.updated_step_seq IS NULL OR ${pred.sql}) ORDER BY p.delegate_id`).all(runId, ...pred.params) as Array<Record<string, unknown>>,
-        runtime: [], budgets: [], latestMessages: [], opportunities, schedulerDecisionCount: 0, wakes: [],
+        runtime: [], budgets: [], latestMessages: [], recentMessages: [], opportunities, schedulerDecisionCount: 0, wakes: [],
         workspaceLinks: [], documents: [], documentRevisions: [], documentCount: (this.db.prepare(`SELECT COUNT(*) AS n FROM committee_documents d JOIN resolution_steps s ON s.id=d.created_step_id WHERE d.run_id=? AND (d.created_step_id IS NULL OR ${pred.sql})`).get(runId, ...pred.params) as { n: number }).n,
       };
     }
@@ -301,6 +302,14 @@ export class SubstreamRepository {
       FROM deliberation_room_messages mm JOIN resolution_steps s ON s.id=mm.committed_step_id
       WHERE mm.run_id=? AND mm.${roomScope} AND (mm.committed_step_id IS NULL OR ${pred.sql})
     ) m WHERE m.rn = 1`).all(runId, ...roomIds, ...pred.params) as Array<Record<string, unknown>>;
+    // §C2 groupchat: the recent transcript tail per room (latest 10) — the
+    // ROOM_CONTEXT prompt line embeds the watermarked slice. Bounded the
+    // same way as latestMessages: windowed rank, never the full thread.
+    const recentMessages = this.db.prepare(`SELECT m.* FROM (
+      SELECT mm.*, ROW_NUMBER() OVER (PARTITION BY mm.room_id ORDER BY mm.room_seq DESC, mm.id DESC) AS rn
+      FROM deliberation_room_messages mm JOIN resolution_steps s ON s.id=mm.committed_step_id
+      WHERE mm.run_id=? AND mm.${roomScope} AND (mm.committed_step_id IS NULL OR ${pred.sql})
+    ) m WHERE m.rn <= 10 ORDER BY m.room_id, m.room_seq, m.id`).all(runId, ...roomIds, ...pred.params) as Array<Record<string, unknown>>;
     const workspaceLinks = this.db.prepare(`SELECT w.* FROM document_workspace_links w JOIN resolution_steps s ON s.run_id=w.run_id AND s.step_seq=w.linked_at_step_seq WHERE w.${roomScope} AND (w.linked_at_step_seq IS NULL OR ${pred.sql}) ORDER BY w.document_id,w.room_id,w.id`).all(...roomIds, ...pred.params) as Array<Record<string, unknown>>;
     const opportunities = this.db.prepare('SELECT * FROM delegate_action_opportunities WHERE run_id=? AND cycle=? ORDER BY window_id,delegate_id,id').all(runId, cycle) as Array<Record<string, unknown>>;
     
@@ -327,6 +336,7 @@ export class SubstreamRepository {
       runtime,
       budgets,
       latestMessages,
+      recentMessages,
       opportunities,
       schedulerDecisionCount,
       wakes,
@@ -360,10 +370,13 @@ export class SubstreamRepository {
       const revision = this.db.prepare(`SELECT r.revision FROM committee_document_revisions r JOIN resolution_steps s ON s.id = r.committed_step_id WHERE r.document_id=? AND (r.committed_step_id IS NULL OR ${pred.sql}) ORDER BY r.revision DESC LIMIT 1`).get(String(room.primary_document_id), ...pred.params) as { revision: number } | undefined;
       primaryDocumentRevision = revision ? revision.revision : null;
     }
+    // §C2 groupchat lobby: invite_only rooms ARE discoverable (flagged by
+    // access; the member list stays hidden). Knowing a private bloc exists
+    // is MUN-realistic information.
     const discoverableRooms = this.db.prepare(`
       SELECT r.id, r.title, r.access FROM deliberation_rooms r
       JOIN resolution_steps s ON s.run_id=r.run_id AND s.step_seq=r.created_step_seq
-      WHERE r.run_id=? AND r.status='active' AND r.access != 'invite_only' AND r.id != ? AND (r.created_step_seq IS NULL OR ${pred.sql})
+      WHERE r.run_id=? AND r.status='active' AND r.id != ? AND (r.created_step_seq IS NULL OR ${pred.sql})
         AND NOT EXISTS (
           SELECT 1 FROM deliberation_room_memberships m
           WHERE m.room_id = r.id AND m.delegate_id = ?

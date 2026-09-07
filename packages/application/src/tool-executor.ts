@@ -49,6 +49,21 @@ export class DelegateToolExecutor {
       .map((channel)=>({id:channel.id,title:channel.title,purpose:channel.purpose,status:channel.status,memberDelegateIds:channel.memberDelegateIds,messages:channel.messages.slice(-input.maxMessagesPerChannel)}));
     return{ok:true,data:{channels}};
   }
+  /** §C2 groupchat: paged room-messages read. Membership-gated; the
+   * on-join watermark (the delegate's presence entered_at_room_seq) floors
+   * both modes so a late joiner can never page pre-join history. */
+  readRoomMessages(input:{roomId:string;afterSeq?:number;limit:number}):ToolResult{
+    const memberships=this.store.roomMemberships(this.runId,input.roomId).filter((row)=>String(row.delegate_id)===this.delegateId&&String(row.status)==='active');
+    if(!memberships.length)return toolError('procedure_invalid','You are not an active member of that room.',true);
+    const presence=this.store.roomPresence(this.runId).find((row)=>String(row.delegate_id)===this.delegateId);
+    const inRoom=presence&&presence.active_room_id!==null&&String(presence.active_room_id)===input.roomId;
+    const watermark=inRoom&&presence!.entered_at_room_seq!==null?Number(presence!.entered_at_room_seq):0;
+    const rows=input.afterSeq===undefined
+      ?this.store.roomMessagesTail(this.runId,input.roomId,input.limit,watermark)
+      :this.store.roomMessagesAfter(this.runId,input.roomId,Math.max(input.afterSeq,watermark-1),input.limit,watermark);
+    const messages=rows.map((row)=>({id:String(row.id),roomSeq:Number(row.room_seq),senderDelegateId:String(row.sender_delegate_id),text:String(row.text),createdAt:String(row.created_at)}));
+    return{ok:true,data:{roomId:input.roomId,watermark,messages}};
+  }
   writeResearchBank(input:{content:string;expectedRevision:number},stepSeq:number):ToolResult{return this.write('research',input,16_000,stepSeq);}
   writeConferenceNotes(input:{content:string;expectedRevision:number},stepSeq:number):ToolResult{return this.write('notebook',input,8_000,stepSeq);}
   private write(kind:'research'|'notebook',input:{content:string;expectedRevision:number},limit:number,stepSeq:number):ToolResult{const current=this.active(kind);if(current.revision!==input.expectedRevision)return toolError('revision_conflict','Your notes changed. Please read the latest revision before replacing it.',true);const content=normalizeText(input.content);const points=codePointLength(content);if(points>limit)return toolError('content_too_large',`This document has ${points} code points. The limit is ${limit}.`,true);const revision=this.store.saveMemory(kind,this.runId,this.delegateId,content,points,stepSeq);return{ok:true,data:{revision,codePoints:points}};}

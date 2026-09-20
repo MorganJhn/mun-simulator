@@ -1,0 +1,320 @@
+schema_version: 1
+id: new-committee
+title: New committee scenario
+committee:
+  name: United Nations Committee
+  short_name: UN Committee
+agenda: Regulate transboundary waste trade and disposal standards.
+knowledge_cutoff: 2026-09-04
+default_seed: committee-v1
+roster:
+  - China
+  - France
+  - United States
+delegation_types:
+  - id: member-state
+    name: Member state
+    description: Full conventional committee participation rights.
+    preset_id: core.delegation.member-state
+    rights:
+      speak: true
+      propose_motion: true
+      raise_point: true
+      join_informal_session: true
+      author_document: true
+      sponsor_document: true
+      sign_document: true
+      present_document: true
+      procedural_vote: true
+      substantive_vote: true
+      abstain: true
+      veto: false
+      chair: false
+      rapporteur_record: false
+    tool_policy:
+      granted_tool_ids: []
+      denied_tool_ids: []
+      budgets: {}
+procedure_components:
+  - id: moderated-caucus
+    primitive_id: core.motion.moderated-caucus
+    name: Moderated Caucus
+    enabled: true
+    configuration:
+      minTotalSeconds: 60
+      maxTotalSeconds: 1200
+      minSpeakerSeconds: 15
+      maxSpeakerSeconds: 180
+      minimumCompleteSlots: 1
+    availability:
+      kind: phase_in
+      phases:
+        - motion_window
+    precedence:
+      priority: 200
+      tie_break: longer_duration
+  - id: unmoderated-caucus
+    primitive_id: core.motion.unmoderated-caucus
+    name: Unmoderated Caucus
+    enabled: true
+    configuration:
+      minTotalSeconds: 60
+      maxTotalSeconds: 1500
+    availability:
+      kind: phase_in
+      phases:
+        - motion_window
+    precedence:
+      priority: 100
+      tie_break: longer_duration
+  - id: present-draft-resolution
+    primitive_id: core.motion.present-draft-resolution
+    name: Present Draft Resolution
+    enabled: true
+    configuration:
+      presentationSeconds: 180
+      questionSeconds: 30
+      maxQuestions: 3
+      answerMode: lead_sponsor
+    availability:
+      kind: phase_in
+      phases:
+        - motion_window
+    precedence:
+      priority: 400
+      tie_break: submission_order
+tool_policy:
+  enabled_tool_ids:
+    - core.tool.search-sources
+    - core.tool.read-source
+    - core.tool.read-research-bank
+    - core.tool.write-research-bank
+    - core.tool.write-position-paper
+    - core.tool.end-preparation
+    - core.tool.read-conference-notes
+    - core.tool.write-conference-notes
+    - core.tool.read-transcript
+    - core.tool.inspect-current-state
+    - core.tool.set-draft-resolution-role
+    - core.tool.read-direct-notes
+    - core.tool.send-direct-note
+    - core.tool.read-diplomatic-channels
+    - core.tool.send-channel-message
+    - core.tool.raise-motion
+    - core.tool.request-floor
+    - core.tool.give-speech
+    - core.tool.raise-point
+    - core.tool.answer-point
+    - core.tool.cast-vote
+    - core.tool.end-turn
+    - core.tool.submit-room-turn
+    - core.tool.present-draft-resolution
+    - core.tool.ask-draft-resolution-question
+    - core.tool.answer-draft-resolution-question
+  budgets: {}
+  configurations: {}
+required_extensions: []
+prompts:
+  protocol: ""
+  assignment: ""
+  preparation: ""
+  conference: ""
+allowed_tools:
+  - search_sources
+  - read_source
+  - read_research_bank
+  - write_research_bank
+  - write_position_paper
+  - end_preparation
+  - read_conference_notes
+  - write_conference_notes
+  - read_transcript
+  - inspect_current_state
+  - set_draft_resolution_role
+  - read_direct_notes
+  - send_direct_note
+  - read_diplomatic_channels
+  - send_channel_message
+  - raise_motion
+  - request_floor
+  - give_speech
+  - raise_point
+  - answer_point
+  - cast_vote
+  - submit_roll_call
+  - request_gsl
+  - cancel_gsl_request
+  - give_gsl_speech
+  - end_turn
+  - submit_room_turn
+  - present_draft_resolution
+  - ask_draft_resolution_question
+  - answer_draft_resolution_question
+run_defaults:
+  document_templates:
+    position_paper: tpl_position_paper_default
+    working_paper: tpl_working_paper_default
+    draft_resolution: tpl_draft_resolution_default
+  messaging:
+    enabled: true
+    mode: round_robin
+    interval_turns: 6
+  diplomacy:
+    enabled: true
+    interval_turns: 8
+    delegates_per_round: 3
+  limits:
+    preparation_continuations: 64
+    preparation_generated_tokens: 48000
+    source_reads: 12
+    bank_code_points: 16000
+    notebook_code_points: 8000
+    conference_continuations: 8
+    speech_rate: 130
+  provider_resilience:
+    max_attempts: 3
+    streaming_idle_timeout_seconds: 60
+conference_schedule:
+  sessions:
+    - id: session-1
+      title: Opening debate and bloc formation
+      objectives:
+        - Establish delegation priorities
+        - Identify negotiating blocs
+        - Begin working-paper outlines
+      block_limit: 4
+      milestones:
+        - id: working-papers-expected
+          kind: working_paper_expected
+          title: Working papers expected
+          guidance: The dais expects each emerging bloc to have a working paper by the end
+            of this session.
+          anchor:
+            kind: session_end
+          enforcement: none
+    - id: session-2
+      title: Working-paper development and mergers
+      objectives:
+        - Develop working papers
+        - Compare overlapping proposals
+        - Merge compatible blocs
+      block_limit: 4
+      milestones:
+        - id: bloc-mergers-expected
+          kind: bloc_merger_expected
+          title: Bloc mergers expected
+          guidance: The dais expects delegations with overlapping proposals to consolidate
+            their work.
+          anchor:
+            kind: session_end
+          enforcement: none
+    - id: session-3
+      title: Draft-resolution completion
+      objectives:
+        - Finalize draft resolutions
+        - Secure sponsors and signatories
+        - Submit complete drafts
+      block_limit: 4
+      milestones:
+        - id: draft-resolution-deadline
+          kind: draft_resolution_deadline
+          title: Draft-resolution deadline
+          guidance: All draft resolutions must be complete with sponsors and signatories
+            after the third proceeding block.
+          anchor:
+            kind: after_block
+            block: 3
+          enforcement: freeze_draft_resolutions
+    - id: session-4
+      title: Presentation, debate, and voting
+      objectives:
+        - Present approved draft resolutions
+        - Debate substantive differences
+        - Vote on the dais-selected slate
+      block_limit: 3
+      milestones:
+        - id: presentations-expected
+          kind: draft_resolution_presentation_expected
+          title: Draft-resolution presentations
+          guidance: Approved draft resolutions should be presented during this session.
+          anchor:
+            kind: session_start
+          enforcement: none
+        - id: substantive-vote
+          kind: substantive_vote_expected
+          title: Substantive voting
+          guidance: The dais will select eligible draft resolutions for substantive
+            voting.
+          anchor:
+            kind: session_end
+          enforcement: select_voting_slate
+draft_resolution_policy:
+  max_active_draft_resolutions: 2
+  min_sponsors: 1
+  min_signatories:
+    mode: percentage
+    percentage: 20
+  required_preambulatory_clauses: 1
+  required_operative_clauses: 1
+procedure:
+  allowed_motions:
+    - moderated_caucus
+    - unmoderated_caucus
+    - present_draft_resolution
+  precedence:
+    - motion_type: present_draft_resolution
+      priority: 400
+      tie_break: submission_order
+    - motion_type: consultation_of_whole
+      priority: 300
+      tie_break: longer_duration
+    - motion_type: moderated_caucus
+      priority: 200
+      tie_break: longer_duration
+    - motion_type: unmoderated_caucus
+      priority: 100
+      tie_break: longer_duration
+  allow_points_of_information: true
+  completion:
+    max_sessions: 2
+  cotw_empty_floor: allow_one_retry
+  fallback_caucus:
+    topic: ""
+    total_duration_seconds: 300
+    speaker_time_seconds: 60
+  bounds:
+    moderated_caucus:
+      min_total_seconds: 60
+      max_total_seconds: 1200
+      min_speaker_seconds: 15
+      max_speaker_seconds: 180
+      minimum_complete_slots: 1
+    unmoderated_caucus:
+      min_total_seconds: 60
+      max_total_seconds: 1500
+    consultation_of_whole:
+      min_total_seconds: 60
+      max_total_seconds: 1800
+      min_turn_seconds: 15
+      max_turn_seconds: 180
+  presentation:
+    presentation_seconds: 180
+    question_seconds: 30
+    max_questions: 3
+    answer_mode: lead_sponsor
+  roll_call:
+    attendance_types:
+      - id: present
+        label: Present
+        can_abstain: true
+        can_vote: true
+      - id: present_and_voting
+        label: Present and Voting
+        can_abstain: false
+        can_vote: true
+    defaults_by_delegation_type: {}
+  gsl:
+    mode: fixed
+    fixed: 5
+    chair_can_override: true
+    speaker_seconds: 60

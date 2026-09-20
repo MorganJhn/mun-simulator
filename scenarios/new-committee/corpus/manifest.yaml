@@ -1,0 +1,23 @@
+documents:
+  - id: background-guide
+    title: Background guide
+    publisher: Scenario author
+    published_date: 2026-09-04
+    source_url: local:harness/background-guide
+    origin: harness
+    retrieved_date: 2026-09-04
+    knowledge_date: 2026-09-04
+    sha256: 38109925cf47ddda3670697a84b4571d8429b9b3efdf6213f3e9b1b8e77dcbaa
+    local_path: background-guide.md
+    document_type: guide
+  - id: rules-excerpt
+    title: Rules of procedure
+    publisher: Scenario author
+    published_date: 2026-09-04
+    source_url: local:harness/rules
+    origin: harness
+    retrieved_date: 2026-09-04
+    knowledge_date: 2026-09-04
+    sha256: b7ae4c91bf7819e6fbf21b78222f985ab0a17c4215dc36cea971f2b2eb9dd637
+    local_path: rules-excerpt.md
+    document_type: rules
